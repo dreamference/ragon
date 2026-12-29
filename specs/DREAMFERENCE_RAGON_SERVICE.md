@@ -123,7 +123,7 @@ Today `ragon web start` writes a per-user unit or a launchd agent, also on a cli
 
 The supervisor is the existing crate `ragon-rs/supervisor`, which already runs the Mac node and the Windows node. Its `fleet.rs` has what a set of parts needs: restart with a growing pause, a stop after a crash loop, the check for a taken port, a memory share for each part, the order in which parts are stopped when memory is short, and one status line for each. It is extended to Linux. There is no second supervisor and no Python in this process.
 
-- **S2.1.** A node MUST have exactly one Ragon service, and every running Ragon process that is not a user's MUST belong to it. Test: `ragon-rs/supervisor/tests/service_one.rs::every_part_belongs_to_the_one_service`.
+- **S2.1.** A node MUST have exactly one Ragon service, and every running Ragon process that is not a user's belongs to it. Test: `ragon-rs/supervisor/tests/service_one.rs::every_part_belongs_to_the_one_service`.
 - **S2.2.** The supervisor MUST start, watch, limit, restart and stop every part, and no part starts another part. Test: `ragon-rs/supervisor/tests/service_children.rs::only_the_supervisor_starts_a_part`.
 - **S2.3.** When the supervisor stops or dies, every part MUST be gone within 60 seconds, 30 of them for running answers (S8.9); when the supervisor was killed, within 30. Test: `ragon-rs/supervisor/tests/service_children.rs::a_killed_supervisor_leaves_no_part`.
 - **S2.4.** A part that fails MUST NOT stop another part, except one that names it as needed (§2.3). Test: `ragon-rs/supervisor/tests/service_children.rs::one_failed_part_leaves_the_others`.
@@ -146,8 +146,8 @@ The name is `ragon-node` everywhere. It exists on the Mac and on Windows today, 
 
 **Mac, disk encryption.** With FileVault on, macOS starts no daemon until somebody has unlocked the disk ([MAC_NODE §4.2](./DREAMFERENCE_MAC_NODE.md)). "Before anyone logs in" (A3) then means after that one unlock. Setup says it in one sentence.
 
-- **S2.5.** After a restart of the machine with nobody signed in, the service MUST run and the door MUST answer. On a Mac with FileVault this counts from the unlock. Test: `tests/test_ragon_service_boot.py::test_the_door_answers_with_nobody_signed_in`.
-- **S2.6.** The service's program and definition MUST be owned by root or the administrators, and the service account MUST NOT be able to change either. Test: `tests/test_ragon_service_account.py::test_the_service_cannot_change_its_own_program`.
+- **S2.5.** After a restart of the machine with nobody signed in, the service MUST run and the door answer. On a Mac with FileVault this counts from the unlock. Test: `tests/test_ragon_service_boot.py::test_the_door_answers_with_nobody_signed_in`.
+- **S2.6.** The service's program and definition MUST be owned by root or the administrators, so that the service account cannot change either. Test: `tests/test_ragon_service_account.py::test_the_service_cannot_change_its_own_program`.
 
 ### 2.3 The parts
 
@@ -165,7 +165,7 @@ A part is a row in one file, `parts.json`, inside the release. It is not a user'
 | `on` | `always`, `node setting`, or `own command` (the bridges) |
 | `ready` | how readiness is asked |
 
-- **S2.7.** A part that is not in `parts.json` MUST NOT be started, and the file MUST be the installed release's. Test: `ragon-rs/supervisor/tests/service_parts.rs::an_unknown_part_is_refused`.
+- **S2.7.** A part that is not in `parts.json` MUST NOT be started; the file is the installed release's. Test: `ragon-rs/supervisor/tests/service_parts.rs::an_unknown_part_is_refused`.
 - **S2.8.** A part MUST be confined to its own folder: it reads and writes `parts/<id>/` and reads only what its row names. Two parts run under the same account, so the account alone does not separate them. Test: `ragon-rs/supervisor/tests/service_parts.rs::a_part_cannot_read_another_parts_folder`.
 
 How a part is confined: on Linux bubblewrap with the AppArmor profile that `ragon-admin host setup` installs today; on the Mac a Seatbelt profile, as for jobs today (`seatbelt.rs`); on Windows a restricted token and folder rights for each part **(guess: `NT SERVICE` accounts for each part, as today for `ragon-node-jobs`, may be simpler, but each is a second service and B2 wants one)**.
@@ -276,7 +276,7 @@ The program folders are those of [UPDATE_ROLLBACK §3](./DREAMFERENCE_RAGON_UPDA
 "Readable by the user" (A4) is read as: weights, node name and logs are readable; what holds other people's secrets or messages is not. The accounts, the forge and a bridge's messages are records of the service that belong to several people, so they are shown to each person through the door and not as files.
 
 - **S4.1.** Every folder MUST have the owner and the rights of these tables; a start with others repairs a folder of the service and refuses one that is a link or belongs to somebody else. Test: `tests/test_ragon_service_folders.py::test_each_folder_has_its_owner_and_rights`.
-- **S4.2.** A user of the machine MUST be able to read weights and logs without a password, and MUST be refused at `keys/`, `accounts/`, `parts/` and `models/private/`. Test: `tests/test_ragon_service_folders.py::test_a_user_reads_weights_and_logs_only`.
+- **S4.2.** A user of the machine MUST be able to read weights and logs without a password, and nothing in `keys/`, `accounts/`, `parts/` and `models/private/`. Test: `tests/test_ragon_service_folders.py::test_a_user_reads_weights_and_logs_only`.
 
 ### 4.2 Keys
 
@@ -289,7 +289,8 @@ The program folders are those of [UPDATE_ROLLBACK §3](./DREAMFERENCE_RAGON_UPDA
 | each part's secret (§5.7) | at every start; handed over by an inherited handle, for a container by a file in `run/`, which is in memory on Linux | loopback |
 | a bridge's and the forge's own keys | by that part | in its own folder |
 
-- **S4.3.** Keys MUST be readable by the service account only, MUST be made on the machine, and MUST NOT appear in a log, a status, a command line or an environment that another account can read. Test: `tests/test_ragon_service_folders.py::test_keys_are_closed_and_never_printed`.
+- **S4.3.** Keys MUST be made on the machine and be readable by the service account only. Test: `tests/test_ragon_service_folders.py::test_keys_are_made_here_and_closed`.
+- **S4.8.** A key MUST NOT appear in a log, a status, a command line or an environment that another account can read. Test: `tests/test_ragon_service_folders.py::test_keys_are_never_printed`.
 - **S4.4.** A part MUST get only the key it needs. Only the door and the stage of §13 read the node key; only the pairing step reads the authority. Test: `ragon-rs/supervisor/tests/service_parts.rs::a_part_gets_only_its_own_key`.
 
 A backup holds the keys sealed with the backup's passphrase, as the authority's key is today.
@@ -326,7 +327,7 @@ mDNS, the announcement of §5.4, is multicast on UDP 5353 and is the system's ow
 
 - **S5.1.** A scan of a node from another machine MUST find one open TCP port of Ragon, 443. Test: `tests/test_ragon_service_door.py::test_one_port_is_open_to_the_network`.
 - **S5.2.** Every path that works on `127.0.0.1:8000` today MUST work there after the move, with the same answers. Test: `tests/test_ragon_service_door.py::test_the_local_port_answers_as_before`.
-- **S5.3.** If another program has port 443, setup MUST stop and name the program. The door never takes another port by itself. Test: `tests/test_ragon_service_door.py::test_a_taken_port_is_named`.
+- **S5.3.** If another program has port 443, setup MUST stop and name the program. The door never takes another port by itself; an administrator may name one with an option, and the announcement carries it. Test: `tests/test_ragon_service_door.py::test_a_taken_port_is_named`.
 
 ### 5.2 What the door speaks
 
@@ -344,14 +345,15 @@ HTTPS with HTTP/2; HTTP/1.1 is accepted (C1). TLS 1.3, and 1.2 for programs of o
 | `/hooks/*` | bridges that are called from outside | the bridge's own signature check |
 | `/ragon/node/v1/*` | peers (§5.6) | a paired node's certificate |
 
-- **S5.4.** The door MUST offer HTTP/2 and HTTP/1.1 with the same answers, and MUST pass each piece of a stream on at once. Test: `tests/test_ragon_service_door.py::test_both_versions_stream_the_same_answer`.
-- **S5.5.** A path that is not in the table MUST get 404 from the door and MUST NOT reach a part. Test: `tests/test_ragon_service_door.py::test_an_unknown_path_reaches_no_part`.
+- **S5.4.** The door MUST offer HTTP/2 and HTTP/1.1 with the same answers, and pass each piece of a stream on at once. Test: `tests/test_ragon_service_door.py::test_both_versions_stream_the_same_answer`.
+- **S5.5.** A path that is not in the table MUST get 404 from the door and reach no part. Test: `tests/test_ragon_service_door.py::test_an_unknown_path_reaches_no_part`.
 - **S5.6.** Before a request is known to be allowed, the door MUST limit what it costs: size of the head, number of open connections and streams for one address, and a time limit for the handshake. Test: `tests/test_ragon_service_door.py::test_a_stranger_cannot_use_up_the_door`.
 
 ### 5.3 Sign-in at the door
 
 Accounts are a part of the service. The door asks it, for every path (B12). The rules of [AUTH](./DREAMFERENCE_AUTH.md) and [ENTERPRISE_AUTH](./DREAMFERENCE_ENTERPRISE_AUTH.md) stay: who may sign in, roles and keys. That a request without a sign-in is served and counted until 1.0 (AUTH §10) stays for the local face on 8000 only; from the network the door asks everybody.
 
+- **S5.24.** A request from the network without a sign-in, a key or a peer's certificate MUST be refused, except for the sign-in page, the first step of pairing while it is open, and the bare answer that the door is there. Test: `tests/test_ragon_service_door.py::test_nobody_enters_from_the_network_without_a_sign_in`.
 - **S5.7.** The door MUST remove every identity header that comes from outside and set its own: the user, the role, or the peer. Test: `tests/test_ragon_service_door.py::test_an_identity_header_from_outside_is_removed`.
 - **S5.8.** A part MUST refuse a request that does not come from the door or the supervisor (§5.7). Test: `tests/test_ragon_service_door.py::test_a_part_refuses_everybody_but_the_door`.
 - **S5.9.** When accounts do not answer, the door MUST refuse with 503 and one sentence. It never lets a request through unchecked. Test: `tests/test_ragon_service_door.py::test_no_accounts_means_no_entry`.
@@ -363,7 +365,7 @@ A primary sends nothing about a user to a node (FRONTDOOR R17). A node knows its
 The service announces `_ragon-node._tcp` with the same keys as today: through Avahi on Linux, through the system's own responder on the Mac, by itself on Windows. On Linux it asks Avahi over D-Bus, as the cluster's name does today; the file in `/etc/avahi/services` goes, because it belongs to root. Clients browse as now.
 
 - **S5.10.** A node MUST be found by its node id, and no program may keep an address as the way to it. A remembered address may be tried first, and counts only when the certificate that answers names the node id. Test: `tests/test_ragon_service_discovery.py::test_a_node_with_a_new_address_is_found_by_id`.
-- **S5.11.** The announcement MUST be made only while the door answers, and MUST be withdrawn when the service stops. Test: `tests/test_ragon_service_discovery.py::test_a_stopped_service_is_not_announced`.
+- **S5.11.** The announcement MUST be made only while the door answers, and is withdrawn when the service stops. Test: `tests/test_ragon_service_discovery.py::test_a_stopped_service_is_not_announced`.
 
 Only primaries are shown to people (FRONTDOOR R11). The off switch, `--no-advertise`, stays. The announcement carries the port, 443, and no secret.
 
@@ -371,18 +373,19 @@ Only primaries are shown to people (FRONTDOOR R11). The off switch, `--no-advert
 
 One command on each machine and a short code (A11, B5). No remote login, no password of the other machine, no file to copy.
 
-1. On the primary, an admin opens pairing: `ragon-admin node add`, or the button in Admin. The primary shows a code of 8 digits. It lives for 10 minutes and for one use.
-2. On the new machine: `ragon-admin node join`, which setup also offers. It finds the primary, connects to its door and asks for the code. The person types it.
-3. The two services use the code in a key exchange that covers both sides' public keys (S13.21). The code itself is never sent. A machine in the middle has one try to guess it and learns nothing from listening.
-4. The new machine sends its node id and a certificate request. The primary signs the certificate. Both keep the other's certificate and node id. From now on they use mutual TLS (C4).
+1. On the new machine: `ragon-admin node request`, which setup also offers. The person picks the primary from the list or types its name. The machine connects to the primary's door and sends its node id, its public key and a certificate request.
+2. Both machines show the same code. It is computed from both public keys and a fresh random number of each side, and each side has to fix its number before it sees the other's (S13.21). A machine in the middle would show two different codes.
+3. An admin compares the two and approves on the primary: with `ragon-admin node approve`, on the Admin page, or in the messenger. Nothing is typed.
+4. The new machine asks once whether the primary has shown the same code. Without this yes it does not accept a primary (question Q8).
+5. The primary signs the certificate. Both keep the other's certificate and node id. From now on they use mutual TLS (C4).
 
-The admin's yes is that they open pairing and hand over the code; the new machine's yes is that somebody types it there. The stages of §13 pair by the same mechanism, which is built once (step E2). There the machine that is set up first shows the code.
+This is the owner's pairing of 2026-12-21 (FRONTDOOR R39): shown on both machines, compared, approved, nothing typed. New are three things: the code comes from the keys and is no longer a random text; the new machine asks too; and the last step, where the primary logs in to the node over SSH, goes. The other way of that decision, `ragon-admin node push`, installs Ragon over SSH on a machine that has nothing yet. It stays as an installer and ends in the same pairing; afterwards Ragon does not use SSH there either.
 
-Today's pairing (`node_pairing_v2`) has the request, a code that both screens show, the approval by an admin and the certificate. New are: the code is typed and proves the keys; and the last step, where the primary logs in to the node over SSH, goes.
+The stages of §13 pair by the same mechanism, which is built once (step E2).
 
 - **S5.12.** Pairing MUST work with SSH switched off on both machines. Test: `tests/test_ragon_service_pairing.py::test_two_machines_pair_without_ssh`.
-- **S5.13.** No certificate MUST be signed before the key exchange with the code has succeeded for exactly the two public keys that are then kept. Test: `tests/test_ragon_service_pairing.py::test_no_certificate_without_the_right_code`.
-- **S5.14.** Pairing MUST be closed unless an admin opened it, and one code at a time is open. Its end is S13.20: time, three wrong tries, or one use. Test: `tests/test_ragon_service_pairing.py::test_pairing_is_closed_until_an_admin_opens_it`.
+- **S5.13.** A certificate MUST NOT be signed before the admin has approved the request whose code comes from exactly the two public keys that are then kept. Test: `tests/test_ragon_service_pairing.py::test_a_machine_in_the_middle_changes_the_code`.
+- **S5.14.** A request MUST end after 10 minutes, and at most five may wait at a time, as today. Test: `tests/test_ragon_service_pairing.py::test_an_old_request_is_dead`.
 - **S5.15.** `ragon-admin node remove` MUST take the certificate back at once: the next request of that peer is refused, also on an open connection. Test: `tests/test_ragon_service_pairing.py::test_a_removed_peer_is_refused_at_once`.
 - **S5.16.** Nodes that were paired over SSH MUST be moved to this pairing by the update without a new code, over the old pairing and once; then their key line in `authorized_keys` is removed on both. Test: `tests/test_ragon_service_pairing.py::test_an_ssh_pairing_moves_over_once`.
 
@@ -421,7 +424,7 @@ Parts listen on loopback and speak HTTP, as today (C5). On all three systems any
 2. **Programs of others** that cannot check it (web search, the forge, the speech server, the engine where it lacks this) do not listen on an open port: on Linux and the Mac they listen on a socket file in `run/`, which only the account can open, or, in a container, on a port that is published nowhere and that a small forwarder of ours, which checks the secret, stands in front of. On Windows that forwarder and a firewall rule for the program do it **(guess: whether the Windows firewall filters loopback has to be measured; `confine.rs` says today that it does not)**.
 
 - **S5.21.** A program of another account that calls a part's port directly MUST get no answer from the part. Test: `tests/test_ragon_service_loopback.py::test_another_account_gets_nothing_from_a_part`.
-- **S5.22.** The local face on 8000 is the only loopback port that is meant for users, and it MUST apply the sign-in rules of the door. Test: `tests/test_ragon_service_loopback.py::test_the_local_face_has_the_doors_rules`.
+- **S5.22.** The local face on 8000 is the only loopback port that is meant for users. It MUST check every key and sign-in it is given as the door does; only a request without one is served, until 1.0 (§5.3). Test: `tests/test_ragon_service_loopback.py::test_the_local_face_checks_what_it_is_given`.
 
 ### 5.8 Copying a model
 
@@ -459,13 +462,14 @@ A job is work on somebody's files, so it is never the service's (B9). Every job 
 
 | The job comes from | It runs as |
 |---|---|
-| a peer (`node run` on another node) | the account that was named on this machine at pairing; by default the account of the person who ran the pairing command here |
+| a peer (`node run` on another node) | the account that was named on this machine at pairing; by default the account of the person who approved the pairing here, or who ran the request here |
 | a person with a Ragon account, from a web page, a phone, an automation or Night Shift | the account of the machine that is bound to that Ragon account |
 | the owner's Ragon account on a node with one user | the account that set the node up |
 | a further Ragon account | its own account `ragon-acct-<id>`, as [AUTH §14.6](./DREAMFERENCE_AUTH.md) makes it today; it has no password and nobody signs in with it |
 
 - **S6.1.** A job without a named account MUST be refused. It never falls back to the service account, to root or to another user. Test: `tests/test_ragon_service_jobs.py::test_a_job_without_an_account_is_refused`.
-- **S6.2.** The binding of a Ragon account or a peer to an account of the machine MUST be made by an administrator with the password, and MUST NOT name root, SYSTEM or the service account. Test: `tests/test_ragon_service_jobs.py::test_only_an_administrator_binds_an_account`.
+- **S6.2.** Only an administrator with the password MUST be able to bind a Ragon account or a peer to an account of the machine. Test: `tests/test_ragon_service_jobs.py::test_only_an_administrator_binds_an_account`.
+- **S6.12.** A binding to root, SYSTEM or the service account MUST be refused. Test: `tests/test_ragon_service_jobs.py::test_a_binding_never_names_root_or_the_service`.
 
 ### 6.2 How a service without rights starts something as a user
 
@@ -488,7 +492,8 @@ The program behind the door is `ragon job-run`, part of the release and owned by
 
 - **S6.5.** Every job MUST have a memory cap, a time limit and a limit of processes; one without them is refused. The caps are in force from outside the job: on Linux in the unit (`MemoryMax`, `RuntimeMaxSec`, `TasksMax`), on the Mac by `ragon job-run`, which measures the job's memory each second as today, on Windows by a job object. Test: `tests/test_ragon_service_jobs.py::test_a_job_over_its_cap_ends`.
 - **S6.6.** Every job MUST run in the sandbox of today: bubblewrap, Seatbelt or the Windows sandbox; the home hidden except for the job's own folder, no GPU, and no network when the air gap is on. Test: `tests/test_ragon_service_jobs.py::test_a_job_sees_only_its_folder`.
-- **S6.7.** A job MUST go on when the connection of the sender ends, and MUST end when the service's stop, its limit or a cancel says so. Test: `tests/test_ragon_service_jobs.py::test_a_job_outlives_its_sender`.
+- **S6.7.** A job MUST go on when the connection of the sender ends. Test: `tests/test_ragon_service_jobs.py::test_a_job_outlives_its_sender`.
+- **S6.13.** A job MUST end at its limit, at a cancel and at the service's stop. Test: `tests/test_ragon_service_jobs.py::test_a_job_ends_at_limit_cancel_and_stop`.
 - **S6.8.** A peer or a user MUST see, read and cancel only their own jobs. The record carries the peer's or the user's id, set by the door. Test: `tests/test_ragon_service_jobs.py::test_a_peer_sees_only_its_own_jobs`. (Today every paired key sees every job, [RAGON_NODE §11](./DREAMFERENCE_RAGON_NODE.md); this closes it.)
 
 An agent of a person who works at the web page is started through the same job door. It is that user's own agent server and is sandboxed as `ragon` sandboxes its commands today, not as a node job: the person works on their own files.
@@ -509,7 +514,7 @@ The clock is in the supervisor (B13). At the set time it goes through the queue 
 
 Web search, image search with its helper, and speech-to-text are parts (B3). On Linux they are the containers of today, on the Mac and Windows the programs of today, with §2.4 and §5.7. The three LaunchDaemons of the Mac become children and their definitions go.
 
-- **S7.1.** The sidecars MUST listen on loopback only, on a node as well, and MUST be reached from other machines through the door. Test: `tests/test_ragon_service_sidecars.py::test_no_sidecar_is_on_the_network`.
+- **S7.1.** The sidecars MUST listen on loopback only, on a node as well, and be reached from other machines through the door. Test: `tests/test_ragon_service_sidecars.py::test_no_sidecar_is_on_the_network`.
 - **S7.2.** A client's `ragon-search` MUST use the door with its sign-in. Test: `tests/test_ragon_service_sidecars.py::test_a_client_searches_through_the_door`.
 
 ### 7.2 Messenger bridges
@@ -567,7 +572,8 @@ It opens one port to your network: 443.
 You need your administrator password once.
 ```
 
-- **S8.1.** Setup MUST ask for the administrator's password once at most, and MUST NOT keep, log or pass it on. Test: `tests/test_ragon_service_setup.py::test_one_password_and_it_is_not_kept`.
+- **S8.1.** Setup MUST ask for the administrator's password once at most. Test: `tests/test_ragon_service_setup.py::test_setup_asks_for_one_password`.
+- **S8.18.** Setup MUST NOT keep, log or pass on the password. Test: `tests/test_ragon_service_setup.py::test_the_password_is_not_kept`.
 - **S8.2.** Setup MUST write a record of each thing before it makes it, as the Mac's install record does today, on all three systems. Test: `tests/test_ragon_service_setup.py::test_everything_made_is_in_the_record`.
 - **S8.3.** A setup that fails or is stopped MUST leave the machine as it was, or finish when it is run again. Test: `tests/test_ragon_service_setup.py::test_a_stopped_setup_leaves_nothing_or_goes_on`.
 
@@ -688,7 +694,8 @@ The Mac and Windows nodes already have the shape that the owner chose. Linux is 
 - **S10.3.** It MUST listen on loopback only. The door (§5) gives the network its answers, and clients on the machine keep port 8000 with the same API (A15, B4). This ends the `0.0.0.0` of the Mac and Windows engine lines. Test: `tests/test_ragon_service_model_server.py::test_the_engine_listens_on_loopback_only`.
 - **S10.4.** The engine arguments MUST be those that the registry gives for the model and the machine. The move changes who starts the engine, not how it answers. Test: `tests/test_ragon_service_model_server.py::test_the_service_launch_equals_the_registry_launch`.
 - **S10.5.** The child MUST report one of `waiting` (with the reason), `starting`, `serving`, `stopping`, `stopped` and `failed` (with the reason) to the one status. `serving` needs an answer of `/v1/models` that names the expected model; an open port is not enough. Test: `ragon-rs/supervisor/src/model_child.rs::serving_needs_the_expected_model`.
-- **S10.6.** After an unexpected end the supervisor MUST start it again with a growing wait. After 3 memory kills in a row, each within 30 minutes of a start, it MUST leave the server `failed` and name the way out. This is today's Windows rule (`host_watch.rs`, `MAX_KILLS`, `KILL_WINDOW`), now for all three systems. Test: `ragon-rs/supervisor/src/model_child.rs::three_quick_memory_kills_end_the_restarts`.
+- **S10.6.** After an unexpected end the supervisor MUST start it again with a growing wait. Test: `ragon-rs/supervisor/src/model_child.rs::an_unexpected_end_is_followed_by_a_growing_wait`.
+- **S10.18.** After 3 memory kills in a row, each within 30 minutes of a start, the supervisor MUST leave the server `failed` and name the way out. This is today's Windows rule (`host_watch.rs`, `MAX_KILLS`, `KILL_WINDOW`), now for all three systems. Test: `ragon-rs/supervisor/src/model_child.rs::three_quick_memory_kills_end_the_restarts`.
 - **S10.7.** A stop MUST let running answers finish for at most 30 seconds, then end the engine, and report `stopped` only when the process is gone and its memory is free. Test: `ragon-rs/supervisor/src/model_child.rs::stopped_means_gone_and_memory_free`.
 - **S10.8.** When the supervisor dies, the engine MUST die with it, so that no engine runs unwatched. Mac: `macos_guard.rs`, as today. Windows: the Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` [D1], as today. Linux: the part unit is bound to the service's unit with `BindsTo=` and `After=`. Test: `tests/test_ragon_service_model_server.py::test_the_engine_ends_with_the_supervisor`.
 - **S10.9.** Every account of the machine can open a loopback port, and the owner wants the inner ports for the service only (C5). So the engine MUST refuse a request without the key that the supervisor makes anew at each start and gives to the door and the engine through files that only the service account reads. Test: `tests/test_ragon_service_model_server.py::test_another_account_gets_nothing_from_the_engine_port`.
@@ -698,7 +705,7 @@ The Mac and Windows nodes already have the shape that the owner chose. Linux is 
 Membership in the `docker` group is root: Docker says the group "grants root-level privileges to the user" [D2], and that whoever controls the daemon can mount any host folder into a container [D3]. The service account may not have that (A8). S2.9 closes the socket to it, and S2.10 lets it start, stop and restart the part units only. Besides:
 
 - **S10.11.** The container MUST be started by one root-owned unit, `ragon-part-model.service`, whose text is fixed at install. It runs one root-owned launcher, `/usr/local/lib/ragon/bin/ragon-part-run model`. Test: `tests/test_ragon_service_linux_container.py::test_the_part_unit_is_the_fixed_text_and_only_root_can_write_it`.
-- **S10.12.** The launcher MUST take only names from the service: a model, a recipe and a set of weights, each of which has to be in the root-owned release list. It MUST build the whole `docker run` line itself. An unknown name, a path, an image, a mount or a free argument is refused before Docker is called. Test: `tests/test_ragon_service_linux_container.py::test_the_launcher_refuses_everything_but_listed_names`.
+- **S10.12.** The launcher MUST take only names from the service: a model, a recipe and a set of weights, each of which has to be in the root-owned release list. It builds the whole `docker run` line itself. An unknown name, a path, an image, a mount or a free argument is refused before Docker is called. Test: `tests/test_ragon_service_linux_container.py::test_the_launcher_refuses_everything_but_listed_names`.
 - **S10.14.** The container MUST run with `--user` set to the account's numbers, all capabilities dropped and `no-new-privileges`, with `<records>/models` mounted read-only and `<records>/parts/model` writable. No folder of a person is mounted. Test: `tests/test_ragon_service_linux_container.py::test_the_container_line_has_no_home_no_root_and_read_only_weights`.
 - **S10.15.** The image MUST be named by digest from the release list. Test: `tests/test_ragon_service_linux_container.py::test_the_image_is_pinned_by_digest`.
 - **S10.16.** NVIDIA devices MUST be given to the container by CDI. NVIDIA documents that a container whose cgroups systemd manages can lose its GPUs at a `systemctl daemon-reload`, and names CDI as a way to prevent it [D5]. Every install and update of the service reloads units, so today's `--gpus all` would break a running server. Test: `tests/test_ragon_service_linux_container.py::test_the_gpu_is_passed_by_cdi`.
@@ -742,7 +749,8 @@ So the supervisor holds a **ledger**, and each system enforces the part of it th
 - **S11.4.** Starts MUST take turns through the ledger: two children never load on the same free memory. Test: `ragon-rs/supervisor/src/ledger.rs::two_starts_never_count_the_same_memory`.
 - **S11.5.** At most one **large** child (the model server or an advisor stage) MUST run on a machine. A machine that holds a stage starts no model server and none of the parts that [advisor.md](../docs/dev/advisor.md) excludes there. Test: `ragon-rs/supervisor/src/ledger.rs::a_stage_and_a_model_server_never_run_together`.
 - **S11.6.** Node jobs and Night Shift work run as a person (§6) but MUST draw their cap from the same ledger. Test: `ragon-rs/supervisor/src/ledger.rs::a_job_draws_its_cap_from_the_ledger`.
-- **S11.7.** The service cannot stop a person's own programs, such as the code index, which `server start` stops today. So it MUST publish `<records>/run/memory.json`, readable by everyone, with `loading`, the free budget and a time, and the indexers MUST pause while it says `loading` or shows no room. Test: `tests/test_ragon_service_memory.py::test_the_indexers_pause_while_the_service_loads`.
+- **S11.7.** The service cannot stop a person's own programs, such as the code index, which `server start` stops today. So it MUST publish `<records>/run/memory.json`, readable by everyone, with `loading`, the free budget and a time. Test: `tests/test_ragon_service_memory.py::test_the_service_publishes_its_memory_state`.
+- **S11.16.** The indexers MUST pause while `memory.json` says `loading` or shows no room. Test: `tests/test_ragon_service_memory.py::test_the_indexers_pause_while_the_service_loads`.
 - **S11.8.** On a machine with a separate graphics card there MUST be a second ledger for the card's memory, with the two rules named D1 and D2 in [RAGON_RTX_NODES](./DREAMFERENCE_RAGON_RTX_NODES.md) §5.2 (its numbering, not this list of sources). On an AMD machine the memory that the firmware set aside is its own line and is never counted as host memory. Test: `ragon-rs/supervisor/src/ledger.rs::card_memory_and_host_memory_are_two_budgets`.
 
 ### 11.3 What each system enforces
@@ -756,9 +764,9 @@ So the supervisor holds a **ledger**, and each system enforces the part of it th
 - **S11.10.** Both layers MUST stay on every system: a check that refuses before a load, and a watch that ends the engine during one (the host-safety rule of AGENTS.md). Test: `tests/test_ragon_service_memory.py::test_both_layers_run_on_every_system`.
 - **S11.11.** A large child MUST NOT start unless the watch already runs and has read a value. Test: `ragon-rs/supervisor/src/ledger.rs::no_watch_no_load`.
 - **S11.12.** On a trip the watch MUST end one child: the one that is loading; else the one that is over its claim; else the large one. It never ends a process that it did not start. Test: `ragon-rs/supervisor/src/watch.rs::a_trip_ends_one_child_in_the_fixed_order`.
-- **S11.13.** On Linux the watch MUST hold, from the start of the container, a process file descriptor of the container's first process, checked against the container's full id in the cgroup name, and a trip MUST send `SIGKILL` through it. The engine runs as the same account, so this needs no root and no Docker. When the first process of a PID namespace ends, the kernel kills all the others [D12], and the descriptor cannot come to mean another process [D13]. This keeps the rule of `psi_watchdog.py`: never a signal to a number from a list, never a container by its name. Stopping the part unit comes second. Test: `ragon-rs/supervisor/src/watch.rs::the_kill_goes_through_the_held_descriptor`.
-- **S11.14.** The supervisor MUST be the last to be ended and MUST allocate nothing on the kill path: `OOMScoreAdjust=-900` on Linux, memory locked at start where the system allows it. Test: `ragon-rs/supervisor/src/watch.rs::the_kill_path_allocates_nothing`.
-- **S11.15.** Setup applies the host settings once, as root (today's `ragon-admin host setup`). The supervisor MUST only read them, and with an unsafe one it MUST leave the server `waiting` with the one command that repairs it. Test: `tests/test_ragon_service_memory.py::test_an_unsafe_host_leaves_the_server_waiting_with_the_command`.
+- **S11.13.** On Linux the watch MUST hold, from the start of the container, a process file descriptor of the container's first process, checked against the container's full id in the cgroup name, and send `SIGKILL` through it on a trip. The engine runs as the same account, so this needs no root and no Docker. When the first process of a PID namespace ends, the kernel kills all the others [D12], and the descriptor cannot come to mean another process [D13]. This keeps the rule of `psi_watchdog.py`: never a signal to a number from a list, never a container by its name. Stopping the part unit comes second. Test: `ragon-rs/supervisor/src/watch.rs::the_kill_goes_through_the_held_descriptor`.
+- **S11.14.** The supervisor MUST be the last to be ended and allocate nothing on the kill path: `OOMScoreAdjust=-900` on Linux, memory locked at start where the system allows it. Test: `ragon-rs/supervisor/src/watch.rs::the_kill_path_allocates_nothing`.
+- **S11.15.** Setup applies the host settings once, as root (today's `ragon-admin host setup`). The supervisor MUST only read them, and with an unsafe one leave the server `waiting` with the one command that repairs it. Test: `tests/test_ragon_service_memory.py::test_an_unsafe_host_leaves_the_server_waiting_with_the_command`.
 
 That Docker's default AppArmor profile lets an ordinary process of the same account signal the container is a **guess**, measured in step E7. If it does not, S11.13 falls back to `cgroup.kill`, which kills a cgroup with everything that starts in it meanwhile [D14], opened by the root launcher and handed over as an open file.
 
@@ -776,7 +784,8 @@ That Docker's default AppArmor profile lets an ordinary process of the same acco
 
 - **S11.20.** After a restart with nobody signed in, a client on another machine MUST get an answer of the model on each of the three systems, within 180 s of the start of the system for the default model. 180 s is the limit of G1 in MAC_NODE §8, used here for all three. Test: `tests/test_ragon_service_boot.py::test_the_run_script_refuses_a_console_user`, and the run on machines of step E9.
 - **S11.21.** A step MUST NOT wait for a person, a desktop, a user's keychain or a file in a home. Test: `tests/test_ragon_service_boot.py::test_no_start_step_needs_a_home_or_a_session`.
-- **S11.22.** On Linux the service MUST name its folders with `RequiresMountsFor=`, which adds the needed mounts as requirements and orders the unit after them [D16]. The part unit MUST come after `docker.service`, and the supervisor MUST NOT, so that a broken Docker still leaves a door and a status. Test: `tests/test_ragon_service_boot.py::test_the_unit_waits_for_its_disk_and_not_for_docker`.
+- **S11.22.** On Linux the service MUST name its folders with `RequiresMountsFor=`, which adds the needed mounts as requirements and orders the unit after them [D16]. Test: `tests/test_ragon_service_boot.py::test_the_unit_waits_for_its_disk`.
+- **S11.26.** On Linux only the part units MUST come after `docker.service`, and not the supervisor, so that a broken Docker still leaves a door and a status. Test: `tests/test_ragon_service_boot.py::test_the_supervisor_does_not_wait_for_docker`.
 - **S11.23.** A step that fails MUST be tried again with a growing wait of at most 60 s. The door stays open meanwhile. Test: `ragon-rs/supervisor/src/boot.rs::a_failed_step_is_tried_again_and_the_door_stays_open`.
 - **S11.24.** The small children MUST still start when the large one is `waiting` or `failed`. Test: `ragon-rs/supervisor/src/boot.rs::small_children_start_without_a_model`.
 
@@ -825,7 +834,7 @@ The old server keeps running until the new files have passed. Then it stops, the
 
 Section 5 has the transport (C6). The engine's part:
 
-- **S12.20.** A manifest MUST list each file's chunks of 64 MiB with their SHA-256, and the hash of the manifest MUST be in the signed release list or come from the paired primary. Test: `tests/test_ragon_service_model_sync.py::test_a_manifest_that_nobody_vouches_for_is_refused`.
+- **S12.20.** A manifest MUST list each file's chunks of 64 MiB with their SHA-256, and the hash of the manifest has to be in the signed release list or come from the paired primary. Test: `tests/test_ragon_service_model_sync.py::test_a_manifest_that_nobody_vouches_for_is_refused`.
 - **S12.21.** A receiver MUST ask only for the chunks it lacks, check each before it counts, keep them over a restart, and check the whole file at the end. Test: `tests/test_ragon_service_model_sync.py::test_a_cut_sync_fetches_only_the_missing_chunks`.
 - **S12.22.** An advisor stage's files have holes. The holes MUST be described in the manifest, not sent, and be holes again at the receiver. Test: `tests/test_ragon_service_model_sync.py::test_holes_are_described_and_not_sent`.
 - **S12.23.** A sync MUST yield: one at a time, and slower while the node answers a request. Test: `tests/test_ragon_service_model_sync.py::test_a_sync_yields_to_answers`.
@@ -871,7 +880,8 @@ Over the whole run on 26.7.3 the hidden account had 1000 good connections and 7 
 
 - **S13.1.** The stage MUST run under the hidden service account, with a number from 401 to 499 as the installer gives it, never under a person's account and never as root. Setup refuses to write a job with any other account. Test: `tests/test_ragon_service_mac_stage.py::test_the_stage_job_names_the_hidden_account`.
 - **S13.2.** Nothing of Ragon may work around macOS's question. It MUST NOT write the settings `AllowedEthernetLocalNetworkAddresses` or `AllowedWiFiLocalNetworkAddresses`, which switch the protection off for every program [D20], nor touch the permission database, nor install a profile. If a later macOS asks for the service, setup says so, status names it, and a person answers. Test: `tests/test_ragon_service_mac_stage.py::test_nothing_writes_local_network_settings`.
-- **S13.3.** Each start MUST try to reach the next Mac before it loads the weights, and status MUST tell three cases apart: "waiting for the network" (the boot job started 8 s before the network in [M4]), "macOS refuses this Mac's service the local network" (`No route to host` for a neighbour that is announced), and "the next Mac does not answer". None of them ends the process. Test: `tests/test_ragon_service_mac_stage.py::test_the_three_reasons_for_no_neighbour_are_told_apart`.
+- **S13.3.** Status MUST tell three cases apart: "waiting for the network" (the boot job started 8 s before the network in [M4]), "macOS refuses this Mac's service the local network" (`No route to host` for a neighbour that is announced), and "the next Mac does not answer". None of them ends the process. Test: `tests/test_ragon_service_mac_stage.py::test_the_three_reasons_for_no_neighbour_are_told_apart`.
+- **S13.4.** Each start MUST try to reach the next Mac before it loads the weights. Test: `tests/test_ragon_service_mac_stage.py::test_the_neighbour_is_tried_before_the_load`.
 
 ### 13.3 The stage as a child
 
@@ -887,21 +897,21 @@ Over the whole run on 26.7.3 the hidden account had 1000 good connections and 7 
 
 `ragon-admin advisor setup --machines A B C`, on the last stage's Mac first (A11). Each run asks for the administrator password once and needs no Remote Login on any Mac.
 
-1. On C, setup checks memory, disk, versions and signing sums, gets the weights of its stage (S12), switches the role, and shows a code.
-2. On B, setup finds C by its announcement, asks for the code that C shows, and the services of B and C pair. Then it measures the link, starts its stage and shows a code of its own.
-3. On A, setup does the same with B. It ends with exit 0 only when the whole chain has answered one short question.
+1. On C, setup checks memory, disk, versions and signing sums, gets the weights of its stage (§12), switches the role, starts its stage and waits for its neighbour.
+2. On B, setup finds C by its announcement. B and C show the same code, and the person says yes on both. Then B measures the link, starts its stage and waits for its own neighbour.
+3. On A, setup does the same with B. C's command ends when B is paired, and B's when A is; the one on A ends with exit 0 only when the whole chain has answered one short question.
 
 A stage knows only its neighbours, so two codes are enough.
 
-- **S13.20.** The code MUST have 8 digits, be made by the system's random source, end after 10 minutes, after 3 wrong tries or after one use, and be shown only on the terminal of the Mac that made it: never in a log, a list of processes or an announcement. Test: `tests/test_ragon_service_pairing_code.py::test_the_code_ends_after_time_tries_or_use`.
-- **S13.21.** The code MUST be used in a password-authenticated key exchange with key confirmation (SPAKE2, RFC 9382 [D21]) that covers both sides' long-term public keys. So somebody who listens cannot try codes afterwards, and somebody in the middle gets one try for each code. The code is never sent. Test: `tests/test_ragon_service_pairing_code.py::test_a_middle_machine_gets_one_try_and_learns_nothing`.
+- **S13.20.** The code MUST have 8 digits, end with its request (S5.14), and be shown only on the screens of the two machines and to the admins who may approve: never in a log, a list of processes or an announcement. Test: `tests/test_ragon_service_pairing_code.py::test_the_code_ends_with_its_request_and_is_in_no_log`.
+- **S13.21.** The code MUST be computed from both sides' long-term public keys and a random number of each side, with the beginning side sending a hash of its number first. ZRTP uses this order: it "constrains the attacker to only one guess" [D21], so a machine in the middle cannot search for keys that give the same code. Test: `tests/test_ragon_service_pairing_code.py::test_a_machine_in_the_middle_gets_one_guess`.
 - **S13.22.** Each side MUST then pin the other's Ed25519 key in `<records>/keys/`, readable by the service account only (A9). From then on every connection is TLS 1.3 with both sides' keys checked (C4). Test: `tests/test_ragon_service_pairing_code.py::test_only_the_service_account_reads_the_link_keys`.
 - **S13.23.** A setup that fails or is cut off MUST leave the Mac as it was: role, keys and the model server. Finished weight files stay. Test: `tests/test_ragon_service_mac_stage.py::test_a_cut_setup_puts_role_keys_and_server_back`.
 - **S13.24.** `ragon-admin advisor remove` MUST delete the role and the link keys and start the model server again; `--purge` also deletes the stage's weights. A Mac whose neighbour was removed says so in status. The comparison of §8 proves that nothing else is left. Test: `tests/test_ragon_service_mac_stage.py::test_remove_leaves_the_mac_as_before`.
 - **S13.25.** Setup MUST find an earlier setup in a home, with or without the relay, and take it over: weights by §12, new keys, and the relay's job and files removed. Test: `tests/test_ragon_service_mac_stage.py::test_an_earlier_setup_is_taken_over_and_its_relay_removed`.
 - **S13.26.** Two setups at once MUST take turns, and a second one says which runs. Test: `tests/test_ragon_service_mac_stage.py::test_two_setups_take_turns`.
 
-Pairing by code is the mechanism of §5.5. The advisor is its first user, so step E2 builds it once for both. That a library for it exists which is written for RFC 9382 and has been reviewed is a **guess**; choosing one is the first thing E2 does, and its review is one for security.
+Pairing by code is the mechanism of §5.5. The advisor is its first user, so step E2 builds it once for both. It needs a hash and a random number and no new library; its review is one for security.
 
 ### 13.5 The link: chosen by measurement, measured again at every start
 
@@ -926,12 +936,15 @@ Pairing by code is the mechanism of §5.5. The advisor is its first user, so ste
 This is the data path of anything that is split over machines (C3): the three Macs, the pairs of DGX Sparks and of Windows nodes.
 
 - **S13.50.** A frame MUST be a small FlatBuffers header and then the raw tensor bytes. The header holds: protocol version, kind, session, epoch, sequence, step, request id, deadline, and for each tensor its type, shape and byte count. FlatBuffers reads such a header without unpacking it [D22]. This replaces the fixed `GLMS` structure (`stage_hello.py`, `HEADER`). Test: `tests/test_ragon_service_engine_link.py::test_both_languages_read_the_same_recorded_frames`.
-- **S13.51.** Before any field is used the header MUST pass its size limit (16 KiB) and the FlatBuffers verifier, and each byte count MUST equal shape times type and stay below the limit agreed at the start. Anything else ends the connection. Test: `tests/test_ragon_service_engine_link.py::test_a_wrong_header_ends_the_connection_before_any_use`.
+- **S13.51.** Before any field is used the header MUST pass its size limit (16 KiB) and the FlatBuffers verifier, and each byte count has to equal shape times type and stay below the limit agreed at the start. Anything else ends the connection. Test: `tests/test_ragon_service_engine_link.py::test_a_wrong_header_ends_the_connection_before_any_use`.
 - **S13.52.** Tensor bytes MUST be received straight into the buffer that the engine computes from, with no further copy by our code. TLS still reads every byte once to decrypt it; "zero-copy" (C3) means no parsing and no copy beside that. Test: `tests/test_ragon_service_engine_link.py::test_tensor_bytes_are_received_in_place`.
 - **S13.53.** Several TLS connections MAY carry one link where a measurement at setup shows a gain. They MUST have one epoch: when one is lost, the epoch ends. Test: `tests/test_ragon_service_engine_link.py::test_one_lost_stream_ends_the_epoch`.
 - **S13.54.** Stages of different protocol versions MUST refuse each other by name and compute nothing. Test: `tests/test_ragon_service_engine_link.py::test_other_versions_are_refused_by_name`.
-- **S13.55.** With the front port there, the link MUST enter by port 443, chosen by ALPN `ragon-engine/1` (ALPN lets several protocols share one port [D23]). The door looks at the first message without taking it from the connection and hands the untouched connection to the stage; the stage does the TLS itself and checks the pinned key. So the door is not in the path of the data. Port 7611 and the second advisor port 18930 are then closed. Test: `tests/test_ragon_service_engine_link.py::test_the_link_enters_by_the_front_port_only`.
-- **S13.56.** A question MUST have a deadline, and a cancel MUST reach every stage. No step of an answer is ever repeated by itself; a whole question may be, with the same request id (C7). Test: `tests/test_ragon_service_engine_link.py::test_a_cancel_reaches_every_stage`.
+- **S13.55.** With the front port there, the link MUST enter by port 443 only, chosen by ALPN `ragon-engine/1` (ALPN lets several protocols share one port [D23]), and nothing of a connection is used before the pinned key is checked. Ports 7611 and 18930 are then closed. Test: `tests/test_ragon_service_engine_link.py::test_the_link_enters_by_the_front_port_only`.
+
+  How: the door looks at the first message without taking it from the connection and hands the untouched connection to the stage, which does the TLS itself. So the door is not in the path of the data. **(guess on all three systems, Windows above all; step E10 measures it. If it fails, the door passes the bytes on, and Q4 applies.)**
+
+- **S13.56.** A question MUST have a deadline and be cancellable at every stage. No step of an answer is ever repeated by itself; a whole question may be, with the same request id (C7). Test: `tests/test_ragon_service_engine_link.py::test_a_cancel_reaches_every_stage`.
 
 ### 13.8 RDMA for a pair of DGX Sparks
 
@@ -948,7 +961,7 @@ RDMA works between two cabled DGX Sparks, with far less throughput than the port
 
 ## 14. What each existing rule becomes
 
-These are the rules in force today that the service changes. A text changes **with the step that builds it**, never before: until then the old rule holds. The first column is a quotation of the file as it is on the base of this document. The step is that of §16.
+These are the rules in force today that the service changes. A text changes **with the step that builds it**, never before: until then the old rule holds. Words in quotation marks are the file's own on the base of this document (`661ef090`). The step is that of §16.
 
 Found with `rg -n -i "forced command|over SSH|SSH pairing|:2222|:3200|enable-linger|lingering|user unit|LaunchDaemon|trusted" AGENTS.md SECURITY.md docs specs`. A place that only tells what was measured or built in the past stays.
 
@@ -969,7 +982,7 @@ Found with `rg -n -i "forced command|over SSH|SSH pairing|:2222|:3200|enable-lin
 |---|---|---|---|---|
 | 7 | ORGANISATION | "a second node is managed through one forced SSH command, never an open port" | "a second node is managed through its front port by a paired peer" | N4 |
 | 8 | SINGLE_ENDPOINT | "managing and using a second node goes over SSH, never an open port" | the jobs, pairing and model sync go through the front port of the named node (§5.6). They still do not go by way of the primary's address | N4, N5, E12 |
-| 9 | RAGON_NODE §4 | the table "What leaves loopback on the node" | only 443 leaves loopback (§5.1); `--no-web` closes the pages at the door | N2, N3 |
+| 9 | RAGON_NODE §4 | "What leaves loopback on the node", the table | only 443 leaves loopback (§5.1); `--no-web` closes the pages at the door | N2, N3 |
 | 10 | RAGON_NODE §5.2 | "The node side: a static Avahi service file" | the service announces itself (§5.4); the file goes | N2 |
 | 11 | RAGON_NODE §5.4 | "Rejected: a front-door proxy" | reversed by the owner (B4); the reasons against it are kept as failure cases: S2.3, S2.5, S8.8 | N2 |
 | 12 | RAGON_NODE §13.1 | "The transport is SSH, not the open node API." | the transport is the front port with mutual TLS. The reason against an unauthenticated address stays and is S5.17 | N4 |
@@ -996,20 +1009,25 @@ Found with `rg -n -i "forced command|over SSH|SSH pairing|:2222|:3200|enable-lin
 | 33 | BRIDGES_ON_PRIMARY | "`ragon-signal.service` and `ragon-signal@<name>.service` (system units), `ragon-chat.service` (user unit" | parts; the rule "primary only" stays | N7 |
 | 34 | RAGON_REMOTE_ACCESS | "kept up by the user unit `ragon-remote-tunnel.service`" | a part. The tunnel, the box and its accounts stay as they are | N9 |
 | 35 | RAGON_ADAPTERS | "over the same SSH forced command as the model" | with the model over the front port, into `models/private/` | E12 |
-| 36 | RAGON_NIGHT_SHIFT | the user's timer | the service's clock (§6.4) | N6 |
-| 37 | AUTH §10 | requests without a credential are served until 1.0 | stays on loopback as it is; from the network the door asks everybody (B12) | N2 |
+| 36 | RAGON_NIGHT_SHIFT | "`night enable` writes it on a `# Night Shift window:` line of the timer unit"; the user's timer | the service's clock (§6.4) | N6 |
+| 37 | AUTH §10, MAC_NODE §7 | "a request with no credential is served and counted until 1.0" | stays on the local face; from the network the door asks everybody (B12); question Q9 | N2 |
+| 38 | FRONTDOOR R39 | "A node is added by the pairing decided on 2026-12-21." | stays. The code comes from the keys, the new machine asks too, and the login over SSH at the end goes (§5.5) | N4 |
+| 39 | PRIMARY_WATCHDOG W10 | "The only new fleet verb across these specs is `monitor-restart <service-key>`" | `POST parts/<id>/restart` (§5.6), for the same parts and never the model | N4 |
+| 40 | NODE_HEALTH §2 | "invokes only the named user units in the provisioned node service account's systemd manager" | asks the supervisor to restart a named part; there are no user units | N4 |
+| 41 | RAGON_SWE_BENCH | "The gate has the engine's policy (`unless-stopped`), so the two come back together." | both are parts with the restart policy `no`; the supervisor starts them at boot (S10.17) | E7 |
+| 42 | RAGON_NODE_SIDECARS | "pushes over SSH, `/forge/` through `ragon web`" | pushes over HTTPS at the door; every sidecar is a part (§7.1, §7.3) | N3, N8 |
 
 ### 14.3 Rules about the model server and the weights
 
 | # | Old text, file | New text | Step |
 |---|---|---|---|
-| 38 | The kill paths root's `cgroup.kill`, Docker's socket, the `docker` command (`docs/dev/host-safety.md`) | The held process descriptor first, then the part unit's stop (S11.13) | E7 |
-| 39 | `server start` stops the code index's scopes before its pre-flight (`docs/dev/host-safety.md`) | The indexers pause by themselves on `memory.json` (S11.7) | E4 |
-| 40 | The Mac's engine listens on every interface (`docs/dev/node.md`, MAC_NODE §7) | Loopback only; the door answers the network (S10.3) | E6 |
-| 41 | "The link between them is always encrypted" (`docs/dev/advisor.md`) | Always, except on a direct cable between two DGX Sparks (S13.61, Q2) | E11 |
-| 42 | Two Windows nodes: the advisor's own service, account and firewall rule for port 7611, started by hand (`docs/dev/advisor.md`) | The stage is a child of `ragon-node` and starts at boot (S13.12); the three go | E10 |
-| 43 | Half 0's second port 18930 (`docs/dev/advisor.md`) | The front port (S13.55) | E10 |
-| 44 | Weights in the person's Hugging Face cache (DOCKER §2) | `models/` of the service, moved once (§12) | E5 |
+| 43 | "a `1` written to `cgroup.kill` of the container's own cgroup", then Docker's socket, then the `docker` command (`docs/dev/host-safety.md`) | The held process descriptor first, then the part unit's stop (S11.13) | E7 |
+| 44 | "`server start` stops the code index's scopes before its pre-flight" (`docs/dev/host-safety.md`) | The indexers pause by themselves on `memory.json` (S11.16) | E4 |
+| 45 | "the engine on every interface, the supervisor probing it on loopback" (MAC_NODE §7) | Loopback only; the door answers the network (S10.3) | E6 |
+| 46 | "The link between them is always encrypted" (`docs/dev/advisor.md`) | Always, except on a direct cable between two DGX Sparks (S13.61, Q2) | E11 |
+| 47 | "Stage 1 listens on port 7611, and setup allows that program on that port on private and domain networks." Two Windows nodes: a service and an account of its own (`docs/dev/advisor.md`) | The stage is a child of `ragon-node` and starts at boot (S13.12); the three go | E10 |
+| 48 | "Half 0's HTTP front opens a second port, 18930" (`docs/dev/advisor.md`) | The front port (S13.55) | E10 |
+| 49 | "**Cache:** `~/.cache/huggingface/hub/`, or `$HF_HOME/hub`." (DOCKER) | `models/` of the service, moved once (§12) | E5 |
 
 The Mac relay and the status over ssh of the three-Mac advisor are on a branch that has not landed. They are not rules in force, and the relay never lands (A5).
 
@@ -1032,24 +1050,24 @@ Each step changes the pages that describe what it changed: `docs/dev/node.md` (f
 | A user of the machine tries to change the service | S8.4, S8.5 |
 | **The network** | |
 | Somebody on the network sends a request without signing in | the door's rules of §5.3; S5.17 |
-| Somebody pretends to be the primary or a node | mutual TLS and the pinned certificate: S5.13, S13.22 |
-| Somebody listens to or guesses a pairing code | S5.13, S5.14, S13.20, S13.21 |
+| Somebody pretends to be the primary or a node | mutual TLS and the pinned certificate: S5.17, S13.22 |
+| Somebody stands in the middle of a pairing | the codes differ: S5.13, S13.21. The code is no secret, so listening gives nothing |
 | A node is stolen or taken over | S5.15 takes its certificate back; until then it can do only what §5.6 names, and a node cannot order its primary: S5.19 |
 | A false announcement on the network | it only gives an address; the certificate decides (§5.4) |
 | A paired node sends changed weights | S12.20, S12.21 |
 | A taken-over stage sends a false header | S13.51 |
 | Somebody taps the RDMA link | possible only on the direct cable: S13.61, Q2 |
 | **Failures of the service** | |
-| A part ends again and again | §2.1, S2.4; for the model server S10.6 |
+| A part ends again and again | §2.1, S2.4; for the model server S10.6, S10.18 |
 | The supervisor hangs or is killed | §2.2, S2.3, S10.8 |
 | A load would freeze the machine; two parts count the same free memory | S11.2, S11.4, S11.10 to S11.14 |
 | The watch would end a stranger's process | S11.12, S11.13 |
-| A person's index fills the memory during a load | S11.7, S11.12 |
+| A person's index fills the memory during a load | S11.7, S11.16, S11.12 |
 | The disk is full | S4.5, S4.6; a move or a copy stops before its first change: S12.13 |
-| Port 443 belongs to another program | setup stops before a change; question Q7 |
+| Port 443 belongs to another program | setup stops before a change: S5.3 |
 | An update reloads systemd and the running container loses its GPU | S10.16 |
 | A new version does not answer | S8.8 |
-| The power goes during a setup, a move or a copy | S8.3, S8.11, S12.13, S12.14, S5.23 |
+| The power goes during a setup, a move or a copy | S8.3, S8.11, S12.13, S12.14, S12.21 |
 | After a power cut nobody signs in | S2.5, S11.20, S6.9 |
 | A person swaps a file for a link while an old node is moved | S12.10 to S12.12, S8.10 |
 | **The cluster** | |
@@ -1074,7 +1092,7 @@ In every step the failing tests come first, from the other model family; then th
 |---|---|---|---|---|---|
 | **First: the Mac advisor** | | | | | |
 | E1 | What §13.2 and §10.4 leave open, above all the released stage program as a boot job with a long stream, and a long prompt with nobody signed in | #5437 | 0.9.12 or 0.9.13 | S13.3 | Two Macs, one on macOS 27.3.1 and one without automatic sign-in: at least 17 connections for each state, one of them with nobody signed in for ten minutes |
-| E2 | The role, the stage as a child, pairing by code, the choice of the link | #5437; the pairing code is shared with N4 | 0.9.12 if proven in time, else 0.9.13 | S13.10, S13.21 | Three Macs with Remote Login off are set up by three commands; after a restart of all three, nobody signed in, the chain answers |
+| E2 | The role, the stage as a child, pairing by a compared code, the choice of the link | #5437; the pairing code is shared with N4 | 0.9.12 if proven in time, else 0.9.13 | S13.10, S13.21 | Three Macs with Remote Login off are set up by three commands; after a restart of all three, nobody signed in, the chain answers |
 | E3 | Status over the stage link; removal, with the comparison of S8.17 | #5437 | as E2 | S13.41 | Status during an answer: the same tokens. After `remove` the comparison is empty |
 | **0.9.13** | | | | | |
 | N1 | The account, folders, keys, logs, `parts.json`, the supervisor on Linux, one status; setup and control (§8.1, §8.2) | #5439 | 0.9.13 | S2.1 | One of each system: set up on a clean machine, restarted, nobody signed in, the status answers; a killed part comes back |
@@ -1088,7 +1106,7 @@ In every step the failing tests come first, from the other model family; then th
 | E8 | The FlatBuffers frame | needs an issue | 0.9.13 | S13.51 | Three Macs and one pair: the recorded answers come out the same |
 | E11 | RDMA for two DGX Sparks | #5117 | 0.9.13 | S13.61 | The cabled pair: it answers, the cable is pulled, it goes on over TLS |
 | **0.9.14** | | | | | |
-| N4 | Pairing by code, mutual TLS, the peer requests and their schema; SSH pairings moved over | #5444 | 0.9.14 | S5.12, S5.17 | Two nodes of different systems with SSH off: paired, status, model set, removed |
+| N4 | Pairing by a compared code, mutual TLS, the peer requests and their schema; SSH pairings moved over | #5444 | 0.9.14 | S5.12, S5.17 | Two nodes of different systems with SSH off: paired, status, model set, removed |
 | N5 | Jobs as the paired user on three systems | #5444 | 0.9.14 | S6.1 | One of each: a job from a peer runs as the named account with nobody signed in, trips its cap, survives the sender |
 | E12 | Weights from node to node in chunks | #5444 | 0.9.14 | S12.21 | Two nodes, cut in the middle, over cable and Wi-Fi |
 | N6 | The clock and Night Shift | #5448 | 0.9.14 | S6.9 | One of each: restarted before the hour, nobody signed in, the night's report is there |
@@ -1108,7 +1126,7 @@ In every step the failing tests come first, from the other model family; then th
 
 **Two places where the tracker and the answers differ.** The ordinary Mac node (#5451) stands under 0.9.14, but the owner put it in 0.9.13 (A7); the table follows the owner. E8 and E10 have no issue; the gate needs E10.
 
-**How long.** A step is cut to a few days of work with its review and its proof. Nothing of this kind has been built before that would give a measured time, so this document gives no dates; the leads date the rest when N1 and E4 are done. Open faults of the sign-in and of the gate are carried in their own issues; no step designs around them.
+**How long.** A step is cut to a few days of work with its review and its proof. Nothing of this kind has been built before that would give a measured time, so this document gives no dates, although #5434 asks for them; the leads date the rest, and 1.0 with it, when N1 and E4 are done. Open faults of the sign-in and of the gate are carried in their own issues; no step designs around them.
 
 ## 17. Open questions
 
@@ -1120,8 +1138,9 @@ None of them reopens an answer. Each has a default that holds until the owner an
 4. **Q4. The hand-over of the engine link at the front port.** If E10 shows that it costs speed, may the stage have a port of its own? *Default:* no. One port is the gate for 1.0 (B20); the hand-over is repaired instead.
 5. **Q5. The primary's own watchdog.** [PRIMARY_WATCHDOG](./DREAMFERENCE_PRIMARY_WATCHDOG.md) wants a second, independent program beside the services. One service per machine (B2, B20) leaves no room for it as a service. *Default:* its duties (probes, restarts, alerts) become the supervisor's; the system's service manager watches the supervisor (§2.2); nothing else runs.
 6. **Q6. The old addresses.** After the move, ports 8000 and 3100 are closed to the network (B4, S8.14). Today's page promises that port 8000 goes on answering, so that people can move their tools one by one. *Default:* closed at the update. The notice before the password names the new address, and `ragon-admin status` says for one version how many requests came to the old one from other machines, where the system can count them.
-7. **Q7. Port 443 is already used by another program.** *Default:* setup stops, names the program and changes nothing. An administrator may choose another port with one option; the announcement carries it, so clients find it. It still is one port.
-8. **Q8. A peer with several people.** All jobs from one paired machine run here as the one account named at pairing (B9), whoever sent them there. *Default:* so it is, and pairing says it: "Everybody who may send jobs from this machine will work as <account> here." A person who needs an account of their own uses a Ragon account (§6.1).
+7. **Q7. A peer with several people.** All jobs from one paired machine run here as the one account named at pairing (B9), whoever sent them there. *Default:* so it is, and pairing says it: "Everybody who may send jobs from this machine will work as <account> here." A person who needs an account of their own uses a Ragon account (§6.1).
+8. **Q8. The question on the new machine.** The pairing of 2026-12-21 has one yes, the admin's. If somebody stands in the middle, that yes protects the primary, but the new machine could be led to a false one. *Default:* the new machine asks one question too, "Does the primary show the same code?" Still nothing is typed.
+9. **Q9. Programs that send no key.** From the network they are served until 1.0 today. With one checked door (B12) they are refused as soon as step N2 is in. *Default:* refused, with one sentence that names `ragon login` and the API keys. On the node itself nothing changes before 1.0.
 
 ## Sources
 
@@ -1149,7 +1168,7 @@ Makers' documents, read on 2026-12-29:
 - **D18** Linux, ioctl_ficlone(2): <https://man7.org/linux/man-pages/man2/ioctl_ficlonerange.2.html>
 - **D19** Apple, clonefile(2), the same third party's copy: <https://keith.github.io/xcode-man-pages/clonefile.2.html>
 - **D20** Apple, TN3179, Understanding local network privacy: <https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy>
-- **D21** IRTF, RFC 9382, SPAKE2: <https://www.rfc-editor.org/rfc/rfc9382>
+- **D21** RFC 6189, ZRTP, section 4.4.1.1, "Hash Commitment in Diffie-Hellman Mode": <https://www.rfc-editor.org/rfc/rfc6189>
 - **D22** FlatBuffers: <https://flatbuffers.dev/>
 - **D23** IETF, RFC 7301, ALPN: <https://www.rfc-editor.org/rfc/rfc7301>
 - **D24** NVIDIA, DGX Spark User Guide, ConnectX-7 Networking: <https://docs.nvidia.com/dgx/dgx-spark/spark-clustering.html>
