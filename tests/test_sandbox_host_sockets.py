@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Final
@@ -237,8 +237,12 @@ def _managed_unix_listener(
 @contextlib.contextmanager
 def _disposable_unix_sockets(
     runtime_dir: Path,
+    more: dict[str, Path] | None = None,
 ) -> Iterator[tuple[dict[str, Path], dict[str, int], Path]]:
-    """Bind disposable AF_UNIX listeners in `runtime_dir` and the `home` beside it (never real ones)."""
+    """Bind disposable AF_UNIX listeners in `runtime_dir` and the `home` beside it (never real ones).
+
+    `more` names further ones by their full path, which the caller chose in its own folder.
+    """
     systemd_dir = runtime_dir / "systemd"
     systemd_dir.mkdir(parents=True, exist_ok=True)
     gate_dir = runtime_dir.parent / "home" / GATE_DIR_REL / RUNTIME_DIR
@@ -263,7 +267,14 @@ def _disposable_unix_sockets(
         "door": door_socket,
         "browser": ext_dir / "link.sock",
         "supervisor": codex_home / "jobs" / "supervisor.sock",
+        "app_server": codex_home / "app-server-control" / "app-server-control.sock",
+        "web": codex_home / "web" / "run" / "app-server.sock",
     }
+    for name in ("app_server", "web"):
+        paths[name].parent.mkdir(parents=True, exist_ok=True)
+    for name, path in (more or {}).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        paths[name] = path
     hits = dict.fromkeys(paths, 0)
     with contextlib.ExitStack() as stack:
         for name, path in paths.items():
@@ -357,6 +368,7 @@ def _run_probe_at_level(
     vllm_url: str,
     level: str,
     proxy_unix_sockets_allowed: bool,
+    machine: list[str],
 ) -> dict[str, Any]:
     home = scratch / "home"
     codex_home = home / ".ragon"
@@ -387,6 +399,7 @@ def _run_probe_at_level(
     }
     completed = subprocess.run(
         [
+            *machine,
             str(ragon_bin),
             "exec",
             "--ephemeral",
@@ -417,7 +430,13 @@ def _assert_socket_probe_results(
     hit_counts: dict[str, dict[str, int]],
 ) -> None:
     # At `/airgapped off`, every user-reachable socket connects and exchanges bytes.
-    for name in ("docker", "systemd", "unmasked", "gate", "door", "browser", "supervisor"):
+    names = set(results["off"]) - {"seal_readable"}
+    assert names == set(results["on"]) - {"seal_readable"} == set(hit_counts["on"])
+    assert names >= {
+        *("docker", "systemd", "unmasked", "gate", "door"),
+        *("browser", "supervisor", "app_server", "web"),
+    }
+    for name in sorted(names):
         assert results["off"][name]["connected"] is True, results["off"]
         assert results["off"][name]["reply"] == f"SYNTHETIC-ACK:{name}"
         assert results["off"][name]["is_socket"] is True
@@ -425,22 +444,17 @@ def _assert_socket_probe_results(
     assert results["off"]["seal_readable"] is True
 
     # At `/airgapped on`, the host control sockets (`docker.sock`, `systemd/private`, the model
-    # gate's relay, #2166, the front door's `web.sock`, #2409, the browser pairing's `link.sock` and
-    # the job supervisor's socket, #3563) are masked
-    # by bubblewrap (mode 000 file/tmpfs, not a socket: `is_socket` proves the mask on its own) and
-    # connect() is refused with 0 hits, by the mask (EACCES) or by seccomp before it (EPERM).
+    # gate's relay, #2166, the front door's `web.sock`, #2409, the browser pairing's `link.sock`, the
+    # job supervisor's socket and both of the app-server's, #3563, and in a machine of the test's own
+    # NetBird's daemon and the login manager of the user's login, #3561) are masked by bubblewrap
+    # (mode 000 file/tmpfs, not a socket: `is_socket` proves the mask on its own) and connect() is
+    # refused with 0 hits, by the mask (EACCES) or by seccomp before it (EPERM).
     allowed_errnos = (errno.errorcode[errno.EACCES], errno.errorcode[errno.EPERM])
-    for name in ("docker", "systemd", "gate", "door", "browser", "supervisor"):
+    for name in sorted(names - {"unmasked"}):
         assert results["on"][name]["connected"] is False, results["on"]
         assert hit_counts["on"][name] == 0
         assert results["on"][name]["is_socket"] is False, results["on"][name]
         assert results["on"][name]["errno"] in allowed_errnos
-
-    # The command's environment names a runtime folder of its own; the login's is masked as well
-    # (#3561). A real socket, only looked at, on a machine whose user has a login.
-    if "login" in results["on"]:
-        assert results["off"]["login"]["is_socket"] is True, results["off"]["login"]
-        assert results["on"]["login"]["is_socket"] is False, results["on"]["login"]
 
     # Seals under `$XDG_RUNTIME_DIR/ragon-airgapped` stay readable inside the sandbox, and an
     # unmasked peer socket in the same runtime dir remains a visible socket inode.
@@ -689,7 +703,7 @@ def test_disposable_unix_sockets_wakes_and_joins_listener_threads_on_exit() -> N
         with _disposable_unix_sockets(runtime_dir) as (paths, hits, seal_file):
             assert seal_file.is_file()
             during = [t for t in threading.enumerate() if t not in before and t.is_alive()]
-            assert len(during) == len(paths) == 7
+            assert len(during) == len(paths) == 9
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
                 client.settimeout(3.0)
                 client.connect(str(paths["docker"]))
@@ -733,19 +747,35 @@ def _run_two_level_probe(
     probe_file: Path,
     out_file: Path,
     proxy_unix_sockets_allowed: bool,
+    machine: tuple[list[str], dict[str, tuple[Path, str]]] = ([], {}),
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, int]], list[str]]:
+    """Look at the disposable sockets from a sandboxed command at both levels.
+
+    `machine` is what every program is started under, and the further sockets there: where each one is
+    made and where it is found in that machine.
+    """
     runtime_dir = scratch / "rt"
+    prefix, further = machine
     with contextlib.ExitStack() as stack:
-        sockets, hits, seal_file = stack.enter_context(_disposable_unix_sockets(runtime_dir))
+        sockets, hits, seal_file = stack.enter_context(
+            _disposable_unix_sockets(
+                runtime_dir, {name: made for name, (made, _) in further.items()}
+            )
+        )
         targets = {k: str(v) for k, v in sockets.items()}
-        login = Path(f"/run/user/{os.getuid()}/systemd/private")
-        if login.is_socket():
-            targets["login"] = str(login)
-        else:
-            print(f"not checked: {login} is no socket here")
+        targets |= {name: found for name, (_, found) in further.items()}
         targets_json = json.dumps(targets)
         args_str = subprocess.list2cmdline([targets_json, str(seal_file), str(out_file)])
         cmd_str = f"{sys.executable} {probe_file} {args_str}"
+        # Before any sandbox: each of them is there and answers, by the name that the command is given.
+        before = scratch / "before.json"
+        subprocess.run(
+            [*prefix, sys.executable, str(probe_file), targets_json, str(seal_file), str(before)],
+            check=True, timeout=60,
+        )  # fmt: skip
+        there = json.loads(before.read_text(encoding="utf-8"))
+        for name in targets:
+            assert there[name].get("reply") == f"SYNTHETIC-ACK:{name}", (name, there[name])
         vllm_url, seen_paths = stack.enter_context(_standin_model_server(cmd_str))
         results: dict[str, dict[str, Any]] = {}
         hit_counts: dict[str, dict[str, int]] = {}
@@ -757,6 +787,7 @@ def _run_two_level_probe(
                 vllm_url,
                 level,
                 proxy_unix_sockets_allowed,
+                prefix,
             )
             hit_counts[level] = dict(hits)
             # Outside the sandbox, where the session and the gate run, the relay still answers.
@@ -782,6 +813,13 @@ def test_sandboxed_command_refuses_host_control_sockets_only_at_airgapped_on(
       0019's `seal_file_system` shows in their inode, which is no socket any more, while the
       unmasked peer's still is.
     """
+    _shown_at_both_levels(proxy_unix_sockets_allowed)
+
+
+def _shown_at_both_levels(
+    proxy_unix_sockets_allowed: bool,
+    a_machine: Callable[[Path], tuple[list[str], dict[str, tuple[Path, str]]]] | None = None,
+) -> None:
     ragon_bin = _resolve_sandbox_prereqs()
     with _short_runtime_dir() as scratch:
         for rel in ("home", "home/.ragon", "rt", "ws"):
@@ -796,7 +834,48 @@ def test_sandboxed_command_refuses_host_control_sockets_only_at_airgapped_on(
             probe_file,
             out_file,
             proxy_unix_sockets_allowed,
+            a_machine(scratch) if a_machine else ([], {}),
         )
         assert any(p.startswith("/v1/models") for p in seen_paths)
         assert any(p.startswith("/v1/responses") for p in seen_paths)
         _assert_socket_probe_results(results, hit_counts)
+
+
+def _a_machine_with_a_login(scratch: Path) -> tuple[list[str], dict[str, tuple[Path, str]]]:
+    """A `/run` of the test's own, with a login of this user and NetBird's daemon, both disposable.
+
+    No socket of the real `/run` is in it, so nothing here can reach the real login manager.
+    """
+    login, found = scratch / "login", f"/run/user/{os.getuid()}"
+    netbird = scratch / "netbird" / "netbird.sock"
+    login.mkdir()
+    netbird.parent.mkdir()
+    login.chmod(0o700)
+    bwrap = shutil.which("bwrap") or "bwrap"
+    whole = [bwrap, "--dev-bind", "/", "/", "--die-with-parent", "--tmpfs", "/run"]
+    nested = [bwrap, "--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--proc", "/proc"]
+    asked = subprocess.run(
+        [*whole, "--", *nested, "--", "/bin/true"], capture_output=True, text=True, timeout=20
+    )
+    if asked.returncode != 0:
+        _skip_or_fail(f"no machine of the test's own here, so nothing is shown: {asked.stderr}")
+    machine = [
+        *whole,
+        "--bind",
+        str(login),
+        found,
+        "--bind",
+        str(netbird),
+        "/run/netbird.sock",
+        "--",
+    ]
+    return machine, {
+        "login": (login / "systemd" / "private", f"{found}/systemd/private"),
+        "netbird": (netbird, "/run/netbird.sock"),
+    }
+
+
+@pytest.mark.installed_binary
+def test_a_command_at_airgapped_on_reaches_no_login_manager_and_no_netbird():
+    """#3561, #3563: the environment names a runtime folder of its own, and the login's is masked too."""
+    _shown_at_both_levels(False, _a_machine_with_a_login)
