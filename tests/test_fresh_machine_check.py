@@ -124,34 +124,51 @@ def test_no_step_uses_a_command_or_flag_the_cli_does_not_have():
         assert invented not in text
 
 
+# The stand-in's last line in scripts/fresh_machine_check.py, and what the test runs instead: the
+# stand-in binds a port of its own and names it on stdout.
+SERVER_LINE = "http.server.ThreadingHTTPServer(('127.0.0.1',18555),H).serve_forever()"
+SERVER_ON_ANY_PORT = (
+    "srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),H)\n"
+    "print(srv.server_port,flush=True)\n"
+    "srv.serve_forever()"
+)
+# How long one loopback exchange with the stand-in may take once it has named its port. It only
+# turns a hang into a failure, and the one exchange bears what fifty attempts of two seconds bore.
+ANSWER_TIMEOUT_S = 30
+
+
 def test_the_stand_in_model_really_answers_models_and_a_chat():
     import json
-    import socket
-    import time
     import urllib.request
 
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    source = check.STAND_IN_SOURCE.replace("18555", str(port))
-    server = subprocess.Popen([sys.executable, "-I", "-c", source])
+    # The stand-in holds its port from the moment the port is chosen and is listening by the time
+    # it has named it. A port probed for here and released could be taken by anything before the
+    # stand-in bound it, and a loop of sleeps ends before a slow start.
+    assert SERVER_LINE in check.STAND_IN_SOURCE, "the stand-in's last line moved"
+    source = check.STAND_IN_SOURCE.replace(SERVER_LINE, SERVER_ON_ANY_PORT)
+    server: subprocess.Popen[str] = subprocess.Popen(
+        [sys.executable, "-I", "-c", source],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
     try:
-        base = f"http://127.0.0.1:{port}"
-        for _ in range(50):
-            try:
-                models = json.load(urllib.request.urlopen(f"{base}/v1/models", timeout=2))
-                break
-            except OSError:
-                time.sleep(0.1)
-        else:
-            raise AssertionError("the stand-in never answered")
+        port_line = server.stdout.readline()
+        if not port_line.strip():  # it died before it bound: say why
+            server.kill()
+            server.wait()
+            raise AssertionError(f"the stand-in never bound:\n{server.stderr.read()}")
+        base = f"http://127.0.0.1:{int(port_line)}"
+        models = json.load(urllib.request.urlopen(f"{base}/v1/models", timeout=ANSWER_TIMEOUT_S))
         assert models["data"][0]["id"]
         request = urllib.request.Request(f"{base}/v1/chat/completions", data=b"{}", method="POST")
-        answer = json.load(urllib.request.urlopen(request, timeout=2))
+        answer = json.load(urllib.request.urlopen(request, timeout=ANSWER_TIMEOUT_S))
         assert answer["choices"][0]["message"]["content"] == "pong"
     finally:
         server.kill()
         server.wait()
+        server.stdout.close()
+        server.stderr.close()
 
 
 def test_the_container_gets_its_tools_and_the_stand_in_is_started_before_the_steps():
