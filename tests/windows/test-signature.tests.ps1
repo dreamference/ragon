@@ -24,7 +24,7 @@ Invoke-Expression ($Pieces -join "`n")
 $Keygen = Join-Path $env:SystemRoot "System32\OpenSSH\ssh-keygen.exe"
 $Held = New-Object System.Collections.ArrayList
 # A user's TEMP may hold spaces and characters cmd.exe reads as its own.
-$Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon 5% signature & (" + [guid]::NewGuid().ToString("N") + ")")
+$Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon %OS% signature & (" + [guid]::NewGuid().ToString("N") + ") 5%")
 New-Item -ItemType Directory -Path $Temp | Out-Null
 try {
     $Key = Join-Path $Temp "test-key"

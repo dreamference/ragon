@@ -19,11 +19,11 @@ function Set-OtherSignature {
     if ($LASTEXITCODE -ne 0) { throw "signing with the other key failed" }
 }
 
-# The other key as the release's new key, endorsed only by itself.
-function Set-NewKey {
+# The other key as the release's new key, endorsed with the key in the folder $By.
+function Set-NewKey([string]$By) {
     Copy-Item -Force -LiteralPath (Join-Path $OtherKeys "release-key.pub") -Destination $NewKey
     Remove-Item -LiteralPath "$NewKey.sig" -ErrorAction SilentlyContinue
-    & ssh-keygen -q -Y sign -f (Join-Path $OtherKeys "release-key") -n ragon-release-key $NewKey
+    & ssh-keygen -q -Y sign -f (Join-Path $By "release-key") -n ragon-release-key $NewKey
     if ($LASTEXITCODE -ne 0) { throw "endorsing the new key failed" }
     Set-OtherSignature
 }
@@ -60,9 +60,13 @@ try {
         Assert-Refused (Invoke-Install $Arguments) "has no SHA256SUMS.sig; an offline install needs the release's signed checksums. Nothing was installed."
 
         Write-Host "A new release key that only itself endorses"
-        Set-NewKey
+        Set-NewKey $OtherKeys
         Assert-Refused (Invoke-Install $Arguments) "ERROR: release $Tag names a new release key that no trusted key has signed; nothing was installed."
 
+        Write-Host "A new release key that the trusted key endorses"
+        Set-NewKey $Keys
+        Assert-Installed (Invoke-Install $Arguments)
+        Remove-Installed
         Remove-Item -LiteralPath $NewKey, "$NewKey.sig"
     }
     Write-Host "Installer signature checks passed."
