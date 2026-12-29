@@ -601,7 +601,11 @@ fn index_collection(env: &Env, collection: &Collection, rebuild: bool) -> Result
     }
     let found = discover::walk(collection, &env.user_home, env.settings.ocr);
     if rebuild {
-        if !found.unavailable.is_empty() {
+        if found
+            .unavailable
+            .iter()
+            .any(|path| path.as_os_str().is_empty())
+        {
             return Ok(Outcome::Failed(
                 "part of the collection is inaccessible".into(),
             ));
