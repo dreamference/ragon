@@ -321,7 +321,8 @@ def test_missing_spec_controls_the_localized_release_gates(tmp_path, allow_gener
 def test_generated_notes_waive_only_the_localized_asset(tmp_path):
     workflow = _workflow("release.yml")
     (tmp_path / "source" / "scripts").mkdir(parents=True)
-    shutil.copy(Path(ROOT, "scripts", "release_asset_check.py"), tmp_path / "source" / "scripts")
+    for name in ("release_asset_check.py", "promotion_checksums.py"):
+        shutil.copy(Path(ROOT, "scripts", name), tmp_path / "source" / "scripts")
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
     wheel = artifacts / "ragon-9.9.9.whl"

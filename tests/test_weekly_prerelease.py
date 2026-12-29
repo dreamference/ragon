@@ -212,7 +212,8 @@ def test_every_dispatched_input_is_one_release_yml_declares(weekly):
     assert set(weekly.DISPATCH_INPUTS) | {"version"} <= set(declared)
 
 
-def test_the_windows_names_match_the_asset_checks(weekly):
+def test_the_windows_names_match_the_asset_checks(weekly, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     spec = importlib.util.spec_from_file_location(
         "release_asset_check", str(ROOT / "scripts" / "release_asset_check.py")
     )
@@ -336,9 +337,10 @@ def _release_job(tmp_path, extra=()):
         (keys / "release.pub").read_text(encoding="utf-8"), encoding="utf-8"
     )
     (job / "source" / "scripts").mkdir()
-    (job / "source" / "scripts" / "release_asset_check.py").write_text(
-        (ROOT / "scripts" / "release_asset_check.py").read_text(encoding="utf-8"), encoding="utf-8"
-    )
+    for name in ("release_asset_check.py", "promotion_checksums.py"):
+        (job / "source" / "scripts" / name).write_text(
+            (ROOT / "scripts" / name).read_text(encoding="utf-8"), encoding="utf-8"
+        )
     files = {
         "python-dist": (
             "dreamference-0.9.11b1-py3-none-any.whl",

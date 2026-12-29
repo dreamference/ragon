@@ -3539,6 +3539,26 @@ def test_a_new_key_endorsed_by_the_current_one_is_accepted(tmp_path, release_ser
     assert "signed by Ragon's release key" in result.stdout
 
 
+@pytest.mark.parametrize("corrupt", [None, "ragon"])
+def test_programs_that_only_their_target_lists_are_installed_and_checked(
+    tmp_path, release_server, corrupt
+):
+    """From 0.9.12 on SHA256SUMS leaves the programs to the target's list (tracker #5356)."""
+    assets = binaries(corrupt=corrupt)
+    rows = assets["SHA256SUMS"].decode().splitlines(keepends=True)
+    kept = [row for row in rows if not row.endswith(f"-{TARGET}.gz\n")]
+    assert len(kept) < len(rows)
+    assets["SHA256SUMS"] = "".join(kept).encode()
+    assets["SHA256SUMS.sig"] = ssh_sign(assets["SHA256SUMS"])
+    result = run_install(tmp_path, release_server(assets), "--role", "client")
+    if corrupt:
+        assert result.returncode == 1
+        assert f"does not match its checksum in ragon-{TARGET}.sha256sums" in result.stderr
+        assert nothing_installed(tmp_path)
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_the_current_key_still_signs_a_release_that_names_the_next_one(tmp_path, release_server):
     next_key = KEYS["next"].with_suffix(".pub").read_bytes()
     assets = binaries(signed=False)

@@ -2,6 +2,7 @@
 
 import importlib.util
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 @pytest.fixture(scope="module")
 def check():
+    sys.path.insert(0, str(ROOT / "scripts"))  # its import of promotion_checksums
     spec = importlib.util.spec_from_file_location(
         "release_asset_check", str(ROOT / "scripts" / "release_asset_check.py")
     )
@@ -318,3 +320,21 @@ def test_without_deb_drops_only_that_architectures_previous_deb(check, tmp_path)
     assert check.main(args) == 1
     assert check.main([*args, "--without-deb", "arm64"]) == 0
     assert check.main([*args, "--without-deb", "arm64", "--without-deb", "amd64"]) == 0
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_program_may_be_listed_by_its_target_alone(tmp_path, changed):
+    import hashlib
+
+    program, listed = "ragon-x86_64-apple-darwin.gz", "ragon-x86_64-apple-darwin.sha256sums"
+    line = f"{hashlib.sha256(b'program').hexdigest()}  {program}\n"
+    args, _ = _release(tmp_path, {listed: line.encode()})
+    (tmp_path / "art" / program).write_bytes(b"changed" if changed else b"program")
+    done = subprocess.run(
+        ["python3", str(ROOT / "scripts" / "release_asset_check.py"), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == int(changed), done.stdout
+    assert (f"different digest for {program}" in done.stdout) == changed
