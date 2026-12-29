@@ -1526,4 +1526,170 @@ mod tests {
         assert!(session.checkout.is_dir());
         assert_ne!(std::fs::read_to_string(session.checkout.join("auth.py")).unwrap_or_default(), "changed\n");
     }
+
+    /// A finished session of a repository that names the submodule `sub` and ignores `build/`.
+    fn session_with_submodule(fixture: &Fixture) -> Session {
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let upstream = other_repository(fixture, "upstream");
+        run_git(&repo, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &upstream.to_string_lossy(), "sub_module"]);
+        std::fs::write(repo.join(".gitignore"), "build/\n").unwrap();
+        run_git(&repo, &["add", "-A"]);
+        run_git(&repo, &["commit", "-qm", "submodule"]);
+        let (mut session, _, _) = create(&home, &repo).unwrap();
+        session.pid = u32::MAX - 1;
+        session.write().unwrap();
+        session
+    }
+
+    fn run_git(dir: &Path, args: &[&str]) -> String {
+        let output = git(dir, args, None).unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim_end().to_string()
+    }
+
+    /// A repository with one commit; answers the commit.
+    fn init_with_commit(dir: &Path) -> String {
+        init_empty(dir);
+        commit_work(dir)
+    }
+
+    fn init_empty(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        run_git(dir, &["init", "-q", "-b", "main"]);
+    }
+
+    fn commit_work(dir: &Path) -> String {
+        run_git(dir, &["config", "user.name", "t"]);
+        run_git(dir, &["config", "user.email", "t@t"]);
+        std::fs::write(dir.join("work.rs"), "work\n").unwrap();
+        run_git(dir, &["add", "-A"]);
+        run_git(dir, &["commit", "-qm", "work"]);
+        run_git(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// `ragon worktree discard <id>` from the user's checkout fails, names the folder and changes nothing.
+    fn assert_discard_refused(fixture: &Fixture, session: &Session, folder: &str) {
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (lines, code) = command(&home, &repo, &format!("discard {}", session.id), false);
+        assert!(session.checkout.is_dir(), "the worktree is gone: {lines:?}");
+        assert_eq!(code, 1, "{lines:?}");
+        assert!(lines[0].starts_with(&format!("Not discarded: {folder} ")), "{lines:?}");
+        assert_eq!(run_git(&repo, &["for-each-ref", SNAPSHOTS]), "", "no snapshot of a refused discard");
+        assert_eq!(run_git(&session.checkout, &["branch", "--show-current"]), session.branch);
+        assert!(sessions(&home).iter().any(|kept| kept.id == session.id), "the session keeps its record");
+    }
+
+    fn nested_commit_refuses_discard(name: &str, folder: &str) {
+        let fixture = Fixture::new(name);
+        let session = session_with_submodule(&fixture);
+        let lib = session.checkout.join(folder);
+        let commit = init_with_commit(&lib);
+        assert_discard_refused(&fixture, &session, folder);
+        assert_eq!(run_git(&lib, &["rev-parse", "HEAD"]), commit);
+    }
+
+    #[test]
+    fn discard_is_refused_while_a_nested_repository_has_a_commit() {
+        nested_commit_refuses_discard("nested-shown", "lib");
+    }
+
+    /// The snapshot leaves an ignored folder out without a word.
+    #[test]
+    fn discard_is_refused_while_a_nested_repository_in_an_ignored_folder_has_a_commit() {
+        nested_commit_refuses_discard("nested-ignored", "build/lib");
+    }
+
+    fn nested_draft_refuses_discard(name: &str, folder: &str) {
+        let fixture = Fixture::new(name);
+        let session = session_with_submodule(&fixture);
+        let lib = session.checkout.join(folder);
+        init_empty(&lib);
+        std::fs::write(lib.join("draft.rs"), "draft\n").unwrap();
+        assert_discard_refused(&fixture, &session, folder);
+        assert_eq!(std::fs::read_to_string(lib.join("draft.rs")).unwrap(), "draft\n");
+    }
+
+    #[test]
+    fn discard_is_refused_while_a_nested_repository_has_only_an_uncommitted_file() {
+        nested_draft_refuses_discard("draft-shown", "lib");
+    }
+
+    #[test]
+    fn discard_is_refused_while_a_nested_repository_in_an_ignored_folder_has_only_an_uncommitted_file() {
+        nested_draft_refuses_discard("draft-ignored", "build/lib");
+    }
+
+    fn check_out_submodule(session: &Session) -> PathBuf {
+        run_git(&session.checkout, &["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
+        session.checkout.join("sub_module")
+    }
+
+    #[test]
+    fn discard_is_refused_while_a_submodule_has_a_commit_of_its_own() {
+        let fixture = Fixture::new("submodule-commit");
+        let session = session_with_submodule(&fixture);
+        let sub = check_out_submodule(&session);
+        let commit = commit_work(&sub);
+        assert_discard_refused(&fixture, &session, "sub_module");
+        assert_eq!(run_git(&sub, &["rev-parse", "HEAD"]), commit);
+    }
+
+    /// The submodule's folder is empty: its commit is only in the git data that goes with the worktree.
+    #[test]
+    fn discard_is_refused_while_only_the_git_data_of_a_submodule_has_its_commit() {
+        let fixture = Fixture::new("submodule-deinit");
+        let session = session_with_submodule(&fixture);
+        let sub = check_out_submodule(&session);
+        let commit = commit_work(&sub);
+        let git_dir = PathBuf::from(run_git(&sub, &["rev-parse", "--absolute-git-dir"]));
+        run_git(&session.checkout, &["submodule", "deinit", "-q", "-f", "sub_module"]);
+        assert_discard_refused(&fixture, &session, "sub_module");
+        assert_eq!(run_git(&git_dir, &["rev-parse", "HEAD"]), commit);
+    }
+
+    /// Git sees no change in the session, so the next start would take it for an empty one. A discard
+    /// from inside resets the worktree in place and leaves its removal to that start.
+    fn next_start_keeps(fixture: &Fixture, session: &Session, held: &Path) {
+        std::fs::write(held.join("draft.rs"), "draft\n").unwrap();
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (lines, code) = command(&home, &session.checkout, "discard", true);
+        assert_eq!(code, 0, "{lines:?}");
+        assert_eq!(std::fs::read_to_string(held.join("draft.rs")).unwrap_or_default(), "draft\n", "after the discard");
+        let kept = prune(&home, &repo);
+        assert_eq!(std::fs::read_to_string(held.join("draft.rs")).unwrap_or_default(), "draft\n", "after the next start");
+        assert_eq!(kept, 1);
+    }
+
+    #[test]
+    fn the_next_start_keeps_a_session_with_a_nested_repository_in_an_ignored_folder() {
+        let fixture = Fixture::new("start-ignored");
+        let session = session_with_submodule(&fixture);
+        let lib = session.checkout.join("build/lib");
+        init_with_commit(&lib);
+        next_start_keeps(&fixture, &session, &lib);
+    }
+
+    #[test]
+    fn the_next_start_keeps_a_session_with_an_uncommitted_file_in_a_submodule() {
+        let fixture = Fixture::new("start-submodule");
+        let session = session_with_submodule(&fixture);
+        let sub = check_out_submodule(&session);
+        next_start_keeps(&fixture, &session, &sub);
+    }
+
+    #[test]
+    fn discard_still_removes_a_session_whose_submodule_was_never_checked_out() {
+        let fixture = Fixture::new("submodule-absent");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let session = session_with_submodule(&fixture);
+        std::fs::write(session.checkout.join("auth.py"), "changed\n").unwrap();
+        // Build output that only looks a little like a repository.
+        std::fs::create_dir_all(session.checkout.join("build/objects")).unwrap();
+        std::fs::write(session.checkout.join("build/objects/a.o"), "x").unwrap();
+        let (lines, code) = command(&home, &repo, &format!("discard {}", session.id), false);
+        assert_eq!(code, 0, "{lines:?}");
+        assert!(!session.home.exists());
+        assert_eq!(run_git(&repo, &["show", &format!("{SNAPSHOTS}/{}:auth.py", session.id)]), "changed");
+        assert_eq!(run_git(&repo, &["branch", "--list", &session.branch]), "");
+    }
 }
