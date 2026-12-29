@@ -11,9 +11,24 @@ second run on a finished node change nothing.
 import shlex
 from typing import Final
 
+from dreamference.forge.forge_container import DATA_MOUNT_FORMAT
+from dreamference.forge.forge_settings import CONTAINER
+from dreamference.node.fleet_session import FleetSession
+
 _FLAG_ON: Final[str] = "1"
 _SPACE: Final[str] = " "
 _GB10: Final[str] = "GB10"
+
+
+# Inspect the running bit and mount together, so a replacement cannot join two snapshots.
+FORGE_RUNNING_COMMAND: Final[str] = (
+    'data="$HOME/.local/share/dreamference/forge/data"; '
+    + "found=$(docker inspect --type container -f "
+    + shlex.quote("{{.State.Running}} " + DATA_MOUNT_FORMAT)
+    + f" {CONTAINER} 2>/dev/null) && "
+    + '{ [ "$found" = "true $data" ] || '
+    + '{ resolved=$(cd "$data" 2>/dev/null && pwd -P) && [ "$found" = "true $resolved" ]; }; }'
+)
 
 
 # Whether the forge really runs, not only what was decided. Each value stands on one shell line of its
@@ -26,8 +41,8 @@ FORGE_LOOK: Final[str] = (
     r'v forge_unit "$(XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user is-active '
     r'ragon-forge.service 2>/dev/null)"'
     "\n"
-    r"""v forge_container "$(docker inspect -f '{{.State.Running}}' ragon-forge 2>/dev/null || sg docker -c """
-    r'''"docker inspect -f '{{.State.Running}}' ragon-forge" 2>/dev/null)"'''
+    f'v forge_container "$(if ( {FORGE_RUNNING_COMMAND} ) || '
+    f'{FleetSession.with_docker_group(FORGE_RUNNING_COMMAND)} 2>/dev/null; then printf true; fi)"'
     "\n"
     r'v forge_advertised "$(sed -n '
     r"'/<type>_ragon-forge\._tcp</,/<\/service>/s/.*<txt-record>role=\([a-z]*\)<.*/\1/p' "
