@@ -5,6 +5,7 @@ The workflow's shape is asserted, and its "Write and sign SHA256SUMS" step runs 
 never the release key. Nothing is uploaded: the publishing step is never run.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -53,7 +54,7 @@ def endorse(keys, public, signer, namespace="ragon-release-key"):
     )
 
 
-def run_sign_step(tmp_path, keys, secret, transition=None):
+def run_sign_step(tmp_path, keys, secret, transition=None, more=()):
     """Runs the step in `tmp_path/job` as GitHub runs it.
 
     The trusted key file is checked out under source/, the builds' files are under artifacts/ (in
@@ -70,8 +71,14 @@ def run_sign_step(tmp_path, keys, secret, transition=None):
         public = job / "source" / "ragon-rs" / "release-key-transition.pub"
         public.write_text((keys / f"{new_key}.pub").read_text(encoding="utf-8"), encoding="utf-8")
         endorse(keys, public, signer)
+    (job / "source" / "scripts").symlink_to(ROOT / "scripts")
     (job / "artifacts" / "ragon").mkdir(parents=True)
     (job / "artifacts" / "ragon" / f"ragon-{TARGET}.gz").write_bytes(b"ragon")
+    (job / "artifacts" / "ragon" / f"ragon-{TARGET}.sha256sums").write_text(
+        f"{hashlib.sha256(b'ragon').hexdigest()}  ragon-{TARGET}.gz\n", encoding="utf-8"
+    )
+    for name in more:
+        (job / "artifacts" / name).write_bytes(b"x")
     (job / "artifacts" / "deb").mkdir()
     (job / "artifacts" / "deb" / "ragon_9.9.9_arm64.deb").write_bytes(b"deb")
     (job / "artifacts" / "install.sh").write_text("#!/bin/sh\n", encoding="utf-8")
@@ -183,15 +190,33 @@ def test_the_step_signs_every_file_and_attests_them_with_the_signature(tmp_path,
     listed = {
         line.split()[1] for line in (job / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
     }
-    assert listed == {f"ragon-{TARGET}.gz", "ragon_9.9.9_arm64.deb", "install.sh"}
+    # The program is in its target's list, which this one names.
+    assert listed == {f"ragon-{TARGET}.sha256sums", "ragon_9.9.9_arm64.deb", "install.sh"}
     attested = {
         line.split()[1]
         for line in (job / "attested.sha256").read_text(encoding="utf-8").splitlines()
     }
-    assert attested == listed | {"SHA256SUMS", "SHA256SUMS.sig"}
+    assert attested == listed | {f"ragon-{TARGET}.gz", "SHA256SUMS", "SHA256SUMS.sig"}
     # The key was on disk only for the signing call.
     for file in temp.rglob("*"):
         assert not file.is_file() or b"PRIVATE KEY" not in file.read_bytes(), file
+
+
+def test_a_list_over_8192_bytes_stops_the_release_before_anything_is_signed(tmp_path, keys):
+    """The ssh-keygen of Windows never returns for a longer one (tracker #5356)."""
+    more = [f"another-file-of-the-release-{n:03}.bin" for n in range(90)]
+    job, _, result = run_sign_step(tmp_path, keys, "release", more=more)
+    assert result.returncode != 0
+    assert "Above 8192 every signed install on Windows hangs" in result.stdout + result.stderr
+    assert not (job / "SHA256SUMS.sig").exists()
+    assert not (job / "attested.sha256").exists()
+
+
+def test_the_release_job_checks_out_every_script_it_runs():
+    text = json.dumps(release_steps())
+    checkout = next(s for s in release_steps() if s.get("with", {}).get("path") == "source")
+    fetched = set(checkout["with"]["sparse-checkout"].split())
+    assert set(re.findall(r"source/(scripts/[\w.]+)", text)) <= fetched
 
 
 def test_a_missing_secret_stops_the_release_before_anything_is_signed(tmp_path, keys):
