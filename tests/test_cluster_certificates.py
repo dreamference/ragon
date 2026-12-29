@@ -442,6 +442,22 @@ def test_pairing_leaves_the_node_with_a_certificate(nodes, primary, pairing_key,
     assert (node.folder / "node.pem").read_text() == held
 
 
+def test_pairing_never_asks_the_machines_docker(
+    nodes, primary, pairing_key, tmp_path_factory, monkeypatch, capsys
+):
+    """The node runs in a process of its own, which the guard does not reach (tracker #4470)."""
+    machine = tmp_path_factory.mktemp("machine")
+    program = machine / "docker"
+    program.write_text(f"#!/bin/sh\necho \"$*\" >> '{machine / 'asked'}'\necho 0.0.0.0\n")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{machine}{os.pathsep}{os.environ['PATH']}")
+
+    NodePairing.pair_over_session(Session(answer(out=f"{NODE}\nspark-1\n")))
+
+    assert "has its cluster certificate" in capsys.readouterr().out
+    assert not (machine / "asked").exists()
+
+
 DOCKER = """#!/bin/sh
 echo "$*" >> "$HOME/docker.log"
 case "$*" in
