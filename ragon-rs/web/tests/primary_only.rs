@@ -40,16 +40,9 @@ fn pick_port() -> u16 {
 }
 
 fn port_was_taken(log: &str, port: u16) -> bool {
-    let prefix = format!("Could not listen on port {port}: ");
-    log.lines().any(|line| {
-        // The test harness of the child writes "test node_child ... " in front, on the same line.
-        let Some((_, code)) = line.split_once(&prefix).and_then(|(_, error)| error.rsplit_once(" (os error ")) else {
-            return false;
-        };
-        code.strip_suffix(')')
-            .and_then(|code| code.parse().ok())
-            .is_some_and(|code| io::Error::from_raw_os_error(code).kind() == io::ErrorKind::AddrInUse)
-    })
+    let message = format!("port {port} is already in use.");
+    // The test harness of the child writes "test node_child ... " in front, on the same line.
+    log.lines().any(|line| line.contains(&message))
 }
 
 #[test]
