@@ -1,29 +1,30 @@
 #!/usr/bin/env bash
 # est_minutes=45
-# The programs from an ordinary Windows account, as far as a Linux host can show it: one home rule, a
+# The programs from an ordinary Windows account, as far as a Linux host can show it: one home folder, a
 # process that may not be opened, an app that could not be looked for, the versions of a patch release,
 # skill links without the right to make them, copies that are whole or absent. The Windows half is
-# runs/4938.ps1. A Linux build host with
+# runs/4938.ps1. Web sessions under the service's account (#3791) are no part of it. A Linux build host with
 # the pinned submodule, the development Python environment and Cargo; nothing outside is asked.
 # PARTS="python rust" runs a part; PYTHON names the interpreter; WORK_DIR keeps the export and the logs.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
-root=$PWD
-head=$(git rev-parse HEAD)
-platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)
+# Whatever fails from here on ends with a receipt.
+head=${RUN_HEAD:-unknown} platform=linux work=
 python=${PYTHON:-python}
 parts=${PARTS:-python rust}
-work=${WORK_DIR:-$(mktemp -d)}
 finish() {
     local status=$? result=FAIL
     if (( status == 0 )) && [[ " $parts " == *" python "* && " $parts " == *" rust "* ]]; then result=PASS; fi
     if (( status == 0 )) && [[ $result == FAIL ]]; then echo "The part that ran ($parts) is green; the result needs both."; fi
-    if [[ -z ${WORK_DIR:-} ]]; then rm -rf -- "$work"; fi
+    if [[ -z ${WORK_DIR:-} && -n $work ]] && ! rm -rf -- "$work"; then echo "Could not remove $work"; result=FAIL; fi
     echo "RUN-RESULT issue=4938 result=$result platform=$platform head=$head needs=none"
     if [[ $result == FAIL ]]; then exit 1; fi
 }
 trap finish EXIT
+cd "$(dirname "$0")/.."
+platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)
+head=$(git rev-parse HEAD)
+work=${WORK_DIR:-$(mktemp -d)}
 
 if [[ " $parts " == *" python "* ]]; then
     "$python" -m pytest -q -p no:cacheprovider --basetemp "$work/pytest" \
@@ -54,19 +55,31 @@ lines = [f"export {name}={shlex.quote(str(value))}\n" for name, value in v8.item
 PY
     source "$work/cargo-env"
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
-    # One call: the two crates build side by side. Every filter has to match a green test.
+    # One call: the crates build side by side. Every filter has to match a green test.
     filters=(a_process_that_may_not_be_opened_is_alive
         an_app_that_could_not_be_looked_for_counts_as_running
-        a_patch_releases_daemon_has_the_installed_version a_version_is_compared_in_its_shown_form
+        an_idle_daemon_of_the_installed_release_is_known_as_that
+        a_daemons_version_is_shown_as_its_own_program_shows_it
         the_installed_ragon_is_named_without_the_verbatim_prefix
+        a_name_that_leads_to_another_file_keeps_the_verbatim_prefix
+        the_script_finds_the_installed_ragon_last_on_its_path
         a_link_this_session_may_not_follow_is_named
         bundle_installs_a_file_link_when_symlink_privilege_is_missing
         zip_installs_a_link_chain_when_symlink_privilege_is_missing
         a_local_folder_installs_a_file_link_when_symlink_privilege_is_missing
-        zip_refuses_entries_below_a_link_awaiting_a_copy)
+        zip_refuses_entries_below_a_link_awaiting_a_copy
+        # One home folder where HOME and the profile differ, through each program's own way in.
+        a_download_is_saved_under_the_one_home_folder
+        the_state_is_in_the_one_home_folder the_store_is_in_the_one_home_folder
+        from_process_reads_each_variable_and_ignores_empty_or_unparsable_ones
+        a_tilde_is_the_one_home_folder the_jobs_folder_is_in_the_one_home_folder
+        the_nodes_folders_go_by_programdata_on_windows_and_by_the_one_home_elsewhere
+        the_sign_in_asks_the_primary_of_the_one_home_folder)
     (cd "$work/source/codex-rs" && cargo test --release --no-fail-fast --lib \
-        -p ragon-launcher -p ragon-skills -- "${filters[@]}") 2>&1 | tee "$work/cargo.log"
+        --test auth_provider --test tls --test notice_add --test env_ask --test home --test job_plumbing --test one_home \
+        -p ragon-launcher -p ragon-skills -p ragon-supervisor -p ragon-browser -p ragon-names -p ragon-node-monitor \
+        -p ragon-advise -- "${filters[@]}") 2>&1 | tee "$work/cargo.log"
     for name in "${filters[@]}"; do
-        grep -Eq "^test .*$name.* ok$" "$work/cargo.log" || { echo "No green test for $name"; exit 1; }
+        grep -Eq "^test ([a-z0-9_]+::)*$name \.\.\. ok$" "$work/cargo.log" || { echo "No green test for $name"; exit 1; }
     done
 fi
