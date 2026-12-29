@@ -11,6 +11,7 @@ commands when they are the whole message.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import threading
 import time
@@ -19,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
-from . import checks, sessions, signal_device, voice
+from . import checks, paths, sessions, signal_device, voice
 from .report import Result, Run
 from .signal_device import PREFIX
 from .telegram_suite import (
@@ -129,7 +130,8 @@ class SignalRpc:
     def _keep(self, kept: dict[str, Any]) -> None:
         now = time.monotonic()
         if self.debug is not None:
-            with self.debug.open("a") as out:
+            paths.private_dir(self.debug.parent)
+            with os.fdopen(checks.open_private(self.debug, os.O_APPEND), "a") as out:
                 out.write(json.dumps(kept) + "\n")
         text = checks.strip_mark(kept["text"])
         with self.lock:
@@ -446,7 +448,7 @@ class SignalSuite:
         if not heard:
             problems.append("no Heard: line")
         elif not voice.heard_ok(heard[0]):
-            problems.append(f"heard {heard[0][:80]!r}")
+            problems.append(f"heard other words ({len(heard[0])} characters)")
         if voice.EXPECTED_ANSWER not in answer_of(notes).lower():
             problems.append("the answer does not say Paris")
         self.result(
@@ -470,7 +472,7 @@ class SignalSuite:
                 "bridge",
                 False,
                 began,
-                f"no confirmation ({prompt[:120]!r})",
+                f"no confirmation ({checks.reply_label(prompt) if prompt else 'no prompt'})",
             )
             return
         no_at = self.rpc.send("NO")
@@ -523,7 +525,7 @@ class SignalSuite:
             began,
             "; ".join(problems) or "answered",
             latency,
-            excerpt=text[:200],
+            answer_length=len(text),
         )
 
     def check_search(self) -> None:
