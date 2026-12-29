@@ -5,6 +5,7 @@
 
 import hashlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -98,11 +99,11 @@ def test_log_removes_what_is_past_its_30_days_and_never_shows_it(capsys) -> None
 
 @NEEDS_PAGE
 def test_log_does_not_show_an_expired_file_it_cannot_remove(capsys, monkeypatch) -> None:
-    def refuse(self: Path, missing_ok: bool = False) -> None:
-        raise PermissionError(13, "Permission denied", str(self))
+    def refuse(path: str, *, dir_fd: int | None = None) -> None:
+        raise PermissionError(13, "Permission denied", path)
 
     path = access_log(31, "old-visitor")
-    monkeypatch.setattr(Path, "unlink", refuse)
+    monkeypatch.setattr(os, "unlink", refuse)
     assert run("log") == 1
     out = capsys.readouterr().out
     assert "old-visitor" not in out
