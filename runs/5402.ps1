@@ -38,8 +38,9 @@ try {
     }
     if ($Real.Count -ne 2) { throw 'install.ps1 has no Processes and Hold hooks' }
 
-    # Without -Force this fails over a folder that is there already: only one made here is removed.
-    New-Item -ItemType Directory -Path $Folder | Out-Null
+    # One call that fails over a folder that is there already: only one made here is removed.
+    $Native = Add-Type -Name Folder -Namespace Run5402 -PassThru -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CreateDirectoryW(string path, IntPtr security);'
+    if (-not $Native::CreateDirectoryW($Folder, [IntPtr]::Zero)) { throw "$Folder was not made (Windows error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))" }
     $Owned = $true
     $Bin = Join-Path $Folder 'current\bin'
     New-Item -ItemType Directory -Force -Path $Bin, (Join-Path $Folder 'web') | Out-Null
