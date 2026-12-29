@@ -49,6 +49,7 @@ pub fn scan(root: &Path, files: &[String], name: &str, max_files: usize, max_byt
             let size = match std::fs::metadata(&path) {
                 Ok(meta) if meta.is_file() => meta.len(),
                 Ok(_) => return None,
+                Err(error) if missing(&error) => return None,
                 Err(_) => {
                     result.unreadable.push(file.clone());
                     return None;
@@ -69,9 +70,14 @@ pub fn scan(root: &Path, files: &[String], name: &str, max_files: usize, max_byt
         };
     }
     for (file, _) in text_files {
-        let Ok(bytes) = std::fs::read(root.join(file)) else {
-            result.unreadable.push(file.clone());
-            continue;
+        let bytes = match std::fs::read(root.join(file)) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                if !missing(&error) {
+                    result.unreadable.push(file.clone());
+                }
+                continue;
+            }
         };
         result.files_searched += 1;
         let text = String::from_utf8_lossy(&bytes);
@@ -86,6 +92,13 @@ pub fn scan(root: &Path, files: &[String], name: &str, max_files: usize, max_byt
         }
     }
     result
+}
+
+fn missing(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
 }
 
 /// Whether a file's first 8 KiB hold a NUL byte. An unreadable file is treated as text, so it is
