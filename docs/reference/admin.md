@@ -1996,7 +1996,7 @@ Lift an account's internet bar.
 
 #### `ragon-admin web public unlock`
 
-Lift an account's sign-in lockout (PW-43).
+Lift an account's sign-in lockout.
 
 | Option | Description |
 |---|---|
