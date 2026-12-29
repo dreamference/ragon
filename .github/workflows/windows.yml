@@ -623,6 +623,12 @@ jobs:
         run: |
           & powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\install-node.tests.ps1
           if ($LASTEXITCODE -ne 0) { throw "the node installer's tests failed" }
+      # The installer's tree removal on real access lists: a private key file (#4697).
+      - name: The node installer's removal of a private file
+        shell: powershell
+        run: |
+          & powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\remove-node-tree.tests.ps1
+          if ($LASTEXITCODE -ne 0) { throw "the node tree's removal test failed" }
       # The Night Shift task in the runner's real Task Scheduler, registered and removed by the
       # installer's own two functions through the built ragon.exe (#3238). The runner is thrown away.
       - name: The Night Shift scheduled task

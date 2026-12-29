@@ -315,6 +315,8 @@
 /tests/windows/install-refusals.tests.ps1  @dreamference/release
 /tests/windows/install-setup-checksum.tests.ps1  @dreamference/release
 /tests/windows/night-timer.tests.ps1              @dreamference/release
+/tests/windows/remove-node-tree.tests.ps1         @dreamference/release
+/runs/4697.ps1                                    @dreamference/release
 /tests/windows/raised-step.tests.ps1              @dreamference/quality
 /tests/windows/signed-release.ps1  @dreamference/release
 /tests/windows/public-tunnel-proof.py            @dreamference/release
