@@ -68,16 +68,19 @@ def unused(port):
 
 
 def mark_if_free(port, marks):
-    """Whether the port and both ports that go with it are free; `marks` then keeps it ours."""
+    """Whether the port and both ports that go with it are free; `marks` then keeps all three ours.
+
+    All three are marked: the engine port of one base is the link port of the base 200 below it.
+    """
     with contextlib.ExitStack() as trial:
-        mark = trial.enter_context(socket.socket(type=socket.SOCK_DGRAM))
-        try:
-            mark.bind((LOCAL, port))
-        except OSError:
-            return False
-        offsets = (0, ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET)
-        if not all(unused(port + offset) for offset in offsets):
-            return False
+        for offset in (0, ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET):
+            mark = trial.enter_context(socket.socket(type=socket.SOCK_DGRAM))
+            try:
+                mark.bind((LOCAL, port + offset))
+            except OSError:
+                return False
+            if not unused(port + offset):
+                return False
         marks.push(trial.pop_all())
     return True
 
@@ -86,7 +89,7 @@ def mark_if_free(port, marks):
 def claim():
     """Picks ports that the system gives to nobody, so one stays free until it is used.
 
-    A UDP socket on the number keeps other runs of these tests off it; what is tested speaks TCP.
+    UDP sockets on the numbers keep other claims off them; what is tested speaks TCP.
     """
     with contextlib.ExitStack() as marks:
 
@@ -125,6 +128,22 @@ def service(tmp_path, name, port, front):
     finally:
         child.kill()
         child.communicate()
+
+
+def test_a_live_claim_refuses_a_claim_that_shares_a_derived_port():
+    step = NODE_LINK_PORT_OFFSET - ENGINE_PORT_OFFSET
+
+    def free(port):
+        with contextlib.ExitStack() as trial:
+            return mark_if_free(port, trial)
+
+    with contextlib.ExitStack() as marks:
+        for port in random.sample(CLAIMABLE[:-step], len(CLAIMABLE) - step):
+            if free(port + step) and mark_if_free(port, marks):
+                break
+        else:
+            pytest.fail("no two bases to claim")
+        assert not mark_if_free(port + step, marks)
 
 
 @pytest.mark.parametrize("name", ["advisor-link", "gate-link"])
