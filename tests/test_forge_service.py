@@ -4,6 +4,7 @@ systemd, docker, the network browse and `exec` are stand-ins; the state file liv
 own HOME.
 """
 
+import shlex
 import subprocess
 from types import SimpleNamespace
 
@@ -99,6 +100,55 @@ def test_the_unit_does_not_start_a_container_docker_cannot_prepare(container, ca
 def test_the_unit_becomes_the_container(container):
     ForgeService.run()
     assert container["exec"] == [("docker", ["docker", "run", "forge"])]
+
+
+def test_starting_a_second_accounts_forge_preserves_the_first(monkeypatch, tmp_path, capsys):
+    first_home = tmp_path / "first"
+    second_home = tmp_path / "second"
+    monkeypatch.setenv("HOME", str(first_home))
+    first_data = ForgeSettings.make_private_dirs()
+    database = first_data / "forgejo.db"
+    database.write_bytes(b"first account's database")
+    first = ("a" * 64, first_data)
+    containers = {ForgeContainer.name: first}
+
+    def docker(argv, **kwargs):
+        container = containers.get(argv[-1])
+        if argv[0] == "inspect":
+            if container is None:
+                return subprocess.CompletedProcess(argv, 1, "", "No such container")
+            container_id, data = container
+            return subprocess.CompletedProcess(argv, 0, f"{container_id}\ntrue\n{data}\n", "")
+        if argv[0] == "rm":
+            containers.pop(argv[-1], None)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def launch(program, argv):
+        name = argv[argv.index("--name") + 1]
+        containers[name] = ("b" * 64, ForgeSettings.data_dir())
+
+    monkeypatch.setenv("HOME", str(second_home))
+    monkeypatch.setattr(ForgeContainer, "docker", docker)
+    monkeypatch.setattr(ForgeContainer, "ensure_network", lambda: True)
+    monkeypatch.setattr(ForgeContainer, "ensure_image", lambda: True)
+    monkeypatch.setattr(
+        ForgeService,
+        "run_arguments",
+        lambda: ForgeContainer.run_arguments(ForgeSettings.data_dir(), []),
+    )
+    monkeypatch.setattr(forge_service.os, "execvp", launch)
+
+    unit = dict(
+        line.split("=", 1) for line in ForgeService.units()[UNIT].splitlines() if "=" in line
+    )
+    if "ExecStartPre" in unit:
+        docker(shlex.split(unit["ExecStartPre"])[1:])
+    assert shlex.split(unit["ExecStart"])[-2:] == ["forge", "run"]
+    assert ForgeService.run() == 1
+
+    assert containers[ForgeContainer.name] == first
+    assert database.read_bytes() == b"first account's database"
+    assert ForgeContainer.name in capsys.readouterr().err
 
 
 # -- a setup that finishes
