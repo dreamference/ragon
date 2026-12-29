@@ -379,13 +379,13 @@ def test_the_first_node_is_the_record_and_one_beside_a_record_waits_to_be_told(m
 def test_the_memory_allowance_is_the_cap_while_the_forge_runs(monkeypatch):
     from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
-    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeContainer, "host_running", classmethod(lambda cls: True))
     assert ForgeService.memory_allowance_gb() == 0.0, "never set up: docker is not asked"
     assert VLLMServerManager.side_service_allowance() == []
     ForgeSettings.update_state(role="record")
     assert ForgeService.memory_allowance_gb() == pytest.approx(1.0737, abs=1e-3)
     assert VLLMServerManager.side_service_allowance()[0][0].startswith("the forge")
-    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: False))
+    monkeypatch.setattr(ForgeContainer, "host_running", classmethod(lambda cls: False))
     assert ForgeService.memory_allowance_gb() == 0.0
 
 
@@ -2134,6 +2134,7 @@ def test_off_keeps_the_data_and_removes_the_advertisement(monkeypatch, capsys):
         "systemctl",
         classmethod(lambda cls, *a: calls.append(a) or subprocess.CompletedProcess(a, 0, "", "")),
     )
+    monkeypatch.setattr(ForgeContainer, "foreign_refusal", lambda: "")
     advertised = []
     monkeypatch.setattr(
         ForgeService, "advertise", classmethod(lambda cls, role: advertised.append(role))
@@ -2506,7 +2507,7 @@ def test_forge_service_memory_allowance_gb_follows_the_container_and_the_role(mo
 
     ForgeSettings.update_state(role="record")
     running = [True]
-    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: running[0]))
+    monkeypatch.setattr(ForgeContainer, "host_running", classmethod(lambda cls: running[0]))
     assert ForgeService.memory_allowance_gb() == MEMORY_CAP_GIB * GIB_IN_GB
     running[0] = False
     assert ForgeService.memory_allowance_gb() == 0.0, "a stopped container keeps nothing back"
@@ -2514,7 +2515,7 @@ def test_forge_service_memory_allowance_gb_follows_the_container_and_the_role(mo
     def broken(cls, *a, **k):
         raise OSError("no docker on this host")
 
-    monkeypatch.setattr(ForgeContainer, "running", classmethod(broken))
+    monkeypatch.setattr(ForgeContainer, "host_running", classmethod(broken))
     assert ForgeService.memory_allowance_gb() == 0.0, "an unreadable docker falls back to zero"
 
     monkeypatch.setattr(ForgeSettings, "role", classmethod(lambda cls: None))
