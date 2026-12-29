@@ -1,45 +1,51 @@
 #!/usr/bin/env bash
-# Proof for Ask prompt recall, attachment retries, incomplete listings, the CLI
-# deadline, Windows web folder mappings, and confined browser downloads.
-# est_minutes=20
+# Proof of #4812 (the composer never recalls an incognito question's prompt). The other issues of the
+# same branch are run by runs/4813.sh and 4815.sh to 4819.sh, which name their issue to this script.
+# A filter that matches no test is a failure.
+# est_minutes=10 needs=none platform=linux,spark,mac scope=shared kit=none
 set -u
-cd "$(dirname "$0")/.." || exit 1
-head=$(git rev-parse HEAD)
-result=FAIL
-temp=
-finish() {
-    if [[ -n "$temp" ]]; then rm -rf -- "$temp"; fi
-    printf 'RUN-RESULT issue=4812 result=%s platform=%s-%s head=%s needs=none\n' "$result" "$(uname -s)" "$(uname -m)" "$head"
-    trap - EXIT
-    if [[ "$result" = PASS ]]; then exit 0; else exit 1; fi
+issue=${RAGON_PROOF_ISSUE:-4812}
+repo=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
+head=${RUN_HEAD:-$(git -C "$repo" rev-parse HEAD)}
+platform=${RUN_PLATFORM:-$(uname -s)-$(uname -m)}
+fixture=
+receipt() {
+    rc=$?
+    if [ -n "$fixture" ]; then rm -rf -- "$fixture" || rc=1; fi
+    result=FAIL
+    if [ "$rc" -eq 0 ]; then result=PASS; fi
+    printf 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none\n' "$issue" "$result" "$platform" "$head"
+    if [ "$rc" -ne 0 ]; then exit 1; fi
 }
-trap finish EXIT
-set -eo pipefail
+trap receipt EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
 
-mode=${1:-all}
-case "$mode" in all|ui|rust) ;; *) exit 1 ;; esac
-fixture=${RAGON_ASK_PROOF_ROOT:-}
-if [[ -z "$fixture" ]]; then
-    temp=$(mktemp -d)
-    fixture=$temp
-    git archive "$head" desktop ragon-rs | tar -xf - -C "$fixture"
-fi
+fixture=$(mktemp -d) || fail "no temporary folder"
+git -C "$repo" archive "$head" desktop ragon-rs | tar -xmf - -C "$fixture" || fail "the head could not be unpacked"
 
-ui() (
-    cd "$fixture/desktop/ui"
-    if [[ ! -x node_modules/.bin/vitest ]]; then npm ci --no-audit --no-fund; fi
-    npm test -- src/AppSend.test.tsx src/AskFiles.test.tsx -t '#481[279]' --maxWorkers=2
-    cd "$fixture/desktop/electron"
-    if [[ ! -x node_modules/.bin/vitest ]]; then ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund; fi
-    npm test -- src/ask.test.ts -t '#4815' --maxWorkers=2
-)
+# vitest DIR FILE [NAME-FILTER]
+ui() {
+    cd "$fixture/desktop/$1" || fail "no $1"
+    ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund || fail "npm ci in $1"
+    NO_COLOR=1 npm test -- "$2" ${3:+-t "$3"} --maxWorkers=2 2>&1 | tee "$fixture/out"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || fail "$2 is red"
+    grep -Eq '^ +Tests +.*[1-9][0-9]* passed' "$fixture/out" || fail "no test of $2 ran"
+}
 
-rust() (
-    cd "$fixture/ragon-rs/web"
-    cargo test -j 2 --test server ask_deadline_includes_sign_in_and_websocket_upgrade
-    cargo test -j 2 --test server ask_browser_download_requires_the_owner_and_a_file_in_that_question
-)
+# web NAME: one test of the web server's `server` tests
+web() {
+    cd "$fixture/ragon-rs/web" || fail "no web crate"
+    cargo test -j 2 --test server "$1" 2>&1 | tee "$fixture/out"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || fail "$1 is red"
+    grep -q '^test result: ok\. 1 passed' "$fixture/out" || fail "$1 did not run"
+}
 
-if [[ "$mode" != rust ]]; then ui; fi
-if [[ "$mode" != ui ]]; then rust; fi
-result=PASS
+case "$issue" in
+    4812) ui ui src/AppSend.test.tsx '#4812' ;;
+    4813) ui ui src/askDownload.test.tsx; web ask_browser_download_requires_the_owner_and_a_file_in_that_question ;;
+    4815) ui electron src/ask.test.ts '#4815' ;;
+    4816) web ask_deadline_includes_sign_in_and_websocket_upgrade ;;
+    4817) ui ui src/AskFiles.test.tsx '#4817' ;;
+    4819) ui ui src/AppSend.test.tsx '#4819' ;;
+    *) fail "no proof for issue $issue" ;;
+esac

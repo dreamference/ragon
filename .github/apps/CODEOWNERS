@@ -4140,3 +4140,9 @@
 /runs/4695.sh @dreamference/desktop
 /runs/4546.ps1 @dreamference/desktop
 /runs/4812.sh @dreamference/quality
+/runs/4813.sh @dreamference/quality
+/runs/4815.sh @dreamference/quality
+/runs/4816.sh @dreamference/quality
+/runs/4817.sh @dreamference/quality
+/runs/4819.sh @dreamference/quality
+/desktop/ui/src/askDownload.test.tsx @dreamference/desktop
