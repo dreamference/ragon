@@ -53,7 +53,7 @@ The name follows Codex (`--worktree`, `/worktree`, the app's Local/Worktree) and
 - **What it starts from:** `HEAD` of the source. Uncommitted changes in the source are not carried over; the start notice says so when there are some. Ignored files (`.env`, build outputs) and submodules are not in the worktree either.
 - **Git inside the sandbox:** as in place. Reads (`git status`, `git diff`) work; writes to the repository's `.git` (`git add`, `git commit`) fail under workspace-write, because Codex keeps `.git` read-only, and the worktree's index lives under the source's `.git/worktrees/`. Measured: `git add` failed with "Read-only file system" in the worktree and in place alike.
 - **Not nested:** a session started inside a session worktree works there, with a notice.
-- **Leftovers:** at each new interactive start the launcher removes the worktrees, branches and folders of finished sessions that hold nothing (no change since their base or since their last apply; the session's pid gone). One that holds changes is kept, and a start in its repository says how many: `ragon worktree list`.
+- **Leftovers:** at each new interactive start the launcher removes the worktrees, branches and folders of finished sessions that hold nothing (no change since their base or since their last apply; the session's pid gone). One that holds changes is kept, and a start in its repository says how many: `ragon worktree list`. One whose folder was moved or deleted by hand is kept while it has commits that were not applied and that neither its base, a tag nor a branch outside `ragon/` has; the start says so, and how to bring them back or drop the session.
 
 ### 3.4 Bringing changes back: `apply`
 
@@ -63,7 +63,7 @@ The name follows Codex (`--worktree`, `/worktree`, the app's Local/Worktree) and
 
 ### 3.5 `discard`
 
-A snapshot commit of the session's last state is kept under `refs/ragon/snapshots/<id>`, the namespace the desktop app uses for its own. From inside the running session, the worktree is reset to its base (its folder is the session's working folder and must stay) and the start after the session removes it; from a shell, `ragon worktree discard <id>` removes the worktree, its branch and its folder, and refuses while the session that owns it still runs.
+A snapshot commit of the session's last state is kept under `refs/ragon/snapshots/<id>`, the namespace the desktop app uses for its own. From inside the running session, the worktree is reset to its base (its folder is the session's working folder and must stay) and the start after the session removes it; from a shell, `ragon worktree discard <id>` removes the worktree, its branch and its folder, and refuses while the session that owns it still runs. When the session's folder is gone, its own commits are kept under that name instead (`<id>-2` and so on when an earlier snapshot has it), before the branch goes; when that fails, nothing is removed.
 
 ### 3.6 Where edits land, always visible
 
