@@ -338,32 +338,19 @@ pub fn scan(
             }
         }
     }
-    // Hashes already present, for duplicates: originals only.
+    // Register canonical files after validating them in this scan.
     let mut by_hash: HashMap<String, i64> = HashMap::new();
-    {
-        let mut stmt = tx.prepare("SELECT sha256, id, path FROM documents WHERE sha256 IS NOT NULL AND dup_of IS NULL AND status IN ('ok', 'pending', 'refreshing') ORDER BY id")?;
-        for (sha, id, path) in stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?
-            .flatten()
-        {
-            if on_disk
-                .get(path.as_str())
-                .is_some_and(|c| c.abs.to_str().is_some())
-            {
-                by_hash.entry(sha).or_insert(id);
-            }
-        }
-    }
     // Originals before their copies: a browser's `x (1).pdf` or a `Copy of x` is the duplicate,
     // whichever sorts first.
     let mut order: Vec<&discover::Candidate> = found.iter().collect();
-    order.sort_by_key(|c| (looks_like_a_copy(&c.rel), c.rel.len(), c.rel.clone()));
+    order.sort_by_key(|c| {
+        let rank = match known.get(&c.rel) {
+            Some(row) if row.dup_of.is_some() => 2,
+            Some(row) if matches!(row.status.as_str(), "ok" | "pending" | "refreshing") => 0,
+            _ => 1,
+        };
+        (rank, looks_like_a_copy(&c.rel), c.rel.len(), c.rel.clone())
+    });
     for candidate in order {
         let previous = known.get(&candidate.rel);
         // Re-read the row: a deletion above may have turned it pending.
@@ -422,8 +409,17 @@ pub fn scan(
             out.skipped += 1;
             continue;
         }
-        if let Some((id, _, _, _, status)) = current.as_ref().filter(|_| same_version) {
-            if status == "pending" || status == "refreshing" {
+        if let Some((id, _, _, hash, status)) = current.as_ref().filter(|_| same_version) {
+            if let Some(hash) = hash {
+                if matches!(status.as_str(), "ok" | "refreshing" | "pending")
+                    && previous.is_none_or(|row| row.dup_of.is_none())
+                {
+                    by_hash.insert(hash.clone(), *id);
+                }
+            }
+            if (status == "pending" || status == "refreshing")
+                && previous.is_none_or(|row| row.dup_of.is_none())
+            {
                 out.jobs.push(Job {
                     id: *id,
                     path: candidate.abs.clone(),
@@ -432,7 +428,14 @@ pub fn scan(
                 });
                 continue;
             }
-            if status != "unreadable" {
+            let still_duplicate = status == "duplicate"
+                && hash
+                    .as_ref()
+                    .and_then(|h| by_hash.get(h))
+                    .copied()
+                    .is_some_and(|id| previous.and_then(|row| row.dup_of) == Some(id));
+            if still_duplicate || !matches!(status.as_str(), "unreadable" | "duplicate" | "pending")
+            {
                 out.unchanged += 1;
                 continue;
             }
@@ -450,6 +453,7 @@ pub fn scan(
         };
         if let Some((id, _, _, Some(old_sha), status)) = &current {
             if *old_sha == sha && status == "ok" {
+                by_hash.insert(sha, *id);
                 tx.execute(
                     "UPDATE documents SET size = ?, mtime_ns = ? WHERE id = ?",
                     params![candidate.size as i64, candidate.mtime_ns, id],
