@@ -10,7 +10,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import write_python_standin
@@ -1047,3 +1049,30 @@ def test_service_key_never_fools_login_status_or_skips_writing_auth_json(tmp_pat
         == "tester"
     )
     assert pairing.is_bound(codex_home, "telegram", 42, "tester")
+
+
+@pytest.mark.parametrize("ok", [False, True])
+def test_a_failed_check_reports_the_text_of_the_first_reply(tmp_path, ok):
+    """Bug #5397: six days of red checks, and no report said what the bridge had replied."""
+    began = time.monotonic()
+    replies = [
+        SimpleNamespace(text="an older answer", at=began - 1),
+        SimpleNamespace(text="Heard: the question", at=began + 1),
+        SimpleNamespace(text="Ragon is not reachable right now:\nwhy " + "x" * 600, at=began + 2),
+        SimpleNamespace(text="a later line", at=began + 3),
+    ]
+    suite = telegram_suite.TelegramSuite.__new__(telegram_suite.TelegramSuite)
+    suite.run = report.Run()
+    suite.tracker = SimpleNamespace(
+        bot_messages=lambda topic, after: [m for m in replies if m.at >= after]
+    )
+
+    detail = suite.result("voice note", "bridge", ok, began, "the answer does not say Paris").detail
+
+    if ok:
+        assert detail == "the answer does not say Paris"
+    else:
+        assert detail.startswith(
+            "the answer does not say Paris; first reply: 'Ragon is not reachable right now: why x"
+        )
+        assert len(detail) < 400
