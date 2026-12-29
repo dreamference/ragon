@@ -26,7 +26,7 @@ The Mac and Windows nodes already have the shape that the owner chose. Linux is 
 - **S10.5** The child MUST report one of `waiting` (with the reason), `starting`, `serving`, `stopping`, `stopped` and `failed` (with the reason) to the one status. `serving` needs an answer of `/v1/models` that names the expected model; an open port is not enough. *Test:* `ragon-rs/supervisor/src/model_child.rs::serving_needs_the_expected_model`
 - **S10.6** After an unexpected end the supervisor MUST start it again with a growing wait. After 3 memory kills in a row, each within 30 minutes of a start, it MUST leave the server `failed` and name the way out. This is today's Windows rule (`host_watch.rs`, `MAX_KILLS`, `KILL_WINDOW`), now for all three systems. *Test:* `ragon-rs/supervisor/src/model_child.rs::three_quick_memory_kills_end_the_restarts`
 - **S10.7** A stop MUST let running answers finish for at most 30 seconds, then end the engine, and report `stopped` only when the process is gone and its memory is free. *Test:* `ragon-rs/supervisor/src/model_child.rs::stopped_means_gone_and_memory_free`
-- **S10.8** When the supervisor dies, the engine MUST die with it, so that no engine runs unwatched. Mac: `macos_guard.rs`, as today. Windows: the Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` [D1], as today. Linux: the part unit is bound to the service's unit with `BindsTo=` and `After=`. *Test:* `tests/test_service_model_server.py::test_the_engine_ends_with_the_supervisor`
+- **S10.8** When the supervisor dies, the engine MUST die with it, so that no engine runs unwatched. Mac: `macos_guard.rs`, as today. Windows: the Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` [D1], as today. Linux: the part unit is bound to the service's unit with `BindsTo=` and `After=`, which stop it also when the other ends unexpectedly [D16]. *Test:* `tests/test_service_model_server.py::test_the_engine_ends_with_the_supervisor`
 - **S10.9** Every account of the machine can open a loopback port, and the owner wants the inner ports for the service only [C5]. So the engine MUST refuse a request without the key that the supervisor makes anew at each start and gives to the door and the engine through files that only the service account reads. *Test:* `tests/test_service_model_server.py::test_another_account_gets_nothing_from_the_engine_port`
 
 ### 10.3 Linux: the container without giving root away
@@ -36,10 +36,10 @@ Membership in the `docker` group is root: Docker says the group "grants root-lev
 - **S10.10** The account `ragon` MUST NOT be a member of `docker` and MUST NOT be able to open Docker's socket. *Test:* `tests/test_service_linux_container.py::test_the_service_account_cannot_reach_docker`
 - **S10.11** The container MUST be started by one root-owned unit, `ragon-part-model.service`, whose text is fixed at install. It runs one root-owned launcher, `/usr/local/lib/ragon/bin/ragon-part-run model`. *Test:* `tests/test_service_linux_container.py::test_the_part_unit_is_the_fixed_text_and_only_root_can_write_it`
 - **S10.12** The launcher MUST take only names from the service: a model, a recipe and a set of weights, each of which has to be in the root-owned release list. It MUST build the whole `docker run` line itself. An unknown name, a path, an image, a mount or a free argument is refused before Docker is called. *Test:* `tests/test_service_linux_container.py::test_the_launcher_refuses_everything_but_listed_names`
-- **S10.13** The supervisor MUST be allowed to start, stop and restart the part units and no other unit. This is one polkit rule for the account `ragon`: systemd passes the unit's name and the verb to polkit with `org.freedesktop.systemd1.manage-units` [D4]. *Test:* `tests/test_service_linux_container.py::test_the_service_account_manages_part_units_only`
+- **S10.13** The supervisor MUST be allowed to start, stop and restart the part units and no other unit. This is one polkit rule for the account `ragon`: with `org.freedesktop.systemd1.manage-units` systemd may pass the unit's name and the verb to polkit [D4]. The rule MUST refuse when either is missing. *Test:* `tests/test_service_linux_container.py::test_the_service_account_manages_part_units_only`
 - **S10.14** The container MUST run with `--user` set to the account's numbers, all capabilities dropped and `no-new-privileges`, with `STATE/models` mounted read-only and `STATE/parts/model` writable. No folder of a person is mounted. *Test:* `tests/test_service_linux_container.py::test_the_container_line_has_no_home_no_root_and_read_only_weights`
 - **S10.15** The image MUST be named by digest from the release list. *Test:* `tests/test_service_linux_container.py::test_the_image_is_pinned_by_digest`
-- **S10.16** NVIDIA devices MUST be given to the container by CDI. NVIDIA documents that a container whose cgroups systemd manages can lose its GPUs at a `systemctl daemon-reload`, and names CDI as a way to prevent it [D5]. Every install and update of the service reloads units, so today's `--gpus all` would break a running server. *Test:* `tests/test_service_linux_container.py::test_the_gpu_is_passed_by_cdi`
+- **S10.16** NVIDIA devices MUST be given to the container by CDI. NVIDIA documents that a container whose cgroups systemd manages can lose its GPUs at a `systemctl daemon-reload`, and names CDI as a way to prevent it [D5]. Every install and update of the service reloads units, so today's `--gpus all` can cost a running server its GPU. NVIDIA speaks of certain systems and versions; step E7 measures ours. *Test:* `tests/test_service_linux_container.py::test_the_gpu_is_passed_by_cdi`
 - **S10.17** The container MUST have the restart policy `no`; the supervisor alone restarts it. *Test:* `tests/test_service_linux_container.py::test_docker_never_restarts_the_part`
 
 **To measure first.** Today's image runs as root inside and keeps its caches under `/root/.cache`. That it runs as an ordinary account, with the caches in `STATE/parts/model`, is a **guess** for the NVIDIA and the AMD image. If one cannot, the repair is in the image; `ragon` in the `docker` group or a root engine is not a way out.
@@ -47,7 +47,7 @@ Membership in the `docker` group is root: Docker says the group "grants root-lev
 ### 10.4 Mac and Windows
 
 - **S10.20** The engine MUST be a plain program from the installed release, in a folder that only root or an administrator can write, started by the supervisor after a check against the release's list of sums. *Test:* `ragon-rs/supervisor/src/model_child.rs::a_changed_engine_program_is_not_started`
-- **S10.21** Setup MUST NOT make the engine depend on a signed-in person: no launchd agent, no automatic login, no per-user task. *Test:* `tests/test_service_model_server.py::test_setup_needs_no_signed_in_person`
+- **S10.21** Setup MUST NOT make the engine depend on a signed-in person: no launchd agent, no automatic login, no per-user task. For the Mac's automatic login this rule is in force once step E1 has passed; until then the owner's decision of 2026-12-04 (MAC_NODE §4.2) stands (Q1). *Test:* `tests/test_service_model_server.py::test_setup_needs_no_signed_in_person`
 
 What is shown, and what is not:
 
@@ -89,13 +89,13 @@ So the supervisor holds a **ledger**, and each system enforces the part of it th
 |---|---|---|---|
 | Linux | The ledger, then the checks of `check_host_safety()`: swap, the `sysctl` values, `earlyoom` or `systemd-oomd` | Pressure from `/proc/pressure/memory`, which also offers triggers to wait on [D9], and a floor of available memory | `MemoryMax=` and `MemorySwapMax=0` on its unit [D10]; for a container `--memory` with the same `--memory-swap` |
 | Mac | The ledger, then the checks of [MAC_NODE](./DREAMFERENCE_MAC_NODE.md) §4.3 | The system's memory-pressure events [D11], swap growth, a sample each second | The footprint is sampled each second; over the cap the process group is ended |
-| Windows | The ledger, then the resume mark | `GlobalMemoryStatusEx` every 0.5 s: under 8 GiB for 3 s is a trip, as today | A Job Object of its own with a memory limit, nested in the service's |
+| Windows | The ledger, then the resume mark | `GlobalMemoryStatusEx` every 0.5 s: under 8 GiB for 3 s is a trip, as today | A Job Object of its own with a memory limit, nested in the service's [D30] |
 
 - **S11.10** Both layers MUST stay on every system: a check that refuses before a load, and a watch that ends the engine during one (the host-safety rule of AGENTS.md). *Test:* `tests/test_service_memory.py::test_both_layers_run_on_every_system`
 - **S11.11** No large child may start unless the watch already runs and has read a value. *Test:* `ragon-rs/supervisor/src/ledger.rs::no_watch_no_load`
 - **S11.12** On a trip the watch MUST end one child: the one that is loading; else the one that is over its claim; else the large one. It never ends a process that it did not start. *Test:* `ragon-rs/supervisor/src/watch.rs::a_trip_ends_one_child_in_the_fixed_order`
-- **S11.13** On Linux the watch MUST hold, from the start of the container, a process file descriptor of the container's first process, checked against the container's full id in the cgroup name, and a trip MUST send `SIGKILL` through it. The engine runs as the same account, so this needs no root and no Docker. When the first process of a PID namespace ends, the kernel kills all the others [D12], and the descriptor cannot come to mean another process [D13]. This keeps the rule of `psi_watchdog.py`: never a signal to a number from a list, never a container by its name. Stopping the part unit comes second. *Test:* `ragon-rs/supervisor/src/watch.rs::the_kill_goes_through_the_held_descriptor`
-- **S11.14** The supervisor MUST be the last to be ended and MUST allocate nothing on the kill path: `OOMScoreAdjust=-900` on Linux, memory locked at start where the system allows it. *Test:* `ragon-rs/supervisor/src/watch.rs::the_kill_path_allocates_nothing`
+- **S11.13** On Linux the watch MUST hold, from the start of the container, a process file descriptor of the container's first process, checked against the container's full id in the cgroup name, and a trip MUST send `SIGKILL` through it. The supervisor cannot ask Docker (S10.10), so the root launcher of S10.11 opens the descriptor and hands it over as an open file on a local socket; without it the part counts as not started and is stopped. The engine runs as the same account, so the signal needs no root and no Docker. When the first process of a PID namespace ends, the kernel kills all the others [D12], and the descriptor cannot come to mean another process [D13]. This keeps the rule of `psi_watchdog.py`: never a signal to a number from a list, never a container by its name. Stopping the part unit comes second. *Test:* `ragon-rs/supervisor/src/watch.rs::the_kill_goes_through_the_held_descriptor`
+- **S11.14** The supervisor MUST be the last to be ended and MUST allocate nothing on the kill path: `OOMScoreAdjust=-900` on Linux (-1000 would switch the killing off [D25]), memory locked at start where the system allows it. *Test:* `ragon-rs/supervisor/src/watch.rs::the_kill_path_allocates_nothing`
 - **S11.15** Setup applies the host settings once, as root (today's `ragon-admin host setup`). The supervisor MUST only read them, and with an unsafe one it MUST leave the server `waiting` with the one command that repairs it. *Test:* `tests/test_service_memory.py::test_an_unsafe_host_leaves_the_server_waiting_with_the_command`
 
 That Docker's default AppArmor profile lets an ordinary process of the same account signal the container is a **guess**, measured in step E7. If it does not, S11.13 falls back to `cgroup.kill`, which kills a cgroup with everything that starts in it meanwhile [D14], opened by the root launcher and handed over as an open file.
@@ -104,7 +104,7 @@ That Docker's default AppArmor profile lets an ordinary process of the same acco
 
 | Order | Step | Goes on when |
 |---|---|---|
-| 1 | The system starts `ragon-node` [A3]: `WantedBy=multi-user.target`; a LaunchDaemon with `RunAtLoad`; `SERVICE_AUTO_START`, which the service manager starts at system boot [D15] | At once; it waits for no sign-in and no network |
+| 1 | The system starts `ragon-node` [A3]: `WantedBy=multi-user.target`; a LaunchDaemon with `RunAtLoad` [D8]; `SERVICE_AUTO_START`, which the service manager starts at system boot [D15] | At once; it waits for no sign-in and no network |
 | 2 | The door opens and answers every model request with 503, `starting`, and `Retry-After` | At once |
 | 3 | The ledger enters the claims of every part that is on | At once |
 | 4 | The watch reads a first value and the host check passes | Both, else `waiting` with the reason |
@@ -149,7 +149,7 @@ Today a Linux node keeps weights in the person's Hugging Face cache and in `~/.c
 The hard part is trust. The home belongs to a person, so any path in it can turn into a link while root looks, and a program that has a file open for writing can still change it after its owner was changed. Hence no renaming of the person's file, and no path of a home opened by root.
 
 - **S12.10** The person's own process (`ragon update`) MUST open each source file and hand it over as an open file; on Windows it sends the bytes through the named pipe. Neither root nor the service opens a path in a home. *Test:* `tests/test_service_weights_move.py::test_no_privileged_process_opens_a_path_in_a_home`
-- **S12.11** The service MUST make a new file of its own from it: a copy-on-write clone where the file system has one (`FICLONE` on Linux, `clonefile` on the Mac; both only within one file system [D18, D19]), else a copy. *Test:* `tests/test_service_weights_move.py::test_the_moved_file_is_a_new_file_of_the_service`
+- **S12.11** The service MUST make a new file of its own from it: a copy-on-write clone where the file system has one (`FICLONE` on Linux, `fclonefileat` on the Mac, which takes the open file and no path; both only within one file system [D18, D19]), else a copy. The service makes it, without root, so the new file belongs to the service. *Test:* `tests/test_service_weights_move.py::test_the_moved_file_is_a_new_file_of_the_service`
 - **S12.12** The hash MUST be taken from the new file and compared with the release's manifest. A file that fails is dropped, the source stays, and only that file is downloaded, after the update has said so. *Test:* `tests/test_service_weights_move.py::test_a_damaged_file_stays_and_only_it_is_fetched`
 - **S12.13** Files MUST be moved one at a time, and a source deleted, by the person's process, only once its copy has passed and is on disk. So the move needs room for the largest file and not for a second set. With less room it stops before the first change and names the missing amount. *Test:* `tests/test_service_weights_move.py::test_the_move_needs_room_for_one_file_only`
 - **S12.14** The move MUST go on after an interruption where it stopped, with no download and no lost file. *Test:* `tests/test_service_weights_move.py::test_a_cut_move_goes_on_without_a_download`
@@ -174,7 +174,7 @@ Section 5 has the transport [C6]. The engine's part:
 
 ### 13.1 What it is
 
-One model is spread over three Macs, one stage each. Each stage is a child of the service that the Mac already has: the LaunchDaemon `ai.dreamference.ragon-node` under `_ragon`. There is no new daemon, no root process and no relay [A1]. (The report [M4] proposes a launchd job of its own for the stage. One supervisor per machine [B2] decides for the child; the account and the access to the network are the same.) The relay (`ai.dreamference.advisor-link`, `link_relay.py`, `mac_link_job.py`) never lands [A5]. The run of 2026-12-30 with the relay is evidence for the model chain only, and the relay is removed from every Mac after it [A6].
+One model is spread over three Macs, one stage each. Each stage is a child of the service that the Mac already has: the LaunchDaemon `ai.dreamference.ragon-node` under `_ragon`. There is no root process and no relay [A1]. Answer A1 calls the stage itself the system service, and the report [M4] proposes a launchd job of its own for it. The later answer B2 wants one supervisor per machine that starts the parts as its children, so this text makes the stage such a child: there is no job file for the stage. The account and the access to the network are the same either way (second row of 13.2). Question Q5. The relay (`ai.dreamference.advisor-link`, `link_relay.py`, `mac_link_job.py`) never lands [A5]. The run of 2026-12-30 with the relay is evidence for the model chain only, and the relay is removed from every Mac after it [A6].
 
 **Release** [A5]: 0.9.12 if steps E1 to E3 are proven before that release is ready, else 0.9.13. The first step keeps the stage port 7611 (`LINK_PORT`), because the front port is not there yet; with step E10 it goes.
 
@@ -207,7 +207,7 @@ Over the whole run on 26.7.3 the hidden account had 1000 good connections and 7 
 
 **Where Apple's text and the measurement differ, the measurement governs.** A launchd system job whose `UserName` is the signed-in person's account is a daemon by Apple's words and was refused. The accounts 70, 401 and 402 passed and 501 did not. Where the line lies is not documented, so an update of macOS may move it. Apple also writes that macOS keeps the state for each user account; that this is the cause is a **guess**. Hence S13.1 and S13.3.
 
-- **S13.1** The stage MUST run under the hidden service account, with a number from 401 to 499 as the installer gives it, never under a person's account and never as root. Setup refuses to write a job with any other account. *Test:* `tests/test_service_mac_stage.py::test_the_stage_job_names_the_hidden_account`
+- **S13.1** The stage MUST run under the hidden service account, with a number from 401 to 499 as the installer gives it, never under a person's account and never as root. The stage has no job of its own: setup refuses to go on when the job of `ragon-node` names any other account, and the supervisor refuses to start a stage when it runs under one. *Test:* `tests/test_service_mac_stage.py::test_the_stage_runs_only_under_the_hidden_account`
 - **S13.2** Nothing of Ragon may work around macOS's question. It MUST NOT write the settings `AllowedEthernetLocalNetworkAddresses` or `AllowedWiFiLocalNetworkAddresses`, which switch the protection off for every program [D20], nor touch the permission database, nor install a profile. If a later macOS asks for the service, setup says so, status names it, and a person answers. *Test:* `tests/test_service_mac_stage.py::test_nothing_writes_local_network_settings`
 - **S13.3** Each start MUST try to reach the next Mac before it loads the weights, and status MUST tell three cases apart: "waiting for the network" (the boot job started 8 s before the network in [M4]), "macOS refuses this Mac's service the local network" (`No route to host` for a neighbour that is announced), and "the next Mac does not answer". None of them ends the process. *Test:* `tests/test_service_mac_stage.py::test_the_three_reasons_for_no_neighbour_are_told_apart`
 
@@ -232,14 +232,14 @@ Over the whole run on 26.7.3 the hidden account had 1000 good connections and 7 
 A stage knows only its neighbours, so two codes are enough.
 
 - **S13.20** The code MUST have 8 digits, be made by the system's random source, end after 10 minutes, after 3 wrong tries or after one use, and be shown only on the terminal of the Mac that made it: never in a log, a list of processes or an announcement. *Test:* `tests/test_service_pairing_code.py::test_the_code_ends_after_time_tries_or_use`
-- **S13.21** The code MUST be used in a password-authenticated key exchange with key confirmation (SPAKE2, RFC 9382 [D21]) that covers both sides' long-term public keys. So somebody who listens cannot try codes afterwards, and somebody in the middle gets one try for each code. The code is never sent. *Test:* `tests/test_service_pairing_code.py::test_a_middle_machine_gets_one_try_and_learns_nothing`
+- **S13.21** The code MUST be used in a password-authenticated key exchange with key confirmation (SPAKE2, RFC 9382, sections 3 and 4 [D21]; the RFC is informational and not an IETF standard) that covers both sides' long-term public keys. So somebody who listens cannot try codes afterwards, and somebody in the middle gets one try for each code. The code is never sent. *Test:* `tests/test_service_pairing_code.py::test_a_middle_machine_gets_one_try_and_learns_nothing`
 - **S13.22** Each side MUST then pin the other's Ed25519 key in `STATE/keys/`, readable by the service account only [A9]. From then on every connection is TLS 1.3 with both sides' keys checked [C4]. *Test:* `tests/test_service_pairing_code.py::test_only_the_service_account_reads_the_link_keys`
 - **S13.23** A setup that fails or is cut off MUST leave the Mac as it was: role, keys and the model server. Finished weight files stay. *Test:* `tests/test_service_mac_stage.py::test_a_cut_setup_puts_role_keys_and_server_back`
 - **S13.24** `ragon-admin advisor remove` MUST delete the role and the link keys and start the model server again; `--purge` also deletes the stage's weights. A Mac whose neighbour was removed says so in status. The comparison of section 8 proves that nothing else is left. *Test:* `tests/test_service_mac_stage.py::test_remove_leaves_the_mac_as_before`
 - **S13.25** Setup MUST find an earlier setup in a home, with or without the relay, and take it over: weights by section 12, new keys, and the relay's job and files removed. *Test:* `tests/test_service_mac_stage.py::test_an_earlier_setup_is_taken_over_and_its_relay_removed`
 - **S13.26** Two setups at once MUST take turns, and a second one says which runs. *Test:* `tests/test_service_mac_stage.py::test_two_setups_take_turns`
 
-Pairing by code is the same mechanism as in section 5. The advisor is its first user, so step E2 builds it once for both.
+Pairing by code is the same mechanism as in section 5; where section 5 gives a value, it is the one of S13.20 to S13.22, set once. The advisor is its first user, so step E2 builds it once for both.
 
 ### 13.5 The link: chosen by measurement, measured again at every start
 
@@ -275,11 +275,11 @@ This is the data path of anything that is split over machines [C3]: the three Ma
 
 Built now, not after a comparison with TCP [C8]; the user is the parallel advisor (#5117). Each QSFP port of a DGX Spark appears as two Ethernet interfaces, each with its RoCE device [D24].
 
-- **S13.60** The two ends MUST agree on RDMA over the TLS connection of S13.55: queue numbers, memory keys and the port at each end. RDMA opens no TCP or UDP socket of ours; its frames are handled by the card. *Test:* `tests/test_service_rdma.py::test_rdma_opens_no_listening_socket`
-- **S13.61** RDMA frames are not encrypted and not signed. So RDMA MUST be used only on a cable that joins the two boxes directly, with an address of that link alone, and never through a switch. When setup cannot show that, the link stays on TLS. *Test:* `tests/test_service_rdma.py::test_without_a_direct_cable_the_link_stays_on_tls`
+- **S13.60** The two ends MUST agree on RDMA over the TLS connection of S13.55: queue numbers, memory keys and the port at each end. RDMA opens no TCP or UDP socket of ours. RoCE v2 frames are UDP packets to port 4791, and the card treats traffic to that port as RoCE [D32], so the gate of one port names it as it names the announcement, and only on the cable. *Test:* `tests/test_service_rdma.py::test_rdma_opens_no_listening_socket`
+- **S13.61** We take RDMA frames as neither encrypted nor signed (**guess**: NVIDIA's RoCE page [D32] names no protection; step E11 looks at the cable's frames). So RDMA MUST be used only on a cable that joins the two boxes directly, with an address of that link alone, and never through a switch. When setup cannot show that, the link stays on TLS. *Test:* `tests/test_service_rdma.py::test_without_a_direct_cable_the_link_stays_on_tls`
 - **S13.62** Setup and status MUST say it in one line: "Direct cable: fast, not encrypted." The sentence "The link between them is always encrypted" in advisor.md changes with it. Question Q2. *Test:* `tests/test_service_rdma.py::test_setup_and_status_say_that_the_cable_is_not_encrypted`
 - **S13.63** Only the buffers of the link MUST be opened to the other box, each with a key that ends with the epoch. *Test:* `tests/test_service_rdma.py::test_only_the_link_buffers_are_registered`
-- **S13.64** The stage MUST get the card without root: the unit gives the account access to the RDMA devices and the right to lock the buffers in memory, and nothing more. The locked amount is a line of the ledger. *Test:* `tests/test_service_rdma.py::test_the_account_gets_the_card_and_a_bounded_lock_only`
+- **S13.64** The stage MUST get the card without root: the unit gives the account access to the RDMA devices and the right to lock the buffers in memory (`LimitMEMLOCK=` [D25]), and nothing more. The kernel's documentation says that this interface should be safe for ordinary processes, that a udev rule may give the devices a group, and that the memory an ordinary process pins is held to `RLIMIT_MEMLOCK` [D31]. The locked amount is a line of the ledger. *Test:* `tests/test_service_rdma.py::test_the_account_gets_the_card_and_a_bounded_lock_only`
 - **S13.65** When the cable is missing, slow or pulled, the running answer fails, the pair goes on over TLS as the sequential advisor, and status gives the reason (#5117). *Test:* `tests/test_service_rdma.py::test_a_pulled_cable_falls_back_with_the_reason`
 
 RDMA works between two cabled DGX Sparks, with far less throughput than the port allows; the cause was not the cable [M5]. That is open and belongs to step E11.
@@ -297,6 +297,7 @@ For the node writer to join with the other rows.
 | "Automatic login (owner's decision, 2026-12-04)" (`DREAMFERENCE_MAC_NODE.md` §4.2) | No sign-in is needed and setup sets none [A3]; an existing setting stays. In force once E1 has passed (Q1) |
 | "it reaches the others through a small job of root, `ai.dreamference.advisor-link`" (`docs/dev/advisor.md`, on the unlanded branch) | Never lands; the stage is a child of the service (13.1) |
 | "Stage 0 asks the two others for their records over the pairing's ssh" (`docs/dev/advisor.md`, same branch) | Over the stage link (S13.40) |
+| The fixed `GLMS` header of the stage link (`stage_hello.py`, `HEADER`) | A FlatBuffers header, then the raw bytes (S13.50); from step E8 on |
 | "The link between them is always encrypted" (`docs/dev/advisor.md`) | Always, except on a direct cable between two DGX Sparks (S13.61, Q2) |
 | "The service starts only when you start it, also after a restart" (`docs/dev/advisor.md`, two Windows nodes) | The stage is a child of `ragon-node` and starts at boot (S13.12). `RagonAdvisor`, its account and its firewall rule for port 7611 go |
 | Half 0's second port 18930 (`docs/dev/advisor.md`) | The front port (S13.55) |
@@ -335,29 +336,30 @@ In every step the failing tests come first, from the other model family; then th
 
 | Step | Work | Issue | Release | Test | Proof on a real machine |
 |---|---|---|---|---|---|
-| E1 | What 13.2 and 10.4 leave open, above all the released stage program as a boot job with a long stream, and a long prompt with nobody signed in | #5426 | 0.9.12 or 0.9.13 | S13.3 | Two Macs, one on macOS 27.3.1 and one without automatic sign-in: at least 17 connections for each state, one of them with nobody signed in for ten minutes |
-| E2 | The role, the stage as a child, pairing by code, the choice of the link | #5426; code shared with #5431 | 0.9.12 if proven in time, else 0.9.13 | S13.10, S13.21 | Three Macs with Remote Login off are set up by three commands; after a restart of all three, nobody signed in, the chain answers |
-| E3 | Status over the stage link; removal | as E2 | as E2 | S13.41 | Status during an answer: the same tokens. After `remove`, the comparison of section 8 is empty |
-| E4 | The ledger, the watch and the order at boot | #5428 | 0.9.13 | S11.2 | One of each system: a load past the budget is refused, a forced shortage ends the engine only |
-| E5 | The weights folder and the move | #5429 | 0.9.13 | S12.10 | A Linux node of the last release: moved, cut in the middle, gone on, moved back; no byte of weights downloaded |
-| E6 | Mac and Windows engines on loopback, under the ledger | #5429 | 0.9.13 | S10.3 | One of each: a client gets its answer through the door only |
-| E7 | The Linux container under `ragon` | #5429 | 0.9.13 | S10.12 | A DGX Spark and an AMD node: it serves, the trip kills it, a `daemon-reload` does not hurt it |
+| E1 | What 13.2 and 10.4 leave open, above all the released stage program as a boot job with a long stream, and a long prompt with nobody signed in | #5437 | 0.9.12 or 0.9.13 | S13.3 | Two Macs, one on macOS 27.3.1 and one without automatic sign-in: at least 17 connections for each state, one of them with nobody signed in for ten minutes |
+| E2 | The role, the stage as a child, pairing by code, the choice of the link | #5437; code shared with #5444 | 0.9.12 if proven in time, else 0.9.13 | S13.10, S13.21 | Three Macs with Remote Login off are set up by three commands; after a restart of all three, nobody signed in, the chain answers |
+| E3 | Status over the stage link; removal | #5437 | as E2 | S13.41 | Status during an answer: the same tokens. After `remove`, the comparison of section 8 is empty |
+| E4 | The ledger, the watch and the order at boot | #5441 | 0.9.13 | S11.2 | One of each system: a load past the budget is refused, a forced shortage ends the engine only |
+| E5 | The weights folder and the move | #5441 | 0.9.13 | S12.10 | A Linux node of the last release: moved, cut in the middle, gone on, moved back; no byte of weights downloaded |
+| E6 | Mac and Windows engines on loopback, under the ledger | #5441, #5451 | 0.9.13 | S10.3 | One of each: a client gets its answer through the door only |
+| E7 | The Linux container under `ragon` | #5441 | 0.9.13 | S10.12 | A DGX Spark and an AMD node: it serves, the trip kills it, a `daemon-reload` does not hurt it |
 | E8 | The FlatBuffers frame | needs an issue | 0.9.13 | S13.51 | Three Macs and one pair: the recorded answers come out the same |
-| E9 | The start with nobody signed in | #5429 | 0.9.13 | S11.20 | Each of the three systems restarted at the login screen; a client on another machine asks |
-| E10 | The engine link through the front port | needs an issue; after #5428 | 0.9.14 | S13.55 | Three Macs: port 7611 is closed and the chain answers |
+| E9 | The start with nobody signed in | #5441, #5451 | 0.9.13 | S11.20 | Each of the three systems restarted at the login screen; a client on another machine asks |
+| E10 | The engine link through the front port | needs an issue; after the front port, #5439 | 0.9.14 | S13.55 | Three Macs: port 7611 is closed and the chain answers |
 | E11 | RDMA for two DGX Sparks | #5117 | 0.9.13 | S13.61 | The cabled pair: it answers, the cable is pulled, it goes on over TLS |
-| E12 | Weights from node to node in chunks | #5431 | 0.9.14 | S12.21 | Two nodes, cut in the middle, over cable and Wi-Fi |
+| E12 | Weights from node to node in chunks | #5444 | 0.9.14 | S12.21 | Two nodes, cut in the middle, over cable and Wi-Fi |
 
-**What the issues lack.** None of the seven steps under #5426 names the advisor stage or the engine link (E2, E3, E8, E10). E11 needs the link of 13.7; until E10 it runs over port 7611. The gate #5440 ("one port") needs E10.
+**What the issues lack.** The frame (E8) and the entry by the front port (E10) have no issue of their own. E11 needs the link of 13.7; until E10 it runs over port 7611. The gate #5440 ("one port") needs E10.
 
 ## 17. Open questions, from the engine
 
 Each has a default that holds until the owner answers.
 
-1. **Q1. A long prompt on a Mac where nobody is signed in.** If E1 shows that macOS ends it, what then? *Default:* the service still starts at boot and serves; status and setup say that long prompts need a signed-in person; Ragon sets no automatic login by itself; the finding comes back to the owner with the numbers.
+1. **Q1. A long prompt on a Mac where nobody is signed in.** If E1 shows that macOS ends it, what then? *Default:* the service still starts at boot and serves; status and setup say that long prompts need a signed-in person; Ragon sets no automatic login by itself; the finding comes back to the owner with the numbers. This default would replace the owner's decision of 2026-12-04, which has setup turn automatic login on; that decision stands until E1 has passed or the owner has answered.
 2. **Q2. The direct cable between two DGX Sparks is not encrypted with RDMA.** *Default:* allowed on a direct cable only, said in setup and status, with one setting that keeps TLS there. The choice between nodes is mutual TLS [C4], so this is an exception that the owner should confirm.
 3. **Q3. Links in the home for moved weights (S12.16).** They keep the person's other programs working, but leave something of the service in a home until uninstall. *Default:* leave them.
 4. **Q4. The hand-over of the engine link at the front port.** If E10 shows that it costs speed, may the stage have a port of its own? *Default:* no. One port is the gate for 1.0 [B20]; the hand-over is repaired instead.
+5. **Q5. Is the Mac stage a child of the one service, or a system service of its own?** A1 reads "the STAGE itself is the system service"; B2 has one supervisor with the parts as its children. *Default:* a child. One service per machine is also the gate for 1.0 [B20], and a program that the system job starts reached the other Mac as well as the job itself [M4].
 
 ## Sources of the engine sections
 
@@ -378,7 +380,7 @@ Makers' documents, read on 2026-12-29:
 - **D13** Linux, pidfd_send_signal(2): <https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html>
 - **D14** Linux kernel, Control Group v2, `cgroup.kill`: <https://docs.kernel.org/admin-guide/cgroup-v2.html>
 - **D15** Microsoft, Automatically Starting Services: <https://learn.microsoft.com/en-us/windows/win32/services/automatically-starting-services>
-- **D16** systemd.unit, `RequiresMountsFor=`: <https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html>
+- **D16** systemd.unit, `RequiresMountsFor=` and `BindsTo=`: <https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html>
 - **D17** Apple, fdesetup(8), the same third party's copy: <https://keith.github.io/xcode-man-pages/fdesetup.8.html>
 - **D18** Linux, ioctl_ficlone(2): <https://man7.org/linux/man-pages/man2/ioctl_ficlonerange.2.html>
 - **D19** Apple, clonefile(2), the same third party's copy: <https://keith.github.io/xcode-man-pages/clonefile.2.html>
@@ -387,6 +389,11 @@ Makers' documents, read on 2026-12-29:
 - **D22** FlatBuffers: <https://flatbuffers.dev/>
 - **D23** IETF, RFC 7301, ALPN: <https://www.rfc-editor.org/rfc/rfc7301>
 - **D24** NVIDIA, DGX Spark User Guide, ConnectX-7 Networking: <https://docs.nvidia.com/dgx/dgx-spark/spark-clustering.html>
+- **D25** systemd.exec(5), `OOMScoreAdjust=` and `LimitMEMLOCK=`: <https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html>
+- **D26** to **D29** belong to the node sections.
+- **D30** Microsoft, Nested Jobs: <https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs>
+- **D31** Linux kernel, Userspace verbs access: <https://docs.kernel.org/infiniband/user_verbs.html>
+- **D32** NVIDIA, RDMA over Converged Ethernet (RoCE): <https://docs.nvidia.com/networking/display/mlnxofedv590560/rdma+over+converged+ethernet+(roce)>
 
 Measurements, named by their reports in the coordinator's folder:
 
