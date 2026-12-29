@@ -100,14 +100,30 @@ pub(super) fn worker_process(pid: u32, expected: Option<u64>) -> io::Result<u64>
     Ok(time)
 }
 
+/// Lets the node's service read when the process of a job was created: that is how it knows a process that
+/// its worker `service` started, and tells it the level (src/job_service.rs, tracker #4725). An account
+/// reads nothing of another one's process otherwise.
+///
+/// # Errors
+/// The right was not given; the node will not know this process.
+pub fn allow_identify(service: &str) -> io::Result<()> {
+    use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
+    allow_node(node_of_worker(service)?, PROCESS_QUERY_LIMITED_INFORMATION)
+}
+
 /// Grant the node's service SID the process rights needed for an identity-bound stop.
 fn allow_bound_stop(node: &str) -> io::Result<()> {
+    use windows_sys::Win32::System::Threading::{PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
+    allow_node(node, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE)
+}
+
+/// Grant the node's service SID `rights` on this process.
+fn allow_node(node: &str, rights: u32) -> io::Result<()> {
     use std::ptr::null_mut;
     use windows_sys::Win32::Security::Authorization::{
         EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, SE_KERNEL_OBJECT, SetEntriesInAclW, SetSecurityInfo,
         TRUSTEE_IS_NAME, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
     };
-    use windows_sys::Win32::System::Threading::{PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
     let process = unsafe { GetCurrentProcess() };
     let mut existing = null_mut();
     let mut descriptor = null_mut();
@@ -121,7 +137,7 @@ fn allow_bound_stop(node: &str) -> io::Result<()> {
     }
     let mut account = wide(format!(r"NT SERVICE\{node}"));
     let entry = EXPLICIT_ACCESS_W {
-        grfAccessPermissions: PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
+        grfAccessPermissions: rights,
         grfAccessMode: GRANT_ACCESS,
         grfInheritance: 0,
         Trustee: TRUSTEE_W {
@@ -143,10 +159,14 @@ fn allow_bound_stop(node: &str) -> io::Result<()> {
 /// Dispatch an installed worker. It grants its node access to this process before it says that it runs:
 /// from then on the node looks for its creation time.
 pub fn run_worker_as_service(name: &str, body: Body) -> io::Result<i32> {
-    let node = name.strip_suffix("-jobs").or_else(|| name.strip_suffix("-night"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected a worker service name"))?.to_owned();
-    let _ = NODE.set(node);
+    let _ = NODE.set(node_of_worker(name)?.to_owned());
     run_as_service(name, body)
+}
+
+/// The node's service of the worker service `name`.
+fn node_of_worker(name: &str) -> io::Result<&str> {
+    name.strip_suffix("-jobs").or_else(|| name.strip_suffix("-night"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected a worker service name"))
 }
 
 /// A service-manager handle, closed on drop.
