@@ -4133,4 +4133,5 @@
 /tests/test_search_standin.py @dreamference/release
 /runs/7274-wave-a2.sh @dreamference/release
 /desktop/shared/account-gate.ts                     @dreamference/desktop
+/runs/4407.sh                                      @dreamference/desktop
 /runs/4408.sh                                      @dreamference/desktop
