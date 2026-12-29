@@ -6,6 +6,7 @@ sudo or docker command runs.
 
 import base64
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -16,6 +17,7 @@ import pytest
 
 from dreamference.forge.forge_settings import ForgeSettings
 from dreamference.node import node_provisioner
+from dreamference.node.fleet_probe import FORGE_RUNNING_COMMAND
 from dreamference.node.fleet_session import FleetSession
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
@@ -66,7 +68,7 @@ class RoleSession(FakeSession):
             "smoke-*.json": lambda: "smoke" in self.files,
             "test -d": lambda: "night" in self.files,
             "command -v cmake": lambda: "cmake" in self.files,
-            "grep -qx ragon-forge": lambda: "forge" in self.files,
+            "docker inspect --type container": lambda: "forge" in self.files,
         }
         for marker, check in found.items():
             if marker in script:
@@ -124,6 +126,19 @@ class RoleSession(FakeSession):
         if "cmake ninja-build" in line:
             self.files["cmake"] = True
         return super().sudo(line, password)
+
+
+def test_forge_provision_probe_checks_the_account_data_mount(tmp_path):
+    docker = tmp_path / "docker"
+    docker.write_text('#!/bin/sh\nprintf "true %s\n" "$FIXTURE_MOUNT"\n')
+    docker.chmod(0o755)
+    home = tmp_path / "second account"
+    env = dict(os.environ, HOME=str(home), PATH=f"{tmp_path}:{os.environ['PATH']}")
+
+    for account, expected in ((home, 0), (tmp_path / "first account", 1)):
+        env["FIXTURE_MOUNT"] = str(account / ".local/share/dreamference/forge/data")
+        probe = subprocess.run(["sh", "-c", FORGE_RUNNING_COMMAND], env=env, check=False)
+        assert probe.returncode == expected
 
 
 @pytest.fixture

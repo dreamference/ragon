@@ -78,6 +78,7 @@ def test_a_forge_with_no_record_node_resolves_no_address_and_browses_nothing(mon
 @pytest.fixture
 def container(monkeypatch):
     state = {"network": True, "image": True, "exec": []}
+    monkeypatch.setattr(ForgeContainer, "prepare_start", lambda: None)
     monkeypatch.setattr(ForgeContainer, "ensure_network", classmethod(lambda cls: state["network"]))
     monkeypatch.setattr(ForgeContainer, "ensure_image", classmethod(lambda cls: state["image"]))
     monkeypatch.setattr(
