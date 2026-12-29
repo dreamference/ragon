@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from test_model_gate import stop_gate
 from test_night_shift_judge_through_gate import gate as judge_gate  # noqa: F401
 
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
@@ -126,9 +127,7 @@ def live(tmp_path, monkeypatch, request):
         "lines": lines,
     }
     Engine.release.set()
-    loop.call_soon_threadsafe(service.server.close)
-    loop.call_soon_threadsafe(loop.stop)
-    thread.join(10)
+    stop_gate(loop, thread, service)
     for server in (accounts, engine):
         server.shutdown()
         server.server_close()
