@@ -2,11 +2,18 @@
 
 import json
 
+import pytest
+
+from dreamference.hardware.gpu_platform import PLATFORM_ENV, PLATFORMS
 from dreamference.hardware.model_matrix_registry import (
     DEFAULT_MODEL_ALIAS,
+    ENGINE_RAGON,
     ModelMatrixRegistry,
 )
 from dreamference.hardware.registry_export import SCHEMA_VERSION, RegistryExport
+
+# What a DGX Spark's launch has instead of the shared recipe's values; the export must not have them.
+SPARK = {"kv_pages": False, "flat_sessions": 3, "flat_batch": 3, "structured_output": False}
 
 
 def test_the_fixture_is_the_export():
@@ -25,13 +32,24 @@ def test_the_default_recipe_and_hashes_are_the_registrys():
     model = exported["model"]
     assert exported["default_model"] == DEFAULT_MODEL_ALIAS
     for engine, recipe in model["engines"].items():
-        want = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, engine)
-        assert recipe == json.loads(json.dumps(want))
+        want = json.loads(
+            json.dumps(ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, engine))
+        )
+        assert {**recipe, **(SPARK if engine == ENGINE_RAGON else {})} == want
     assert model["default_engine"] == ModelMatrixRegistry.engines(DEFAULT_MODEL_ALIAS)[0]
     assert model["pinned_revision"] == ModelMatrixRegistry.pinned_revision(DEFAULT_MODEL_ALIAS)
     assert model["release_sources"]
     for repo, source in model["release_sources"].items():
         assert source == ModelMatrixRegistry.get_release_source(repo)
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+def test_the_export_is_every_platforms_and_has_no_platforms_own_values(monkeypatch, platform):
+    monkeypatch.setenv(PLATFORM_ENV, platform)
+    assert RegistryExport.fixture_path().read_text(encoding="utf-8") == RegistryExport.export_json()
+    recipe = RegistryExport.export()["model"]["engines"][ENGINE_RAGON]
+    assert (recipe["kv_pages"], recipe["flat_sessions"], recipe["flat_batch"]) == (True, 4, 4)
+    assert not {"structured_output", "platform_overrides"} & set(recipe)
 
 
 def test_the_windows_nodes_model_folders_are_what_sync_model_sends():
