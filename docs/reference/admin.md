@@ -1961,6 +1961,14 @@ Turn the page off: stop its route and end every internet session.
 
 Arm the renewal timer for the running public page.
 
+#### `ragon-admin web public log`
+
+Show the public access log.
+
+| Option | Description |
+|---|---|
+| `--failures` | Show only refused requests. |
+
 #### `ragon-admin web public status`
 
 The certificate, the setting, the timer.
