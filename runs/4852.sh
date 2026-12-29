@@ -41,7 +41,11 @@ case "$issue" in
         named --test=index unreadable_documents_drop_stale_text_and_retry
         named --test=index extractor_refresh_keeps_unchanged_passages_searchable
         named --test=index inaccessible_folder_and_root_keep_ids_until_recovery
-        named --test=index worker_io_failure_is_retried_without_a_file_change ;;
+        named --test=index worker_io_failure_is_retried_without_a_file_change
+        named --lib requests::tests::drain_keeps_concurrent_rebuild
+        named --test=index another_session_takes_over_indexing
+        named --lib search::tests::filtered_keyword_hit_below_cutoff
+        named --test=index whole_sheet_read_requires_exact_name ;;
     4853) named --test=index refused_rebuild_preserves_existing_passages ;;
     4854) named --test=index whole_sheet_read_requires_exact_name ;;
     4855) named --test=index another_session_takes_over_indexing ;;

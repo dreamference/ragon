@@ -4258,6 +4258,7 @@ fn worker_io_failure_is_retried_without_a_file_change() {
 fn copy_becomes_searchable_when_its_original_changes() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home, docs, host) = one_note();
+    docs.save().unwrap();
     let env = env(&host, &home, exe());
     let folder = home.join("Documents");
     std::fs::copy(folder.join("note.md"), folder.join("note (1).md")).unwrap();
@@ -4291,6 +4292,7 @@ fn copy_becomes_searchable_when_its_original_changes() {
 fn refused_rebuild_preserves_existing_passages() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home, docs, host) = one_note();
+    docs.save().unwrap();
     let env = env(&host, &home, exe());
     index::run(&env, &docs, None, false).unwrap();
     let check = || assert!(search_finds(&home, "kettle", "note.md", "kettle is blue"));
