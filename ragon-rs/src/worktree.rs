@@ -389,7 +389,8 @@ fn clean_up(codex_home: &Path, dir: &Path) -> (usize, Vec<String>) {
             continue;
         }
         match held_by(&session) {
-            None => remove(&session),
+            // Also of another repository: without its record the session is not named again.
+            None => held.extend(remove(&session).map(|stays| format!("Removed worktree session {}. {stays}", session.id))),
             Some(held_by) if ours => {
                 held.push(format!("Worktree session {} is kept: {}", session.id, held_by.reason));
                 held.extend(held_by.steps);
@@ -452,12 +453,28 @@ fn held_by(session: &Session) -> Option<HeldBy> {
     Some(HeldBy { reason, steps })
 }
 
-/// Removes a session's worktree, its branch and its folder. Not with `git worktree prune`, which is for
-/// the whole repository: it drops the git data of every worktree whose folder is gone.
-fn remove(session: &Session) {
+/// Removes what a session made: its worktree, its branch and its record, and its folder once that is
+/// empty. Anything else in there stays, a checkout the user renamed for one; answers a line that names
+/// the folder then. Not with `git worktree prune`, which is for the whole repository: it drops the git
+/// data of every worktree whose folder is gone.
+fn remove(session: &Session) -> Option<String> {
     let _ = git(&session.source, &["worktree", "remove", "--force", &session.checkout.to_string_lossy()], None);
     let _ = git(&session.source, &["branch", "-D", &session.branch], None);
-    let _ = std::fs::remove_dir_all(&session.home);
+    // What git left, of a locked worktree for one.
+    let _ = std::fs::remove_dir_all(&session.checkout);
+    let names = || std::fs::read_dir(&session.home).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
+    for name in names().filter(|name| name == RECORD || (name.starts_with(&format!(".{RECORD}.")) && name.ends_with(".tmp"))) {
+        let _ = std::fs::remove_file(session.home.join(name));
+    }
+    match std::fs::remove_dir(&session.home) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            let mut left: Vec<String> = names().collect();
+            left.sort();
+            let what = if left.is_empty() { err.to_string() } else { format!("it still holds {}", left.join(", ")) };
+            Some(format!("The folder {} stays: {what}. Move what you need out of it, then delete it.", session.home.display()))
+        }
+        _ => None,
+    }
 }
 
 /// `-c tui.status_line=[…]` ahead of the user's own arguments, for a TUI session whose user has
@@ -788,8 +805,9 @@ fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
             }
         }
     } else {
-        remove(session);
+        let stays = remove(session);
         lines.insert(0, format!("Discarded session {}: its worktree and branch {} are removed.", session.id, session.branch));
+        lines.extend(stays);
     }
     (lines, 0)
 }
