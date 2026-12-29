@@ -7,6 +7,8 @@ import pathlib
 import socket
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import conftest
@@ -941,10 +943,55 @@ def test_a_real_docker_read_is_answered_without_the_machines_docker():
         subprocess.check_output(["docker", "inspect", "x"], stderr=subprocess.DEVNULL)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in is a shell script")
+def _docker_stand_in(folder, word: str) -> None:
+    """A `docker` in `folder` that says `word`; on Windows a batch file, found by PATHEXT."""
+    if sys.platform == "win32":
+        (folder / "docker.cmd").write_text(f"@echo {word}\n")
+        return
+    (folder / "docker").write_text(f"#!/bin/sh\necho {word}\n")
+    (folder / "docker").chmod(0o755)
+
+
+def _docker_ps(word: str, monkeypatch, folder) -> str:
+    """`docker ps` with `folder`'s stand-in saying `word` first on the PATH."""
+    _docker_stand_in(folder, word)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    return subprocess.check_output(["docker", "ps"], text=True).strip()
+
+
 def test_a_stand_in_docker_of_the_test_is_still_run(tmp_path, monkeypatch):
-    program = tmp_path / "docker"
-    program.write_text("#!/bin/sh\necho stand-in\n")
-    program.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}/usr/bin{os.pathsep}/bin")
-    assert subprocess.check_output(["docker", "ps"], text=True) == "stand-in\n"
+    assert _docker_ps("stand-in", monkeypatch, tmp_path) == "stand-in"
+
+
+@pytest.fixture
+def outside_the_test():
+    """A folder of the temporary folder that no test of this run owns."""
+    with tempfile.TemporaryDirectory(prefix="ragon-machine-") as folder:
+        yield Path(folder)
+
+
+def test_a_docker_below_the_temp_folder_is_the_machines(outside_the_test, monkeypatch):
+    assert _docker_ps("machine", monkeypatch, outside_the_test) == ""
+
+
+@pytest.mark.overlay_containers
+def test_a_container_mark_without_its_opt_in_reads_no_real_docker(outside_the_test, monkeypatch):
+    monkeypatch.delenv(OVERLAY_LIVE_ENV, raising=False)
+    assert _docker_ps("machine", monkeypatch, outside_the_test) == ""
+
+
+@pytest.mark.overlay_containers
+def test_a_container_mark_with_its_opt_in_reads_the_real_docker(outside_the_test, monkeypatch):
+    monkeypatch.setenv(OVERLAY_LIVE_ENV, "1")
+    assert _docker_ps("machine", monkeypatch, outside_the_test) == "machine"
+
+
+def test_an_empty_path_reads_no_docker_at_all(monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    assert subprocess.check_output(["docker", "ps"], text=True) == ""
+
+
+def test_a_path_of_the_tests_own_folders_has_no_docker(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(FileNotFoundError):
+        subprocess.run(["docker", "ps"], capture_output=True, check=False)
