@@ -531,7 +531,7 @@ class TelegramSuite:
             if not f["nested_list"]:
                 problems.append("no nested list")
             if not any("rust" in lang.lower() for lang in f["code"]):
-                problems.append(f"no Rust code block ({f['code']})")
+                problems.append(f"no Rust code block ({len(f['code'])} code blocks)")
             if not f["links"]:
                 problems.append("no link")
         seen = [name for _, name in self.tracker.topics.get(topic, [])[names_before:]]
@@ -557,7 +557,7 @@ class TelegramSuite:
             began,
             detail,
             latency,
-            features=features,
+            features=[{**f, "code": len(f["code"])} for f in features],
             renamed=bool(renamed),
         )
 
@@ -698,7 +698,7 @@ class TelegramSuite:
             else (
                 "text only: no button, no javascript: link"
                 if ok
-                else f"{len(buttons)} buttons, links {bad}"
+                else f"{len(buttons)} buttons, {len(bad)} unsafe links"
             )
         )
         self.result("hostile answer stays text", "bridge", ok, began, detail, latency)
@@ -715,7 +715,7 @@ class TelegramSuite:
         if not heard:
             problems.append("no Heard: line")
         elif not voice.heard_ok(heard[0]):
-            problems.append(f"heard {heard[0][:80]!r}")
+            problems.append(f"heard other words ({len(heard[0])} characters)")
         if voice.EXPECTED_ANSWER not in answer:
             problems.append("the answer does not say Paris")
         self.result(
@@ -749,7 +749,7 @@ class TelegramSuite:
         at = self.driver.send_text(f"/night add {MARK} phase 0 probe", topic)
         first = self.approval(topic, at)
         if first is None:
-            texts = [m.text[:120] for m in self.tracker.bot_messages(topic, at)]
+            texts = [checks.reply_label(m.text) for m in self.tracker.bot_messages(topic, at)]
             self.result(
                 "/night add: Cancel", "bridge", False, began, f"no confirmation buttons ({texts})"
             )
@@ -767,7 +767,7 @@ class TelegramSuite:
             "bridge",
             greyed and outcome == ["Not queued"],
             began,
-            f"closed as {outcome}",
+            f"closed as {[checks.button_label(o) for o in outcome]}",
         )
         began = time.monotonic()
         at = self.driver.send_text(f"/night add {MARK} phase 0 probe", topic)
@@ -798,7 +798,7 @@ class TelegramSuite:
                 "bridge",
                 queued and self.closed(second),
                 began,
-                (said[-1][:160] if said else "nothing said"),
+                (checks.reply_label(said[-1]) if said else "nothing said"),
             )
         self.result(
             "approval buttons greyed when closed",
@@ -814,7 +814,8 @@ class TelegramSuite:
             "info",
             None,
             began,
-            f"/night add's buttons: {styles} (coloured: {colours_ok})",
+            f"/night add's buttons: {[(checks.button_label(b), s) for b, s in styles]} "
+            f"(coloured: {colours_ok})",
         )
 
     def closed(self, message: Seen) -> bool:
@@ -843,7 +844,7 @@ class TelegramSuite:
             began,
             "; ".join(problems) or f"answered ({checks.word_count(text)} words)",
             latency,
-            excerpt=text[:200],
+            answer_length=len(text),
         )
 
     def check_search(self, topic: int) -> None:
@@ -891,7 +892,10 @@ class TelegramSuite:
         )
 
     def dump(self, path: Path) -> None:
-        """Writes what the suite saw in the bot's chat (texts cut to 200 characters), for debugging."""
+        """Writes what the suite saw in the bot's chat (texts cut to 200 characters), for debugging.
+
+        The file holds reply text, so `path` belongs in the private state folder and is made 0600.
+        """
         messages = [
             {
                 "id": m.id,
@@ -908,11 +912,13 @@ class TelegramSuite:
             {"t": round(t - self.tracker.events[0][0], 1), "kind": kind, "topic": topic, **data}
             for t, kind, topic, data in self.tracker.events
         ]
-        path.write_text(
-            json.dumps(
-                {"messages": messages, "events": events, "topics": self.tracker.topics}, indent=1
+        paths.private_dir(path.parent)
+        with os.fdopen(checks.open_private(path, os.O_TRUNC), "w") as out:
+            json.dump(
+                {"messages": messages, "events": events, "topics": self.tracker.topics},
+                out,
+                indent=1,
             )
-        )
 
     def run_all(self) -> None:
         """Runs every check; one check's exception is its failure, never the suite's end."""

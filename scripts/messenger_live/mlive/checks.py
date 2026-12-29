@@ -6,8 +6,10 @@ with page blocks); Signal answers as text with style ranges. Everything here rea
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, Final
 
 CLARIFYING: Final = (
@@ -69,6 +71,10 @@ ERROR_KINDS: Final = (
 HTTP_STATUS: Final = re.compile(r"\b(?:http|status)(?: (?:status|code|error))?[ :=]+([45]\d\d)\b", re.I)
 # Draft lengths up to this many characters are placeholders, not text.
 PLACEHOLDER_MAX: Final = 20
+# The bridge's own button words; any other button's words are only counted.
+KNOWN_BUTTONS: Final = frozenset(
+    ("Queue it", "Cancel", "Queued", "Not queued", "Approve", "Approve once", "Decline")
+)
 
 
 def reply_label(text: str) -> str:
@@ -86,6 +92,17 @@ def reply_label(text: str) -> str:
     kinds = [label for pattern, label in ERROR_KINDS if pattern.search(error)]
     kinds += [f"HTTP {code}" for code in dict.fromkeys(HTTP_STATUS.findall(error))][:1]
     return "not reachable" + (f" ({', '.join(kinds)})" if kinds else "")
+
+
+def button_label(text: object) -> str:
+    """What a report may say about a button: its words when they are the bridge's known ones."""
+    words = str(text or "")
+    return words if words in KNOWN_BUTTONS else f"other button of {len(words)} characters"
+
+
+def open_private(path: Path, flags: int) -> int:
+    """Opens `path` for writing as a file only this user can read."""
+    return os.open(path, os.O_WRONLY | os.O_CREAT | flags, 0o600)
 
 
 def strip_mark(text: str) -> str:
