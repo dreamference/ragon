@@ -54,7 +54,8 @@ export async function pressCompany(text: Record<string, string>, company: Compan
     answer = { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
   if (answer.ok) return { status: { code: answer.userCode, error: null, busy: false, loginId: answer.loginId }, timeoutMs: answer.timeoutMs };
-  return { status: { code: null, error: answer.message || say(text, "CompanyDenied"), busy: false }, timeoutMs: 0 };
+  const error = "messageKey" in answer ? say(text, answer.messageKey) : answer.message || say(text, "CompanyDenied");
+  return { status: { code: null, error, busy: false }, timeoutMs: 0 };
 }
 
 /** What the dialog shows besides its fields: an error at a field, or the empty-password question. */

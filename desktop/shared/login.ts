@@ -61,3 +61,10 @@ export async function signIn(server: Requester, mode: SignInMode, username: stri
     return { ok: false, code: null, message: error instanceof Error ? error.message : String(error) };
   }
 }
+
+
+/** The result of starting the company's device-code sign-in in the main process. */
+export type CompanyStartAnswer =
+  | { ok: true; loginId: string; userCode: string; timeoutMs: number }
+  | { ok: false; message: string }
+  | { ok: false; messageKey: "CompanyInvalidReply" | "CompanyTimedOut" | "CompanyDenied" | "CouldNotStart" };

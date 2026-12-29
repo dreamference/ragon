@@ -7,15 +7,13 @@
 // No new grant, no listener here and no provider token: nothing but the server's request and the
 // browser. No Electron, so this tests on its own.
 
-import type { Requester } from "../../shared/login";
+import type { CompanyStartAnswer, Requester } from "../../shared/login";
 
 /** The code and page lifetime of a device sign-in on the primary (15 minutes). */
 export const COMPANY_TIMEOUT_MS = 15 * 60 * 1000;
 
 /** What the window learns of a start. */
-export type CompanyStart =
-  | { ok: true; loginId: string; userCode: string; timeoutMs: number }
-  | { ok: false; message: string };
+export type CompanyStart = CompanyStartAnswer;
 
 type Answer = { result?: Record<string, unknown>; error?: { message?: unknown } };
 
@@ -43,7 +41,6 @@ export class CompanyLogin {
     private readonly open: (url: string) => Promise<void>,
     private readonly timeoutMs: number = COMPANY_TIMEOUT_MS,
     private readonly onTimeout: () => void = () => {},
-    private readonly onEnded: (id: string) => void = () => {},
   ) {}
 
   /** Starts the server's device-code login, opens its page, and returns the code to show. */
@@ -52,37 +49,44 @@ export class CompanyLogin {
     const cancelling = this.cancel(server);
     const attempt = this.attempt;
     await cancelling;
-    const ended = { ok: false as const, message: "Company sign-in ended. Start again." };
+    let expired = false;
+    const ended = (): CompanyStart => ({ ok: false, messageKey: expired ? "CompanyTimedOut" : "CompanyDenied" });
     let answer: Answer;
     try {
       answer = (await server.request("account/login/start", { type: "chatgptDeviceCode" })) as Answer;
-    } catch {
-      return ended;
+    } catch (error) {
+      return attempt !== this.attempt ? ended() : { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
-    if (answer?.error) return ended;
+    if (answer?.error) {
+      if (attempt !== this.attempt) return ended();
+      const message = str(answer.error.message);
+      return message ? { ok: false, message } : { ok: false, messageKey: "CouldNotStart" };
+    }
     const result = answer?.result;
     const loginId = str(result?.loginId);
     const userCode = str(result?.userCode);
     const url = webAddress(result?.verificationUrl);
     if (!result || result.type !== "chatgptDeviceCode" || !loginId || !userCode || !url) {
-      return ended;
+      return attempt !== this.attempt ? ended() : { ok: false, messageKey: "CompanyInvalidReply" };
     }
     if (attempt !== this.attempt) {
       await this.cancelId(server, loginId);
-      return ended;
+      return ended();
     }
     this.loginId = loginId;
     this.timer = setTimeout(() => {
+      expired = true;
       void this.cancel(server);
       this.onTimeout();
     }, this.timeoutMs);
     try {
       await this.open(url);
-    } catch {
-      if (attempt === this.attempt) await this.cancel(server);
-      return ended;
+    } catch (error) {
+      if (attempt !== this.attempt) return ended();
+      await this.cancel(server);
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
-    if (attempt !== this.attempt || this.loginId !== loginId) return ended;
+    if (attempt !== this.attempt || this.loginId !== loginId) return ended();
     return { ok: true, loginId, userCode, timeoutMs: this.timeoutMs };
   }
 
@@ -93,7 +97,6 @@ export class CompanyLogin {
 
   /** The login finished on its own (the server said so): forget it without cancelling. */
   finished(loginId: string | null): void {
-    if (loginId === null && this.loginId) this.onEnded(this.loginId);
     if (loginId === null || loginId === this.loginId) this.clear();
   }
 
@@ -102,7 +105,6 @@ export class CompanyLogin {
     const loginId = this.loginId;
     this.clear();
     if (!loginId) return;
-    this.onEnded(loginId);
     await this.cancelId(server, loginId);
   }
 

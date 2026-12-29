@@ -150,6 +150,8 @@ export const ENGLISH: Record<string, string> = {
   ContinueAction: "Continue",
   CompanyCancel: "Cancel",
   CompanyCode: "Check that this code is shown on the page that opened in your browser: {0}",
+  CompanyInvalidReply: "The server's sign-in reply could not be read.",
+  CouldNotStart: "Could not start the sign-in.",
   CompanyDenied: "The company sign-in was refused or cancelled.",
   CompanySignIn: "Sign in with company account",
   CompanyTimedOut: "The company sign-in took too long. Start again.",
@@ -239,10 +241,7 @@ export const UNREACHABLE = -32003;
 export const PASSWORD_CHANGE_REQUIRED = -32005;
 
 /** What `account/signIn` resolves with (login.ts `SignInResult`). */
-/** What the main process answers to the company sign-in's start (electron/src/company-login.ts). */
-export type CompanyStartAnswer =
-  | { ok: true; loginId: string; userCode: string; timeoutMs: number }
-  | { ok: false; message: string };
+export type { CompanyStartAnswer } from "../../shared/login";
 
 /** Admin's own grant: given, or why not, and for how many seconds no other password is checked (electron admin-connection.ts). */
 export type AdminWants = "password" | "company" | "unknown" | null;
