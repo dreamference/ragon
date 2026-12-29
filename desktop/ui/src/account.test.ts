@@ -461,7 +461,7 @@ describe("accountKey (#3795)", () => {
   });
 
   it("does not guess from a node that does not answer, was replaced, or names nobody", () => {
-    expect([null, { ...known, reachable: false }, { ...known, error: "busy" }, { ...known, replaced: { name: "node-1", certificate: "x" } }, { ...known, user: null }].map(accountKey))
+    expect([null, { ...known, reachable: false }, { ...known, error: "busy" }, { ...known, replaced: { name: "node-1", id: "id-1", certificate: "x" } }, { ...known, user: null }].map(accountKey))
       .toEqual([null, null, null, null, null]);
   });
 });

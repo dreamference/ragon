@@ -48,7 +48,6 @@ let dir: string;
 let repo: string;
 let checkouts: string;
 let requests: Request[];
-let storedPrefs: Record<string, unknown>;
 let started: { id: string; cwd: string }[];
 /** The server's named projects, and what the folder picker answers. */
 let projects: unknown[];
@@ -59,7 +58,7 @@ let cloud: { id: string; label: string }[];
 /** The home folder when it is not the picker's, the mode `config.toml` names, and what `prefs/read` answers. */
 let homeIs: string | null;
 let defaultMode: "local" | "worktree";
-let storedPrefs: Record<string, unknown> | null;
+let storedPrefs: Record<string, unknown>;
 /** Which of the hosts the window is in: the desktop app, or a browser (`ragon web`, whose page brings the same bridge). */
 let inBrowser: boolean;
 /** App-server methods whose answers wait for a promise; one that is rejected is answered with an error. */
@@ -84,7 +83,6 @@ beforeEach(async () => {
   run(repo, "add", ".");
   run(repo, "commit", "-q", "-m", "first");
   requests = [];
-  storedPrefs = {};
   started = [];
   projects = [];
   picked = path.join(dir, "elsewhere");
@@ -92,7 +90,7 @@ beforeEach(async () => {
   cloud = [];
   homeIs = null;
   defaultMode = "local";
-  storedPrefs = null;
+  storedPrefs = {};
   slow = {};
   appServer = {};
   mainAnswers = {};
@@ -149,7 +147,6 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
     if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: path.join(dir, "ask") };
     if (message.type === "work/target") return { cwd: launchedFor };
     if (message.type === "env/list") return { found: [], problems: [] };
-    if (message.type === "prefs/read") return storedPrefs;
     if (message.type === "app/home") return homeIs ?? picked;
     if (message.type === "dialog/open-folder") return picked;
     if (message.type === "folder/check") return fs.existsSync(String(message.dir));
