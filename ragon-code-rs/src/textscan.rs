@@ -132,6 +132,17 @@ mod tests {
     use super::{scan, word_matches};
 
     #[test]
+    fn missing_candidates_do_not_make_a_scan_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("present"), "needle").unwrap();
+        let files = ["absent", "present/child", "present"].map(String::from);
+        let result = scan(dir.path(), &files, "needle", 10, 1024);
+        assert!(result.unreadable.is_empty(), "{:?}", result.unreadable);
+        assert_eq!(result.files_searched, 1);
+        assert_eq!(result.hits.len(), 1);
+    }
+
+    #[test]
     fn binary_files_do_not_count_against_the_byte_bound() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
