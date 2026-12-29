@@ -16,6 +16,7 @@ vi.mock("@xterm/addon-fit", () => ({
 // The window takes its kind when it is imported, and only the desktop app's has the terminal panel.
 vi.hoisted(() => { window.ragonWindowType = "electron"; });
 
+import { AccountGate, type CompanyEnded } from "./AccountGate";
 import { App } from "./App";
 import { ENGLISH, type AccountState } from "./account";
 
@@ -201,4 +202,23 @@ describe("App behind the account gate", () => {
     await askFromTheKeyboard("hello");
     await vi.waitFor(() => expect([sentFor("thread/start"), sentFor("turn/start")]).toEqual([1, 1]));
   });
+});
+
+it("dismisses a code whose matching refusal arrived before the start reply", async () => {
+  let reply!: (value: { ok: true; loginId: string; userCode: string; timeoutMs: number }) => void;
+  const company = {
+    start: () => new Promise<Parameters<typeof reply>[0]>((resolve) => { reply = resolve; }),
+    cancel: vi.fn(),
+  };
+  const render = (companyEnded: CompanyEnded | null) => root.render(
+    <AccountGate state={{ ...SIGNED_OUT, company: true }} view={{ kind: "signIn" }} company={company}
+      companyEnded={companyEnded} submit={vi.fn()} onSignedIn={vi.fn()} onRetry={vi.fn()} onDismiss={vi.fn()} />,
+  );
+  await act(async () => render(null));
+  const button = [...host.querySelectorAll("button")].find((item) => item.textContent === ENGLISH.CompanySignIn)!;
+  await act(async () => button.click());
+  await act(async () => render({ loginId: "pending", seq: 1, success: false }));
+  await act(async () => reply({ ok: true, loginId: "pending", userCode: "STALE-CODE", timeoutMs: 60_000 }));
+  expect(host.textContent).toContain(ENGLISH.CompanyDenied);
+  expect(host.textContent).not.toContain("STALE-CODE");
 });
