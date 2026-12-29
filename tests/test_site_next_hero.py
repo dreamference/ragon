@@ -379,3 +379,82 @@ def test_live_controls_settle_page_assets_and_fail_on_control_requests(tmp_path:
     )
     assert failed.returncode != 0
     assert "product controls must operate offline" in failed.stderr
+
+
+def test_live_controls_detect_page_requests_to_the_icon(tmp_path: Path) -> None:
+    """A stylesheet activated by a control cannot borrow the browser's icon exemption."""
+    chrome = site_browser()
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("the browser integration test needs Node")
+    page = _built_next_page(tmp_path)
+    for path in ("/next/next.js", "/next/next.css"):
+        page = page.replace(f'"{path}"', f'".{path}"')
+    icon = tmp_path / "control-icon.svg"
+    icon.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>',
+        encoding="utf-8",
+    )
+    icon_link = '<link rel="icon" href="/assets/favicon.svg"'
+    assert icon_link in page
+    page = page.replace(icon_link, f'<link rel="icon" href="./{icon.name}"', 1)
+    fixture = tmp_path / "live_icon.html"
+    runner = [
+        str(Path(node).resolve()),
+        str(ROOT / "tests" / "fixtures" / "site_demo_browser.mjs"),
+        chrome,
+    ]
+    fixture.write_text(page, encoding="utf-8")
+    subprocess.run(
+        [*runner, str(tmp_path / "profile_icon"), str(fixture), "live-controls"],
+        check=True,
+        timeout=45,
+    )
+
+    style = (
+        "<style>#feature-2 [data-airgap][aria-checked=true] "
+        f'{{background-image:url("./{icon.name}")}}</style>'
+    )
+    assert "</head>" in page
+    fixture.write_text(page.replace("</head>", f"{style}</head>", 1), encoding="utf-8")
+    failed = subprocess.run(
+        [*runner, str(tmp_path / "profile_icon_control"), str(fixture), "live-controls"],
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert failed.returncode != 0, "the offline check accepted a page request to the favicon URL"
+    assert "product controls must operate offline" in failed.stderr
+    assert icon.as_uri() in failed.stderr
+
+
+def test_live_controls_only_exempt_browser_icon_events() -> None:
+    """A delayed browser icon request is exempt, while page requests to its URL still count."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("the browser integration test needs Node")
+    fixture = ROOT / "tests" / "fixtures" / "site_live_browser.mjs"
+    script = """
+import assert from "node:assert/strict";
+const { controlRequestUrls } = await import(process.argv[1]);
+const icon = "file:///site/icon.svg";
+const event = (type, initiator, url = icon) => ({type, initiator: {type: initiator}, request: {url}});
+const icons = new Set([icon]);
+const early = event("Image", "parser", "file:///site/initial.svg");
+const browserIcon = event("Other", "other");
+const pageRequests = [
+  event("Image", "parser"),
+  event("Image", "other"),
+  event("Fetch", "script"),
+  event("Other", "parser"),
+];
+assert.deepEqual(controlRequestUrls([early, browserIcon], 1, icons), []);
+for (const request of pageRequests) {
+  assert.deepEqual(controlRequestUrls([early, browserIcon, request], 1, icons), [icon]);
+}
+"""
+    subprocess.run(
+        [str(Path(node).resolve()), "--input-type=module", "-e", script, fixture.as_uri()],
+        check=True,
+        timeout=10,
+    )

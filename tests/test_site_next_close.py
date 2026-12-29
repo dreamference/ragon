@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 from types import ModuleType
 
@@ -189,7 +190,6 @@ FOOTER_PRIVACY_HREF = 'href="/next/en/privacy/"'
 FOOTER_HEADINGS = ("Product", "Docs", "Project", "Legal")
 FOOTER_COL = re.compile(r'<div class="footer-col">\s*(.*?)\s*</div>', re.S)
 PLAIN_H2 = re.compile(r"^<h2>([^<]+)</h2>")
-VISIBLE_HREF = re.compile(r'<a (?![^>]*\bhidden\b)[^>]*href="([^"]+)"')
 LEGAL_INDEX_URL = "https://dreamference.ai/legal/"
 SECURITY_URL = "https://github.com/dreamference/ragon/blob/main/SECURITY.md"
 
@@ -204,11 +204,29 @@ def _footer_page(tmp_path: Path) -> str:
     return (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
 
 
+class _VisibleFooterLinks(HTMLParser):
+    """Read link targets from anchor attributes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.links: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "a":
+            attributes = dict(reversed(attrs))
+            href = attributes.get("href")
+            if href and "hidden" not in attributes:
+                self.links.append(href)
+
+
 def _footer_columns(page: str) -> list[tuple[str, list[str]]]:
     columns: list[tuple[str, list[str]]] = []
     for block in FOOTER_COL.findall(_footer_section(page)):
         match = PLAIN_H2.match(block)
-        columns.append((match.group(1) if match else "", VISIBLE_HREF.findall(block)))
+        parser = _VisibleFooterLinks()
+        parser.feed(block)
+        parser.close()
+        columns.append((match.group(1) if match else "", parser.links))
     return columns
 
 
@@ -254,6 +272,14 @@ def test_footer_columns_have_plain_headings_and_links_across_pages(tmp_path: Pat
         1,
     )
     assert [heading for heading, _ in _footer_columns(linked_heading)] != list(FOOTER_HEADINGS)
+    license_href = f'<a href="{LICENSE_URL}">'
+    footer = _footer_section(english)
+    assert license_href in footer
+    missing_href = footer.replace(license_href, f'<a data-href="{LICENSE_URL}">', 1)
+    assert _footer_columns(missing_href)[-1] == (
+        "Legal",
+        [LEGAL_INDEX_URL, "/next/en/privacy/", SECURITY_URL],
+    )
 
 
 def test_footer_has_one_line_description_by_logo(tmp_path: Path) -> None:
