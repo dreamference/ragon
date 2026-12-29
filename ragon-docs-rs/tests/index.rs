@@ -3674,6 +3674,63 @@ fn a_session_indexes_a_new_file_as_it_appears() {
 
 #[test]
 #[cfg(target_os = "linux")]
+#[ignore = "bug #4855"]
+fn remaining_session_indexes_files_after_first_parent_exits() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::fs::write(home.join("Documents/first.md"), "The kettle is blue.").unwrap();
+
+    let parent = || Killed(Command::new("sleep").arg("120").spawn().unwrap());
+    let session = |parent: &Child| {
+        Killed(
+            cli_command(
+                &home,
+                &["session", "--parent-pid", &parent.id().to_string()],
+            )
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+        )
+    };
+    let mut first_parent = parent();
+    let mut first_session = session(&first_parent.0);
+    wait_for("the first session's initial scan", 45, || {
+        indexed("documents", "first.md")
+    });
+    let second_parent = parent();
+    let mut second_session = session(&second_parent.0);
+    // Keep the first keeper alive while the second starts and encounters its lock.
+    let startup = std::time::Instant::now();
+    while startup.elapsed() < Duration::from_secs(3)
+        && second_session.0.try_wait().unwrap().is_none()
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    first_parent.0.kill().unwrap();
+    first_parent.0.wait().unwrap();
+    wait_for("the first keeper to notice its parent's exit", 15, || {
+        first_session.0.try_wait().unwrap().is_some()
+    });
+
+    std::fs::write(home.join("Documents/second.md"), "The teapot is green.").unwrap();
+    wait_for("the remaining session to index the new file", 30, || {
+        assert!(
+            second_session.0.try_wait().unwrap().is_none(),
+            "the second keeper exited while its parent was still alive"
+        );
+        indexed("documents", "second.md")
+    });
+    assert!(search_finds(
+        &home,
+        "teapot",
+        "second.md",
+        "The teapot is green."
+    ));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn a_session_scans_again_after_the_scan_interval() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home) = scratch_home();
