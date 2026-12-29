@@ -1223,6 +1223,12 @@ def test_serve_reads_the_secret_file_and_binds_the_configured_host(tmp_path, mon
         def __init__(self, address, handler):
             seen["address"], seen["expected"] = address, handler.expected
 
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
         def serve_forever(self):
             served.append(seen["address"])
 
