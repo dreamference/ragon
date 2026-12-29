@@ -80,7 +80,7 @@ function mainProcess(): void {
 
 /** News from the main process. */
 const tell = (channel: string, payload: unknown) =>
-  queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { data: { channel, payload } })));
+  queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { data: { channel, payload }, origin: "ragon-desktop" })));
 const news = (channel: string, payload: unknown) => act(async () => { tell(channel, payload); await Promise.resolve(); });
 const requests = (method: string) => sent.filter((message) => message.type === "work/send" && message.message!.method === method);
 /** Everything that starts work or carries words. */
