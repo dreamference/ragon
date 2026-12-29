@@ -323,3 +323,103 @@ def test_compare_marks_an_allowed_mixed_form_comparison(compare_inputs, tmp_path
     runs = json.loads(summary.read_text(encoding="utf-8"))[0]["runs"]
     assert runs["single"]["benchmark_form"] == "standard"
     assert runs["double"]["benchmark_form"] == "parallel 2"
+
+
+# A manifest says a form by its label, its old merge's shards, or its parallelism.
+_CONTRADICTIONS = [
+    ({"parallelism": 3}, "standard"),
+    ({"parallelism": 1}, "parallel 3"),
+    ({"benchmark_form": "parallel 2"}, "standard"),
+]
+
+
+@pytest.mark.parametrize(("manifest", "named"), _CONTRADICTIONS)
+def test_verdict_refuses_a_form_its_manifest_contradicts(tmp_path, manifest, named):
+    report = _form_report(
+        tmp_path / "said", IDS, manifest=manifest, grading={"benchmark_form": named}
+    )
+    other = _form_report(tmp_path / "other", IDS, grading={"benchmark_form": named})
+    result = _verdict_cli(tmp_path, [report], [other])
+    assert result.returncode != 0, result.stdout
+    assert "benchmark form unknown" in result.stderr
+
+
+@pytest.mark.parametrize(("manifest", "named"), _CONTRADICTIONS)
+def test_compare_refuses_a_form_its_manifest_contradicts(compare_inputs, tmp_path, manifest, named):
+    ids = (tmp_path / "subset.txt").read_text(encoding="utf-8").split()
+    _form_report(tmp_path / "said", ids, manifest=manifest, grading={"benchmark_form": named})
+    result = subprocess.run(
+        [*compare_inputs, "--run", "said", "--run", "single"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2, result.stderr
+    assert "unknown" in result.stderr.lower()
+
+
+def _old_merge(*counts):
+    """A merged run's manifest as written before it named a form: the largest count won."""
+    return {"parallelism": max(counts), "shards": [{"parallelism": count} for count in counts]}
+
+
+def test_verdict_refuses_an_old_merge_of_unlike_shards(tmp_path):
+    merged = _form_report(tmp_path / "merged", IDS, manifest=_old_merge(1, 3))
+    parallel = _form_report(tmp_path / "three", IDS, manifest={"parallelism": 3})
+    result = _verdict_cli(tmp_path, [merged], [parallel])
+    assert result.returncode != 0, result.stdout
+    assert "benchmark form unknown" in result.stderr
+
+
+def test_compare_refuses_an_old_merge_of_unlike_shards(compare_inputs, tmp_path):
+    ids = (tmp_path / "subset.txt").read_text(encoding="utf-8").split()
+    _form_report(tmp_path / "merged", ids, manifest=_old_merge(1, 3))
+    result = subprocess.run(
+        [*compare_inputs, "--run", "merged", "--run", "triple"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2, result.stderr
+    assert "unknown" in result.stderr.lower()
+
+
+@pytest.mark.parametrize(("count", "form"), [(1, "standard"), (3, "parallel 3")])
+def test_verdict_keeps_the_form_of_an_old_merge_of_equal_shards(tmp_path, count, form):
+    merged = _form_report(tmp_path / "merged", IDS, manifest=_old_merge(count, count))
+    result = _verdict_cli(tmp_path, [merged], [merged], "--json")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["baseline_forms"] == [form]
+
+
+@pytest.mark.parametrize("place", ["exports/day", "eval/latest", "evaluation/1"])
+def test_verdict_ignores_a_manifest_above_a_report_outside_a_grading_series(tmp_path, place):
+    root = tmp_path / "run"
+    path = root / place / "report.json"
+    path.parent.mkdir(parents=True)
+    (root / "manifest.json").write_text(json.dumps({"parallelism": 3}), encoding="utf-8")
+    path.write_text(json.dumps({"resolved_ids": IDS}), encoding="utf-8")
+    other = _form_report(tmp_path / "other", IDS, manifest={"parallelism": 3})
+    result = _verdict_cli(tmp_path, [path], [other])
+    assert result.returncode != 0, result.stdout
+    assert "benchmark form unknown" in result.stderr
+
+
+def test_verdict_takes_the_manifest_of_a_named_grading_series(tmp_path):
+    report = _form_report(tmp_path / "run", IDS, manifest={"parallelism": 3})
+    series = tmp_path / "run" / "eval-drop-test-hunks" / "2" / "grading.json"
+    series.parent.mkdir(parents=True)
+    series.write_text(report.read_text(encoding="utf-8"), encoding="utf-8")
+    result = _verdict_cli(tmp_path, [series], [report], "--json")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["baseline_forms"] == ["parallel 3"]
+
+
+def test_verdict_takes_an_explicit_form_without_a_manifest(tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text(
+        json.dumps({"benchmark_form": "parallel 2", "resolved_ids": IDS}), encoding="utf-8"
+    )
+    result = _verdict_cli(tmp_path, [path], [path], "--json")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["baseline_forms"] == ["parallel 2"]
