@@ -110,6 +110,22 @@ def test_log_does_not_show_an_expired_file_it_cannot_remove(capsys, monkeypatch)
 
 
 @NEEDS_PAGE
+def test_log_removes_nothing_from_a_folder_others_can_read(capsys) -> None:
+    path = access_log(31, "old-visitor")
+    path.parent.chmod(0o755)
+    assert run("log") == 1
+    assert "the access log directory is not private" in capsys.readouterr().out
+    assert path.exists()
+
+
+@NEEDS_PAGE
+def test_log_with_zero_lines_shows_no_record(capsys) -> None:
+    access_log(0, "visitor")
+    assert run("log", "--lines", "0") == 0
+    assert capsys.readouterr().out == ""
+
+
+@NEEDS_PAGE
 def test_log_removes_nothing_through_a_link(capsys) -> None:
     path = access_log(31, "old-visitor")
     moved = path.parent.with_name("elsewhere")
