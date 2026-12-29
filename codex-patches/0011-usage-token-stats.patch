@@ -5,6 +5,11 @@ diff --git a/codex-rs/tui/Cargo.toml b/codex-rs/tui/Cargo.toml
  [dependencies]
 +ragon-launcher = { path = "../ragon" }
  codex-build-info = { workspace = true }
+@@ -185,2 +186,4 @@
+ rand = { workspace = true }
++rcgen = { workspace = true }
++rustls = { workspace = true }
+ serial_test = { workspace = true }
 diff --git a/codex-rs/tui/src/bottom_pane/slash_commands.rs b/codex-rs/tui/src/bottom_pane/slash_commands.rs
 --- a/codex-rs/tui/src/bottom_pane/slash_commands.rs
 +++ b/codex-rs/tui/src/bottom_pane/slash_commands.rs
