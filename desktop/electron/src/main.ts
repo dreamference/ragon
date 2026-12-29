@@ -78,6 +78,7 @@ import { TerminalMirror } from "./terminal-mirror";
 import { WindowSession, cascade, follow } from "./window-state";
 import * as worktree from "./worktree";
 import { WorktreeCleanup } from "./worktree-cleanup";
+import { setOpenThreads } from "./worktree-use";
 import { installMenu, installTray, type MenuCommand, keepAwake, notify, setMenuLanguage, showAppMenu, showContextMenu, updateTray } from "./shell";
 import { Notices } from "./notices";
 import { SyncHost } from "./sync-host";
@@ -894,6 +895,10 @@ export function createMessageHandler({
 
   /** MCP bundles picked and shown, not installed yet (DESKTOP §16 B45): the token the page holds, to the file and the name it was shown. */
   const pickedBundles = new Map<string, { file: string; name: string }>();
+
+  // A thread opened and not written to yet is known to the app's own server only (worktree-use.ts).
+  setOpenThreads((threadId) => server.request("thread/read", { threadId, includeTurns: false })
+    .then((reply) => (reply as { result?: { thread?: { cwd?: string } } }).result?.thread?.cwd ?? null));
 
   const fileEdits = new FileEdits();
   const pickedFolders = new WeakMap<BrowserWindow, string>();
