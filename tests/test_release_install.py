@@ -482,10 +482,12 @@ os.execvp(sys.argv[1], sys.argv[1:])
 """
 
 
-def run_on_terminal(command, typed, *, env=None, limit=120, screen=False):
+def run_on_terminal(command, typed, *, env=None, limit=120, screen=False, before_wait=None):
     """Runs a command with a stand-in terminal as its standard input, and as its output for `screen`.
 
     With `screen="tee"` the output is a pipe, as in `command | tee log`, and /dev/tty is the terminal.
+
+    If given, `before_wait` runs after launch and before the completion timeout starts.
 
     Returns its result and what it printed on the terminal. A command that is not done after `limit`
     seconds is ended with everything it started, and the test fails with the output so far.
@@ -505,12 +507,18 @@ def run_on_terminal(command, typed, *, env=None, limit=120, screen=False):
         )
         late = False
         try:
+            if before_wait is not None:
+                before_wait(child)
             stdout, stderr = child.communicate(timeout=limit)
         except subprocess.TimeoutExpired:
             late = True
             # The whole session: a process left behind would keep the pipes open.
             os.killpg(child.pid, signal.SIGKILL)
             stdout, stderr = child.communicate()
+        except BaseException:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.communicate()
+            raise
     shown = printed.decode(errors="replace")
     stdout = shown if screen else stdout
     if late:
@@ -540,10 +548,15 @@ while text:
 @pytest.mark.skipif(sys.platform == "win32", reason="pseudo-terminals are POSIX")
 def test_a_child_that_never_ends_fails_the_test_with_its_output_so_far():
     """Also when the process that hangs is a grandchild that keeps the pipes open."""
-    script = "echo on the pipe; echo on the terminal >&0; sleep 300 & wait"
+    script = "echo on the pipe; echo on the terminal >&0; sleep 300 & echo ready >&2; wait"
+
+    def wait_for_child(child):
+        assert select.select([child.stderr], [], [], 30)[0], "the child did not reach its wait"
+        assert child.stderr.readline() == "ready\n"
+
     started = time.monotonic()
     with pytest.raises(pytest.fail.Exception, match="not done after 2 s") as failure:
-        run_on_terminal(["bash", "-c", script], "", limit=2)
+        run_on_terminal(["bash", "-c", script], "", limit=2, before_wait=wait_for_child)
     assert time.monotonic() - started < 60
     assert "on the pipe" in str(failure.value) and "on the terminal" in str(failure.value)
 
