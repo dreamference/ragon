@@ -12,10 +12,11 @@
 //      service itself, and ends on a Forgejo dashboard under /forge/; a reload keeps it.
 // Runs on the gate's client with a virtual display (`xvfb-run`), like E7. Skipped unless the gate
 // sets RAGON_GATE_E7_DIR (a mode-700 folder holding `user` and `pass`).
-//   RAGON_GATE_NODE       the primary's name (required); Forgejo is at http://<name>.local:3100/forge/
+//   RAGON_GATE_NODE       the primary's name (required); Forgejo is at https://<name>.local:3100/forge/
 //   RAGON_GATE_FORGE_URL  the node's `ragon web` origin when it is not that
-// The page is served by the node's own certificate or plain HTTP on the LAN, so certificate errors
-// are ignored in the browser (the gate's E5 and E8 check the CA); the Forgejo-to-gate leg is real.
+// `ragon web` serves another machine over HTTPS only, with the node's own certificate, which this
+// browser does not trust, so certificate errors are ignored here (the gate's E5 and E8 check the CA);
+// the Forgejo-to-gate leg is real.
 import { expect, test } from "@playwright/test";
 import { credentials } from "./debug-port";
 
@@ -26,7 +27,7 @@ test("E9b: Forgejo signs the test user in through ragon web's /forge/ after Allo
   test.setTimeout(180_000);
   const node = process.env.RAGON_GATE_NODE ?? "";
   expect(node, "RAGON_GATE_NODE").not.toBe("");
-  const origin = (process.env.RAGON_GATE_FORGE_URL || `http://${node}.local:3100`).replace(/\/+$/, "");
+  const origin = (process.env.RAGON_GATE_FORGE_URL || `https://${node}.local:3100`).replace(/\/+$/, "");
   const { user, password } = credentials(dir);
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   const page = await context.newPage();
