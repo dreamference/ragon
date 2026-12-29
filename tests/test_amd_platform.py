@@ -26,6 +26,7 @@ from dreamference.hardware.hardware_manager import HardwareManager
 from dreamference.hardware.model_matrix_registry import (
     DEFAULT_MODEL_ALIAS,
     ENGINE_RAGON,
+    QWEN38_RAGON_GB10_LAUNCH,
     QWEN38_RAGON_HIP_IMAGE,
     QWEN38_RAGON_IMAGE,
     ModelMatrixRegistry,
@@ -133,10 +134,15 @@ def test_the_registry_resolves_one_recipe_key_to_an_image_per_platform(monkeypat
     amd = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
     assert amd["docker_image"] == QWEN38_RAGON_HIP_IMAGE
     assert QWEN38_RAGON_HIP_IMAGE.startswith("ghcr.io/dreamference/ragon-serve-hip@sha256:")
-    # Every other flag of the recipe is the same on both platforms.
-    assert {k: v for k, v in amd.items() if k != "docker_image"} == {
-        k: v for k, v in gb10.items() if k != "docker_image"
+    # The DGX Spark's own launch is all that differs besides, and the key that holds it is gone.
+    own = QWEN38_RAGON_GB10_LAUNCH
+    assert {k: v for k, v in gb10.items() if amd.get(k) != v} == {
+        **own,
+        "docker_image": QWEN38_RAGON_IMAGE,
     }
+    assert set(gb10) - set(amd) == {"structured_output"} and set(amd) <= set(gb10)
+    assert amd["kv_pages"] is True and (amd["flat_sessions"], amd["flat_batch"]) == (4, 4)
+    assert "platform_overrides" not in gb10
     with pytest.raises(ValueError, match="no ragon-serve image"):
         image_for_platform({PLATFORM_GB10: "x"}, PLATFORM_STRIX_HALO_LINUX)
 
@@ -158,8 +164,12 @@ def test_the_old_gb10_flag_is_still_read_and_the_platforms_are_a_set():
 
 
 def test_the_launch_command_has_the_device_args_and_no_gpus_flag_on_strix(monkeypatch):
+    # Paged on both: a DGX Spark starts flat by default, and tells the engine about its grammars.
+    monkeypatch.setenv("DREAMFERENCE_RAGON_PAGING", "1")
     monkeypatch.setenv(PLATFORM_ENV, PLATFORM_GB10)
     gb10 = VLLMServerManager().build_launch_command(model=DEFAULT_MODEL_ALIAS, engine=ENGINE_RAGON)
+    grammars = gb10.index("RAGON_STRUCTURED=0")
+    del gb10[grammars - 1 : grammars + 1]
     gb10_prefix, gb10_server = split_at_image(gb10, QWEN38_RAGON_IMAGE)
     at = gb10_prefix.index("--gpus")
     assert gb10_prefix[at : at + 2] == ["--gpus", "all"]
