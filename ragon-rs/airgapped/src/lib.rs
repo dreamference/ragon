@@ -1182,7 +1182,7 @@ impl FileState {
     fn read(path: &Path) -> std::io::Result<Self> {
         let meta = std::fs::metadata(path)?;
         let (changed, id) = changed_and_id(path, &meta)?;
-        Ok(FileState {
+        let state = FileState {
             written: std::time::UNIX_EPOCH
                 + step(
                     meta.modified()?
@@ -1192,7 +1192,10 @@ impl FileState {
             changed: step(changed),
             len: meta.len(),
             id,
-        })
+        };
+        #[cfg(all(test, target_os = "linux"))]
+        let state = tests::seen_as(path, state);
+        Ok(state)
     }
 
     /// Whether a folder above a watched one is the one it was and was not moved meanwhile. What comes
@@ -1663,6 +1666,8 @@ impl Open {
             let clock = |disk| Some((disk, clock_of(disk, &folders, &watched, &self.folders)?));
             let mut clocks: Vec<_> = disks.iter().copied().filter_map(clock).collect();
             share_tmpfs_clock(&disks, &mut clocks);
+            #[cfg(test)]
+            tests::BETWEEN_LOOKS.with_borrow_mut(|between| between.as_mut().map(|run| run()));
             (seen, places) = self.look()?;
             if seen.is_settled(&places, &clocks) {
                 return Some(seen);
@@ -2096,6 +2101,8 @@ mod tests {
         pub(super) static CLOCK_STEP: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
         /// Whether this test does without files that have no name (`nameless`).
         pub(super) static NAMED_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// What happens in this test between a disk's word for its time and the look after it (`Open::settled`).
+        pub(super) static BETWEEN_LOOKS: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
         #[cfg(target_os = "linux")]
         pub(super) static LOGIN_RUNTIME: std::cell::RefCell<Option<Option<PathBuf>>> =
             const { std::cell::RefCell::new(None) };
@@ -2106,6 +2113,17 @@ mod tests {
         #[cfg(target_os = "linux")]
         pub(super) static MOUNT_TABLE: std::cell::RefCell<Option<String>> =
             const { std::cell::RefCell::new(None) };
+        /// A folder, and what a look at it finds in this test instead of what is there (`FileState::read`).
+        #[cfg(target_os = "linux")]
+        static SEEN_AS: std::cell::RefCell<Option<(PathBuf, FileState)>> = const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn seen_as(path: &Path, state: FileState) -> FileState {
+        SEEN_AS.with_borrow(|seen| match seen {
+            Some((folder, other)) if folder == path => other.clone(),
+            _ => state,
+        })
     }
 
     #[test]
@@ -2540,6 +2558,29 @@ mod tests {
                 write(runtime_dir().unwrap().join("socket"), "").unwrap();
                 assert!(open.still(), "no policy changed");
             }
+            "stalled" => {
+                // The machine holds this program up for the whole wait, and meanwhile something comes and
+                // goes in a folder above, as in the temporary folder of a busy machine.
+                let held_up = |times: usize| {
+                    let (note, mut left) = (home.join("unrelated"), times);
+                    BETWEEN_LOOKS.set(Some(Box::new(move || {
+                        if left > 0 {
+                            left -= 1;
+                            write(&note, "").unwrap();
+                            remove_file(&note).unwrap();
+                            std::thread::sleep(CLOCK_WAIT);
+                        }
+                    })));
+                    tick();
+                    let from = std::time::Instant::now();
+                    (Open::now(&[id], &[&home.join("work")]), from.elapsed())
+                };
+                let (always, took) = held_up(usize::MAX);
+                assert!(always.is_none(), "no look was older than the clock");
+                assert!(took < CLOCK_WAIT * 20, "it gave up only after {took:?}");
+                let (once, _) = held_up(1);
+                assert!(once.expect("one more look finds everything settled").still());
+            }
             #[cfg(windows)]
             "busy-ancestor" => {
                 let open = now();
@@ -2743,6 +2784,8 @@ mod tests {
         let Some(home) = std::env::var_os("RAGON_AIRGAPPED_USER_PROBE").map(PathBuf::from) else {
             return;
         };
+        // The disks of a login on this machine are not in the test's table of mounts.
+        LOGIN_RUNTIME.set(Some(None));
         let top = Path::new("/dev/shm").join(format!("ragon-silent-disk-{}", std::process::id()));
         let work = top.join("work");
         std::fs::create_dir_all(&work).unwrap();
@@ -2790,6 +2833,63 @@ mod tests {
         in_a_home_of_its_own("silent_disk_probe", "tmpfs");
     }
 
+    /// Run by the test below in a child process, as [`user_policy_probe`] is: the session works right
+    /// below the root of a disk.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn disk_root_probe() {
+        if std::env::var_os("RAGON_AIRGAPPED_USER_PROBE").is_none() {
+            return;
+        }
+        LOGIN_RUNTIME.set(Some(None));
+        let root = Path::new("/dev/shm");
+        let top = root.join(format!("ragon-disk-root-{}", std::process::id()));
+        let work = top.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        // Others use this disk too: what the test finds at its root is the same at each look.
+        let found = |folder: &Path, state: &FileState| SEEN_AS.set(Some((folder.to_path_buf(), state.clone())));
+        let numbered = |state: &FileState, disk: u64, number: u128| FileState { id: Some((disk, number)), ..state.clone() };
+        // The system writes the two times of a folder one after the other: a look in between.
+        let between = |state: &FileState| FileState {
+            changed: state.changed + std::time::Duration::from_nanos(1),
+            ..state.clone()
+        };
+        // Whether a session stays open for which `folder` was `before` and is `now`.
+        let stayed = |folder: &Path, before: &FileState, now: &FileState| {
+            found(folder, before);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let open = Open::now(&["thread-of-no-session"], &[&work]).expect("nothing here is air-gapped");
+            assert!(open.still());
+            found(folder, now);
+            open.still()
+        };
+        let [at_root, at_top] = [root, &top].map(|folder| FileState::of(folder).unwrap().unwrap());
+        let (disk, number) = at_root.id.unwrap();
+        let root_stayed = stayed(root, &at_root, &between(&at_root));
+        let other_disk = stayed(root, &at_root, &numbered(&at_root, disk + 1, number));
+        let other_folder = stayed(root, &at_root, &numbered(&at_root, disk, number + 1));
+        let folder_stayed = stayed(&top, &at_top, &between(&at_top));
+        // The root of a btrfs subvolume has a disk of its own too, and can be renamed.
+        let subvolume = numbered(&at_root, disk, 256);
+        let subvolume_stayed = stayed(root, &subvolume, &between(&subvolume));
+
+        SEEN_AS.set(None);
+        std::fs::remove_dir_all(&top).unwrap();
+        assert!(!other_disk, "another disk is mounted there");
+        assert!(!other_folder, "another folder is there");
+        assert!(!folder_stayed, "a plain folder was moved");
+        assert!(!subvolume_stayed, "a subvolume was moved");
+        assert!(root_stayed, "no system moves the root of a disk");
+        println!("user policy probe done");
+    }
+
+    /// #4942: a login's runtime folder is the root of a disk and changes all the time.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disk_root_that_is_looked_at_during_a_change_leaves_open() {
+        in_a_home_of_its_own("disk_root_probe", "disk-root");
+    }
+
     /// #2622: the same where every file has a name, as on macOS and Windows.
     #[test]
     fn an_ordinary_session_is_open_where_every_file_has_a_name() {
@@ -2799,6 +2899,12 @@ mod tests {
     #[test]
     fn a_change_beside_the_policy_folders_leaves_open() {
         in_a_home_of_its_own("hidden_change_probe", "busy");
+    }
+
+    /// #4942: one look that the machine held up for longer than the whole wait was the last one.
+    #[test]
+    fn a_look_that_was_held_up_is_made_once_more() {
+        in_a_home_of_its_own("hidden_change_probe", "stalled");
     }
 
     #[cfg(windows)]
