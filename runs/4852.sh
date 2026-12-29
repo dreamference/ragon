@@ -21,6 +21,7 @@ export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$work/target"}
 cd "$repo/ragon-docs-rs"
 
 status=0
+cargo fmt --check || exit 1
 named() {
     local target=$1 test=$2 log="$work/test.log"
     if cargo test --locked -j 4 "$target" -- "$test" --exact >"$log" 2>&1 &&
