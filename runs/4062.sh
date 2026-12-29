@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none platform=linux tools=npm,pytest,python3.11
+# est_minutes=2 needs=none platform=linux tools=npm,pytest,python3.11
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 4062 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
@@ -19,6 +19,17 @@ export RAGON_E2E_RAGON RAGON_E2E_PLAYWRIGHT_DIR RAGON_E2E_REQUIRE=1
 RAGON_E2E_RAGON=$(linux_launcher)
 RAGON_E2E_PLAYWRIGHT_DIR=$PWD
 export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+if ! node -e '
+const fs = require("fs"), path = require("path"), { chromium } = require("playwright");
+const exe = chromium.executablePath(), base = path.dirname(path.dirname(exe));
+const rev = path.basename(base).replace(/^chromium-/, "");
+const shell = path.join(path.dirname(base), `chromium_headless_shell-${rev}`);
+process.exit(fs.existsSync(exe) && fs.existsSync(shell) ? 0 : 1);
+'; then
+    export PLAYWRIGHT_BROWSERS_PATH="$fixture/browsers"
+    node_modules/.bin/playwright install chromium 2>&1 | tee "$RUN_EVIDENCE/playwright-browser.log"
+fi
+prepare_linux_desktop_runtime "$(node -e 'console.log(require("playwright").chromium.executablePath())')"
 cd "$fixture/source"
 suite=tests/test_phone_page_browser.py
 run_pytest 2 \
