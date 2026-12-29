@@ -57,6 +57,16 @@ needs_proc = pytest.mark.skipif(
 )
 
 
+def unused(port):
+    """A plain bind: a port that an earlier connection still lingers on is not free for one."""
+    with socket.socket() as probe:
+        try:
+            probe.bind(("", port))
+        except OSError:
+            return False
+    return True
+
+
 def mark_if_free(port, marks):
     """Whether the port and both ports that go with it are free; `marks` then keeps it ours."""
     with contextlib.ExitStack() as trial:
@@ -66,7 +76,7 @@ def mark_if_free(port, marks):
         except OSError:
             return False
         offsets = (0, ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET)
-        if any(PortClaim.taken("0.0.0.0", port + offset) for offset in offsets):
+        if not all(unused(port + offset) for offset in offsets):
             return False
         marks.push(trial.pop_all())
     return True
