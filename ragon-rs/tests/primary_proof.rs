@@ -529,6 +529,28 @@ async fn a_start_without_tls_leaves_the_proven_primary_trusted() {
 /// ends the start.
 #[test]
 async fn the_sign_in_store_is_the_file_whatever_is_configured() {
+    only_the_file_store().await;
+}
+
+/// The switch of Codex's own tests opens no other store in a release build. `runs/5327.sh` also
+/// compiles these two with the switch set, as a release build started from such a shell would be.
+#[cfg(not(debug_assertions))]
+#[test]
+async fn a_release_build_reads_no_other_store_with_the_switch_of_codex_tests() {
+    // SAFETY: this case has a process of its own, and nothing else in it has started yet.
+    unsafe { std::env::set_var(ragon_launcher::UPSTREAM_TESTS_ENV, "1") };
+    only_the_file_store().await;
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn a_release_build_binds_the_sign_in_with_the_switch_of_codex_tests() {
+    // SAFETY: as above.
+    unsafe { std::env::set_var(ragon_launcher::UPSTREAM_TESTS_ENV, "1") };
+    assert!(!auth::store::upstream_test_store());
+}
+
+async fn only_the_file_store() {
     let home = home();
     let load = async |requirements: Option<PathBuf>| {
         let loader = codex_config::LoaderOverrides { system_requirements_path: requirements, ..Default::default() };
