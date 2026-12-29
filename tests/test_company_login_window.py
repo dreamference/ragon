@@ -8,7 +8,10 @@ def test_delayed_browser_returns_only_the_live_login():
     source = Path(__file__).resolve().parents[1] / "desktop/electron/src/company-login.ts"
     subprocess.run(
         [
-            "node", "--experimental-transform-types", "--input-type=module", "-",
+            "node",
+            "--experimental-transform-types",
+            "--input-type=module",
+            "-",
             source.as_uri(),
         ],
         input="""
