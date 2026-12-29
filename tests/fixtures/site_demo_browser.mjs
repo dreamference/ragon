@@ -97,7 +97,7 @@ try {
   if (process.argv[5]) {
     const { checkLivePage } = await import("./site_live_browser.mjs");
     await checkLivePage(
-      {send, evaluate, navigate, point, text, visible, requests, requestEvents, errors},
+      {send, evaluate, navigate, point, text, visible, requestEvents, errors},
       process.argv[5], documentFile);
   } else {
     await checkWorkspace();

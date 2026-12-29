@@ -58,7 +58,17 @@ function viewViolations() {
   return problems;
 }
 
-export async function checkLivePage({send, evaluate, navigate, point, text, visible, requests, requestEvents, errors}, mode, fixture) {
+export function controlRequestUrls(requestEvents, before, icons) {
+  // Chromium's favicon downloader uses an uninitiated Other request. Page image
+  // loads use Image even when a stylesheet names the very same URL.
+  return requestEvents
+    .slice(before)
+    .filter(event => !(event.type === "Other" && event.initiator?.type === "other" &&
+      icons.has(event.request.url)))
+    .map(event => event.request.url);
+}
+
+export async function checkLivePage({send, evaluate, navigate, point, text, visible, requestEvents, errors}, mode, fixture) {
   await navigate();
   if (mode === "pictures") {
     const root = join(dirname(fixture), "next");
@@ -108,7 +118,7 @@ export async function checkLivePage({send, evaluate, navigate, point, text, visi
       if (picture.complete) done();
     })),
   ])`);
-  const before = requestEvents ? requestEvents.length : requests.length;
+  const before = requestEvents.length;
   const visited = new Set();
   async function act(selector) {
     const view = selector.split(" ")[0];
@@ -161,12 +171,7 @@ export async function checkLivePage({send, evaluate, navigate, point, text, visi
   }
   const covered = [...visited].map(s => "document.querySelector("+JSON.stringify(s)+")").join(",");
   assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("[data-product-view]:not([data-product-view=workspace]) :is(button,input,a)")).filter(el=>!['+covered+'].includes(el)).map(el=>el.outerHTML)'), []);
-  const controlRequests = requestEvents
-    ? requestEvents
-        .slice(before)
-        .filter(event => !(event.initiator?.type !== "script" && icons.has(event.request.url)))
-        .map(event => event.request.url)
-    : requests.slice(before);
-  assert.deepEqual(controlRequests, [], "product controls must operate offline");
+  assert.deepEqual(controlRequestUrls(requestEvents, before, icons), [],
+    "product controls must operate offline");
   assert.deepEqual(errors, []);
 }
