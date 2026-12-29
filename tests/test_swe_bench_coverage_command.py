@@ -2,6 +2,8 @@
 
 import argparse
 
+import pytest
+
 from dreamference.night_shift.night_shift_host import GIB, NightShiftHost
 from dreamference.swe_bench import SweBenchRunStore
 from dreamference.swe_bench.swe_bench_command import SweBenchCommand
@@ -89,3 +91,14 @@ def test_shard_refuses_a_count_outside_the_allowed_range_and_an_unreadable_list(
     assert SweBenchCommand.shard(tmp_path / "absent.txt", 2) == 1
     assert "absent.txt" in capsys.readouterr().out
     assert list(tmp_path.iterdir()) == [source]
+
+
+@pytest.mark.parametrize("command", ["run", "setup", "build-images"])
+@pytest.mark.parametrize("value", ["", " , , "])
+def test_an_explicit_empty_instance_list_is_a_usage_error(command, value, capsys):
+    with pytest.raises(SystemExit) as exc:
+        parse(command, "--instances", value)
+    assert exc.value.code == 2
+    assert "--instances: supply at least one instance ID" in capsys.readouterr().err
+    assert parse(command).instances is None
+    assert parse(command, "--instances", "a__a-1, b__b-2").instances is not None
