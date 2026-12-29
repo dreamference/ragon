@@ -1332,10 +1332,10 @@ fn share_tmpfs_clock(_: &std::collections::BTreeSet<u64>, _: &mut Vec<(u64, std:
 #[cfg(target_os = "linux")]
 fn mount_table() -> Option<String> {
     #[cfg(test)]
-    if let Some(table) = tests::MOUNT_TABLE.with(|table| table.borrow().clone()) {
-        return Some(table);
-    }
-    let table = std::fs::read("/proc/self/mountinfo").ok()?;
+    let said = tests::MOUNT_TABLE.with(|table| table.borrow().clone());
+    #[cfg(not(test))]
+    let said: Option<Vec<u8>> = None;
+    let table = said.or_else(|| std::fs::read("/proc/self/mountinfo").ok())?;
     Some(String::from_utf8_lossy(&table).into_owned())
 }
 
@@ -2191,7 +2191,7 @@ mod tests {
         pub(super) static SILENT_DISK: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
         /// What this test says is mounted (`mount_table`).
         #[cfg(target_os = "linux")]
-        pub(super) static MOUNT_TABLE: std::cell::RefCell<Option<String>> =
+        pub(super) static MOUNT_TABLE: std::cell::RefCell<Option<Vec<u8>>> =
             const { std::cell::RefCell::new(None) };
         /// The folder that this test mounts, with a disk beside it, in the home it makes (`in_a_home_of_its_own`).
         #[cfg(target_os = "linux")]
@@ -2960,7 +2960,7 @@ mod tests {
         };
         let others = mounts_without(&[silent, own]);
         let look = |mounts: String| {
-            MOUNT_TABLE.set(Some(mounts + &others));
+            MOUNT_TABLE.set(Some((mounts + &others).into_bytes()));
             std::thread::sleep(std::time::Duration::from_millis(20));
             Open::now(&["thread-of-no-session"], &[&work])
         };
@@ -3005,7 +3005,8 @@ mod tests {
         }
         LOGIN_RUNTIME.set(Some(None));
         let root = Path::new("/dev/shm");
-        let top = root.join(format!("ragon disk-root-{}", std::process::id()));
+        // U+FFFD is a letter as any other in a name, and the sign that stands for a byte which is no UTF-8.
+        let top = root.join(format!("ragon disk-root-{}\u{fffd}", std::process::id()));
         let work = top.join("work");
         std::fs::create_dir_all(&work).unwrap();
         // Others use this disk too: what the test finds at its root is the same at each look.
@@ -3054,23 +3055,34 @@ mod tests {
         let mounted = |part: &str, folder: &str| {
             format!("36 35 {} {part} {folder} rw,nosuid shared:5 - tmpfs name rw\n", numbers(disk))
         };
-        let others = mounts_without(&[disk]);
+        // The same line with a byte that is no UTF-8 for U+FFFD.
+        let odd = |line: String| -> Vec<u8> {
+            let bytes = line.replace('\u{fffd}', "\u{1}").into_bytes();
+            bytes.into_iter().map(|byte| if byte == 1 { 0xff } else { byte }).collect()
+        };
+        let others = mounts_without(&[disk]).into_bytes();
         let at = root.to_str().unwrap();
         let top_name = top.to_str().unwrap().replace(' ', "\\040");
         // Another disk than the one above is no proof: a plain folder can be mounted, and the root of a
         // btrfs subvolume has a disk of its own and can be renamed.
         let plain = mounted("/a/folder", at);
+        let another = odd(mounted("/", &top_name));
+        let beside = [mounted("/", at).into_bytes(), another.clone()].concat();
+        let over_it = [mounted("/", at).into_bytes(), odd(mounted("/\u{fffd}", at))].concat();
         let tables = [
-            ("a plain folder is mounted there", plain.clone(), root, &at_root, false),
-            ("a subvolume is mounted there", mounted("/@home", at), root, &at_root, false),
-            ("nothing is mounted there", String::new(), root, &at_root, false),
-            ("nobody can say which it is", mounted("/", at) + &plain, root, &at_root, false),
-            ("a whole disk is mounted there", mounted("/", at), root, &at_root, true),
-            ("the same, with a space in its name", mounted("/", &top_name), top.as_path(), &at_top, true),
+            ("a plain folder is mounted there", plain.clone().into_bytes(), root, &at_root, false),
+            ("a subvolume is mounted there", mounted("/@home", at).into_bytes(), root, &at_root, false),
+            ("nothing is mounted there", Vec::new(), root, &at_root, false),
+            ("nobody can say which it is", (mounted("/", at) + &plain).into_bytes(), root, &at_root, false),
+            ("a whole disk is mounted there", mounted("/", at).into_bytes(), root, &at_root, true),
+            ("the same, with a space in its name", mounted("/", &top_name).into_bytes(), top.as_path(), &at_top, true),
+            ("another name is mounted there", another, top.as_path(), &at_top, false),
+            ("the same, beside a name that is no UTF-8", beside, root, &at_root, true),
+            ("a folder whose name is no UTF-8 is mounted over it", over_it, root, &at_root, false),
         ];
         let mut wrong = Vec::new();
         for (what, table, folder, state, stays) in tables {
-            MOUNT_TABLE.set(Some(table + &others));
+            MOUNT_TABLE.set(Some([table, others.clone()].concat()));
             if stayed(folder, state, &between(state)) != stays {
                 wrong.push(format!("{what}: still"));
             }
