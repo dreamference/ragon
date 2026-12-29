@@ -1,29 +1,51 @@
 #!/usr/bin/env bash
 # est_minutes=20 needs=none platform=linux,spark scope=shared kit=none
-# Tests give the same result on every machine (issues 4470, 4475, 4659, 4566).
+# Tests ask no docker of the machine they run on (issue 4470).
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
 source "$RUN_REPO/runs/common.bash" || exit 1
 start_run 4470 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
-cd "$RUN_REPO"
-python=${PYTHON:-$RUN_REPO/.venv/bin/python}
-command -v "$python" >/dev/null && command -v cargo >/dev/null || exit 1
+cd "$RUN_REPO" || exit 1
+export PYTHONDONTWRITEBYTECODE=1
+if [[ -n ${PYTHON:-} ]]; then
+    python3() { command "$PYTHON" "$@"; }
+else
+    prepare_run_python || exit 1
+fi
 
-# 4470: the files that asked the machine's docker, and the guard; 4475 and 4659: their tests.
-"$python" -W error::DeprecationWarning -m pytest -q -p no:cacheprovider \
-    "tests/test_accounts_enterprise_recheck.py::test_the_suspension_time_query_binds_by_name"
-"$python" -m pytest -q -p no:cacheprovider \
-    tests/test_conftest_guards.py tests/test_cluster_certificates.py \
-    tests/test_advisor_link_server.py tests/test_front_door_advisor.py \
-    tests/test_cluster_upgrade.py tests/test_node_leave.py tests/test_cluster_door.py \
-    tests/test_accounts_migrate.py \
-    "tests/test_advisor_command.py::test_the_simulated_windows_setup_asks_no_program_of_a_mac_host" \
-    "tests/test_advisor_command.py::test_a_failed_windows_start_leaves_the_stage_of_another_setup_alone" \
-    "tests/test_advisor_command.py::test_a_windows_stage_that_does_not_stop_is_told_beside_the_reason"
+# The machine's docker: a recording one, first on PATH and outside pytest's folders. Nothing may call it.
+asked=$RUN_EVIDENCE/machine-docker.log
+: > "$asked" || exit 1
+mkdir -p "$fixture/machine-docker" || exit 1
+printf '%s\n' '#!/bin/sh' "printf '%s\\n' \"\$*\" >> '$asked'" 'echo 0.0.0.0' \
+    > "$fixture/machine-docker/docker" || exit 1
+chmod +x "$fixture/machine-docker/docker" || exit 1
+export PATH="$fixture/machine-docker:$PATH"
 
-# 4566: a debug build, which checks overflow.
-name=the_feedback_cursor_reaches_every_upload_and_each_page_reads_a_bounded_part
-cargo test --manifest-path ragon-rs/web/Cargo.toml --test admin "$name" -- --exact \
-    2>&1 | tee "$fixture/cargo.log"
-expect_cargo_pass "$fixture/cargo.log" "$name" || exit 1
+guards=tests/test_conftest_guards.py
+run_pytest 9 \
+    tests/test_cluster_certificates.py::test_pairing_leaves_the_node_with_a_certificate \
+    tests/test_cluster_certificates.py::test_pairing_never_asks_the_machines_docker \
+    tests/test_frontdoor_two_box.py::test_a_rig_that_fails_while_it_is_set_up_leaves_no_process \
+    "$guards::test_a_stand_in_docker_of_the_test_is_still_run" \
+    "$guards::test_a_docker_below_the_temp_folder_is_the_machines" \
+    "$guards::test_a_container_mark_without_its_opt_in_reads_no_real_docker" \
+    "$guards::test_a_container_mark_with_its_opt_in_reads_the_real_docker" \
+    "$guards::test_an_empty_path_reads_no_docker_at_all" \
+    "$guards::test_a_path_of_the_tests_own_folders_has_no_docker" || exit 1
+
+# The files that asked: whole, and these have no skips on Linux (non-root, with openssl).
+python3 -m pytest -q -rs -p no:cacheprovider --basetemp="$fixture/whole" \
+    tests/test_cluster_certificates.py tests/test_advisor_link_server.py tests/test_front_door_advisor.py \
+    2>&1 | tee "$RUN_EVIDENCE/whole.log" || exit 1
+! grep -Eq '[0-9]+ skipped' "$RUN_EVIDENCE/whole.log" || exit 1
+python3 -m pytest -q -rs -p no:cacheprovider --basetemp="$fixture/rest" \
+    "$guards" tests/test_cluster_upgrade.py tests/test_node_leave.py tests/test_cluster_door.py \
+    tests/test_accounts_migrate.py 2>&1 | tee "$RUN_EVIDENCE/rest.log" || exit 1
+
+if [[ -s $asked ]]; then
+    printf 'The machine docker was asked:\n' >&2
+    head -n 20 "$asked" >&2
+    exit 1
+fi
 finish_run
