@@ -139,6 +139,79 @@ if [[ $(uname -s) == Linux ]]; then
         tail -n 8 "$scratch/out" >&2
         exit 1
     fi
+    # Headless Linux desktop preparation extracts missing shared libraries into $fixture and wraps unprivileged Electron with --no-sandbox.
+    desk="$scratch/desk"
+    mkdir -p "$desk/bin" "$desk/repo/runs" "$desk/kit/resources"
+    cp "$test_dir/common.bash" "$desk/repo/runs/"
+    ln -s /usr/bin/* "$desk/bin/" 2>/dev/null || true
+    ln -s /bin/* "$desk/bin/" 2>/dev/null || true
+    rm -f "$desk/bin/xvfb-run" "$desk/bin/Xvfb" "$desk/bin/xauth" \
+        "$desk/bin/apt-cache" "$desk/bin/apt-get" "$desk/bin/dpkg-deb" \
+        "$desk/bin/dpkg-architecture" "$desk/bin/ldd" "$desk/bin/node" "$desk/bin/npm"
+    printf '#!/bin/sh\nexit 0\n' > "$desk/kit/Ragon"
+    chmod +x "$desk/kit/Ragon"
+    : > "$desk/kit/resources/app.asar"
+    printf '#!/bin/sh\necho "  Candidate: 1.0"\n' > "$desk/bin/apt-cache"
+    cat > "$desk/bin/apt-get" <<'SH'
+#!/bin/sh
+if [ "$1" = "-s" ]; then
+    echo "Inst libatk1.0-0t64 (2.52.0 Ubuntu)"
+    exit 0
+fi
+if [ "$1" = "download" ]; then
+    : > ./libatk1.0-0t64.deb
+    exit 0
+fi
+exit 1
+SH
+    cat > "$desk/bin/dpkg-deb" <<'SH'
+#!/bin/sh
+mkdir -p "$3/usr/bin" "$3/usr/lib/x86_64-linux-gnu"
+printf '#!/bin/sh\nexit 0\n' > "$3/usr/bin/xvfb-run"
+printf '#!/bin/sh\nexit 0\n' > "$3/usr/bin/Xvfb"
+printf '#!/bin/sh\nexit 0\n' > "$3/usr/bin/xauth"
+chmod +x "$3/usr/bin/xvfb-run" "$3/usr/bin/Xvfb" "$3/usr/bin/xauth"
+: > "$3/usr/lib/x86_64-linux-gnu/libatk-1.0.so.0"
+SH
+    printf '#!/bin/sh\necho x86_64-linux-gnu\n' > "$desk/bin/dpkg-architecture"
+    cat > "$desk/bin/ldd" <<'SH'
+#!/bin/sh
+case ":${LD_LIBRARY_PATH:-}:" in
+    *:/usr/lib/x86_64-linux-gnu:*|*/native/usr/lib/x86_64-linux-gnu:*) exit 0 ;;
+    *) echo "	libatk-1.0.so.0 => not found"; exit 0 ;;
+esac
+SH
+    printf '#!/bin/sh\nexit 0\n' > "$desk/bin/npm"
+    cat > "$desk/bin/node" <<'SH'
+#!/bin/sh
+mkdir -p node_modules/electron/dist node_modules/.bin
+printf '#!/bin/sh\nprintf "%%s\\n" "$*"\n' > node_modules/electron/dist/electron
+: > node_modules/electron/dist/chrome-sandbox
+cat > node_modules/.bin/asar <<'ASAR'
+#!/bin/sh
+mkdir -p "$3/.vite/build"
+: > "$3/.vite/build/early-bootstrap.cjs"
+ASAR
+chmod +x node_modules/electron/dist/electron node_modules/.bin/asar
+SH
+    chmod +x "$desk/bin/apt-cache" "$desk/bin/apt-get" "$desk/bin/dpkg-deb" \
+        "$desk/bin/dpkg-architecture" "$desk/bin/ldd" "$desk/bin/npm" "$desk/bin/node"
+    cat > "$desk/run.bash" <<'SH'
+set -euo pipefail
+source "$RUN_REPO/runs/common.bash"
+start_run 4062 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+mkdir -p "$fixture/source/desktop/electron"
+prepare_linux_desktop
+prepare_scripted_desktop
+test -f .vite/build/early-bootstrap.cjs
+[[ ${RAGON_E2E_APP_ARGS:-} == "--no-sandbox" ]]
+[[ $("$RAGON_E2E_ELECTRON" app.js) == "--no-sandbox app.js" ]]
+finish_run
+SH
+    env PATH="$desk/bin" RUN_REPO="$desk/repo" RUN_KIT="$desk/kit" RUN_PLATFORM=linux \
+        RUN_ISSUE=4062 RUN_HEAD="$RUN_HEAD" RUN_EVIDENCE="$desk/evidence" \
+        "$BASH" "$desk/run.bash" > "$scratch/out" 2>&1
+    grep -q 'RUN-RESULT issue=4062 result=PASS platform=linux' "$scratch/out"
 fi
 
 printf 'Bash %s: 15 receipt cases passed\n' "$BASH_VERSION"
