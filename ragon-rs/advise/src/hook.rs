@@ -496,6 +496,7 @@ struct Diff {
     /// The diff names a submodule. Git says only that one is changed, so another edit in it may not show.
     submodule: bool,
     untracked: bool,
+    tracked_only: bool,
     files: BTreeMap<String, String>,
 }
 
@@ -676,8 +677,9 @@ fn git_diff(
     deadline: Option<Instant>,
     private: &[&Path],
     before: Option<&BTreeMap<String, String>>,
+    untracked_since: Option<&str>,
 ) -> Diff {
-    let result = collect_tree(cwd, head, git_limit(deadline), private, before);
+    let result = collect_tree(cwd, head, git_limit(deadline), private, before, untracked_since);
     match result {
         Ok(diff) => diff,
         Err(error) => Diff { late: error.kind() == io::ErrorKind::TimedOut, ..Diff::default() },
@@ -690,6 +692,7 @@ fn collect_tree(
     deadline: Instant,
     private: &[&Path],
     before: Option<&BTreeMap<String, String>>,
+    untracked_since: Option<&str>,
 ) -> io::Result<Diff> {
     let mut args = vec!["diff", "--no-renames", "--no-color", "--full-index"];
     if !head.is_empty() {
@@ -700,6 +703,7 @@ fn collect_tree(
         .unwrap_or_default();
     let mut text = TextEnds::default();
     text.push(&diff.text);
+    let since = untracked_since.and_then(|time| time.get(..19)).map(str::to_owned);
     if let Some(up) = git_output(cwd, &["rev-parse", "--show-cdup"], Some(deadline)) {
         let root = cwd.join(String::from_utf8_lossy(&up).trim_end_matches(['\r', '\n'])).canonicalize()?;
         let read_root = root.clone();
@@ -708,7 +712,9 @@ fn collect_tree(
         let collect = move |output| {
             let mut found = Diff::default();
             let mut text = TextEnds::default();
-            crate::untracked::read(&read_root, &private, deadline, output, |name, fingerprint, contents| {
+            crate::untracked::read(&read_root, &private, deadline, output, |path| {
+                since.as_deref().is_none_or(|began| recent(path, began))
+            }, |name, fingerprint, contents| {
                 let header = format!("New file {name}");
                 if baseline.as_ref().and_then(|before| before.get(&header)).is_none_or(|old| old != fingerprint) {
                     text.push(&format!("\n{header}\n{contents}"));
@@ -721,14 +727,20 @@ fn collect_tree(
             Ok(found)
         };
         // Query at the root rather than limiting discovery to a subdirectory.
-        if let Some(found) = ragon_safegit::read_by(&root, &["ls-files", "--others", "--exclude-standard", "-z"], deadline, collect)? {
-            text.push(&found.text);
-            diff.untracked = found.untracked;
-            diff.files.extend(found.files);
+        match ragon_safegit::read_by(&root, &["ls-files", "--others", "--exclude-standard", "-z"], deadline, collect) {
+            Ok(Some(found)) => {
+                text.push(&found.text);
+                diff.untracked = found.untracked;
+                diff.files.extend(found.files);
+            }
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => diff.tracked_only = true,
+            Err(error) => return Err(error),
+            Ok(None) => diff.tracked_only = true,
         }
-    } else if Instant::now() >= deadline {
-        return Err(io::ErrorKind::TimedOut.into());
+    } else {
+        diff.tracked_only = true;
     }
+    diff.late = diff.tracked_only && Instant::now() >= deadline;
     diff.hash = tree_hash(&diff.files);
     if let Some(before) = before {
         for header in before.keys().filter(|header| !diff.files.contains_key(*header)) {
@@ -770,15 +782,16 @@ fn remember_start(event: Event, data: &Value, session: &str, cwd: &Path, store: 
         _ => return,
     };
     let head = state.map_or_else(|| git_head(cwd, Some(by)), |state| state.head);
-    let found = git_diff(cwd, &head, Some(by), private, None);
+    let found = git_diff(cwd, &head, Some(by), private, None, None);
     if head.is_empty() && found.hash.is_empty() {
         return;
     }
     store.update(session, &head, |saved| {
         if saved.head == head && (turn.is_some() || saved.diff_hash.is_empty()) {
             if saved.tree_turn.is_none() {
-                saved.tree_start = (!found.late && !found.submodule).then_some(found.files);
-                saved.diff_hash = if found.late || found.submodule { String::new() } else { found.hash };
+                saved.tracked_only = found.tracked_only;
+                saved.tree_start = (!found.late || found.tracked_only).then_some(found.files);
+                saved.diff_hash = if found.late || found.submodule || found.tracked_only { String::new() } else { found.hash };
             } else if let Some(stopped) = saved.tree_stop.take()
                 && !found.late
                 && let Some(inherited) = saved.tree_start.as_mut()
@@ -810,9 +823,19 @@ fn written_since(began: Option<&str>, cwd: &Path, head: &str, deadline: Option<I
     let top = cwd.join(String::from_utf8_lossy(&up).trim());
     names.split(|byte| *byte == 0).filter(|name| !name.is_empty()).any(|name| {
         let Some(name) = std::str::from_utf8(name).ok() else { return true };
-        let written = last_written(&top.join(name));
-        written.is_none_or(|time| crate::store::iso(time)[..19] >= *began)
+        let path = top.join(name);
+        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+            // A dirty gitlink may keep the same outer patch across edits.
+            let Some(paths) = git_output(&path, &["diff", "--name-only", "-z", "HEAD"], deadline) else { return true };
+            return paths.split(|b| *b == 0).filter(|p| !p.is_empty())
+                .any(|p| std::str::from_utf8(p).map_or(true, |p| recent(&path.join(p), began)));
+        }
+        recent(&path, began)
     })
+}
+
+fn recent(path: &Path, began: &str) -> bool {
+    last_written(path).is_none_or(|time| &crate::store::iso(time)[..19] >= began)
 }
 
 /// When a file was last written or put in its place, in seconds since 1970. For a file that is gone, its
@@ -948,7 +971,8 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     let baseline = state.tree_start.as_ref().filter(|_| {
         state.tree_turn.is_none() || state.tree_turn.as_deref() == data["turn_id"].as_str()
     });
-    let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head, env.collect_by, &private, baseline));
+    let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head, env.collect_by, &private, baseline,
+        rollout.began.as_deref().filter(|_| baseline.is_none() || state.tracked_only)));
     let (kind, consult_kind, round, question, event_name) = match event {
         Event::SessionStart | Event::UserPromptSubmit => return None,
         Event::PostToolUse => match own_command.and_then(|own| gate::stuck(&rollout, own, &state)) {
@@ -1120,7 +1144,7 @@ pub fn ask_answer(env: &Env, question: &str, cwd: &Path, mut display: impl FnMut
     let env = &env;
     let store = Store::new(&env.home);
     let (result, millis) = consult_packet(env, &[], question, || packet::build(&Inputs {
-        items: &[Item::User(question.to_owned())], ledger: "", diff: &git_diff(cwd, "HEAD", env.deadline, &[&env.home], None).text, question, cap_chars: env.cap_chars,
+        items: &[Item::User(question.to_owned())], ledger: "", diff: &git_diff(cwd, "HEAD", env.deadline, &[&env.home], None, None).text, question, cap_chars: env.cap_chars,
     }), &mut display);
     match result {
         Ok(answer) => {

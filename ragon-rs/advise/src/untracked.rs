@@ -14,6 +14,7 @@ pub(crate) fn read(
     private: &[PathBuf],
     deadline: Instant,
     names: impl Read,
+    eligible: impl Fn(&Path) -> bool,
     mut include: impl FnMut(&str, &str, &str) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut names = BufReader::new(names);
@@ -27,6 +28,7 @@ pub(crate) fn read(
             && !private
                 .iter()
                 .any(|entry| root.join(path).starts_with(entry))
+            && eligible(&root.join(path))
             && let Some(mut file) = open_file(root, path)
         {
             let label = format!("{:?}", String::from_utf8_lossy(bytes));
