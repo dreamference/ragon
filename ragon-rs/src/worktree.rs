@@ -2041,4 +2041,86 @@ mod tests {
         assert_eq!(prune(&fixture.home(), &fixture.repo()), 1);
         follow_the_steps(&fixture, &session, &lines, &[&lib]);
     }
+
+    /// Moves a session's checkout to a sibling inside the session's folder, as a rename in a file
+    /// manager does, with an uncommitted `draft.rs` in `folder` of it. Answers the draft's new path.
+    fn rename_with_draft(session: &Session, folder: &str) -> PathBuf {
+        std::fs::write(session.checkout.join(folder).join("draft.rs"), "draft\n").unwrap();
+        let renamed = session.home.join("renamed");
+        std::fs::rename(&session.checkout, &renamed).unwrap();
+        renamed.join(folder).join("draft.rs")
+    }
+
+    /// The draft is as it was, and a line names the folder that stays and what is in it.
+    fn assert_draft_stays(session: &Session, draft: &Path, lines: &[String]) {
+        assert_eq!(std::fs::read_to_string(draft).unwrap_or_default(), "draft\n", "the draft is gone: {lines:?}");
+        let home = session.home.to_string_lossy();
+        assert!(lines.iter().any(|line| line.contains(&format!("{home} stays")) && line.contains("renamed")), "names the folder: {lines:?}");
+        assert!(!session.home.join(RECORD).exists(), "what the session made goes: {lines:?}");
+    }
+
+    /// Moves every place the lines name out of the session, as they say.
+    fn move_named_places(fixture: &Fixture, lines: &[String]) {
+        let places: Vec<PathBuf> = lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("  "))
+            .map(|line| PathBuf::from(line.split("  (").next().unwrap_or_default()))
+            .collect();
+        assert!(!places.is_empty(), "{lines:?}");
+        for (index, place) in places.iter().enumerate() {
+            std::fs::rename(place, fixture.root.join(format!("moved-{index}"))).unwrap();
+        }
+    }
+
+    #[test]
+    fn discard_keeps_the_draft_in_a_submodule_of_a_checkout_renamed_inside_the_session_folder() {
+        let fixture = Fixture::new("renamed-discard");
+        let session = session_with_submodule(&fixture);
+        let commit = commit_work(&check_out_submodule(&session));
+        let draft = rename_with_draft(&session, "sub_module");
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_eq!(code, 1, "{lines:?}");
+        move_named_places(&fixture, &lines);
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_draft_stays(&session, &draft, &lines);
+        assert_eq!(code, 0, "{lines:?}");
+        assert_eq!(commit_in(&fixture, &fixture.root.join("moved-0")), commit);
+    }
+
+    #[test]
+    fn the_next_start_keeps_the_draft_in_a_submodule_of_a_checkout_renamed_inside_the_session_folder() {
+        let fixture = Fixture::new("renamed-start");
+        let session = session_with_submodule(&fixture);
+        let commit = commit_work(&check_out_submodule(&session));
+        let draft = rename_with_draft(&session, "sub_module");
+        let start = || prepare(vec!["ragon".into()], Vec::new(), &fixture.home(), true, &fixture.repo()).lines;
+        move_named_places(&fixture, &start());
+        assert_draft_stays(&session, &draft, &start());
+        assert_eq!(commit_in(&fixture, &fixture.root.join("moved-0")), commit);
+    }
+
+    #[test]
+    fn discard_keeps_a_checkout_renamed_inside_the_session_folder() {
+        let fixture = Fixture::new("renamed-plain-discard");
+        let (mut session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+        session.pid = u32::MAX - 1;
+        session.write().unwrap();
+        let draft = rename_with_draft(&session, "sub");
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_draft_stays(&session, &draft, &lines);
+        assert_eq!(code, 0, "{lines:?}");
+    }
+
+    /// Said at a start in any repository: without its record the session is not listed again.
+    #[test]
+    fn the_next_start_keeps_a_checkout_renamed_inside_the_session_folder() {
+        let fixture = Fixture::new("renamed-plain-start");
+        let (mut session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+        session.pid = u32::MAX - 1;
+        session.write().unwrap();
+        let draft = rename_with_draft(&session, "sub");
+        let other = other_repository(&fixture, "other");
+        let prepared = prepare(vec!["ragon".into()], Vec::new(), &fixture.home(), true, &other);
+        assert_draft_stays(&session, &draft, &prepared.lines);
+    }
 }
