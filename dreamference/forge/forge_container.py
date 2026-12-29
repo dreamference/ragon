@@ -49,7 +49,7 @@ INSPECT_FORMAT: Final[str] = "{{.Id}}\n{{.State.Running}}\n" + DATA_MOUNT_FORMAT
 RUNNING_TRUE: Final[str] = "true"
 RUNNING_FALSE: Final[str] = "false"
 # What `docker inspect` says (lower case) of a container that is not there.
-NO_CONTAINER: Final[str] = "no such"
+NO_CONTAINER: Final[tuple[str, str]] = ("no such container", "no such object")
 # The character that starts a URL's query.
 QUERY_START: Final[str] = "?"
 # What an IPv4 address has and an IPv6 one has not.
@@ -227,13 +227,20 @@ class ForgeContainer:
         print(f"⬇️  Pulling the forge's image ({cls.image.split('@')[0]}, pinned by digest)…")
         return cls.docker(["pull", cls.image], timeout=1800).returncode == 0
 
+    @staticmethod
+    def _missing(result: subprocess.CompletedProcess) -> bool:
+        """Distinguish a missing container from a missing daemon or socket."""
+        return result.returncode == 1 and any(
+            answer in (result.stderr or "").lower() for answer in NO_CONTAINER
+        )
+
     @classmethod
     def _inspect(cls) -> tuple[str, bool, bool] | None:
         """Read the immutable ID, running state and ownership of the named container."""
         result = cls.docker(
             ["inspect", "--type", "container", "-f", INSPECT_FORMAT, cls.name], timeout=30
         )
-        if result.returncode == 1 and NO_CONTAINER in (result.stderr or "").lower():
+        if cls._missing(result):
             return None
         if result.returncode != 0:
             raise ForgeStateError(f"Docker could not inspect the forge container {cls.name}.")
@@ -242,7 +249,7 @@ class ForgeContainer:
         if not container_id or running not in (RUNNING_TRUE, RUNNING_FALSE):
             raise ForgeStateError(f"Docker did not report the state of forge container {cls.name}.")
         data_dir = ForgeSettings.data_dir()
-        owned = bool(source) and (Path(source) == data_dir or Path(source) == data_dir.resolve())
+        owned = bool(source) and (Path(source) == data_dir or source == os.path.realpath(data_dir))
         return container_id, running == RUNNING_TRUE, owned
 
     @classmethod
@@ -270,7 +277,7 @@ class ForgeContainer:
             raise ForgeStateError(f"Forge container {cls.name} is already running.")
         # No force: even our container may have started again since the inspection.
         result = cls.docker(["rm", container_id], timeout=30)
-        if result.returncode != 0 and NO_CONTAINER not in (result.stderr or "").lower():
+        if result.returncode != 0 and not cls._missing(result):
             raise ForgeStateError(
                 f"Docker could not remove this account's stopped forge container {cls.name}."
             )
@@ -284,7 +291,7 @@ class ForgeContainer:
         container_id, running, owned = container
         if running and owned:
             result = cls.docker(["stop", "-t", "30", container_id], timeout=45)
-            if result.returncode != 0 and NO_CONTAINER not in (result.stderr or "").lower():
+            if result.returncode != 0 and not cls._missing(result):
                 raise ForgeStateError(
                     f"Docker could not stop this account's forge container {cls.name}."
                 )
@@ -297,6 +304,15 @@ class ForgeContainer:
         except ForgeStateError:
             return False
         return container is not None and container[1] and container[2]
+
+    @classmethod
+    def host_running(cls) -> bool:
+        """Count a running forge regardless of its account for host memory pressure."""
+        try:
+            container = cls._inspect()
+        except ForgeStateError:
+            return False
+        return container is not None and container[1]
 
     @classmethod
     def stopped(cls) -> bool:
