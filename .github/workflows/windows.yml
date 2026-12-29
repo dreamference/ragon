@@ -130,6 +130,10 @@ jobs:
           # skills takes safegit by path (../safegit): staged beside it, not tested here.
           rm -rf "$RUNNER_TEMP/safegit"
           cp -r ragon-rs/safegit "$RUNNER_TEMP/safegit"
+          # node-locator's test program takes in ../../tests/support/own_main.rs.
+          rm -rf "$RUNNER_TEMP/tests"
+          mkdir "$RUNNER_TEMP/tests"
+          cp -r ragon-rs/tests/support "$RUNNER_TEMP/tests/support"
           for crate in airgapped node-locator skills model-transfer; do
             rm -rf "$RUNNER_TEMP/$crate"
             cp -r "ragon-rs/$crate" "$RUNNER_TEMP/$crate"
