@@ -50,14 +50,16 @@ def test_no_part_reads_home_by_a_rule_of_its_own() -> None:
 
 
 def test_no_patch_adds_a_home_rule_of_its_own() -> None:
-    """Codex's crates have no Ragon crate for it: `std::env::home_dir` takes no `HOME` on Windows."""
+    """A patched crate asks `ragon_airgapped::home_dir`: `std::env::home_dir` takes no `HOME` on Windows,
+    and nowhere the second folder when the first is not set."""
     patches = sorted((CRATES.parent / "codex-patches").glob("*.patch"))
     assert patches, "the search no longer finds the patches"
     reads = [
         f"{patch.name}: {line[1:].strip()}"
         for patch in patches
         for line in patch.read_text(encoding="utf-8").splitlines()
-        if line.startswith("+") and READS_HOME.search(line.split("//")[0])
+        if line.startswith("+")
+        and (READS_HOME.search(line.split("//")[0]) or "env::home_dir(" in line.split("//")[0])
     ]
     assert reads == []
 

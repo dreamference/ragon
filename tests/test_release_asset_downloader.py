@@ -144,6 +144,8 @@ def test_two_copies_to_one_name_at_once_each_publish_a_whole_file(tmp_path, monk
     """ragon-tracker#4060: the second copy runs from start to end while the first is half done."""
     source, name = tmp_path / "blob", tmp_path / "snapshot" / "weights"
     source.write_bytes(b"x" * 4096)
+    other = tmp_path / "other"
+    other.write_bytes(b"y" * 4096)
     name.parent.mkdir()
     half_done, go_on, raised = threading.Event(), threading.Event(), []
 
@@ -163,7 +165,7 @@ def test_two_copies_to_one_name_at_once_each_publish_a_whole_file(tmp_path, monk
     def first():
         try:
             hard_link_or_copy(name, source)
-        except OSError as error:
+        except BaseException as error:  # also what `slow` asserts
             raised.append(error)
 
     monkeypatch.setattr(os, "link", not_linked)
@@ -172,11 +174,13 @@ def test_two_copies_to_one_name_at_once_each_publish_a_whole_file(tmp_path, monk
     worker.start()
     try:
         assert half_done.wait(10)
-        hard_link_or_copy(name, source)
-        assert name.read_bytes() == source.read_bytes()
+        assert not name.exists(), "half a copy has the public name"
+        hard_link_or_copy(name, other)
+        assert name.read_bytes() == other.read_bytes()
     finally:
         go_on.set()
         worker.join(10)
+    assert not worker.is_alive()
     assert raised == [] and name.read_bytes() == source.read_bytes()
     assert list(name.parent.iterdir()) == [name]
 
