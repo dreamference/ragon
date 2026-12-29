@@ -1183,8 +1183,31 @@ mod tests {
         let text = with_advisor_hooks("", config, Path::new("/bin/ragon"), &entries(), true, false).unwrap();
         let parsed: toml::Table = text.parse().unwrap();
         let command = parsed["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"].as_str().unwrap();
-        // Released launchers parse the event word and ignore the rest.
-        assert_eq!(command, "/bin/ragon advise --hook SessionStart --prompt-submit");
+        // Both releases use this Event::parse and the same --hook error branch.
+        // Keep the historical parser independent of the launcher's current event set.
+        use ragon_advise::Event;
+        fn parse(name: &str) -> Option<Event> {
+            match name.to_lowercase().replace(['-', '_'], "").as_str() {
+                "posttooluse" => Some(Event::PostToolUse),
+                "stop" => Some(Event::Stop),
+                _ => None,
+            }
+        }
+        let args: Vec<_> = command.split_ascii_whitespace().collect();
+        assert_eq!(args.get(..3), Some(["/bin/ragon", "advise", "--hook"].as_slice()));
+        let event = args.get(3).and_then(|name| parse(name));
+        let home = tempfile::tempdir().unwrap();
+        let env = ragon_advise::Env::new(home.path());
+        for (release, rejected_exit) in [("v0.9.11.1", 2), ("next/0.9.12@845aeb0bb8", 2)] {
+            let (code, stdout, stderr) = match event {
+                Some(event) => {
+                    let answer = ragon_advise::run_hook(event, r#"{"prompt":"hello"}"#, &env, &|_, _| unreachable!());
+                    (0, answer.unwrap_or_default(), "")
+                }
+                None => (rejected_exit, String::new(), "Usage: ragon advise"),
+            };
+            assert_eq!((code, stdout.as_str(), stderr), (0, "", ""), "{release}: {command}");
+        }
     }
 
     fn entries() -> Vec<serde_json::Value> {
