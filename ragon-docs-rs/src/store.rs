@@ -340,7 +340,7 @@ pub fn mark_stale_extractors(
         if old != Some(version) {
             conn.execute("UPDATE documents SET mtime_ns = -1 WHERE kind = ? AND status LIKE 'skipped: binary%'", [kind])?;
             if old.is_some() {
-                marked += conn.execute("UPDATE documents SET status = 'pending' WHERE kind = ? AND (status = 'ok' OR status LIKE 'failed%')", [kind])?;
+                marked += conn.execute("UPDATE documents SET status = CASE WHEN status = 'ok' THEN 'refreshing' ELSE 'pending' END WHERE kind = ? AND (status = 'ok' OR status LIKE 'failed%')", [kind])?;
             }
         }
     }
@@ -528,7 +528,7 @@ pub fn counts(conn: &Connection) -> Result<Counts> {
     Ok(Counts {
         documents: one("SELECT count(*) FROM documents")?,
         indexed: one("SELECT count(*) FROM documents WHERE status = 'ok'")?,
-        pending: one("SELECT count(*) FROM documents WHERE status = 'pending'")?,
+        pending: one("SELECT count(*) FROM documents WHERE status IN ('pending', 'refreshing')")?,
         failed: one("SELECT count(*) FROM documents WHERE status LIKE 'failed%'")?,
         duplicates: one("SELECT count(*) FROM documents WHERE status = 'duplicate'")?,
         skipped: one("SELECT count(*) FROM documents WHERE status LIKE 'skipped%'")?,
@@ -844,7 +844,7 @@ mod tests {
                 status("c.pdf"),
                 status("d.txt")
             ),
-            ("ok".into(), "pending".into(), "pending".into(), "ok".into())
+            ("ok".into(), "refreshing".into(), "pending".into(), "ok".into())
         );
     }
 }

@@ -363,7 +363,7 @@ impl Searcher {
             }
             let opened = &self.opened[*i];
             let row = opened.conn.query_row(
-                "SELECT c.doc_id, c.ord, c.loc, c.page_first, c.line_first, c.line_last, c.text, d.path, c.heading FROM chunks c JOIN documents d ON d.id = c.doc_id WHERE c.id = ? AND d.status = 'ok'",
+                "SELECT c.doc_id, c.ord, c.loc, c.page_first, c.line_first, c.line_last, c.text, d.path, c.heading FROM chunks c JOIN documents d ON d.id = c.doc_id WHERE c.id = ? AND d.status IN ('ok', 'refreshing')",
                 [id],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<u32>>(3)?, r.get::<_, Option<u32>>(4)?, r.get::<_, Option<u32>>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?)),
             );
@@ -459,7 +459,7 @@ fn bm25(
     let sql = format!(
         "SELECT f.rowid, bm25({table}, 2.0, 1.0, 1.0) AS s FROM {table} f
          JOIN chunks c ON c.id = f.rowid JOIN documents d ON d.id = c.doc_id
-         WHERE d.status = 'ok' AND {table} MATCH ?1{filter} ORDER BY s LIMIT ?2"
+         WHERE d.status IN ('ok', 'refreshing') AND {table} MATCH ?1{filter} ORDER BY s LIMIT ?2"
     );
     let mut stmt = conn.prepare_cached(&sql)?;
     let mut rows = match eligible {
@@ -474,7 +474,7 @@ fn bm25(
 }
 
 fn load_vectors(conn: &Connection, dim: usize) -> Result<Vec<(i64, Vec<f32>)>> {
-    let mut stmt = conn.prepare("SELECT c.id, c.vector FROM chunks c JOIN documents d ON d.id = c.doc_id WHERE c.vector IS NOT NULL AND d.status = 'ok'")?;
+    let mut stmt = conn.prepare("SELECT c.id, c.vector FROM chunks c JOIN documents d ON d.id = c.doc_id WHERE c.vector IS NOT NULL AND d.status IN ('ok', 'refreshing')")?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
     Ok(rows
         .filter_map(|r| r.ok())
@@ -506,7 +506,7 @@ fn allowed_docs(conn: &Connection, filters: &Filters) -> Result<Option<HashSet<i
         .as_ref()
         .map(|k| k.trim_start_matches('.').to_lowercase());
     let mut stmt =
-        conn.prepare("SELECT id, path, kind, mtime_ns FROM documents WHERE status = 'ok'")?;
+        conn.prepare("SELECT id, path, kind, mtime_ns FROM documents WHERE status IN ('ok', 'refreshing')")?;
     let rows = stmt.query_map([], |r| {
         Ok((
             r.get::<_, i64>(0)?,

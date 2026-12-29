@@ -341,7 +341,7 @@ pub fn scan(
     // Hashes already present, for duplicates: originals only.
     let mut by_hash: HashMap<String, i64> = HashMap::new();
     {
-        let mut stmt = tx.prepare("SELECT sha256, id, path FROM documents WHERE sha256 IS NOT NULL AND dup_of IS NULL AND status IN ('ok', 'pending') ORDER BY id")?;
+        let mut stmt = tx.prepare("SELECT sha256, id, path FROM documents WHERE sha256 IS NOT NULL AND dup_of IS NULL AND status IN ('ok', 'pending', 'refreshing') ORDER BY id")?;
         for (sha, id, path) in stmt
             .query_map([], |r| {
                 Ok((
@@ -400,7 +400,7 @@ pub fn scan(
             Some((_, _, _, _, status)) if status == "unreadable" => {
                 discover::sniff(&candidate.abs, candidate.kind)
             }
-            Some((_, _, _, _, status)) if status == "ok" || status == "pending" => {
+            Some((_, _, _, _, status)) if matches!(status.as_str(), "ok" | "pending" | "refreshing") => {
                 std::fs::File::open(&candidate.abs)
                     .map(|_| ())
                     .map_err(|_| "unreadable")
@@ -421,7 +421,7 @@ pub fn scan(
             continue;
         }
         if let Some((id, _, _, _, status)) = current.as_ref().filter(|_| same_version) {
-            if status == "pending" {
+            if status == "pending" || status == "refreshing" {
                 out.jobs.push(Job {
                     id: *id,
                     path: candidate.abs.clone(),
