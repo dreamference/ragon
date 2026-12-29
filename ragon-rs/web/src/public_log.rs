@@ -1138,3 +1138,21 @@ mod tests {
         assert!(!path.exists());
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_removed_on_windows() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("log");
+        fs::create_dir(&folder).unwrap();
+        let old = folder.join("access-42.jsonl");
+        fs::write(&old, b"old").unwrap();
+        // The timer and the opening of a day's file both take the folder this way.
+        LogDirectory::existing(&folder, 72).unwrap();
+        LogDirectory::open(&folder, 72).unwrap();
+        assert_eq!(fs::read(&old).unwrap(), b"old");
+    }
+}

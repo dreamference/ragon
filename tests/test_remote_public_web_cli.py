@@ -6,6 +6,7 @@
 import hashlib
 import json
 import os
+import stat
 import sys
 import time
 from pathlib import Path
@@ -13,6 +14,8 @@ from pathlib import Path
 import pytest
 
 from dreamference.cli.dreamference_cli_controller import main
+from dreamference.node.service_key import set_windows_acl
+from dreamference.remote import remote_public_web_admin
 from dreamference.remote.remote_public_web_settings import PublicWebSettings
 from dreamference.remote.remote_public_web_store import PublicWebStore
 from dreamference.remote.remote_public_web_timer import PublicWebTimer
@@ -117,6 +120,22 @@ def test_log_removes_nothing_from_a_folder_others_can_read(capsys) -> None:
     assert run("log") == 1
     assert "the access log directory is not private" in capsys.readouterr().out
     assert path.exists()
+
+
+def test_log_on_windows_removes_nothing_and_still_hides_what_is_past_its_days(
+    capsys, monkeypatch
+) -> None:
+    # Not only on Windows: its branch of the command runs here too, on this machine's files.
+    monkeypatch.setattr(remote_public_web_admin, "POSIX", "")
+    monkeypatch.setattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400 if os.name == "nt" else 0)
+    expired = [access_log(31, "old-visitor"), access_log(30, "just-expired", segment=".failed")]
+    kept = access_log(1, "recent-visitor")
+    for path in (kept.parent, kept):
+        set_windows_acl(path)
+    before = {path: path.read_bytes() for path in (*expired, kept)}
+    assert run("log") == 0
+    assert shown(capsys) == ["recent-visitor"]
+    assert {path: path.read_bytes() for path in kept.parent.iterdir()} == before
 
 
 @NEEDS_PAGE
