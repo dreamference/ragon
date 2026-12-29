@@ -169,6 +169,45 @@ def _wake_event_loops_without_send() -> None:
 _wake_event_loops_without_send()
 
 
+@pytest.fixture
+def fresh_log_writer():
+    """The process's log writer as at a program's start; what an earlier test left in it is put back."""
+    from dreamference.config.log_sampler import LogSampler
+    from dreamference.config.setup_logging import ragon_log
+
+    fresh = {
+        "component": "",
+        "sink": None,
+        "redactor": ragon_log.redactor,
+        "limit": -1,
+        "sampler": LogSampler(),
+        "queue_drops": 0,
+        "io_drops": 0,
+        "retry_at": 0.0,
+    }
+    ragon_log.flush()
+    saved = {key: getattr(ragon_log, key) for key in fresh}
+    for key, value in fresh.items():
+        setattr(ragon_log, key, value)
+    yield ragon_log
+    ragon_log.flush()
+    active = ragon_log.sink
+    for key, value in saved.items():
+        setattr(ragon_log, key, value)
+    if active is not None and active is not saved["sink"]:
+        active.close()
+
+
+@pytest.fixture
+def log_in_file(fresh_log_writer, monkeypatch):
+    """A command logs to its file, as on a terminal, whatever started the tests; flush before looking."""
+    for name in ("JOURNAL_STREAM", "RAGON_LOG", "RAGON_LOG_SINK"):
+        monkeypatch.delenv(name, raising=False)
+    exists = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda p: str(p) != "/.dockerenv" and exists(p))
+    return fresh_log_writer
+
+
 @pytest.fixture(autouse=True)
 def _no_compiler_cache(monkeypatch):
     monkeypatch.setattr(

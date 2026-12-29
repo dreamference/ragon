@@ -440,10 +440,10 @@ def test_the_directory_and_file_modes_are_private(tmp_path):
         ) == 0o600
 
 
-def test_setup_logging_writes_a_start_line_under_the_temporary_home(tmp_path, monkeypatch):
+def test_setup_logging_writes_a_start_line_under_the_temporary_home(
+    log_in_file, tmp_path, monkeypatch
+):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    monkeypatch.delenv("JOURNAL_STREAM", raising=False)
-    monkeypatch.delenv("RAGON_LOG_SINK", raising=False)
     writer = setup_logging("admin", "info", environ=dict(__import__("os").environ))
     writer.finish()
     text = (tmp_path / "state" / "dreamference" / "logs" / "admin.log").read_text(encoding="utf-8")
