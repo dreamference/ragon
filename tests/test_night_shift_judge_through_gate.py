@@ -13,6 +13,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from test_model_gate import stop_gate
 
 from dreamference.night_shift import ChooserCandidate, NightShiftChooser
 from dreamference.node.service_key import KEY_VARIABLE, ServiceKey
@@ -77,9 +78,7 @@ def gate(tmp_path, monkeypatch):
     (state / "auth.json").write_text(json.dumps({"enforce": True}))
     service.auth.cache.clear()
     yield {"url": f"http://127.0.0.1:{port}", "state": state, "service": service}
-    loop.call_soon_threadsafe(service.server.close)
-    loop.call_soon_threadsafe(loop.stop)
-    thread.join(10)
+    stop_gate(loop, thread, service)
     for server in (accounts, engine):
         server.shutdown()
         server.server_close()
