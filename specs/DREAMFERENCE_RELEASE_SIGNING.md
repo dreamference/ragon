@@ -15,7 +15,8 @@ old repository name.
 
 Two things are added:
 
-1. **A signature.** `SHA256SUMS` lists every file the release carries. The release job signs it
+1. **A signature.** `SHA256SUMS` lists every file the release carries, the programs through the
+   per-target lists it names (§2). The release job signs it
    with an Ed25519 key, and `ragon update` and `install.sh` refuse to install from a release whose
    signature is missing or does not verify against the public key built into them.
    Someone who can write release assets but does not hold the key cannot make a release a client
@@ -31,7 +32,7 @@ Two things are added:
 ```
 release key (Ed25519, private half: the RELEASE_SIGNING_KEY secret and one offline copy)
   └─ SHA256SUMS.sig      ssh-keygen -Y sign -n ragon-release
-       └─ SHA256SUMS     sha256 of every release file:
+       └─ SHA256SUMS     sha256 of every release file but the programs, at most 8192 bytes:
             ├─ ragon-<target>.sha256sums ─┬─ ragon-<target>.gz
             │                            ├─ codex-code-mode-host-<target>.gz
             │                            └─ ragon-search / ragon-fetch / ragon-code-<target>.gz
