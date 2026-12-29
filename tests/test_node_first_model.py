@@ -36,9 +36,6 @@ class Host:
 def host(tmp_path, monkeypatch):
     made = Host()
     monkeypatch.chdir(tmp_path)  # the repository's own settings name a model
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        made.port = probe.getsockname()[1]
     monkeypatch.delenv("DREAMFERENCE_MODEL", raising=False)
     monkeypatch.setattr(subprocess, "run", made.docker)
     monkeypatch.setattr(NodeAdvertiser, "model_port", classmethod(lambda cls: made.port))
@@ -46,7 +43,11 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(
         NodeServe, "run_admin", classmethod(lambda cls, words: made.ran.append(words) or made.code)
     )
-    return made
+    with socket.socket() as reserved:
+        # A bound socket reserves the port without accepting connections.
+        reserved.bind(("127.0.0.1", 0))
+        made.port = reserved.getsockname()[1]
+        yield made
 
 
 def in_use(capsys):
