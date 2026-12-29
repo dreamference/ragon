@@ -473,6 +473,7 @@ jobs:
         with:
           sparse-checkout: |
             scripts/release_asset_check.py
+            scripts/promotion_checksums.py
             scripts/publish_homebrew.sh
             scripts/scoop_manifest.py
             ragon-rs/release-signing.pub
@@ -601,15 +602,12 @@ jobs:
           if [[ -f source/ragon-rs/release-key-transition.pub ]]; then
             cp source/ragon-rs/release-key-transition.pub source/ragon-rs/release-key-transition.pub.sig artifacts/
           fi
-          # merge-multiple keeps each artifact's own subdirectories (deb/, appimage/), so collect the
-          # files themselves; handing gh a directory fails the upload after the release is created.
-          mapfile -t files < <(find artifacts -type f | sort)
           # One checksum file for everything the release carries: the wheel, install.sh and the
           # per-target sums files, which in turn list the binaries. Its signature is what
-          # `ragon update` and install.sh trust, so it covers every file transitively.
-          for file in "${files[@]}"; do
-            (cd "$(dirname "$file")" && sha256sum "$(basename "$file")")
-          done > SHA256SUMS
+          # `ragon update` and install.sh trust, so it covers every file transitively. This stops
+          # when the file is too long for the ssh-keygen of Windows.
+          python3 source/scripts/promotion_checksums.py write artifacts SHA256SUMS
+          python3 source/scripts/promotion_checksums.py full artifacts SHA256SUMS > every-file.sha256
           if [[ -z "$RELEASE_SIGNING_KEY" ]]; then
             echo "::error::The RELEASE_SIGNING_KEY secret is not set; releases must be signed."
             exit 1
@@ -635,7 +633,7 @@ jobs:
             exit 1
           }
           # Everything attested: each file the release carries, SHA256SUMS and its signature.
-          { cat SHA256SUMS; sha256sum SHA256SUMS SHA256SUMS.sig; } > attested.sha256
+          { cat every-file.sha256; sha256sum SHA256SUMS SHA256SUMS.sig; } > attested.sha256
       # The release must carry every asset of the previous published one (version substituted in
       # the names): 0.9.2 shipped without the x86-64 Linux and Mac clients and only an after-the-
       # fact diff warned. Fails before anything is published unless allow_fewer_assets is set.
@@ -825,8 +823,8 @@ jobs:
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           RELEASE_READ_TOKEN: ${{ github.token }}
-        # SHA256SUMS was signed and verified above, then uploaded with the release assets.
-        run: bash source/scripts/publish_homebrew.sh "$VERSION" SHA256SUMS
+        # SHA256SUMS was signed and verified above; this is that list with the programs of the lists it names.
+        run: bash source/scripts/publish_homebrew.sh "$VERSION" every-file.sha256
       - name: Publish Scoop manifest
         continue-on-error: true
         env:
@@ -849,8 +847,8 @@ jobs:
             echo "Scoop publish skipped: $TAG is not the latest release."
             exit 0
           fi
-          # SHA256SUMS already passed signature verification in this job.
-          python3 source/scripts/scoop_manifest.py "$VERSION" SHA256SUMS > scoop-ragon.json
+          # SHA256SUMS already passed signature verification in this job; the programs are in the lists it names.
+          python3 source/scripts/scoop_manifest.py "$VERSION" every-file.sha256 > scoop-ragon.json
           bucket=repos/dreamference/scoop-bucket
           path=bucket/ragon.json
           sha=$(gh api "$bucket/git/trees/main?recursive=1" --jq ".tree[] | select(.path == \"$path\") | .sha")

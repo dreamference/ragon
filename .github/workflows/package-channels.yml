@@ -42,9 +42,10 @@ jobs:
           grep -v '^#' ragon-rs/release-signing.pub | awk 'NF {print "ragon-release " $1 " " $2}' > trusted
           for version in $PREVIOUS $VERSION; do
             gh release download "v$version" --repo dreamference/ragon --dir "sums-$version" \
-              --pattern SHA256SUMS --pattern SHA256SUMS.sig
+              --pattern SHA256SUMS --pattern SHA256SUMS.sig --pattern 'ragon-*.sha256sums'
             ssh-keygen -Y verify -f trusted -I ragon-release -n ragon-release \
               -s "sums-$version/SHA256SUMS.sig" < "sums-$version/SHA256SUMS"
+            "$(command -v python || command -v python3)" scripts/promotion_checksums.py full "sums-$version" "sums-$version/SHA256SUMS" > "sums-$version/every-file"
           done
       - name: Install, run and remove with Homebrew
         shell: bash
@@ -54,7 +55,7 @@ jobs:
           tap="$(brew --repository)/Library/Taps/dreamference/homebrew-release-check"
           mkdir -p "$tap/Formula"
           for version in $PREVIOUS $VERSION; do
-            bash scripts/publish_homebrew.sh --formula "$version" "sums-$version/SHA256SUMS" > "$tap/Formula/ragon.rb"
+            bash scripts/publish_homebrew.sh --formula "$version" "sums-$version/every-file" > "$tap/Formula/ragon.rb"
             if brew list --formula ragon > /dev/null 2>&1; then
               brew upgrade --formula dreamference/release-check/ragon
             else
@@ -86,15 +87,16 @@ jobs:
           grep -v '^#' ragon-rs/release-signing.pub | awk 'NF {print "ragon-release " $1 " " $2}' > trusted
           for version in $PREVIOUS $VERSION; do
             gh release download "v$version" --repo dreamference/ragon --dir "sums-$version" \
-              --pattern SHA256SUMS --pattern SHA256SUMS.sig
+              --pattern SHA256SUMS --pattern SHA256SUMS.sig --pattern 'ragon-*.sha256sums'
             ssh-keygen -Y verify -f trusted -I ragon-release -n ragon-release \
               -s "sums-$version/SHA256SUMS.sig" < "sums-$version/SHA256SUMS"
+            "$(command -v python || command -v python3)" scripts/promotion_checksums.py full "sums-$version" "sums-$version/SHA256SUMS" > "sums-$version/every-file"
           done
       - name: Generate the manifests
         shell: bash
         run: |
           for version in $PREVIOUS $VERSION; do
-            python scripts/scoop_manifest.py "$version" "sums-$version/SHA256SUMS" > "sums-$version/ragon.json"
+            python scripts/scoop_manifest.py "$version" "sums-$version/every-file" > "sums-$version/ragon.json"
           done
       - name: Install, run and remove with Scoop
         shell: powershell
