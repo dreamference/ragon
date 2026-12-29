@@ -4984,6 +4984,61 @@ def test_fetch_acknowledges_only_complete_results(tmp_path, monkeypatch, capsys,
         assert f"node fetch {job_id}" in capsys.readouterr().out
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5220: fetch is silent for empty jobs or withholds the receipt")
+@pytest.mark.parametrize("has_output", [False, True], ids=["no-files", "utime-refused"])
+def test_fetch_reports_or_acknowledges_results(tmp_path, monkeypatch, capsys, has_output):
+    import io
+    import tarfile
+
+    from dreamference.node import NodeJobSender, NodePairing
+
+    job_id = "20151002-1200-abc"
+    record = paired_record()
+    NodeJobSender._remember(job_id, record, str(tmp_path), "repo")
+    requests = []
+    row = {"id": job_id, "status": "done", "out_files": int(has_output)}
+
+    def answer(node, request):
+        requests.append(request)
+        return subprocess.CompletedProcess(
+            [], 0, json.dumps(row) if request == "job-list" else "", ""
+        )
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(answer))
+    received = NodeJobSender.received_dir(job_id) / "report.txt"
+    refused = []
+    if has_output:
+        payload = b"complete report"
+        stream = tmp_path / "out.tar"
+        with tarfile.open(stream, "w") as archive:
+            member = tarfile.TarInfo(received.name)
+            member.size = len(payload)
+            archive.addfile(member, io.BytesIO(payload))
+        monkeypatch.setattr(
+            NodePairing, "ssh_command", staticmethod(lambda *args: ["cat", str(stream)])
+        )
+        real_utime = os.utime
+
+        def refuse_received_time(path, *args, **kwargs):
+            if Path(path) == received:
+                refused.append(path)
+                raise PermissionError("test filesystem refuses the received file time")
+            return real_utime(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "utime", refuse_received_time)
+
+    status = NodeJobSender.fetch(job_id)
+    shown = capsys.readouterr().out
+    if has_output:
+        assert received.read_bytes() == payload
+        assert refused, "the receiver tried to set the file time"
+    assert status == 0 and f"job-fetched {job_id}" in requests, shown
+    if not has_output:
+        assert re.search(
+            r"\b(no|zero|0)\b.*\b(files|changes|result branch)\b|\bnothing\b", shown, re.IGNORECASE
+        ), "node fetch should report that the job changed no files"
+
+
 @pytest.mark.parametrize("layout", ["normalized", "link-first"])
 def test_received_file_count_uses_final_extracted_names(tmp_path, monkeypatch, layout):
     import io
