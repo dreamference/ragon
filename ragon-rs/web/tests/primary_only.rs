@@ -52,6 +52,16 @@ fn port_was_taken(log: &str, port: u16) -> bool {
     })
 }
 
+#[test]
+fn an_occupied_port_message_only_retries_the_requested_port() {
+    let port = 3100;
+    let message = ragon_supervisor::firewall::listener_error(port, io::ErrorKind::AddrInUse.into());
+    let log = format!("test node_child ... {message}\n");
+    assert!(port_was_taken(&log, port), "{log}");
+    assert!(!port_was_taken(&log, port + 1), "{log}");
+    assert!(!port_was_taken(&format!("cannot listen on port {port}: invalid input"), port));
+}
+
 /// A node: `ragon web <CHILD_ARGS>` in CHILD_HOME. Does nothing unless the variables are set.
 #[test]
 fn node_child() {
