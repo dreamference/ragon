@@ -461,8 +461,8 @@ ENGINE_RAGON: Final[str] = "ragon"
 # pool is the engine's default since P4e, so the launch says `--no-kv-pages` (an alias of `--kv-flat`) and
 # `--fair-pairing 0`. The image's binary was built from that commit under neutral paths with the grammar
 # library (-DRAGON_GRAMMAR=ON, scripts/build_ragon_serve_image.sh), so structured output (response_format,
-# tool_choice, parallel_tool_calls) is enforced unless the container has RAGON_STRUCTURED=0, which a
-# DGX Spark's has by default (QWEN38_RAGON_GB10_LAUNCH).
+# tool_choice, parallel_tool_calls) is enforced unless the container has RAGON_STRUCTURED=0. An
+# ordinary request that only offers tools (tool_choice auto) runs without a grammar.
 # scripts/pin_ragon_serve_image.py rewrites this, the features and the image digest together.
 QWEN38_RAGON_ENGINE_COMMIT: Final[str] = "242c6dde6bea2b5109533d5bc8df8a0d813cb55c"
 
@@ -538,15 +538,15 @@ QWEN38_RAGON_FLAT_CONTEXT: Final[int] = 196608
 QWEN38_RAGON_KV_POOL_MB: Final[int] = 32768
 
 # What a DGX Spark's launch has instead of the recipe's own values: flat, three sessions, a batch of
-# three, no grammars. Three and not QWEN38_RAGON_FLAT_SESSIONS, because the four of the flat layout
+# three. Three and not QWEN38_RAGON_FLAT_SESSIONS, because the four of the flat layout
 # did not fit beside the reserve on any DGX Spark in eight starts, and every one was cut to three. The
-# paged layout stays in the recipe, so DREAMFERENCE_RAGON_PAGING=1 gives the ten paged sessions and
-# RAGON_STRUCTURED=1 the grammars, each for one launch.
+# paged layout stays in the recipe, so DREAMFERENCE_RAGON_PAGING=1 gives the ten paged sessions for one
+# launch. Nothing here about grammars: the engine's own default holds, and RAGON_STRUCTURED around
+# `server start` reaches the container (RagonServeLaunchBuilder.with_grammar_switch).
 QWEN38_RAGON_GB10_LAUNCH: Final[dict[str, Any]] = {
     "kv_pages": False,
     "flat_sessions": 3,
     "flat_batch": 3,
-    "structured_output": False,
 }
 
 
@@ -769,9 +769,9 @@ class ModelMatrixRegistry:
             compatible_platforms=frozenset({PLATFORM_GB10, PLATFORM_STRIX_HALO_LINUX}),
             notes=(
                 "Served by ragon-engine's ragon-serve since 0.9.0 (QWEN38_RAGON_RECIPE). A DGX Spark "
-                "starts flat with three sessions and no grammars; around `server start`, "
+                "starts flat with three sessions; around `server start`, "
                 "DREAMFERENCE_RAGON_PAGING=1 gives ten sessions in a KV page pool, every other "
-                "platform's default, and RAGON_STRUCTURED=1 the grammars. SGLang is one flag "
+                "platform's default, and RAGON_STRUCTURED=0 turns the grammars off. SGLang is one flag "
                 "away (`server start --engine sglang`), the fallback for LoRA adapters. Not vLLM, because "
                 "the speed is in the drafter: DFlash2 is a block-diffusion drafter vLLM supports "
                 "only through an unmerged pull request. The measurements below are SGLang's.\n\n"

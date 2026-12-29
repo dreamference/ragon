@@ -10,6 +10,7 @@ score, the mounts and the PSI watchdog -- so this class produces only what follo
 import os
 from typing import Any, Final
 
+from dreamference.hardware.gpu_platform import PLATFORM_GB10, current_platform
 from dreamference.hardware.model_matrix_registry import (
     ENGINE_RAGON,
     QWEN38_RAGON_IMAGE_TAKES_TELEMETRY,
@@ -50,8 +51,8 @@ PAGING_ENV: Final[str] = "DREAMFERENCE_RAGON_PAGING"
 FAIR_PAIRING_ENV: Final[str] = "DREAMFERENCE_RAGON_FAIR_PAIRING"
 
 # The engine's own variable for the grammars of structured output, read inside the container, where
-# only "0" turns them off. A recipe that says `structured_output` has it written into its container,
-# and the same variable around `server start` wins; any other recipe leaves the engine its default.
+# only "0" turns them off. No recipe sets it: the engine's default holds. On a DGX Spark the same
+# variable around `server start` goes into the container, for that launch.
 STRUCTURED_ENV: Final[str] = "RAGON_STRUCTURED"
 
 # ragon-serve's switch for image input (`--vision on|off`, on by default), which an engine with
@@ -122,24 +123,22 @@ class RagonServeLaunchBuilder:
 
     @classmethod
     def with_grammar_switch(cls, recipe: dict[str, Any]) -> dict[str, Any]:
-        """Settles the engine's grammar variable in the recipe's `env`, once.
+        """Puts the operator's grammar variable into a DGX Spark's container, once.
 
-        The variable around `server start` wins, then the recipe's own `env`, then its
-        `structured_output`. A value goes in as it is: the engine alone reads it.
+        The variable around `server start` wins over the recipe's own `env`. The value goes in as it
+        is: the engine alone reads it. Unset, the recipe stays as it is and so does the engine's default.
 
         Args:
             recipe: The model's launch recipe (`engine: ragon`).
 
         Returns:
-            dict[str, Any]: A copy with the variable, or the recipe itself when it says no
-                `structured_output`.
+            dict[str, Any]: A copy with the variable, or the recipe itself when none is set or the
+                platform is another one.
         """
-        on = recipe.get("structured_output")
-        if not isinstance(on, bool):
+        value = os.environ.get(STRUCTURED_ENV)
+        if value is None or current_platform() != PLATFORM_GB10:
             return recipe
-        env = {STRUCTURED_ENV: SWITCH_ON if on else SWITCH_OFF, **(recipe.get("env") or {})}
-        env[STRUCTURED_ENV] = os.environ.get(STRUCTURED_ENV, env[STRUCTURED_ENV])
-        return {**recipe, "env": env}
+        return {**recipe, "env": {**(recipe.get("env") or {}), STRUCTURED_ENV: value}}
 
     @classmethod
     def sessions_and_batch(cls, recipe: dict[str, Any]) -> tuple[int | None, int | None]:
