@@ -1808,13 +1808,16 @@ function Get-Signers([string[]]$Keys) {
 # ssh-keygen -Y verify, the signed file on standard input. Windows's ssh-keygen never sees the end
 # of a pipe, and 5.1 re-encodes text it pipes to a program, so the input is the file itself. cmd.exe
 # opens it: Start-Process wants it for itself alone, and Lock-File holds it open (tracker #4889).
+# The command goes to cmd.exe in a variable: what a variable holds, a % in a path too, is not expanded.
 function Test-Signature([string]$Keygen, [string]$Signers, [string]$Namespace, [string]$Signature, [string]$Message) {
     $Folder = Split-Path -Parent $Signers
     $Out = Join-Path $Folder "verify.out"
     $Err = Join-Path $Folder "verify.err"
-    $Verify = "`"$Keygen`" -Y verify -f `"$Signers`" -I ragon-release -n $Namespace -s `"$Signature`""
-    $Process = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) "cmd.exe") `
-        -ArgumentList "/d /v:off /s /c `"$Verify < `"$Message`" > `"$Out`" 2> `"$Err`"`"" -NoNewWindow -Wait -PassThru
+    $env:RAGON_VERIFY = "`"$Keygen`" -Y verify -f `"$Signers`" -I ragon-release -n $Namespace -s `"$Signature`" < `"$Message`" > `"$Out`" 2> `"$Err`""
+    try {
+        $Process = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) "cmd.exe") `
+            -ArgumentList '/d /v:off /s /c "%RAGON_VERIFY%"' -NoNewWindow -Wait -PassThru
+    } finally { Remove-Item Env:RAGON_VERIFY }
     $script:VerifyOutput = (@(Get-Content -Path $Out, $Err) -join " ").Trim()
     return ($Process.ExitCode -eq 0)
 }
@@ -1936,7 +1939,7 @@ try {
             $Signature = Get-Asset "SHA256SUMS.sig" -Quiet
             $SignedSums = Get-Asset "SHA256SUMS" -Quiet
             $Signers = Join-Path $Work "allowed_signers"
-            $Lines = Get-Signers $ReleaseKeys
+            $Lines = @(Get-Signers $ReleaseKeys)
             # A key rotation: the release names the new key, signed by a key trusted here under a
             # namespace of its own (specs/DREAMFERENCE_RELEASE_SIGNING.md section 5).
             if ($Assets.ContainsKey("release-key-transition.pub")) {
