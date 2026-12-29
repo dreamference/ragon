@@ -11,6 +11,8 @@ from ask_conformance_seed import seed
 from ask_conformance_staging import SECOND, NotStagedError, change_target, plan, stage
 
 from dreamference.admin.backups import AdminBackups
+from dreamference.forge.forge_container import ForgeContainer
+from dreamference.forge.forge_settings import ForgeSettings
 from dreamference.node.node_pairing import NodePairing
 
 CASES = {case["id"]: case for case in load_cases()}
@@ -58,8 +60,6 @@ def test_a_forge_off_row_turns_the_node_s_forge_off_and_the_next_row_back_on(see
     stage(home, CASES[number], values)
     assert stage_a.forge_enabled(home) is False
     # Read as the node reads it (ForgeSettings), in the seeded home.
-    from dreamference.forge.forge_settings import ForgeSettings
-
     assert ForgeSettings.enabled() is False
     stage(home, CASES["45"], values)
     assert ForgeSettings.enabled() is True
@@ -131,7 +131,12 @@ def test_row_01_without_the_rig_s_second_node_is_not_staged(seeded):
     stage(home, CASES["03"], values)
 
 
-def test_a_forge_on_row_gets_a_running_forge_and_the_next_row_does_not(seeded, ask_docker):
+def test_a_forge_on_row_gets_a_running_forge_and_the_next_row_does_not(
+    seeded, ask_docker, monkeypatch
+):
+    monkeypatch.setattr(
+        ForgeContainer, "docker", staticmethod(lambda argv, timeout=0: ask_docker(*argv))
+    )
     home, values = seeded
     state = home / ".config" / "dreamference" / "forge" / "state.json"
     stage(home, CASES["45"], values)
@@ -143,12 +148,15 @@ def test_a_forge_on_row_gets_a_running_forge_and_the_next_row_does_not(seeded, a
         "ragon-forge",
         "--label",
         "ask-conformance=1",
+        "-v",
+        f"{ForgeSettings.data_dir()}:/var/lib/gitea",
         "busybox",
         "sleep",
         "86400",
     ) in ask_docker.calls
+    assert ForgeContainer.running(), "the node itself must read the stand-in as its forge"
     stage(home, CASES["02"], values)
-    assert not ask_docker.up
+    assert not ask_docker.up and not ForgeContainer.running()
 
 
 def test_a_forge_on_row_is_not_staged_when_docker_has_nothing_to_run(seeded, ask_docker):
@@ -174,9 +182,12 @@ def test_row_45_does_not_run_the_forgejo_image_as_a_sleep_fixture(seeded, ask_do
     assert ask_docker.up
 
 
-def test_a_real_forge_container_is_never_removed_by_the_rig(seeded, ask_docker):
+@pytest.mark.parametrize("state", ["stopped", "up"])
+def test_a_real_forge_container_is_never_removed_by_the_rig(seeded, ask_docker, state):
     home, values = seeded
-    ask_docker.stopped = True  # a container of the forge's name the rig did not make
+    # A container of the forge's name the rig did not make, stopped or on another account's folder.
+    setattr(ask_docker, state, True)
+    ask_docker.data = "/other-account/forge/data"
     with pytest.raises(NotStagedError, match="not the rig's"):
         stage(home, CASES["45"], values)
     stage(home, CASES["02"], values)
