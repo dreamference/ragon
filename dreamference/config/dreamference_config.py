@@ -711,12 +711,15 @@ class DreamferenceConfig:
         if self.ragon_refine_version != DEFAULT_RAGON_REFINE_VERSION:
             data["ragon_refine_version"] = self.ragon_refine_version
 
-        # A value still as the environment gave it stays what the file held, or absent.
+        # Preserve saved settings under environment overrides. With no saved model, an
+        # environment choice of today's default still pins that model across default changes.
+        model_defaults = {"model": DEFAULT_MODEL, "diffusion_model": DEFAULT_DIFFUSION_MODEL}
         for key, value in self._from_environment.items():
             if getattr(self, key) == value:
-                data.pop(key, None)
                 if key in self.file_data:
                     data[key] = self.file_data[key]
+                elif key not in model_defaults or value != model_defaults[key]:
+                    data.pop(key, None)
 
         self._keep_network_keys(data, out_path)
         return ConfigFileStorageManager.save_config_dict(out_path, data, owned=self._owned_keys())
