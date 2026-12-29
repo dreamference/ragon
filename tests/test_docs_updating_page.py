@@ -49,11 +49,20 @@ def test_old_bridge_admin_recovery_points_to_node_installer() -> None:
     assert NODE_INSTALL in updating
     assert "A client has no `ragon-admin`, so `ragon update` is all it needs." in updating
 
-    assert "Linux node" in bridge
+    assert (
+        "This applies only to a Linux node updated from 0.9.9.2 that has a Signal or Telegram"
+        " bridge bound to an account." in bridge
+    )
     assert "ragon update" not in bridge
-    assert "[Updating a release](#updating-a-release)" in bridge
     after_preview = bridge.split("```", 2)[2]
     assert "sudo systemctl start <unit>" in after_preview
-    assert "has no `rekey-bridges`" in after_preview
-    assert "#updating-a-release" in after_preview and "--role node" in after_preview
-    assert "check the bridge" in after_preview.lower() and "ragon signal status" in after_preview
+    assert (
+        "has no `rekey-bridges`, rerun the Linux node installer in"
+        " [Updating a release](#updating-a-release)" in after_preview
+    )
+    # One copy of the command, in the section linked to: a second one can drift.
+    assert "curl " not in bridge
+    signal = next(line for line in after_preview.splitlines() if line.startswith("- Signal:"))
+    assert "`ragon signal status`" in signal and "Note to Self" in signal
+    telegram = next(line for line in after_preview.splitlines() if line.startswith("- Telegram:"))
+    assert "`ragon chat status`" in telegram and "question to your paired Telegram bot" in telegram

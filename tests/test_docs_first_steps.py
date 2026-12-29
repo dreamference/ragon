@@ -15,11 +15,30 @@ PAGES: Final[tuple[str, ...]] = (
     "get-started/first-task.md",
     "get-started/will-it-run.md",
 )
-DOWNLOADED_PS1: Final[re.Pattern[str]] = re.compile(r"(?:^|\s)\.[\\/]\S+\.ps1(?:\s|$)")
-VALID_PS1_RUN: Final[re.Pattern[str]] = re.compile(
-    r"^powershell(?:\.exe)?\b(?=.*-ExecutionPolicy\s+Bypass\b)(?=.*-File\s+\.[\\/]\S+\.ps1(?:\s|$))",
-    re.IGNORECASE,
+# A run of a downloaded script: a path to it, or its bare name with a flag behind it.
+PS1_RUN: Final[re.Pattern[str]] = re.compile(
+    r"\.[\\/](?:install|fit)\.ps1\b|^(?:install|fit)\.ps1\s+-|-File\s+\S*\.ps1\b"
 )
+# The host's options end at -File: what follows the script's path goes to the script.
+VALID_PS1_RUN: Final[re.Pattern[str]] = re.compile(
+    r"^powershell -ExecutionPolicy Bypass -File \.\\(?P<script>install|fit)\.ps1(?P<flags>(?: -\w+(?: node)?)*)$"
+)
+# "Run `fit.ps1`" tells a reader to type a name that PowerShell does not find.
+RUN_BY_NAME: Final[re.Pattern[str]] = re.compile(r"\b[Rr]un (?:`[^`\n]+` or )?`(?:install|fit)\.ps1`")
+PS1_ENTRY_POINTS: Final[dict[str, list[str]]] = {
+    "docs/dev/install-modes.md": ["install -Role node"],
+    "docs/get-started/installation.md": ["install -Role node"],
+    "docs/get-started/system-requirements.md": ["fit"],
+    "docs/get-started/will-it-run.md": ["fit"],
+    "docs/nodes/connect.md": ["install -Role node -UndoSsh"],
+    "docs/nodes/windows.md": [
+        "install -Role node",
+        "fit",
+        "install -Role node -HostSetup",
+        "install -Role node -Uninstall",
+        "install -Role node -UndoSsh",
+    ],
+}
 RAW_HTML_BACKTICK: Final[re.Pattern[str]] = re.compile(
     r"<(?:p|div|span|li|td|th)\b[^>]*>[^<]*`[^`\n]+`"
 )
@@ -110,21 +129,32 @@ def _page_snippets(path: Path) -> tuple[list[tuple[int, str]], list[str]]:
 def test_downloaded_powershell_scripts_name_the_policy() -> None:
     """Every documented run of a downloaded .ps1 bypasses Restricted, with no raw HTML backticks (#4882)."""
     pages = [REPO / "README.md", *sorted((REPO / "docs").rglob("*.md"))]
-    checked = 0
+    runs: dict[str, list[str]] = {}
     bare: list[str] = []
     raw_backticks: list[str] = []
     for path in pages:
         rel = path.relative_to(REPO).as_posix()
+        if rel.startswith("docs/releases/"):  # the notes of past releases stay as published
+            continue
         snippets, page_raw = _page_snippets(path)
         raw_backticks.extend(page_raw)
-        ps1_runs = [(lineno, text) for lineno, text in snippets if DOWNLOADED_PS1.search(text)]
-        checked += len(ps1_runs)
         bare.extend(
-            f"{rel}:{lineno}: {text}" for lineno, text in ps1_runs if not VALID_PS1_RUN.search(text)
+            f"{rel}: {line.strip()}"
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if RUN_BY_NAME.search(line)
         )
+        for lineno, text in snippets:
+            # `irm <address>/install.ps1 -OutFile install.ps1` downloads and runs nothing.
+            if text.startswith("irm ") or not PS1_RUN.search(text):
+                continue
+            if match := VALID_PS1_RUN.search(text):
+                run = match["script"] + match["flags"]
+                runs.setdefault(rel, []).append(run)
+            else:
+                bare.append(f"{rel}:{lineno}: {text}")
 
-    assert checked >= 7
     assert bare == []
+    assert runs == PS1_ENTRY_POINTS
     assert raw_backticks == []
     rendered = markdown.markdown(
         (REPO / "docs" / "get-started" / "will-it-run.md").read_text(encoding="utf-8"),
@@ -132,3 +162,29 @@ def test_downloaded_powershell_scripts_name_the_policy() -> None:
     )
     assert "<code>fit.sh</code>" in rendered and "<code>fit.ps1</code>" in rendered
     assert "`fit.sh`" not in rendered and "`fit.ps1`" not in rendered
+
+
+def test_the_windows_commands_say_where_the_script_comes_from() -> None:
+    """A new window has no `install.ps1` beside it unless the page says how to get one (#4882)."""
+    release = "https://github.com/dreamference/ragon/releases/latest/download"
+    fences = 0
+    for name in ("nodes/windows.md", "get-started/installation.md"):
+        page = (REPO / "docs" / name).read_text(encoding="utf-8")
+        for block in re.findall(r"```powershell\n(.*?)```", page, re.DOTALL):
+            lines = [line.strip() for line in block.splitlines()]
+            for index, line in enumerate(lines):
+                if run := re.search(r"-File \.\\(\w+\.ps1)", line):
+                    download = f"irm {release}/{run[1]} -OutFile {run[1]}"
+                    assert download in lines[:index], f"{name}: {line}"
+                    fences += 1
+    assert fences == 6
+
+    requirements = (REPO / "docs" / "get-started" / "system-requirements.md").read_text(
+        encoding="utf-8"
+    )
+    windows = next(line for line in requirements.splitlines() if line.startswith("- **Windows**"))
+    assert f"`irm {release}/fit.ps1 -OutFile fit.ps1`" in windows
+    connect = (REPO / "docs" / "nodes" / "connect.md").read_text(encoding="utf-8")
+    row = next(line for line in connect.splitlines() if "-UndoSsh" in line)
+    assert "in the folder that holds `install.ps1`" in row
+    assert "(windows.md#ssh-for-pairing)" in row.rsplit("|", 2)[1]
