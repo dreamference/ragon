@@ -117,10 +117,13 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
     match first {
         Some("--hook") => {
-            let Some(event) = args.get(1).and_then(|name| ragon_advise::Event::parse(name)) else {
+            let Some(mut event) = args.get(1).and_then(|name| ragon_advise::Event::parse(name)) else {
                 eprintln!("{USAGE}");
                 return 2;
             };
+            if matches!(event, ragon_advise::Event::SessionStart) && args.get(2).is_some_and(|s| s == "--prompt-submit") {
+                event = ragon_advise::Event::UserPromptSubmit;
+            }
             let mut input = String::new();
             if std::io::stdin().read_to_string(&mut input).is_err() {
                 return 0;
@@ -591,6 +594,14 @@ pub fn with_advisor_hooks(
             event: leak(event),
             status_message: leak(entry.and_then(|h| h["statusMessage"].as_str()).unwrap_or("")),
             context_limit: None,
+        };
+        let hook = if event == "UserPromptSubmit" {
+            // Remove the previous spelling and its trust entry before replacing it.
+            let old = crate::compaction::hook_command_on(exe, &hook, "", windows);
+            text = crate::compaction::with_session_hook(&text, config, &old, &hook, false)?;
+            crate::compaction::SessionHook { subcommand: resolve::PROMPT_COMMAND, ..hook }
+        } else {
+            hook
         };
         let command = crate::compaction::hook_command_on(exe, &hook, "", windows);
         text = crate::compaction::with_session_hook(&text, config, &command, &hook, entry.is_some())?;

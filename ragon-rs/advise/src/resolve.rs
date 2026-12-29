@@ -231,6 +231,7 @@ pub fn shell_word(word: &str) -> String {
 }
 
 /// When Codex runs the `SessionStart` hook: a session that begins, not one that is resumed, forked or compacted.
+pub const PROMPT_COMMAND: &str = "advise --hook SessionStart --prompt-submit";
 pub const START_MATCHER: &str = "startup|clear";
 /// How long Codex waits for that hook, in seconds. The hook gives git two.
 const START_TIMEOUT_SECS: u64 = 10;
@@ -257,7 +258,7 @@ pub fn hook_registration(resolved: Option<&Resolved>, level: Level, binary: &str
     });
     let prompt = json!({
         "event": "UserPromptSubmit",
-        "command": format!("{} advise --hook UserPromptSubmit", shell_word(binary)),
+        "command": format!("{} {PROMPT_COMMAND}", shell_word(binary)),
         "timeout_sec": START_TIMEOUT_SECS,
     });
     vec![entry("PostToolUse"), entry("Stop"), start, prompt]
