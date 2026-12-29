@@ -64,9 +64,12 @@ cleanup_run() {
             signal_browsers KILL
         fi
     fi
-    if [[ -n ${companion_pid:-} ]]; then
+    if [[ -n ${companion_pids:-} ]]; then
         touch "$fixture/stop-companion" || return 1
-        wait "$companion_pid" || rc=1
+        local pid
+        for pid in "${companion_pids[@]}"; do
+            wait "$pid" || rc=1
+        done
     fi
     if [[ -n ${test_tmp:-} ]]; then
         rm -rf -- "$test_tmp" || rc=1
@@ -145,7 +148,11 @@ PY
 
 browser_test=(cargo test --color never --release -j 2 --no-fail-fast)
 export CARGO_PROFILE_RELEASE_STRIP=debuginfo
-companion=(env CARGO_TARGET_DIR="$fixture/companion-target" cargo test --color never --release --locked -j 4 --lib
+# One loop rebuilds mostly on one core and held a load of only 2.4 to 3.7 with the browser tests (#2574),
+# below the floor of 4 (half of 8 cores). So several loops run, each with its own target directory:
+# loops that share one would only queue on Cargo's build lock.
+companion_loops=(1 2 3 4)
+companion=(cargo test --color never --release --locked -j 4 --lib
     --manifest-path "$fixture/source/ragon-code-rs/Cargo.toml")
 cd "$fixture/export/codex-rs/ragon/browser" || exit 1
 # Resolve the seeded release lock as the release build does, then keep it fixed for the soak.
@@ -153,8 +160,12 @@ cd "$fixture/export/codex-rs/ragon/browser" || exit 1
 browser_test+=(--locked)
 "${browser_test[@]}" -- --list > "$RUN_EVIDENCE/browser.list" 2>> "$RUN_EVIDENCE/build.log" || exit 1
 "${browser_test[@]}" -- --ignored --list > "$RUN_EVIDENCE/browser-ignored.list" 2>> "$RUN_EVIDENCE/build.log" || exit 1
-"${companion[@]}" -- --list > "$RUN_EVIDENCE/companion.list" 2> "$RUN_EVIDENCE/companion-build.log" || exit 1
-"${companion[@]}" -- --ignored --list > "$RUN_EVIDENCE/companion-ignored.list" 2>> "$RUN_EVIDENCE/companion-build.log" || exit 1
+for loop in "${companion_loops[@]}"; do
+    export CARGO_TARGET_DIR="$fixture/companion-target-$loop"
+    "${companion[@]}" -- --list > "$RUN_EVIDENCE/companion.list" 2>> "$RUN_EVIDENCE/companion-build.log" || exit 1
+    "${companion[@]}" -- --ignored --list > "$RUN_EVIDENCE/companion-ignored.list" 2>> "$RUN_EVIDENCE/companion-build.log" || exit 1
+done
+export CARGO_TARGET_DIR="$fixture/target"
 
 check_counts() {
     "$python" - "$RUN_EVIDENCE/$1.list" "$RUN_EVIDENCE/$1-ignored.list" "$2" "${3:-}" <<'PY'
@@ -185,29 +196,45 @@ PY
 }
 
 
-(
+companion_loop() {
+    local loop=$1 stamp result log="$RUN_EVIDENCE/companion-$1-last.log"
+    export CARGO_TARGET_DIR="$fixture/companion-target-$loop"
     while [[ ! -e $fixture/stop-companion ]]; do
         # Rebuild the product crate each time to sustain companion load. Its dependencies stay built.
-        touch "$fixture/source/ragon-code-rs/src/lib.rs" || exit 1
-        stamp=$(date -u +%FT%TZ) || exit 1
-        RUST_TEST_THREADS=4 "${companion[@]}" > "$RUN_EVIDENCE/companion-last.log" 2>&1 || exit 1
-        result=$(check_counts companion "$RUN_EVIDENCE/companion-last.log") || exit 1
-        printf '%s\t%s\t%s\n' "$stamp" "$(date -u +%FT%TZ)" "$result" >> "$RUN_EVIDENCE/companion.tsv" || exit 1
+        touch "$fixture/source/ragon-code-rs/src/lib.rs" || return 1
+        stamp=$(date -u +%FT%TZ) || return 1
+        RUST_TEST_THREADS=4 "${companion[@]}" > "$log" 2>&1 || return 1
+        result=$(check_counts companion "$log") || return 1
+        printf '%s\t%s\t%s\n' "$stamp" "$(date -u +%FT%TZ)" "$result" >> "$RUN_EVIDENCE/companion-$loop.tsv" || return 1
     done
-) &
-companion_pid=$!
+}
+
+companion_pids=()
+for loop in "${companion_loops[@]}"; do
+    companion_loop "$loop" &
+    companion_pids+=("$!")
+done
 
 load_sample() {
-    kill -0 "$companion_pid" 2>/dev/null || return 1
+    local pid
+    for pid in "${companion_pids[@]}"; do
+        kill -0 "$pid" 2>/dev/null || return 1
+    done
     sysctl -n vm.loadavg | awk '$2 ~ /^[0-9]+([.][0-9]+)?$/ { print $2; ok=1 } END { exit !ok }'
 }
 
+# Passes finished by each loop, comma-separated.
 companion_count() {
-    if [[ -s $RUN_EVIDENCE/companion.tsv ]]; then
-        wc -l < "$RUN_EVIDENCE/companion.tsv"
-    else
-        printf '0\n'
-    fi
+    local loop file n all=
+    for loop in "${companion_loops[@]}"; do
+        file="$RUN_EVIDENCE/companion-$loop.tsv"
+        n=0
+        if [[ -s $file ]]; then
+            n=$(($(wc -l < "$file")))
+        fi
+        all=$all${all:+,}$n
+    done
+    printf '%s\n' "$all"
 }
 
 
@@ -246,7 +273,11 @@ PYTHON
     if [[ $status == 0 ]] &&
         check_counts browser "$log" the_air_gap_ends_a_real_chromium_that_no_call_is_using >> "$RUN_EVIDENCE/counts.log" 2>&1 &&
         awk -v before="$before" -v after="$after" -v started="$started" -v completed="$completed" \
-            'BEGIN {exit !(before >= 4 && after >= 4 && (completed + 0) > (started + 0))}'; then
+            'BEGIN {
+                n = split(started, was, ","); split(completed, now, ",")
+                for (i = 1; i <= n; i++) if (now[i] + 0 <= was[i] + 0) exit 1
+                exit !(n && before >= 4 && after >= 4)
+            }'; then
         count=$((count + 1))
         counted=yes
     fi
