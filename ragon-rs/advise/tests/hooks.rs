@@ -2184,3 +2184,24 @@ fn a_child_prompt_leaves_the_parent_review_pending() {
     assert!(packet.body.contains("parent edit"));
     assert!(!packet.body.contains("edited before the session"));
 }
+
+#[test]
+fn a_later_turn_reviews_pending_edits_only() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    inherited_changes(&b.dir);
+    turn_event(&b, Event::UserPromptSubmit, "one", None, &[]);
+    std::fs::write(b.dir.join("parser.py"), "pending parser edit").unwrap();
+    let mut lines = vec![user("edit parser"), assistant("Should I add tests?")];
+    turn_event(&b, Event::Stop, "one", None, &lines);
+    assert_eq!(asked(&stub), 0);
+    std::fs::write(b.dir.join("outside.txt"), "between prompts").unwrap();
+    turn_event(&b, Event::UserPromptSubmit, "two", None, &lines);
+    lines.extend([user("yes"), call("t", "pytest"), output("t", 0, "pass"), assistant("Done.")]);
+    turn_event(&b, Event::Stop, "two", None, &lines);
+    let requests = stub.requests();
+    let packet = requests.iter().find(|r| r.path == "/v1/chat/completions").unwrap();
+    assert!(packet.body.contains("pending parser edit"));
+    assert!(!packet.body.contains("between prompts"));
+    assert!(!packet.body.contains("edited before the session"));
+}
