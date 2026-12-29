@@ -334,6 +334,55 @@ async fn a_deletion_anywhere_is_a_deletion_everywhere() {
     assert!(store.record(THREAD).is_none());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "bug #4901"]
+async fn remote_delete_and_archive_are_retried_after_a_local_failure() {
+    let scratch = scratch("retry-remote-decisions");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let other = "01501d9e-35a4-7942-99ae-c3151dc10002";
+    let deleted = rollout_path(&laptop, THREAD);
+    let archived = rollout_path(&laptop, other);
+    for (id, path) in [(THREAD, &deleted), (other, &archived)] {
+        write(path, &format!("{}{}", meta_line(id, "cli", "/w"), said("UserMessage", "hello")));
+    }
+    let mut agent = agent(&laptop, &ragon, Settings::default());
+    let hub_client = client(&hub, &laptop);
+    agent.cycle(&hub_client).await;
+    let store = hub.server.sync_store().unwrap();
+    assert_eq!(store.threads().len(), 2);
+
+    let parked = ragon.with_extension("parked");
+    std::fs::rename(&ragon, &parked).unwrap();
+    let browser = phone(&hub, auth::Scope::Control);
+    assert_eq!(post(&hub, &format!("/api/sync/threads/{THREAD}/delete"), &browser).await, 200);
+    let response = reqwest::Client::new()
+        .post(format!("{}/api/sync/threads/{other}/meta", hub.base))
+        .header("Cookie", &browser)
+        .header("Origin", &hub.base)
+        .json(&serde_json::json!({ "archived": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let failed = agent.cycle(&hub_client).await;
+    assert!(failed.errors.iter().any(|error| error.contains(&format!("could not delete {THREAD}"))), "{:?}", failed.errors);
+    assert!(failed.errors.iter().any(|error| error.contains(&format!("could not archive {other}"))), "{:?}", failed.errors);
+    assert!(deleted.is_file() && archived.is_file());
+
+    std::fs::rename(&parked, &ragon).unwrap();
+    for _ in 0..2 {
+        agent.cycle(&hub_client).await;
+    }
+    let moved = laptop.join("archived_sessions").join(archived.file_name().unwrap());
+    assert_eq!(
+        (deleted.exists(), archived.exists(), moved.is_file()),
+        (false, false, true),
+        "both phone decisions must take effect on the owner after the local command recovers",
+    );
+}
+
 // Drives a `/bin/sh` stand-in for `ragon`: there is no shell script to run on Windows.
 #[cfg(unix)]
 #[tokio::test]
