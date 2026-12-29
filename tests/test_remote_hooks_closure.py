@@ -267,6 +267,20 @@ def test_setup_for_another_box_closes_what_only_the_switch_says(setup_world):  #
     assert _held() == {"enabled": False}
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5095: the setup plan omits switch-only hooks closure")
+def test_setup_plan_names_switch_only_hooks(setup_world, monkeypatch, capsys):  # noqa: F811
+    _switch(_on())
+    assert "hooks_name" not in RemoteSettings.read()
+    monkeypatch.setattr("builtins.input", lambda prompt: "no")
+
+    assert RemoteAccess.setup(OTHER_BOX) == 1
+
+    output = capsys.readouterr().out
+    assert "Nothing changed." in output
+    assert _held() == _on()
+    assert any(HOOKS in line and "close" in line.lower() for line in output.splitlines()), output
+
+
 # -- what released versions leave ---------------------------------------------------------------------
 
 
