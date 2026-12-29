@@ -67,7 +67,7 @@ export RAGON_KAKAO_RELAY_BINARY="$built/ragon-kakao-relay" RAGON_VOICE_BINARY="$
 export RAGON_PRIMARY_WATCHDOG_BINARY="$built/ragon-primary-watchdog"
 
 use_empty_docker || fail
-prepare_run_python || fail
+prepare_run_python Pillow || fail
 cd "$RUN_REPO"
 run_pytest 51 \
     tests/test_service_port_conflicts.py::test_occupied_service_port \

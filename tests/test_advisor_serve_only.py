@@ -914,17 +914,22 @@ def test_a_server_start_that_a_setup_overtook_starts_no_model_server(box, monkey
     assert box.launched == 0 and AdvisorState.read(box.root).installed
 
 
-def launch_for_real(monkeypatch, at_the_gate=lambda: None, before_docker_run=lambda: None) -> None:
+def launch_for_real(
+    monkeypatch, at_the_gate=lambda: None, before_docker_run=lambda: None, pressure=None
+) -> None:
     """`VLLMServerManager.start_server` with the host's checks stood in, on the stand-in docker.
 
     Args:
         monkeypatch: The pytest fixture.
         at_the_gate: Runs after the old container was removed and before the new one is created.
         before_docker_run: Runs just before Docker receives the new launch.
+        pressure: What the kernel reports of memory pressure; None for a host without a memory guard.
     """
     real = subprocess.run
     manager = VLLMServerManager(host="http://localhost:8000")
     _quiet_start(monkeypatch, manager, gate_starts=True)
+    # Before the start: it decides whether to guard the load before it removes the old engine.
+    monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: pressure)
 
     def docker_only(argv, *args, **kwargs):
         if argv[:2] == ["docker", "run"]:
@@ -1061,15 +1066,12 @@ def test_a_stop_leaves_the_guard_of_a_server_that_another_command_starts(box, mo
     monkeypatch.setattr(PsiGuardUnit, "_systemctl", staticmethod(systemctl))
 
     def start():
-        def pressure_available():
-            monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 0.0))
-
         def wait_after_arming():
             assert PsiGuardUnit.container() == SERVER and active.exists()
             armed.set()
             assert continue_starting.wait(30)
 
-        launch_for_real(monkeypatch, pressure_available, wait_after_arming)
+        launch_for_real(monkeypatch, before_docker_run=wait_after_arming, pressure=(0.0, 0.0))
 
     def stop():
         assert VLLMServerManager(host="http://localhost:8011").stop_server(port=8011)
