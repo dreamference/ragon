@@ -3215,6 +3215,64 @@ def test_a_lane_still_in_use_gets_no_task_while_the_idle_one_takes_them(
     assert [task["result"].get("model_node") for task in tasks] == [takes_them, takes_them]
 
 
+@pytest.mark.xfail(
+    strict=True, reason="bug #5097: admission misses replicas that wake during the idle wait"
+)
+def test_admission_refreshes_replicas_that_wake_during_the_idle_wait(setup, fake_host, monkeypatch):
+    from dreamference.node import NodePairing
+    from dreamference.node.door_node_list import DoorNodeList
+
+    local_host = "http://local.invalid"
+    replica_host = "http://replica.invalid:9000"
+    awake = False
+    node = {"node": "test-replica", "name": "replica"}
+    monkeypatch.setattr(DoorNodeList, "in_use", classmethod(lambda cls: False))
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: [node]))
+    monkeypatch.setattr(
+        NodePairing,
+        "resolve",
+        classmethod(lambda cls, record: "replica.invalid" if awake else None),
+    )
+    monkeypatch.setattr(
+        NodePairing,
+        "run",
+        classmethod(
+            lambda cls, record, command: subprocess.CompletedProcess(
+                [command], 0, '{"model_port": 9000}', ""
+            )
+        ),
+    )
+
+    def wake_replica(_seconds):
+        nonlocal awake
+        awake = True
+
+    def metrics(cls, host, timeout=3.0):
+        return {
+            "running": float(host == local_host and not awake),
+            "served": 1.0,
+            "kv_pool": 144870.0,
+        }
+
+    monkeypatch.setattr(NightShiftRunner, "sleep", staticmethod(wake_replica))
+    monkeypatch.setattr(fake_host, "metrics", classmethod(metrics))
+    notes: list[str] = []
+    lanes, _, reason = NightShiftRunner._admit_lanes(
+        local_host,
+        setup["ragon"],
+        NightShiftSettings({"nodes": "paired"}),
+        0,
+        datetime.now().astimezone() + timedelta(minutes=1),
+        notes,
+    )
+
+    assert awake
+    assert reason is None
+    assert [lane["host"] for lane in lanes] == [local_host, replica_host], notes
+    assert any("Also using replica's model server" in note for note in notes)
+    assert all("so its model server was not used" not in note for note in notes)
+
+
 def test_a_replica_counts_only_its_own_tasks_and_never_a_session_here(fake_host, monkeypatch):
     class Running:
         in_model = True
