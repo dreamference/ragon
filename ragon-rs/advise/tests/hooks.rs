@@ -2205,3 +2205,18 @@ fn a_later_turn_reviews_pending_edits_only() {
     assert!(!packet.body.contains("between prompts"));
     assert!(!packet.body.contains("edited before the session"));
 }
+
+#[test]
+fn old_untracked_files_do_not_trigger_a_review_without_a_prompt_snapshot() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    inherited_changes(&b.dir);
+    let old = b.dir.join("old.txt");
+    std::fs::write(&old, "already here").unwrap();
+    // An older session has no per-file snapshot. Model an unambiguous later start.
+    read_only_turn_ends(&b, written(&old) + 60);
+    assert_eq!(asked(&stub), 0);
+    std::fs::write(b.dir.join("new.txt"), "added this turn").unwrap();
+    read_only_turn_ends(&b, written(&old));
+    assert_eq!(asked(&stub), 1);
+}
