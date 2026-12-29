@@ -76,7 +76,7 @@ pub fn shown_version(cargo: &str) -> &'static str {
 
 /// The release form of Cargo's stamp for a patch release (`0.9.8+1` -> `0.9.8.1`); `None` for
 /// any other version, which is shown as it is.
-fn release_form(cargo: &str) -> Option<String> {
+pub(crate) fn release_form(cargo: &str) -> Option<String> {
     let (release, fourth) = cargo.split_once('+')?;
     let release = semver::Version::parse(release).ok().filter(|v| v.pre.is_empty())?;
     let fourth: u64 = fourth.parse().ok()?;
