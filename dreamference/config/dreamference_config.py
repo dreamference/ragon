@@ -711,8 +711,13 @@ class DreamferenceConfig:
         if self.ragon_refine_version != DEFAULT_RAGON_REFINE_VERSION:
             data["ragon_refine_version"] = self.ragon_refine_version
 
-        # Preserve saved settings under environment overrides. With no saved model, an
-        # environment choice of today's default still pins that model across default changes.
+        self._preserve_settings_under_environment_overrides(data)
+        self._keep_network_keys(data, out_path)
+        return ConfigFileStorageManager.save_config_dict(out_path, data, owned=self._owned_keys())
+
+    def _preserve_settings_under_environment_overrides(self, data: dict[str, Any]) -> None:
+        """Restore saved settings and remove transient overrides from the data to write."""
+        # With no saved model, choosing today's default in the environment still pins it.
         model_defaults = {"model": DEFAULT_MODEL, "diffusion_model": DEFAULT_DIFFUSION_MODEL}
         for key, value in self._from_environment.items():
             if getattr(self, key) == value:
@@ -720,9 +725,6 @@ class DreamferenceConfig:
                     data[key] = self.file_data[key]
                 elif key not in model_defaults or value != model_defaults[key]:
                     data.pop(key, None)
-
-        self._keep_network_keys(data, out_path)
-        return ConfigFileStorageManager.save_config_dict(out_path, data, owned=self._owned_keys())
 
     def _owned_keys(self) -> frozenset[str]:
         """Returns the keys a save writes or removes; it leaves every other key as it was.
