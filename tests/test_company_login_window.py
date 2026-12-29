@@ -36,7 +36,7 @@ for (const end of ["refused", "expired", "disconnected", "closed", "replaced"]) 
   opening.resolve();
   const result = await first;
   assert.equal(result.ok, false, end);
-  assert.match(result.message, /again/i);
+  assert.equal(result.messageKey, end === "expired" ? "CompanyTimedOut" : "CompanyDenied", end);
   assert.equal(Object.hasOwn(result, "userCode"), false);
   assert.equal(login.waiting, end === "replaced");
   await login.cancel(server);

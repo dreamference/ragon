@@ -420,6 +420,15 @@ describe("company-account sign-in", () => {
     expect(thrown.status.error).toBe("gone");
   });
 
+  it.each(["en", "de", "es", "fr", "pt"] as const)("localizes device-login failure reasons in %s", async (lang) => {
+    const { text } = state({}, lang);
+    for (const messageKey of ["CompanyInvalidReply", "CompanyTimedOut", "CompanyDenied"] as const) {
+      expect(text[messageKey]).toBeTruthy();
+      const answer = await pressCompany(text, { start: async () => ({ ok: false, messageKey }), cancel: noop });
+      expect(answer.status.error).toBe(text[messageKey]);
+    }
+  });
+
   it("only the completion of the login now waiting ends the wait, not a cancelled earlier one's", () => {
     const waiting = { code: "ABCD-EFGH", error: null, busy: false, loginId: "L2" };
     expect(endsThisLogin(waiting, { seq: 1, success: false, loginId: "L1" })).toBe(false);
