@@ -1912,13 +1912,9 @@ fn nested_repository(wt: &Path, tree: &str) -> Result<Option<(String, PathBuf)>,
     if !listed.status.success() {
         return Err(String::from_utf8_lossy(&listed.stderr).trim().to_owned());
     }
-    let links: Vec<PathBuf> = String::from_utf8_lossy(&listed.stdout)
-        .split('\0')
-        .filter(|line| line.starts_with("160000 "))
-        .filter_map(|line| line.split_once('\t'))
-        .map(|(_, path)| wt.join(path))
-        .collect();
-    for link in links {
+    for line in listed.stdout.split(|byte| *byte == 0).filter(|line| line.starts_with(b"160000 ")) {
+        let Some(tab) = line.iter().position(|byte| *byte == b'\t') else { continue };
+        let link = wt.join(git_path(&line[tab + 1..])?);
         let held = match std::fs::symlink_metadata(&link) {
             Ok(meta) if meta.is_dir() => entries(&link)?.next().is_some(),
             Ok(_) => true,
@@ -1932,13 +1928,34 @@ fn nested_repository(wt: &Path, tree: &str) -> Result<Option<(String, PathBuf)>,
     let git_dir = PathBuf::from(git_trimmed(wt, &["rev-parse", "--path-format=absolute", "--git-dir"])?);
     // Where the worktree's own submodules keep their commits, also after `git submodule deinit`.
     let modules = git_dir.join("modules");
-    if let Some(found) = repository_under(wt)? {
+    if let Some(found) = repository_under(wt, is_git_dir)? {
         return Ok(Some((shown(&found, wt), found)));
     }
     match std::fs::symlink_metadata(&modules) {
-        Ok(_) => Ok(repository_under(&modules)?.map(|found| (shown(&found, &modules), found))),
+        Ok(_) => Ok(repository_under(&modules, |_| Ok(true))?.map(|found| (shown(&found, &modules), found))),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(format!("{}: {err}", modules.display())),
+    }
+}
+
+/// A path as git wrote it, byte for byte; an error where the system has no such name.
+fn git_path(bytes: &[u8]) -> Result<PathBuf, String> {
+    #[cfg(unix)]
+    return Ok(PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes)));
+    #[cfg(not(unix))]
+    std::str::from_utf8(bytes).map(PathBuf::from).map_err(|_| format!("{} is not UTF-8", String::from_utf8_lossy(bytes)))
+}
+
+/// Whether git takes the folder itself for a repository's data (HEAD, objects and refs, each of its kind).
+fn is_git_dir(dir: &Path) -> Result<bool, String> {
+    let parent = dir.parent().unwrap_or(dir);
+    let mut cmd = ragon_safegit::command(parent, &["rev-parse", "--resolve-git-dir"]).map_err(|err| err.to_string())?;
+    cmd.arg(dir);
+    let out = ragon_safegit::run(cmd, GIT_LONG_TIMEOUT).map_err(|err| err.to_string())?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(128) => Ok(false),
+        _ => Err(format!("{}: git rev-parse ended with {}", dir.display(), out.status)),
     }
 }
 
@@ -1951,7 +1968,9 @@ fn entries(dir: &Path) -> Result<std::fs::ReadDir, String> {
 }
 
 /// The first folder below `root` that is a repository, with a work tree or bare. Links are not followed.
-fn repository_under(root: &Path) -> Result<Option<PathBuf>, String> {
+/// `is_bare` has the last word on a folder with the names of a bare one: in a worktree ordinary files may
+/// have them, in git's own `modules` folder nothing else does, so there a damaged one counts too.
+fn repository_under(root: &Path, is_bare: impl Fn(&Path) -> Result<bool, String>) -> Result<Option<PathBuf>, String> {
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
         let (mut dot_git, mut head, mut refs, mut objects) = (false, false, false, false);
@@ -1967,7 +1986,7 @@ fn repository_under(root: &Path) -> Result<Option<PathBuf>, String> {
                 pending.push(entry.path());
             }
         }
-        if dir != root && (dot_git || (objects && (head || refs))) {
+        if dir != root && (dot_git || (objects && (head || refs) && is_bare(&dir)?)) {
             return Ok(Some(dir));
         }
     }
