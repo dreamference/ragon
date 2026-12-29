@@ -1217,17 +1217,18 @@ def test_serve_reads_the_secret_file_and_binds_the_configured_host(tmp_path, mon
     monkeypatch.setenv(svc.BIND_HOST_ENV, "127.0.0.1")
     monkeypatch.setenv(svc.DATA_DIR_ENV, str(tmp_path / "d"))
     seen = {}
+    served = []
 
     class Fake:
         def __init__(self, address, handler):
             seen["address"], seen["expected"] = address, handler.expected
 
         def serve_forever(self):
-            return None
+            served.append(seen["address"])
 
     monkeypatch.setattr(svc, "ThreadingHTTPServer", Fake)
     svc.serve(8768)
     assert seen == {"address": ("127.0.0.1", 8768), "expected": "from-file"}
     monkeypatch.delenv(svc.BIND_HOST_ENV)
     svc.serve(8768)
-    assert seen["address"] == ("0.0.0.0", 8768)
+    assert served == [("127.0.0.1", 8768), ("0.0.0.0", 8768)]
