@@ -62,6 +62,7 @@ PASS: Final[int] = 0
 FAIL: Final[int] = 1
 ERROR: Final[int] = 2
 # --candidate-commit: the commit the candidate run was built from, all 40 hex digits.
+GRADING_SERIES: Final = re.compile(r"eval(-.+)?")
 FULL_COMMIT: Final = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -105,10 +106,14 @@ def read_record(path: Path) -> dict[str, Any]:
 
 
 def report_form(path: Path) -> str:
-    """One report's benchmark form: its own, else its run's (`<run>/eval/<n>/<report>`)."""
+    """One report's benchmark form: its own, else its run's (`<run>/eval*/<n>/<report>`)."""
     record = read_record(path)
-    manifest_path = path.resolve().parent.parent.parent / "manifest.json"
-    manifest = read_record(manifest_path) if manifest_path.is_file() else {}
+    grading = path.resolve().parent
+    manifest: dict[str, Any] = {}
+    # Only a grading series has a run above it; a folder above any other report is not its run.
+    if grading.name.isdigit() and GRADING_SERIES.fullmatch(grading.parent.name):
+        manifest_path = grading.parent.parent / "manifest.json"
+        manifest = read_record(manifest_path) if manifest_path.is_file() else {}
     form = SweBenchForm.of(record, manifest)
     if form == UNKNOWN:
         raise VerdictError(f"{path}: benchmark form unknown (neither it nor its manifest says)")
