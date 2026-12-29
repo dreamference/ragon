@@ -396,13 +396,13 @@ mod windows {
     static KNOWN: Mutex<BTreeMap<String, (u32, u64)>> = Mutex::new(BTreeMap::new());
 
     /// Whether the worker that runs as `service` now is the one that the keeper identified, and the caller
-    /// is it or the process it started for a job, which asks for itself (tracker #4725). What a job's own
-    /// command starts is neither.
+    /// is it, or the process that the job service's worker started for a job, which asks for itself (tracker
+    /// #4725). The Night Shift worker asks for its tasks: nothing it starts is told.
     fn is_known(service: &str, caller: &named_pipe::Caller<'_>, manager: &impl Manager) -> bool {
         let known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(service).copied();
         let Some((pid, created)) = known else { return false };
         let started = |client| Installed.created(client).and_then(|birth| Ok(started_by((pid, created), crate::windows_job::parent(client)?, birth)));
-        caller.process().is_ok_and(|client| client == pid || started(client).unwrap_or(false))
+        caller.process().is_ok_and(|client| client == pid || (service.ends_with("-jobs") && started(client).unwrap_or(false)))
             && manager.process(service).is_ok_and(|now| now == Some(pid))
             && Installed.created(pid).is_ok_and(|birth| birth == created)
     }
