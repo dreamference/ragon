@@ -81,7 +81,7 @@ class ScoopManifestTests(unittest.TestCase):
         interpreter = Path(sys.executable).as_posix()
         python3.write_text(f'#!/bin/sh\nexec "{interpreter}" "$@"\n', encoding="utf-8")
         python3.chmod(0o700)
-        self.sums_file = self.work / "SHA256SUMS"
+        self.sums_file = self.work / "every-file.sha256"
         self.sums_file.write_text(
             "".join(f"{digest}  {asset}\n" for asset, digest in self.sums.items()),
             encoding="utf-8",

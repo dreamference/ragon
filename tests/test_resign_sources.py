@@ -71,9 +71,14 @@ class Release:
         (self.workspace / "source/ragon-rs/release-signing.pub").write_text("# key\n" + public)
         for name in (BINARY, "install.sh", SDIST, WHEEL):
             (self.published / name).write_text(f"published {name}\n", newline="\n")
+        # As a release from 0.9.12 on: the program is in its target's list alone.
+        target_list = self.published / BINARY.replace(".gz", ".sha256sums")
+        target_list.write_text(f"{digest(self.published / BINARY)}  {BINARY}\n", newline="\n")
         for name in (SDIST, WHEEL):
             (self.workspace / "dist" / name).write_text(f"rebuilt {name}\n", newline="\n")
-        sums = "".join(f"{digest(p)}  {p.name}\n" for p in sorted(self.published.iterdir()))
+        sums = "".join(
+            f"{digest(p)}  {p.name}\n" for p in sorted(self.published.iterdir()) if p.name != BINARY
+        )
         (self.published / "SHA256SUMS").write_text(sums, newline="\n")  # sha256sum reads no CRLF
         self.sign(self.key)
         (root / "bin/gh").write_text(FAKE_GH)
