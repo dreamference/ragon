@@ -14,10 +14,12 @@ finish() {
 }
 trap finish EXIT
 python3 -m pytest -q tests/test_company_login_window.py
+for package in ui electron; do
+    ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --prefix "desktop/$package" --no-audit --no-fund
+done
 for package in electron ui; do
     (
         cd "desktop/$package"
-        ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund
         npm run typecheck
         if [[ $package == electron ]]; then
             npm test -- src/company-login.test.ts src/ipc-account.test.ts src/main-router.test.ts
