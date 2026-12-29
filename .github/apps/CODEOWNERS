@@ -2265,6 +2265,8 @@
 /runs/test_windows_replay.ps1                     @dreamference/release
 /runs/test_hosted_replay.py                       @dreamference/release
 /runs/5280.sh                                    @dreamference/nodes
+/runs/ @dreamference/release
+/runs/5288.sh                                    @dreamference/quality
 /runs/898.sh                                      @dreamference/docs
 /runs/4841.sh                                    @dreamference/code-index
 /runs/4842.sh                                    @dreamference/code-index

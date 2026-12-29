@@ -310,6 +310,22 @@ def _no_browse_wait(monkeypatch):
     NodePairing.forget_resolved()
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _refuse_sudo_in_children(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Make bare sudo calls from child processes fail for the whole test session."""
+    with pytest.MonkeyPatch.context() as environment:
+        if os.name == "posix":
+            folder = tmp_path_factory.mktemp("no-sudo")
+            sudo = folder / "sudo"
+            sudo.write_text(
+                '#!/bin/sh\nprintf "sudo: a password is required\\n" >&2\nexit 1\n',
+                encoding="utf-8",
+            )
+            sudo.chmod(0o755)
+            environment.setenv("PATH", os.pathsep.join([str(folder), *os.get_exec_path()]))
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _no_passwordless_sudo(monkeypatch):
     # Whether sudo needs a password on this machine must not decide a test, and asking it is a
