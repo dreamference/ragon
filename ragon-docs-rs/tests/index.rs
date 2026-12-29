@@ -4163,7 +4163,9 @@ fn extractor_refresh_keeps_unchanged_passages_searchable() {
     .unwrap();
     drop(conn);
     let blocked = NoSystemd(host);
-    let result = index::run(&env(&blocked, &home, exe()), &docs, None, false).unwrap();
+    let mut env = env(&blocked.0, &home, exe());
+    env.host = &blocked;
+    let result = index::run(&env, &docs, None, false).unwrap();
     assert!(matches!(result[0].1, Outcome::Deferred(_)));
     assert!(search_finds(
         &home,
