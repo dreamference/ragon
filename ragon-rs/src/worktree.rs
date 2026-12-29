@@ -2394,6 +2394,69 @@ mod tests {
         assert_start_keeps_the_commit(&fixture, &session, &tip);
     }
 
+    fn apply_by_id(fixture: &Fixture, session: &Session) {
+        let (lines, code) = command(&fixture.home(), &fixture.repo(), &format!("apply {}", session.id), false);
+        assert_eq!(code, 0, "{lines:?}");
+    }
+
+    /// A commit and its revert: the files are those of before. Answers the revert.
+    fn commit_and_revert(session: &Session) -> String {
+        std::fs::write(session.checkout.join("later.rs"), "later\n").unwrap();
+        commit_work(&session.checkout);
+        run_git(&session.checkout, &["revert", "--no-edit", "HEAD"]);
+        run_git(&session.checkout, &["rev-parse", "HEAD"])
+    }
+
+    /// The last commit has the tree that was applied, but it is not the commit that was.
+    #[test]
+    fn commits_that_undo_each_other_after_the_last_apply_keep_a_session_whose_folder_is_gone() {
+        let fixture = Fixture::new("commits-undone-after-apply");
+        let (session, _) = session_with_a_commit(&fixture);
+        apply_by_id(&fixture, &session);
+        let tip = commit_and_revert(&session);
+        std::fs::remove_dir_all(&session.checkout).unwrap();
+        assert_start_keeps_the_commit(&fixture, &session, &tip);
+    }
+
+    /// An apply that finds the same files brings none of the commits made since.
+    #[test]
+    fn an_apply_with_nothing_new_does_not_count_the_commits_of_a_session_as_applied() {
+        let fixture = Fixture::new("commits-undone-apply-again");
+        let (session, _) = session_with_a_commit(&fixture);
+        apply_by_id(&fixture, &session);
+        let tip = commit_and_revert(&session);
+        apply_by_id(&fixture, &session);
+        std::fs::remove_dir_all(&session.checkout).unwrap();
+        assert_start_keeps_the_commit(&fixture, &session, &tip);
+    }
+
+    #[test]
+    fn a_first_apply_with_nothing_new_does_not_count_the_commits_of_a_session_as_applied() {
+        let fixture = Fixture::new("commits-undone-first-apply");
+        let (session, _) = session_with_a_commit(&fixture);
+        run_git(&session.checkout, &["revert", "--no-edit", "HEAD"]);
+        let tip = run_git(&session.checkout, &["rev-parse", "HEAD"]);
+        apply_by_id(&fixture, &session);
+        std::fs::remove_dir_all(&session.checkout).unwrap();
+        assert_start_keeps_the_commit(&fixture, &session, &tip);
+    }
+
+    /// A record of an earlier version names only the tree: nothing shows which commit was applied.
+    #[test]
+    fn a_record_without_the_applied_commit_keeps_a_session_whose_folder_is_gone() {
+        let fixture = Fixture::new("commits-older-record");
+        let (session, _) = session_with_a_commit(&fixture);
+        apply_by_id(&fixture, &session);
+        let path = session.home.join(RECORD);
+        let mut record: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        record.as_object_mut().unwrap().remove("applied_commit");
+        assert!(record["applied"].is_string());
+        std::fs::write(&path, record.to_string()).unwrap();
+        let tip = commit_and_revert(&session);
+        std::fs::remove_dir_all(&session.checkout).unwrap();
+        assert_start_keeps_the_commit(&fixture, &session, &tip);
+    }
+
     /// A stash made in the session has its commits too, until it is popped.
     #[test]
     fn a_stash_does_not_stand_in_for_the_branch_of_a_session_whose_folder_is_gone() {
