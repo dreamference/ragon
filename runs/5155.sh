@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # est_minutes=60 needs=none platform=linux kit=none
-# The seven review points of tracker #5155: a worktree with a detected or unresolved writer stays, an open session
+# The seven review points of tracker #5155: a worktree with a live writer in it stays and one a crash left is removed, an open session
 # leaves an idle replica to a benchmark run, an app left unrestored says what to do, and the sync memory
 # tests catch a whole-file read. Most of the time is the launcher build.
 set -euo pipefail
@@ -14,7 +14,10 @@ cd "$fixture/source/desktop/electron"
 install_js 2>&1 | tee "$RUN_EVIDENCE/npm.log"
 npm test -- src/worktree.test.ts -t 'a worktree with a session at work' --reporter=json \
     --outputFile="$RUN_EVIDENCE/desktop.json" 2>&1 | tee "$RUN_EVIDENCE/desktop.log"
-expect_vitest_passes "$RUN_EVIDENCE/desktop.json" 8 'a worktree with a session at work'
+expect_vitest_passes "$RUN_EVIDENCE/desktop.json" 20 'a worktree with a session at work'
+npm test -- src/main-router.test.ts -t "worktree/remove asks the app's own server" --reporter=json \
+    --outputFile="$RUN_EVIDENCE/router.json" 2>&1 | tee "$RUN_EVIDENCE/router.log"
+expect_vitest_passes "$RUN_EVIDENCE/router.json" 1 "worktree/remove asks the app's own server"
 
 cd "$fixture/source"
 run_pytest 1 tests/test_swe_bench.py::test_without_a_gate_an_open_session_leaves_an_idle_replica_to_the_run
