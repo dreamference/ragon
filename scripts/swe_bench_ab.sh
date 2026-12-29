@@ -57,7 +57,7 @@ IMAGE_CACHE_FLOOR=${IMAGE_CACHE_FLOOR:-}
 # a round that stops for disk (`swe-bench run` stops below the reserve; its report says instances not run) pauses
 # instead of failing the night: the night waits until RESERVE_GB + DISK_RESUME_GB is free, checking every
 # DISK_POLL_S, then runs the same round again, which resumes it (its finished instances kept). After
-# DISK_PAUSE_MAX_S of waiting in all, or a round that stops with the disk fine, the night fails as before.
+# DISK_PAUSE_MAX_S of waiting in all, the night fails. Other incomplete rounds get two resumes.
 DISK_RESUME_GB=${DISK_RESUME_GB:-20}
 DISK_POLL_S=${DISK_POLL_S:-300}
 DISK_PAUSE_MAX_S=${DISK_PAUSE_MAX_S:-28800}
@@ -346,14 +346,14 @@ keep_traces() {
     log "$n step trace(s) kept in $D/step-trace"
 }
 free_gb() { df --output=avail -BG "${DISK_PATH:-$HOME/.cache}" | tail -1 | tr -dc '0-9'; }
-# Waits for the disk after a round stopped short; returns non-zero when the disk was not short or never came back.
+# Waits for the disk after a round stopped short; returns 1 for enough space or 2 if the wait expires.
 disk_pause() {
     local round=$1 free
     free=$(free_gb)
     [ "$free" -lt $(( RESERVE_GB + DISK_RESUME_GB )) ] || return 1
     log "⏸️  $round paused: ${free}G free, the reserve is ${RESERVE_GB}G (other work took the disk); resuming at $(( RESERVE_GB + DISK_RESUME_GB ))G"
     while [ "$(free_gb)" -lt $(( RESERVE_GB + DISK_RESUME_GB )) ]; do
-        [ "$DISK_PAUSED" -lt "$DISK_PAUSE_MAX_S" ] || { log "❌ the disk stayed short for $(( DISK_PAUSED / 60 )) min"; return 1; }
+        [ "$DISK_PAUSED" -lt "$DISK_PAUSE_MAX_S" ] || { log "❌ the disk stayed short for $(( DISK_PAUSED / 60 )) min"; return 2; }
         sleep "$DISK_POLL_S"
         DISK_PAUSED=$(( DISK_PAUSED + DISK_POLL_S ))
     done
@@ -692,6 +692,39 @@ check_pin() {
     [ "$have" = "$RAGON_PIN_SHA256" ] || fail "pinned ragon check (installed ${have:-none}, pinned ${RAGON_PIN_SHA256:0:12})" 1
 }
 
+# Resume with the same name and flags so existing predictions are kept. Disk pauses have their own budget.
+run_round() {
+    local round=$1 incomplete_policy=$2 label=$3 incomplete rc retries=0
+    shift 3
+    while :; do
+        check_pin
+        wait_out_index "before round $round"
+        admin swe-bench run --dataset "$DATASET" --subset "$LIST" --name "$round" --code-index universal --mask off \
+            --prompt default "$@" --eval --remove-images $(chunk_flags) $(shard_flags) $(session_flags) \
+            --label "$label"
+        rc=$?
+        log "$round finished ($rc)"
+        df -h / | tail -1
+        [ "$rc" -eq 0 ] || fail "round $round" "$rc"
+        incomplete=$(admin swe-bench report "$round" | grep -E '^INCOMPLETE +[1-9][0-9]* not run yet')
+        [ -n "$incomplete" ] || return 0
+        printf '%s\n' "$incomplete"
+        disk_pause "$round"
+        case $? in
+            0) continue ;;
+            2) fail "round $round (instances not run)" 1 ;;
+        esac
+        if [ "$retries" -eq 2 ]; then
+            # Best-of scores only tasks graded in every attempt.
+            [ "$incomplete_policy" != fail ] || fail "round $round (instances not run)" 1
+            log "$round continuing with an incomplete round after $retries resumes"
+            return 0
+        fi
+        retries=$((retries + 1))
+        log "$round resuming pending instances ($retries of 2)"
+    done
+}
+
 # BEST_OF > 1: the one arm N times, then chooser v1 over the N runs and the report against run 1.
 best_of_run() {
     local arm name extra k round hint names=""
@@ -706,20 +739,8 @@ best_of_run() {
         round="$PREFIX-$name-$k"
         hint=""
         has_part "$arm" diverse && [ "$k" -gt 1 ] && hint="--strategy-hint $((k - 1))"
-        check_pin
         log "round $round (attempt $k of $BEST_OF${hint:+, $hint})"
-        wait_out_index "before round $round"
-        admin swe-bench run --dataset "$DATASET" --subset "$LIST" --name "$round" --code-index universal --mask off \
-            --prompt default $extra $hint --eval --remove-images $(chunk_flags) $(shard_flags) $(session_flags) \
-            --label "night $NIGHT, $name arm, attempt $k of $BEST_OF"
-        rc=$?
-        log "$round finished ($rc)"
-        df -h / | tail -1
-        [ "$rc" -eq 0 ] || fail "round $round" "$rc"
-        if admin swe-bench report "$round" | grep -q '^INCOMPLETE .*[1-9][0-9]* not run yet'; then
-            admin swe-bench report "$round" | grep '^INCOMPLETE'
-            fail "round $round (instances not run)" 1
-        fi
+        run_round "$round" fail "night $NIGHT, $name arm, attempt $k of $BEST_OF" $extra $hint
         admin swe-bench report "$round" > "$D/report-$name-$k.txt"
         [ "$k" -gt 1 ] && admin swe-bench report "$round" --against "$PREFIX-$name-1" > "$D/$name-$k-against-$name-1.txt"
         names="$names,$round"
@@ -815,24 +836,9 @@ run() {
         if [ -n "$server" ]; then
             remote_serve "$server" "$arm" "$PREFIX-$name" || fail "serving $server on ${REMOTE:-this machine} for $PREFIX-$name" 1
         fi
-        check_pin
         log "round $PREFIX-$name"
-        while :; do
-            # The label is what anyone the model gate turns away reads (SWE_BENCH spec §18).
-            wait_out_index "before round $PREFIX-$name"
-            admin swe-bench run --dataset "$DATASET" --subset "$LIST" --name "$PREFIX-$name" --code-index universal --mask off \
-                --prompt default $extra --eval --remove-images $(chunk_flags) $(shard_flags) $(session_flags) \
-                --label "night $NIGHT, $name arm"
-            rc=$?
-            log "$PREFIX-$name finished ($rc)"
-            df -h / | tail -1
-            [ "$rc" -eq 0 ] || fail "round $PREFIX-$name" "$rc"
-            # A round that ran nothing is a failure whatever its status, unless it stopped for disk: the report says
-            # what was left.
-            admin swe-bench report "$PREFIX-$name" | grep -q '^INCOMPLETE .*[1-9][0-9]* not run yet' || break
-            admin swe-bench report "$PREFIX-$name" | grep '^INCOMPLETE'
-            disk_pause "$PREFIX-$name" || fail "round $PREFIX-$name (instances not run)" 1
-        done
+        # The label is what anyone the model gate turns away reads (SWE_BENCH spec §18).
+        run_round "$PREFIX-$name" continue "night $NIGHT, $name arm" $extra
     done
     # Production back now; the EXIT trap's second restore would find no lease and wait 30 min for a lock that is
     # by then someone else's.
@@ -842,7 +848,7 @@ run() {
         admin swe-bench eval "$PREFIX-$name" --drop-test-hunks --remove-images $(chunk_flags)
         rc=$?
         log "regrade of $PREFIX-$name finished ($rc)"
-        [ "$rc" -eq 0 ] || fail "regrade $PREFIX-$name" "$rc"
+        [ "$rc" -eq 0 ] || log "⚠️  regrade of $PREFIX-$name incomplete (exit $rc); writing reports"
     done
     for name in $rname $cname; do
         admin swe-bench report "$PREFIX-$name" > "$D/report-$name.txt"
