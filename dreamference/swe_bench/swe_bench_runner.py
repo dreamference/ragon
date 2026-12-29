@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any, BinaryIO, Final, Optional
 from urllib.parse import urlparse
 
-from dreamference.swe_bench.swe_bench_form import SweBenchForm
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 from dreamference.night_shift.night_shift_host import NightShiftHost
@@ -31,6 +30,7 @@ from dreamference.swe_bench import swe_bench_settings, swe_bench_text
 from dreamference.swe_bench.swe_bench_code_index import ARMS, EXACT_TEXT, SweBenchCodeIndex
 from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
 from dreamference.swe_bench.swe_bench_evaluator import SweBenchEvaluator
+from dreamference.swe_bench.swe_bench_form import SweBenchForm
 from dreamference.swe_bench.swe_bench_gate_hold import SweBenchGateHold
 from dreamference.swe_bench.swe_bench_harness import SweBenchHarness
 from dreamference.swe_bench.swe_bench_hooks import HOOK_SETS, SweBenchHooks

@@ -12,9 +12,9 @@ import sys
 from pathlib import Path
 from typing import Any, Final
 
-from dreamference.swe_bench.swe_bench_form import FORM_KEY, SweBenchForm
 from dreamference.swe_bench import swe_bench_settings
 from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
+from dreamference.swe_bench.swe_bench_form import FORM_KEY, SweBenchForm
 from dreamference.swe_bench.swe_bench_harness import (
     EVAL_RESET,
     HARNESS_LOG_DIR,

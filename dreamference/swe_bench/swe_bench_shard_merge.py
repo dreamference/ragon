@@ -21,9 +21,9 @@ import shutil
 from collections import Counter
 from typing import Any, Final
 
-from dreamference.swe_bench.swe_bench_form import FORM_KEY, UNKNOWN, SweBenchForm
 from dreamference.link_or_copy import is_link, link_or_copy
 from dreamference.swe_bench.swe_bench_evaluator import VARIANTS, SweBenchEvaluator
+from dreamference.swe_bench.swe_bench_form import FORM_KEY, UNKNOWN, SweBenchForm
 from dreamference.swe_bench.swe_bench_gate_hold import GATE_RECORD, SweBenchGateHold
 from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
 from dreamference.swe_bench.swe_bench_runner import RUN_NAME
