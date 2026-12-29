@@ -12,6 +12,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -36,6 +37,7 @@ FORBIDDEN = re.compile(
 
 
 RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
+ON_LINUX = pytest.mark.skipif(sys.platform != "linux", reason="bwrap and /proc are Linux's")
 account = old_account  # the throwaway home and folder of the built-ragon tests
 
 
@@ -45,6 +47,13 @@ def _need_ragon():
         if os.environ.get("RAGON_RELEASE_GATE") == "1":
             pytest.fail(f"no built ragon at {RAGON}")
         pytest.skip(f"no built ragon at {RAGON}")
+
+
+def _nothing_shown(said):
+    """This system lets bwrap give no process space: no proof, and a failure where one is asked for."""
+    if os.environ.get("RAGON_REQUIRE_BUILT") == "1":
+        pytest.fail(f"no process space here, so nothing is shown: {said}")
+    pytest.skip(said.strip())
 
 
 def test_the_mode_has_its_source_files():
@@ -222,6 +231,7 @@ def test_an_offline_tool_server_is_refused_where_bwrap_gives_it_no_process_space
     assert ran.read_text() == "ran\n", "the refused server ran"
 
 
+@ON_LINUX
 @pytest.mark.installed_binary
 @built_here(RAGON)
 def test_an_offline_tool_server_gets_its_variables_and_bwrap_gets_none_of_them(account):
@@ -245,7 +255,7 @@ def test_an_offline_tool_server_gets_its_variables_and_bwrap_gets_none_of_them(a
     if offline.returncode != 0:
         assert "MCP server probe: not started" in offline.stderr, offline.stderr
         assert not ran.exists(), "the refused server ran"
-        return
+        _nothing_shown(offline.stderr)
     value, folder, net, pid = ran.read_text().split()
     assert (value, folder) == ("probe-value-7", str((account / "work").resolve()))
     assert net != str(Path("/proc/self/ns/net").readlink()) and pid != str(
@@ -253,6 +263,7 @@ def test_an_offline_tool_server_gets_its_variables_and_bwrap_gets_none_of_them(a
     )
 
 
+@ON_LINUX
 @pytest.mark.installed_binary
 @built_here(RAGON)
 def test_an_offline_tool_server_does_not_run_where_only_the_check_was_confined(account):
@@ -272,7 +283,10 @@ def test_an_offline_tool_server_does_not_run_where_only_the_check_was_confined(a
 
 
 def _running(word):
-    """The processes of this machine with `word` among their arguments."""
+    """The processes of this machine with `word` among their arguments.
+
+    Only looked at: a word and a number do not show whose process it is, so none is ever signalled.
+    """
     found = []
     for line in Path("/proc").glob("[0-9]*/cmdline"):
         try:
@@ -290,6 +304,61 @@ def _within(seconds, holds):
     return holds()
 
 
+@contextlib.contextmanager
+def _own_group(argv, said, **how):
+    """`argv` as the first of a process group of its own, which writes its errors to the file `said`.
+
+    At the end the whole group is killed. Its number is its first process's, and that one is not waited
+    for before, so the number names this group and no other however long the test took.
+    """
+    with said.open("w") as errors:
+        first = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
+            start_new_session=True, **how,
+        )  # fmt: skip
+    try:
+        yield first
+    finally:
+        with contextlib.suppress(
+            ProcessLookupError, PermissionError
+        ):  # macOS: only a dead one left
+            os.killpg(first.pid, signal.SIGKILL)
+        first.wait()
+
+
+def _has_ended(first):
+    """Whether it has, without taking its number away from it (`Popen.poll` would)."""
+    return os.waitid(os.P_PID, first.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+
+@ON_LINUX
+def test_the_clean_up_ends_what_the_session_left_and_no_other_process(tmp_path):
+    nap = f"314.{os.getpid()}"
+    with _own_group(["sleep", nap], tmp_path / "stranger") as stranger:
+        script = f"sleep {nap} & exit 0"
+        with _own_group(["/bin/sh", "-c", script], tmp_path / "said") as session:
+            assert _within(10, lambda: _has_ended(session) and len(_running(nap)) == 2)
+        assert _within(10, lambda: _running(nap) == [stranger.pid]), _running(nap)
+        assert not _has_ended(stranger), "a process that the session did not start was killed"
+
+
+@pytest.mark.installed_binary
+@built_here(RAGON)
+def test_an_offline_tool_server_is_refused_where_there_is_no_bwrap(account):
+    """What every system does without bwrap, and so every Mac."""
+    _need_ragon()
+    ran, tools = account / "ran", account / "tools"
+    tools.mkdir()
+    server = {"command": "/bin/sh", "args": ["-c", f"echo ran >> '{ran}'"]}
+    compat, start = _approved_server(account, server)
+    offline = compat(*start, "--offline", path=str(tools))
+    assert offline.returncode == 1, offline.stdout + offline.stderr
+    assert "MCP server probe: not started" in offline.stderr, offline.stderr
+    assert "bwrap, which is not installed" in offline.stderr, offline.stderr
+    assert not ran.exists(), "the refused server ran"
+
+
+@ON_LINUX
 @pytest.mark.installed_binary
 @built_here(RAGON)
 def test_an_offline_tool_server_sees_no_host_process_and_leaves_none_when_its_session_is_killed(
@@ -297,7 +366,7 @@ def test_an_offline_tool_server_sees_no_host_process_and_leaves_none_when_its_se
 ):
     """The session is killed outright; the server and what it started in the background both end."""
     _need_ragon()
-    seen = account / "seen"
+    seen, errors = account / "seen", account / "errors"
     # Sleep lengths no other process has: the server's own, its child's and one outside.
     own, child, host = (f"{length}.{os.getpid()}" for length in (311, 312, 313))
     listing = "for each in /proc/[0-9]*; do tr '\\0' ' ' < $each/cmdline; echo; done"
@@ -307,39 +376,22 @@ def test_an_offline_tool_server_sees_no_host_process_and_leaves_none_when_its_se
     _, start = _approved_server(account, {"command": "/bin/sh", "args": ["-c", script]})
     home = str(account / "home")
     env = {"PATH": "/usr/bin:/bin", "HOME": home, "CODEX_HOME": home}
-    outside = subprocess.Popen(["sleep", host])
-    session = subprocess.Popen(
-        ["/bin/sh", "-c", '"$@" & wait', "session", RAGON, "compat", *start, "--offline"],
-        cwd=account / "work", env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE, text=True,
-    )  # fmt: skip
-    try:
-        if (
-            not _within(20, lambda: seen.exists() or session.poll() is not None)
-            or not seen.exists()
-        ):
-            session.kill()
-            said = session.communicate()[1]
+    argv = ["/bin/sh", "-c", '"$@" & wait', "session", RAGON, "compat", *start, "--offline"]
+    with (
+        _own_group(["sleep", host], account / "outside"),
+        _own_group(argv, errors, cwd=account / "work", env=env) as session,
+    ):
+        _within(20, lambda: seen.exists() or _has_ended(session))
+        if not seen.exists():
+            said = errors.read_text(encoding="utf-8")
             assert "MCP server probe: not started" in said and "--unshare-pid" in said, said
             assert not _running(own) and not _running(child), "the refused server ran"
-            if os.environ.get("RAGON_REQUIRE_BUILT") == "1":
-                pytest.fail(f"no process space here, so nothing is shown: {said}")
-            pytest.skip(said.strip())
+            _nothing_shown(said)
         assert _within(10, lambda: _running(own) and _running(child)), (
             "the server and its child run"
         )
         assert host not in seen.read_text(), "the server sees the processes of the host"
         session.kill()
-        session.wait()
         assert _within(10, lambda: not _running(own) and not _running(child)), (
             "the session was killed and its server or the server's child still runs"
         )
-    finally:
-        outside.kill()
-        outside.wait()
-        if session.poll() is None:
-            session.kill()
-            session.wait()
-        for left in _running(own) + _running(child):
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(left, signal.SIGKILL)
