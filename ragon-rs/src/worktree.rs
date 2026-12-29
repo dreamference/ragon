@@ -35,7 +35,8 @@ use std::path::PathBuf;
 use std::process::Output;
 use std::process::Stdio;
 
-use ragon_safegit::nested::nested_repository;
+use ragon_safegit::nested::nested_repositories;
+use ragon_safegit::nested::repositories_left_by;
 use serde_json::Value;
 use serde_json::json;
 
@@ -256,10 +257,11 @@ pub fn prepare(args: Vec<OsString>, user_args: Vec<String>, codex_home: &Path, n
     if !new_interactive {
         return prepared;
     }
-    let kept = prune(codex_home, session_dir);
+    let (changed, held) = clean_up(codex_home, session_dir);
+    let kept = || kept_line(changed).into_iter().chain(held.iter().cloned());
     let (mode, _) = mode_now(codex_home);
     if mode == Mode::Local || prepared.user_args.iter().any(|arg| matches!(arg.as_str(), "--worktree" | "--ignore-user-config")) {
-        prepared.lines.extend(kept_line(kept));
+        prepared.lines.extend(kept());
         return prepared;
     }
     if let Some(session) = session_at(codex_home, session_dir) {
@@ -281,7 +283,7 @@ pub fn prepare(args: Vec<OsString>, user_args: Vec<String>, codex_home: &Path, n
             if dirty {
                 prepared.lines.push(format!("Your uncommitted changes in {} are not in the worktree.", session.source.display()));
             }
-            prepared.lines.extend(kept_line(kept));
+            prepared.lines.extend(kept());
             let text = cwd.to_string_lossy().into_owned();
             prepared.args = with_cd(std::mem::take(&mut prepared.args).into_iter(), |arg| arg.to_str().map(str::to_string), OsString::from, &text);
             prepared.user_args = with_cd(std::mem::take(&mut prepared.user_args).into_iter(), |arg| Some(arg.clone()), |arg| arg, &text);
@@ -372,43 +374,88 @@ fn create(codex_home: &Path, dir: &Path) -> Result<(Session, PathBuf, bool), Str
 }
 
 /// Removes the worktrees of finished sessions that hold nothing: no change since their base (or
-/// since what was applied). Returns how many of `dir`'s repository are kept with changes.
-pub fn prune(codex_home: &Path, dir: &Path) -> usize {
+/// since what was applied) and no other repository. Of `dir`'s repository, answers how many are kept
+/// with changes, and what to say of those that only another repository keeps.
+fn clean_up(codex_home: &Path, dir: &Path) -> (usize, Vec<String>) {
     let here = git_text(dir, &["rev-parse", "--show-toplevel"]).map(|top| canonical(Path::new(&top)));
-    let mut kept = 0;
+    let (mut changed, mut held) = (0, Vec::new());
     for session in sessions(codex_home) {
         if session.in_use_elsewhere() || session.pid == std::process::id() {
             continue;
         }
-        if !session.checkout.is_dir() {
-            remove(&session);
+        let ours = here.as_deref() == Some(session.source.as_path());
+        if session.checkout.is_dir() && has_changes(&session) {
+            changed += usize::from(ours);
             continue;
         }
-        if holds_nothing(&session) {
-            remove(&session);
-        } else if here.as_deref() == Some(session.source.as_path()) {
-            kept += 1;
+        match held_by(&session) {
+            None => remove(&session),
+            Some(held_by) if ours => {
+                held.push(format!("Worktree session {} is kept: {}", session.id, held_by.reason));
+                held.extend(held_by.steps);
+            }
+            Some(_) => {}
         }
     }
-    kept
+    (changed, held)
 }
 
-/// Whether everything in the checkout is its base or what was last applied, and no other repository
-/// is in it: git does not show the work in one that it ignores, or in a submodule.
-fn holds_nothing(session: &Session) -> bool {
-    let Ok(tree) = current_tree(&session.checkout) else { return false };
+/// Whether something in the checkout is neither its base nor what was last applied, or cannot be read.
+fn has_changes(session: &Session) -> bool {
+    let Ok(tree) = current_tree(&session.checkout) else { return true };
     let base_tree = git_text(&session.checkout, &["rev-parse", &format!("{}^{{tree}}", session.base)]);
-    (base_tree.as_deref() == Some(tree.as_str()) || session.applied.as_deref() == Some(tree.as_str()))
-        && matches!(nested_repository(&session.checkout, &tree), Ok(None))
+    base_tree.as_deref() != Some(tree.as_str()) && session.applied.as_deref() != Some(tree.as_str())
 }
 
-/// Removes a session's worktree, its branch and its folder.
-fn remove(session: &Session) {
-    if session.checkout.is_dir() {
-        let _ = git(&session.source, &["worktree", "remove", "--force", &session.checkout.to_string_lossy()], None);
+/// Why a session's worktree cannot be removed, and what the user does about it.
+struct HeldBy {
+    reason: String,
+    steps: Vec<String>,
+}
+
+/// The other git repositories that would go with a session's worktree: git does not show the work in
+/// one that it ignores, or in a submodule, and a snapshot holds one only as a commit id. Without the
+/// worktree's folder its git data can still have the commits of its submodules.
+fn held_by(session: &Session) -> Option<HeldBy> {
+    let found = if session.checkout.is_dir() {
+        nested_repositories(&session.checkout, current_tree(&session.checkout).as_deref().unwrap_or("HEAD"))
+    } else if session.source.exists() {
+        repositories_left_by(&session.source, &session.checkout)
     } else {
-        let _ = git(&session.source, &["worktree", "prune"], None);
+        // The repository is gone too: only the session's own folder is left to remove.
+        return None;
+    };
+    let last = format!("Then: ragon worktree discard {}", session.id);
+    let places = match found {
+        Ok(places) => places,
+        Err(err) => {
+            return Some(HeldBy {
+                reason: format!("could not look for other git repositories in session {} ({err}).", session.id),
+                steps: vec!["Repair what the message in brackets names.".to_string(), last],
+            });
+        }
+    };
+    let (name, _) = places.first()?;
+    let reason = format!("{name} is a git repository of its own in session {}, and a snapshot cannot keep its files and commits.", session.id);
+    let mut steps = vec!["Move each of these elsewhere, or delete it if you do not need it:".to_string()];
+    for (name, place) in &places {
+        // A name that is not UTF-8 is written with its bytes.
+        let path = place.to_str().map_or_else(|| format!("{place:?}"), str::to_string);
+        let commits = if place.starts_with(&session.checkout) {
+            String::new()
+        } else {
+            format!("  (the commits of the submodule {name}: git clone this folder to read them)")
+        };
+        steps.push(format!("  {path}{commits}"));
     }
+    steps.push(last);
+    Some(HeldBy { reason, steps })
+}
+
+/// Removes a session's worktree, its branch and its folder. Not with `git worktree prune`, which is for
+/// the whole repository: it drops the git data of every worktree whose folder is gone.
+fn remove(session: &Session) {
+    let _ = git(&session.source, &["worktree", "remove", "--force", &session.checkout.to_string_lossy()], None);
     let _ = git(&session.source, &["branch", "-D", &session.branch], None);
     let _ = std::fs::remove_dir_all(&session.home);
 }
@@ -608,7 +655,7 @@ fn list(codex_home: &Path, cwd: &Path) -> Vec<String> {
     if found.is_empty() {
         return vec!["No worktree sessions for this repository.".to_string()];
     }
-    let mut lines = Vec::new();
+    let (mut lines, mut any_held) = (Vec::new(), false);
     for session in found {
         let state = if session.in_use_elsewhere() { "running" } else { "finished" };
         let pending = match pending(&session) {
@@ -618,8 +665,13 @@ fn list(codex_home: &Path, cwd: &Path) -> Vec<String> {
         };
         lines.push(format!("{}  {}  {state}, {pending}", session.id, session.branch));
         lines.push(format!("    {}", session.checkout.display()));
+        if let Some(held_by) = held_by(&session) {
+            any_held = true;
+            lines.push(format!("    cannot be discarded: {}", held_by.reason));
+        }
     }
-    lines.push("ragon worktree apply <id> brings one's changes here; ragon worktree discard <id> removes it.".to_string());
+    let unless = if any_held { ", or says what to do first" } else { "" };
+    lines.push(format!("ragon worktree apply <id> brings one's changes here; ragon worktree discard <id> removes it{unless}."));
     lines
 }
 
@@ -707,22 +759,10 @@ fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
     if !in_session && session.in_use_elsewhere() {
         return (vec![format!("Session {} is still running (pid {}): discard it from that session, with /worktree discard.", session.id, session.pid)], 1);
     }
-    // Before anything is written: a snapshot holds another repository only as a commit id.
-    if !in_session && session.checkout.is_dir() {
-        let tree = current_tree(&session.checkout);
-        match nested_repository(&session.checkout, tree.as_deref().unwrap_or("HEAD")) {
-            Ok(None) => {}
-            Ok(Some((folder, place))) => {
-                return (
-                    vec![format!(
-                        "Not discarded: {folder} is a git repository of its own, and a snapshot cannot keep its files and commits. Move {} elsewhere, or delete it, then discard the session again.",
-                        place.display()
-                    )],
-                    1,
-                );
-            }
-            Err(err) => return (vec![format!("Not discarded: could not look for other git repositories in {} ({err}).", session.checkout.display())], 1),
-        }
+    let in_place = in_session && session.checkout.is_dir();
+    // Before anything is written.
+    if !in_place && let Some(held_by) = held_by(session) {
+        return (std::iter::once(format!("Not discarded: {}", held_by.reason)).chain(held_by.steps).collect(), 1);
     }
     let mut lines = Vec::new();
     if session.checkout.is_dir() {
@@ -732,13 +772,21 @@ fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
             Err(err) => return (vec![format!("Not discarded: {err}.")], 1),
         }
     }
-    if in_session && session.checkout.is_dir() {
+    if in_place {
         let reset = git(&session.checkout, &["reset", "-q", "--hard", &session.base], None).is_some_and(|output| output.status.success());
         let cleaned = git(&session.checkout, &["clean", "-fdq"], None).is_some_and(|output| output.status.success());
         if !(reset && cleaned) {
             return (vec![format!("Could not reset {} to {}.", session.checkout.display(), short(&session.base))], 1);
         }
-        lines.insert(0, format!("Discarded: {} is back at {}. Quit and start ragon again; the empty worktree and branch {} are removed then.", session.checkout.display(), short(&session.base), session.branch));
+        let back = format!("Discarded: {} is back at {}.", session.checkout.display(), short(&session.base));
+        match held_by(session) {
+            None => lines.insert(0, format!("{back} Quit and start ragon again; the empty worktree and branch {} are removed then.", session.branch)),
+            Some(held_by) => {
+                lines.insert(0, format!("{back} The worktree and branch {} stay: {}", session.branch, held_by.reason));
+                lines.push("To remove them, quit ragon first.".to_string());
+                lines.extend(held_by.steps);
+            }
+        }
     } else {
         remove(session);
         lines.insert(0, format!("Discarded session {}: its worktree and branch {} are removed.", session.id, session.branch));
@@ -820,6 +868,12 @@ mod tests {
         assert_eq!(plain(PathBuf::from(r"\\?\C:\Users\a\repo")), PathBuf::from(r"C:\Users\a\repo"));
         assert_eq!(plain(PathBuf::from(r"\\?\UNC\server\share")), PathBuf::from(r"\\?\UNC\server\share"));
         assert_eq!(plain(PathBuf::from("/home/a/repo")), PathBuf::from("/home/a/repo"));
+    }
+
+    /// How many sessions the clean-up at a start keeps, for whatever reason.
+    fn prune(codex_home: &Path, dir: &Path) -> usize {
+        let (changed, held) = clean_up(codex_home, dir);
+        changed + held.iter().filter(|line| line.starts_with("Worktree session ")).count()
     }
 
     struct Fixture {
