@@ -65,13 +65,14 @@ assert.strictEqual(hrefsPriv.length, 20);
 
 function runFixture({ pathname = "/", search = "", hash = "", languages = ["en-US"], storage = {}, blockStorage = false, hrefs = hrefsRoot }) {
   const replaced = [];
+  let focusedHref = null;
   const makeLink = (href) => {
     const handlers = {};
     return {
       getAttribute: (k) => (k === "href" ? href : null),
       addEventListener: (ev, fn) => { handlers[ev] = fn; },
       click: () => { if (handlers.click) handlers.click({ preventDefault() {} }); },
-      focus() {},
+      focus() { focusedHref = href; },
     };
   };
   const links = hrefs.map(makeLink);
@@ -120,7 +121,10 @@ function runFixture({ pathname = "/", search = "", hash = "", languages = ["en-U
     clearTimeout() {},
   });
   vm.runInContext(code, ctx);
-  return { replaced, links, menu, summary, menuHandlers, getSelected: () => selectedText };
+  return {
+    replaced, links, menu, summary, menuHandlers,
+    getFocusedHref: () => focusedHref,
+  };
 }
 
 (async () => {
@@ -171,6 +175,7 @@ function runFixture({ pathname = "/", search = "", hash = "", languages = ["en-U
   blocked.menuHandlers.keydown({ key: "ArrowDown", target: blocked.summary, preventDefault() {} });
   assert.deepStrictEqual(blocked.replaced, []);
   assert.strictEqual(blocked.menu.open, true);
+  assert.strictEqual(blocked.getFocusedHref(), hrefsRoot[0]);
   assert.deepStrictEqual(
     runFixture({ pathname: "/", search: "?q=1", hash: "#fit", languages: ["ja-JP"], blockStorage: "methods" }).replaced,
     ["/ja/?q=1#fit"]
