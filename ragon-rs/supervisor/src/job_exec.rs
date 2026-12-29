@@ -244,6 +244,8 @@ enum Ended {
     Exited(i32),
     /// The runner asked the job to stop; the text is its note.
     Stopped(String),
+    /// [`Ended::Stopped`] before the command was started.
+    NotStarted(String),
 }
 
 fn exit_code(status: ExitStatus) -> i32 {
@@ -313,7 +315,7 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
         });
     }
     if let Err(note) = before_a_command(network, stop_file) {
-        return Ended::Stopped(note);
+        return Ended::NotStarted(note);
     }
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -532,15 +534,21 @@ pub fn execute(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) 
         }
     };
     let cut = record.get("airgapped").and_then(Value::as_str) == Some("on");
-    let code = steps(&mut record, &repo, &tree, &log, &stop_file, sandbox, (!cut).then_some(permit));
-    if !jobs::result_unsaved(&record) {
+    let code = steps(store, &mut record, &repo, &tree, &log, &stop_file, sandbox, (!cut).then_some(permit));
+    if store.read(id).is_some_and(|r| jobs::status_of(&r) == "cancelled") {
+        record.set("result_unsaved", Value::Null);
+    }
+    if jobs::result_unsaved(&record) {
+        jobs::note_kept_tree(&mut record, &tree);
+    } else {
         remove_tree(&repo, &tree);
     }
     finish(store, id, &mut record, code, started);
     code
 }
 
-fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &Path, sandbox: &Sandbox, mut network: Network) -> i32 {
+#[allow(clippy::too_many_arguments)]
+fn steps(store: &Store, record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &Path, sandbox: &Sandbox, mut network: Network) -> i32 {
     let id = jobs::id_of(record).to_string();
     let commit_sha = record.get("commit").and_then(Value::as_str).unwrap_or_default().to_string();
     let added = git(&["--git-dir", &path_str(repo), "worktree", "add", "--detach", &path_str(tree), &commit_sha]);
@@ -582,14 +590,11 @@ fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &P
     } else {
         None
     };
-    let mut run_step = |label: &str, argv: Vec<String>| -> Result<i32, String> {
+    let mut run_step = |label: &str, argv: Vec<String>| {
         if !label.is_empty() {
             let _ = writeln!(&*log, "\n--- {label}");
         }
-        match run(&sandbox.wrap(tree, &argv), tree, job_tmp.as_deref(), log, &id, stop_file, &mut network) {
-            Ended::Exited(code) => Ok(code),
-            Ended::Stopped(note) => Err(note),
-        }
+        run(&sandbox.wrap(tree, &argv), tree, job_tmp.as_deref(), log, &id, stop_file, &mut network)
     };
     let script = |name: &str, command: &str| {
         shell(command, &stop_file.with_file_name(name)).map_err(|e| format!("cannot write the {name} script: {e}"))
@@ -603,13 +608,13 @@ fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &P
             }
         };
         match run_step(&format!("setup: {setup}"), argv) {
-            Ok(0) => {}
-            Ok(code) => {
+            Ended::Exited(0) => {}
+            Ended::Exited(code) => {
                 record.set("setup_exit_code", Value::num(code));
                 record.set("note", Value::str(format!("the setup command failed (exit {code})")));
                 return code;
             }
-            Err(note) => return stopped(record, note),
+            Ended::Stopped(note) | Ended::NotStarted(note) => return stopped(record, note),
         }
     }
     let command: Vec<String> = record
@@ -617,9 +622,20 @@ fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &P
         .and_then(Value::as_array)
         .map(|c| c.iter().filter_map(Value::as_str).map(String::from).collect())
         .unwrap_or_default();
+    // On disk before the command starts: this process can be killed at any time from here on.
+    record.set("result_unsaved", Value::Bool(true));
+    if let Err(e) = store.update(&id, |r| r.set("result_unsaved", Value::Bool(true))) {
+        record.set("result_unsaved", Value::Null);
+        record.set("note", Value::str(format!("cannot write the job's record: {e}")));
+        return 1;
+    }
     let mut code = match run_step("", command) {
-        Ok(code) => code,
-        Err(note) => return stopped(record, note),
+        Ended::Exited(code) => code,
+        Ended::Stopped(note) => return stopped(record, note),
+        Ended::NotStarted(note) => {
+            record.set("result_unsaved", Value::Null);
+            return stopped(record, note);
+        }
     };
     record.set("exit_code", Value::num(code));
     if code == 0
@@ -633,21 +649,21 @@ fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &P
             }
         };
         match run_step(&format!("test: {test}"), argv) {
-            Ok(test_code) => {
+            Ended::Exited(test_code) => {
                 record.set("test_exit_code", Value::num(test_code));
                 code = test_code;
             }
-            Err(note) => return stopped(record, note),
+            Ended::Stopped(note) | Ended::NotStarted(note) => return stopped(record, note),
         }
     }
     match commit(record, tree, &admin) {
         Ok(branch) => {
             record.set("branch", Value::opt_str(branch));
+            record.set("result_unsaved", Value::Null);
             code
         }
         Err(why) => {
-            record.set("result_unsaved", Value::Bool(true));
-            record.set("note", Value::str(format!("{why}; the job's files are kept on the node in {}", path_str(tree))));
+            record.set("note", Value::str(why));
             if code == 0 { 1 } else { code }
         }
     }
@@ -916,12 +932,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[test]
-    fn unsaved_result_survives_runner_cleanup() {
-        use crate::job_runner::{InProcessSpawner, Runner};
-
-        let root = std::env::temp_dir().join(format!("rsj-unsaved-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    /// A jobs folder in `root` with the job `id` queued: its command writes `result.txt`.
+    fn queued_job(root: &Path, id: &str, step: &str) -> Store {
+        let _ = std::fs::remove_dir_all(root);
         let work = root.join("work");
         let store = Store::new(root.join("jobs"));
         let repo = store.repo_path("demo").unwrap();
@@ -937,10 +950,32 @@ mod tests {
             "commit", "-q", "--allow-empty", "-m", "fixture"]);
         let commit = checked(&["-C", &work, "rev-parse", "HEAD"]);
         checked(&["clone", "-q", "--bare", &work, &path_str(&repo)]);
-        let id = "20261227-0000-001";
         let request = crate::json::parse(&format!(r#"{{"id":"{id}","repo":"demo","commit":"{commit}",
-            "setup":"git init -q sub","command":["git","config","--file","result.txt","result.value","saved"],"memory":"1G","airgapped":"off"}}"#)).unwrap();
+            {step},"command":["git","config","--file","result.txt","result.value","saved"],"memory":"1G","airgapped":"off"}}"#)).unwrap();
         store.submit(&request, &Default::default(), &now()).unwrap();
+        store
+    }
+
+    /// The job ended failed, says where its files are, and keeps them until the ordinary expiry.
+    fn assert_result_kept(store: &Store, id: &str, why: &str) {
+        let record = store.read(id).unwrap();
+        assert_eq!(record.get("exit_code").and_then(Value::as_u64), Some(0), "{record:?}");
+        assert_eq!(jobs::status_of(&record), "failed", "{record:?}");
+        let note = record.get("note").and_then(Value::as_str).unwrap();
+        assert!(note.contains(why), "{note}");
+        let tree = store.job_dir(id).unwrap().join(TREE_DIR);
+        assert!(std::fs::read_to_string(tree.join("result.txt")).is_ok_and(|text| text.contains("saved")), "{record:?}");
+        assert_eq!(note.matches(&path_str(&tree)).count(), 1, "{note}");
+        assert!(!store.mark_fetched(id, &now()).unwrap());
+    }
+
+    #[test]
+    fn unsaved_result_survives_runner_cleanup() {
+        use crate::job_runner::{InProcessSpawner, Runner};
+
+        let root = std::env::temp_dir().join(format!("rsj-unsaved-{}", std::process::id()));
+        let id = "20261227-0000-001";
+        let store = queued_job(&root, id, r#""setup":"git init -q sub""#);
         let spawner = InProcessSpawner {
             store: store.clone(),
             sandbox: Sandbox::None,
@@ -965,6 +1000,54 @@ mod tests {
         assert_ne!(result_code(&record), 0);
         assert!(!store.mark_fetched(id, &now()).unwrap());
         assert_eq!(crate::job_cli::list_entry(&record).get("result_unsaved"), Some(&Value::Bool(true)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The command has written its result when the script of the test cannot be made. A process of its
+    /// own runs the job, because on Unix that takes a `PATH` without bash.
+    #[test]
+    fn a_test_script_that_cannot_be_written_keeps_the_result() {
+        const ROOT: &str = "RSJ_TEST_SCRIPT_ROOT";
+        let id = "20261228-0000-001";
+        if let Some(root) = std::env::var_os(ROOT) {
+            let store = Store::new(Path::new(&root).join("jobs"));
+            execute(&store, id, &Sandbox::None, &mut Permit::new(Some(Box::new(|| Ok(false)))));
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("rsj-test-script-{}", std::process::id()));
+        let store = queued_job(&root, id, r#""test":"exit 0""#);
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["job_exec::tests::a_test_script_that_cannot_be_written_keeps_the_result", "--exact"]).env(ROOT, &root);
+        #[cfg(windows)]
+        std::fs::create_dir_all(store.job_dir(id).unwrap().join("test.cmd")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let bin = root.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let git = ragon_safegit::programs::find("git").unwrap();
+            std::fs::write(bin.join("git"), format!("#!/bin/sh\nexec '{}' \"$@\"\n", git.display())).unwrap();
+            std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            child.env("PATH", &bin);
+        }
+        let out = child.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_result_kept(&store, id, "cannot write the test.cmd script");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The command has written its result when the node is set airgapped beside the test.
+    #[test]
+    fn a_stopped_test_keeps_the_result() {
+        let root = std::env::temp_dir().join(format!("rsj-stopped-test-{}", std::process::id()));
+        let id = "20261228-0000-002";
+        let wait = if cfg!(windows) { "ping -n 600 127.0.0.1" } else { "sleep 600" };
+        let store = queued_job(&root, id, &format!(r#""test":"{wait}""#));
+        let log = store.job_dir(id).unwrap().join(OUTPUT_LOG);
+        let level = move || Ok(std::fs::read_to_string(&log).is_ok_and(|text| text.contains("--- test:")));
+        let code = execute(&store, id, &Sandbox::None, &mut Permit::new(Some(Box::new(level))));
+        assert_ne!(code, 0);
+        assert_result_kept(&store, id, &job_service::stopped_airgapped());
         std::fs::remove_dir_all(root).unwrap();
     }
 

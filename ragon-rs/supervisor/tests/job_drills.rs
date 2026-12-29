@@ -391,6 +391,8 @@ fn the_time_limit_stops_the_job_then_kills_what_does_not_stop() {
     assert_eq!(text(&rec, "status"), "failed", "{}", rec.to_json());
     assert_eq!(text(&rec, "stop_reason"), "time limit");
     assert!(text(&rec, "note").contains("time limit (2s)"), "{}", rec.to_json());
+    let kept = jobs.join(&soft).join("tree");
+    assert!(kept.is_dir() && text(&rec, "note").contains(kept.to_str().unwrap()), "{}", rec.to_json());
     assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(2) + EXEC_GRACE, "stopped after {took:?}");
 
     // A job process that ignores the stop file is killed whole after the grace.
@@ -423,6 +425,29 @@ fn the_time_limit_stops_the_job_then_kills_what_does_not_stop() {
     assert!(text(&rec, "note").contains("time limit (2s)"), "{}", rec.to_json());
     assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(2) + EXEC_GRACE, "stopped after {took:?}");
     assert!(!jobs.join(&nested).join("tree").exists(), "the worktree was left behind");
+    let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+}
+
+/// The job's process is killed while the test runs, after the command wrote its result.
+#[test]
+fn a_service_stop_keeps_what_the_command_wrote() {
+    let (jobs, commit) = jobs_dir("service-stop");
+    let test = format!("{} sleep 600000", quote(STANDIN));
+    let id = submit(&jobs, &request(&commit, &[STANDIN, "write", "out.txt", "hello"], &[("test", &test)]));
+    let mut runner = exec_runner(&jobs);
+    let log = jobs.join(&id).join("output.log");
+    drive(&mut runner, 60, "the test to start", |_| std::fs::read_to_string(&log).is_ok_and(|text| text.contains("--- test:")));
+    // While it runs, nothing is reported as lost.
+    let listed = ragon_supervisor::job_cli::list_entry(&record(&jobs, &id));
+    assert_ne!(listed.get("result_unsaved"), Some(&Value::Bool(true)));
+    runner.shutdown();
+    let rec = record(&jobs, &id);
+    let tree = jobs.join(&id).join("tree");
+    assert_eq!(text(&rec, "status"), "failed", "{}", rec.to_json());
+    assert_eq!(std::fs::read_to_string(tree.join("out.txt")).ok().as_deref().map(str::trim), Some("hello"), "{}", rec.to_json());
+    let note = text(&rec, "note");
+    assert!(note.contains("the node's service stopped") && note.contains(tree.to_str().unwrap()), "{note}");
+    assert_eq!(job_cmd(&jobs, &["fetched", &id], None).status.code(), Some(1));
     let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
 }
 

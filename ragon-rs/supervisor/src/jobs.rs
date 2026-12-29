@@ -295,8 +295,20 @@ pub fn status_of(record: &Value) -> &str {
     record.get("status").and_then(Value::as_str).unwrap_or("")
 }
 
+/// Set from the start of the job's command until its result is committed, so that a job that ends in
+/// between, however it ends, keeps its tree. Only a cancelled job loses it.
 pub fn result_unsaved(record: &Value) -> bool {
     record.get("result_unsaved") == Some(&Value::Bool(true))
+}
+
+/// Says in the note of a job with an unsaved result that its files are kept in `tree`.
+pub fn note_kept_tree(record: &mut Value, tree: &Path) {
+    let place = tree.display().to_string();
+    let note = record.get("note").and_then(Value::as_str).unwrap_or("the result was not saved");
+    if result_unsaved(record) && !note.contains(&place) {
+        let note = format!("{note}; the job's files are kept on the node in {place}");
+        record.set("note", Value::str(note));
+    }
 }
 
 pub fn lane_of(record: &Value) -> &str {
@@ -607,6 +619,9 @@ impl Store {
                     record.set("status", Value::str("failed"));
                     record.set("finished", Value::str(now));
                     record.set("note", Value::str(note));
+                    if let Ok(dir) = self.job_dir(&id) {
+                        note_kept_tree(record, &dir.join(TREE_DIR));
+                    }
                     settled.push(id.clone());
                 }
             });
