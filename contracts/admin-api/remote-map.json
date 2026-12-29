@@ -349,6 +349,7 @@
       "dreamference/node/node_api_fallback.py": "writes the audit line of an SSH fallback; runs no ssh",
    "dreamference/hardware/support_bundle.py": "names the .ssh folder; runs no ssh",
    "dreamference/node/fleet_askpass.py": "bootstrap: the password prompt of node provision",
+   "dreamference/node/fleet_probe.py": "builds the shell lines node provision reads a target with; runs no ssh",
    "dreamference/node/fleet_session.py": "bootstrap: node add and node provision, before the target has an API",
       "dreamference/node/node_push_session.py": "bootstrap: node push deploys and pairs a secondary, before the target has an API",
    "dreamference/node/node_model_probe.py": "reads the pairing's ssh settings and pins to trust the info answer; follows the info row",

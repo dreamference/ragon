@@ -17,6 +17,8 @@ from typing import Any
 from ask_conformance_staging import SECOND, NotStagedError, write_member_record
 
 from dreamference.admin.backups import AdminBackups
+from dreamference.forge.forge_app_ini import WORK_DIR
+from dreamference.forge.forge_container import DATA_MOUNT_FORMAT
 
 FORGE_OFF = "forge_off"
 FORGE_ON = "forge_on"
@@ -50,9 +52,10 @@ NO_MODELS_CONTROL = (
 )
 
 FORGE_TABLE = "[forge]"
-# The forge is running when its container is (ForgeContainer.running, `docker inspect` of this name)
-# and the node has a role in it (state.json): row 45 ("Forge already running") needs both, so the
-# rig starts a stand-in container of that name from an image the node's docker already has.
+# The forge is running when its container is, on this node's own data folder (ForgeContainer.running,
+# `docker inspect` of this name), and the node has a role in it (state.json): row 45 ("Forge already
+# running") needs both, so the rig starts a stand-in container of that name, with that folder, from
+# an image the node's docker already has.
 FORGE_CONTAINER = "ragon-forge"
 STAND_INS = ("busybox", "alpine")
 FORGE_ROLE = "record"
@@ -173,10 +176,15 @@ def _docker(*argv: str) -> subprocess.CompletedProcess:
         return subprocess.CompletedProcess(argv, 127, "", str(error))
 
 
-def forge_container_running() -> bool:
-    """What ForgeContainer.running asks docker."""
-    found = _docker("inspect", "-f", "{{.State.Running}}", FORGE_CONTAINER)
-    return found.returncode == 0 and found.stdout.strip() == "true"
+def _forge_data(home: Path) -> Path:
+    """The node's forge data folder (ForgeSettings.data_dir)."""
+    return Path(home) / ".local" / "share" / "dreamference" / "forge" / "data"
+
+
+def forge_container_running(home: Path) -> bool:
+    """What ForgeContainer.running asks docker: it runs, and on this node's own data folder."""
+    found = _docker("inspect", "-f", "{{.State.Running}} " + DATA_MOUNT_FORMAT, FORGE_CONTAINER)
+    return found.returncode == 0 and found.stdout.strip() == f"true {_forge_data(home)}"
 
 
 def _forge_state(home: Path, role: str) -> None:
@@ -219,21 +227,26 @@ def _forge_running(home: Path, wanted: bool) -> None:
             _docker("rm", "-f", FORGE_CONTAINER)
         return
     _forge_state(home, FORGE_ROLE)
-    if forge_container_running():
+    if forge_container_running(home):
         return
     if ours is False:
         raise NotStagedError(
-            f"a stopped container named {FORGE_CONTAINER} is not the rig's: left alone"
+            f"a container named {FORGE_CONTAINER}, stopped or of another account, "
+            "is not the rig's: left alone"
         )
     if ours:
         _docker("rm", "-f", FORGE_CONTAINER)
     image = _image()
     if image is None:
         raise NotStagedError(NO_DOCKER)
+    data = _forge_data(home)
+    # Docker would make a missing folder as root.
+    data.mkdir(parents=True, exist_ok=True)
     started = _docker(
-        "run", "-d", "--name", FORGE_CONTAINER, "--label", f"{LABEL}=1", image, "sleep", "86400"
+        *("run", "-d", "--name", FORGE_CONTAINER, "--label", f"{LABEL}=1"),
+        *("-v", f"{data}:{WORK_DIR}", image, "sleep", "86400"),
     )
-    if started.returncode != 0 or not forge_container_running():
+    if started.returncode != 0 or not forge_container_running(home):
         raise NotStagedError(f"{NO_DOCKER}: {started.stderr.strip()[:120]}")
 
 

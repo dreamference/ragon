@@ -794,7 +794,7 @@ def test_production_allowance_and_status_with_external_services_faked(monkeypatc
     # Status is the Linux container report; macOS reports launchd daemons (test_mac_sidecars.py).
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(forge.ForgeSettings, "role", lambda: "primary")
-    monkeypatch.setattr(forge.ForgeContainer, "running", lambda: running)
+    monkeypatch.setattr(forge.ForgeContainer, "host_running", lambda: running)
     monkeypatch.setattr(speech_sidecar.SpeechSidecar, "state", lambda: "running" if running else "")
     monkeypatch.setattr(SidecarNetwork, "network_mode", lambda _: "sidecars")
     cap = forge.MEMORY_CAP_GIB * forge.GIB_IN_GB
@@ -806,7 +806,7 @@ def test_production_allowance_and_status_with_external_services_faked(monkeypatc
 def test_the_live_budget_is_read_in_the_nodes_own_home(tmp_path, monkeypatch, known):
     from dreamference.forge import forge_service as forge
 
-    monkeypatch.setattr(forge.ForgeContainer, "running", lambda: True)
+    monkeypatch.setattr(forge.ForgeContainer, "host_running", lambda: True)
     home = tmp_path / "node"
     state = home / ".config" / "dreamference" / "forge" / "state.json"
     state.parent.mkdir(parents=True)

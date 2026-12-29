@@ -10,6 +10,7 @@ import atexit
 import contextlib
 import functools
 import ipaddress
+import itertools
 import os
 import re
 import shutil
@@ -4283,6 +4284,7 @@ class FakeDocker:
     def __init__(self, images=("busybox",)):
         self.images, self.up, self.calls = list(images), False, []
         self.stopped = self.mine = False
+        self.data = ""  # what is mounted as the container's data folder
         self.can_pull = True
 
     def __call__(self, *argv):
@@ -4295,16 +4297,22 @@ class FakeDocker:
         elif argv[0] == "inspect":
             if not (self.up or self.stopped):
                 code = 1
-            elif "Labels" in argv[2]:
+            elif "Labels" in (asked := argv[argv.index("-f") + 1]):
                 out = "1" if self.mine else ""
             else:
-                out = "true" if self.up else "false"
+                from dreamference.forge.forge_container import DATA_MOUNT_FORMAT
+
+                out = asked.replace("{{.Id}}", "f" * 64)
+                out = out.replace("{{.State.Running}}", "true" if self.up else "false")
+                out = out.replace(DATA_MOUNT_FORMAT, self.data)
         elif argv[0] == "pull":
             code = 0 if self.can_pull else 1
             if self.can_pull:
                 self.images.append(argv[1])
         elif argv[0] == "run":
             self.up = self.mine = True
+            mounts = [value for flag, value in itertools.pairwise(argv) if flag == "-v"]
+            self.data = next((m.rpartition(":")[0] for m in mounts if m.endswith("/gitea")), "")
         elif argv[0] == "rm":
             self.up = self.stopped = False
         return subprocess.CompletedProcess(argv, code, out, "")

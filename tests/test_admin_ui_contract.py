@@ -36,9 +36,11 @@ import pytest
 from dreamference.accounts import AccountsService, AccountsStore
 from dreamference.admin.runner import AdminRunner
 from dreamference.config.ports import WEB_PORT
+from dreamference.forge.forge_app_ini import WORK_DIR
 from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_github_mirror import ForgeGithubMirror
-from dreamference.forge.forge_settings import ForgeSettings
+from dreamference.forge.forge_service import GIB_IN_GB, ForgeService
+from dreamference.forge.forge_settings import MEMORY_CAP_GIB, ForgeSettings
 from dreamference.forge.forge_storage import ForgeStorage
 from dreamference.night_shift.night_shift_automations import NightShiftAutomations
 from dreamference.node.node_settings import NodeSettings
@@ -410,10 +412,22 @@ def _normalize_web_fixture(raw: dict[str, Any], live_port: int) -> dict[str, Any
     return normalized
 
 
-def _install_running_fake_docker(docker_dir: Path, monkeypatch: pytest.MonkeyPatch) -> FakeDocker:
+def _install_running_fake_docker(
+    docker_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str = "running",
+    data_dir: Path | None = None,
+) -> FakeDocker:
+    """Docker with a forge container on `data_dir`: this account's own folder when none is given."""
     docker = FakeDocker.install(docker_dir, monkeypatch)
     docker_state = {
-        "containers": {"ragon-forge": {"status": "running", "network": "ragon-forge"}},
+        "containers": {
+            "ragon-forge": {
+                "status": status,
+                "network": "ragon-forge",
+                "mounts": {WORK_DIR: str(data_dir or ForgeSettings.data_dir())},
+            }
+        },
         "networks": ["ragon-forge"],
     }
     (docker_dir / "state.json").write_text(json.dumps(docker_state), encoding="utf-8")
@@ -433,7 +447,15 @@ def _install_running_fake_docker(docker_dir: Path, monkeypatch: pytest.MonkeyPat
         "    if box is None:\n"
         '        fail("Error: No such object: " + target)\n'
         '    fmt = " ".join(argv[1:])\n'
-        '    print("true" if "State.Running" in fmt else box["status"] if "State.Status" in fmt else box["network"])\n'
+        '    if "State.Running" in fmt:\n'
+        "        import re\n"
+        '        fmt = argv[argv.index("-f") + 1]\n'
+        '        fmt = fmt.replace("{{.Id}}", "f" * 64)\n'
+        '        fmt = fmt.replace("{{.State.Running}}", str(box["status"] == "running").lower())\n'
+        '        mount = r\'{{range .Mounts}}.*?[.]Destination "([^"]+)".*?{{end}}{{end}}\'\n'
+        '        print(re.sub(mount, lambda m: box["mounts"].get(m[1], ""), fmt))\n'
+        "    else:\n"
+        '        print(box["status"] if "State.Status" in fmt else box["network"])\n'
         "    sys.exit(0)"
     )
     text = script.read_text(encoding="utf-8")
@@ -532,7 +554,7 @@ def _collect_live_web_contract(
 
 
 def _runner_direct_fields(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **container: Any
 ) -> dict[str, dict[str, Any]]:
     home = tmp_path / "runner-home"
     codex_home = home / ".ragon"
@@ -546,7 +568,7 @@ def _runner_direct_fields(
         home / ".local/state/dreamference/model-gate",
     )
 
-    _install_running_fake_docker(tmp_path / "runner-docker", monkeypatch)
+    _install_running_fake_docker(tmp_path / "runner-docker", monkeypatch, **container)
     _seed_disposable_home(home, codex_home)
     NodeSettings.save(advertise=True, web=True)
     _write_primary_advertise(home)
@@ -576,6 +598,34 @@ def _runner_direct_fields(
     finally:
         forge_server.shutdown()
         forge_server.server_close()
+
+
+@pytest.mark.parametrize(
+    ("status", "owned", "shown", "counted"),
+    [
+        ("running", True, True, True),
+        ("exited", True, False, False),
+        # Another account's forge is not this node's, but it takes the same machine's memory.
+        ("running", False, False, True),
+    ],
+)
+def test_a_forge_container_shows_on_the_admin_page_and_counts_in_the_memory_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    owned: bool,
+    shown: bool,
+    counted: bool,
+) -> None:
+    """From Docker's own answer: only the `docker` command is a stand-in."""
+    data_dir = None if owned else tmp_path / "other-account/forge/data"
+    page = _runner_direct_fields(tmp_path, monkeypatch, status=status, data_dir=data_dir)[
+        "forge.status"
+    ]
+
+    assert page["running"] is shown
+    assert page["repositoryCount"] == (2 if shown else None)
+    assert ForgeService.memory_allowance_gb() == (MEMORY_CAP_GIB * GIB_IN_GB if counted else 0.0)
 
 
 def test_runner_answers_match_the_contract_the_admin_pages_parse(
