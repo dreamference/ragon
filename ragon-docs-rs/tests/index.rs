@@ -4386,3 +4386,28 @@ os._exit(0)
         "Copper lanterns glow"
     ));
 }
+
+#[test]
+#[cfg(unix)]
+fn rebuild_skips_an_unreadable_subfolder_but_refuses_an_unreadable_root() {
+    use std::os::unix::fs::PermissionsExt;
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home, docs, host) = one_note();
+    docs.save().unwrap();
+    let env = env(&host, &home, exe());
+    let root = home.join("Documents");
+    let folder = root.join("private");
+    std::fs::create_dir(&folder).unwrap();
+    let rebuild_with_unreadable = |path: &Path| {
+        let saved = path.metadata().unwrap().permissions();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0)).unwrap();
+        let unreadable = std::fs::read_dir(path).is_err();
+        let result = index::run(&env, &docs, Some("documents"), true);
+        std::fs::set_permissions(path, saved).unwrap();
+        assert!(unreadable);
+        result.unwrap().remove(0).1
+    };
+    assert_eq!(rebuild_with_unreadable(&folder), Outcome::Ok);
+    assert!(matches!(rebuild_with_unreadable(&root), Outcome::Failed(_)));
+    assert!(search_finds(&home, "kettle", "note.md", "kettle is blue"));
+}
