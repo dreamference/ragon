@@ -48,7 +48,10 @@ class RegistryExport:
         if spec is None:
             raise KeyError(model_key)
         engines = ModelMatrixRegistry.engines(model_key)
-        recipes = {e: ModelMatrixRegistry.get_launch_overrides(model_key, e) for e in engines}
+        # One file for every platform's clients: the recipes without any platform's own values.
+        recipes = {e: ModelMatrixRegistry.shared_recipe(model_key, e) for e in engines}
+        for recipe in recipes.values():
+            recipe.pop("platform_overrides", None)
         model = {
             "name": spec.name,
             "params_b": spec.params_b,
