@@ -650,7 +650,7 @@ def test_start_refuses_an_installed_ragon_without_the_guards(tmp_path, arm, vari
     assert not (tmp_path / "run7").exists()
 
 
-def best_of_night(tmp_path, arms="default", best_of="3"):
+def best_of_night(tmp_path, arms="default", best_of="3", first_round_pending=False):
     """The night's `run` step with BEST_OF set; returns (exit status, recorded calls, D)."""
     if sys.platform == "win32":
         pytest.skip(
@@ -658,7 +658,17 @@ def best_of_night(tmp_path, arms="default", best_of="3"):
         )
     calls = tmp_path / "calls.txt"
     fake = tmp_path / "python"
-    fake.write_text(f'#!/bin/bash\nshift 2\necho "$*" >> "{calls}"\n', encoding="utf-8")
+    fake.write_text(
+        f'#!/bin/bash\nshift 2\necho "$*" >> "{calls}"\n'
+        + (
+            f'if [[ $* == "swe-bench report n11-default-1" ]] && '
+            f'[[ $(grep -c "^swe-bench run .*--name n11-default-1 " "{calls}") == 1 ]]; then\n'
+            '    echo "INCOMPLETE          1 not run yet, 0 run but not graded yet"\nfi\n'
+            if first_round_pending
+            else ""
+        ),
+        encoding="utf-8",
+    )
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     task_list = tmp_path / "list.txt"
     task_list.write_text("# two tasks\nacme__widget-1\nacme__widget-2\n", encoding="utf-8")
@@ -715,6 +725,17 @@ def test_best_of_three_runs_the_arm_three_times_then_chooser_v1_and_the_report(t
         line for line in recorded if f"--chooser {folder}/chooser-v1/summary.json" in line
     )
     assert report.startswith("n11-default-1,n11-default-2,n11-default-3 ")
+
+
+def test_best_of_resumes_the_same_incomplete_attempt_before_running_the_next(tmp_path):
+    status, recorded, folder = best_of_night(tmp_path, first_round_pending=True)
+    assert status == 0 and (folder / "done").exists()
+    assert [r.split("--name ")[1].split()[0] for r in runs(recorded)] == [
+        "n11-default-1",
+        "n11-default-1",
+        "n11-default-2",
+        "n11-default-3",
+    ]
 
 
 def test_best_of_takes_exactly_one_arm(tmp_path):
@@ -1056,11 +1077,14 @@ def test_adopt_refuses_without_a_live_lease_to_take(remote, tmp_path):
     assert not (later / "gpu-lease.pid").exists()
 
 
-def disk_night(tmp_path, free_after_stop, **extra):
-    """A night whose first round stops short once ("3 not run yet").
+def disk_night(
+    tmp_path, free_after_stop, *, stop_short=True, persistent=False, regrade_status=0, **extra
+):
+    """A night whose first round can stop short before running a task.
 
-    A stand-in df says `free_after_stop` GB are left, and 500 GB once the next poll comes. Returns
-    (result, recorded admin calls, D).
+    A stand-in df says `free_after_stop` GB are left, and 500 GB once the next poll comes.
+    Options can keep the first round pending, or make its regrade fail.
+    Returns (result, recorded admin calls, D).
     """
     if sys.platform == "win32":
         pytest.skip(
@@ -1070,12 +1094,17 @@ def disk_night(tmp_path, free_after_stop, **extra):
     state.mkdir()
     (state / "free").write_text(f"{free_after_stop}\n", encoding="utf-8")
     fake = tmp_path / "python"
+    if not stop_short:
+        (state / "resumed").touch()
+    mark_resumed = ":" if persistent else f'touch "{state}/resumed"'
     fake.write_text(
         f'#!/bin/bash\nshift 2\necho "$*" >> "{calls}"\n'
         f'case "$*" in "swe-bench report n4-default") '
-        f'[ -e "{state}/resumed" ] || {{ [ -e "{state}/stopped" ] && echo "INCOMPLETE          3 not run yet"; }} ;;\n'
-        f'  "swe-bench run "*n4-default\\ *) [ -e "{state}/stopped" ] && touch "{state}/resumed";'
-        f' touch "{state}/stopped" ;; esac\n',
+        f'if [ -e "{state}/stopped" ] && [ ! -e "{state}/resumed" ]; then '
+        'echo "INCOMPLETE          1 not run yet, 0 run but not graded yet"; fi ;;\n'
+        f'  "swe-bench run "*n4-default\\ *) [ -e "{state}/stopped" ] && {mark_resumed};'
+        f' touch "{state}/stopped" ;;\n'
+        f'  "swe-bench eval n4-default "*) exit {regrade_status} ;; esac\n',
         encoding="utf-8",
     )
     bindir = tmp_path / "bin"
@@ -1125,13 +1154,31 @@ def test_a_round_stopped_for_disk_pauses_the_night_and_resumes_the_same_round(tm
     assert not (folder / "failed").exists()
 
 
-def test_a_round_that_stops_short_with_the_disk_fine_still_fails_the_night(tmp_path):
-    result, recorded, folder = disk_night(tmp_path, 300)
-    assert result.returncode == 1 and (folder / "failed").exists()
-    assert (
-        "instances not run" in (folder / "failed").read_text(encoding="utf-8")
-        and len(runs(recorded)) == 1
-    )
+@pytest.mark.parametrize("persistent, first_round_invocations", [(False, 2), (True, 3)])
+def test_a_round_with_failed_setup_resumes_with_a_bound_and_finishes_the_night(
+    tmp_path, persistent, first_round_invocations
+):
+    result, recorded, folder = disk_night(tmp_path, 300, persistent=persistent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [r.split("--name ")[1].split()[0] for r in runs(recorded)] == [
+        *(["n4-default"] * first_round_invocations),
+        "n4-tests-v2",
+    ]
+    assert (folder / "tests-v2-against-default.txt").exists()
+    assert (folder / "done").exists() and not (folder / "failed").exists()
+    if persistent:
+        assert "1 not run yet" in (folder / "report-default.txt").read_text(encoding="utf-8")
+        assert "continuing with an incomplete round" in result.stdout
+
+
+def test_an_incomplete_regrade_still_writes_all_night_reports(tmp_path):
+    result, recorded, folder = disk_night(tmp_path, 300, stop_short=False, regrade_status=1)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "regrade of n4-default incomplete (exit 1)" in result.stdout
+    assert any(line.startswith("swe-bench eval n4-tests-v2 ") for line in recorded)
+    assert (folder / "drop-test-hunks-default.txt").exists()
+    assert (folder / "tests-v2-dropped-against-default.txt").exists()
+    assert (folder / "done").exists() and not (folder / "failed").exists()
 
 
 def test_a_disk_that_stays_short_fails_the_night_after_the_pause_bound(tmp_path):
