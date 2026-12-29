@@ -2141,4 +2141,222 @@ mod tests {
         let prepared = prepare(vec!["ragon".into()], Vec::new(), &fixture.home(), true, &other);
         assert_draft_stays(&session, &draft, &prepared.lines);
     }
+
+    /// A finished session with a commit of its own, its folder still there. Answers it and the commit.
+    fn session_with_a_commit(fixture: &Fixture) -> (Session, String) {
+        let (mut session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+        session.pid = u32::MAX - 1;
+        session.write().unwrap();
+        let commit = commit_work(&session.checkout);
+        (session, commit)
+    }
+
+    /// The refs that have a commit: git still finds one that no ref has, until it cleans up.
+    fn refs_with(fixture: &Fixture, commit: &str) -> Vec<String> {
+        let refs = run_git(&fixture.repo(), &["for-each-ref", "--format=%(refname)", "--contains", commit]);
+        refs.lines().map(str::to_string).collect()
+    }
+
+    fn snapshot_of(session: &Session) -> String {
+        format!("{SNAPSHOTS}/{}", session.id)
+    }
+
+    /// What the next start says.
+    fn next_start(fixture: &Fixture) -> Vec<String> {
+        prepare(vec!["ragon".into()], Vec::new(), &fixture.home(), true, &fixture.repo()).lines
+    }
+
+    fn assert_start_keeps_the_commit(fixture: &Fixture, session: &Session, commit: &str) {
+        let lines = next_start(fixture);
+        assert_eq!(refs_with(fixture, commit), [format!("refs/heads/{}", session.branch)], "{lines:?}");
+        assert!(session.home.join(RECORD).is_file());
+        assert!(lines[0].starts_with(&format!("Worktree session {} is kept: ", session.id)), "{lines:?}");
+        // The notice leads out: its last step frees the session and still keeps the commit.
+        let discard = format!("ragon worktree discard {}", session.id);
+        assert!(lines.last().unwrap().contains(&discard), "{lines:?}");
+        assert!(lines.last().unwrap().contains(&snapshot_of(session)), "{lines:?}");
+        let (lines, code) = discard_by_id(fixture, session);
+        assert_eq!(code, 0, "{lines:?}");
+        assert_eq!(refs_with(fixture, commit), [snapshot_of(session)]);
+        assert!(!session.home.exists());
+        assert_eq!(next_start(fixture), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_next_start_keeps_the_commits_of_a_session_whose_folder_was_deleted() {
+        let fixture = Fixture::new("commits-deleted");
+        let (session, commit) = session_with_a_commit(&fixture);
+        std::fs::remove_dir_all(&session.checkout).unwrap();
+        assert_start_keeps_the_commit(&fixture, &session, &commit);
+    }
+
+    #[test]
+    fn the_next_start_keeps_the_commits_of_a_session_whose_folder_was_moved() {
+        let fixture = Fixture::new("commits-moved");
+        let (session, commit) = session_with_a_commit(&fixture);
+        let moved = fixture.root.join("moved");
+        std::fs::rename(&session.checkout, &moved).unwrap();
+        let lines = next_start(&fixture);
+        assert_eq!(refs_with(&fixture, &commit), [format!("refs/heads/{}", session.branch)], "{lines:?}");
+        assert!(lines.iter().any(|line| line.contains("move it back") && line.contains(&*session.checkout.to_string_lossy())), "{lines:?}");
+        // Moved back, it is a session as before.
+        std::fs::rename(&moved, &session.checkout).unwrap();
+        assert_eq!(run_git(&session.checkout, &["status", "--porcelain"]), "");
+        assert_eq!(next_start(&fixture), ["1 earlier worktree session of this repository has changes not applied: ragon worktree list."]);
+        std::fs::rename(&session.checkout, &moved).unwrap();
+        assert_start_keeps_the_commit(&fixture, &session, &commit);
+    }
+
+    /// Git's own clean-up may have dropped the git data of the missing folder before.
+    #[test]
+    fn discard_keeps_the_commits_of_a_session_whose_folder_is_gone_and_says_where() {
+        let fixture = Fixture::new("commits-discard");
+        let (session, commit) = session_with_a_commit(&fixture);
+        std::fs::remove_dir_all(&session.checkout).unwrap();
+        run_git(&fixture.repo(), &["worktree", "prune"]);
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_eq!(code, 0, "{lines:?}");
+        assert_eq!(refs_with(&fixture, &commit), [snapshot_of(&session)], "{lines:?}");
+        assert_eq!(run_git(&fixture.repo(), &["rev-parse", &snapshot_of(&session)]), commit);
+        assert!(lines[0].starts_with(&format!("Discarded session {}", session.id)), "{lines:?}");
+        assert!(lines[1..].iter().any(|line| line.contains(&snapshot_of(&session))), "{lines:?}");
+        assert!(!session.home.exists());
+    }
+
+    #[test]
+    fn a_discard_that_cannot_keep_the_commits_of_a_session_without_its_folder_removes_nothing() {
+        let fixture = Fixture::new("commits-no-snapshot");
+        let (session, commit) = session_with_a_commit(&fixture);
+        std::fs::remove_dir_all(&session.checkout).unwrap();
+        // A ref with the name of the folder of the snapshots: git cannot make one below it.
+        run_git(&fixture.repo(), &["update-ref", SNAPSHOTS, "HEAD"]);
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_eq!(refs_with(&fixture, &commit), [format!("refs/heads/{}", session.branch)], "{lines:?}");
+        assert_eq!(code, 1, "{lines:?}");
+        assert!(lines[0].starts_with("Not discarded: "), "{lines:?}");
+        assert!(session.home.join(RECORD).is_file());
+    }
+
+    #[test]
+    fn a_discard_without_the_folder_leaves_an_earlier_snapshot_of_the_session() {
+        let fixture = Fixture::new("commits-second-snapshot");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (session, _) = session_with_a_commit(&fixture);
+        let (lines, code) = command(&home, &session.checkout, "discard", true);
+        assert_eq!(code, 0, "{lines:?}");
+        let earlier = run_git(&repo, &["rev-parse", &snapshot_of(&session)]);
+        std::fs::write(session.checkout.join("second.rs"), "second\n").unwrap();
+        let commit = commit_work(&session.checkout);
+        std::fs::remove_dir_all(&session.checkout).unwrap();
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_eq!(code, 0, "{lines:?}");
+        assert_eq!(run_git(&repo, &["rev-parse", &snapshot_of(&session)]), earlier);
+        let kept = refs_with(&fixture, &commit);
+        assert_eq!(kept.len(), 1, "{lines:?}");
+        assert!(kept[0].starts_with(SNAPSHOTS) && lines.iter().any(|line| line.contains(&kept[0])), "{kept:?} {lines:?}");
+    }
+
+    /// The worktree's git data is all that names such a commit, as in the middle of a rebase.
+    #[test]
+    fn a_commit_outside_the_branch_of_a_session_whose_folder_is_gone_is_kept_too() {
+        let fixture = Fixture::new("commits-detached");
+        let (session, on_branch) = session_with_a_commit(&fixture);
+        run_git(&session.checkout, &["checkout", "-q", "--detach", &session.base]);
+        std::fs::write(session.checkout.join("detached.rs"), "detached\n").unwrap();
+        let detached = commit_work(&session.checkout);
+        std::fs::remove_dir_all(&session.checkout).unwrap();
+        let lines = next_start(&fixture);
+        let listed = run_git(&fixture.repo(), &["worktree", "list", "--porcelain"]);
+        assert!(listed.contains(&detached), "{lines:?} {listed}");
+        assert!(lines.iter().any(|line| line.contains(short(&detached))), "{lines:?}");
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_eq!(code, 0, "{lines:?}");
+        for commit in [&on_branch, &detached] {
+            let kept = refs_with(&fixture, commit);
+            assert_eq!(kept.len(), 1, "{lines:?}");
+            assert!(kept[0].starts_with(SNAPSHOTS) && lines.iter().any(|line| line.contains(&kept[0])), "{kept:?} {lines:?}");
+        }
+    }
+
+    #[test]
+    fn commits_after_the_last_apply_keep_a_session_whose_folder_is_gone() {
+        let fixture = Fixture::new("commits-after-apply");
+        let (session, _) = session_with_a_commit(&fixture);
+        let (lines, code) = command(&fixture.home(), &fixture.repo(), &format!("apply {}", session.id), false);
+        assert_eq!(code, 0, "{lines:?}");
+        std::fs::write(session.checkout.join("later.rs"), "later\n").unwrap();
+        let later = commit_work(&session.checkout);
+        std::fs::remove_dir_all(&session.checkout).unwrap();
+        assert_start_keeps_the_commit(&fixture, &session, &later);
+    }
+
+    /// The files are those of the base again, but the commits are in no other branch.
+    #[test]
+    fn commits_that_undo_each_other_keep_a_session_whose_folder_is_gone() {
+        let fixture = Fixture::new("commits-undone");
+        let (session, _) = session_with_a_commit(&fixture);
+        run_git(&session.checkout, &["revert", "--no-edit", "HEAD"]);
+        let tip = run_git(&session.checkout, &["rev-parse", "HEAD"]);
+        std::fs::remove_dir_all(&session.checkout).unwrap();
+        assert_start_keeps_the_commit(&fixture, &session, &tip);
+    }
+
+    /// A stash made in the session has its commits too, until it is popped.
+    #[test]
+    fn a_stash_does_not_stand_in_for_the_branch_of_a_session_whose_folder_is_gone() {
+        let fixture = Fixture::new("commits-stash");
+        let (session, commit) = session_with_a_commit(&fixture);
+        std::fs::write(session.checkout.join("work.rs"), "stashed\n").unwrap();
+        run_git(&session.checkout, &["stash", "-q"]);
+        std::fs::remove_dir_all(&session.checkout).unwrap();
+        next_start(&fixture);
+        run_git(&fixture.repo(), &["stash", "drop", "-q"]);
+        assert_eq!(refs_with(&fixture, &commit), [format!("refs/heads/{}", session.branch)]);
+    }
+
+    #[test]
+    fn the_list_says_that_a_session_whose_folder_is_gone_has_commits() {
+        let fixture = Fixture::new("commits-list");
+        let (session, _) = session_with_a_commit(&fixture);
+        std::fs::remove_dir_all(&session.checkout).unwrap();
+        let (lines, _) = command(&fixture.home(), &fixture.repo(), "list", false);
+        assert!(lines.iter().any(|line| line.contains("no other branch has its commits")), "{lines:?}");
+    }
+
+    fn assert_start_removes(fixture: &Fixture, session: &Session) {
+        std::fs::remove_dir_all(&session.checkout).unwrap();
+        assert_eq!(next_start(fixture), Vec::<String>::new());
+        assert!(!session.home.exists());
+        assert_eq!(branch_of(fixture, session), "");
+        assert_eq!(run_git(&fixture.repo(), &["for-each-ref", SNAPSHOTS]), "");
+    }
+
+    #[test]
+    fn the_next_start_removes_a_session_whose_folder_is_gone_and_whose_commits_were_applied() {
+        let fixture = Fixture::new("commits-applied");
+        let (session, _) = session_with_a_commit(&fixture);
+        let (lines, code) = command(&fixture.home(), &fixture.repo(), &format!("apply {}", session.id), false);
+        assert_eq!(code, 0, "{lines:?}");
+        assert_start_removes(&fixture, &session);
+    }
+
+    #[test]
+    fn the_next_start_removes_a_session_whose_folder_is_gone_and_whose_commits_were_merged() {
+        let fixture = Fixture::new("commits-merged");
+        let (session, commit) = session_with_a_commit(&fixture);
+        run_git(&fixture.repo(), &["merge", "-q", "--no-ff", "--no-edit", &session.branch]);
+        assert_start_removes(&fixture, &session);
+        assert_eq!(refs_with(&fixture, &commit), ["refs/heads/main"]);
+    }
+
+    /// The user has rewritten the base since: no branch has it, but it is not the session's work.
+    #[test]
+    fn the_next_start_removes_a_session_whose_folder_is_gone_and_that_has_only_its_base() {
+        let fixture = Fixture::new("commits-none");
+        let (mut session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+        session.pid = u32::MAX - 1;
+        session.write().unwrap();
+        run_git(&fixture.repo(), &["commit", "-q", "--amend", "-m", "rewritten"]);
+        assert_start_removes(&fixture, &session);
+    }
 }
