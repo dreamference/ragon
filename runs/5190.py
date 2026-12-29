@@ -51,7 +51,7 @@ def ask(here: str, there: str, request: str) -> subprocess.CompletedProcess:
     """Asks the node `there` with the pairing key of `here`."""
     words = ["ssh", "-F", "none", "-o", "UserKnownHostsFile=/dev/null", "-o", "BatchMode=yes"]
     words += ["-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no"]
-    words += ["-p", f"{ports[there]}", "-i", f"{fixture / here}/home/.ssh/ragon-node_ed25519"]
+    words += ["-p", f"{ports[there]}", "-i", f"{fixture / here}/account/.ssh/ragon-node_ed25519"]
     return run([*words, f"{getpass.getuser()}@127.0.0.1", request])
 
 
@@ -62,21 +62,23 @@ try:
     running.append(agent)
     for name, node in NODES.items():
         mac = fixture / name
-        for folder in ("prefix/bin", "home/.ssh", "home/.config/dreamference"):
+        for folder in ("prefix/bin", "account/.ssh", "account/.config/dreamference"):
             (mac / folder).mkdir(parents=True)
         shutil.copy2(ragon, mac / "prefix/bin/ragon")
-        (mac / "home/.config/dreamference/node-id").write_text(node)
+        (mac / "account/.config/dreamference/node-id").write_text(node)
         (mac / "login").write_text(
             LOGIN.replace("INSTALLED", INSTALLED).replace("PREFIX", f"{mac}/prefix")
         )
-        (mac / "home/.ssh/authorized_keys").write_text(f'command="/bin/sh {mac}/login" {person}\n')
-        server, ports[name] = serve(mac / "sshd", mac / "home")
+        (mac / "account/.ssh/authorized_keys").write_text(
+            f'command="/bin/sh {mac}/login" {person}\n'
+        )
+        server, ports[name] = serve(mac / "sshd", mac / "account")
         running.append(server)
     bare["SSH_AUTH_SOCK"] = f"{fixture}/agent"
     added = run(["ssh-add", f"{fixture}/person"], env={**os.environ, **bare})
     step("the person's key is in an agent", added.returncode == 0, added.stderr)
     for here, there in (("a", "b"), ("b", "a")):
-        home = fixture / here / "home"
+        home = fixture / here / "account"
         done = run(
             [f"{fixture / here}/prefix/bin/ragon", "node", "pair", f"{getpass.getuser()}@127.0.0.1", f"{ports[there]}"],
             env={**bare, "HOME": f"{home}"},
@@ -87,7 +89,7 @@ try:
         step(f"{here} has the record of {there}", record.is_file(), f"{record} is not there")
         own = (home / ".ssh/ragon-node_ed25519.pub").read_text()
         forced = f'command="{fixture / there}/prefix/bin/ragon node serve-job --key {tag(own)}",'
-        let_in = (fixture / there / "home/.ssh/authorized_keys").read_text()
+        let_in = (fixture / there / "account/.ssh/authorized_keys").read_text()
         step(f"{there} lets the key in for its own ragon", forced in let_in, let_in)
         info = ask(here, there, "info")
         step(f"{there} answers the key of {here}", NODES[there] in info.stdout, info.stderr)
