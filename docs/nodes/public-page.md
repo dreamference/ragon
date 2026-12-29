@@ -116,9 +116,11 @@ LAN. `allow` lets it sign in again; it does not bring back the ended sessions.
 `unlock` takes effect at the account's next sign-in. It does not lift the refusal of an address
 that guessed too often.
 
-`log` shows the newest 100 lines (`--lines` for more): time, address, path, status, the account and
-the result of each sign-in, and each Full Access or "never ask" choice. It never holds a password, a
-prompt or a reply. The node keeps it for 30 days in `~/.local/state/dreamference/web-public/`.
+`log` shows the newest 100 records (`--lines` for more, `--failures` for the refused ones only), one
+JSON object a line: time, address, kind of page, status, the account and the result of each sign-in,
+and each Full Access or "never ask" choice. Requests that repeat within a second are one record with a
+count. It never holds a password, a prompt or a reply. The node keeps it for 30 days in
+`~/.local/state/dreamference/web-public/`.
 
 ## Turn it off
 

@@ -1963,11 +1963,12 @@ Arm the renewal timer for the running public page.
 
 #### `ragon-admin web public log`
 
-Show the public access log.
+The newest lines of the internet page's access log.
 
 | Option | Description |
 |---|---|
 | `--failures` | Show only refused requests. |
+| `--lines` | How many of the newest lines (default: 100) |
 
 #### `ragon-admin web public status`
 
@@ -2000,14 +2001,6 @@ Lift an account's sign-in lockout (PW-43).
 | Option | Description |
 |---|---|
 | `user` | The account name. |
-
-#### `ragon-admin web public log`
-
-The newest lines of the internet page's access log.
-
-| Option | Description |
-|---|---|
-| `--lines` | How many lines (default: 100) |
 
 #### `ragon-admin web public name`
 
