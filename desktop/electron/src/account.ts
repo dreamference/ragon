@@ -8,11 +8,9 @@
 // reach here; the password is only ever in the request's body on the server's stdin, never in an
 // argument, a log line or an answer. No Electron here, so this tests on its own.
 
-
 import type { Requester } from "../../shared/login";
 import { command } from "./platform";
 import { execTimed, resultLost } from "../../shared/server";
-import { noRagon } from "./bridge";
 
 /** What the window is drawn from. */
 export interface AccountState {
@@ -40,8 +38,12 @@ export interface AccountState {
   primaryId?: string;
   apiKeyId?: string;
   error: string | null;
-  /** The primary at the remembered name shows another authority: the window asks once whether to trust it (pin.rs). */
-  replaced: { name: string; certificate: string } | null;
+  /** The short fingerprint of the authority this computer confirmed; absent when there is none. */
+  fingerprint?: string;
+  /** This computer's primary shows another identity than the one it confirmed: nothing was sent to it. */
+  replaced: { name: string; id: string; certificate: string } | null;
+  /** The one primary found while none is confirmed yet: the window asks once whether it is the right one. */
+  firstTrust: { name: string; id: string; certificate: string } | null;
 }
 
 /** `ragon login status --json` asks the node once; a slow gate waits ten seconds. */
@@ -52,9 +54,11 @@ const str = (value: unknown): string | null => (typeof value === "string" ? valu
 /** A certificate's SHA-256 as `ragon login status --json` names it. */
 const FINGERPRINT = /^[0-9a-f]{64}$/;
 
-function replaced(value: unknown): AccountState["replaced"] {
-  const { name, certificate } = (value ?? {}) as Record<string, unknown>;
-  return typeof name === "string" && typeof certificate === "string" && FINGERPRINT.test(certificate) ? { name, certificate } : null;
+/** A primary the user is asked about; it is asked for again by its id, as its name may hold a space or a dot. */
+function primaryNamed(value: unknown, knownId?: string | null): { name: string; id: string; certificate: string } | null {
+  const { name, id, certificate } = (value ?? {}) as Record<string, unknown>;
+  const of = str(id) || knownId;
+  return typeof name === "string" && of && typeof certificate === "string" && FINGERPRINT.test(certificate) ? { name, id: of, certificate } : null;
 }
 
 /** The state's JSON: the last line of the output that is an object (a notice may come first). */
@@ -86,7 +90,10 @@ export function parseState(stdout: string): AccountState {
     primaryId: str(value.primaryId) ?? undefined,
     apiKeyId: str(value.apiKeyId) ?? undefined,
     error: str(value.error),
-    replaced: replaced(value.replaced),
+    fingerprint: str(value.fingerprint) ?? undefined,
+    // Its record names the id where the answer about the changed one does not.
+    replaced: primaryNamed(value.replaced, str(value.primaryId) || str((value.replaced as { name?: unknown } | null)?.name)),
+    firstTrust: primaryNamed(value.firstTrust),
   };
 }
 
@@ -115,24 +122,6 @@ export const runRagon: Run = (ragon, args, env) =>
 /** The window's state: `ragon login status --json` in the app's language. */
 export async function accountState(ragon: string, locale: string, run: Run = runRagon, env: NodeJS.ProcessEnv = process.env): Promise<AccountState> {
   return parseState(await run(ragon, ["login", "status", "--json"], withLocale(env, locale)));
-}
-
-/**
- * The user's yes to the primary that replaced the remembered one: the launcher keeps the pins, for
- * this app, the editor and the terminal alike, and trusts the new one only while it still shows the
- * certificate the question named. Resolves with whether it did, else its words.
- */
-export async function trustPrimary(ragon: string | null, certificate: string, locale: string, run: Run = runRagon, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; message: string | null }> {
-  if (!ragon) return { ok: false, message: noRagon() };
-  if (!FINGERPRINT.test(certificate)) return { ok: false, message: "That is not a certificate's fingerprint." };
-  try {
-    await run(ragon, ["login", "--reset-pin", "--certificate", certificate], withLocale(env, locale));
-    return { ok: true, message: null };
-  } catch (error) {
-    // The launcher's reason is its last line; warnings of its start may come before it.
-    const said = (error instanceof Error ? error.message : String(error)).trim().split("\n").pop() ?? "";
-    return { ok: false, message: said.replace(/^Error: /, "") };
-  }
 }
 
 /**

@@ -16,7 +16,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { findRagon } from "../../ui/src/admin/liveRagon";
 import { needsNodeChoice } from "../../ui/src/nodechoice";
-import { Nodes } from "./nodes";
+import { listNodes } from "./nodes";
 
 // A live test takes an installed ragon only when it was built from this checkout (tracker #2333).
 const RAGON = findRagon();
@@ -81,7 +81,7 @@ if (!RAGON && (isolated || process.env.RAGON_RELEASE_GATE === "1")) {
 
 describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
   const names = Array.from({ length: isolated ? 2 : 1 }, () => `fixture-${randomUUID()}`);
-  const [name, other] = names;
+  const [name] = names;
   const [office, member, lab, box] = ["office", "member", "lab", "box"].map((kind) => `${kind}-${randomUUID()}`);
   const clusters = {
     [office]: { cluster: "office" }, [member]: { role: "node", primary: office }, [lab]: { cluster: "lab" }, [box]: { role: "unpaired" },
@@ -118,7 +118,6 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
     vi.stubEnv("CODEX_HOME", path.join(home, ".ragon"));
     vi.stubEnv("ProgramData", home);
     vi.stubEnv("DREAMFERENCE_VLLM_HOST", "");
-    vi.stubEnv("RAGON_NODE", undefined);
     vi.stubEnv("DREAMFERENCE_CONFIG_PATH", path.join(home, "dreamference.toml"));
   });
 
@@ -127,9 +126,8 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
     if (home) fs.rmSync(home, { recursive: true, force: true });
   });
 
-  it("lists with the real `ragon node list --json` and chooses only a listed node", async () => {
-    const nodes = new Nodes();
-    const list = await nodes.list(RAGON as string);
+  it("lists with the real `ragon node list --json` and offers a listed node by its name", async () => {
+    const list = await listNodes(RAGON as string);
     expect(list.thisMachine).toBe("client");
     for (const node of list.nodes) {
       expect(typeof node.name).toBe("string");
@@ -139,22 +137,19 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
       expect(typeof node.state).toBe("string");
       expect(typeof node.coding).toBe("boolean");
     }
-    await expect(nodes.use(RAGON as string, "no-such-node-in-this-list")).rejects.toThrow("from the list");
     const fixture = list.nodes.find((node) => node.id === name);
     expect(fixture?.choice).toBe(name);
-    await expect(nodes.use(RAGON as string, name)).resolves.toContain(name);
-    const remembered = JSON.parse(fs.readFileSync(path.join(home, ".ragon", "node.json"), "utf8"));
-    expect(remembered.node).toBe(name);
+    // Listing chooses nothing: no node is remembered.
+    expect(fs.existsSync(path.join(home, ".ragon", "node.json"))).toBe(false);
   }, 120_000);
 
-  it.runIf(isolated)("switches between advertised nodes and updates the Connections list", async () => {
-    const nodes = new Nodes();
+  it.runIf(isolated)("lists the primaries, and a node of a cluster as its primary", async () => {
     // The primaries only: those of a cluster by its name, those of 0.9.11 by their own.
     const entries = [...names.map((name) => ({ name, id: name, choice: name, state: "stopped" })),
       { name: "office", id: office, choice: "office", state: "stopped" },
       { name: "lab", id: lab, choice: "lab", state: "stopped" }];
     const listed = async (active?: string) => {
-      const list = await nodes.list(RAGON as string);
+      const list = await listNodes(RAGON as string);
       expect(list.thisMachine).toBe("client");
       expect(list.nodes).toMatchObject(entries
         .map((entry) => ({ ...entry, inUse: entry.id === active }))
@@ -162,17 +157,7 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
     };
 
     await listed();
-    await nodes.use(RAGON as string, name);
-    await listed(name);
-    await nodes.use(RAGON as string, other);
-    await listed(other);
-    await nodes.use(RAGON as string, "office");
-    await listed(office);
-    // A node of a cluster stands for the cluster's primary, for who types its name too.
-    await nodes.use(RAGON as string, name);
-    await run(RAGON as string, ["node", "use", member], { timeout: 15_000 });
-    await listed(office);
-    // So it does for a client that remembers it from before it joined.
+    // A node of a cluster stands for the cluster's primary, for a client that remembers it from before it joined.
     fs.writeFileSync(path.join(home, ".ragon", "node.json"), JSON.stringify({ node: member, name: member, address: FIXTURE_ADDRESS, model_port: 9 }));
     await listed(office);
   }, 60_000);

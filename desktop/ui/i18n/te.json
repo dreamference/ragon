@@ -1994,6 +1994,8 @@
   "admin.nodes.pairingText.unread": "జత చేసే అభ్యర్థనలను చదవలేకపోయాం. మళ్లీ ప్రయత్నించడానికి అభ్యర్థనలను రిఫ్రెష్ చేయండి.",
   "admin.nodes.pairingText.failed": "జత చేసే అభ్యర్థనను నవీకరించలేకపోయాం. స్థితిని చూడటానికి అభ్యర్థనలను రిఫ్రెష్ చేయండి.",
   "admin.nodes.authorityText.title": "ప్రైమరీ నోడ్ సర్టిఫికేట్",
+  "admin.nodes.authorityText.identity": "ఈ క్లస్టర్ వేలిముద్ర",
+  "admin.nodes.authorityText.compare": "ఇక్కడ మొదటిసారి సైన్ ఇన్ చేసే కంప్యూటర్ ఈ వేలిముద్రను చూపిస్తుంది. రెండింటినీ పోల్చండి.",
   "admin.nodes.authorityText.intro": "ఇతర సాధనాలకు ప్రైమరీ సర్టిఫికేట్ ఇచ్చిన తర్వాత అవి దాన్ని విశ్వసిస్తాయి.",
   "admin.nodes.authorityText.fingerprint": "CA యొక్క SHA-256 ఫింగర్‌ప్రింట్",
   "admin.nodes.authorityText.download": "సర్టిఫికేట్‌ను డౌన్‌లోడ్ చేయండి",

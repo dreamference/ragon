@@ -308,7 +308,7 @@ Any other unknown path gets the vendor's 404 error JSON: `{"error": {"message": 
 
 **The gate serves HTTPS** on port 8000 with that certificate (`ssl=` on the gate's `asyncio.start_server`, `model_gate_service.py:969`). `ragon web` on port 3100 serves the same certificate.
 
-**Pinning.** At its first contact with a node id the launcher fetches `/ragon/v1/ca.pem` and stores it as `~/.ragon/nodes/<node id>/ca.pem`. From then on it verifies the node against that CA only and points Codex's HTTP clients at it with `CODEX_CA_CERTIFICATE` (`http-client/src/custom_ca.rs:12`, `:61`). A changed CA for a known node id stops the launcher with "The certificate of <node> has changed. If the node was set up again, run ragon login --reset-pin." A secondary pins its primary's CA the same way when it pins the primary.
+**Pinning** (one primary, owner 2026-12-27, from 0.9.12). A client is bound to one cluster authority. At the first sign-in the launcher shows the cluster's name and the authority's short fingerprint (the first ten bytes of its SHA-256 in upper-case groups of four, `BA78-16BF-8F01-CFEA-4141`; the primary's Admin page shows the same), and the user confirms once. From then on a machine proves that authority before any sign-in is sent to it, and Codex's HTTP clients trust it alone through `CODEX_CA_CERTIFICATE` (`http-client/src/custom_ca.rs:12`, `:61`). A certificate renewed by the same authority is no change. Another authority stops the launcher, sends nothing and says that the cluster's identity changed, with the new fingerprint: the user signs in again (`ragon login --primary <name>`). Without a terminal the first contact needs `--fingerprint`. A secondary pins its primary's CA when it pins the primary.
 
 **Trust store** (owner 2026-11-19). The installers and the pairing step add the primary's CA, and the resolved node's, to the user's own trust store, so browsers warn about nothing: on Linux the user's NSS database (`~/.pki/nssdb`) and the user certificate directory the desktop app reads; on Windows the current user's root store; on Mac the login keychain. Nothing is installed system-wide.
 
@@ -513,9 +513,10 @@ The launcher stops refusing `login` and `logout` (`ragon-rs/src/lib.rs:148-154`,
 | `ragon login --username <name> --password-stdin` | launcher | the password grant for scripts; the password from stdin (owner 2026-11-19); never on the command line |
 | `ragon login --device-auth` | Codex | `codex login --device-auth --experimental_issuer https://<primary>.local:8000` (§5.5) |
 | `ragon login --with-api-key` | Codex | the key from stdin into `OPENAI_API_KEY` of the entry (`cli/src/login.rs:204`) |
+| `ragon login --primary <name or address>` | launcher | signs in at that primary, after its name and fingerprint were confirmed; with a sign-in at another one it says "This replaces your sign-in at X" first. The old one goes only when the new one worked. `--replaces <id>` beside `--replace` acts only while the stored sign-in is at that primary (the windows send it). Without a terminal: `--replace`, and `--fingerprint` at a first contact, or exit 1 with nothing changed |
 | `ragon login status` | launcher | "Signed in as <user> (<role>) at <node>", "Using API key as <user>", or "Not signed in. Run ragon login." with exit 1; the primary's name is added when it differs from the node; "(authentication server unreachable)" is appended when the live check fails (owner 2026-11-19) |
 | `ragon login sessions` | launcher | the user's sessions (machine name, client kind, last use) and bindings; `--revoke <id>` revokes one |
-| `ragon logout` | Codex | revokes this machine's refresh token at the primary (`login/src/auth/revoke.rs`), then deletes this primary's entry, the stored API key included; other primaries' entries stay (owner 2026-11-19) |
+| `ragon logout` | Codex | revokes this machine's refresh token at the primary (`login/src/auth/revoke.rs`), then deletes the sign-in, the stored API key included |
 | `ragon logout --all` | launcher, then Codex | `DELETE /ragon/v1/users/me/sessions` revokes every session of the user on every machine, then the normal logout; API keys survive and are revoked by name |
 | `ragon doctor` | launcher | adds the line "signed in as <username> (<role>) at <primary name>", or the not-signed-in line (owner 2026-11-19) |
 
@@ -528,24 +529,13 @@ The launcher stops refusing `login` and `logout` (`ragon-rs/src/lib.rs:148-154`,
 - `/users`: admins only (§12).
 - `/delete-account`: §12.
 
-**The account switcher** (owner 2026-11-19, question 9: one file). Codex's `auth.json` holds one entry and has no switcher. The owner's "one entry per primary node id" is met by one `~/.ragon/auth.json` that holds every primary's entry and marks one of them active, with a patch that teaches Codex's reader the layout:
-- **Layout** (mode `0600`, written under a lock; the file replaces the single-entry file at first write, and a single-entry file is read as one entry whose key is the primary id in its org claim):
-
-```json
-{
-  "version": 2,
-  "active": "<primary node id>",
-  "entries": {
-    "<primary node id>": { "auth_mode": "...", "OPENAI_API_KEY": "...", "tokens": { }, "last_refresh": "..." },
-    "<other primary node id>": { }
-  }
-}
-```
-
-  Each value is exactly the single entry Codex writes today (`AuthDotJson`), so one entry is the old file's content.
-- **Patch `0041-ragon-auth-active-entry`** (about 2.4 KB, counted toward the cap of §15) changes Codex's reader and writer in `login/src/auth/storage.rs`: loading returns `entries[active]`; saving, `save_auth` included, replaces `entries[active]` and keeps the other entries and the marker; deleting (`logout`) removes `entries[active]` and moves the marker to none. A file with no `version` is the old layout and is read and written as before, so unpatched tooling keeps working on a one-entry file.
-- At every start the launcher resolves the node's primary id (`/ragon/v1/info`) and, under a lock, sets `active` to it when an entry for it exists. With no entry for it, `active` names it anyway and the first-run sign-in screen fills it. The launcher changes `active` by editing the file; it never moves the other entries.
-- `ragon login status --all` lists the entries by primary name, the active one marked.
+**One sign-in, for one primary** (owner 2026-12-27, from 0.9.12; it replaces the account switcher of 2026-11-19, which kept one entry per primary). The limit holds for each operating-system user of a machine, and there is no way to hold a second one.
+- **The file.** `~/.ragon/auth.json` is Codex's own single entry (`AuthDotJson`): one account or one API key, never both; mode `0600`, replaced whole under a lock. A record without a secret beside it names the primary (id, name, confirmed authority). A sign-in that does not match its record is no sign-in. The older file with several entries reads as signed out; nothing is migrated.
+- **Shared.** The terminal, the desktop app and the editor extension use the one sign-in; signing out in one signs out in all.
+- **Another cluster** in sight is shown as "another cluster" with the way to sign in there instead (`ragon node list`, Settings › Connections). Nothing is sent to it before that.
+- **The primary does not answer.** The client waits, says why, keeps the sign-in and offers "Sign in at another primary" as a choice of the user's.
+- **After a replacement** conversations stay readable and are marked as from the old primary; remote sessions, bridges and sync that used its sign-in stop and are listed once.
+- **Unattended.** `RAGON_API_KEY` serves one run; it is never saved, the stored sign-in is not read, and the same authority is proven.
 
 ## 12. Roles, admin commands and self-service
 
@@ -708,7 +698,7 @@ requires_openai_auth = true
 - `CODEX_API_KEY` from `RAGON_API_KEY`, else from `OPENAI_API_KEY`; `RAGON_API_KEY` wins when both are set;
 - the User-Agent suffix `+ragon/<version>` through `USER_AGENT_SUFFIX` (`login/src/auth/default_client.rs:41`).
 
-**The auth module.** A new `ragon-rs/src/auth/` holds the screen of §8, the commands of §11, the switcher, the CA pinning store and the translations of §8.5. It writes `auth.json` only through Codex's public `codex_login::save_auth` (`login/src/lib.rs:72`) and makes a running session reread it with `AuthManager::reload` (`login/src/auth/manager.rs:2481`). Codex's login crate is patched in two places only, patches `0040` and `0041` (§5.1, §11); the launcher still writes entries only through `save_auth`, and it edits the `active` marker of §11 directly.
+**The auth module.** A new `ragon-rs/src/auth/` holds the screen of §8, the commands of §11, the one sign-in and its record, the CA pinning store and the translations of §8.5. It writes `auth.json` only through Codex's public `codex_login::save_auth` (`login/src/lib.rs:72`) and makes a running session reread it with `AuthManager::reload` (`login/src/auth/manager.rs:2481`). Codex's login crate is patched in two places only, patches `0040` and `0041` (§5.1, §11).
 
 **The CA pinning store.** `~/.ragon/nodes/<node id>/ca.pem`, written at first contact (§6) and at pairing (§14.1). A later certificate from another CA under the same node id stops the launcher with the message of §6.
 
@@ -722,7 +712,7 @@ requires_openai_auth = true
 | `0038-ragon-sign-in-step` | Routes the onboarding sign-in step (`tui/src/lib.rs:2296-2304`; the widget in `tui/src/onboarding/auth.rs`) to the screen in `ragon-rs`, which draws it and returns once `auth.json` is written | about 1.8 KB |
 | `0039-ragon-account-commands` | The slash commands `/whoami`, `/password`, `/apikey`, `/sessions`, `/users` and `/delete-account` in `tui/src/slash_command.rs`, with one dispatch arm into `ragon-rs`, in the style of `0028-adapter-slash-command`; and the status line's Account item (`tui/src/bottom_pane/status_line_setup.rs:56`, beside `Hostname` at `:79`) | about 3.0 KB |
 | `0040-ragon-login-issuer` | The login crate takes the issuer, the refresh URL and the revoke URL from one function: the environment, else `chatgpt_base_url` in `config.toml` less `/backend-api`, else the constant (`login/src/server.rs:76`, `login/src/auth/manager.rs:212-215`) | about 0.7 KB |
-| `0041-ragon-auth-active-entry` | `auth.json` holds every primary's entry with an `active` marker; the reader and writer in `login/src/auth/storage.rs` use the active entry (§11) | about 2.4 KB |
+| `0041-ragon-bound-sign-in` | In the place of `0041-ragon-auth-active-entry` from 0.9.12: Codex reads and writes its own `auth.json`, the one sign-in, only together with the record of the primary it is for (§11) | about 3.5 KB |
 | `0042-ragon-account-signin-rpc` | The app-server request `account/ragon/signIn` and its handler, with one call into `ragon_launcher`; the schema files regenerated (§5.8) | about 3.6 KB |
 
 The one app-server protocol change is the new request of patch `0042`; the generated schema files under `app-server-protocol/schema/` are regenerated in its row and nowhere else.
@@ -792,8 +782,8 @@ The plan is `backlog/plan-auth-1.md`. Its rows form five lanes that run in paral
   - `login` and `logout` are no longer refused.
   - The screen keeps an empty, untrimmed password and writes `auth.json` with Codex's fields.
   - `logout --all` revokes every session and keeps API keys.
-  - The switcher keeps one file per primary.
-  - A changed CA stops the launcher.
+  - A sign-in at another primary replaces the one there was, only after a yes and only when it worked.
+  - No sign-in reaches a machine that did not prove the confirmed authority; a changed authority stops the launcher.
 - **Patches.** The series applies. `cargo test` for the touched Codex crates runs in the build export, never in `codex/`. The size cap of §15 holds.
 - **Egress.** The login trace of §16 stays on the allowed addresses.
 - **Live.** A nightly run of the compatibility tests against a real gate, and the end-to-end gate of §17.
@@ -829,7 +819,7 @@ The owner answered the thirteen questions on 2026-11-19. Nine confirm the defaul
 6. **Plain HTTP in 0.9.9.** **Decided (2026-11-19), the default:** served only to requests with no credentials, so that 0.9.8 clients keep working; a plain request that carries a credential, or goes to the sign-in routes, is refused with `403` "Use https://" (§6).
 7. **The order of the picker's lines.** **Decided (2026-11-19), the default:** Codex's order, the two changed labels in the places of the lines they replace (§8.2).
 8. **Translations.** **Decided (2026-11-19), the default:** a table in `ragon-rs`, the language from `LC_ALL`, `LC_MESSAGES` and `LANG`, English when none matches (§8.5).
-9. **The account switcher.** **Decided (2026-11-19), differs from the default:** one `auth.json` holds every primary's entry with an `active` marker; Codex's reader and writer use the active entry (patch `0041`; layout in §11).
+9. **The account switcher.** **Decided (2026-11-19), differs from the default:** one `auth.json` holds every primary's entry with an `active` marker; Codex's reader and writer use the active entry (patch `0041`; layout in §11). *Superseded 2026-12-27: one sign-in for one primary, no switcher (§11).*
 10. **A secondary's service account.** **Decided (2026-11-19), the default:** the secondary registers it on the primary through `/ragon/v1/nodes` when it pins the primary, keyed by its node id, with no admin step; the admin sees it marked "service" and may remove it (§13).
 11. **The accounts service port.** **Decided (2026-11-19), the default:** 18100 on loopback, a constant in `dreamference/config/ports.py`; the gate forwards the authentication routes to it (§9).
 12. **What `--all` revokes.** **Decided (2026-11-19), the default:** every session of the user on every machine; API keys stay, and are revoked by name (§11).

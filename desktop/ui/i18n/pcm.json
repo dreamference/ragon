@@ -1994,6 +1994,8 @@
   "admin.nodes.pairingText.unread": "We no fit read the pairing requests. Refresh the requests make you try again.",
   "admin.nodes.pairingText.failed": "We no fit update the pairing request. Refresh the requests make you see how e dey.",
   "admin.nodes.authorityText.title": "Sertifiket of di main node",
+  "admin.nodes.authorityText.identity": "Fingerprint of dis cluster",
+  "admin.nodes.authorityText.compare": "Computer wey dey sign in here for di first time go show dis fingerprint. Compare di two.",
   "admin.nodes.authorityText.intro": "Oda tools go trust di main node afta you give dem im sertifiket.",
   "admin.nodes.authorityText.fingerprint": "SHA-256 fingaprint of di CA",
   "admin.nodes.authorityText.download": "Download di sertifiket",

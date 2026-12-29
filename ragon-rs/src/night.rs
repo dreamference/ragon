@@ -445,21 +445,16 @@ fn lines(dir: &Path, request: Request, cwd: &Path) -> Vec<String> {
     }
 }
 
-/// The signed-in username and user id, from the active entry of `$CODEX_HOME/auth.json`: the
-/// `email` claim holds the username and `chatgpt_user_id` the id (spec §6). `None` when nobody is
-/// signed in, the file is unreadable or the token is not a JWT.
+/// The signed-in username and user id: the `email` claim holds the username and `chatgpt_user_id`
+/// the id (spec §6). `None` when nobody is signed in with an account.
 fn signed_in_user() -> Option<(String, String)> {
-    let home = std::env::var_os("CODEX_HOME").map(PathBuf::from).or_else(|| ragon_node_locator::home_dir().map(|home| home.join(".ragon")))?;
-    user_from_auth(&std::fs::read_to_string(home.join("auth.json")).ok()?)
+    let home = crate::auth::ragon_home()?;
+    let record = crate::auth::store::primary(&home).ok()??;
+    user_from_entry(&crate::auth::store::read_bound(&home, &record).ok()??)
 }
 
-fn user_from_auth(text: &str) -> Option<(String, String)> {
+fn user_from_entry(entry: &Value) -> Option<(String, String)> {
     use base64::Engine;
-    let file: Value = serde_json::from_str(text).ok()?;
-    let entry = match file.get("entries") {
-        Some(entries) => entries.get(file.get("active")?.as_str()?)?,
-        None => &file,
-    };
     let token = entry.pointer("/tokens/id_token")?.as_str()?;
     let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
     let claims: Value = serde_json::from_slice(&payload).ok()?;
@@ -1248,18 +1243,15 @@ mod tests {
     }
 
     #[test]
-    fn the_signed_in_user_comes_from_the_active_entry_of_auth_json() {
+    fn the_signed_in_user_comes_from_the_stored_sign_in() {
         use base64::Engine;
         let enc = |value: &Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string());
         let claims = json!({"email": "ana", "https://api.openai.com/auth": {"chatgpt_user_id": "u-1"}});
         let token = format!("{}.{}.sig", enc(&json!({"alg": "none"})), enc(&claims));
         let entry = json!({"tokens": {"id_token": token}});
-        let single = entry.to_string();
-        assert_eq!(user_from_auth(&single), Some(("ana".to_string(), "u-1".to_string())));
-        let multi = json!({"version": 2, "active": "p1", "entries": {"p1": entry, "p2": {}}}).to_string();
-        assert_eq!(user_from_auth(&multi), Some(("ana".to_string(), "u-1".to_string())));
-        assert_eq!(user_from_auth("{}"), None);
-        assert_eq!(user_from_auth("not json"), None);
+        assert_eq!(user_from_entry(&entry), Some(("ana".to_string(), "u-1".to_string())));
+        assert_eq!(user_from_entry(&json!({"version": 2, "active": "p1", "entries": {"p1": entry}})), None);
+        assert_eq!(user_from_entry(&json!({})), None);
     }
 
     #[test]

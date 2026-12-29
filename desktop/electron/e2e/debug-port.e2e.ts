@@ -5,7 +5,7 @@ import fs from "node:fs";
 import Module, { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { endpointFromActivePort, inUseNodeProblem, installedAppCandidates, nodesTableInUseProblem, servingProblem, versionLine, writeResult } from "./debug-port";
+import { bundledRagon, confirmPrimary, endpointFromActivePort, inUseNodeProblem, installedAppCandidates, nodesTableInUseProblem, servingProblem, terminalSignIn, versionLine, writeResult } from "./debug-port";
 
 test("the DevToolsActivePort file names the browser endpoint, and nothing else passes", () => {
   expect(endpointFromActivePort("41235\n/devtools/browser/0f5c-11aa\n")).toBe("ws://127.0.0.1:41235/devtools/browser/0f5c-11aa");
@@ -14,6 +14,50 @@ test("the DevToolsActivePort file names the browser endpoint, and nothing else p
   expect(endpointFromActivePort("41235\n")).toBeNull();
   expect(endpointFromActivePort("x1\n/devtools/browser/a\n")).toBeNull();
   expect(endpointFromActivePort("41235\n/devtools/page/a\n")).toBeNull();
+});
+
+test("a scratch profile's primary is confirmed with the certificate it showed, and a refusal stops the check", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-confirm-"));
+  const certificate = "a1".repeat(32);
+  /** A launcher that answers `look`, then `bind`; what it was asked is in `asked`. */
+  const launcher = (look: object, bind: object, asked: string[][]) => ((file: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
+    expect(file).toBe(bundledRagon("/opt/Ragon/Ragon"));
+    expect(options.env.CODEX_HOME).toBe(path.join(home, ".ragon"));
+    asked.push(args);
+    return `a note first\n${JSON.stringify(args.includes("--look") ? look : bind)}\n`;
+  }) as never;
+  try {
+    const asked: string[][] = [];
+    confirmPrimary("/opt/Ragon/Ragon", "studio", home, {}, launcher({ certificate, error: null }, { ok: true }, asked));
+    expect(asked).toEqual([["login", "--primary", "studio", "--look", "--json"], ["login", "--primary", "studio", "--fingerprint", certificate, "--json"]]);
+    for (const look of [{ certificate: null, error: "nothing answers" }, { certificate, error: "nothing answers" }, { certificate: null, error: null }]) {
+      const tried: string[][] = [];
+      expect(() => confirmPrimary("/opt/Ragon/Ragon", "studio", home, {}, launcher(look, { ok: true }, tried))).toThrow(/studio was not found/);
+      expect(tried).toHaveLength(1);
+    }
+    expect(() => confirmPrimary("/opt/Ragon/Ragon", "studio", home, {}, launcher({ certificate, error: null }, { ok: false, message: "another identity" }, []))).toThrow(/another identity/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a sign-in in a terminal beside the app hands the password over stdin, never as an argument", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-terminal-"));
+  const certificate = "a1".repeat(32);
+  const asked: { args: string[]; input: unknown }[] = [];
+  const launcher = ((_file: string, args: string[], options: { input?: string }) => {
+    asked.push({ args, input: options.input });
+    return `${JSON.stringify(args.includes("--look") ? { certificate, error: null } : { ok: true })}\n`;
+  }) as never;
+  try {
+    terminalSignIn("/opt/Ragon/Ragon", "studio", home, "ada", "fixture-word", launcher);
+    expect(asked).toEqual([
+      { args: ["login", "--primary", "studio", "--look", "--json"], input: undefined },
+      { args: ["login", "--primary", "studio", "--fingerprint", certificate, "--form-stdin", "--json"], input: '{"mode":"signIn","username":"ada","password":"fixture-word"}\n' },
+    ]);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
 
 // #1396: a Windows app prints an empty line first, and an empty version made a check pass on nothing.

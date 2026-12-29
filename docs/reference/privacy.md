@@ -57,8 +57,8 @@ Air gap blocks the network for commands in the agent's sandbox and masks host co
 
 Full Access is unavailable while air gap is on. The policy does not cover commands you explicitly let run outside the sandbox, MCP servers you configured or shell commands you type yourself in the terminal. Start a fresh air-gapped session to exclude plugins already loaded by an open session.
 
-With the air gap on, name your node (`ragon node use <name or address>`): if no node is named, the
-client still looks for one on your local network and sends your prompt to a node it finds.
+With the air gap on, the client still talks to its primary. If this computer has none yet, it looks for one on
+your local network and asks before it uses it. To name it yourself, run `ragon login --primary <name or address>` first.
 
 Run `ragon airgapped` from your shell to check the configured level, or enter `/airgapped` to check the current session. See [Terminal configuration](../terminal/configuration.md) to set a default.
 

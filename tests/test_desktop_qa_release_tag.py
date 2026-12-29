@@ -53,7 +53,7 @@ def _run_exec_leg(tmp_path: Path, ragon_body: str) -> tuple[dict, str]:
     text = SCRIPT.read_text(encoding="utf-8")
     helpers = "\n".join(
         re.search(rf"^{name}\(\) \{{.*?^\}}", text, re.S | re.M).group(0)
-        for name in ("result", "started", "since", "exec_leg")
+        for name in ("result", "started", "since", "confirm_primary", "exec_leg")
     )
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -79,35 +79,57 @@ def _run_exec_leg(tmp_path: Path, ragon_body: str) -> tuple[dict, str]:
     return json.loads(line[len("QA-RESULT ") :]), done.stderr
 
 
-def test_exec_leg_retries_transient_mdns_browse_miss_then_passes(tmp_path: Path) -> None:
-    count_file = tmp_path / "attempts"
-    record, stderr = _run_exec_leg(
-        tmp_path,
-        f'n=$(( $(cat "{count_file}" 2>/dev/null || echo 0) + 1 ))\n'
-        f'echo "$n" > "{count_file}"\n'
-        'if [[ "$n" -lt 2 ]]; then\n'
-        '  printf "Error: RAGON_NODE=box: no such node on this network.\\n  other 1.2.3.4 ready\\n" >&2\n'
-        "  exit 1\n"
-        "fi\n"
-        'while [[ $# -gt 0 ]]; do [[ "$1" == "--output-last-message" ]] && out="$2"; shift; done\n'
-        'printf "pong\\n" > "$out"\n',
+CERTIFICATE = "a1" * 32
+
+
+def _launcher(calls: Path, *, seen_after: int, bound: str = '{"ok": true}') -> str:
+    """A `ragon` whose primary shows itself at look number `seen_after`; its arguments go to `calls`."""
+    return (
+        f'echo "$*" >> "{calls}"\n'
+        'case "$*" in\n'
+        f'  *--look*) if [[ $(grep -c -- --look "{calls}") -lt {seen_after} ]]; then\n'
+        """      echo '{"certificate": null, "error": "no such primary on this network"}'\n"""
+        f"""    else echo '{{"certificate": "{CERTIFICATE}", "error": null}}'; fi ;;\n"""
+        f"  *--fingerprint*) echo '{bound}' ;;\n"
+        "  *) [[ -z ${DREAMFERENCE_VLLM_HOST:-} ]] || exit 9\n"
+        '     while [[ $# -gt 0 ]]; do [[ "$1" == "--output-last-message" ]] && out="$2"; shift; done\n'
+        '     printf "pong\\n" > "$out" ;;\n'
+        "esac\n"
     )
-    assert record["status"] == "pass"
-    assert count_file.read_text(encoding="utf-8").strip() == "2"
+
+
+def test_the_lan_leg_confirms_the_primary_by_name_and_retries_a_missed_browse(
+    tmp_path: Path,
+) -> None:
+    calls = tmp_path / "calls"
+    record, stderr = _run_exec_leg(tmp_path, _launcher(calls, seen_after=2))
+    assert record["status"] == "pass", record
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    assert lines[:3] == [
+        "login --primary box --look --json",
+        "login --primary box --look --json",
+        f"login --primary box --fingerprint {CERTIFICATE} --json",
+    ]
+    assert len(lines) == 4 and lines[3].startswith("exec ")
     assert stderr == ""
 
 
-def test_exec_leg_preserves_error_line_when_other_nodes_follow(tmp_path: Path) -> None:
-    count_file = tmp_path / "attempts"
-    record, stderr = _run_exec_leg(
-        tmp_path,
-        f'n=$(( $(cat "{count_file}" 2>/dev/null || echo 0) + 1 ))\n'
-        f'echo "$n" > "{count_file}"\n'
-        'printf "Error: RAGON_NODE=box: no such node on this network.\\n'
-        '  node-a 1.2.3.1 ready\\n  node-b 1.2.3.2 ready\\n  node-c 1.2.3.3 stopped\\n" >&2\n'
-        "exit 1\n",
-    )
-    assert record["status"] == "fail"
-    assert count_file.read_text(encoding="utf-8").strip() == "4"
-    assert "Error: RAGON_NODE=box: no such node on this network." in record["detail"]
-    assert stderr == ""
+def test_the_lan_leg_asks_no_question_of_a_primary_it_could_not_confirm(tmp_path: Path) -> None:
+    for name, launcher, looks, reason in (
+        ("silent", {"seen_after": 9}, 4, "no such primary on this network"),
+        (
+            "refused",
+            {"seen_after": 1, "bound": '{"ok": false, "message": "another identity"}'},
+            1,
+            "another identity",
+        ),
+    ):
+        folder = tmp_path / name
+        folder.mkdir()
+        calls = folder / "calls"
+        record, stderr = _run_exec_leg(folder, _launcher(calls, **launcher))
+        assert record["status"] == "fail" and reason in record["detail"], record
+        lines = calls.read_text(encoding="utf-8").splitlines()
+        assert sum("--look" in line for line in lines) == looks
+        assert not any(line.startswith("exec ") for line in lines)
+        assert stderr == ""

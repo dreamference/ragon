@@ -9,8 +9,9 @@ import type { AddressInfo } from "node:net";
 import { describe, expect, it, vi } from "vitest";
 
 import { AdminRefusal } from "../../shared/policy";
-import { AdminSession, pinnedCaFrom, pinnedCaPath } from "./admin-connection";
+import { AdminSession } from "./admin-connection";
 import { AdminForwarder, pinnedHttps, type AdminRequest, type AdminTarget, type AdminTransport } from "./admin-forward";
+import { sha256Of, writeSignIn } from "./test-sign-in";
 
 const NODE = "223e4567-e89b-42d3-a456-426614174111";
 const TARGET: AdminTarget = { url: "https://primary.example:3100", nodeId: NODE, token: "TOKEN.SECRET.PART" };
@@ -434,14 +435,12 @@ describe("the session and the trust root", () => {
   const identity = { type: "ragon", username, role: "admin", issuer: "https://primary.example:8000", nodeId: NODE };
   const server = { request: async () => ({ result: identity }) };
 
+  const pinOf = (home: string, id = NODE) => path.join(home, "nodes", id, "ca.pem");
   function accountFixture() {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "admin-conn-"));
-    const auth = { version: 2, active: NODE, entries: { [NODE]: { tokens: { access_token: jwt("ragon") } } } };
-    fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify(auth));
+    writeSignIn(home, { primary: NODE, authority: CA, accessToken: jwt("ragon"), subject: "fixture-user" });
     fs.writeFileSync(path.join(home, "config.toml"), 'chatgpt_base_url = "https://primary.example:8000/backend-api/"');
-    fs.mkdirSync(path.join(home, "nodes", NODE), { recursive: true });
-    fs.writeFileSync(pinnedCaPath(home, NODE), CA);
-    return { home, auth };
+    return { home, auth: fs.readFileSync(path.join(home, "auth.json"), "utf8") };
   }
 
   it("uses the replacement password to open the Admin session after app-server sign-in", async () => {
@@ -484,30 +483,27 @@ describe("the session and the trust root", () => {
         headers: { Origin: "https://primary.example:3100" }, body: JSON.stringify({ username, password: "fixture-password" }),
       });
       expect(await session.target()).toEqual({ ...TARGET, token });
-      expect(fs.readFileSync(path.join(home, "auth.json"), "utf8")).toBe(JSON.stringify(auth));
+      expect(fs.readFileSync(path.join(home, "auth.json"), "utf8")).toBe(auth);
       const rejected = { request: async () => ({ error: { code: -32001, message: "Invalid credentials" } }) };
       expect(await session.signIn(rejected, "signIn", username, "fixture-password")).toMatchObject({ ok: false });
       expect(await session.target()).toEqual({ ...TARGET, token });
       expect(seen).toHaveLength(1);
-      fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify({ ...auth, active: "other-primary" }));
+      const record = fs.readFileSync(path.join(home, "primary.json"), "utf8");
+      fs.writeFileSync(path.join(home, "primary.json"), record.replace(NODE, "other-primary"));
       expect(await session.target()).toBeNull();
-      fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify(auth));
+      fs.writeFileSync(path.join(home, "primary.json"), record);
       expect(await session.target()).toBeNull();
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
 
-  it("sends no password when config, active account and pin all name another node", async () => {
+  it("sends no password when config, sign-in and pin all name another node", async () => {
     const { home } = accountFixture();
     try {
       const other = "other-primary";
       fs.writeFileSync(path.join(home, "config.toml"), 'chatgpt_base_url = "https://other.example:8000/backend-api/"');
-      fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify({
-        version: 2, active: other, entries: { [other]: { tokens: { access_token: jwt("ragon", other) } } },
-      }));
-      fs.mkdirSync(path.dirname(pinnedCaPath(home, other)), { recursive: true });
-      fs.writeFileSync(pinnedCaPath(home, other), CA);
+      writeSignIn(home, { primary: other, authority: CA, accessToken: jwt("ragon", other), subject: "fixture-user" });
 
       const transport = vi.fn<AdminTransport>();
       const session = new AdminSession(() => home, home, transport);
@@ -526,10 +522,9 @@ describe("the session and the trust root", () => {
     ["node id mismatch", { nodeId: "other-primary" }, NODE],
     ["token org mismatch", {}, "other-primary"],
   ] as const)("keeps ordinary sign-in and withholds the Admin grant for %s", async (_case, fields, org) => {
-    const { home, auth } = accountFixture();
+    const { home } = accountFixture();
     try {
-      auth.entries[NODE].tokens.access_token = jwt("ragon", org);
-      fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify(auth));
+      writeSignIn(home, { primary: NODE, authority: CA, accessToken: jwt("ragon", org), subject: "fixture-user" });
       const transport = vi.fn<AdminTransport>();
       const session = new AdminSession(() => home, home, transport);
       const request = async () => ({ result: { ...identity, ...fields } });
@@ -553,7 +548,7 @@ describe("the session and the trust root", () => {
       await session.signIn(member, "signIn", username, "fixture-password");
       expect(seen).toEqual([]);
 
-      fs.rmSync(pinnedCaPath(home, NODE));
+      fs.rmSync(pinOf(home));
       const tls = path.join(home, ".local", "share", "dreamference", "tls");
       fs.mkdirSync(tls, { recursive: true });
       fs.writeFileSync(path.join(tls, "ca.pem"), CA);
@@ -626,7 +621,7 @@ describe("the session and the trust root", () => {
       expect(await session.target()).toEqual({ ...TARGET, token: jwt("ragon-web") });
       expect(await session.state()).toEqual({ wants: null });
       expect(files()).toEqual(before);
-      expect(fs.readFileSync(path.join(home, "auth.json"), "utf8")).toBe(JSON.stringify(auth));
+      expect(fs.readFileSync(path.join(home, "auth.json"), "utf8")).toBe(auth);
       session.clear();
       expect(await session.target()).toBeNull();
     } finally {
@@ -635,19 +630,23 @@ describe("the session and the trust root", () => {
   });
 
   // Tracker #2430. A primary shows its machine's own authority at the page and the model port, and the
-  // cluster's at its door; the launcher keeps the one that is not the pin beside it.
+  // cluster's at its door. The record names both; each is taken from wherever the launcher keeps it.
   const MACHINE = CA.replace("AAAA", "MMMM");
   const DOOR = CA.replace("AAAA", "DDDD");
   it.each([
-    ["first met at its door, used there", "https://primary.example", { "machine-ca.pem": MACHINE }, CA, MACHINE],
-    ["first met at its door, used at its model port", "https://primary.example:8000", { "machine-ca.pem": MACHINE }, MACHINE, MACHINE],
-    ["first met at its model port, used at its door", "https://primary.example", { "door-ca.pem": DOOR }, DOOR, CA],
-    ["used over the VPN", "https://ragon-1.netbird.selfhosted", { "machine-ca.pem": MACHINE }, MACHINE, MACHINE],
-    ["met at an older door", "https://primary.example", {}, CA, CA],
-  ])("asks a primary %s, by the authority each port shows", async (_case, gate, kept, atGate, atPage) => {
+    ["first met at its door, used there", "https://primary.example", [CA, MACHINE], { "machine-ca.pem": MACHINE }, CA, MACHINE],
+    ["first met at its door, used at its model port", "https://primary.example:8000", [CA, MACHINE], { "machine-ca.pem": MACHINE }, MACHINE, MACHINE],
+    ["first met at its model port, used at its door", "https://primary.example", [DOOR, CA], { "door-ca.pem": DOOR }, DOOR, CA],
+    ["used over the VPN", "https://ragon-1.netbird.selfhosted", [CA, MACHINE], { "machine-ca.pem": MACHINE }, MACHINE, MACHINE],
+    ["with one authority", "https://primary.example", [CA], {}, CA, CA],
+  ])("asks a primary %s, by the authority each port shows", async (_case, gate, [authority, machine], kept, atGate, atPage) => {
     const { home } = accountFixture();
     try {
       fs.writeFileSync(path.join(home, "config.toml"), `chatgpt_base_url = "${gate}/backend-api/"`);
+      fs.writeFileSync(path.join(home, "primary.json"), JSON.stringify({
+        ...JSON.parse(fs.readFileSync(path.join(home, "primary.json"), "utf8")),
+        authority_sha256: sha256Of(authority), ...(machine && { machine_sha256: sha256Of(machine) }),
+      }));
       for (const [file, pem] of Object.entries(kept)) fs.writeFileSync(path.join(home, "nodes", NODE, file), pem);
       const seen: [string, string | null][] = [];
       const { transport } = node(granted);
@@ -663,11 +662,10 @@ describe("the session and the trust root", () => {
     }
   });
 
-  it("asks nobody by a kept authority whose pin is gone", async () => {
+  it("asks nobody when no kept certificate is the one of the record", async () => {
     const { home } = accountFixture();
     try {
-      fs.rmSync(pinnedCaPath(home, NODE));
-      for (const file of ["machine-ca.pem", "door-ca.pem"]) fs.writeFileSync(path.join(home, "nodes", NODE, file), MACHINE);
+      for (const file of ["ca.pem", "machine-ca.pem", "door-ca.pem"]) fs.writeFileSync(path.join(home, "nodes", NODE, file), MACHINE);
       const transport = vi.fn<AdminTransport>();
       const session = new AdminSession(() => home, home, transport);
       expect(await session.state()).toEqual({ wants: null });
@@ -703,8 +701,9 @@ describe("the session and the trust root", () => {
       vi.resetModules();
       const fresh = await import("./admin-connection");
       fs.writeFileSync(path.join(home, "config.toml"), 'chatgpt_base_url = "https://localhost/backend-api/"');
-      fs.writeFileSync(pinnedCaPath(home, NODE), read("cluster.pem"));
-      fs.writeFileSync(path.join(home, "nodes", NODE, "machine-ca.pem"), read("machine.pem"));
+      writeSignIn(home, {
+        primary: NODE, authority: read("cluster.pem").toString(), machine: read("machine.pem").toString(), accessToken: jwt("ragon"), subject: "fixture-user",
+      });
       const session = new fresh.AdminSession(() => home, home);
       const atDoor = { request: async () => ({ result: { ...identity, issuer: "https://localhost" } }) };
       await session.signIn(atDoor, "signIn", username, "fixture-password");
@@ -747,22 +746,19 @@ describe("the session and the trust root", () => {
     return `fixture.${Buffer.from(JSON.stringify({ ...claims, ...fields })).toString("base64url")}.fixture`;
   };
   type Fixture = ReturnType<typeof accountFixture>;
-  const setToken = ({ home, auth }: Fixture, token: string) => {
-    auth.entries[NODE].tokens.access_token = token;
-    fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify(auth));
+  const setToken = ({ home }: Fixture, accessToken: string, primary = NODE, authority = CA) => {
+    const subject = JSON.parse(Buffer.from(accessToken.split(".")[1], "base64url").toString("utf8")).sub;
+    writeSignIn(home, { primary, authority, accessToken, subject });
   };
   it.each<[string, (fixture: Fixture) => void]>([
     ["another account on the same node", f => setToken(f, changed({ sub: "second-user", preferred_username: "second-admin" }))],
     ["another account with the same name", f => setToken(f, changed({ sub: "second-user" }))],
     ["a new session of the same account", f => setToken(f, changed({ "https://ragon.dev/auth": { org: NODE, sid: 2 } }))],
-    ["the same name on another node", ({ home, auth }) => {
-      fs.writeFileSync(path.join(home, "config.toml"), 'chatgpt_base_url = "https://other.example:8000/backend-api/"');
-      fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify({
-        ...auth, active: OTHER, entries: { ...auth.entries, [OTHER]: { tokens: { access_token: changed({}, OTHER) } } },
-      }));
-      fs.mkdirSync(path.dirname(pinnedCaPath(home, OTHER)), { recursive: true });
-      fs.writeFileSync(pinnedCaPath(home, OTHER), CA);
+    ["the same name on another node", f => {
+      fs.writeFileSync(path.join(f.home, "config.toml"), 'chatgpt_base_url = "https://other.example:8000/backend-api/"');
+      setToken(f, changed({}, OTHER), OTHER);
     }],
+    ["a node of this id under another authority", f => setToken(f, jwt("ragon"), NODE, MACHINE)],
   ])("sends no password when the active sign-in became %s while the dialog was open", async (_case, change) => {
     const fixture = accountFixture();
     try {
@@ -846,7 +842,7 @@ describe("the session and the trust root", () => {
       expect(await session.adminSignIn("fixture-password", binding)).toEqual({ ok: false, reason: "unreachable" });
       setToken(fixture, jwt("ragon"));
       expect(await session.state()).toMatchObject({ wants: "password", binding });
-      fs.rmSync(pinnedCaPath(home, NODE));
+      fs.rmSync(pinOf(home));
       expect(await session.state()).toEqual(nothing);
       expect(await session.adminSignIn("fixture-password", binding)).toEqual({ ok: false, reason: "unreachable" });
       expect(sent).toEqual([]);
@@ -899,20 +895,6 @@ describe("the session and the trust root", () => {
       await session.adminSignIn("fixture-password", binding);
       expect(await session.target()).toBeNull();
       expect(await session.state()).toMatchObject({ wants: "password" });
-    } finally {
-      fs.rmSync(home, { recursive: true, force: true });
-    }
-  });
-
-  it("takes the CA from the node's entry in the pin store, by the launcher's folder name", () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "admin-ca-"));
-    try {
-      expect(pinnedCaFrom(home, NODE)).toBeNull();
-      fs.mkdirSync(path.join(home, "nodes", NODE), { recursive: true });
-      fs.writeFileSync(path.join(home, "nodes", NODE, "ca.pem"), CA);
-      expect(pinnedCaFrom(home, NODE)).toBe(CA);
-      expect(pinnedCaPath(home, "../x y")).toBe(path.join(home, "nodes", "_x_y", "ca.pem"));
-      expect(pinnedCaFrom(null, NODE)).toBeNull();
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
@@ -1029,8 +1011,9 @@ describe("the transport (a loopback server with its own certificate)", () => {
 
   it("reads the primary's public certificate authority without a token, and says when there is none", async () => {
     const seen: AdminRequest[] = [];
-    const headers = { "x-ragon-lan-web": "https://box.local:8443" };
-    const replies = [{ status: 200, body: "PEM", headers }, { status: 404, body: "no certificate" }, { status: 500, body: "x" }];
+    const authority = "ab".repeat(32);
+    const headers = { "x-ragon-lan-web": "https://box.local:8443", "x-ragon-authority": authority.toUpperCase() };
+    const replies = [{ status: 200, body: "PEM", headers }, { status: 404, body: "no certificate" }, { status: 200, body: "PEM", headers: { "x-ragon-authority": "ab" } }, { status: 500, body: "x" }];
     const forwarder = new AdminForwarder(
       async () => ({ url: "https://primary.example:3100", nodeId: NODE, token: "jwt-admin" }),
       async (request) => { seen.push(request); return replies[seen.length - 1]!; },
@@ -1039,12 +1022,13 @@ describe("the transport (a loopback server with its own certificate)", () => {
     const ask = () => forwarder.forward({ type: "admin/public/authority" });
     const origin = "https://primary.example:3100";
     const own = { web: headers["x-ragon-lan-web"] };
-    expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: "PEM", ...own } });
-    expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: null, web: null } });
+    expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: "PEM", ...own, authority } });
+    expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: null, web: null, authority: null } });
+    expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: "PEM", web: null, authority: null } });
     expect(await ask()).toEqual({ status: 500, body: {} });
     expect(seen[0]).toEqual({ method: "GET", url: `${origin}/ragon/v1/ca.pem`, ca: CA, node: NODE, headers: {}, body: null });
     await expect(forwarder.forward({ type: "admin/public/authority", path: "/x" })).rejects.toBeInstanceOf(AdminRefusal);
-    expect(seen).toHaveLength(3);
+    expect(seen).toHaveLength(4);
   });
 
   it("forwards vetted admin/bundleDownload binary archives and refuses malformed bundleDownload messages", async () => {

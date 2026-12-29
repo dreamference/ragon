@@ -364,6 +364,37 @@ def test_https_serves_the_node_info_and_the_ca_without_credentials(tls_gate):
     assert (status, json.loads(body)) == (200, {"version": "0.9.12"})
 
 
+def test_the_ca_answer_names_the_authority_this_node_answers_for(tls_gate, tmp_path):
+    """A client binds itself to the named authority: the cluster's one, on a node of a cluster."""
+
+    def named(method="GET"):
+        status, body, headers = ask(
+            tls_gate["port"], "/ragon/v1/ca.pem", context=client_context(tls_gate), method=method
+        )
+        assert (status, body) == (200, own if method == "GET" else b"")
+        return headers.get("X-Ragon-Authority")
+
+    def digest(pem):
+        return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem.decode())).hexdigest()
+
+    own = (tls_gate["folder"] / "ca.pem").read_bytes()
+    assert named() == named("HEAD") == digest(own)
+    cluster = tmp_path / "cluster-tls"
+    cluster.mkdir()
+    tls_gate["service"].cluster_dir = cluster
+    assert named() == digest(own), "a folder without an authority is no cluster yet"
+    first = (ModelGateTls.ensure(tmp_path / "first", NAMES) / "ca.pem").read_bytes()
+    trust = cluster / "trust.pem"
+    trust.write_bytes(first + own)
+    assert named() == named("HEAD") == digest(first)
+    for damaged in (first[: len(first) // 2], b"", b"-----BEGIN CERTIFICATE-----\n*\n"):
+        trust.write_bytes(damaged)
+        assert named() is None, "never this machine's in the cluster's place"
+    trust.unlink()
+    trust.mkdir()
+    assert named() is None
+
+
 def test_a_node_of_a_cluster_names_the_primary_it_follows(tls_gate):
     path = tls_gate["gate"] / "node.json"
     before = json.loads(path.read_text(encoding="utf-8"))

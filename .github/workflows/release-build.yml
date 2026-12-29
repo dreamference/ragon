@@ -1176,7 +1176,7 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release \
-            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-telemetry-export -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-primary-watchdog -p ragon-queue -p ragon-remote-node -p ragon-same-file -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools -p ragon-update-rollback -p ragon-whole-write
+            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-telemetry-export -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-primary-store -p ragon-primary-watchdog -p ragon-queue -p ragon-remote-node -p ragon-same-file -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools -p ragon-update-rollback -p ragon-whole-write
       # Tracker #1163: the Linux primary's own tests against the node without Python (macOS, Windows).
       # `cargo test` above built the example; a missing one fails the tests, it skips none.
       # #1118: the same for its report and its two ports.
@@ -1486,6 +1486,31 @@ jobs:
           export RAGON_E2E_PLAYWRIGHT_DIR="$GITHUB_WORKSPACE/desktop/electron"
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
           python scripts/release_check_suites.py --only keycloak keycloak-browser
+      # The box proof below has a leg of an unmodified Codex behind `ragon relay-forward`: upstream's own
+      # build of the tag `codex/` is pinned to, as in release-check-suites.yml (one pin, held by
+      # tests/test_release_build_remote_conform_gate.py).
+      - name: Unmodified Codex of the pinned tag
+        shell: bash
+        env:
+          CODEX_TAG: rust-v0.158.0
+          SHA256_AARCH64: 91e3fafe5ff845a8f685a05d04919146fb30fdc9245af1a42a2f7f239959e90c
+          SHA256_X86_64: af9f5aa6e6662accf9d707cef0d9ca083880a173a9c2b6c22947edb7830e5778
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            aarch64) digest="$SHA256_AARCH64" ;;
+            x86_64) digest="$SHA256_X86_64" ;;
+            *) echo "::error::no unmodified Codex is pinned for $(uname -m)"; exit 1 ;;
+          esac
+          name="codex-$(uname -m)-unknown-linux-musl"
+          folder="$RUNNER_TEMP/unmodified-codex"
+          mkdir -p "$folder"
+          curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o "$folder/$name.tar.gz" \
+            "https://github.com/openai/codex/releases/download/$CODEX_TAG/$name.tar.gz"
+          echo "$digest  $folder/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$folder/$name.tar.gz" -C "$folder" "$name"
+          test "$("$folder/$name" --version)" = "codex-cli ${CODEX_TAG#rust-v}"
+          echo "RAGON_BOX_PROOF_CODEX=$folder/$name" >> "$GITHUB_ENV"
       # The real `ragon` just built talks to the real ModelGateService (a Python MockModel behind it):
       # remote-sessions conformance (T1-T12) and remote control (T15, attach-check, bare --remote,
       # relay-forward, --watch and the two-host box-proof legs on loopback; audit row 137), and a turn on

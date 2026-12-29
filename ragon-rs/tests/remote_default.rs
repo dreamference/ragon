@@ -10,17 +10,26 @@ extern crate ragon_test_home_macros;
 #[cfg(test)]
 #[path = "../test_home.rs"]
 mod launcher_test_home;
+#[path = "support/tls_gate.rs"]
+#[allow(dead_code)]
+mod tls_gate;
+#[path = "../src/auth/test_sign_in.rs"]
+#[allow(dead_code)]
+mod test_sign_in;
 
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ragon_launcher::auth::{pin, store, token_entry};
+use tls_gate::TlsGate;
+
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-const TOKEN: &str = "made-up-account-token";
+const TOKEN: &str = "sk-ragon-made-up-key";
 const PRIMARY: &str = "33333333-cccc";
 
 type Seen = Arc<Mutex<Vec<String>>>;
@@ -83,7 +92,7 @@ async fn server(gate: bool) -> (SocketAddr, Seen) {
                 let body = match path.as_str() {
                     "/v1/models" if gate => r#"{"object":"list","data":[{"id":"m","object":"model","max_model_len":32768}]}"#.to_string(),
                     "/ragon/v1/info" if gate => {
-                        format!(r#"{{"node_id":"{PRIMARY}","node_name":"spark-1","primary_id":"{PRIMARY}","accounts":true}}"#)
+                        format!(r#"{{"node_id":"{PRIMARY}","node_name":"spark-1","primary_id":"{PRIMARY}","accounts":true,"follows":null}}"#)
                     }
                     _ => String::new(),
                 };
@@ -102,7 +111,7 @@ async fn server(gate: bool) -> (SocketAddr, Seen) {
 /// Dials what Codex would for `args`: the subcommand's remote options before the root's, field by
 /// field, and the token of the variable they name in the upgrade request. A line its grammar
 /// refuses is an error and dials nothing.
-async fn dial_as_codex(args: Vec<OsString>) -> Result<(), String> {
+async fn dial_as_codex(args: Vec<OsString>, gate: &TlsGate) -> Result<(), String> {
     let matches = codex_like().try_get_matches_from(args).map_err(|error| format!("Codex refuses the line: {error}"))?;
     let sub = matches.subcommand().map(|(_, sub)| sub);
     let option = |id: &str| {
@@ -110,32 +119,52 @@ async fn dial_as_codex(args: Vec<OsString>) -> Result<(), String> {
         sub.and_then(of).or_else(|| of(&matches))
     };
     let Some(address) = option("remote") else { return Ok(()) };
-    let host = address.trim_start_matches("ws://").trim_end_matches('/').to_string();
+    let (secure, host) = match address.strip_prefix("wss://") {
+        Some(host) => (true, host),
+        None => (false, address.trim_start_matches("ws://")),
+    };
+    let host = host.trim_end_matches('/').to_string();
     let bearer = option("remote_auth_token_env")
         .and_then(|name| std::env::var(name).ok())
         .map(|token| format!("Authorization: Bearer {token}\r\n"))
         .unwrap_or_default();
-    let mut stream = TcpStream::connect(&host).await.unwrap();
+    let stream = TcpStream::connect(&host).await.unwrap();
     let head = format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n{bearer}\r\n");
-    stream.write_all(head.as_bytes()).await.unwrap();
-    let mut answer = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer)).await;
+    if secure {
+        let tls = ragon_remote_node::primary_trust::Trust { pem: gate.ca_pem.clone().into_bytes(), node: Some(PRIMARY.into()), at_door: false, system: false, any_name: false }.config_at("localhost", Vec::new(), false).unwrap();
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        ask(tokio_rustls::TlsConnector::from(Arc::new(tls)).connect(name, stream).await.unwrap(), &head).await;
+    } else {
+        ask(stream, &head).await;
+    }
     Ok(())
 }
 
+async fn ask(mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin, head: &str) {
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer)).await;
+}
+
+/// A primary: its HTTPS gate, and the request heads that reached it.
+async fn primary() -> (Arc<TlsGate>, Seen) {
+    let (plain, seen) = server(true).await;
+    (Arc::new(TlsGate::before(&format!("http://{plain}"))), seen)
+}
+
 /// The launcher's start with `words`, signed in to `gate` with [`TOKEN`], then Codex's dial.
-async fn start(gate: SocketAddr, words: &[&str]) -> Result<(), String> {
+async fn start(gate: &TlsGate, words: &[&str]) -> Result<(), String> {
     let home = ragon_launcher::auth::local::ragon_home().unwrap();
-    let entry = serde_json::json!({ "version": 2, "active": PRIMARY, "entries": { PRIMARY: { "OPENAI_API_KEY": TOKEN } } });
-    std::fs::write(home.join("auth.json"), entry.to_string()).unwrap();
+    let entry = serde_json::json!({ "auth_mode": "apikey", "OPENAI_API_KEY": TOKEN });
+    test_sign_in::sign_in(&home, PRIMARY, &gate.ca_pem, Some(&entry));
     // SAFETY: this case has its own process (test_home.rs) and a single-threaded runtime.
     unsafe {
-        std::env::set_var("DREAMFERENCE_VLLM_HOST", format!("http://{gate}"));
+        std::env::set_var("DREAMFERENCE_VLLM_HOST", &gate.gate);
         std::env::remove_var(ragon_launcher::remote_default::TOKEN_ENV);
     }
     let args = std::iter::once("ragon").chain(words.iter().copied()).map(OsString::from).collect();
     let args = ragon_launcher::prepare_args(&codex_like(), args).await.map_err(|error| error.to_string())?;
-    dial_as_codex(args).await
+    dial_as_codex(args, gate).await
 }
 
 fn with_token(seen: &Seen) -> usize {
@@ -146,8 +175,8 @@ fn with_token(seen: &Seen) -> usize {
 /// would see it at the other address if it were sent.
 #[test]
 async fn one_bare_remote_sends_the_token_to_the_primary() {
-    let (gate, at_gate) = server(true).await;
-    start(gate, &["-m", "m", "resume", "--last", "--remote"]).await.unwrap();
+    let (gate, at_gate) = primary().await;
+    start(&gate, &["-m", "m", "resume", "--last", "--remote"]).await.unwrap();
     let heads = at_gate.lock().unwrap().clone();
     assert!(heads.iter().any(|head| head.contains("Upgrade: websocket") && head.contains(TOKEN)), "{heads:?}");
 }
@@ -155,10 +184,10 @@ async fn one_bare_remote_sends_the_token_to_the_primary() {
 /// One explicit address is Codex's and gets no token of the account.
 #[test]
 async fn one_address_gets_no_token() {
-    let (gate, _) = server(true).await;
+    let (gate, _) = primary().await;
     let (other, at_other) = server(false).await;
     let address = format!("ws://{other}/");
-    start(gate, &["resume", "--last", "--remote", &address]).await.unwrap();
+    start(&gate, &["resume", "--last", "--remote", &address]).await.unwrap();
     let heads = at_other.lock().unwrap();
     assert_eq!(heads.len(), 1);
     assert!(!heads[0].contains(TOKEN));
@@ -166,7 +195,7 @@ async fn one_address_gets_no_token() {
 
 #[test]
 async fn two_remotes_are_refused_before_the_token_goes_anywhere() {
-    let (gate, at_gate) = server(true).await;
+    let (gate, at_gate) = primary().await;
     let (other, at_other) = server(false).await;
     let address = format!("ws://{other}/");
     let joined = format!("--remote={address}");
@@ -197,7 +226,8 @@ async fn two_remotes_are_refused_before_the_token_goes_anywhere() {
         let outcome = tokio::task::LocalSet::new()
             .run_until(async {
                 let words: Vec<String> = line.iter().map(|word| word.to_string()).collect();
-                tokio::task::spawn_local(async move { start(gate, &words.iter().map(String::as_str).collect::<Vec<_>>()).await }).await
+                let gate = gate.clone();
+                tokio::task::spawn_local(async move { start(&gate, &words.iter().map(String::as_str).collect::<Vec<_>>()).await }).await
             })
             .await;
         let refused = matches!(&outcome, Ok(Err(message)) if message.starts_with("--remote is given more than once"));
@@ -214,18 +244,15 @@ async fn two_remotes_are_refused_before_the_token_goes_anywhere() {
 /// command the launcher read as an argument it does not have. The token goes to neither.
 #[test]
 async fn a_remote_after_login_or_logout_gets_no_token() {
-    let (gate, _) = server(true).await;
+    let (gate, _) = primary().await;
     let (other, at_other) = server(false).await;
     let address = format!("ws://{other}/");
-    let (no_value, not_its_own) = ("a value is required for '--remote", "unexpected argument '--remote'");
-    for (line, reason) in [
-        (&["--remote", "-m", "m", "login", "--device-auth", "--remote", &address][..], no_value),
-        (&["--remote", &address, "login", "--device-auth", "--remote", &address], not_its_own),
-        (&["--remote", "-m", "m", "logout", "--remote", &address], no_value),
-    ] {
-        let refusal = start(gate, line).await.unwrap_err();
-        assert!(refusal.starts_with("Codex refuses the line") && refusal.contains(reason), "{line:?}: {refusal}");
-        assert!(std::env::var_os(ragon_launcher::remote_default::TOKEN_ENV).is_none(), "{line:?}");
-        assert!(at_other.lock().unwrap().is_empty(), "{line:?}");
-    }
+    // The sign-in reads its own line, and takes no session's address.
+    let login = ["--device-auth".to_string(), "--remote".to_string(), address.clone()];
+    assert!(ragon_launcher::auth::commands::parse_login(&login).unwrap_err().contains("unknown argument"));
+    let line = ["--remote", "-m", "m", "logout", "--remote", &address];
+    let refusal = start(&gate, &line).await.unwrap_err();
+    assert!(refusal.starts_with("Codex refuses the line") && refusal.contains("a value is required for '--remote"), "{refusal}");
+    assert!(std::env::var_os(ragon_launcher::remote_default::TOKEN_ENV).is_none());
+    assert!(at_other.lock().unwrap().is_empty());
 }

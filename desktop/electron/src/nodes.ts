@@ -1,11 +1,9 @@
 // Settings › Node (specs/DREAMFERENCE_RAGON_NODE.md §6.4): the Ragon nodes on the local
-// network and the one this machine uses, through the launcher's own commands, as a shell has them:
+// network and the one this machine uses, through the launcher's own command, as a shell has it:
 // `ragon node list --json` (the same browse as `ragon node list`, names only: no address, URL or
-// configured host is in it) and `ragon node use <name>`, which remembers the node in
-// `$CODEX_HOME/node.json` as it always has (the last address stays its fallback after a failed
-// browse). The window only ever sends a name, or a node's id when it advertises no name, from the
-// list it was last given; never an address. Nothing browses until the page asks: an mDNS query at
-// start-up would be a finding of the egress audit's app session. No Electron here.
+// configured host is in it). It is for display: a node of another cluster is shown and never used,
+// until the user signs in there instead (primary.ts). Nothing browses until the page asks: an mDNS
+// query at start-up would be a finding of the egress audit's app session. No Electron here.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -17,9 +15,11 @@ import { execTimed, ONLY_READS, resultLost, runProgram } from "../../shared/serv
 export interface NodeEntry {
   name: string;
   id: string;
-  /** What `ragon node use` is given to choose this node; null when it can be chosen by no name. */
+  /** What `ragon login --primary` is given for this node; null when no name or id of it will do. */
   choice: string | null;
   inUse: boolean;
+  /** It belongs to another cluster than the one this computer signs in to: nothing is sent to it. */
+  otherCluster: boolean;
   model: string | null;
   contextTokens: number | null;
   state: string;
@@ -30,7 +30,7 @@ export interface NodeEntry {
 }
 
 export interface NodeList {
-  /** `client` chooses among the nodes; a `node` uses its cluster's primary, or its own model server without one; `configured` names one. */
+  /** A `client` signs in to a primary; a `node` uses its cluster's primary, or its own model server without one; `configured` names one. */
   thisMachine: "client" | "node" | "configured";
   nodes: NodeEntry[];
   /** The remembered node, when it did not answer this browse. */
@@ -42,13 +42,13 @@ export interface NodeList {
 /** A browse waits up to a few seconds, and each answering node's model server two more. */
 const TIMEOUT_MS = 30_000;
 
-/** A name or id `ragon node use` takes, and nothing that reads as an address or an option. */
+/** A name or id `ragon login --primary` takes, and nothing that reads as an address or an option. */
 const CHOICE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
 
 function run(ragon: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     const started = command(ragon, args);
-    execTimed(started.file, started.args, { timeout: TIMEOUT_MS, shell: started.shell, windowsHide: true, look: args[1] === "use" ? "Look at which node is in use." : ONLY_READS }, (error, stdout, stderr) => {
+    execTimed(started.file, started.args, { timeout: TIMEOUT_MS, shell: started.shell, windowsHide: true, look: ONLY_READS }, (error, stdout, stderr) => {
       if (error) reject(new Error(resultLost(error, stderr) ?? String(stderr || stdout || error.message).trim()));
       else resolve(String(stdout));
     });
@@ -70,6 +70,7 @@ export function parseList(stdout: string): NodeList {
       // Its name, else its id: whichever passes as a plain word (an mDNS name may hold a space or a dot).
       choice: [node.choice, node.name, node.id].find((text): text is string => typeof text === "string" && CHOICE.test(text)) ?? null,
       inUse: node.inUse === true,
+      otherCluster: node.otherCluster === true,
       model: typeof node.model === "string" ? node.model : null,
       contextTokens: typeof node.contextTokens === "number" ? node.contextTokens : null,
       state: String(node.state ?? ""),
@@ -112,23 +113,9 @@ export async function statusText(ragon: string, kind: unknown): Promise<string> 
   return parts.join("\n\n");
 }
 
-/** Lists the nodes and remembers which choices the window may send back. */
-export class Nodes {
-  private choices = new Set<string>();
-
-  async list(ragon: string): Promise<NodeList> {
-    const list = parseList(await run(ragon, ["node", "list", "--json"]));
-    this.choices = new Set(list.thisMachine === "client" ? list.nodes.flatMap((node) => (node.choice ? [node.choice] : [])) : []);
-    return list;
-  }
-
-  /** `ragon node use <choice>` for a node of the last list; resolves with what it printed. */
-  use(ragon: string, choice: unknown): Promise<string> {
-    if (typeof choice !== "string" || !CHOICE.test(choice) || !this.choices.has(choice)) {
-      return Promise.reject(new Error("choose a node from the list"));
-    }
-    return run(ragon, ["node", "use", choice]).then((output) => output.trim());
-  }
+/** The nodes on the network. Which one this computer signs in to is chosen by signing in there (primary.ts). */
+export async function listNodes(ragon: string): Promise<NodeList> {
+  return parseList(await run(ragon, ["node", "list", "--json"]));
 }
 
 /** The installer's one question (specs/DREAMFERENCE_FRONTDOOR.md R2): what this machine is. */

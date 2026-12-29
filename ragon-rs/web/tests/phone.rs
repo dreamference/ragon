@@ -28,6 +28,8 @@ use tokio::io::AsyncWriteExt;
 use tokio_tungstenite::tungstenite::Message;
 use tower::ServiceExt;
 
+mod own_primary;
+
 const LAN: &str = "lan-box.test:3100";
 const OVERLAY: &str = "ragon-0001.netbird.selfhosted:3100";
 const INTERNET: &str = "home.example.org:3100";
@@ -151,17 +153,23 @@ async fn fake_accounts() -> String {
 }
 
 fn record_sign_in(dir: &Path, token: &str) {
-    let home = dir.join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let auth = json!({ "version": 2, "active": "p", "entries": { "p": { "tokens": { "account_id": "u1", "access_token": token } } } });
-    std::fs::write(home.join("auth.json"), auth.to_string()).unwrap();
+    own_primary::sign_in(dir, &dir.join("home"), "u1", token);
+}
+
+/// A server on the machine at `dir`, which is its own primary.
+fn node_server(dir: &Path, change: impl FnOnce(&mut Config)) -> Arc<Server> {
+    let mut config = config(dir, 3100);
+    change(&mut config);
+    let server = Server::new(config).unwrap();
+    own_primary::runs_on(&server, dir);
+    server
 }
 
 /// A server whose node is signed in as the account it serves.
 async fn signed_in_node(dir: &Path) -> Arc<Server> {
     record_sign_in(dir, NODE_TOKEN);
     let accounts_addr = fake_accounts().await;
-    Server::new(Config { accounts_addr, ..config(dir, 3100) }).unwrap()
+    node_server(dir, |config| config.accounts_addr = accounts_addr)
 }
 
 fn write_ragon_config(server: &Server, contents: &str) {
@@ -299,12 +307,14 @@ async fn the_page_is_served_on_the_lan_and_the_overlay_and_the_internet_only_whe
 
 /// A stand-in primary on loopback: answers one create call, keeping what it received. Like the
 /// gate, it answers 401 to a create without the node's credential.
-async fn fake_primary() -> (String, tokio::sync::oneshot::Receiver<String>) {
+async fn fake_primary(dir: &Path) -> (String, tokio::sync::oneshot::Receiver<String>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let (kept, received) = tokio::sync::oneshot::channel();
+    let tls = own_primary::acceptor(dir);
     tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
+        // A client that does not like the certificate says nothing.
+        let Ok(mut stream) = tls.accept(listener.accept().await.unwrap().0).await else { return };
         let mut seen = Vec::new();
         let mut buffer = [0u8; 4096];
         loop {
@@ -347,7 +357,7 @@ async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_the_nodes_cred
     std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), "primary.example.org:8000").unwrap();
     let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), task(good.clone()))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    let (address, received) = fake_primary().await;
+    let (address, received) = fake_primary(&scratch.0).await;
     std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), &address).unwrap();
     let chunks = futures::stream::iter([
         Ok::<_, std::io::Error>(vec![b' '; phone::PROMPT_MAX]),
@@ -373,8 +383,9 @@ async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_the_nodes_cred
     // The primary's own refusal reaches the page with its status and its error shape (RS4: 429).
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), listener.local_addr().unwrap().to_string()).unwrap();
+    let tls = own_primary::acceptor(&scratch.0);
     tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut stream = tls.accept(listener.accept().await.unwrap().0).await.unwrap();
         let mut buffer = [0u8; 8192];
         let _ = stream.read(&mut buffer).await;
         let answer = r#"{"error":{"message":"Too many tasks.","code":"too_many_tasks"}}"#;
@@ -392,9 +403,12 @@ async fn with_only_the_page_switched_on_a_cloud_task_goes_to_this_machines_own_g
     let scratch = scratch("owngate");
     record_sign_in(&scratch.0, NODE_TOKEN);
     let accounts_addr = fake_accounts().await;
-    let (address, received) = fake_primary().await;
+    let (address, received) = fake_primary(&scratch.0).await;
     let accounts_url = Some(format!("http://{address}"));
-    let server = Server::new(Config { accounts_addr, accounts_url, ..config(&scratch.0, 3100) }).unwrap();
+    let server = node_server(&scratch.0, |config| {
+        config.accounts_addr = accounts_addr;
+        config.accounts_url = accounts_url;
+    });
     enable_phone_page(&server);
     let cookie = sign_in(&server).await;
     let start = || by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), Body::from(json!({ "environment_id": "env-1", "prompt": "p" }).to_string()));
@@ -412,7 +426,7 @@ async fn with_only_the_page_switched_on_a_cloud_task_goes_to_this_machines_own_g
 async fn a_node_with_no_usable_sign_in_for_the_served_account_sends_nothing() {
     let scratch = scratch("nocred");
     let accounts_addr = fake_accounts().await;
-    let server = Server::new(Config { accounts_addr, ..config(&scratch.0, 3100) }).unwrap();
+    let server = node_server(&scratch.0, |config| config.accounts_addr = accounts_addr);
     enable_phone_page(&server);
     let cookie = sign_in(&server).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -430,6 +444,65 @@ async fn a_node_with_no_usable_sign_in_for_the_served_account_sends_nothing() {
     std::fs::write(server.config.state_dir.join(server::SERVED_ACCOUNT), r#"{"user_id":"u2"}"#).unwrap();
     refused("other account", call(&server, start()).await);
     assert!(tokio::time::timeout(Duration::from_millis(200), listener.accept()).await.is_err(), "the primary was called");
+}
+
+/// The sign-in of another primary, or of this one under another authority, is sent to nobody here:
+/// not to this machine's accounts service to be checked, and not to its gate.
+#[tokio::test]
+async fn a_sign_in_of_another_primary_leaves_the_machine_by_no_road() {
+    let scratch = scratch("elsewhere");
+    own_primary::machine(&scratch.0);
+    let accounts = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = node_server(&scratch.0, |config| config.accounts_addr = accounts.local_addr().unwrap().to_string());
+    enable_phone_page(&server);
+    std::fs::write(server.config.state_dir.join(server::SERVED_ACCOUNT), r#"{"user_id":"u1"}"#).unwrap();
+    std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), gate.local_addr().unwrap().to_string()).unwrap();
+    let cookie = sign_in(&server).await;
+    let (home, own) = (server.config.codex_home.clone(), own_primary::authority(&scratch.0));
+    for (primary, authority) in [(own_primary::OTHER, own), (own_primary::OWN, "ab".repeat(32))] {
+        own_primary::sign_in_to(&home, (primary, &authority), "u1", NODE_TOKEN);
+        let asked = async {
+            tokio::select! { _ = accounts.accept() => "the accounts service", _ = gate.accept() => "the gate" }
+        };
+        tokio::select! {
+            who = asked => panic!("{who} was asked with a sign-in of {primary} under {authority}"),
+            (status, answer) = call(&server, start_task(&cookie)) => {
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+                assert!(answer.contains("ragon login"), "{answer}");
+            }
+        }
+    }
+}
+
+/// Another program on the gate's port, with a certificate of its own or with none, gets no credential.
+#[tokio::test]
+async fn a_gate_that_does_not_prove_itself_gets_no_credential() {
+    let scratch = scratch("unproven");
+    let server = signed_in_node(&scratch.0).await;
+    enable_phone_page(&server);
+    let cookie = sign_in(&server).await;
+    let marker = server.config.state_dir.join(phone::PRIMARY_MARKER);
+
+    let stranger = scratch.0.join("stranger");
+    own_primary::machine(&stranger);
+    let (address, received) = fake_primary(&stranger).await;
+    std::fs::write(&marker, &address).unwrap();
+    assert_eq!(call(&server, start_task(&cookie)).await.0, StatusCode::BAD_GATEWAY);
+    assert!(received.await.is_err(), "a request reached a gate with another certificate");
+
+    let plain = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::fs::write(&marker, plain.local_addr().unwrap().to_string()).unwrap();
+    let heard = tokio::spawn(async move {
+        let (mut stream, _) = plain.accept().await.unwrap();
+        let mut buffer = [0u8; 8192];
+        let read = stream.read(&mut buffer).await.unwrap();
+        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n").await;
+        String::from_utf8_lossy(&buffer[..read]).to_ascii_lowercase()
+    });
+    assert_eq!(call(&server, start_task(&cookie)).await.0, StatusCode::BAD_GATEWAY);
+    let heard = heard.await.unwrap();
+    assert!(!heard.contains("authorization") && !heard.contains(&NODE_TOKEN.to_ascii_lowercase()), "{heard}");
 }
 
 /// A device cookie is no person's sign-in: a browser paired before sign-in and a Signal bridge,
@@ -754,8 +827,9 @@ async fn a_success_from_the_primary_that_is_not_json_is_a_bad_gateway() {
     let cookie = sign_in(&server).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), listener.local_addr().unwrap().to_string()).unwrap();
+    let tls = own_primary::acceptor(&scratch.0);
     tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut stream = tls.accept(listener.accept().await.unwrap().0).await.unwrap();
         let mut buffer = [0u8; 8192];
         let _ = stream.read(&mut buffer).await;
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\nhello").await;
@@ -853,7 +927,7 @@ async fn an_expired_sign_in_of_the_home_is_renewed_by_the_app_server_and_its_ref
     let home = scratch.0.clone();
     record_sign_in(&home, EXPIRED_TOKEN);
     let (accounts_addr, grants) = renewing_accounts().await;
-    let server = Server::new(Config { accounts_addr, ..config(&home, 3100) }).unwrap();
+    let server = node_server(&home, |config| config.accounts_addr = accounts_addr);
     enable_phone_page(&server);
     let mut app = fake_app_server(&server.config.socket).await;
     let renewals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -872,14 +946,14 @@ async fn an_expired_sign_in_of_the_home_is_renewed_by_the_app_server_and_its_ref
         }
     });
     let cookie = sign_in(&server).await;
-    let (address, received) = fake_primary().await;
+    let (address, received) = fake_primary(&scratch.0).await;
     std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), &address).unwrap();
     let (status, answer) = call(&server, start_task(&cookie)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(serde_json::from_str::<Value>(&answer).unwrap()["task"]["id"], "task_1");
     drop(received);
     // The renewed sign-in serves the next task: nothing is renewed again.
-    let (address, _received) = fake_primary().await;
+    let (address, _received) = fake_primary(&scratch.0).await;
     std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), &address).unwrap();
     let (status, answer) = call(&server, start_task(&cookie)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -893,12 +967,12 @@ async fn an_expired_sign_in_handed_over_by_a_browser_is_renewed_for_a_cloud_task
     let scratch = scratch("handed");
     record_sign_in(&scratch.0, EXPIRED_TOKEN);
     let (accounts_addr, grants) = renewing_accounts().await;
-    let server = Server::new(Config { accounts_addr, ..config(&scratch.0, 3100) }).unwrap();
+    let server = node_server(&scratch.0, |config| config.accounts_addr = accounts_addr);
     enable_phone_page(&server);
     let ada = ragon_web_server::web_login::Identity { user_id: "u1".into(), username: "ada".into(), role: "user".into(), key_name: None, binding_verified: false };
     server.login.set_session(EXPIRED_TOKEN, "handed-1", ada);
     let cookie = sign_in(&server).await;
-    let (address, _received) = fake_primary().await;
+    let (address, _received) = fake_primary(&scratch.0).await;
     std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), &address).unwrap();
     let (status, answer) = call(&server, start_task(&cookie)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -913,7 +987,7 @@ async fn a_sign_in_that_cannot_be_checked_is_not_called_signed_out() {
     let scratch = scratch("unchecked");
     record_sign_in(&scratch.0, NODE_TOKEN);
     let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().to_string();
-    let server = Server::new(Config { accounts_addr: gone, ..config(&scratch.0, 3100) }).unwrap();
+    let server = node_server(&scratch.0, |config| config.accounts_addr = gone);
     enable_phone_page(&server);
     let cookie = sign_in(&server).await;
     std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), "127.0.0.1:9").unwrap();

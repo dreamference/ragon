@@ -68,7 +68,7 @@ async function drive(workspace, enabled, filename, selected) {
     child = pty.spawn(process.env.RAGON_IE8_TUI, ["--no-alt-screen", "-c", 'model_provider="fixture"', "--model", "fixture"], {
       cwd: workspace, cols: 120, rows: 35, name: "xterm-256color",
       env: { PATH: process.env.PATH, ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }),
-        DREAMFERENCE_VLLM_HOST: "http://localhost:" + provider.address().port, RAGON_API_KEY: "fixture", TERM: "xterm-256color",
+        DREAMFERENCE_VLLM_HOST: "http://localhost:" + provider.address().port, RAGON_API_KEY: "sk-ragon-fixture", TERM: "xterm-256color",
         HOME: home, USERPROFILE: home, CODEX_HOME: home, TMPDIR: home, TEMP: home, TMP: home },
     });
     const text = () => {

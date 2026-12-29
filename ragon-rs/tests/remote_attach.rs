@@ -278,7 +278,7 @@ fn a_changed_ca_stops_with_the_known_sentence() {
     let other = ca("other").cert.pem();
     let error = attach::prepare("windows", home.path(), NODE, address, Some(BEARER), Some(&other)).unwrap_err();
     assert_eq!(error, Refusal::Changed(NODE.into()));
-    assert!(error.to_string().contains("has changed. If the node was set up again, run ragon login --reset-pin."));
+    assert!(error.to_string().contains("has changed. If the node was set up again, run ragon login."));
     assert_eq!(attach::prepare("windows", home.path(), NODE, address, Some(BEARER), Some("junk")), Err(Refusal::PinNotOneCertificate));
 }
 

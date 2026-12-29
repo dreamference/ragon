@@ -356,7 +356,7 @@
     ]
   },
   "desktopAccount": {
-    "comment": "The desktop app's own account messages: its window asks its main process for the account state, to sign in, to replace a required password, to create an account, to give Admin mode its own grant for the account signed in, to sign out, or to trust the primary that replaced the one it remembers (specs/DREAMFERENCE_AUTH.md \u00a78.3). They never reach the app-server as the window wrote them, and ragon web has no such messages. A message carries `type` and exactly the fields named here, each one: a list names the values it may take, `text` is a non-empty string of at most 256 characters with no control character, `secret` a string of at most 1024 characters (empty allowed: an account may have no password) that the main process sends to the app-server's `account/ragon/signIn` and, after eligible Admin sign-in, to the pinned primary's web login; it never logs the secret. A refusal names the message and the field, never a value. Cases: vectors/account.json.",
+    "comment": "The desktop app's own account messages: its window asks its main process for the account state, to sign in, to replace a required password, to create an account, to give Admin mode its own grant for the account signed in, to sign out, to ask what another primary is, or to make that one the one it signs in to: `choice` is its name or id (never an address), `certificate` the fingerprint the user was shown and `replace` the id of the primary whose sign-in they were told is replaced, or `no` (specs/DREAMFERENCE_AUTH.md \u00a78.3). They never reach the app-server as the window wrote them, and ragon web has no such messages. A message carries `type` and exactly the fields named here, each one: a list names the values it may take, `text` is a non-empty string of at most 256 characters with no control character, `secret` a string of at most 1024 characters (empty allowed: an account may have no password) that the main process sends to the app-server's `account/ragon/signIn`, for another primary to `ragon login` on its standard input, and, after eligible Admin sign-in, to the pinned primary's web login; it never logs the secret. A refusal names the message and the field, never a value. Cases: vectors/account.json.",
     "messages": {
       "account/state": {},
       "account/companyStart": {},
@@ -375,8 +375,32 @@
         "newPassword": "secret"
       },
       "account/signOut": {},
-      "account/trustPrimary": {
-        "certificate": "text"
+      "account/lookPrimary": {
+        "choice": "text"
+      },
+      "account/usePrimary": {
+        "choice": "text",
+        "certificate": "text",
+        "replace": "text"
+      },
+      "account/signInAt": {
+        "choice": "text",
+        "certificate": "text",
+        "replace": "text",
+        "mode": [
+          "signIn",
+          "create"
+        ],
+        "username": "text",
+        "password": "secret"
+      },
+      "account/replacePasswordAt": {
+        "choice": "text",
+        "certificate": "text",
+        "replace": "text",
+        "username": "text",
+        "password": "secret",
+        "newPassword": "secret"
       },
       "account/adminState": {},
       "account/adminSignIn": {

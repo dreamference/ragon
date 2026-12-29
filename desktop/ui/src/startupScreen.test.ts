@@ -10,19 +10,25 @@ import { initialState, reduce } from "./store";
 
 describe("startup screen", () => {
   it("is the main landmark", () => {
-    const html = render(h(StartupScreen, { modes: null, state: "starting", stderr: [], protocolErrors: [], notices: [], onRetry() {} }));
+    const html = render(h(StartupScreen, { modes: null, state: "starting", stderr: [], protocolErrors: [], notices: [], onRetry() {}, onPrimary() {} }));
     expect(html).toMatch(/^<main class="startup">[\s\S]*<h1>[\s\S]*<\/main>$/);
   });
 });
 
 describe("startup screen while the primary is away", () => {
   const waits = "Waiting for the primary (spark-1), which does not answer; Ragon goes on by itself when it is back.";
-  const screen = (state: string) => render(h(StartupScreen, { modes: null, state, stderr: [`⏳ ${waits}`], protocolErrors: [], notices: [], onRetry() {} }));
+  const screen = (state: string) => render(h(StartupScreen, { modes: null, state, stderr: [`⏳ ${waits}`], protocolErrors: [], notices: [], onRetry() {}, onPrimary() {}, elsewhere: { label: "Sign in at another primary", open() {} } }));
 
   it("says why it waits, and offers another primary", () => {
     expect(screen("starting")).toContain(`<p>${waits}</p>`);
-    expect(screen("starting")).toContain("Find nodes on this network");
+    expect(screen("starting")).toContain("Sign in at another primary");
     expect(screen("exited")).not.toContain(`<p>${waits}</p>`);
+  });
+
+  it("offers another primary too when the server ended because its own is away, and not for another fault", () => {
+    const ended = (away: boolean) => render(h(StartupScreen, { modes: null, state: "exited", stderr: ["Error: spark-1 does not answer"], protocolErrors: [], notices: [], onRetry() {}, onPrimary() {}, elsewhere: { label: "Sign in at another primary", open() {}, away } }));
+    expect(ended(true)).toContain("Sign in at another primary");
+    expect(ended(false)).not.toContain("Sign in at another primary");
   });
 
   it("forgets the wait when a new server starts", () => {
@@ -33,7 +39,7 @@ describe("startup screen while the primary is away", () => {
 });
 
 describe("startup screen on a client", () => {
-  const screen = (...stderr: string[]) => render(h(StartupScreen, { modes: null, state: "starting", stderr, protocolErrors: [], notices: [], onRetry() {} }))
+  const screen = (...stderr: string[]) => render(h(StartupScreen, { modes: null, state: "starting", stderr, protocolErrors: [], notices: [], onRetry() {}, onPrimary() {} }))
     .replace(/<pre[\s\S]*?<\/pre>/, "");
   const waits = (host: string, why = "connection refused") => `⏳ Waiting for the model server at ${host}: 0s (${why})`;
 
@@ -78,6 +84,8 @@ describe("startup error node discovery", () => {
     vi.unstubAllGlobals();
   });
 
+  const picked = vi.fn();
+
   async function renderNodeError() {
     await act(async () => root.render(h(StartupScreen, {
       modes: null,
@@ -86,6 +94,7 @@ describe("startup error node discovery", () => {
       protocolErrors: [],
       notices: [],
       onRetry() {},
+      onPrimary: picked,
     })));
   }
 
@@ -109,8 +118,6 @@ describe("startup error node discovery", () => {
       rememberedAway: null,
       hint: null,
     });
-    const use = vi.spyOn(bridge.nodes, "use").mockResolvedValue("");
-    const relaunch = vi.spyOn(bridge, "relaunchApp").mockResolvedValue(undefined);
     await renderNodeError();
     const browse = Array.from(host.querySelectorAll("button")).find((button) => (
       button.textContent === "Find nodes on this network"
@@ -123,7 +130,7 @@ describe("startup error node discovery", () => {
     const node = Array.from(host.querySelectorAll("button")).find((button) => button.textContent === "Test node");
     expect(node).toBeDefined();
     await act(async () => node?.click());
-    expect(use).toHaveBeenCalledWith("test-node");
-    expect(relaunch).toHaveBeenCalledTimes(1);
+    // The window asks about it first (PrimaryDialog.tsx): picking alone changes nothing.
+    expect(picked).toHaveBeenCalledExactlyOnceWith("test-node");
   });
 });

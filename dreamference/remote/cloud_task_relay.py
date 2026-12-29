@@ -8,19 +8,22 @@ task would call the gate from the machine's own address, which the gate treats a
 node (it may create the first account).
 
 A model call goes on with the task's own token (`model_gate_cloud`), which only this relay has: the
-container holds a placeholder for it. A call with any other credential is refused; one with none gets
-the token too, so it still counts for the sender and ends with the task.
+container holds no sign-in, and a call that brings a credential is refused. The node's info document
+says "no accounts" here: `ragon` sends an account only to a primary that proves its certificate, and
+nobody signs in through this relay.
 """
 
 import contextlib
+import json
 import re
 import socket
 import threading
 from collections.abc import Iterator
+from http import HTTPStatus
+from http.client import HTTPConnection, HTTPException
 from typing import Final
 
 from dreamference.remote.cloud_task_refused_call_error import RefusedCallError
-from dreamference.remote.cloud_task_rules import PLACEHOLDER
 from dreamference.vllm_server.model_gate_cloud import MODEL_CALLS
 
 HEAD_LIMIT: Final[int] = 64 * 1024
@@ -36,8 +39,10 @@ AUTHORIZATION: Final[str] = "authorization"
 CONTENT_LENGTH: Final[str] = "content-length"
 TRANSFER_ENCODING: Final[str] = "transfer-encoding"
 # What `ragon` asks its node at a start, besides the model calls: public documents, no credential.
+INFO_CALL: Final[tuple[str, str]] = (GET, "/ragon/v1/info")
+INFO_LIMIT: Final[int] = 1024 * 1024
 START_CALLS: Final[frozenset[tuple[str, str]]] = frozenset(
-    {(GET, "/ragon/v1/info"), (GET, "/model_info"), (GET, "/get_model_info")}
+    {INFO_CALL, (GET, "/model_info"), (GET, "/get_model_info")}
 )
 ALLOWED: Final[frozenset[tuple[str, str]]] = MODEL_CALLS | START_CALLS
 REQUEST_RE: Final[re.Pattern[str]] = re.compile(r"(GET|POST) (/[!-~]{0,2047}) HTTP/1\.1")
@@ -124,6 +129,9 @@ class ModelRelay:
             head, length = self.forwarded(raw)
             if len(rest) > length:
                 raise RefusedCallError("400 Bad Request")
+            if tuple(raw.decode("latin-1").partition("?")[0].split(" ")[:2]) == INFO_CALL:
+                client.sendall(self._info())
+                return
         except RefusedCallError as error:
             self._refuse(client, str(error))
             return
@@ -135,6 +143,26 @@ class ModelRelay:
             gate.sendall(head + rest)
             self._copy(client, gate, length - len(rest))
             self._answer(gate, client)
+
+    def _info(self) -> bytes:
+        """The node's info document as the task sees it: without accounts."""
+        asked = HTTPConnection(*self.gate[:2], timeout=HEAD_TIMEOUT_S)
+        try:
+            asked.connect()
+            with self._tracked(asked.sock):
+                asked.request(*INFO_CALL)
+                answer = asked.getresponse()
+                raw = answer.read(INFO_LIMIT + 1)
+            document = json.loads(raw) if answer.status == HTTPStatus.OK else None
+        except (HTTPException, ValueError) as error:
+            raise RefusedCallError("502 Bad Gateway") from error
+        finally:
+            asked.close()
+        if not isinstance(document, dict) or len(raw) > INFO_LIMIT:
+            raise RefusedCallError("502 Bad Gateway")
+        body = json.dumps({**document, "accounts": False}).encode()
+        head = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}"
+        return f"{head}\r\nConnection: close".encode() + END + body
 
     @staticmethod
     def _head(source: socket.socket) -> tuple[bytes, bytes]:
@@ -214,7 +242,6 @@ class ModelRelay:
             return []
         if self.token is None:
             raise RefusedCallError("401 Unauthorized")
-        given = [value for name, value in headers if name in (AUTHORIZATION, "api-key")]
-        if any(value != f"Bearer {PLACEHOLDER}" for value in given):
+        if any(name in (AUTHORIZATION, "api-key") for name, _ in headers):
             raise RefusedCallError("401 Unauthorized")
         return [f"{AUTHORIZATION}: Bearer {self.token}"]

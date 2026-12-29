@@ -5,6 +5,9 @@ import ssl
 import subprocess
 from unittest.mock import patch
 
+import pytest
+from bound_home import sign_in
+
 from dreamference.audit import EgressAudit
 from dreamference.audit.auth_trace import AuthTrace
 from dreamference.audit.egress_trace import EgressTrace
@@ -63,12 +66,13 @@ def test_the_trace_runs_login_status_refresh_and_logout_with_the_revoke_last(tmp
     ran = []
 
     def fake_run(command, **kwargs):
+        # A run with a key of its own never opens the stored sign-in, so nothing would be refreshed.
+        assert "RAGON_API_KEY" not in kwargs["env"]
         ran.append(command[command.index("ragon") + 1 :] if "ragon" in command else command[12:])
         return subprocess.CompletedProcess(command, 0, "", "")
 
     home = tmp_path / "home"
-    home.mkdir()
-    (home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "x"}}), encoding="utf-8")
+    sign_in(home, "x", "node-one")
     with patch("subprocess.run", fake_run):
         _, codes = AuthTrace.trace(
             "ragon", {"CODEX_HOME": str(home), "RAGON_API_KEY": "k"}, str(tmp_path)
@@ -79,3 +83,19 @@ def test_the_trace_runs_login_status_refresh_and_logout_with_the_revoke_last(tmp
     # The refresh step made the stored access token stale.
     stale = json.loads((home / "auth.json").read_text(encoding="utf-8"))["tokens"]["access_token"]
     assert stale.endswith(".") and stale != "x"
+
+
+@pytest.mark.parametrize("fault", ["no-record", "another-primary", "older-layout"])
+def test_the_refresh_step_leaves_a_home_that_is_signed_in_nowhere_as_it_is(tmp_path, fault):
+    sign_in(tmp_path, "x", "node-one")
+    auth, record = tmp_path / "auth.json", tmp_path / "primary.json"
+    if fault == "no-record":
+        record.unlink()
+    elif fault == "another-primary":
+        record.write_text(json.dumps({**json.loads(record.read_text()), "primary_id": "node-two"}))
+    else:
+        entry = json.loads(auth.read_text())
+        auth.write_text(json.dumps({**entry, "version": 2, "accounts": {"node-one": entry}}))
+    before = auth.read_bytes()
+    assert AuthTrace.expire_access_token(str(tmp_path)) is False
+    assert auth.read_bytes() == before

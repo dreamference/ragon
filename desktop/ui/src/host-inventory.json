@@ -25,8 +25,17 @@
   "account/state": {
    "ide": "real"
   },
-  "account/trustPrimary": {
+  "account/lookPrimary": {
    "ide": "real"
+  },
+  "account/usePrimary": {
+   "ide": "real"
+  },
+  "account/signInAt": {
+   "ide": "real"
+  },
+  "account/replacePasswordAt": {
+   "ide": "none"
   },
   "app/home": {
    "ide": "none"
@@ -281,10 +290,7 @@
    "ide": "none"
   },
   "node/list": {
-   "ide": "none"
-  },
-  "node/use": {
-   "ide": "none"
+   "ide": "real"
   },
   "notify/test": {
    "ide": "none"

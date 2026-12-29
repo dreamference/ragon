@@ -164,12 +164,35 @@ fi
 # 4. One `ragon exec` per leg. A model gate answering 403 is a benchmark run holding the server: the
 # leg is skipped, not failed. The session's CODEX_HOME is its own, under the throwaway HOME, and the
 # launcher's file index stays off (DREAMFERENCE_RAGON_DOCS=0, docs/dev/testing.md).
-# The LAN leg finds the node as a fresh user's client does: by its mDNS advertisement, pinned to the
-# node by name (RAGON_NODE), so the session uses the address the advertisement gives. Naming the
+# The LAN leg finds the node as a fresh user's client does: by its mDNS advertisement, confirmed once
+# by name (`ragon login --primary`), so the session uses the address the advertisement gives. Naming the
 # model server by its .local name instead made the check depend on this desktop's resolver: here a
 # .local lookup takes 10 s (the unicast SOA query for "local" goes unanswered), the launcher's
 # one-second probe never got an answer, and every run waited out the timeout (11-10 to 11-28). The
 # overlay leg names its host: the overlay has no mDNS advertisement.
+# Makes $1 the primary of the profile $2, as a user who says yes to its name and fingerprint. Prints
+# why not and fails. A refusal is in the launcher's JSON line; its exit code is 0 all the same.
+confirm_primary() {
+    local name="$1" codex="$2" said certificate attempt
+    login() {
+        env -u DREAMFERENCE_VLLM_HOST HOME="$SCRATCH_HOME" CODEX_HOME="$codex" \
+            timeout 60 "$ragon" login --primary "$name" "$@" --json < /dev/null 2>&1 | tail -n 1
+    }
+    # Over Wi-Fi with many advertised nodes, one 4.5 s mDNS browse can miss the node's multicast packet.
+    for attempt in 1 2 3 4; do
+        said="$(login --look)"
+        certificate="$(python3 -c 'import json, sys; d = json.loads(sys.argv[1]); print("" if d.get("error") else d.get("certificate") or "")' "$said" 2>/dev/null)"
+        [[ -n "$certificate" ]] && break
+        [[ $attempt -lt 4 ]] && sleep "${QA_BROWSE_RETRY_SLEEP:-2}"
+    done
+    if [[ -n "$certificate" ]]; then
+        said="$(login --fingerprint "$certificate")"
+        python3 -c 'import json, sys; sys.exit(json.loads(sys.argv[1]).get("ok") is not True)' "$said" 2>/dev/null && return 0
+    fi
+    echo "$said"
+    return 1
+}
+
 exec_leg() {
     local leg="$1" host="$2" t code status answer lookup
     t=$(started)
@@ -191,20 +214,19 @@ exec_leg() {
     local dir="$WORK/exec-$leg"
     mkdir -p "$dir" "$SCRATCH_HOME/.ragon-$leg"
     local -a target=(DREAMFERENCE_VLLM_HOST="http://$host:$MODEL_PORT")
-    [[ "$leg" == LAN ]] && target=(RAGON_NODE="${host%.local}")
-    # Over Wi-Fi with many advertised nodes, one 4.5 s mDNS browse can drop the pinned node's
-    # multicast packet (`no such node on this network`); retry the browse before failing.
-    local attempt
-    for attempt in 1 2 3 4; do
-        rm -f "$dir/answer.txt"
-        out="$(cd "$dir" && env -u DREAMFERENCE_VLLM_HOST HOME="$SCRATCH_HOME" \
-            CODEX_HOME="$SCRATCH_HOME/.ragon-$leg" DREAMFERENCE_RAGON_DOCS=0 "${target[@]}" \
-            timeout 300 "$ragon" exec --skip-git-repo-check --output-last-message "$dir/answer.txt" \
-            "Reply with exactly one word: pong" < /dev/null 2>&1)"
-        code=$?
-        [[ $code -eq 0 || "$leg" != LAN || "$out" != *"no such node on this network"* ]] && break
-        sleep "${QA_BROWSE_RETRY_SLEEP:-2}"
-    done
+    if [[ "$leg" == LAN ]]; then
+        target=()
+        if ! out="$(confirm_primary "${host%.local}" "$SCRATCH_HOME/.ragon-$leg")"; then
+            result "$name" fail "${host%.local} was not confirmed as the primary: $out" "$(since "$t")"
+            return
+        fi
+    fi
+    rm -f "$dir/answer.txt"
+    out="$(cd "$dir" && env -u DREAMFERENCE_VLLM_HOST HOME="$SCRATCH_HOME" \
+        CODEX_HOME="$SCRATCH_HOME/.ragon-$leg" DREAMFERENCE_RAGON_DOCS=0 "${target[@]}" \
+        timeout 300 "$ragon" exec --skip-git-repo-check --output-last-message "$dir/answer.txt" \
+        "Reply with exactly one word: pong" < /dev/null 2>&1)"
+    code=$?
     answer=""
     [[ -f "$dir/answer.txt" ]] && answer="$(tr -d '[:space:][:punct:]' < "$dir/answer.txt" | tr '[:upper:]' '[:lower:]')"
     if [[ $code -eq 0 && "$answer" == "pong" ]]; then
@@ -219,7 +241,7 @@ exec_leg() {
         err_line="$(grep -m1 '^Error:' <<< "$out" || true)"
         tail_out="$(echo "$out" | tail -3)"
         [[ -n "$err_line" && "$tail_out" != *"$err_line"* ]] && tail_out="$err_line"$'\n'"$tail_out"
-        result "$name" fail "exit $code, answer '$raw_answer' ($which_ragon, ${target[*]}, $host resolved in ${lookup:-?}s here): $tail_out" "$(since "$t")"
+        result "$name" fail "exit $code, answer '$raw_answer' ($which_ragon, ${target[*]:-found by name}, $host resolved in ${lookup:-?}s here): $tail_out" "$(since "$t")"
     fi
 }
 

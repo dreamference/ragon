@@ -87,16 +87,39 @@ your next sign-in asks you to set a new one first.
 ## Checking what is signed in
 
 ```bash
-ragon login status        # "Signed in as alice (user) at <node>"
-ragon login status --all  # every primary this machine knows, the active one marked
+ragon login status        # "Signed in as alice (user) at <node>", and the primary's fingerprint
 ragon doctor              # adds the same line to its report
 ```
 
 `ragon login status` exits 1 and says "Not signed in. Run ragon login." when there is no account.
 In the terminal the status line shows `<user> @ <node>`.
 
-If you use more than one primary, `~/.ragon/auth.json` keeps one entry per primary and `ragon`
-switches to the one belonging to the node it finds.
+## One primary per computer account
+
+`ragon` holds one sign-in, for one primary. The terminal, the desktop app and the editor extension
+share it: signing in or out in one of them does it in all. An API key takes the place of an account,
+and an account the place of a key.
+
+To use another cluster, sign in there instead:
+
+```bash
+ragon node list                    # the clusters on your network; the others are marked "another cluster"
+ragon login --primary <name>       # sign in at that one; an address works too
+```
+
+`ragon` shows the new primary's name and fingerprint and says that this replaces your sign-in at the
+old one. The old sign-in goes only when the new one has worked. In the desktop app the same is under
+**Settings › Connections**: another cluster is greyed out, with **Sign in there instead**. In a script,
+add `--replace` to say yes in advance.
+
+After you replaced a sign-in:
+
+- your conversations stay on this computer and stay readable;
+- remote sessions, messenger bridges and sync that used the old primary stop, and `ragon` lists them
+  once. Set them up again if you want them at the new one.
+
+If your primary does not answer, `ragon` waits for it, says why and keeps your sign-in. The app and
+the editor extension offer **Sign in at another primary** while they wait.
 
 ## Sessions and logging out
 
@@ -236,20 +259,23 @@ stored sign-in.
 
 ## Trusting the node's certificate
 
-The node serves HTTPS with a certificate from its own authority. `ragon` pins that authority the
-first time it meets the node (the file is `~/.ragon/nodes/<node id>/ca.pem`), without a question.
-The terminal, the desktop app and the editor extension on your computer share it. A certificate
-renewed by the same authority changes nothing.
+The primary serves HTTPS with a certificate from its cluster's own authority. The first time you sign
+in, `ragon` shows the cluster's name and a short fingerprint of that authority, such as
+`BA78-16BF-8F01-CFEA-4141`, and asks once whether it is yours. The primary's **Admin** page shows the
+same fingerprint: compare the two. From then on a machine must prove that authority before `ragon`
+sends your sign-in to it. The terminal, the desktop app and the editor extension on your computer share
+the answer. A certificate renewed by the same authority changes nothing.
 
-If the primary was replaced or set up again, `ragon` stops and asks once whether to trust the new
-one; the app and the extension ask in their window. It asks also when another machine of the same
-cluster answers at the primary's name: one that its backup was restored on, or a former primary that
-was switched on again. Without a terminal, for example in a script, it stops and names the command that
-says yes:
+If the primary was set up again, or another machine answers at its name, `ragon` stops, sends nothing
+and says that the cluster's identity changed, with the new fingerprint. When you know why it changed,
+sign in again:
 
 ```bash
-ragon login --reset-pin
+ragon login --primary <name>
 ```
+
+A script has nobody to ask: at a first sign-in give the fingerprint you expect with
+`--fingerprint <fingerprint>`, or `ragon login` stops and changes nothing.
 
 The installers and the pairing step also add
 the authority to your own trust store, so a browser shows no warning.

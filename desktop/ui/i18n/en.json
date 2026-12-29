@@ -1991,6 +1991,8 @@
   "admin.nodes.pairingText.failed": "The pairing request could not be updated. Refresh requests to check its status.",
   "admin.nodes.pairingText.unread": "The pairing requests could not be read. Refresh requests to try again.",
   "admin.nodes.authorityText.title": "Certificate of the primary",
+  "admin.nodes.authorityText.identity": "Fingerprint of this cluster",
+  "admin.nodes.authorityText.compare": "A computer that signs in here for the first time shows this fingerprint. Compare the two.",
   "admin.nodes.authorityText.intro": "Other tools trust the primary after they are given its certificate.",
   "admin.nodes.authorityText.fingerprint": "CA SHA-256",
   "admin.nodes.authorityText.download": "Download the certificate",

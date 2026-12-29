@@ -4,7 +4,7 @@
 // the user's language. A labelled modal dialog: the first field has the focus, Enter sends, Escape
 // steps back (or puts a note away), Tab stays in the dialog, an error is announced and sends the focus to its field, and the
 // password fields are emptied after every answer.
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import {
   checkForm, chipText, dismissible, nodeName, PASSWORD_CHANGE_REQUIRED, refusalText, say, WRONG_CREDENTIALS,
@@ -14,7 +14,6 @@ import {
 import { RagonMark } from "./icons";
 
 export type Submit = (mode: FormMode, username: string, password: string) => Promise<SignInAnswer>;
-export type Trust = (certificate: string) => Promise<{ ok: boolean; message: string | null }>;
 type ReplacePassword = (username: string, password: string, newPassword: string) => Promise<SignInAnswer>;
 
 /** The company-account choice: the main process starts the server's device-code login and opens the page. */
@@ -115,66 +114,6 @@ export function wrapFocus<T>(items: readonly T[], active: unknown, back: boolean
 
 const firstMode = (view: AccountView): FormMode => (view.kind === "createFirst" ? "create" : "signIn");
 
-/** The yes to the replaced primary: null when it is trusted, else why not. */
-export async function pressTrust(trust: Trust, certificate: string): Promise<string | null> {
-  try {
-    const answer = await trust(certificate);
-    return answer.ok ? null : answer.message ?? "";
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
-}
-
-/** The one question about a replaced primary. "Not now" has the focus: Enter alone trusts nothing. */
-export function ReplacedDialog(props: {
-  state: AccountState;
-  view: Extract<AccountView, { kind: "replaced" }>;
-  trust: Trust;
-  onTrusted: () => void;
-  onDismiss: () => void;
-  /** For the test renderer: the error to draw first. */
-  initialError?: string;
-}) {
-  const { view } = props;
-  const text = props.state.text;
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(props.initialError ?? null);
-  const no = useRef<HTMLButtonElement>(null);
-  useEffect(() => { if (!busy) no.current?.focus(); }, [busy]);
-  const yes = async () => {
-    setBusy(true);
-    setError(null);
-    const failed = await pressTrust(props.trust, view.certificate);
-    setBusy(false);
-    if (failed === null) props.onTrusted();
-    else setError(failed || say(text, "AccountsUnreachable"));
-  };
-  const keys = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Tab") {
-      const next = wrapFocus([...event.currentTarget.querySelectorAll<HTMLElement>("button:not([disabled])")], document.activeElement, event.shiftKey);
-      if (!next) return;
-      event.preventDefault();
-      next.focus();
-    } else if (event.key === "Escape" && !busy) {
-      event.preventDefault();
-      props.onDismiss();
-    }
-  };
-  return (
-    <div className="dialog-backdrop" onKeyDown={keys}>
-      <section className="dialog account-gate" role="alertdialog" aria-modal="true" aria-labelledby="account-title" aria-describedby="account-body" aria-busy={busy || undefined}>
-        <header><RagonMark size={24} /><h2 id="account-title">{say(text, "ReplacedTitle", view.name)}</h2></header>
-        <p id="account-body" className="dialog-note">{say(text, "ReplacedAsk", view.name)}</p>
-        {error ? <p id="account-error" className="account-error" role="alert">{error}</p> : null}
-        <div className="buttons dialog-buttons">
-          <button disabled={busy} onClick={() => void yes()}>{say(text, "TrustAction")}</button>
-          <button ref={no} className="primary" disabled={busy} onClick={props.onDismiss}>{say(text, "NotNowAction")}</button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
 export function AccountGate(props: {
   state: AccountState;
   view: AccountView;
@@ -187,6 +126,12 @@ export function AccountGate(props: {
   company?: Company;
   /** The server's `account/login/completed`, as the window saw it: a number that changes and whether it worked. */
   companyEnded?: CompanyEnded | null;
+  /** Signing in at another primary: the form can be put away, and the stored sign-in stays. */
+  onCancel?: () => void;
+  /** What the form is about, over its fields: that primary's fingerprint (PrimaryDialog.tsx). */
+  about?: ReactNode;
+  /** Offered while the primary does not answer: choosing another one. */
+  onElsewhere?: () => void;
   /** For the test renderer: the status to draw first. */
   initial?: Partial<FormStatus>;
   initialCompany?: Partial<CompanyStatus>;
@@ -242,7 +187,7 @@ export function AccountGate(props: {
     companyButton.current?.focus();
   };
 
-  const close = dismissible(view) ? props.onDismiss : null;
+  const close = dismissible(view) ? props.onDismiss : props.onCancel ?? null;
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Tab") {
       const items = [...event.currentTarget.querySelectorAll<HTMLElement>("input:not([disabled]), button:not([disabled])")];
@@ -291,6 +236,7 @@ export function AccountGate(props: {
           <p id="account-body" className="dialog-note" role={view.kind === "unreachable" ? "alert" : undefined}>{body}</p>
           <div className="buttons dialog-buttons">
             <button ref={note} className="primary" onClick={props.onRetry}>{say(text, "RetryAction")}</button>
+            {view.kind === "unreachable" && props.onElsewhere ? <button onClick={props.onElsewhere}>{say(text, "SignInElsewhereAction")}</button> : null}
             <button onClick={props.onDismiss}>{say(text, "NotNowAction")}</button>
           </div>
         </section>
@@ -320,6 +266,7 @@ export function AccountGate(props: {
       <section className="dialog account-gate" role="dialog" aria-modal="true" aria-labelledby="account-title" aria-describedby={change ? undefined : "account-hint"} aria-busy={status.busy || undefined}>
         <header><RagonMark size={24} /><h2 id="account-title">{title}</h2></header>
         {change ? null : <p id="account-hint" className="dialog-note">{hint}</p>}
+        {props.about}
         {status.askEmpty ? (
           <div className="account-ask" role="alertdialog" aria-labelledby="account-ask">
             <p id="account-ask">{say(text, "EmptyPasswordAsk")}</p>
@@ -342,6 +289,7 @@ export function AccountGate(props: {
                   {say(text, change ? "BackAction" : create ? "SignInInstead" : "CreateInstead")}
                 </button>
               ) : null}
+              {props.onCancel ? <button type="button" disabled={status.busy} onClick={props.onCancel}>{say(text, "NotNowAction")}</button> : null}
             </div>
           </form>
         )}

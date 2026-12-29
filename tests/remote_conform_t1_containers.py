@@ -33,6 +33,8 @@ import threading
 import time
 from pathlib import Path
 
+from bound_home import bind
+
 NODE_ID = "0123abcd-4567-89ab-cdef-0123456789ab"
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 IMAGES = {
@@ -207,9 +209,7 @@ def docker_command(image, setup, folder, codex, ragon, ports):
     """The `docker run` of one image: throwaway, host network, the two binaries and the CA read-only."""
     shell = (
         "set -e; export HOME=/root CODEX_HOME=/root/ragon-home; "
-        f"mkdir -p /root/codex-home $CODEX_HOME/nodes/{NODE_ID}; "
-        f"cp /conform/ca.pem $CODEX_HOME/nodes/{NODE_ID}/ca.pem; "
-        f'printf \'{{"version":2,"active":"{NODE_ID}","entries":{{}}}}\' > $CODEX_HOME/auth.json; '
+        "mkdir -p /root/codex-home; cp -r /conform/ragon-home $CODEX_HOME; "
         f"{setup}; {container_script()}"
     )
     return [
@@ -224,7 +224,7 @@ def docker_command(image, setup, folder, codex, ragon, ports):
         "-v",
         f"{ragon}:/conform/ragon:ro",
         "-v",
-        f"{folder}/ca.pem:/conform/ca.pem:ro",
+        f"{folder}/ragon-home:/conform/ragon-home:ro",
         "-e",
         f"PORT_BEFORE={ports[0]}",
         "-e",
@@ -284,6 +284,7 @@ def run_in_pty(argv, limit):
 
 def run_image(name, folder, codex, ragon):
     image, setup = IMAGES[name]
+    bind(folder / "ragon-home", NODE_ID, folder / "ca.pem")
     stand_ins = [Primary(folder) for _ in range(3)]
     try:
         code, output = run_in_pty(

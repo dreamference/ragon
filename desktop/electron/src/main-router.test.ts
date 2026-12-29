@@ -1,7 +1,6 @@
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, X509Certificate } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
-import http from "node:http";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -20,12 +19,12 @@ import { INCOGNITO_MARK } from "./ask";
 import { hardenedArgs } from "./git";
 import { findRagon } from "./bridge";
 import type { FromView } from "./api";
+import { SignInFollower } from "./signin-follow";
 import { CompanyLogin } from "./company-login";
 import { writeEnvironment } from "./environments";
 import { createMessageHandler } from "./main";
 import { McpSignin } from "./mcp-signin";
 import { MONITOR_PATH } from "./monitor";
-import { Nodes } from "./nodes";
 import { PetStatus } from "./pet";
 import { Prefs } from "./prefs";
 import { Previews } from "./preview";
@@ -205,8 +204,8 @@ function fixture() {
   const accountIpc = {
     server, session, ragon: () => findRagon(null), locale: () => "en",
     companyLogin: new CompanyLogin(desktop.openExternal), stopServer: () => server.stop(),
+    follower: new SignInFollower({ server, home: () => null, load: () => null }),
   };
-  const nodes = new Nodes();
   const hub = new WindowHub();
   hub.open("1", "full");
   hub.show("1", thread);
@@ -232,9 +231,9 @@ function fixture() {
   const sshProjects = new Map<number, SshProject>();
   const closeSshProject = vi.fn((id: number) => void sshProjects.delete(id));
   const handle = createMessageHandler({
-    accountIpc, adminForwarder, adminSession: session, appWindows: new Map([[1, { win: own, kind: "full", target }]]),
+    accountIpc, adminForwarder, appWindows: new Map([[1, { win: own, kind: "full", target }]]),
     hub, server, prefs, terminals, previews, openWindow, newWindow, showThread, sendTerminals,
-    nodes, tasks: new Tasks(taskEvent), petStatus, syncHost,
+    tasks: new Tasks(taskEvent), petStatus, syncHost,
     session: new WindowSession(path.join(home, "windows.json")),
     offline, paintTheme: vi.fn(), send,
     sendPet, sendWindows: vi.fn(), syncNight: vi.fn(), syncPet: vi.fn(), syncQuick: vi.fn(),
@@ -242,7 +241,7 @@ function fixture() {
     startupAudit: false, sshProjects, closeSshProject, sshConnections: new SshConnections(home, prefs), mcpSignin, remoteAwake, remoteSessions,
   });
   return {
-    home, agent, ask, file, server, nodes, target, window, own, handle, prefs, terminals, openWindow,
+    home, agent, ask, file, server, target, window, own, handle, prefs, terminals, openWindow,
     newWindow, showThread, sendTerminals, offline, deliver, hub, send, sendPet, petStatus, syncHost,
     taskEvent, adminTransport, request, remoteAwake, remoteSessions, renewSignIn, sshProjects, closeSshProject,
   };
@@ -298,7 +297,7 @@ function stubRagon(home: string, ...replies: Reply[]): string {
 const ofChat = (cwd: string) => ({ cwd, env: expect.objectContaining({ CODEX_THREAD_ID: thread }) });
 
 const cloudTask = { environmentId: "env-fixture", environmentLabel: "Fixture", branch: "topic", prompt: "Fix it" };
-let cloudNode: http.Server | null = null;
+let cloudNode: https.Server | null = null;
 let localWeb: https.Server | null = null;
 let renewalClock = 0;
 
@@ -318,7 +317,7 @@ const localWebTls = (() => {
   const host = Buffer.from("ragon-desktop.localhost", "ascii");
   const name = der(0x30, der(0x31, der(0x30, Buffer.from([0x06, 0x03, 0x55, 0x04, 0x03]), der(0x0c, host))));
   const validity = der(0x30, der(0x17, Buffer.from("250101000000Z")), der(0x17, Buffer.from("491231235959Z")));
-  const san = der(0x30, Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x11]), der(0x04, der(0x30, der(0x82, host))));
+  const san = der(0x30, Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x11]), der(0x04, der(0x30, Buffer.concat([der(0x82, host), der(0x87, Buffer.from([127, 0, 0, 1]))]))));
   const tbs = der(0x30,
     der(0xa0, Buffer.from([0x02, 0x01, 0x02])),
     Buffer.from([0x02, 0x01, 0x01]),
@@ -401,7 +400,7 @@ async function stubLocalWeb(f: Fixture, routePath: string, answer: unknown) {
 async function stubCloud(agent: string, answer: unknown) {
   switchOn(agent, "remote_sessions");
   const asked: { call: string; key: string | undefined; body: unknown }[] = [];
-  const node = http.createServer((request, response) => {
+  const node = https.createServer(localWebTls, (request, response) => {
     let text = "";
     request.on("data", (chunk) => { text += chunk; });
     request.on("end", () => {
@@ -413,7 +412,11 @@ async function stubCloud(agent: string, answer: unknown) {
   cloudNode = node;
   await new Promise<void>((resolve) => { node.listen(0, "127.0.0.1", resolve); });
   vi.stubEnv("CODEX_CLOUD_TASKS_BASE_URL", `http://127.0.0.1:${(node.address() as AddressInfo).port}/backend-api`);
-  vi.stubEnv("RAGON_API_KEY", "fixture");
+  vi.stubEnv("RAGON_API_KEY", "sk-ragon-fixture");
+  const certificate = path.join(agent, "cloud-node.pem");
+  fs.writeFileSync(certificate, localWebTls.cert);
+  vi.stubEnv("CODEX_CA_CERTIFICATE", certificate);
+  vi.stubEnv("RAGON_CLUSTER_FINGERPRINT", new X509Certificate(localWebTls.cert).fingerprint256);
   return asked;
 }
 
@@ -608,6 +611,8 @@ function spawnFixture() {
   });
 }
 
+const fixturePrint = "a".repeat(64);
+
 const cases = {
   "account/state": ({ home }) => {
     stubRagon(home, [["login", "status", "--json"], '{"reachable":true,"accounts":true,"setup":false,"signedIn":true,"apiKey":false,"primaryId":"node-1","user":"fixture"}']);
@@ -616,10 +621,21 @@ const cases = {
   "account/replacePassword": () => [{ username: "fixture", password: "fixture-only", newPassword: "fixture-next" }, value(expect.objectContaining({ ok: false }))],
   "account/signIn": () => [{ mode: "signIn", username: "fixture", password: "fixture-only" }, value(expect.objectContaining({ ok: false }))],
   "account/signOut": () => [{}, value(expect.objectContaining({ ok: false }))],
-  "account/trustPrimary": ({ home }) => {
-    const certificate = "a".repeat(64);
-    stubRagon(home, [["login", "--reset-pin", "--certificate", certificate], ""]);
-    return [{ certificate }, value({ ok: true, message: null })];
+  "account/lookPrimary": ({ home }) => {
+    stubRagon(home, [["login", "--primary", "studio", "--look", "--json"], JSON.stringify({ name: "studio", id: "n2", certificate: fixturePrint, accounts: true, current: null, error: null })]);
+    return [{ choice: "studio" }, value(expect.objectContaining({ name: "studio", certificate: fixturePrint, error: null }))];
+  },
+  "account/usePrimary": ({ home }) => {
+    stubRagon(home, [["login", "--primary", "studio", "--fingerprint", fixturePrint, "--json"], '{"ok":true,"username":null,"role":null,"unlinked":[]}']);
+    return [{ choice: "studio", certificate: fixturePrint, replace: "no" }, value({ ok: true, username: null, role: null, unlinked: [] })];
+  },
+  "account/signInAt": ({ home }) => {
+    stubRagon(home, [["login", "--primary", "studio", "--fingerprint", fixturePrint, "--replace", "--replaces", "n1", "--form-stdin", "--json"], '{"ok":true,"username":"fixture","role":"user","unlinked":["A bridge"]}']);
+    return [{ choice: "studio", certificate: fixturePrint, replace: "n1", mode: "signIn", username: "fixture", password: "fixture-only" }, value({ ok: true, username: "fixture", role: "user", unlinked: ["A bridge"] })];
+  },
+  "account/replacePasswordAt": ({ home }) => {
+    stubRagon(home, [["login", "--primary", "studio", "--fingerprint", fixturePrint, "--replace", "--replaces", "n1", "--form-stdin", "--json"], '{"ok":false,"code":-32001,"message":"wrong"}']);
+    return [{ choice: "studio", certificate: fixturePrint, replace: "n1", username: "fixture", password: "fixture-only", newPassword: "fixture-next" }, value({ ok: false, code: -32001, message: "wrong" })];
   },
   "remote-sessions": () => [{ action: "devices" }, value({ on: false })],
   // Nobody is signed in here: Admin asks for nothing, and a password typed all the same goes nowhere.
@@ -724,11 +740,6 @@ const cases = {
   "node/list": ({ home }) => {
     stubRagon(home, [nodeListArgs, nodeReply]);
     return [{}, value(expect.objectContaining({ nodes: [expect.objectContaining({ choice: "fixture-node" })] }))];
-  },
-  "node/use": async ({ home, nodes }) => {
-    const executable = stubRagon(home, [nodeListArgs, nodeReply], [["node", "use", "fixture-node"], "selected"]);
-    await nodes.list(executable);
-    return [{ choice: "fixture-node" }, value("selected")];
   },
   // This box has no Mac or Windows node installed under the fixture's paths, so nothing is asked.
   "node/install-question": ({ home }) => {
@@ -1260,19 +1271,19 @@ const cases = {
   "cloud/environments": async ({ agent }) => {
     const asked = await stubCloud(agent, [{ id: "env-fixture", label: "Fixture", is_pinned: true, task_count: 2 }]);
     return [{}, value({ enabled: true, environments: [{ id: "env-fixture", label: "Fixture", isPinned: true, taskCount: 2 }], error: null }, () => {
-      expect(asked).toEqual([{ call: "GET /backend-api/wham/environments", key: "Bearer fixture", body: null }]);
+      expect(asked).toEqual([{ call: "GET /backend-api/wham/environments", key: "Bearer sk-ragon-fixture", body: null }]);
     })];
   },
   "cloud/tasks": async ({ agent }) => {
     const asked = await stubCloud(agent, { items: [{ id: "task-fixture", title: "Fix it", task_status_display: { environment_label: "Fixture", latest_turn_status_display: { turn_status: "completed" } } }], cursor: "60" });
     return [{ cursor: "40" }, value({ enabled: true, tasks: [{ id: "task-fixture", title: "Fix it", environmentLabel: "Fixture", status: "completed" }], cursor: "60", error: null }, () => {
-      expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/list?limit=20&cursor=40", key: "Bearer fixture", body: null }]);
+      expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/list?limit=20&cursor=40", key: "Bearer sk-ragon-fixture", body: null }]);
     })];
   },
   "cloud/create": async ({ agent }) => {
     const asked = await stubCloud(agent, { id: "task-fixture" });
     return [cloudTask, value(expect.objectContaining({ ...cloudTask, id: "task-fixture", status: "pending" }), () => {
-      expect(asked).toEqual([{ call: "POST /backend-api/wham/tasks", key: "Bearer fixture", body: {
+      expect(asked).toEqual([{ call: "POST /backend-api/wham/tasks", key: "Bearer sk-ragon-fixture", body: {
         new_task: { environment_id: "env-fixture", branch: "topic" },
         input_items: [{ type: "message", role: "user", content: [{ content_type: "text", text: "Fix it" }] }],
       } }]);
@@ -1281,7 +1292,7 @@ const cases = {
   "cloud/task": async ({ agent }) => {
     const asked = await stubCloud(agent, { current_assistant_turn: { turn_status: "completed" } });
     return [{ ...cloudTask, id: "task-fixture" }, value(expect.objectContaining({ ...cloudTask, id: "task-fixture", status: "completed" }), () => {
-      expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/task-fixture", key: "Bearer fixture", body: null }]);
+      expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/task-fixture", key: "Bearer sk-ragon-fixture", body: null }]);
     })];
   },
 } satisfies Cases;

@@ -2556,11 +2556,11 @@ if ($Same) {
     } catch {
         Note "firewall=failed: $($_.Exception.Message)"
     }
-    # The audit as the user would run it: their CODEX_HOME (the remembered node), their home folder
+    # The audit as the user would run it: their CODEX_HOME (their primary), their home folder
     # (the configuration file), and their variables, never the administrator's.
     $env:CODEX_HOME = $Values.CodexHome
     if ($Values.UserHome) { $env:HOME = $Values.UserHome }
-    foreach ($Pair in @(@("DREAMFERENCE_VLLM_HOST", $Values.VllmHost), @("RAGON_NODE", $Values.Node), @("DREAMFERENCE_CONFIG_PATH", $Values.ConfigPath))) {
+    foreach ($Pair in @(@("DREAMFERENCE_VLLM_HOST", $Values.VllmHost), @("DREAMFERENCE_CONFIG_PATH", $Values.ConfigPath))) {
         if ($Pair[1]) { Set-Item -Path "Env:$($Pair[0])" -Value $Pair[1] } else { Remove-Item -Path "Env:$($Pair[0])" -ErrorAction SilentlyContinue }
     }
     & $Ragon audit egress 2>&1 | ForEach-Object { Note "$_" }
@@ -2644,7 +2644,7 @@ if ($NoSandbox) {
     $Values = [ordered]@{
         Id = $StepId; InstallDir = $InstallDir; AppDir = $AppDir; Programs = $NodeExpect.Binaries; Rules = $Programs
         User = $User; CodexHome = $CodexHome; UserHome = $UserHome
-        VllmHost = $env:DREAMFERENCE_VLLM_HOST; Node = $env:RAGON_NODE; ConfigPath = $env:DREAMFERENCE_CONFIG_PATH
+        VllmHost = $env:DREAMFERENCE_VLLM_HOST; ConfigPath = $env:DREAMFERENCE_CONFIG_PATH
     }
     # The system's own PowerShell: a name alone is looked up in folders and keys that the user can change.
     $Shell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
@@ -2703,7 +2703,7 @@ if ($NoSandbox) {
     } elseif ($Changed.Count -gt 0) {
         Say "Firewall: left as it was."
     } elseif ($Lines.Count -gt 0) {
-        Say "Firewall: the mDNS rule was not added; discovery may find nothing (ragon node use <address> still works)."
+        Say "Firewall: the mDNS rule was not added; discovery may find nothing (ragon login --primary <address> still works)."
     } elseif ($NoDesktop) {
         Say "Firewall: the mDNS rule needs the same Administrator step; until then ragon finds nodes by asking"
         Say "  (ragon node list), but does not hear their announcements."
@@ -2791,4 +2791,4 @@ Say ""
 Say "Next:"
 Say "  ragon node list          # the Ragon nodes (DGX Spark or another GB10) on your network"
 Say "  cd <your project>; ragon # start working; it finds the node by itself"
-Say "  ragon node use <address> # if your network is marked Public and discovery finds nothing"
+Say "  ragon login --primary <address> # if your network is marked Public and discovery finds nothing"

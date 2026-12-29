@@ -191,7 +191,7 @@ test("Admin messages are checked in the main process and forwarded over HTTPS un
     expect(stand.seen).toHaveLength(1);
 
     await sendFromPage(page, SESSION);
-    await sendFromPage(page, { type: "node/use", choice: "spark-2" });
+    await sendFromPage(page, { type: "account/usePrimary", choice: "spark-2", certificate: "a".repeat(64), replace: "n1" });
     expect(await sendFromPage(page, { type: "admin/nodes" })).toHaveProperty("error");
     expect(stand.seen.map((request) => request.url)).toEqual(["/api/admin/nodes", "/api/auth/login"]);
   } finally {

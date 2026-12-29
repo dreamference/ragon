@@ -50,19 +50,15 @@ you update it.
 
 | Command | What it does |
 |---|---|
-| `ragon node list` | Every primary on the network by its cluster's name, the model each serves, and the address to paste into other tools. The other nodes of a cluster are not listed: `ragon` uses only the primary |
-| `ragon node use <name or address>` | Use that node from now on: a cluster's name, a node's own name, or an address. An address works on networks that block discovery. For a node of a cluster, its primary is used |
-| `ragon node forget` | Forget the node; the next start looks again |
-| `RAGON_NODE=<name> ragon …` | Another node, for one command |
+| `ragon node list` | Every primary on the network by its cluster's name, another cluster than yours marked, the model each serves, and the address to paste into other tools. The other nodes of a cluster are not listed: `ragon` uses only the primary |
+| `ragon login --primary <name or address>` | Sign in at that cluster. An address works on networks that block discovery. If you are signed in at another one, this replaces that sign-in, after a question |
+| `ragon logout` | Sign out and forget the cluster; the next start looks again |
 
 Of a cluster, `ragon` uses only the primary, and the primary shares the work among the nodes; see
-[One address for all your machines](one-address.md). If the network has several primaries and none is
-remembered, it depends on how many of them run their model:
-
-- **Several:** each `ragon` session uses the one that answers first and keeps it until the session ends.
-  `ragon node use <name>` makes one of them the one every session uses.
-- **Only one:** `ragon` uses that one and remembers it.
-- **None:** `ragon` asks you to choose one.
+[One address for all your machines](one-address.md). If the network has several primaries and
+you have not signed in yet, `ragon` lists them and you pick one, once. It uses that one from then on
+and sends nothing to another cluster until you sign in there instead; see
+[One primary per computer account](accounts.md#one-primary-per-computer-account).
 
 If the model server of the one you use is stopped or still loading, `ragon`
 says so instead of waiting.

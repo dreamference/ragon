@@ -53,9 +53,6 @@ pub struct TaskEnv {
     /// `$CODEX_HOME` (default `~/.ragon`).
     pub codex_home: PathBuf,
     pub max_parallel: usize,
-    /// The node `ragon exec` uses, passed as `RAGON_NODE` (§5.1): a name or id, never an
-    /// address. Unset, `ragon` finds the model server through the launcher's own tiers.
-    pub node: Option<String>,
     pub ragon_bin: String,
     /// The user's `~/.config/dreamference/config.toml`, read for `[claude_plugin] exclude`.
     pub user_config: Option<PathBuf>,
@@ -73,7 +70,6 @@ impl TaskEnv {
             .map(|v| v as usize)
             .filter(|v| *v >= 1)
             .unwrap_or(2);
-        let node = std::env::var("DREAMFERENCE_DELEGATE_NODE").ok().filter(|v| !v.trim().is_empty());
         let ragon_bin = delegate_ragon_bin();
         let user_config = std::env::var_os("XDG_CONFIG_HOME")
             .filter(|v| !v.is_empty())
@@ -83,7 +79,6 @@ impl TaskEnv {
         Self {
             codex_home,
             max_parallel,
-            node,
             ragon_bin,
             user_config,
             open_to_all: temp_folders(),
@@ -1057,7 +1052,7 @@ pub fn execute(
     let spec = RunSpec {
         argv,
         cwd: model_copy.path.clone(),
-        env: node_env(env),
+        env: Vec::new(),
         timeout_s: agent_timeout,
         batch: true,
         disposable: true,
@@ -1415,19 +1410,10 @@ fn ruff_baseline(
     Ok(parse_findings(&out.output).into_iter().collect())
 }
 
-/// The environment `ragon exec` gets beyond the server's own: `RAGON_NODE` when the plugin's
-/// `node` is set (§5.1), else nothing, so a client keeps the launcher's tiers and a node its loopback.
-fn node_env(env: &TaskEnv) -> Vec<(String, String)> {
-    env.node
-        .iter()
-        .map(|n| ("RAGON_NODE".to_string(), n.clone()))
-        .collect()
-}
-
 fn log_and_return(ledger: &Ledger, repo: &str, env: &TaskEnv, r: TaskResult) -> TaskResult {
     let _ = ledger.append(&json!({
         "kind": "task", "id": r.id, "ts": now(), "class": r.class, "repo": repo,
-        "node": env.node, "status": if r.pass { "pass" } else { "fail" }, "reason": r.reason,
+        "status": if r.pass { "pass" } else { "fail" }, "reason": r.reason,
         "files": r.files.len(), "reverted": r.reverted.len(), "changed_lines": r.changed_lines,
         "acceptance_ok": r.acceptance.as_ref().map(|a| a.passed),
         "gates_ok": r.gates.iter().all(|g| g.ok),
@@ -1590,7 +1576,6 @@ pub(crate) mod tests {
         TaskEnv {
             codex_home: base.join("home"),
             max_parallel: 2,
-            node: None,
             ragon_bin: "ragon".into(),
             user_config: None,
             open_to_all: vec![],
@@ -1639,23 +1624,13 @@ pub(crate) mod tests {
         assert!(!env.state_dir().join("running").join(format!("{}.pid", r.id)).exists(), "slot released");
     }
 
+    /// The primary of this computer's sign-in decides which node serves.
     #[test]
-    fn the_plugin_node_reaches_ragon_exec_as_ragon_node_and_never_as_an_address() {
-        let (wt, mut env) = setup("node");
+    fn a_task_names_no_node_to_ragon_exec() {
+        let (wt, env) = setup("node");
         let w = world(&wt);
         assert!(execute(&request(&wt, "T3"), &w, &env).unwrap().pass);
-        assert!(
-            w.exec_env.borrow().is_empty(),
-            "unset: the launcher's tiers decide"
-        );
-        env.node = Some("node-a".into());
-        git_in(&wt, &["reset", "-q", "--hard"]);
-        let w = world(&wt);
-        assert!(execute(&request(&wt, "T3"), &w, &env).unwrap().pass);
-        assert_eq!(
-            *w.exec_env.borrow(),
-            vec![("RAGON_NODE".to_string(), "node-a".to_string())]
-        );
+        assert!(w.exec_env.borrow().is_empty());
     }
 
     #[test]

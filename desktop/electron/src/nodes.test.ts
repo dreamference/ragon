@@ -1,12 +1,12 @@
 // Settings › Node's calls (nodes.ts) through a stand-in `ragon node`: the list read from its JSON,
-// and a choice sent back only when the last list offered it, never an address.
+// with plain names as choices, never an address.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { Nodes, installKindFile, installQuestion, isStatusKind, parseList, saveInstallKind, statusText, type Machine } from "./nodes";
+import { installKindFile, installQuestion, isStatusKind, listNodes, parseList, saveInstallKind, statusText, type Machine } from "./nodes";
 import { nodeScript } from "./test-ragon";
 
 const LIST = {
@@ -34,31 +34,19 @@ describe("Settings › Node", () => {
     expect(parseList(JSON.stringify({ ...LIST, nodes })).nodes.map((node) => node.takesNodes)).toEqual([true, false, false]);
   });
 
-  it("runs ragon node list --json and ragon node use <name>, and refuses what the list did not offer", async () => {
+  it("says which nodes belong to another cluster, and none when ragon does not say", () => {
+    const nodes = [LIST.nodes[0], { ...LIST.nodes[1], otherCluster: true }, LIST.nodes[2]];
+    expect(parseList(JSON.stringify({ ...LIST, nodes })).nodes.map((node) => node.otherCluster)).toEqual([false, true, false]);
+  });
+
+  it("only lists: ragon node list --json is all it runs", async () => {
     const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-nodes-")));
     const log = path.join(home, "calls.txt");
     const ragon = nodeScript(home, "ragon", `require("fs").appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");
-if (process.argv[3] === "list") console.log(${JSON.stringify(JSON.stringify(LIST))});
-else console.log("Using node " + process.argv[4] + " at http://192.168.50.106:8000.");
+console.log(${JSON.stringify(JSON.stringify(LIST))});
 `);
-    const nodes = new Nodes();
-    // Nothing listed yet: nothing may be chosen.
-    await expect(nodes.use(ragon, "spark-1")).rejects.toThrow("from the list");
-    const list = await nodes.list(ragon);
-    expect(list.nodes).toHaveLength(3);
-    await expect(nodes.use(ragon, "22222222-bbbb")).resolves.toContain("Using node");
-    for (const refused of ["192.168.50.106", "spark-9", "--help", "spark-1 ; rm", "lab box.local", 7]) {
-      await expect(nodes.use(ragon, refused)).rejects.toThrow("from the list");
-    }
-    expect(fs.readFileSync(log, "utf8").trim().split("\n")).toEqual(["node list --json", "node use 22222222-bbbb"]);
-  });
-
-  it("offers no choice on a node or with a configured host", async () => {
-    const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-nodes-")));
-    const ragon = nodeScript(home, "ragon", `console.log(${JSON.stringify(JSON.stringify({ ...LIST, thisMachine: "node" }))});\n`);
-    const nodes = new Nodes();
-    expect((await nodes.list(ragon)).thisMachine).toBe("node");
-    await expect(nodes.use(ragon, "spark-1")).rejects.toThrow("from the list");
+    expect((await listNodes(ragon)).nodes).toHaveLength(3);
+    expect(fs.readFileSync(log, "utf8").trim().split("\n")).toEqual(["node list --json"]);
   });
 });
 

@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -1141,7 +1142,7 @@ def test_desktop_accounts_step_installs_only_what_the_real_accounts_gate_needs(
         try:
             assert process.stdout is not None
             line = process.stdout.readline()
-            assert line.startswith("GATE http://"), errors.read_text()[-4000:]
+            assert line.startswith("GATE https://"), errors.read_text()[-4000:]
             body = json.dumps(
                 {"username": "ann", "password": "scratch-first-account-1", "client_id": "codex-cli"}
             ).encode()
@@ -1150,7 +1151,9 @@ def test_desktop_accounts_step_installs_only_what_the_real_accounts_gate_needs(
                 data=body,
                 headers={"Content-Type": "application/json"},
             )
-            with urllib.request.urlopen(request, timeout=30) as answer:
+            authority = tmp_path / ".local" / "share" / "dreamference" / "tls" / "ca.pem"
+            trust = ssl.create_default_context(cafile=str(authority))
+            with urllib.request.urlopen(request, timeout=30, context=trust) as answer:
                 assert json.load(answer)["access_token"]
         finally:
             watchdog.cancel()

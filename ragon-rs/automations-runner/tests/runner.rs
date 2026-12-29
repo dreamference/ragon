@@ -2946,3 +2946,54 @@ fn no_attempt_starts_after_the_time_limit() {
     let (rec, connects) = go_attempts(&fx, &auto, vec![Turn::Fail], Some(Duration::ZERO));
     assert_eq!((rec.state, connects), (RunState::TimedOut, 1));
 }
+
+/// A home that holds the plain sign-in of `acct-alice` at `primary-one` and the record that binds it.
+fn signed_in_home(home: &Path) {
+    let binding = json!({
+        "primary_id": "primary-one", "primary_name": "one", "authority_sha256": "ab".repeat(32), "kind": "account",
+    });
+    // Claims: sub acct-alice, org primary-one.
+    let id = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2N0LWFsaWNlIiwiaHR0cHM6Ly9yYWdvbi5kZXYvYXV0aCI6eyJvcmciOiJwcmltYXJ5LW9uZSJ9fQ.sig";
+    let entry = json!({"tokens": {"id_token": id, "access_token": "fixture", "refresh_token": "fixture", "account_id": "acct-alice"}});
+    std::fs::write(home.join("primary.json"), binding.to_string()).unwrap();
+    std::fs::write(home.join("auth.json"), entry.to_string()).unwrap();
+}
+
+/// The homes in which nobody is signed in: an older file, no record, a record of another primary, a key's record.
+fn signed_out_homes() -> [(&'static str, fn(&Path)); 4] {
+    fn edit(file: PathBuf, change: impl FnOnce(&mut Value)) {
+        let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        change(&mut doc);
+        std::fs::write(file, doc.to_string()).unwrap();
+    }
+    [
+        ("an older file", |home| edit(home.join("auth.json"), |doc| {
+            *doc = json!({"version": 2, "active": "primary-one", "entries": {"primary-one": doc.clone()}});
+        })),
+        ("no record", |home| std::fs::remove_file(home.join("primary.json")).unwrap()),
+        ("another primary's record", |home| edit(home.join("primary.json"), |doc| doc["primary_id"] = json!("primary-two"))),
+        ("a key's record", |home| edit(home.join("primary.json"), |doc| {
+            doc["kind"] = json!("key");
+            doc["key_mark"] = json!("00");
+        })),
+    ]
+}
+
+#[test]
+fn a_heartbeat_belongs_to_the_account_of_the_bound_sign_in() {
+    let run_as_bob = |fx: &Fixture| {
+        let beat = automation(fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
+        let mut stub = Stub::new(Turn::Complete { text: "done", touch: false });
+        stub.account = json!({"account": {"accountId": "acct-bob"}});
+        go(fx, &beat, stub, false, None).0.skip_reason.unwrap_or_default().contains("owner mismatch")
+    };
+    let fx = fixture();
+    signed_in_home(&fx.codex_home);
+    assert!(run_as_bob(&fx), "the signed-in account owns the heartbeat");
+    for (case, change) in signed_out_homes() {
+        let fx = fixture();
+        signed_in_home(&fx.codex_home);
+        change(&fx.codex_home);
+        assert!(!run_as_bob(&fx), "{case} names no account");
+    }
+}

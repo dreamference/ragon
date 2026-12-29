@@ -12,7 +12,7 @@ import {
   accountConfirmed, windowOwner, accountView, behindTheGate, checkForm, dismissible, gateShut, ENGLISH, isGate, refusalText, say, validUsername,
   type AccountState, type AccountView, type SignInAnswer,
 } from "./account";
-import { AccountChip, AccountGate, COMPANY_IDLE, endsThisLogin, pressCompany, pressSend, pressTrust, ReplacedDialog, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
+import { AccountChip, AccountGate, COMPANY_IDLE, endsThisLogin, pressCompany, pressSend, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
 import { webWindowOwner } from "./admin/transport";
 import gateSource from "./AccountGate.tsx?raw";
 import accountSource from "./account.ts?raw";
@@ -89,7 +89,7 @@ describe("the one rule of the account gate (#4314)", () => {
     expect(confirmed.map((each) => accountConfirmed({ ...each, ...unnamed }))).toEqual([true, true, true, true]);
     expect(confirmed.map((each) => windowOwner({ ...each, ...unnamed }))).toEqual([null, null, null, null]);
     // Nobody signed in, a sign-in without its name, and what only a node that answers can say.
-    const open = [null, state(), state({ signedIn: true }), state({ signedIn: true, user: " " }), { ...ann, reachable: false }, { ...ann, error: "busy" }, { ...ann, replaced: { name: "x", certificate: "0f" } }];
+    const open = [null, state(), state({ signedIn: true }), state({ signedIn: true, user: " " }), { ...ann, reachable: false }, { ...ann, error: "busy" }, { ...ann, replaced: { name: "x", id: "x", certificate: "0f" } }];
     expect(open.map(accountConfirmed)).toEqual(open.map(() => false));
   });
 
@@ -123,12 +123,12 @@ describe("the one rule of the account gate (#4314)", () => {
     vi.unstubAllGlobals();
     // Nobody signed in, a node that does not answer, a key without its mark, no node: none of them is an account.
     expect([state(), state({ reachable: false, accounts: false }), state({ apiKey: true }), state({ accounts: false, node: null, primary: null, primaryId: undefined })].map(windowOwner)).toEqual([null, null, null, null]);
-    expect([null, state({ replaced: { name: "x", certificate: "0f" } }), state({ signedIn: true })].map(windowOwner)).toEqual([null, null, null]);
+    expect([null, state({ replaced: { name: "x", id: "x", certificate: "0f" } }), state({ signedIn: true })].map(windowOwner)).toEqual([null, null, null]);
   });
 });
 
 describe("the primary was replaced", () => {
-  const replaced = { name: "main-box", certificate: "0f".repeat(32) };
+  const replaced = { name: "main-box", id: "node-1", certificate: "0f".repeat(32) };
   const away = (lang = "en") => state({ reachable: false, accounts: false, error: "main-box was replaced.", replaced }, lang);
 
   it("asks before anything else, a kept sign-in included, and can be put away", () => {
@@ -136,30 +136,6 @@ describe("the primary was replaced", () => {
     expect(isGate(accountView(away())) && dismissible(accountView(away()))).toBe(true);
     // An older launcher names no such field, and a connected node answers null.
     expect(accountView(state({ replaced: null }))).toEqual({ kind: "signIn" });
-  });
-
-  it("is one labelled question with two answers, in the user's language", () => {
-    for (const lang of LANGS) {
-      const html = renderToStaticMarkup(createElement(ReplacedDialog, {
-        state: away(lang), view: { kind: "replaced", ...replaced }, trust: vi.fn(), onTrusted: () => {}, onDismiss: () => {}, initialError: "no",
-      }));
-      expect(html).toContain('role="alertdialog" aria-modal="true" aria-labelledby="account-title" aria-describedby="account-body"');
-      expect(html).toContain(say(TABLES[lang], "ReplacedTitle", "main-box"));
-      expect(html).toContain(`>${TABLES[lang].TrustAction}</button>`);
-      expect(html).toContain(`class="primary">${TABLES[lang].NotNowAction}</button>`);
-      expect(html).toContain('role="alert">no</p>');
-      expect(html.match(/<button/g)).toHaveLength(2);
-    }
-  });
-
-  it("sends the certificate the question named, and keeps the question with the reason of a refusal", async () => {
-    const trust = vi.fn(async () => ({ ok: true, message: null as string | null }));
-    expect(await pressTrust(trust, replaced.certificate)).toBeNull();
-    expect(trust.mock.calls).toEqual([[replaced.certificate]]);
-    trust.mockResolvedValueOnce({ ok: false, message: "another certificate now" });
-    expect(await pressTrust(trust, replaced.certificate)).toBe("another certificate now");
-    trust.mockRejectedValueOnce(new Error("gone"));
-    expect(await pressTrust(trust, replaced.certificate)).toBe("gone");
   });
 });
 

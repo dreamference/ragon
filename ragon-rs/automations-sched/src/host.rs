@@ -885,7 +885,7 @@ impl HostMachine {
     }
 
     /// The primary of this client: the one of the session that started the scheduler, else the one
-    /// this client remembers (`ragon node use`, or the last browse); `None` on a primary.
+    /// this client remembers; `None` on a primary.
     fn known_primary(&self) -> Option<Node> {
         locator::remote_node_beside(self.remembered())
     }
@@ -1520,9 +1520,9 @@ fn store_owner_account(codex_home: &Path) -> Option<String> {
     {
         return Some(uid.to_string());
     }
-    let auth = read_json(codex_home.join("auth.json"))?;
-    let active = auth.get("active").and_then(Value::as_str)?;
-    auth.pointer(&format!("/entries/{active}/tokens/account_id"))
+    let primary = ragon_primary_store::primary(codex_home).ok()??;
+    ragon_primary_store::read_bound(codex_home, &primary).ok()??
+        .pointer("/tokens/account_id")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
@@ -1959,6 +1959,51 @@ mod probe_tests {
 mod tests {
     use super::*;
 
+    /// A home that holds the plain sign-in of `acct-alice` at `primary-one` and the record that binds it.
+    fn signed_in_home(home: &Path) {
+        let binding = serde_json::json!({
+            "primary_id": "primary-one", "primary_name": "one", "authority_sha256": "ab".repeat(32), "kind": "account",
+        });
+        // Claims: sub acct-alice, org primary-one.
+        let id = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2N0LWFsaWNlIiwiaHR0cHM6Ly9yYWdvbi5kZXYvYXV0aCI6eyJvcmciOiJwcmltYXJ5LW9uZSJ9fQ.sig";
+        let entry = serde_json::json!({"tokens": {"id_token": id, "access_token": "fixture", "refresh_token": "fixture", "account_id": "acct-alice"}});
+        std::fs::write(home.join("primary.json"), binding.to_string()).unwrap();
+        std::fs::write(home.join("auth.json"), entry.to_string()).unwrap();
+    }
+
+    /// The homes in which nobody is signed in: an older file, no record, a record of another primary, a key's record.
+    fn signed_out_homes() -> [(&'static str, fn(&Path)); 4] {
+        fn edit(file: std::path::PathBuf, change: impl FnOnce(&mut Value)) {
+            let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            change(&mut doc);
+            std::fs::write(file, doc.to_string()).unwrap();
+        }
+        [
+            ("an older file", |home| edit(home.join("auth.json"), |doc| {
+                *doc = serde_json::json!({"version": 2, "active": "primary-one", "entries": {"primary-one": doc.clone()}});
+            })),
+            ("no record", |home| std::fs::remove_file(home.join("primary.json")).unwrap()),
+            ("another primary's record", |home| edit(home.join("primary.json"), |doc| doc["primary_id"] = serde_json::json!("primary-two"))),
+            ("a key's record", |home| edit(home.join("primary.json"), |doc| {
+                doc["kind"] = serde_json::json!("key");
+                doc["key_mark"] = serde_json::json!("00");
+            })),
+        ]
+    }
+
+    #[test]
+    fn the_store_belongs_to_the_account_of_the_bound_sign_in() {
+        let home = tempfile::tempdir().unwrap();
+        signed_in_home(home.path());
+        assert_eq!(store_owner_account(home.path()).as_deref(), Some("acct-alice"));
+        for (case, change) in signed_out_homes() {
+            let home = tempfile::tempdir().unwrap();
+            signed_in_home(home.path());
+            change(home.path());
+            assert_eq!(store_owner_account(home.path()), None, "{case}");
+        }
+    }
+
     const PRIMARY: &str = "primary-id";
 
     fn known() -> Option<Node> {
@@ -2022,7 +2067,7 @@ mod tests {
     }
 
     /// The pin of a paired Mac or Windows machine is damaged: what the locator then knows leads nowhere,
-    /// or is the machine named in `RAGON_NODE`.
+    /// or is the machine this client is signed in at.
     #[test]
     fn a_saved_loopback_beside_a_primary_that_cannot_be_told_is_not_used() {
         let nowhere = Node { address: "primary-not-known.invalid".to_string(), ..Node::default() };

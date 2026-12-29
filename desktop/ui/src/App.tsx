@@ -13,9 +13,9 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 
 import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskThread, turnInput, viewTabs, type Attached } from "./ask";
 import * as bridge from "./bridge";
-import { mayLackLocalNetwork, modelWait, needsNodeChoice, otherNodeChoices, pickable, primaryWait } from "./nodechoice";
+import { mayLackLocalNetwork, modelWait, needsNodeChoice, pickable, primaryWait } from "./nodechoice";
 import { copyText } from "./clipboard";
-import { NO_CLOUD_TASKS, StartRow, withOlderTasks, type CloudTaskList, type StartNode } from "./StartRow";
+import { NO_CLOUD_TASKS, StartRow, withOlderTasks, type CloudTaskList } from "./StartRow";
 import { TitleRow } from "./TitleRow";
 import { Composer, PermissionPicker, permissionText, type ComposerAttachment } from "./ComposerView";
 import { advisorLine } from "./advisor";
@@ -143,8 +143,10 @@ import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
 import { firstRunToShow, parseFirstRun, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { InstallQuestionPage } from "./InstallQuestionPage";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
-import { accountConfirmed, windowOwner, accountView, behindTheGate, chipText, dismissible, gateShut, isGate, nodeName, SIGN_IN_FIRST, ACCOUNT_UNREAD, OTHER_ACCOUNT, type AccountState, type AdminState } from "./account";
-import { AccountGate, ReplacedDialog } from "./AccountGate";
+import { accountConfirmed, windowOwner, accountView, behindTheGate, chipText, dismissible, gateShut, isGate, nodeName, primaryLine, say, SIGN_IN_FIRST, ACCOUNT_UNREAD, OTHER_ACCOUNT, type AccountState, type AdminState } from "./account";
+import { AccountGate } from "./AccountGate";
+import { NoteDialog, PrimaryDialog, UnlinkedDialog, type PrimaryCalls, type PrimaryTaken } from "./PrimaryDialog";
+import type { PrimaryKind } from "./primary";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
@@ -1019,6 +1021,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       stderr: (line) => dispatch({ type: "stderr", line }),
       desktopUpdate: setUpdateVersion,
       protocolError: (line) => dispatch({ type: "protocolError", line }),
+      restart: () => {
+        // In an editor the stopped server is not reported as ended: what waited for it ends here.
+        asked.clear();
+        client.fail(SERVER_EXITED);
+        loader.reset();
+        void readAccountRef.current();
+        void connect();
+      },
       exit: (code) => {
         setUpdateVersion(null);
         asked.clear();
@@ -3641,12 +3651,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const lost = state.server !== "ready" && everReady.current;
   // Hooks stay above the start-up page's early return: one after it ends the page with React error 310 once the server is ready.
-  /** The other nodes this client could use (Home's location menu shows them only when there are some). */
-  const [otherNodes, setOtherNodes] = useState<StartNode[]>([]);
-  /** Asked for when the location menu opens: nothing browses the network at start-up (electron nodes.ts). */
-  const findNodes = () => {
+  /** The primary the user asked to sign in at instead, and what stopped with the sign-in it replaced. */
+  const [primaryAsked, setPrimaryAsked] = useState<{ choice: string; kind: PrimaryKind } | null>(null);
+  const [primaryPicking, setPrimaryPicking] = useState(false);
+  /** The reading whose question was answered: it still asks until the account is read again. */
+  const [primaryAnswered, setPrimaryAnswered] = useState<AccountState | null>(null);
+  const [primaryTaken, setPrimaryTaken] = useState<PrimaryTaken | null>(null);
+  /** Asked for when the location menu opens: nothing asks the primary for its cloud at start-up. */
+  const findCloud = () => {
     if (HOST !== "electron") return;
-    bridge.nodes.list().then((list) => setOtherNodes(otherNodeChoices(list.nodes))).catch(() => setOtherNodes([]));
     const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
     void Promise.all([
       bridge.cloud.environments().catch((error) => ({ enabled: true, environments: [], error: reason(error) })),
@@ -3693,16 +3706,42 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return <AdminShell key={principal} session={adminSession} transport={adminTransport} modes={modes} ask={adminAsk} />;
   }
 
-  const replacedDialog = accountGate && accountFace.kind === "replaced" ? (
-    <ReplacedDialog key={accountFace.certificate} state={accountGate} view={accountFace} trust={bridge.account.trustPrimary}
-      onTrusted={() => { void readAccount(); void connect(); }} onDismiss={() => putAway(true)} />
-  ) : null;
+  // One question about a primary at a time: the one the user asked for, else the one the launcher's status asks.
+  // An answered one is not asked again before the account is read anew.
+  const primaryQuestion: { choice: string; kind: PrimaryKind; own: boolean } | null = primaryAsked ? { ...primaryAsked, own: true }
+    : account === primaryAnswered ? null
+    : accountGate && accountFace.kind === "replaced" ? { choice: accountFace.id, kind: "changed", own: false }
+      : accountGate && accountFace.kind === "firstTrust" ? { choice: accountFace.id, kind: "first", own: false } : null;
+  const askPrimary = (choice: string) => {
+    setPrimaryPicking(false);
+    setPrimaryAsked({ choice, kind: account?.fingerprint ? "there" : "first" });
+  };
+  const primaryDialog = primaryQuestion ? (
+    <PrimaryDialog key={`${primaryQuestion.kind} ${primaryQuestion.choice}`} state={account} choice={primaryQuestion.choice} kind={primaryQuestion.kind} calls={PRIMARY_CALLS}
+      onTaken={(taken) => {
+        setPrimaryAsked(null);
+        setPrimaryAnswered(account);
+        setPrimaryTaken(taken.unlinked.length ? taken : null);
+        void readAccount();
+        void connect();
+      }}
+      onDismiss={() => { if (primaryQuestion.own) setPrimaryAsked(null); else putAway(true); }} />
+  ) : primaryTaken ? <UnlinkedDialog text={account?.text ?? {}} taken={primaryTaken} onDismiss={() => setPrimaryTaken(null)} />
+    : primaryPicking ? (
+      <NoteDialog title={say(account?.text ?? {}, "SignInElsewhereAction")} body={null} busy={false} error={null} action={null}
+        dismissLabel={say(account?.text ?? {}, "NotNowAction")} onDismiss={() => setPrimaryPicking(false)}>
+        <NodePicker onPick={askPrimary} elsewhere />
+      </NoteDialog>
+    ) : null;
+  /** Another primary in place of the one that does not answer; the app and the editor, as a browser is at its primary already. */
+  const elsewhere = HOST !== "web" && !POPOUT ? () => setPrimaryPicking(true) : undefined;
   if (state.server !== "ready" && !lost) {
     return <>
       <StartupScreen state={state.server} stderr={state.stderr} protocolErrors={state.protocolErrors} notices={state.notices}
-        onRetry={() => { void readAccount(); void connect(); }}
+        onRetry={() => { void readAccount(); void connect(); }} onPrimary={askPrimary}
+        elsewhere={elsewhere ? { label: say(account?.text ?? {}, "SignInElsewhereAction"), open: elsewhere, away: account !== null && !account.reachable && account.error !== null } : null}
         modes={canOpenAdmin ? <ModeSwitch view={view} admin select={selectMode} /> : null} />
-      {replacedDialog}
+      {primaryDialog}
     </>;
   }
 
@@ -3956,10 +3995,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           avatar={POPOUT ? null : (
             <AvatarMenu label={sharedText("admin.shell.en.name")} initial={accountFace.kind === "signedIn" ? accountFace.user.slice(0, 1).toUpperCase() || "R" : "R"}
               name={account && accountFace.kind === "signedIn" ? accountFace.user : desktopText("notSignedIn")}
-              line={account && accountFace.kind === "signedIn" && accountFace.role ? chipText(account, accountFace) : null}
+              line={account && accountFace.kind === "signedIn" && accountFace.role ? chipText(account, accountFace) : null} primary={account ? primaryLine(account) : null}
               settingsKey={shortcutLabel("settings")} shortcutsKey={shortcutLabel("shortcuts")}
               onSettings={() => setSettingsOpen(true)} onShortcuts={commands.shortcuts} busy={signingOut} shownTheme={shownTheme} onToggleTheme={toggleTheme}
               onWhatsNew={() => window.open(`${DOCS_URL}releases/release-notes/`, "_blank", "noopener")} onGuide={() => window.open(DOCS_URL, "_blank", "noopener")}
+              onElsewhere={account && !account.reachable && elsewhere ? { label: say(account.text, "SignInElsewhereAction"), open: elsewhere } : null}
               onLogOut={account && accountFace.kind === "signedIn" ? signOutNow : null} />
           )} />}
         {pageOpen ? <div className="sidebar-body" ref={setPageSide} /> : null}
@@ -4213,6 +4253,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <Icon name="info" size={14} />
             <span>{state.server === "starting" ? primaryWait(state.stderr) ?? "Reconnecting to the node…" : "Can't reach the node. Your chats are kept; they come back when it answers."}</span>
             {state.server === "exited" ? <button className="link-button" onClick={() => void connect()}>Try again</button> : null}
+            {elsewhere ? <button className="link-button" onClick={elsewhere}>{say(account?.text ?? {}, "SignInElsewhereAction")}</button> : null}
           </div>
         ) : null}
         {view === "work" ? (
@@ -4458,9 +4499,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                 cloudEnvironment: env,
               }))
             }
-            nodes={otherNodes}
-            onLocation={findNodes}
-            onNode={(choice) => void bridge.nodes.use(choice).then(() => bridge.relaunchApp()).catch(notice)}
+            onLocation={findCloud}
             projects={listedProjects.map((project) => ({ id: project.id, name: project.name, hasFolder: primaryFolder(project) !== null }))}
             project={startingProject ? { id: startingProject.id, name: startingProject.name, hasFolder: primaryFolder(startingProject) !== null } : null}
             folder={view === "work" ? newCwd.trim() : ""}
@@ -4669,7 +4708,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             bridge.openWebLink(url, thread).catch((error: unknown) => notice(`The link was not opened: ${error instanceof Error ? error.message : String(error)}`));
           }} />
       ) : null}
-      {settingsOpen ? <SettingsDialog projectFolders={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd).filter(Boolean)} profile={account && accountFace.kind === "signedIn" ? { name: accountFace.user, line: chipText(account, accountFace) } : null} reviewSettings={reviewSettings} language={language.locale ? language : undefined} customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} connection={connection} setConnection={setConnection} prefs={prefs} onChange={updatePrefs} onClose={() => { setConnection(undefined); setSettingsOpen(false); }} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
+      {settingsOpen ? <SettingsDialog account={account} onPrimary={(choice, kind) => setPrimaryAsked({ choice, kind })} projectFolders={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd).filter(Boolean)} profile={account && accountFace.kind === "signedIn" ? { name: accountFace.user, line: chipText(account, accountFace) } : null} reviewSettings={reviewSettings} language={language.locale ? language : undefined} customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} connection={connection} setConnection={setConnection} prefs={prefs} onChange={updatePrefs} onClose={() => { setConnection(undefined); setSettingsOpen(false); }} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
         listArchived={listArchived} unarchive={unarchiveThread} notice={notice}
         removedProjects={serverProjects.filter(isRemoved)} restoreProject={(project) => void setProjectMetadata(project, { [REMOVED_KEY]: null }, `Restore ${project.name}`)}
         readConfig={readConfig} writeConfig={async (keyPath, value) => {
@@ -4701,12 +4740,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             void openThread(thread).then(() => openFile(path));
           }} />
       ) : null}
-      {replacedDialog}
-      {accountGate && !replacedDialog ? (
+      {primaryDialog}
+      {accountGate && !primaryDialog && account !== primaryAnswered ? (
         <AccountGate key={accountFace.kind} state={accountGate} view={accountFace} submit={bridge.account.signIn}
           company={HOST === "electron" ? { start: bridge.account.companyStart, cancel: bridge.account.companyCancel } : undefined} companyEnded={companyEnded}
           replacePassword={HOST === "electron" ? bridge.account.replacePassword : undefined}
-          onSignedIn={() => void readAccountRef.current()} onRetry={() => void readAccountRef.current()} onDismiss={() => putAway(true)} />
+          onSignedIn={() => void readAccountRef.current()} onRetry={() => void readAccountRef.current()} onDismiss={() => putAway(true)} onElsewhere={elsewhere} />
       ) : null}
       {!accountGate && installAsk ? (
         <InstallQuestionPage question={installAsk} list={bridge.nodes.list}
@@ -4898,7 +4937,15 @@ function Toasts(props: { messages: string[]; onDismiss: (index: number) => void;
   );
 }
 
-export function StartupScreen(props: { modes: ReactNode; state: string; stderr: string[]; protocolErrors: string[]; notices: string[]; onRetry: () => void }) {
+/** The dialog's four calls; an editor cannot replace a required password. */
+const PRIMARY_CALLS: PrimaryCalls = {
+  look: bridge.account.lookPrimary,
+  use: bridge.account.usePrimary,
+  signIn: bridge.account.signInAt,
+  replacePassword: HOST === "electron" ? bridge.account.replacePasswordAt : undefined,
+};
+
+export function StartupScreen(props: { modes: ReactNode; state: string; stderr: string[]; protocolErrors: string[]; notices: string[]; onRetry: () => void; onPrimary: (choice: string) => void; elsewhere?: { label: string; open: () => void; away?: boolean } | null }) {
   const log = [...props.stderr, ...props.protocolErrors, ...props.notices];
   const waits = props.state === "exited" ? null : primaryWait(props.stderr);
   const { text, line } = useDesktopText();
@@ -4913,14 +4960,16 @@ export function StartupScreen(props: { modes: ReactNode; state: string; stderr: 
         : waits ?? (model?.here ? text("startWaitsHere") : model ? line("startWaitsThere", { node: model.node }) : text("startWaits"))}</p>
       {mayLackLocalNetwork(props.stderr) ? <p>{text("startNoLan")}</p> : null}
       <pre className="log">{log.join("\n") || "…"}</pre>
-      {waits || (props.state === "exited" && needsNodeChoice(log)) ? <NodePicker /> : null}
+      {props.elsewhere && (waits || props.elsewhere.away) ? <button onClick={props.elsewhere.open}>{props.elsewhere.label}</button> : null}
+      {props.state === "exited" && needsNodeChoice(log) ? <NodePicker onPick={props.onPrimary} /> : null}
       {props.state === "exited" ? <button className="primary" onClick={props.onRetry}>Start again</button> : null}
     </main>
   );
 }
 
-/** Find nodes on request, then remember the user's choice and restart on it. */
-function NodePicker() {
+/** Finds nodes on request; the one picked is asked who it is and confirmed (PrimaryDialog.tsx). */
+function NodePicker({ onPick, elsewhere = false }: { onPick: (choice: string) => void; elsewhere?: boolean }) {
+  const { text } = useDesktopText();
   const [nodes, setNodes] = useState<bridge.NodeEntry[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState("");
@@ -4930,15 +4979,12 @@ function NodePicker() {
     setError("");
     try {
       const list = await bridge.nodes.list();
-      setNodes(pickable(list.nodes));
+      setNodes(pickable(list.nodes).filter((node) => !elsewhere || !node.inUse));
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
     } finally {
       setSearching(false);
     }
-  };
-  const choose = (choice: string) => {
-    bridge.nodes.use(choice).then(() => bridge.relaunchApp()).catch((e) => setError(String(e instanceof Error ? e.message : e)));
   };
   return (
     <div className="info-list" aria-label="Ragon nodes">
@@ -4947,8 +4993,8 @@ function NodePicker() {
       {nodes?.length === 0 ? <p className="empty small" role="status">No selectable Ragon nodes found.</p> : null}
       {nodes?.length ? <p>Choose the node to use:</p> : null}
       {(nodes ?? []).map((node) => (
-        <button key={node.id || node.name} onClick={() => choose(node.choice as string)}>
-          {node.name || `node ${node.id.slice(0, 8)}`}{node.model ? ` — ${node.model}` : ""}
+        <button key={node.id || node.name} className={node.otherCluster ? "other-cluster" : undefined} onClick={() => onPick(node.choice as string)}>
+          {node.name || `node ${node.id.slice(0, 8)}`}{node.model ? ` — ${node.model}` : ""}{node.otherCluster ? ` · ${text("signInThere")}` : ""}
         </button>
       ))}
       {error ? <p className="error">{error}</p> : null}

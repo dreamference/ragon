@@ -150,12 +150,62 @@ export async function launchOverCdp(exe: string, extraEnv: NodeJS.ProcessEnv, ms
   }
 }
 
+/** The launcher bundled with a packaged executable. */
+export function bundledRagon(executable: string, platform: NodeJS.Platform = process.platform): string {
+  const dir = path.dirname(executable);
+  const resources = platform === "darwin" ? path.join(dir, "..", "Resources") : path.join(dir, "resources");
+  return path.join(resources, platform === "win32" ? "ragon.exe" : "ragon");
+}
+
+/**
+ * For `prepare`: makes `primary` (a name or an address) the scratch profile's primary, as a person who reads
+ * its name and fingerprint and says yes, so the app starts at that machine and asks nothing about it. The
+ * launcher answers a refusal in its JSON line and still exits 0.
+ */
+export function confirmPrimary(exe: string, primary: string, home: string, extraEnv: NodeJS.ProcessEnv = {}, run: typeof execFileSync = execFileSync): void {
+  confirmed(exe, primary, home, null, extraEnv, run);
+}
+
+/** A sign-in at `primary` made in a terminal beside the running app; the password goes over stdin only. */
+export function terminalSignIn(exe: string, primary: string, home: string, username: string, password: string, run: typeof execFileSync = execFileSync): void {
+  confirmed(exe, primary, home, { mode: "signIn", username, password }, {}, run);
+}
+
+/** `ragon ...` as typed in a terminal of the scratch profile; `input` is its stdin. Returns what it printed. */
+export function terminalRagon(exe: string, home: string, args: string[], input: string | null = null, extraEnv: NodeJS.ProcessEnv = {}, run: typeof execFileSync = execFileSync): string {
+  const codex = path.join(home, ".ragon");
+  fs.mkdirSync(codex, { recursive: true });
+  const env: NodeJS.ProcessEnv = { ...process.env, ...homeEnv(home), CODEX_HOME: codex, XDG_CONFIG_HOME: path.join(home, ".config"), ...extraEnv };
+  return String(run(bundledRagon(exe), args, { env, encoding: "utf8", timeout: 60_000, ...(input === null ? { stdio: ["ignore", "pipe", "ignore"] } : { input, stdio: ["pipe", "pipe", "ignore"] }) }));
+}
+
+/** Looks at `primary`, then says yes to the fingerprint it showed: with `form` as a sign-in, else as its confirmation alone. */
+function confirmed(exe: string, primary: string, home: string, form: object | null, extraEnv?: NodeJS.ProcessEnv, run?: typeof execFileSync): void {
+  const login = (more: string[], input: string | null = null) => {
+    const said = terminalRagon(exe, home, ["login", "--primary", primary, ...more, "--json"], input, extraEnv, run);
+    return JSON.parse(said.trim().split("\n").at(-1) ?? "") as Record<string, unknown>;
+  };
+  const look = login(["--look"]);
+  if (look.error || typeof look.certificate !== "string") throw new Error(`${primary} was not found: ${String(look.error ?? "it shows no identity")}`);
+  const done = login(["--fingerprint", look.certificate, ...(form ? ["--form-stdin"] : [])], form ? `${JSON.stringify(form)}\n` : null);
+  if (done.ok !== true) throw new Error(`${primary} was not confirmed: ${String(done.message ?? "no reason given")}`);
+}
+
 /** `prepare` for a profile that has seen the first-run page: it has its own specs and would cover the sidebar. */
 export function welcomed(home: string): void {
   const data = dataFolder(process.platform, homeEnv(home), appConfig.identifier);
   if (!data) throw new Error("could not locate the app's scratch profile");
   fs.mkdirSync(data, { recursive: true });
   fs.writeFileSync(path.join(data, "prefs.json"), JSON.stringify({ welcomed: true }));
+}
+
+/** The window asks whether the primary it found is the user's own, by its fingerprint; the yes brings the sign-in form. */
+export async function answerFirstPrimary(page: Page): Promise<void> {
+  const gate = page.locator(".account-gate");
+  await expect(gate.locator(".primary-print")).toBeVisible({ timeout: 90_000 });
+  await expect(gate.locator("#account-username")).toHaveCount(0);
+  await gate.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(gate.locator("#account-username")).toBeVisible({ timeout: 90_000 });
 }
 
 /** Signed in as `user`: the sign-in face is gone and the sidebar's Account menu names them; the menu is closed again. */

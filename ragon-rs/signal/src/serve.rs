@@ -761,6 +761,10 @@ impl Daemon {
                     self.note_error("ragon web refused the binding key; answering with the device cookie until the binding is fixed".to_string());
                     return;
                 }
+                if err == agent::NOT_SERVED {
+                    let actions = self.bridge.on_agent(AgentEvent::NotServed, now_ms());
+                    Box::pin(self.carry_out(actions)).await;
+                }
                 self.note_error(err);
                 let wait = BACKOFF_S[self.attempts.min(BACKOFF_S.len() - 1)];
                 self.attempts += 1;

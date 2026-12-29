@@ -108,6 +108,7 @@ pub struct NodeModel {
     url: String,
     model: String,
     key: Option<String>,
+    primary: Option<(std::path::PathBuf, crate::auth::prove::Proven)>,
 }
 
 impl NodeModel {
@@ -115,7 +116,7 @@ impl NodeModel {
     pub fn new(host: &str, model: &str, key: Option<String>, timeout: Duration) -> Option<Self> {
         let client = crate::proxy::direct_client(timeout).ok()?;
         let url = format!("{}/v1/chat/completions", host.trim_end_matches('/'));
-        Some(Self { client, url, model: model.to_string(), key })
+        Some(Self { client, url, model: model.to_string(), key, primary: None })
     }
 
     /// The request: one user message, thinking off, deterministic, a short answer.
@@ -138,10 +139,14 @@ pub fn content(body: &serde_json::Value) -> Option<String> {
 impl Selector for NodeModel {
     fn ask<'a>(&'a self, prompt: &'a str) -> Reply<'a> {
         Box::pin(async move {
-            let mut request = self.client.post(&self.url).json(&self.body(prompt));
-            if let Some(key) = &self.key {
-                request = request.bearer_auth(key);
-            }
+            let mut request = if let Some((home, peer)) = &self.primary {
+                let request = peer.request(reqwest::Method::POST, "/v1/chat/completions").map_err(|e| e.to_string())?;
+                match peer.bearer(home) { Some(key) => request.bearer_auth(key), None => request }
+            } else {
+                let request = self.client.post(&self.url);
+                match &self.key { Some(key) => request.bearer_auth(key), None => request }
+            };
+            request = request.json(&self.body(prompt));
             let response = request.send().await.map_err(|error| error.to_string())?;
             let status = response.status();
             if !status.is_success() {
@@ -169,9 +174,12 @@ pub fn configure(codex_home: &Path, host: &str, model: &str) {
     let last_good = flag(env(LAST_GOOD_ENV).as_deref(), &settings, LAST_GOOD_KEY);
     let mut model_step = flag(env(MODEL_ENV).as_deref(), &settings, MODEL_KEY);
     if model_step {
-        let key = crate::auth::api_key(env("RAGON_API_KEY").as_deref(), env("OPENAI_API_KEY").as_deref());
-        model_step = NodeModel::new(host, model, key, MODEL_TIMEOUT)
-            .is_some_and(|node| ragon_digest::model::set_selector(Box::new(node)));
+        let proof = crate::auth::prove::session(codex_home, host);
+        let external = env(crate::auth::API_KEY_ENV).filter(|key| !key.starts_with("sk-ragon-"));
+        model_step = NodeModel::new(host, model, external, MODEL_TIMEOUT).is_some_and(|mut node| {
+            node.primary = proof.map(|peer| (codex_home.to_owned(), peer));
+            ragon_digest::model::set_selector(Box::new(node))
+        });
     }
     let options = ragon_digest::Options { min_lines: min_lines(&settings), last_good, model: model_step };
     ragon_digest::configure_with(codex_home, options);

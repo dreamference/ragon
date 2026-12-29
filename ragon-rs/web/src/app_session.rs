@@ -84,14 +84,23 @@ pub(crate) enum Holder {
     SignIn { user_id: String, sid: u64 },
 }
 
-/// The home's active sign-in in `auth.json` as it stands on disk, with its access token. Only the
+/// The home's sign-in as it stands on disk (bound_sign_in.rs), with its access token. Only the
 /// accounts service can say whether it is good ([`holder`]).
 pub(crate) fn recorded_sign_in(codex_home: &Path) -> Option<(Holder, String)> {
-    let auth: Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("auth.json")).ok()?).ok()?;
-    let tokens = auth.get("entries")?.get(auth.get("active")?.as_str()?)?.get("tokens")?;
-    let text = |value: Option<&Value>| value.and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_string);
-    let user_id = text(tokens.get("account_id"))?;
-    let token = text(tokens.get("access_token"))?;
+    signed_in(&crate::bound_sign_in::read(codex_home)?.1)
+}
+
+/// [`recorded_sign_in`] when it belongs to the primary whose services answer on this machine: the only
+/// one its token may be sent to here.
+pub(crate) fn recorded_here(server: &Server) -> Option<(Holder, String)> {
+    let codex_home = &server.config.codex_home;
+    let (primary, document) = crate::bound_sign_in::read(codex_home)?;
+    server.primary.here(codex_home)?.is(&primary).then(|| signed_in(&document))?
+}
+
+fn signed_in(document: &Value) -> Option<(Holder, String)> {
+    let user_id = crate::bound_sign_in::text(document, "account_id")?;
+    let token = crate::bound_sign_in::text(document, "access_token")?;
     let sid = session_of(&token)?;
     Some((Holder::SignIn { user_id, sid }, token))
 }
@@ -157,7 +166,7 @@ async fn holder(server: &Server) -> Option<Holder> {
     if !accounts_on(server.config.user_config.as_deref()) {
         return Some(Holder::NoAccounts);
     }
-    let (holder, token) = recorded_sign_in(&server.config.codex_home)?;
+    let (holder, token) = recorded_here(server)?;
     let identity = server.login.verify(&token).await?;
     let Holder::SignIn { user_id, .. } = &holder else { return None };
     (identity.key_name.is_none() && identity.user_id == *user_id && serves(server, &holder)).then_some(holder)

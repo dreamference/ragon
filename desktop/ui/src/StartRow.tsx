@@ -36,18 +36,16 @@ export interface StartCloudEnvironment {
 
 /**
  * The rows of the location menu: Local, Worktree (only where git is there), cloud execution
- * environments (only when `[features] remote_sessions` is on), then one row per other node.
+ * environments (only when `[features] remote_sessions` is on).
  */
 export function locationRows(opts: {
   worktree: boolean;
-  nodes: StartNode[];
   cloudEnvironments?: StartCloudEnvironment[];
 }): { id: string; label: string }[] {
   return [
     { id: "local", label: "Local" },
     ...(opts.worktree ? [{ id: "worktree", label: "Worktree" }] : []),
     ...(opts.cloudEnvironments ?? []).map((env) => ({ id: `cloud:${env.id}`, label: `Cloud: ${env.label}` })),
-    ...opts.nodes.map((node) => ({ id: `node:${node.choice}`, label: `Node: ${node.name}` })),
   ];
 }
 
@@ -75,11 +73,6 @@ export function withOlderTasks(list: CloudTaskList, asked: string | null, more: 
   return { tasks: [...list.tasks, ...more.tasks.filter((task) => !shown.has(task.id))], cursor: more.cursor };
 }
 
-export interface StartNode {
-  name: string;
-  choice: string;
-}
-
 export function StartRow(props: {
   /** The new chat's place: null hides the Local / Worktree rows unless `worktree` or cloud options say otherwise. */
   mode: "local" | "worktree" | "cloud" | null;
@@ -97,10 +90,7 @@ export function StartRow(props: {
   onMoreCloudTasks?: (() => void) | null;
   /** Why the cloud environments or tasks are missing; null when the primary answered. */
   cloudError?: string | null;
-  /** The other nodes this client could use; picking one switches the app to it. */
-  nodes: StartNode[];
-  onNode: (choice: string) => void;
-  /** The location menu is opening: the time to look for `nodes` and cloud environments. */
+  /** The location menu is opening: the time to look for cloud environments. */
   onLocation: () => void;
   projects: StartProject[];
   project: StartProject | null;
@@ -151,13 +141,11 @@ export function StartRow(props: {
         {menu === "location" ? (
           <div className="picker location-menu" role="menu" aria-label={text("workIn")} onKeyDown={(event) => event.key === "Escape" && close()}>
             <h3>{text("workIn")}</h3>
-            {locationRows({ worktree: canWorktree, nodes: props.nodes, cloudEnvironments: props.cloudEnvironments }).map((row) => (
+            {locationRows({ worktree: canWorktree, cloudEnvironments: props.cloudEnvironments }).map((row) => (
               <button key={row.id} role="menuitemradio" aria-checked={row.id === activeRowId}
                 onClick={() => {
                   close();
-                  if (row.id.startsWith("node:")) {
-                    props.onNode(row.id.slice(5));
-                  } else if (row.id.startsWith("cloud:")) {
+                  if (row.id.startsWith("cloud:")) {
                     const id = row.id.slice(6);
                     const env = (props.cloudEnvironments ?? []).find((entry) => entry.id === id);
                     if (env) props.onCloudEnvironment?.(env);

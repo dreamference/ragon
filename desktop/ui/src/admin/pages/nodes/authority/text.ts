@@ -2,6 +2,8 @@ import { localized, msg } from "../../../../i18n";
 /** Every user-facing string of the primary's certificate card. */
 export const authorityText = localized({
   title: "Certificate of the primary",
+  identity: "Fingerprint of this cluster",
+  compare: "A computer that signs in here for the first time shows this fingerprint. Compare the two.",
   intro: "Other tools trust the primary after they are given its certificate.",
   fingerprint: "CA SHA-256",
   download: "Download the certificate",
