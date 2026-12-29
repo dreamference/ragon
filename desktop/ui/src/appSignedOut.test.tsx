@@ -183,7 +183,8 @@ it.each([
   } });
 });
 
-it.each(["Send", "Approve once"] as const)("keeps the open SSH dialog and its draft after refusing %s (#4407)", async (action) => {
+/** Ann's window with the SSH project dialog open on a chat there, and words in its composer. */
+async function openSshChat() {
   account = ANN;
   answers["ssh-project/enabled"] = () => true;
   answers["ssh-project/open"] = () => FOLDER;
@@ -207,6 +208,11 @@ it.each(["Send", "Approve once"] as const)("keeps the open SSH dialog and its dr
   const draft = () => dialog().querySelector("textarea")!;
   await vi.waitFor(() => expect(draft()).not.toBeNull());
   await write(draft(), "  Keep these words  ");
+  return { dialog, dialogButton, draft };
+}
+
+it.each(["Send", "Approve once"] as const)("keeps the open SSH dialog and its draft after refusing %s (#4407)", async (action) => {
+  const { dialog, dialogButton, draft } = await openSshChat();
   await news("ssh-project://message", {
     id: 7, method: "item/commandExecution/requestApproval",
     params: { threadId: THREAD.id, turnId: "turn-1", itemId: "item-1", command: "true", cwd: FOLDER, availableDecisions: ["accept", "decline"] },
@@ -231,6 +237,36 @@ it.each(["Send", "Approve once"] as const)("keeps the open SSH dialog and its dr
   await vi.waitFor(() => expect(gate()).toBeNull());
   expect(draft().value).toBe("  Keep these words  ");
   expect(dialog().textContent).toContain("Read-only result");
+});
+
+it("puts the SSH dialog out of sight when signed out, shows it again to the same account and ends it for another (#4407)", async () => {
+  const { draft } = await openSshChat();
+  const shown = () => document.querySelector<HTMLElement>('[aria-label="SSH project"]');
+  const put = () => shown()!.closest<HTMLElement>("[inert]");
+  const closed = () => sent.filter((message) => message.type === "ssh-project/close").length;
+  expect(put()).toBeNull();
+
+  account = OUT;
+  await accountChanged();
+  await vi.waitFor(() => expect(gate()).not.toBeNull());
+  expect(put()?.style.display).toBe("none");
+
+  account = ANN;
+  await accountChanged();
+  await vi.waitFor(() => expect(gate()).toBeNull());
+  expect(put()).toBeNull();
+  expect(draft().value).toBe("  Keep these words  ");
+
+  account = OUT;
+  await accountChanged();
+  await vi.waitFor(() => expect(gate()).not.toBeNull());
+  const before = closed();
+  account = BOB;
+  await accountChanged();
+  await vi.waitFor(() => expect(gate()).toBeNull());
+  await settle();
+  expect(shown()).toBeNull();
+  expect(closed()).toBeGreaterThan(before);
 });
 
 describe("the window while nobody is signed in (#4314)", () => {

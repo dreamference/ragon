@@ -16,7 +16,7 @@ import { runProgram } from "../../shared/server";
 import { binName } from "../e2e/node-bin";
 import { AdminForwarder, type AdminTransport } from "./admin-forward";
 import { AdminSession } from "./admin-connection";
-import { closeLocalWebSession } from "./automations";
+import { closeLocalWebSession, setStoreLockOptionsForTests } from "./automations";
 import { recordFlushes } from "./flush-record.testkit";
 import { SPEECH_URL } from "./voice";
 import { INCOGNITO_MARK } from "./ask";
@@ -504,6 +504,131 @@ it.each(["send", "approve", "read"] as const)("checks SSH project %s after sign-
   } finally {
     project.close();
   }
+});
+
+/** Holds `login status` until released; signing out goes on meanwhile, and the held reading still says signed in. */
+function heldAccountReading(f: Fixture) {
+  signedOutAfterLogout(f);
+  const answer = desktop.execFile.getMockImplementation()!;
+  let release: (() => void) | undefined;
+  let held = false;
+  desktop.execFile.mockImplementation((file: string, args: string[], options, callback) => {
+    if (args[0] !== "login" || held) return answer(file, args, options, callback);
+    held = true;
+    answer(file, args, options, (error: unknown, stdout: string, stderr: string) => {
+      release = () => callback(error, stdout, stderr);
+    });
+  });
+  return async () => {
+    await vi.waitFor(() => expect(release).toBeDefined());
+    return release!;
+  };
+}
+
+const newAutomation = {
+  type: "automations/request" as const, method: "POST" as const, path: "/api/automations",
+  body: { name: "Fixture", prompt: "Check", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" },
+};
+
+it("sends no automation write whose account reading a sign-out overtook (#4408)", async () => {
+  const f = fixture();
+  const calls = await stubLocalWeb(f, newAutomation.path, { ok: true });
+  const reading = heldAccountReading(f);
+  const refused = expect(f.handle(newAutomation, f.own)).rejects.toThrow(signInFirst);
+  const release = await reading();
+  await expect(f.handle({ type: "account/signOut" }, f.own)).resolves.toMatchObject({ ok: true });
+  release();
+  await refused;
+  expect(calls).toEqual([]);
+});
+
+it("sends no SSH turn whose account reading a sign-out overtook (#4407)", async () => {
+  const f = fixture();
+  switchOn(f.agent, "remote_sessions");
+  const reading = heldAccountReading(f);
+  const sent = vi.fn();
+  const project = { send: sent } as unknown as SshProject;
+  f.sshProjects.set(f.own.webContents.id, project);
+  const message = { id: 8, method: "turn/start", params: {} };
+  const refused = expect(f.handle({ type: "ssh-project/send", message }, f.own)).rejects.toThrow(signInFirst);
+  const release = await reading();
+  await expect(f.handle({ type: "account/signOut" }, f.own)).resolves.toMatchObject({ ok: true });
+  release();
+  await refused;
+  expect(sent).not.toHaveBeenCalled();
+});
+
+it("sends no automation write when a sign-out overtakes the sign-in to the local node (#4408)", async () => {
+  const f = fixture();
+  const calls = await stubLocalWeb(f, newAutomation.path, { ok: true });
+  signedOutAfterLogout(f);
+  const [serve] = localWeb!.listeners("request") as http.RequestListener[];
+  let release: (() => void) | undefined;
+  localWeb!.removeAllListeners("request");
+  localWeb!.on("request", (req, res) => {
+    if (!release && req.url !== newAutomation.path) release = () => serve(req, res);
+    else serve(req, res);
+  });
+  const refused = expect(f.handle(newAutomation, f.own)).rejects.toThrow(signInFirst);
+  await vi.waitFor(() => expect(release).toBeDefined());
+  await expect(f.handle({ type: "account/signOut" }, f.own)).resolves.toMatchObject({ ok: true });
+  release!();
+  await refused;
+  expect(calls).toEqual([]);
+});
+
+it("does not repeat an automation write after a 401 when a sign-out overtook the renewal (#4408)", async () => {
+  const f = fixture();
+  const calls = await stubLocalWeb(f, newAutomation.path, { ok: true });
+  signedOutAfterLogout(f);
+  const renew = f.renewSignIn.getMockImplementation()!;
+  let release: (() => void) | undefined;
+  f.renewSignIn.mockImplementation(async () => {
+    await new Promise<void>((resolve) => { release = resolve; });
+    await renew();
+  });
+  const refused = expect(f.handle(newAutomation, f.own)).rejects.toThrow(signInFirst);
+  await vi.waitFor(() => expect(release).toBeDefined());
+  await expect(f.handle({ type: "account/signOut" }, f.own)).resolves.toMatchObject({ ok: true });
+  release!();
+  await refused;
+  // The one that was answered 401, sent while still signed in.
+  expect(calls).toHaveLength(1);
+});
+
+it.skipIf(process.platform === "win32")("writes nothing to the local store when a sign-out overtakes the wait for its lock (#4408)", async () => {
+  const f = fixture();
+  signedOutAfterLogout(f);
+  const [waiting, go] = [path.join(f.home, "lock-waiting"), path.join(f.home, "lock-go")];
+  setStoreLockOptionsForTests({ commands: [["/bin/sh", ["-c", `: > '${waiting}'; while [ ! -e '${go}' ]; do /bin/sleep 0.02; done`]]] });
+  const { spawn } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  desktop.spawn.mockImplementation(spawn);
+  try {
+    const refused = expect(f.handle(newAutomation, f.own)).rejects.toThrow(signInFirst);
+    await vi.waitFor(() => expect(fs.existsSync(waiting)).toBe(true));
+    await expect(f.handle({ type: "account/signOut" }, f.own)).resolves.toMatchObject({ ok: true });
+    fs.writeFileSync(go, "");
+    await refused;
+    const listed = await f.handle({ type: "automations/request", method: "GET", path: newAutomation.path }, f.own);
+    expect(listed).toMatchObject({ automations: [] });
+  } finally {
+    fs.writeFileSync(go, "");
+    setStoreLockOptionsForTests(null);
+  }
+});
+
+it("starts no SSH connection for a signed-out window (#4407)", async () => {
+  const f = fixture();
+  switchOn(f.agent, "remote_sessions");
+  fs.writeFileSync(path.join(f.home, binName("ssh")), "", { mode: 0o700 });
+  signedOutAfterLogout(f);
+  const answer = desktop.execFile.getMockImplementation()!;
+  desktop.execFile.mockImplementation((file: string, args: string[], options, callback) =>
+    args[0] === "airgapped" ? callback(null, '{"level":"off","source":"fixture"}', "") : answer(file, args, options, callback));
+  desktop.messageBox.mockResolvedValue({ response: 0 });
+  await expect(f.handle({ type: "account/signOut" }, f.own)).resolves.toMatchObject({ ok: true });
+  await expect(f.handle({ type: "ssh-project/open", host: "fixture-host", cwd: "/srv/fixture" }, f.own)).rejects.toThrow(signInFirst);
+  expect(desktop.spawn).not.toHaveBeenCalled();
 });
 
 /** A primary node on the loopback address that gives one answer to every request, and what it was asked. */
