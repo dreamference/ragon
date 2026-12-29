@@ -121,7 +121,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 eprintln!("{USAGE}");
                 return 2;
             };
-            if matches!(event, ragon_advise::Event::SessionStart) && args.get(2).is_some_and(|s| s == "--prompt-submit") {
+            if matches!(event, ragon_advise::Event::PostToolUse) && args.get(2).is_some_and(|s| s == "--prompt-submit") {
                 event = ragon_advise::Event::UserPromptSubmit;
             }
             let mut input = String::new();
@@ -596,9 +596,12 @@ pub fn with_advisor_hooks(
             context_limit: None,
         };
         let hook = if event == "UserPromptSubmit" {
-            // Remove the previous spelling and its trust entry before replacing it.
-            let old = crate::compaction::hook_command_on(exe, &hook, "", windows);
-            text = crate::compaction::with_session_hook(&text, config, &old, &hook, false)?;
+            // Remove earlier prompt commands and their trust entries before replacing them.
+            for subcommand in [hook.subcommand, "advise --hook SessionStart --prompt-submit"] {
+                let previous = crate::compaction::SessionHook { subcommand, ..hook };
+                let old = crate::compaction::hook_command_on(exe, &previous, "", windows);
+                text = crate::compaction::with_session_hook(&text, config, &old, &previous, false)?;
+            }
             crate::compaction::SessionHook { subcommand: resolve::PROMPT_COMMAND, ..hook }
         } else {
             hook
@@ -1169,7 +1172,7 @@ mod tests {
             assert_eq!(groups.len(), 1, "{on}");
             let command = groups[0]["hooks"][0]["command"].as_str().unwrap();
             let script = crate::compaction::decode_windows_hook_script(command).unwrap();
-            let event = if event == "UserPromptSubmit" { "SessionStart --prompt-submit" } else { event };
+            let event = if event == "UserPromptSubmit" { "PostToolUse --prompt-submit" } else { event };
             assert_eq!(script, format!(r"$ErrorActionPreference='Stop'; & 'C:\Ragon''s bin\ragon.exe' advise --hook {event}; exit $LASTEXITCODE"));
         }
         assert_eq!(with_advisor_hooks(&on, config, exe, &entries(), true, true).unwrap(), on);

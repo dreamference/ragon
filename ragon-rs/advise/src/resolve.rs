@@ -231,7 +231,7 @@ pub fn shell_word(word: &str) -> String {
 }
 
 /// Released launchers accept the event word and ignore the prompt marker.
-pub const PROMPT_COMMAND: &str = "advise --hook SessionStart --prompt-submit";
+pub const PROMPT_COMMAND: &str = "advise --hook PostToolUse --prompt-submit";
 /// Only an initial session start establishes the fallback baseline.
 pub const START_MATCHER: &str = "startup|clear";
 /// How long Codex waits for that hook, in seconds. The hook gives git two.
