@@ -69,7 +69,7 @@ fn jobs_dir_env_overrides_and_empty_is_ignored() {
 }
 
 /// #2973: the jobs folder is in the one home folder of every part of Ragon: `HOME`, and without it, or with it empty, the
-/// profile folder. A Mac node's jobs folder is fixed, and a Windows node's is under ProgramData (drills.rs).
+/// profile folder. A Mac node's jobs folder is fixed, and a Windows node's is under ProgramData (one_home.rs).
 #[cfg(target_os = "linux")]
 #[test]
 fn the_jobs_folder_is_in_the_one_home_folder() {
