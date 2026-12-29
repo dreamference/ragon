@@ -253,11 +253,8 @@ pub fn run(
             out.push((collection.name.clone(), Outcome::Deferred(reason.into())));
             continue;
         }
-        if rebuild {
-            remove_database(&collection.name)?;
-        }
-        let outcome =
-            index_collection(env, collection).unwrap_or_else(|e| Outcome::Failed(format!("{e:#}")));
+        let outcome = index_collection(env, collection, rebuild)
+            .unwrap_or_else(|e| Outcome::Failed(format!("{e:#}")));
         if let Ok(conn) = store::open_rw(&config::db_path(&collection.name)) {
             let _ = store::set_meta(&conn, "last_status", &outcome.status());
             let _ = store::set_meta(&conn, "last_run", &now().to_string());
@@ -530,7 +527,7 @@ fn clear_with_status(conn: &Connection, id: i64, status: &str) -> Result<()> {
 }
 
 /// Indexes one collection.
-fn index_collection(env: &Env, collection: &Collection) -> Result<Outcome> {
+fn index_collection(env: &Env, collection: &Collection, rebuild: bool) -> Result<Outcome> {
     if night_shift_active(&config::night_dir()) {
         return Ok(Outcome::Deferred(
             "a Night Shift or benchmark run holds the runner lock".into(),
@@ -555,7 +552,7 @@ fn index_collection(env: &Env, collection: &Collection) -> Result<Outcome> {
         return Ok(Outcome::Deferred(why));
     }
     if !collection.root.is_dir() {
-        if db.is_file() {
+        if !rebuild && db.is_file() {
             scan(&mut store::open_rw(&db)?, &[], &[PathBuf::new()])?;
         }
         return Ok(Outcome::Failed(format!(
@@ -563,7 +560,25 @@ fn index_collection(env: &Env, collection: &Collection) -> Result<Outcome> {
             collection.root.display()
         )));
     }
-    let mut conn = store::open_rw(&db)?;
+    if rebuild {
+        let parent = db
+            .parent()
+            .context("collection database has no directory")?;
+        store::create_private_dir(parent)?;
+        let stage = tempfile::tempdir_in(parent)?;
+        let replacement = stage.path().join("index.db");
+        let outcome = update_collection(env, collection, &replacement)?;
+        if outcome == Outcome::Ok {
+            std::fs::rename(replacement, db)?;
+        }
+        Ok(outcome)
+    } else {
+        update_collection(env, collection, &db)
+    }
+}
+
+fn update_collection(env: &Env, collection: &Collection, db: &Path) -> Result<Outcome> {
+    let mut conn = store::open_rw(db)?;
     // A kind whose extractor changed is read again; nothing else is (§7.5).
     store::mark_stale_extractors(&conn, &crate::extract::extractor_versions())?;
     let found = discover::walk(collection, &env.user_home, env.settings.ocr);
@@ -605,7 +620,7 @@ fn index_collection(env: &Env, collection: &Collection) -> Result<Outcome> {
         config::docs_dir().join(format!("run-{}-{}", collection.name, std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     store::create_private_dir(&scratch)?;
-    let result = extract_and_embed(env, collection, &db, &scratch, &scan.jobs);
+    let result = extract_and_embed(env, collection, db, &scratch, &scan.jobs);
     // The workers' logs are kept (the last run's), for `status` to point at when a run fails.
     let logs = config::docs_dir().join("logs");
     if std::fs::create_dir_all(&logs).is_ok() {

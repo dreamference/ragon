@@ -27,6 +27,7 @@ path = "src/main.rs"
 test-host = []
 
 [dependencies]
+tempfile = "3"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 # Spreadsheets: `.xlsx`, `.xlsm`, `.xls`, `.xlsb` and `.ods` (Phase 3, §7.1), pure Rust; its own `zip`
@@ -73,7 +74,6 @@ zip = { version = "=9.0.5", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 ragon-docs = { path = ".", features = ["test-host"] }
-tempfile = "3"
 
 [profile.release]
 strip = "debuginfo"
