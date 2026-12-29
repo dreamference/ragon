@@ -7,7 +7,8 @@ $Root = Split-Path -Parent $PSScriptRoot
 $Head = $env:RUN_HEAD
 $Result = 'FAIL'
 $Name = 'ragon-node-night'
-$Folder = Join-Path ([IO.Path]::GetTempPath()) "ragon-run-5402-$PID"
+$Folder = Join-Path ([IO.Path]::GetTempPath()) "ragon-run-5402-$([guid]::NewGuid().ToString('N'))"
+$Owned = $false
 $Made = $false
 $Other = $null
 try {
@@ -37,6 +38,9 @@ try {
     }
     if ($Real.Count -ne 2) { throw 'install.ps1 has no Processes and Hold hooks' }
 
+    # Without -Force this fails over a folder that is there already: only one made here is removed.
+    New-Item -ItemType Directory -Path $Folder | Out-Null
+    $Owned = $true
     $Bin = Join-Path $Folder 'current\bin'
     New-Item -ItemType Directory -Force -Path $Bin, (Join-Path $Folder 'web') | Out-Null
     $Program = Join-Path $Bin 'ragon.exe'
@@ -84,11 +88,13 @@ public class StandIn : System.ServiceProcess.ServiceBase {
         for ($Try = 0; $Try -lt 100 -and (Get-Service -Name $Name -ErrorAction SilentlyContinue); $Try++) { Start-Sleep -Milliseconds 300 }
         if (Get-Service -Name $Name -ErrorAction SilentlyContinue) { Write-Host "Proof failed: the service $Name stays"; $Result = 'FAIL' }
     }
-    for ($Try = 0; $Try -lt 100 -and (Test-Path -LiteralPath $Folder); $Try++) {
-        Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath $Folder) { Start-Sleep -Milliseconds 300 }
+    if ($Owned) {
+        for ($Try = 0; $Try -lt 100 -and (Test-Path -LiteralPath $Folder); $Try++) {
+            Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $Folder) { Start-Sleep -Milliseconds 300 }
+        }
+        if (Test-Path -LiteralPath $Folder) { Write-Host "Proof failed: $Folder stays"; $Result = 'FAIL' }
     }
-    if (Test-Path -LiteralPath $Folder) { Write-Host "Proof failed: $Folder stays"; $Result = 'FAIL' }
 }
 Write-Output "RUN-RESULT issue=5402 result=$Result platform=windows head=$Head needs=none"
 exit [int]($Result -ne 'PASS')
