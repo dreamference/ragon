@@ -1,9 +1,21 @@
 """A delayed system browser must never return a finished login's device code."""
 
+import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 
+# The source is TypeScript with parameter properties: node needs this flag (22.7 to 25).
+NODE_RUNS_IT = shutil.which("node") is not None and (
+    subprocess.run(
+        ["node", "--experimental-transform-types", "-e", "0"], capture_output=True, check=False
+    ).returncode
+    == 0
+)
+
+
+@pytest.mark.skipif(not NODE_RUNS_IT, reason="node cannot transform TypeScript")
 def test_delayed_browser_returns_only_the_live_login():
     source = Path(__file__).resolve().parents[1] / "desktop/electron/src/company-login.ts"
     subprocess.run(
