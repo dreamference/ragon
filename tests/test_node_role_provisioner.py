@@ -71,7 +71,7 @@ class RoleSession(FakeSession):
             "docker inspect --type container": lambda: "forge" in self.files,
         }
         for marker, check in found.items():
-            if marker in script:
+            if marker in script and "dgx-release" not in script:
                 self.machine.commands.append(script)
                 return subprocess.CompletedProcess(script, 0 if check() else 1, "", "")
         answers = {
@@ -133,6 +133,7 @@ def test_forge_provision_probe_checks_the_account_data_mount(tmp_path):
     docker.write_text('#!/bin/sh\nprintf "true %s\n" "$FIXTURE_MOUNT"\n')
     docker.chmod(0o755)
     home = tmp_path / "second account"
+    (home / ".local/share/dreamference/forge/data").mkdir(parents=True)
     env = dict(os.environ, HOME=str(home), PATH=f"{tmp_path}:{os.environ['PATH']}")
 
     for account, expected in ((home, 0), (tmp_path / "first account", 1)):
