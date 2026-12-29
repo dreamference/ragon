@@ -6893,24 +6893,36 @@ def test_a_command_beside_a_wipe_opens_nothing_in_the_wiped_folder(
     os.name == "nt",
     reason="Windows deletes no file that is open, and the waiter keeps the lock's file open",
 )
-def test_who_waited_for_a_lock_file_that_a_wipe_deleted_takes_the_new_one(tmp_path):
-    entered, leave = threading.Event(), threading.Event()
+def test_who_waited_for_a_lock_file_that_a_wipe_deleted_takes_the_new_one(tmp_path, monkeypatch):
+    opened, entered, leave = (threading.Event() for _ in range(3))
+    path = tmp_path / "link.lock"
+    take = LinkAuthorization._take
+
+    def observe_open(handle, wait_s):
+        if threading.current_thread() is thread and os.path.samestat(
+            os.fstat(handle.fileno()), old
+        ):
+            opened.set()
+        take(handle, wait_s)
 
     def waits() -> None:
         with LinkAuthorization.lock(tmp_path):
             entered.set()
             leave.wait(30)
 
-    with LinkAuthorization.lock(tmp_path):
-        thread = threading.Thread(target=waits)
-        thread.start()
-        entered.wait(0.3)
-        (tmp_path / "link.lock").unlink()
+    thread = threading.Thread(target=waits)
     try:
-        assert entered.wait(30) and _taken(tmp_path / "link.lock")
+        with LinkAuthorization.lock(tmp_path):
+            old = path.stat()
+            monkeypatch.setattr(LinkAuthorization, "_take", staticmethod(observe_open))
+            thread.start()
+            assert opened.wait(30), "the waiter did not open the original lock file"
+            path.unlink()
+        assert entered.wait(30) and _taken(path)
     finally:
         leave.set()
-        thread.join(30)
+        if thread.ident is not None:
+            thread.join(30)
 
 
 def _open_files() -> list[Path]:
