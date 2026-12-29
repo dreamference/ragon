@@ -618,6 +618,60 @@ mod windows {
         Installed.identified(&service, None);
     }
 
+    /// Tracker #4725: the process that the worker started for a job asks, and is told; its worker's
+    /// starter, its sibling and what the job's own command starts are not.
+    #[cfg(test)]
+    #[test]
+    fn the_level_pipe_answers_what_the_worker_started_for_a_job_and_nothing_else() {
+        use crate::beside::tests::Stand;
+        use std::process::{Child, Command, Stdio};
+        const ASKS: &str = "RAGON_TEST_ASKS_LEVEL";
+        let own = "job_service::windows::the_level_pipe_answers_what_the_worker_started_for_a_job_and_nothing_else";
+        // The caller: `<service> <process of the listener> <processes to start in between>`.
+        if let Ok(words) = std::env::var(ASKS) {
+            let words: Vec<&str> = words.split(' ').collect();
+            let (service, server, between) = (words[0], words[1].parse::<u32>().unwrap(), words[2].parse::<u32>().unwrap());
+            if between > 0 {
+                let next = format!("{service} {server} {}", between - 1);
+                let ended = Command::new(std::env::current_exe().unwrap()).args([own, "--exact", "--nocapture"]).env(ASKS, next).status().unwrap();
+                assert!(ended.success());
+                return;
+            }
+            let answer = named_pipe::call(&pipe(service), move || Ok(server), &format!("level {service}\n"), Duration::from_secs(20));
+            println!("told: {answer:?}");
+            return;
+        }
+        let me = std::process::id();
+        let created = Installed.created(me).unwrap();
+        let mut sibling = Command::new(ragon_safegit::programs::system("cmd.exe")).args(["/d", "/c", "set /p waiting="]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let other = (sibling.id(), Installed.created(sibling.id()).unwrap());
+        let off: AirgapReader = std::sync::Arc::new(|| false);
+        let stand = Stand::default();
+        let cases = [
+            ("a job's process", (me, created), 0, "off"),
+            ("what a job's command starts", (me, created), 1, "unknown"),
+            ("another program's process", other, 0, "unknown"),
+        ];
+        for (n, (who, worker, between, expected)) in cases.into_iter().enumerate() {
+            let service = format!("level-child-{me}-{n}");
+            let listener = Listener::open(&pipe(&service), &access_list(&["S-1-5-11".into()]).unwrap()).unwrap();
+            stand.running.borrow_mut().insert(service.clone(), worker.0);
+            Installed.identified(&service, Some(worker));
+            let child: Child = Command::new(std::env::current_exe().unwrap())
+                .args([own, "--exact", "--nocapture"])
+                .env(ASKS, format!("{service} {me} {between}"))
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            listener.serve_next(Duration::from_secs(20), |caller| answer_level(caller, Some(&off), &stand)).unwrap();
+            let said = String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).into_owned();
+            assert!(said.contains(&format!(r#"told: Ok("{expected}\n")"#)), "{who}: {said}");
+            Installed.identified(&service, None);
+        }
+        drop(sibling.stdin.take());
+        sibling.wait().unwrap();
+    }
+
     /// [`hold_with`] on the installed job service of `service`, which is told the level when it asks.
     pub fn hold(
         service: &str,
