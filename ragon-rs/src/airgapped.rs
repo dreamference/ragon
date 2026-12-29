@@ -252,40 +252,10 @@ pub fn prune_session_files() {
     }
 }
 
-/// Whether process `pid` is running, from the Windows process table (also worktree.rs's check).
+/// Whether process `pid` is running (also worktree.rs's check).
 #[cfg(windows)]
 pub(crate) fn process_alive(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::Foundation::GetLastError;
-    use windows_sys::Win32::System::Threading::GetExitCodeProcess;
-    use windows_sys::Win32::System::Threading::OpenProcess;
-    use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
-    // SAFETY: the handle is checked before use and closed once; the exit code is written into a
-    // local the call owns for its duration.
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle == 0 {
-            return still_runs(Err(GetLastError()));
-        }
-        let mut code = 0u32;
-        let ok = GetExitCodeProcess(handle, &mut code) != 0;
-        CloseHandle(handle);
-        still_runs(Ok(ok.then_some(code)))
-    }
-}
-
-/// What Windows' answer about a process says: its exit code, `None` when that could not be read, or
-/// the error with which it was not opened.
-#[cfg(any(windows, test))]
-fn still_runs(answer: Result<Option<u32>, u32>) -> bool {
-    /// `STILL_ACTIVE`: the exit code of a process that has not ended.
-    const RUNNING: u32 = 259;
-    /// `ERROR_ACCESS_DENIED`: it is there, and belongs to another account or a service.
-    const ACCESS_DENIED: u32 = 5;
-    match answer {
-        Ok(code) => code.is_none_or(|code| code == RUNNING),
-        Err(error) => error == ACCESS_DENIED,
-    }
+    ragon_supervisor::process::is_running(pid)
 }
 
 #[cfg(not(windows))]
@@ -1192,20 +1162,6 @@ mod tests {
 
     fn known(text: &str) -> Value {
         serde_json::from_str(text).unwrap_or_default()
-    }
-
-    /// #3696: an ordinary account may not open a service's or another account's process.
-    #[test]
-    fn a_process_that_may_not_be_opened_is_alive() {
-        const ACCESS_DENIED: u32 = 5;
-        const NO_SUCH_PROCESS: u32 = 87;
-        assert!(still_runs(Err(ACCESS_DENIED)));
-        assert!(!still_runs(Err(NO_SUCH_PROCESS)));
-        assert!(still_runs(Ok(Some(259))));
-        // An ended process can be opened for as long as somebody holds it.
-        assert!(!still_runs(Ok(Some(0))));
-        assert!(!still_runs(Ok(Some(1))));
-        assert!(still_runs(Ok(None)));
     }
 
     #[test]
