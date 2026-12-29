@@ -23,7 +23,9 @@ summary (``{"resolved_ids": [...]}`` with optional ``instances``).
 
 Every slice instance must be present in both runs: anything missing (not graded) is an error,
 never a silent failure, and the exit code says so. Instances outside the slice are ignored and
-counted. Exit codes: 0 pass, 1 fail, 2 mismatch or unreadable input. Usage::
+counted. Every report must name its benchmark form (`standard` or `parallel N`), itself or in
+its run's manifest, and different forms are refused unless `--allow-mixed-forms`.
+Exit codes: 0 pass, 1 fail, 2 mismatch or unreadable input. Usage::
 
     .venv/bin/python scripts/swe_bench_verdict.py --slice docs/dev/swe-bench/<list>.txt \\
         --baseline runs/base-a runs/base-b --candidate runs/cand [--margin 3] [--alpha 0.05]
@@ -43,7 +45,12 @@ from typing import Any, Final
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from dreamference.swe_bench import swe_bench_text  # noqa: E402
+from dreamference.swe_bench import swe_bench_text
+from dreamference.swe_bench.swe_bench_form import (
+    ALLOW_MIXED_FLAG,
+    UNKNOWN,
+    SweBenchForm,
+)
 
 DEFAULT_MARGIN: Final[float] = 3.0
 DEFAULT_ALPHA: Final[float] = 0.05
@@ -86,14 +93,36 @@ def report_files(source: Path) -> list[Path]:
     return [source]
 
 
-def report_results(path: Path) -> dict[str, bool]:
-    """One report's per-instance verdicts (`True` resolved)."""
+def read_record(path: Path) -> dict[str, Any]:
+    """A JSON object from a file."""
     try:
         data: Any = json.loads(swe_bench_text.read_text(path))
     except (OSError, ValueError) as error:
         raise VerdictError(f"{path} is not readable JSON: {error}") from error
     if not isinstance(data, dict):
         raise VerdictError(f"{path} is not a JSON object")
+    return data
+
+
+def report_form(path: Path) -> str:
+    """One report's benchmark form: its own, else its run's (`<run>/eval/<n>/<report>`)."""
+    record = read_record(path)
+    manifest_path = path.resolve().parent.parent.parent / "manifest.json"
+    manifest = read_record(manifest_path) if manifest_path.is_file() else {}
+    form = SweBenchForm.of(record, manifest)
+    if form == UNKNOWN:
+        raise VerdictError(f"{path}: benchmark form unknown (neither it nor its manifest says)")
+    return form
+
+
+def run_forms(sources: list[Path]) -> list[str]:
+    """The distinct forms of a run's reports, overridden ones included."""
+    return sorted({report_form(path) for source in sources for path in report_files(source)})
+
+
+def report_results(path: Path) -> dict[str, bool]:
+    """One report's per-instance verdicts (`True` resolved)."""
+    data = read_record(path)
     if isinstance(data.get("results"), dict):
         return {str(i): bool((r or {}).get("resolved")) for i, r in data["results"].items()}
     resolved = data.get("resolved_ids", data.get("resolved"))
@@ -215,6 +244,9 @@ def render(result: dict[str, Any]) -> str:
             f"candidate {result['candidate_resolved']}; both {result['both']}, "
             f"baseline only {result['baseline_only']}, candidate only {result['candidate_only']}, "
             f"neither {result['neither']}; {result['outside_slice']} outside the slice ignored",
+            f"{'MIXED ' if result['mixed_forms'] else ''}benchmark form: "
+            f"baseline {', '.join(result['baseline_forms'])}; "
+            f"candidate {', '.join(result['candidate_forms'])}",
         ]
     )
 
@@ -233,6 +265,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--alpha", type=float, default=DEFAULT_ALPHA)
     parser.add_argument("--json", action="store_true", help="print the verdict as JSON")
     parser.add_argument(
+        ALLOW_MIXED_FLAG, action="store_true", help="judge runs of different benchmark forms"
+    )
+    parser.add_argument(
         "--candidate-commit",
         default="",
         help="the full commit the candidate run was built from; recorded with the verdict "
@@ -249,10 +284,22 @@ def main(argv: list[str] | None = None) -> int:
         counts = paired(
             slice_ids, load_run(args.baseline, wanted), load_run(args.candidate, wanted)
         )
+        baseline_forms, candidate_forms = run_forms(args.baseline), run_forms(args.candidate)
+        forms = sorted({*baseline_forms, *candidate_forms})
+        if len(forms) > 1 and not args.allow_mixed_forms:
+            raise VerdictError(
+                f"different benchmark forms ({', '.join(forms)}) are not compared; "
+                f"pass {ALLOW_MIXED_FLAG} to do it anyway"
+            )
     except VerdictError as error:
         print(f"❌ {error}", file=sys.stderr)  # noqa: T201
         return ERROR
     result = verdict(counts, args.margin, args.alpha)
+    result.update(
+        baseline_forms=baseline_forms,
+        candidate_forms=candidate_forms,
+        mixed_forms=len(forms) > 1,
+    )
     if commit:
         result["candidate_commit"] = commit
     if args.json:

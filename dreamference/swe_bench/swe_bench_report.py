@@ -9,6 +9,7 @@ import statistics
 from collections.abc import Collection
 from typing import Any, Final
 
+from dreamference.swe_bench.swe_bench_form import FORM_KEY, UNKNOWN, SweBenchForm
 from dreamference.swe_bench.swe_bench_evaluator import DROP_TEST_HUNKS, SweBenchEvaluator
 from dreamference.swe_bench.swe_bench_patch_filter import SweBenchPatchFilter
 from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
@@ -159,6 +160,9 @@ class SweBenchReport:
             counts[0] += 1 if instance_id in resolved else 0
         return {
             "manifest": manifest,
+            FORM_KEY: SweBenchForm.of(
+                {} if number is None else store.grading(number, variant), manifest
+            ),
             "grading": number,
             "grader": grader,
             "results": results,
@@ -1099,6 +1103,7 @@ class SweBenchReport:
             f"{manifest.get('model_name_or_path')}       run {store.name}",
             f"{manifest.get('dataset')}, {manifest.get('architecture')}, images: {manifest.get('image_source')}",
             "",
+            f"Benchmark form      {summary[FORM_KEY]}",
             f"Resolved            {summary['resolved']} / {validated} validated   {rate}",
             f"Not evaluable       {summary['excluded']} of {selected} selected "
             f"({manifest.get('dataset_rows') or '?'} in the dataset): no {manifest.get('architecture')} image, "
@@ -1322,6 +1327,11 @@ class SweBenchReport:
             if theirs["results"][i].get("resolved") and not ours["results"][i].get("resolved")
         )
         lines = [f"{name} against {other.name}: {len(both)} instance(s) graded in both"]
+        forms = (ours[FORM_KEY], theirs[FORM_KEY])
+        if forms[0] != forms[1] or UNKNOWN in forms:
+            lines.append(f"⚠️  MIXED or unknown benchmark forms: {forms[0]} | {forms[1]}")
+        else:
+            lines.append(f"Benchmark form of both: {forms[0]}")
         for field in COMPARED_FIELDS:
             # Runs made before the code-index arm or named prompts existed have no such field.
             first, second = (m.get(field, MISSING_FIELDS.get(field)) for m in (a, b))
@@ -1482,6 +1492,7 @@ class SweBenchReport:
         ]
         resolved = sum(1 for i in both if summary["results"][i].get("resolved"))
         return {
+            "benchmark form": summary[FORM_KEY],
             "code index": summary["code_index"],
             "issue text": summary["manifest"].get("issue_text", "verbatim"),
             "refine first": f"on ({summary['refine']['version']})"

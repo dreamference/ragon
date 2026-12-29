@@ -245,6 +245,8 @@ Not comparable with published SWE-bench scores: see §8 of the spec.
 
 Written when a run starts, never edited: harness version, task-repository commit, dataset revision, image source and the digests of the images used, `ragon` version, Codex tag and patch-series hash, served model id and registry alias, the launch recipe's context length and speculative settings, cave-mode level (until cave mode was removed; old manifests' `cave_mode` key is ignored), `task_context`, timeouts, nudges, parallelism, the instance list, the start time, and the git commit of this repository. `report --against` refuses to compare two runs whose datasets or validated sets differ, and lists every other field that differs.
 
+**The benchmark form** (#5427). `standard` when the effective `parallelism` is 1, `parallel N` for an integer N > 1, else `unknown` (`SweBenchForm`). `grading.json` and the summary carry it as `benchmark_form` (an older grading takes its manifest's), and the report and the gate's refusal show it. A resume that would give another form exits 1. `scripts/swe_bench_verdict.py` and `swe_bench_compare.py` refuse different forms without `--allow-mixed-forms`, which marks the output as mixed, and refuse `unknown` always; the verdict's JSON has `baseline_forms` and `candidate_forms`, compare's `runs` entries `benchmark_form`. `report --against` prints both forms and warns. A merge of shards of different forms is `unknown`.
+
 ---
 
 ## 7. Tests
@@ -380,6 +382,7 @@ So the number supports "configuration A resolves more of these instances than co
 | One instance: container, scrub, agent, nudges, patch | `dreamference/swe_bench/swe_bench_instance_run.py` |
 | Host-built `ragon-code` indexes for `--code-index` (§13) | `dreamference/swe_bench/swe_bench_code_index.py` |
 | Stripping gold-patch names for `--strip-names` (§16) | `dreamference/swe_bench/swe_bench_name_stripper.py` |
+| The benchmark form of a run and its gradings (§6.4) | `dreamference/swe_bench/swe_bench_form.py` |
 | Model-gate hold during a run (§18) | `dreamference/swe_bench/swe_bench_gate_hold.py` |
 | Hook registration, target extraction and gate script for `--hooks issue-v1` (§20) | `dreamference/swe_bench/swe_bench_hooks.py`, `swe_bench_issue_targets.py`, `swe_bench_issue_gate.py` |
 | Dropping test hunks and detecting weakened tests (§15, §29) | `dreamference/swe_bench/swe_bench_patch_filter.py` |
@@ -583,7 +586,7 @@ A replica lane is reached through the relay, which connects to the replica's pub
 HTTP **503** in the API's own error shape, `Content-Type: application/json`, `Connection: close`, **`Retry-After: 0`**:
 
 ```json
-{"error": {"message": "The model is running a benchmark (<label>, default arm, N/M done, about H h left). Try later or run `ragon-admin night pause`.", "type": "service_unavailable", "code": "benchmark_running", "param": null}}
+{"error": {"message": "The model is running a benchmark (<label>, default arm, standard, N/M done, about H h left). Try later or run `ragon-admin night pause`.", "type": "service_unavailable", "code": "benchmark_running", "param": null}}
 ```
 
 The label is `swe-bench run --label` (the night script passes `<night>, <arm> arm`; default `SWE-bench run <name>`); the progress is the run's finished instances over its instances, and the time left is the instances left times the median instance's time over the parallelism, refreshed every 15 seconds.
@@ -592,7 +595,7 @@ The label is `swe-bench run --label` (the night script passes `<night>, <arm> ar
 
 **What each client shows.** Checked with the installed build against a scratch gate:
 
-- **`ragon exec`** prints `Reconnecting... 1/5` to `5/5`, then `ERROR: unexpected status 503 Service Unavailable: The model is running a benchmark (<label>, default arm, N/M done, about H h left). Try later or run `ragon-admin night pause`., url: http://…/v1/responses`, 1.1 s after it started.
+- **`ragon exec`** prints `Reconnecting... 1/5` to `5/5`, then `ERROR: unexpected status 503 Service Unavailable: The model is running a benchmark (<label>, default arm, standard, N/M done, about H h left). Try later or run `ragon-admin night pause`., url: http://…/v1/responses`, 1.1 s after it started.
 - **The TUI**, by reading the code: the same text in an error cell, after a `Reconnecting… n/5` status line.
 - **The app-server** sends an `error` notification carrying that message; the **desktop app** and **`ragon web`** (the same UI build) show the turn's `error.message`, and `ragon web ask` prints the error's parameters, the message included.
 

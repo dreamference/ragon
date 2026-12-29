@@ -11,6 +11,7 @@ from dreamference.swe_bench.swe_bench_command import SweBenchCommand
 from dreamference.swe_bench.swe_bench_difficulty import SweBenchDifficulty
 from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
 from dreamference.swe_bench.swe_bench_evaluator import SweBenchEvaluator
+from dreamference.swe_bench.swe_bench_form import SweBenchForm
 from dreamference.swe_bench.swe_bench_gate_hold import SweBenchGateHold
 from dreamference.swe_bench.swe_bench_harness import SweBenchHarness
 from dreamference.swe_bench.swe_bench_hooks import SweBenchHooks
@@ -39,6 +40,7 @@ __all__ = [
     "SweBenchDifficulty",
     "SweBenchDocker",
     "SweBenchEvaluator",
+    "SweBenchForm",
     "SweBenchGateHold",
     "SweBenchHarness",
     "SweBenchHooks",

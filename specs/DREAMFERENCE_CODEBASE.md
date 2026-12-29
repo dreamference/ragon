@@ -183,6 +183,7 @@ dreamference/
 │   ├── swe_bench_runner.py               # SweBenchRunner (swe-bench run: admission, scheduling, resume)
 │   ├── swe_bench_instance_run.py         # SweBenchInstanceRun (one instance: container, ragon exec, prediction)
 │   ├── swe_bench_arm_smoke.py            # SweBenchArmSmoke (pre-run smoke check of an arm's flags)
+│   ├── swe_bench_form.py                 # SweBenchForm (standard or parallel N, on every result)
 │   ├── swe_bench_gate_hold.py            # SweBenchGateHold (holds the model gate during a benchmark run)
 │   ├── swe_bench_hooks.py                # SweBenchHooks (hook sets for --hooks)
 │   ├── swe_bench_issue_gate.py           # SweBenchIssueGate (issue target extraction and pre-check)

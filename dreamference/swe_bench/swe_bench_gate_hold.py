@@ -21,6 +21,7 @@ import threading
 import time
 from typing import Any
 
+from dreamference.swe_bench.swe_bench_form import FORM_KEY, SweBenchForm
 from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
 from dreamference.vllm_server.model_gate import ModelGate
 
@@ -153,6 +154,8 @@ class SweBenchGateHold:
                     "started": self.started,
                     **self.progress(),
                 }
+                if self.total is not None:  # until `update`, the parallelism is a placeholder
+                    record[FORM_KEY] = SweBenchForm.label(self.parallel)
                 self.gate.write_run(record)
             self.live = self.gate.probe(self.vllm_host)
             self.enforced = bool(

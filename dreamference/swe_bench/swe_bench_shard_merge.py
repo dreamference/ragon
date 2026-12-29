@@ -21,6 +21,7 @@ import shutil
 from collections import Counter
 from typing import Any, Final
 
+from dreamference.swe_bench.swe_bench_form import FORM_KEY, UNKNOWN, SweBenchForm
 from dreamference.link_or_copy import is_link, link_or_copy
 from dreamference.swe_bench.swe_bench_evaluator import VARIANTS, SweBenchEvaluator
 from dreamference.swe_bench.swe_bench_gate_hold import GATE_RECORD, SweBenchGateHold
@@ -77,7 +78,8 @@ class SweBenchShardMerge:
         for note in cls.notes(stores, manifests):
             print(f"⚠️  {note}")  # noqa: T201 — swe-bench merge's console output
         target = SweBenchRunStore(name)
-        target.write_manifest(cls.manifest(name, stores, manifests))
+        merged = cls.manifest(name, stores, manifests)
+        target.write_manifest(merged)
         for store in stores:
             cls.copy_files(store, target)
         target.predictions_path.write_text(
@@ -89,6 +91,7 @@ class SweBenchShardMerge:
         )
         cls.join_gate_records(stores, target)
         for variant, record in gradings.items():
+            record[FORM_KEY] = SweBenchForm.of({}, merged)
             target.write_grading(1, record, variant)
         instances = sum(len(manifest.get("instances", [])) for manifest in manifests)
         print(  # noqa: T201 — swe-bench merge's console output
@@ -305,6 +308,9 @@ class SweBenchShardMerge:
         merged["parallelism"] = max(int(manifest.get("parallelism") or 0) for manifest in manifests)
         hashes = {manifest.get("runtime_hash") for manifest in manifests}
         merged["runtime_hash"] = hashes.pop() if len(hashes) == 1 else "several (see shards)"
+        # Shards of different forms make a run of no one form; the largest would mislabel it.
+        forms = {SweBenchForm.of({}, manifest) for manifest in manifests}
+        merged[FORM_KEY] = forms.pop() if len(forms) == 1 else UNKNOWN
         merged.pop("shard", None)
         merged["merged_from"] = [store.name for store in stores]
         merged["shards"] = [

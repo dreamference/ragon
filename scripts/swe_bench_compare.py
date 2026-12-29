@@ -39,6 +39,10 @@ Usage::
     # tonight's 100-task sample, before and after it lands
     python scripts/swe_bench_compare.py \\
         --subset ~/.cache/dreamference/swe-bench/sample-100.txt --run <run-name>
+
+Every ``--run`` names its benchmark form (``standard`` or ``parallel N``). Runs of different
+forms are refused (exit 2) unless ``--allow-mixed-forms``, which marks the output as mixed; a
+run whose form is unknown is always refused.
 """
 
 from __future__ import annotations
@@ -61,6 +65,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from dreamference.swe_bench import swe_bench_text
+from dreamference.swe_bench.swe_bench_form import ALLOW_MIXED_FLAG, UNKNOWN, SweBenchForm
 
 EXPERIMENTS_URL: Final[str] = "https://github.com/SWE-bench/experiments.git"
 DEFAULT_EXPERIMENTS_DIR: Final[Path] = (
@@ -137,6 +142,7 @@ class LocalRun:
     tasks: List[str]
     resolved: Set[str] = field(default_factory=set)
     graded: bool = False
+    form: str = UNKNOWN
     config: Dict[str, object] = field(default_factory=dict)
 
 
@@ -280,9 +286,12 @@ def load_run(runs_dir: Path, name: str) -> LocalRun:
     }
     # Which refine texts the run used: a manifest written before refine-v2 existed ran v1.
     run.config["refine_version"] = manifest.get("refine_version") or "v1"
+    run.form = SweBenchForm.of({}, manifest)
     grading = d / "eval" / "1" / "grading.json"
     if grading.exists():
-        results = json.loads(swe_bench_text.read_text(grading)).get("results", {})
+        record = json.loads(swe_bench_text.read_text(grading))
+        run.form = SweBenchForm.of(record, manifest)
+        results = record.get("results", {})
         run.resolved = {k for k, v in results.items() if v.get("resolved")}
         run.graded = True
     else:
@@ -291,6 +300,7 @@ def load_run(runs_dir: Path, name: str) -> LocalRun:
                 continue
             data = json.loads(swe_bench_text.read_text(rep))
             if "resolved_ids" in data:
+                run.form = SweBenchForm.of(data, manifest)
                 run.resolved = set(data["resolved_ids"])
                 run.graded = True
                 break
@@ -672,6 +682,7 @@ def report(
             rows.append(
                 [
                     r.name,
+                    r.form,
                     refine,
                     f"{k}/{n}",
                     f"{pct(lo)} - {pct(hi)}",
@@ -682,6 +693,7 @@ def report(
                 ]
             )
             js["runs"][r.name] = {
+                "benchmark_form": r.form,
                 "k": k,
                 "n": n,
                 "rasch": ra,
@@ -694,6 +706,7 @@ def report(
             md_table(
                 [
                     "run",
+                    "benchmark form",
                     "refine",
                     "resolved",
                     "95% Wilson (subset)",
@@ -766,6 +779,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--top", type=int, default=15)
     ap.add_argument("--regression-floor", type=float, default=0.4)
     ap.add_argument("--json", type=Path, help="also write a JSON summary here")
+    ap.add_argument(
+        ALLOW_MIXED_FLAG, action="store_true", help="compare runs of different benchmark forms"
+    )
     args = ap.parse_args(argv)
 
     if args.fetch:
@@ -781,6 +797,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     runs = [load_run(args.runs_dir, r) for r in args.run]
+    unknown = [r.name for r in runs if r.form == UNKNOWN]
+    if unknown:
+        print(f"benchmark form unknown for run(s) {', '.join(unknown)}", file=sys.stderr)
+        return 2
+    forms = sorted({r.form for r in runs})
+    if len(forms) > 1:
+        if not args.allow_mixed_forms:
+            print(
+                f"different benchmark forms ({', '.join(forms)}) are not compared; "
+                f"pass {ALLOW_MIXED_FLAG} to do it anyway",
+                file=sys.stderr,
+            )
+            return 2
+        print(f"**MIXED benchmark forms: {', '.join(forms)}.**\n")
     subsets: List[Tuple[str, List[str]]] = []
     for p in args.subset:
         subsets.append((p.name, read_task_file(p.expanduser())))

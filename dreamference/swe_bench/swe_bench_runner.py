@@ -29,6 +29,7 @@ from dreamference.swe_bench import swe_bench_settings, swe_bench_text
 from dreamference.swe_bench.swe_bench_code_index import ARMS, EXACT_TEXT, SweBenchCodeIndex
 from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
 from dreamference.swe_bench.swe_bench_evaluator import SweBenchEvaluator
+from dreamference.swe_bench.swe_bench_form import SweBenchForm
 from dreamference.swe_bench.swe_bench_gate_hold import SweBenchGateHold
 from dreamference.swe_bench.swe_bench_harness import SweBenchHarness
 from dreamference.swe_bench.swe_bench_hooks import HOOK_SETS, SweBenchHooks
@@ -1020,6 +1021,14 @@ class SweBenchRunner:
             _say(
                 f"❌ Run {store.name} was started with another ragon build or model "
                 f"({manifest.get('served_model')}); a run measures one configuration. Use a new --name."
+            )
+            return None
+        had = SweBenchForm.of({}, manifest)
+        now = SweBenchForm.label(parallel)
+        if had != now:
+            _say(
+                f"❌ Run {store.name} was started as `{had}` and would resume as `{now}`; "
+                "a run has one benchmark form. Use a new --name."
             )
             return None
         return manifest

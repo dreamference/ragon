@@ -609,6 +609,8 @@ class ModelGateService:
             Try later or run `ragon-admin night pause`."
         """
         parts = [str(run.get("label") or f"SWE-bench run {run.get('run', '?')}")]
+        if run.get("benchmark_form"):
+            parts.append(str(run["benchmark_form"]))
         total, done = run.get("total"), run.get("done")
         if isinstance(total, int) and total > 0 and isinstance(done, int):
             parts.append(f"{done}/{total} done")
