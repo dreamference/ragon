@@ -691,7 +691,6 @@ fn collect_tree(
     private: &[&Path],
     before: Option<&BTreeMap<String, String>>,
 ) -> io::Result<Diff> {
-    use sha2::{Digest, Sha256};
     let mut args = vec!["diff", "--no-renames", "--no-color", "--full-index"];
     if !head.is_empty() {
         args.push(head);
@@ -730,12 +729,7 @@ fn collect_tree(
     } else if Instant::now() >= deadline {
         return Err(io::ErrorKind::TimedOut.into());
     }
-    let mut hash = Sha256::new();
-    for (header, fingerprint) in &diff.files {
-        hash.update(header.as_bytes());
-        hash.update(fingerprint.as_bytes());
-    }
-    diff.hash = format!("{:x}", hash.finalize());
+    diff.hash = tree_hash(&diff.files);
     if let Some(before) = before {
         for header in before.keys().filter(|header| !diff.files.contains_key(*header)) {
             text.push(&format!("\n{header}\n[change reverted since the turn began]\n"));
@@ -743,6 +737,16 @@ fn collect_tree(
     }
     diff.text = text.finish();
     Ok(diff)
+}
+
+fn tree_hash(files: &BTreeMap<String, String>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for (header, fingerprint) in files {
+        hash.update(header.as_bytes());
+        hash.update(fingerprint.as_bytes());
+    }
+    format!("{:x}", hash.finalize())
 }
 
 /// Remember the changes already present. The prompt hook handles successive turns, including
@@ -772,10 +776,25 @@ fn remember_start(event: Event, data: &Value, session: &str, cwd: &Path, store: 
     }
     store.update(session, &head, |saved| {
         if saved.head == head && (turn.is_some() || saved.diff_hash.is_empty()) {
+            if saved.tree_turn.is_none() {
+                saved.tree_start = (!found.late && !found.submodule).then_some(found.files);
+                saved.diff_hash = if found.late || found.submodule { String::new() } else { found.hash };
+            } else if let Some(stopped) = saved.tree_stop.take()
+                && !found.late
+                && let Some(inherited) = saved.tree_start.as_mut()
+            {
+                // Only edits between Stop and the next prompt are newly inherited.
+                inherited.retain(|key, _| !stopped.contains_key(key) || found.files.contains_key(key));
+                for (key, value) in &found.files {
+                    if stopped.get(key) != Some(value) {
+                        inherited.insert(key.clone(), value.clone());
+                    }
+                }
+                if tree_hash(&stopped) == saved.diff_hash {
+                    saved.diff_hash = found.hash;
+                }
+            }
             saved.tree_turn = turn.map(str::to_owned);
-            saved.tree_start = (!found.late && !found.submodule).then_some(found.files);
-            // A prompt is also the point after which a consult becomes part of this turn.
-            saved.diff_hash = if found.late || found.submodule { String::new() } else { found.hash };
         }
     });
 }
@@ -959,7 +978,14 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         },
         Event::Stop => {
             let active = data["stop_hook_active"].as_bool().unwrap_or(false);
-            // A turn that is not reviewed whatever the diff says does not wait for git.
+            if !data["agent_id"].is_string() && state.tree_turn.is_some() && state.tree_turn.as_deref() == data["turn_id"].as_str() {
+                let current = diff();
+                store.update(&session, &state.head, |saved| {
+                    if saved.tree_turn == state.tree_turn {
+                        saved.tree_stop = (!current.late).then(|| current.files.clone());
+                    }
+                });
+            }
             gate::verdict(items, &state, active, true).ok()?;
             let current = diff();
             // A diff that git did not finish may hold a change: the review is due, and ends below.
