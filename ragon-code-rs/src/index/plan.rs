@@ -773,10 +773,16 @@ pub fn exact_run(
                     .unwrap_or(Path::new(""))
                     .to_path_buf();
                 let mut sources = vec![repo.root.clone()];
-                sources.extend(git_dirs(&submodule_dir).into_iter().filter(|dir| {
-                    dir.canonicalize()
-                        .is_ok_and(|real| real.starts_with(&repo.root))
-                }));
+                let roots = [
+                    repo.root.canonicalize(),
+                    repo.main_root.join(".git").canonicalize(),
+                ];
+                sources.extend(
+                    git_dirs(&submodule_dir)
+                        .into_iter()
+                        .filter_map(|dir| dir.canonicalize().ok())
+                        .filter(|dir| roots.iter().flatten().any(|root| dir.starts_with(root))),
+                );
                 (
                     copy.join(within),
                     format!("{} && ", copy_sources(repo, &submodule_dir, &copy)),
