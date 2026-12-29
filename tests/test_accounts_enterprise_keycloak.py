@@ -15,7 +15,6 @@ import os
 import re
 import secrets
 import shutil
-import socket
 import ssl
 import subprocess
 import time
@@ -75,10 +74,11 @@ class Http:
 class Keycloak:
     """The running container and its admin API."""
 
-    def __init__(self, base: str, ca_pem: str, password: str) -> None:
+    def __init__(self, base: str, ca_pem: str, password: str, name: str) -> None:
         self.base = base
         self.issuer = f"{base}/realms/{REALM}"
         self.ca_pem = ca_pem
+        self.name = name
         self.api = Http(ca_pem)
         self.password = password
         self.users: dict[str, str] = {}
@@ -263,10 +263,6 @@ def keycloak(tmp_path):
     ca_pem, certificate, key = make_certificates(tmp_path, "localhost")
     for path in (certificate, key):
         path.chmod(0o644)  # the container's user reads them; both die with the run
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    base = f"https://localhost:{port}"
     password = secrets.token_urlsafe(24)
     env_file = tmp_path / "keycloak.env"
     env_file.write_text(
@@ -275,22 +271,29 @@ def keycloak(tmp_path):
     )
     env_file.chmod(0o600)
     name = f"ragon-keycloak-test-{secrets.token_hex(4)}"
+    # Docker picks the host port and holds it from the moment the container starts; a port picked
+    # here and released for Docker to bind could be taken in between. With only the host named,
+    # Keycloak takes the port from each request, so its addresses still name this one.
     started = docker(
         "run", "--detach", "--rm", "--pull", "never", "--name", name,
         "--memory", "4g", "--memory-swap", "4g",
-        "--publish", f"127.0.0.1:{port}:8443",
+        "--publish", "127.0.0.1::8443",
         "--env-file", str(env_file),
         "--volume", f"{certificate}:/tls/server.pem:ro",
         "--volume", f"{key}:/tls/server.key:ro",
         IMAGE, "start-dev",
         "--https-certificate-file=/tls/server.pem",
         "--https-certificate-key-file=/tls/server.key",
-        f"--hostname={base}",
+        "--hostname=localhost",
     )  # fmt: skip
     assert started.returncode == 0, started.stderr
     try:
+        published = docker("port", name, "8443/tcp")
+        assert published.returncode == 0, published.stderr
+        port = published.stdout.strip().rsplit(":", 1)[-1]
+        base = f"https://localhost:{port}"
         wait_until_ready(base, ca_pem, name)
-        yield Keycloak(base, ca_pem, password)
+        yield Keycloak(base, ca_pem, password, name)
     finally:
         docker("rm", "--force", "--volumes", name)
 
@@ -518,6 +521,9 @@ def test_the_recheck_follows_what_keycloak_answers(keycloak, tmp_path):
         again, _ = fleet.node.round_trip("signin", "revoked")
         assert again["ok"], again
         assert fleet.live("revoked"), label
+        # The sign-in kept a newer token than the last round: the next ending waits for the
+        # second after it, as `change` does after a round.
+        fleet.refreshed = time.time()
         link = fleet.node.flow.links.link_for_user(fleet.people["revoked"]["user_id"])
         assert link["suspended"] is None, label
 
@@ -526,6 +532,9 @@ def test_a_realm_wide_logout_is_held_and_a_stopped_provider_ends_nothing(keycloa
     fleet = Fleet(keycloak, tmp_path)
     assert set(fleet.answers().values()) == {"yes"}
 
+    # As in `change`, not in the second of the last refresh: a logout ends the tokens issued
+    # before its own second, and one in the same second would be left valid.
+    fleet.past_the_last_refresh()
     keycloak.admin("POST", f"/{REALM}/logout-all")
     fleet.answers()
     held = len(fleet.recheck.held_users())
@@ -534,8 +543,8 @@ def test_a_realm_wide_logout_is_held_and_a_stopped_provider_ends_nothing(keycloa
     assert all(fleet.live(name) for name in fleet.NAMES)
     assert [line["code"] for line in fleet.recheck.lines()] == ["guard-held"]
 
-    running = docker("ps", "--format", "{{.Names}}", "--filter", "name=ragon-keycloak-test-")
-    docker("stop", "--time", "1", running.stdout.split()[0])
+    # This test's own container: another of the same prefix may be running beside it.
+    docker("stop", "--time", "1", keycloak.name)
     down = fleet.answers()
     print("KEYCLOAK provider stopped:", set(down.values()))
     assert set(down.values()) == {"unknown"}
