@@ -1,11 +1,12 @@
 # est_minutes=30 needs=none platform=windows scope=platform-specific tools=cargo.exe,npm.cmd
 # covers: Windows due-time scheduling, source service registration, and an edit through the kit's launcher and runner. Checks refusal without a scheduler. The installed scheduler tick, ragon web start and its sign-in task, and the Mac run are separate.
-. (Join-Path $env:RUN_REPO 'runs/common.ps1')
-$runRoot = Join-Path ([IO.Path]::GetTempPath()) 'coord-run'
-
-function Get-RunSmokeServices {
-    Get-CimInstance Win32_Service -Filter "Name LIKE 'RagonAutomationsSmoke%'"
+# The caller must discard this Windows VM even if the proof fails: setup
+# provisions machine-wide accounts and network policy.
+if ($env:RUN_DISPOSABLE_WINDOWS -cne '1') {
+    Write-Output 'HOST-UNSUITABLE #1350 requires a disposable Windows VM (RUN_DISPOSABLE_WINDOWS=1)'
+    exit 75
 }
+. (Join-Path $env:RUN_REPO 'runs/common.ps1')
 
 function Remove-RunSmokeService($Service, [string]$FixturePattern) {
     if ($Service.Name -notmatch '^RagonAutomationsSmoke([1-9][0-9]{0,9})$') { return }
@@ -79,10 +80,9 @@ Invoke-IssueRun '1350' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
         }
     }
     if (!$ragon) { throw 'Required launcher and automation runner are missing from the kit' }
-    $homeDir = Join-Path $env:USERPROFILE '.ragon'
-    if (!(Test-Path -LiteralPath (Join-Path $homeDir '.sandbox/setup_marker.json') -PathType Leaf) -or
-        !(Test-Path -LiteralPath (Join-Path $homeDir '.sandbox-secrets/sandbox_users.json') -PathType Leaf)) {
-        throw 'The Windows run account needs an existing sandbox setup'
+    if (!(Test-Path -LiteralPath (Join-Path $bin 'codex-windows-sandbox-setup.exe') -PathType Leaf) -or
+        !(Test-Path -LiteralPath (Join-Path $bin 'codex-command-runner.exe') -PathType Leaf)) {
+        throw 'The selected kit launcher needs its adjacent Windows sandbox helpers'
     }
 
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -95,12 +95,10 @@ Invoke-IssueRun '1350' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
         $identity.Dispose()
     }
 
-    # The SCM keeps the image path even if the runner has already removed the work folder.
-    $runFixture = [regex]::Escape($runRoot.TrimEnd('\')) + '\\r1350-windows-[0-9a-f]{12}-[0-9]+\.[0-9]+\\work\\fixture-[0-9a-f-]{36}'
-    if ($fixture -notmatch ('^' + $runFixture + '$')) {
-        throw 'The Windows scheduler service test requires a coord-run work folder'
+    # Protect existing accounts even if a caller marks an installed VM disposable.
+    if (Get-CimInstance Win32_UserAccount -Filter "LocalAccount = TRUE AND (Name = 'CodexSandboxOffline' OR Name = 'CodexSandboxOnline')") {
+        throw 'The disposable Windows VM already has sandbox accounts'
     }
-    Get-RunSmokeServices | ForEach-Object { Remove-RunSmokeService $_ $runFixture }
 
     $checkout = Copy-RunSource @('ragon-rs', 'contracts/ragon-rs-automations/v1', 'desktop/electron', 'desktop/shared')
     Push-Location (Join-Path $checkout 'desktop/electron')
@@ -135,18 +133,42 @@ Invoke-IssueRun '1350' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
 
         Invoke-SchedulerServiceProof $scheduler
 
-        # On Windows this test normally launches the source-built runner. Use the
-        # adjacent kit runner in the disposable copy so the edit exercises both kit binaries.
+        # Point the copied test at the exact home the kit provisions. The test
+        # normally copies sandbox files from the installed profile into its home.
         $testPath = Join-Path (Get-Location).Path 'automations-runner/tests/scheduled_app_server.rs'
-        $text = [IO.File]::ReadAllText($testPath)
-        $built = 'Command::new(env!("CARGO_BIN_EXE_ragon-automation-run-one"))'
-        if ([regex]::Matches($text, [regex]::Escape($built)).Count -ne 1) {
-            throw 'The Windows scheduled edit fixture has changed'
+        $text = [IO.File]::ReadAllText($testPath).Replace("`r`n", "`n")
+        $installedSetup = @'
+    let own = Path::new(&std::env::var_os("USERPROFILE").unwrap()).join(".ragon");
+    for file in [".sandbox/setup_marker.json", ".sandbox-secrets/sandbox_users.json"] {
+        fs::create_dir_all(home.join(file).parent().unwrap()).unwrap();
+        fs::copy(own.join(file), home.join(file)).expect("set the Windows sandbox up first");
+    }
+'@
+        $replacements = [ordered]@{
+            'let home = fixture.path().join("home");' = 'let home = std::path::PathBuf::from(std::env::var_os("RAGON_PROOF_HOME").expect("set the provisioned proof home"));'
+            'fs::create_dir(&home).unwrap();' = 'assert!(home.is_dir(), "the provisioned proof home must exist");'
+            'Command::new(env!("CARGO_BIN_EXE_ragon-automation-run-one"))' = 'Command::new(std::env::var_os("RAGON_PROOF_RUNNER").expect("set the kit runner"))'
         }
-        $runner = Join-Path (Split-Path -Parent $ragon) 'ragon-automation-run-one.exe'
-        [IO.File]::WriteAllText($testPath, $text.Replace($built,
-            'Command::new(std::env::var_os("RAGON_PROOF_RUNNER").expect("set the kit runner"))'))
-        $env:RAGON_PROOF_RUNNER = $runner
+        $replacements.Add($installedSetup.Replace("`r`n", "`n"), '    assert!(home.join(".sandbox/setup_marker.json").is_file());')
+        foreach ($original in $replacements.Keys) {
+            if ([regex]::Matches($text, [regex]::Escape($original)).Count -ne 1) {
+                throw 'The Windows scheduled edit fixture has changed'
+            }
+            $text = $text.Replace($original, $replacements[$original])
+        }
+        [IO.File]::WriteAllText($testPath, $text)
+
+        $env:RAGON_PROOF_HOME = (New-Item -ItemType Directory -Path (Join-Path $fixture 'automation-home')).FullName
+        $savedCodexHome = $env:CODEX_HOME
+        try {
+            # Scope both the launcher startup and provisioning to the proof home.
+            $env:CODEX_HOME = $env:RAGON_PROOF_HOME
+            Invoke-Logged 'sandbox-setup.log' $ragon @('sandbox', 'setup', '--elevated', '--current-user',
+                '--codex-home', $env:RAGON_PROOF_HOME)
+        } finally {
+            $env:CODEX_HOME = $savedCodexHome
+        }
+        $env:RAGON_PROOF_RUNNER = Join-Path $bin 'ragon-automation-run-one.exe'
         $env:RAGON_BIN = $ragon
         $edit = 'scheduled_cron_edits_its_worktree_through_the_real_app_server'
         Invoke-Logged 'app-server.log' cargo.exe ($runnerTest + @($edit, '--', '--ignored', '--exact', '--nocapture'))
