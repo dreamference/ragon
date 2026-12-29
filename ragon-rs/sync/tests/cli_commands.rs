@@ -197,6 +197,37 @@ async fn forget_on_the_node_deletes_the_store_and_the_pairing_and_revokes_its_ow
 }
 
 #[tokio::test]
+#[ignore = "bug #4909"]
+async fn enable_moves_existing_pairing_to_new_port() {
+    let dir = scratch("change-paired-port");
+    let (node, laptop, home) = (dir.join("node"), dir.join("laptop"), dir.join("home"));
+    sync_store::set_enabled(&node, true).unwrap();
+    let (old_listener, old_port) = listener().await;
+    let (new_listener, new_port) = listener().await;
+    let hub = serve(&dir, &node, new_listener, new_port);
+    let (device, secret) =
+        auth::add_device_of(&hub.server.config.state_dir, "laptop", auth::DeviceKind::Sync).unwrap();
+    DeviceFile { device: device.clone(), name: "laptop".into(), secret: secret.clone(), port: old_port, local: false }
+        .save(&laptop)
+        .unwrap();
+
+    // Reserve the former port without answering requests. The same hub store is now at new_port.
+    let reenable = args(&["enable", "--no-unit", "--port", &new_port.to_string()]);
+    assert_eq!(run_cli(&reenable, environment(&laptop, &home, false)).await, 0);
+    let pairing = DeviceFile::load(&laptop).unwrap();
+    assert_eq!(pairing.device, device);
+    assert!(pairing.secret == secret, "changing ports must keep the original credential");
+    assert_eq!(pairing.port, new_port, "reenabling left the device on the old port");
+
+    assert_eq!(run_cli(&args(&["enable", "--no-unit"]), environment(&laptop, &home, false)).await, 0);
+    assert_eq!(DeviceFile::load(&laptop).unwrap().port, new_port, "omitting --port must keep the stored port");
+    rollout(&laptop, MINE, "/workspace/project");
+    assert_eq!(run_cli(&args(&["agent", "--once"]), environment(&laptop, &home, false)).await, 0);
+    assert!(hub.server.sync_store().unwrap().record(MINE).is_some());
+    drop(old_listener);
+}
+
+#[tokio::test]
 async fn existing_device_reaches_the_real_hub_over_paired_tls_only() {
     use ragon_sync::client::HubEndpoint;
     use ragon_web_server::{node_tls, tls};
