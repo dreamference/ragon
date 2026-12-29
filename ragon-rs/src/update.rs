@@ -2808,13 +2808,13 @@ pub(crate) fn strip_build_commit(version: &str) -> &str {
 /// How long an installed launcher has to say its version. The caller holds the destination lock meanwhile.
 const VERSION_ANSWER: Duration = Duration::from_secs(20);
 
-/// How much of a short answer is read. A program that writes on loses its reader.
+/// How long a short answer may be. A program that writes on loses its reader.
 const ANSWER_BYTES: u64 = 64 * 1024;
 
 /// What `command` prints until it ends, or `None` when it has not ended after `limit`: then it is stopped, with
 /// what it started where the system can tell. Nothing here waits longer, also not for a program that cannot be
-/// stopped, or for one that it left behind with its output open (tracker #2704). No more than
-/// [`ANSWER_BYTES`] of each stream are kept.
+/// stopped, or for one that it left behind with its output open (tracker #2704). More than
+/// [`ANSWER_BYTES`] in one of the two streams is an error, never the start of an answer.
 pub(crate) fn output_within(command: &mut std::process::Command, limit: Duration) -> std::io::Result<Option<std::process::Output>> {
     use std::process::Stdio;
     #[cfg(unix)]
@@ -2824,7 +2824,7 @@ pub(crate) fn output_within(command: &mut std::process::Command, limit: Duration
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            let _ = pipe.map(|pipe| pipe.take(ANSWER_BYTES).read_to_end(&mut bytes));
+            let _ = pipe.map(|pipe| pipe.take(ANSWER_BYTES + 1).read_to_end(&mut bytes));
             let _ = send.send(bytes);
         });
         receive
@@ -2841,6 +2841,10 @@ pub(crate) fn output_within(command: &mut std::process::Command, limit: Duration
         && let Ok(stdout) = stdout.recv_timeout(left())
         && let Ok(stderr) = stderr.recv_timeout(left())
     {
+        if stdout.len().max(stderr.len()) as u64 > ANSWER_BYTES {
+            let why = format!("its answer is longer than {ANSWER_BYTES} bytes");
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, why));
+        }
         return Ok(Some(std::process::Output { status, stdout, stderr }));
     }
     // SAFETY: no pointers; the group is the one made above, and a member of it is still there.
