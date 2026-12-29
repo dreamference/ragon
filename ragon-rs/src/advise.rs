@@ -1158,11 +1158,22 @@ mod tests {
             assert_eq!(groups.len(), 1, "{on}");
             let command = groups[0]["hooks"][0]["command"].as_str().unwrap();
             let script = crate::compaction::decode_windows_hook_script(command).unwrap();
+            let event = if event == "UserPromptSubmit" { "SessionStart --prompt-submit" } else { event };
             assert_eq!(script, format!(r"$ErrorActionPreference='Stop'; & 'C:\Ragon''s bin\ragon.exe' advise --hook {event}; exit $LASTEXITCODE"));
         }
         assert_eq!(with_advisor_hooks(&on, config, exe, &entries(), true, true).unwrap(), on);
         let off = with_advisor_hooks(&on, config, exe, &[], true, true).unwrap();
         assert!(!off.contains("[[hooks."), "{off}");
+    }
+
+    #[test]
+    fn prompt_hook_survives_a_launcher_rollback() {
+        let config = Path::new("/tmp/config.toml");
+        let text = with_advisor_hooks("", config, Path::new("/bin/ragon"), &entries(), true, false).unwrap();
+        let parsed: toml::Table = text.parse().unwrap();
+        let command = parsed["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"].as_str().unwrap();
+        // Released launchers parse the event word and ignore the rest.
+        assert_eq!(command, "/bin/ragon advise --hook SessionStart --prompt-submit");
     }
 
     fn entries() -> Vec<serde_json::Value> {
