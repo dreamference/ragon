@@ -1,11 +1,8 @@
-# est_minutes=30 needs=none platform=windows scope=platform-specific tools=cargo.exe,npm.cmd
+# est_minutes=30 needs=none platform=windows scope=platform-specific tools=cargo.exe,npm.cmd,disposable-windows-vm
 # covers: Windows due-time scheduling, source service registration, and an edit through the kit's launcher and runner. Checks refusal without a scheduler. The installed scheduler tick, ragon web start and its sign-in task, and the Mac run are separate.
-# The caller must discard this Windows VM even if the proof fails: setup
-# provisions machine-wide accounts and network policy.
-if ($env:RUN_DISPOSABLE_WINDOWS -cne '1') {
-    Write-Output 'HOST-UNSUITABLE #1350 requires a disposable Windows VM (RUN_DISPOSABLE_WINDOWS=1)'
-    exit 75
-}
+# The caller must discard this Windows VM even if the proof fails: setup provisions machine-wide
+# accounts and network policy. Without RUN_DISPOSABLE_WINDOWS=1 common.ps1 reports
+# disposable-windows-vm as a missing tool, so the run waits and nothing is touched.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 
 function Remove-RunSmokeService($Service, [string]$FixturePattern) {
