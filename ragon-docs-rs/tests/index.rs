@@ -4340,3 +4340,49 @@ fn over_cap_scan_only_removes_deleted_documents() {
     ));
     assert_eq!(counts(), (0, 0));
 }
+
+#[test]
+fn rebuild_reads_new_passages_after_a_hot_journal() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home, docs, host) = one_note();
+    docs.save().unwrap();
+    let env = env(&host, &home, exe());
+    let run = |rebuild| index::run(&env, &docs, Some("documents"), rebuild).unwrap();
+    assert_eq!(run(false)[0].1, Outcome::Ok);
+    let db = ragon_docs::config::db_path("documents");
+    // Dirty the old passage page first, then spill the cache before exiting without rollback.
+    let writer = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import os, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.executescript("""
+PRAGMA journal_mode=DELETE;
+PRAGMA synchronous=FULL;
+PRAGMA cache_size=2;
+BEGIN IMMEDIATE;
+UPDATE chunks SET text='uncommitted';
+CREATE TABLE scratch(payload BLOB);
+INSERT INTO scratch VALUES(zeroblob(1048576));
+""")
+os._exit(0)
+"#,
+        ])
+        .arg(&db)
+        .status()
+        .unwrap();
+    assert!(writer.success());
+    let journal = std::fs::read(db.with_extension("db-journal")).unwrap();
+    assert!(
+        journal.len() > 512 && journal.starts_with(&[0xd9, 0xd5, 5, 0xf9, 0x20, 0xa1, 0x63, 0xd7])
+    );
+    std::fs::write(home.join("Documents/note.md"), "Copper lanterns glow.").unwrap();
+    assert_eq!(run(true)[0].1, Outcome::Ok);
+    assert!(search_finds(
+        &home,
+        "lanterns",
+        "note.md",
+        "Copper lanterns glow"
+    ));
+}
