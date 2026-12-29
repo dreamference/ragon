@@ -5,15 +5,22 @@ systemd reading is a stand-in.
 """
 
 import os
+import shutil
+import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.node import node_prepare
 from dreamference.node.node_prepare import TELEMETRY_UNIT, NodePrepare
 from dreamference.node.node_service_file import NodeServiceFile
+from dreamference.runner import codex_branded_builder
 from dreamference.vllm_server import sandbox_prerequisite
+from dreamference.vllm_server.host_safety_setup import HostSafetySetup
 from dreamference.vllm_server.sandbox_prerequisite import SandboxPrerequisite
+from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
 
 @pytest.fixture
@@ -61,6 +68,104 @@ def test_a_step_still_missing_afterwards_fails_and_is_named(monkeypatch, as_root
     readings(monkeypatch, [MANUAL, ONE], [MANUAL])
     assert NodePrepare.run() is False
     assert "Still to do: advertising." in capsys.readouterr().out
+
+
+@pytest.mark.skipif(node_prepare.pwd is None, reason="sudo node prepare needs POSIX accounts")
+@pytest.mark.parametrize("level", ["off", "on", None], ids=["online", "airgapped", "unresolved"])
+def test_sudo_prepare_uses_installing_users_airgap_setting(
+    monkeypatch, tmp_path, as_root, fake_ragon_airgapped, capsys, level
+):
+    """The installing account's launcher decides whether prepare can install missing packages."""
+    root_home = tmp_path / "root"
+    user_home = tmp_path / "user"
+    install_path = Path(".local/share/dreamference/ragon")
+    root_home.mkdir()
+    monkeypatch.setenv("HOME", str(root_home))
+    monkeypatch.delenv("DREAMFERENCE_CONFIG_PATH", raising=False)
+    monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(codex_branded_builder, "INSTALL_DIR", str(root_home / install_path))
+    monkeypatch.setattr(
+        AirgappedResolver,
+        "binary",
+        classmethod(lambda cls: codex_branded_builder.CodexBrandedBuilder.executable_path()),
+    )
+    launcher = user_home / install_path / "bin/ragon"
+    launcher.parent.mkdir(parents=True)
+    if level is not None:
+        shutil.copy2(fake_ragon_airgapped, launcher)
+        config = user_home / ".config/dreamference/config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(f'ragon_airgapped = "{level}"\n', encoding="utf-8")
+    uid, gid = 1200, 1300
+    monkeypatch.setattr(
+        node_prepare.pwd,
+        "getpwnam",
+        lambda name: SimpleNamespace(pw_dir=str(user_home), pw_uid=uid, pw_gid=gid),
+    )
+
+    # Stand in for the kernel's credential switch. The real resolver still invokes the launcher
+    # stand-in with the supplied HOME, and interprets its exit status and JSON.
+    run = subprocess.run
+
+    def run_launcher(command, **kwargs):
+        if command[0] == str(launcher):
+            assert kwargs.pop("user") == uid
+            assert kwargs.pop("group") == gid
+            assert kwargs.pop("extra_groups") == []
+            assert kwargs["env"]["HOME"] == str(user_home)
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_launcher)
+
+    for name in (
+        "_swap_step",
+        "_container_step",
+        "_strix_halo_step",
+        "_sandbox_step",
+        "_browser_sandbox_step",
+        "_wifi_step",
+        "_network_retry_step",
+    ):
+        monkeypatch.setattr(HostSafetySetup, name, classmethod(lambda cls: None))
+    monkeypatch.setattr(HostSafetySetup, "_sysctl_steps", classmethod(lambda cls: []))
+    for name in (
+        "_docker_step",
+        "_linger_step",
+        "_avahi_step",
+        "_sandbox_step",
+        "_telemetry_step",
+        "_door_step",
+    ):
+        monkeypatch.setattr(NodePrepare, name, classmethod(lambda cls, *args: None))
+    monkeypatch.setattr(NodePrepare, "_gpu_group_steps", classmethod(lambda cls, user: []))
+    monkeypatch.setattr(NodePrepare, "_door_answers", classmethod(lambda cls, user: 0))
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name: name if ["apt-get", "install", "-y", name] in as_root["ran"] else None,
+    )
+    monkeypatch.setattr(
+        VLLMServerManager,
+        "_oom_handler_problem",
+        classmethod(lambda cls: None if shutil.which("earlyoom") else "missing"),
+    )
+    monkeypatch.setattr(VLLMServerManager, "_process_argv", staticmethod(lambda name: None))
+
+    # sar is supplied by sysstat once the install command has run.
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name: which("sysstat" if name == "sar" else name))
+
+    assert NodePrepare.run() is (level == "off")
+    installs = [command for command in as_root["ran"] if command[0] == "apt-get"]
+    if level == "off":
+        assert installs == [
+            ["apt-get", "install", "-y", "sysstat"],
+            ["apt-get", "install", "-y", "earlyoom"],
+        ]
+    else:
+        assert installs == []
+        assert "This node is air-gapped" in capsys.readouterr().out
 
 
 # -- docker
