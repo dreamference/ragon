@@ -416,7 +416,13 @@ process.stdout.write(JSON.stringify(out));
         hrefs_root = _menu_hrefs(site / "index.html")
         hrefs_privacy = _menu_hrefs(site / "de" / "privacy" / "index.html")
         ran = subprocess.run(
-            [node, str(driver), str(script_path), json.dumps(hrefs_root), json.dumps(hrefs_privacy)],
+            [
+                node,
+                str(driver),
+                str(script_path),
+                json.dumps(hrefs_root),
+                json.dumps(hrefs_privacy),
+            ],
             capture_output=True,
             text=True,
             check=True,
@@ -425,10 +431,12 @@ process.stdout.write(JSON.stringify(out));
         res = json.loads(ran.stdout)
         assert res["anchorAndQuery"] == ["/en/?ref=docs#benchmarks"], script_path
         assert res["indexAnchor"] == ["/de/#fit"], script_path
-        assert res["legacyInstall"] == ["/docs/get-started/installation/#install-macos"], script_path
-        assert res["rootLegacy"] == [
-            "/docs/get-started/installation/?ref=docs#install-macos"
-        ], script_path
+        assert res["legacyInstall"] == ["/docs/get-started/installation/#install-macos"], (
+            script_path
+        )
+        assert res["rootLegacy"] == ["/docs/get-started/installation/?ref=docs#install-macos"], (
+            script_path
+        )
         assert res["rootInstall"] == ["/docs/get-started/installation/"], script_path
         assert res["storedAfterEnClick"] == "en", script_path
         assert res["logoAfterEnChoice"] == ["/en/#features"], script_path
