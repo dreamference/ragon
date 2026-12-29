@@ -597,14 +597,19 @@ def _write_windows_tree_stub(tmp_path: Path, ready: Path) -> Path:
     (stub / "__init__.py").write_text("", encoding="utf-8")
     unit_file = Path(job_units.__file__).resolve()
     (stub / "cli.py").write_text(
-        "import importlib.util, json, subprocess, sys, time\n"
+        "import importlib.util, json, os, subprocess, sys, time\n"
         f"spec = importlib.util.spec_from_file_location('real_ju', r'{unit_file}')\n"
         "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
         "def main():\n"
         "    assert mod.NativeJobUnits.contain_children() is True\n"
         "    c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
         "    created = mod.NativeJobUnits.process_created(c.pid)\n"
-        f"    open(r'{ready}', 'w', encoding='utf-8').write(json.dumps([c.pid, created]))\n"
+        # Renamed into place: the test reads the file the moment it exists, and a file opened
+        # for writing exists before anything is in it.
+        f"    staging = r'{ready}' + '.tmp'\n"
+        f"    with open(staging, 'w', encoding='utf-8') as handle:\n"
+        "        handle.write(json.dumps([c.pid, created]))\n"
+        f"    os.replace(staging, r'{ready}')\n"
         "    time.sleep(60)\n",
         encoding="utf-8",
     )
