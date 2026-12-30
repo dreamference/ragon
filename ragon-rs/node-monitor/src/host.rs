@@ -747,6 +747,44 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
+    #[ignore = "bug #5981: disk probes run on the sampler thread"]
+    fn a_stalled_volume_does_not_block_other_disk_reads() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let executable = fixture.path().join("monitor");
+        std::fs::write(
+            &executable,
+            r#"#!/bin/sh
+case "$2" in
+    */stalled) exec sleep 30 ;;
+    *) printf '%s\n' '{"Ok":{"fs_id":1,"total":100,"avail":80}}' ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let host = RealHost::new(fixture.path().into()).with_backup_probe_exe(executable);
+        let stalled = fixture.path().join("stalled");
+        std::fs::create_dir(&stalled).unwrap();
+
+        let started = Instant::now();
+        let result = host.statvfs(stalled.to_str().unwrap());
+        assert_eq!(
+            result.map_err(|error| error.kind()),
+            Err(io::ErrorKind::TimedOut)
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            host.statvfs(fixture.path().to_str().unwrap())
+                .unwrap()
+                .avail,
+            80
+        );
+    }
+
+    #[test]
     fn model_identity_only_comes_from_one_response_header() {
         for (raw, expected) in [
             (
