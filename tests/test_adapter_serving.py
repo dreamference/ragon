@@ -560,7 +560,11 @@ def test_an_id_split_across_reads_is_still_swapped(cut):
 
 
 class Engine(BaseHTTPRequestHandler):
-    """A stand-in SGLang: its model list, the load endpoints and a streamed /v1/responses."""
+    """A stand-in SGLang: its model list, the load endpoints and a streamed /v1/responses.
+
+    Like the engine it holds `limit` adapters at most, loads none twice and refuses a generation
+    for one that it does not hold.
+    """
 
     protocol_version = "HTTP/1.1"
     seen: ClassVar[list] = []
@@ -569,6 +573,7 @@ class Engine(BaseHTTPRequestHandler):
     load_status: ClassVar[int] = 200
     unload_status: ClassVar[int] = 200
     models: ClassVar[bytes | None] = None
+    limit: ClassVar[int] = 2
 
     def log_message(self, *args):
         pass
@@ -579,6 +584,15 @@ class Engine(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def refuse(self, status, reason):
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(reason)))
+        self.end_headers()
+        self.wfile.write(reason)
+
+    def generation(self, body):
+        return f'data: {{"model":"{body.get("model")}"}}\n\n'.encode()
 
     def do_GET(self):
         # A body left unread resets the connection when it closes, and Windows then drops the
@@ -595,20 +609,21 @@ class Engine(BaseHTTPRequestHandler):
         if self.path == "/load_lora_adapter":
             time.sleep(Engine.load_seconds)
             if Engine.load_status != 200:
-                self.send_response(Engine.load_status)
-                self.send_header("Content-Length", "6")
-                self.end_headers()
-                self.wfile.write(b"no gpu")
+                self.refuse(Engine.load_status, b"no gpu")
+                return
+            if body["lora_name"] in Engine.loaded or len(Engine.loaded) >= Engine.limit:
+                self.refuse(400, b"already loaded, or no room")
                 return
             Engine.loaded.append(body["lora_name"])
         elif self.path == "/unload_lora_adapter":
             if Engine.unload_status != 200:
-                self.send_response(Engine.unload_status)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
+                self.refuse(Engine.unload_status, b"")
                 return
             Engine.loaded.remove(body["lora_name"])
-        self.answer(f'data: {{"model":"{body.get("model")}"}}\n\n'.encode(), "text/event-stream")
+        elif str(body.get("model")).partition(":")[2] not in ["", *Engine.loaded]:
+            self.refuse(400, b"not loaded")
+            return
+        self.answer(self.generation(body), "text/event-stream")
 
 
 @pytest.fixture
@@ -1386,3 +1401,61 @@ def test_an_engine_with_an_empty_list_is_given_the_adapter(gate):
         "/load_lora_adapter",
         "/v1/responses",
     ]
+
+
+def test_an_adapter_that_made_room_is_loaded_again_when_it_is_asked_for(gate):
+    for name in ("rust", "cpp", "ts", "rust"):
+        answer = call(gate["port"], "/v1/responses", {"model": f"{BASE}+{name}"})
+        assert answer == f'data: {{"model":"{BASE}+{name}"}}\n\n'.encode()
+    changes = [
+        (entry[1], entry[3]["lora_name"])
+        for entry in Engine.seen
+        if entry[1] in ("/load_lora_adapter", "/unload_lora_adapter")
+    ]
+    assert changes == [
+        ("/load_lora_adapter", "rust"),
+        ("/load_lora_adapter", "cpp"),
+        ("/unload_lora_adapter", "rust"),
+        ("/load_lora_adapter", "ts"),
+        ("/unload_lora_adapter", "cpp"),
+        ("/load_lora_adapter", "rust"),
+    ]
+
+
+def test_the_answer_comes_from_the_weights_of_the_adapter_that_was_asked_for(gate, monkeypatch):
+    def from_weights(self, body):
+        # The weights of the load, not the name in the request, make the answer.
+        name = body.get("model", "").partition(":")[2]
+        loads = [entry[3] for entry in Engine.seen if entry[1] == "/load_lora_adapter"]
+        path = next(
+            (load["lora_path"] for load in reversed(loads) if load["lora_name"] == name), ""
+        )
+        if not path:
+            return b"base"
+        return b"weights of " + (pathlib.Path(path) / "adapter_model.safetensors").read_bytes()
+
+    monkeypatch.setattr(Engine, "generation", from_weights)
+
+    def ask(name):
+        return call(gate["port"], "/v1/responses", {"model": f"{BASE}+{name}"})
+
+    assert [ask("rust"), ask("cpp")] == [b"weights of rust", b"weights of cpp"]
+    # A new process holds neither, and knows nothing of the loads before it.
+    Engine.loaded, Engine.seen = [], []
+    assert [ask("cpp"), ask("rust")] == [b"weights of cpp", b"weights of rust"]
+
+
+def test_an_engine_that_refuses_the_adapter_at_the_last_moment_is_heard(gate, monkeypatch):
+    listed = Engine.do_GET
+
+    def restart_after_the_list(self):
+        listed(self)
+        Engine.loaded = []
+
+    call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
+    monkeypatch.setattr(Engine, "do_GET", restart_after_the_list)
+    Engine.seen = []
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
+    assert (refused.value.code, refused.value.read()) == (400, b"not loaded")
+    assert [entry[1] for entry in Engine.seen] == ["/v1/models", "/v1/responses"]
