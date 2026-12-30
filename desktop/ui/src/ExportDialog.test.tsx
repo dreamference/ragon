@@ -105,6 +105,20 @@ describe("ExportDialog", () => {
     expect(button("Save…").disabled).toBe(false);
   });
 
+  it.fails("keeps Save disabled after a transcript page fails, and saves after a retry (#6431)", async () => {
+    const pages = [
+      async () => ({ data: [], nextCursor: "c1" }),
+      async () => { throw new Error("the agent's server is not running"); },
+      async () => ({ data: [], nextCursor: null }),
+    ];
+    await mount(() => pages.shift()!());
+    expect(button("Save…").disabled).toBe(true);
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("the agent's server is not running");
+    await act(async () => button("Try again").click());
+    expect(host.querySelector("[role=alert]")).toBeNull();
+    expect(button("Save…").disabled).toBe(false);
+  });
+
   it("renders the default options and switches the format", async () => {
     await mount();
     const boxes = [...host.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
