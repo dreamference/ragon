@@ -1868,7 +1868,6 @@ def test_a_file_only_one_of_the_two_lists_names_is_downloaded_or_the_bundle_is_r
     assert not (bundle / "dreamference-1.0.0.tar.gz").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6277: an absent model is dropped from the plan")
 def test_a_model_this_machine_lacks_is_not_reported_complete(fleet, monkeypatch, capsys):
     monkeypatch.setattr(FleetModelPlan, "local_folders", classmethod(lambda cls, folders: []))
     FakeSession.machines = {"spark-1": StandIn()}
@@ -1879,7 +1878,6 @@ def test_a_model_this_machine_lacks_is_not_reported_complete(fleet, monkeypatch,
     assert left == "ragon-admin model download qwen3.8-27b-nvfp4-dflash2"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6277: an absent model is dropped from the plan")
 def test_hf_mode_downloads_a_model_this_machine_lacks_and_says_it_was_not_compared(
     fleet, monkeypatch, capsys
 ):

@@ -561,11 +561,7 @@ class NodeProvisioner:
 
     def _step_models(self, host: str, session: FleetSession) -> bool:
         state = self._state(host)
-        missing = [
-            folder
-            for folder in FleetProbe.missing_models(state, self.plan["folders"])
-            if FleetModelPlan.local_folders([folder])
-        ]
+        missing = FleetProbe.missing_models(state, self.plan["folders"])
         needed = FleetModelPlan.bytes_needed(missing)
         if not FleetModelPlan.fits(float(state.get("free_gb") or 0), needed):
             return self._fail(
@@ -597,6 +593,14 @@ class NodeProvisioner:
         if self.options.get("model_source") == HUB_SOURCE:
             return self._models_from_hub(host, session, missing)
         hub = self._state(host).get("hub")
+        absent = [folder for folder in missing if not FleetModelPlan.local_folders([folder])]
+        if absent and self.options.get("model_source") != HUB_SOURCE:
+            return self._fail(
+                host,
+                "copy the model",
+                f"this machine does not have {', '.join(map(FleetHubFetch.repo_of, absent))}",
+                f"ragon-admin model download {self.model}",
+            )
         for folder in FleetModelPlan.local_folders(missing):
             copied = session.rsync(folder, f"{hub}/{folder.name}", attempts=COPY_ATTEMPTS)
             if copied.returncode != 0:
@@ -626,8 +630,12 @@ class NodeProvisioner:
         """
         state = self._state(host)
         fetch = FleetHubFetch(session, str(state.get("hub")), FleetModelPlan.hub())
-        for path in FleetModelPlan.local_folders(missing):
-            folder = path.name
+        here = [path.name for path in FleetModelPlan.local_folders(missing)]
+        absent = [folder for folder in missing if folder not in here]
+        for folder in absent:
+            if not self._download_unchecked(host, fetch, folder):
+                return False
+        for folder in here:
             sys.stdout.write(f"⏬ {host}: {folder} from Hugging Face (the node downloads it).\n")
             outcome = fetch.ensure(folder, attempts=COPY_ATTEMPTS)
             if not outcome["ok"] and outcome["hub_failed"]:
@@ -643,7 +651,40 @@ class NodeProvisioner:
                 self._done(
                     host, f"{folder}: {outcome['sent']} file(s) sent from here, not on the Hub"
                 )
-        self.results[host]["models_verified"] = True
+        # A folder nothing was compared with makes this machine no donor (`_lan_fallback`).
+        self.results[host]["models_verified"] = not absent
+        return True
+
+    def _download_unchecked(self, host: str, fetch: FleetHubFetch, folder: str) -> bool:
+        """Has the node download a repository this machine does not have, at its pinned commit.
+
+        Args:
+            host: The machine.
+            fetch: Its fetch.
+            folder: The hub-cache folder name.
+
+        Returns:
+            bool: True when downloaded (a failure is already recorded).
+        """
+        from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
+
+        repo = fetch.repo_of(folder)
+        sys.stdout.write(f"⏬ {host}: {folder} from Hugging Face (the node downloads it).\n")
+        if ModelMatrixRegistry.get_release_source(repo) is not None:
+            return self._fail(
+                host,
+                "fetch the model",
+                f"{repo} is not on Hugging Face and this machine does not have it",
+                f"ragon-admin model download {self.model}",
+            )
+        if fetch.download(repo, ModelMatrixRegistry.pinned_revision(repo) or "main") != 0:
+            return self._fail(
+                host,
+                "fetch the model",
+                f"{folder}: the download failed",
+                f"ragon-admin node provision {host} --model-source hf",
+            )
+        self._done(host, f"{folder}: downloaded, not compared (this machine does not have it)")
         return True
 
     def _lan_fallback(self, host: str, fetch: FleetHubFetch, folder: str) -> bool:
