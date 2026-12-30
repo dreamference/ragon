@@ -450,6 +450,19 @@ impl CommandHost<'_> {
     }
 }
 
+/// Where the canary reaches the engine of `ragon server status`, whose url is the daemon's `--host` as it
+/// was given. On a loopback name the engine listens on every IPv4 interface (`mac_engine::listen_host`).
+fn canary_address(status: &str) -> Option<(&str, u16)> {
+    let address = status.lines().find_map(|line| line.strip_prefix("url: http://"))?.strip_suffix("/v1/models")?;
+    let (host, port) = address.rsplit_once(':')?;
+    let host = match host.trim_start_matches('[').trim_end_matches(']') {
+        "" => return None,
+        "0.0.0.0" | "::" | "localhost" | "::1" => "127.0.0.1",
+        other => other,
+    };
+    Some((host, port.parse().ok()?))
+}
+
 impl MacHost for CommandHost<'_> {
     fn jobs_in_flight(&self) -> anyhow::Result<usize> {
         let output = self.server(&["job", "list"])?;
@@ -471,13 +484,8 @@ impl MacHost for CommandHost<'_> {
     fn start_verified(&self) -> anyhow::Result<()> {
         use ragon_supervisor::canary;
         let status = self.start_status()?;
-        let address: std::net::SocketAddr = status.lines()
-            .find_map(|line| line.strip_prefix("url: http://"))
-            .and_then(|url| url.strip_suffix("/v1/models"))
-            .and_then(|address| address.parse().ok())
-            .filter(|address: &std::net::SocketAddr| address.ip().is_loopback())
-            .context("server status did not report a loopback model endpoint for the canary")?;
-        canary::run(&address.ip().to_string(), address.port(), std::time::Duration::from_secs(canary::TIMEOUT_S))
+        let (host, port) = canary_address(&status).context("server status did not report a model endpoint for the canary")?;
+        canary::run(host, port, std::time::Duration::from_secs(canary::TIMEOUT_S))
             .map(|_| ())
             .map_err(|why| anyhow::anyhow!("the node completion canary failed: {why}"))
     }
@@ -1226,7 +1234,6 @@ mod tests {
 
     /// The status address is the daemon's `--host`, which may be every interface or a name.
     #[test]
-    #[ignore = "bug #6028"]
     fn the_canary_reaches_the_engine_at_every_listen_address() {
         for host in ["0.0.0.0", "localhost", "::", "::1", "[::1]"] {
             let (dir, node) = node("mac-canary-host");
@@ -1243,6 +1250,8 @@ mod tests {
             assert_eq!(outcome, Outcome::Updated, "{host}");
             assert_eq!(requests.len(), 2, "{host}");
         }
+        assert_eq!(canary_address("url: http://192.0.2.7:8000/v1/models\n"), Some(("192.0.2.7", 8000)));
+        assert_eq!(canary_address("url: http://nowhere/v1/models\n"), None);
     }
 
     fn serve_canary<T>(node: &MacNode, complete: bool, action: impl FnOnce() -> T) -> (T, Vec<String>) {
