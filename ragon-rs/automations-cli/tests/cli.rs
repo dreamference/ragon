@@ -1723,7 +1723,6 @@ fn an_https_primary_is_trusted_through_the_join_pin_alone() {
 }
 
 #[test]
-#[ignore = "bug #6111: a recorded primary is ignored without a URL override"]
 fn automations_use_the_bound_primary_and_explain_missing_web_pairing() {
     let mut h = Harness::new();
     let ca = fixture_ca();

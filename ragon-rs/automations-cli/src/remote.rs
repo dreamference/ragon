@@ -90,17 +90,36 @@ pub struct ApiClient {
 }
 
 impl ApiClient {
-    /// Client targeting the primary's `/api/automations` when configured (§3.3).
+    /// Client targeting the configured or remembered primary's `/api/automations` (§3.3).
     pub fn primary(env: &Environment) -> Result<Option<Self>, String> {
-        let Some(raw) = &env.primary_api_url else {
-            return Ok(None);
+        let bound = bound_primary(&env.codex_home);
+        let (endpoint, mut credential) = if let Some(raw) = &env.primary_api_url {
+            (parse_http_url(raw)?, load_credential(env)?)
+        } else {
+            let id = match &bound {
+                Bound::Nobody => return Ok(None),
+                Bound::Unreadable => return Err(PRIMARY_SETUP.into()),
+                Bound::To { id, .. } => id,
+            };
+            let node_file = env.codex_home.join(ragon_node_locator::NODE_FILE);
+            let node = ragon_node_locator::remembered_at(&node_file)
+                .filter(|node| node.node == *id)
+                .ok_or(PRIMARY_SETUP)?;
+            // A legacy device-cookie file does not record which primary issued it.
+            let supplied = env.api_cookie.as_deref().ok_or(WEB_PAIRING_SETUP)?;
+            let credential = parse_credential(supplied.trim(), false)?;
+            if !matches!(&credential, Credential::Device(_)) {
+                return Err(WEB_PAIRING_SETUP.into());
+            }
+            let host = ragon_node_locator::url_host(&node.address);
+            let port = node.web_port.unwrap_or(3100);
+            let endpoint = parse_http_url(&format!("https://{host}:{port}"))?;
+            (endpoint, Some(credential))
         };
-        let endpoint = parse_http_url(raw)?;
         let is_loopback_target = is_loopback_host(&endpoint.host);
         let addr = resolve_allowed_addr(&endpoint.host, endpoint.port)?;
-        let mut credential = load_credential(env)?;
         verify_target_addr(is_loopback_target, credential.as_ref(), addr)?;
-        let tls = primary_tls(&env.codex_home, &endpoint, addr)?;
+        let tls = primary_tls(&env.codex_home, &endpoint, addr, &bound)?;
         if tls.is_none() {
             credential = over_plain_http(&env.codex_home, credential);
         }
@@ -361,15 +380,14 @@ fn is_loopback_host(host: &str) -> bool {
 }
 
 /// The TLS setup for the configured primary; None keeps plain HTTP.
-fn primary_tls(codex_home: &Path, endpoint: &Endpoint, addr: SocketAddr) -> Result<Option<Tls>, String> {
+fn primary_tls(codex_home: &Path, endpoint: &Endpoint, addr: SocketAddr, bound: &Bound) -> Result<Option<Tls>, String> {
     if !endpoint.https && is_loopback_ip(addr.ip()) {
         return Ok(None);
     }
     let name = ServerName::try_from(endpoint.host.clone()).map_err(|_| "invalid HTTPS primary host")?;
-    let bound = bound_primary(codex_home);
     if let Some(pem) = read_ca(&codex_home.join("web/primary-ca.pem"))? {
         // With a record a person's own file counts for the primary it names, and as that primary alone.
-        let given = match &bound {
+        let given = match bound {
             Bound::Nobody => Some(None),
             Bound::To { id, own, named } if own.contains(&authorities(&pem)) || is_named(&authorities(&pem), named) => Some(Some(id.clone())),
             Bound::To { .. } | Bound::Unreadable => None,
@@ -378,7 +396,7 @@ fn primary_tls(codex_home: &Path, endpoint: &Endpoint, addr: SocketAddr) -> Resu
             return Ok(Some((tls_config(&[Given { pem, node }])?, name)));
         }
     }
-    let joined = joined_node_cas(codex_home, &endpoint.host, endpoint.port, &bound);
+    let joined = joined_node_cas(codex_home, &endpoint.host, endpoint.port, bound);
     if endpoint.https {
         if joined.is_empty() {
             if !matches!(bound, Bound::Nobody) {
@@ -471,6 +489,9 @@ fn answers_tls(config: &Arc<rustls::ClientConfig>, name: &ServerName<'static>, a
     }
     Ok(true)
 }
+
+const PRIMARY_SETUP: &str = "the saved address does not identify the bound primary. Run `ragon login --primary` again to refresh the primary record";
+pub(crate) const WEB_PAIRING_SETUP: &str = "Web automations pairing is required. Ask the primary administrator for an authorized automations device credential and set RAGON_AUTOMATIONS_COOKIE for this command";
 
 /// What an address gets that did not prove to be the one primary this home is signed in to.
 const NOT_BOUND: &str = "this address did not prove to be the primary this computer is signed in to; nothing was sent. Run `ragon login --primary` for that primary, or put its CA in web/primary-ca.pem";

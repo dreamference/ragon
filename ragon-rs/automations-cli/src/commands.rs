@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::args::{AddArgs, Command, PromptSource, USAGE, parse};
 use crate::doctor::run_doctor;
-use crate::remote::{ApiClient, create_private_dir, write_private_file};
+use crate::remote::{ApiClient, WEB_PAIRING_SETUP, create_private_dir, write_private_file};
 use crate::{Environment, Output};
 
 pub fn dispatch(raw_args: &[String], env: &Environment) -> Output {
@@ -153,11 +153,24 @@ fn cmd_list(env: &Environment, store: &AutomationStore, json_out: bool) -> Outpu
 
     let mut views: Vec<Value> = items.iter().map(|a| view_json(env, a, &sched_due)).collect();
 
-    // Merge automations owned by other machines from the primary index when configured (§4.3),
-    // keeping offline local `list` fast and error-free when the primary is unreachable.
-    if let Ok(Some(mut client)) = ApiClient::primary(env)
-        && let Ok(reply) = client.request("GET", "/api/automations", None)
-        && reply.status == 200
+    let automatic = env.primary_api_url.is_none();
+    let mut warning = None;
+    let reply = match ApiClient::primary(env) {
+        Ok(Some(mut client)) => match client.request("GET", "/api/automations", None) {
+            Ok(reply) if automatic && matches!(reply.status, 401 | 403) => {
+                warning = Some(WEB_PAIRING_SETUP.to_owned());
+                None
+            }
+            Ok(reply) if reply.status == 200 => Some(reply),
+            _ => None,
+        },
+        Err(err) if automatic => {
+            warning = Some(err);
+            None
+        }
+        Ok(None) | Err(_) => None,
+    };
+    if let Some(reply) = reply
         && let Some(remote_list) = reply.body.get("automations").and_then(Value::as_array)
     {
         for remote_item in remote_list {
@@ -178,17 +191,22 @@ fn cmd_list(env: &Environment, store: &AutomationStore, json_out: bool) -> Outpu
         }
     }
 
+    let listed = |stdout: String| Output {
+        stdout,
+        stderr: warning.as_ref().map(|message| format!("ragon automations list: {message}\n")).unwrap_or_default(),
+        exit_code: 0,
+    };
     if json_out {
         let payload = json!({
             "machine": env.machine,
             "automations": views,
         });
         let rendered = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
-        return Output::ok(format!("{rendered}\n"));
+        return listed(format!("{rendered}\n"));
     }
 
     if views.is_empty() {
-        return Output::ok("No automations.\n");
+        return listed("No automations.\n".into());
     }
 
     let mut out = String::new();
@@ -229,7 +247,7 @@ fn cmd_list(env: &Environment, store: &AutomationStore, json_out: bool) -> Outpu
         };
         out.push_str(&format!("{id}\t{status}{kind_badge}{owner_badge}\t{name}{due_str}{err_str}\n"));
     }
-    Output::ok(out)
+    listed(out)
 }
 
 fn cmd_show(env: &Environment, store: &AutomationStore, id: &str, json_out: bool) -> Output {
@@ -239,7 +257,13 @@ fn cmd_show(env: &Environment, store: &AutomationStore, id: &str, json_out: bool
     match store.load(id) {
         Ok(item) => render_local_show(env, store, &item, json_out),
         Err(AutomationError::NotFound(_)) => {
-            if let Ok(Some(mut client)) = ApiClient::primary(env)
+            let primary = ApiClient::primary(env);
+            if let Err(err) = &primary
+                && env.primary_api_url.is_none()
+            {
+                return Output::err(1, format!("ragon automations show: {err}\n"));
+            }
+            if let Ok(Some(mut client)) = primary
                 && let Ok(reply) = client.request("GET", "/api/automations", None)
                 && reply.status == 200
                 && let Some(found) = reply
