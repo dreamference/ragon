@@ -3,7 +3,6 @@
 #
 #   ./install.sh [--role client|node] [--version X.Y.Z] [--no-advertise]
 #                [--from <dir>] [--no-host-setup] [--no-model] [--no-app] [--dry-run]
-#   ./install.sh --role node --accept-untested-chip  # Mac only: an M2, M3 or M4, with nobody to ask
 #   ./install.sh --role node --undo-remote-login  # Mac only, from a local terminal
 #
 # What it installs depends on the machine:
@@ -37,8 +36,7 @@
 # A Mac as a node (specs/DREAMFERENCE_MAC_NODE.md §6; its gate G1 passed on 2026-12-13): `--role node`
 # installs it, and `--role node --dry-run` runs its checks and prints every step, changing nothing and asking for no password. The checks come first and every
 # refusal ends "Nothing was installed.": Apple silicon (M5: full speed; M2, M3 and M4
-# with at least 48 GB: an untested chip, which the installer says and asks to confirm once, or takes
-# with --accept-untested-chip where there is no terminal; less memory is refused; M1
+# with at least 48 GB use older mode; less memory is refused; M1
 # is refused), macOS 27.2 or later (the engine's release floor), memory by the Metal
 # recipes (36 GB and more as they are, 48 GB with the fit check's little-room warning, less than
 # 36 GB with the recipes' warning; the install goes on), the
@@ -144,7 +142,6 @@ MODEL=1
 APP=1
 DRY_RUN=0
 UNDO_REMOTE_LOGIN=0
-ACCEPT_UNTESTED_CHIP=0
 APP_DIR="${RAGON_APP_DIR:-}"
 
 # A line that cannot be written (a reader that went away) is dropped, never the end of the run.
@@ -185,7 +182,7 @@ while [ $# -gt 0 ]; do
         --no-app)    APP=0; shift ;;
         --dry-run)   DRY_RUN=1; shift ;;
         --undo-remote-login) UNDO_REMOTE_LOGIN=1; shift ;;
-        --accept-untested-chip) ACCEPT_UNTESTED_CHIP=1; shift ;;
+        --accept-untested-chip) shift ;; # Accepted for compatibility.
         -h|--help)   usage; exit 0 ;;
         *)           fail "unknown argument: $1 (see --help)" ;;
     esac
@@ -353,9 +350,7 @@ MAC_FIREWALL="${RAGON_MAC_FIREWALL:-/usr/libexec/ApplicationFirewall/socketfilte
 MAC_FULL_SPEED_CHIP=5   # Apple M5 or later runs at full speed; older Apple silicon runs the engine's slower fallback
 MAC_MIN_CHIP=2          # Apple M1 is client only
 MAC_SLOWER_MIN_GB=48    # older Apple silicon needs this much for the full context (the fit table's min_memory_gb)
-MAC_SUPPORT_NOTE="M2 or later is needed; M5: full speed; M2, M3 and M4 with enough memory: untested"
-# Said for an M2, M3 or M4 by the installer and by the fit check (the same line there; a test keeps them equal).
-MAC_UNTESTED_NOTE="Untested chip: Ragon's model server has not been tested on M2, M3 and M4 Macs (M5 is tested). It may be slow, give wrong answers or not start."
+MAC_SUPPORT_NOTE="M2 or later is needed; M5: full speed; M2, M3 and M4 need at least 48 GB"
 # The node's mode on older Apple silicon (owner ruling S29; docs/nodes/mac.md "Slower mode"):
 # standard serves the memory's recipe; older caps the context at 64K tokens (RAGON_MAC_MODE=older: the
 # largest size whose whole timing-table row passes the bar on older chips; the M5 class keeps its
@@ -579,7 +574,7 @@ mac_node_checks() {
                     too_old=1
                     refuse_mac "$chip: a Mac node needs an Apple M2 or later chip; this Mac can use Ragon as a client of a node"
                 elif [ "$value" -ge "$MAC_FULL_SPEED_CHIP" ]; then full_speed=1; say "  ✅ $chip (full speed)"
-                else MAC_SLOWER=1; say "  ⚠️  $chip. $MAC_UNTESTED_NOTE"; fi ;;
+                else MAC_SLOWER=1; say "  ✅ $chip"; fi ;;
             *) refuse_mac "the chip is unknown ('$chip'); the Metal engine runs on Apple M-series chips ($MAC_SUPPORT_NOTE)" ;;
         esac
     fi
@@ -666,22 +661,10 @@ mac_node_checks() {
     fi
 }
 
-# An M2, M3 or M4 is a node only when the user said so: once at the terminal, or with the flag where there
-# is none. Asked after the checks and before any change.
-mac_confirm_untested() {
-    [ "$MAC_SLOWER" = 1 ] && [ "$ACCEPT_UNTESTED_CHIP" = 0 ] || return 0
-    if [ ! -t 0 ] && ! ( : < /dev/tty ) 2>/dev/null; then
-        fail "this Mac has an untested chip, and there is no terminal to confirm it on. To install the node all the same, run this again with --accept-untested-chip. Nothing was installed."
-    fi
-    mac_consent "" "$MAC_UNTESTED_NOTE" "Install the node on this untested chip? [y/N]" \
-        || fail "the untested chip was not confirmed. This Mac can use Ragon as a client of a node (--role client). Nothing was installed."
-}
-
 # What an install does, for --dry-run: every step, in order, and the one sudo for the middle ones.
 mac_plan() {
     say ""
     say "📋 An install (bash install.sh --role node) would:"
-    [ "$MAC_SLOWER" = 0 ] || say "  0. ask you to confirm the untested chip (--accept-untested-chip answers yes)"
     if [ "$APP" = 1 ]; then
         say "  1. install the client: ragon and its commands in $INSTALL_DIR/bin, the desktop app"
     else
@@ -1154,7 +1137,6 @@ if [ "$MAC_NODE" = 1 ]; then
         fail "this Mac cannot be a Ragon node as it is: the lines with ❌ say why. Install the client here (--role client) and use a node on your network. Nothing was installed."
     fi
     if [ "$DRY_RUN" = 1 ]; then mac_plan; exit 0; fi
-    mac_confirm_untested
 fi
 
 # -- the fit check, the first step ------------------------------------------------------------
