@@ -118,6 +118,7 @@ impl PullHost for Children {
             Some(JobOutput {
                 code,
                 stdout: stdout.into(),
+                stderr: String::new(),
             })
         };
         let output = match &self.replies.borrow()[node] {
@@ -150,6 +151,7 @@ impl PullHost for Children {
         Ok(self.job(Some(JobOutput {
             code: Some(0),
             stdout: serde_json::to_string(&routes)?,
+            stderr: String::new(),
         })))
     }
 }
