@@ -154,9 +154,9 @@ def note_tokens(patch, tokens):
     """Add every token the worker is given to `tokens`."""
     shipped = cjc.Sandbox.prepare
 
-    def prepared(sandbox, space, token):
+    def prepared(sandbox, token):
         tokens.append(token)
-        return shipped(sandbox, space, token)
+        return shipped(sandbox, token)
 
     patch.setattr(cjc.Sandbox, "prepare", prepared)
 
