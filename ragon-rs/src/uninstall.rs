@@ -511,6 +511,11 @@ pub fn run_cli(args: &[String]) -> i32 {
         return 2;
     }
     if options.node && !is_node {
+        #[cfg(target_os = "linux")]
+        if ragon_node_locator::home_dir().as_deref().is_some_and(venv::unfinished_node_install) {
+            eprintln!("❌ Not uninstalled: the first node install did not finish. Run the node installer again with the same options, then retry `ragon uninstall --node`.");
+            return 1;
+        }
         eprintln!("❌ Not uninstalled: this machine is not a Ragon node (no ~/.config/dreamference/node-id); `ragon uninstall` removes the client.");
         return 1;
     }

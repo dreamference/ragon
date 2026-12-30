@@ -304,13 +304,7 @@ def test_node_uninstall_rejects_disabled_switch(node_home, setting):
     ).splitlines() == INSTALL_CALLS
 
 
-@pytest.mark.parametrize(
-    "unfinished",
-    [
-        pytest.param(True, marks=pytest.mark.xfail(strict=True, reason="bug #5747: no node ID")),
-        False,
-    ],
-)
+@pytest.mark.parametrize("unfinished", [True, False])
 def test_partial_node_install_can_be_removed_before_node_id(node_home, unfinished):
     """A first install that linked Admin can be resumed without losing the client."""
     (node_home / ".config/dreamference/config.toml").write_text(
