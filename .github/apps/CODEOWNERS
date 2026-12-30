@@ -2280,3 +2280,17 @@
 /codex-tests/patches/0031-tests-delayed-inline-cursor.patch @dreamference/agent
 /codex-patches/0083-inline-startup-cursor.patch @dreamference/agent
 /runs/5903.sh @dreamference/agent
+/runs/5682.sh @dreamference/nodes
+/tests/test_native_suite_tools.py @dreamference/quality
+/runs/5680.sh @dreamference/quality
+/runs/5460.sh @dreamference/nodes
+/runs/5462.sh @dreamference/benchmarks
+/runs/5602.sh                                  @dreamference/night-shift
+/tests/test_mac_night_run_cli.py                @dreamference/night-shift
+/runs/5594.sh                                  @dreamference/agent
+/tests/test_mac_launcher_help.py               @dreamference/agent
+/runs/5597.sh                                  @dreamference/agent
+/tests/test_mac_doctor_cli.py                  @dreamference/agent
+/runs/5555.sh                                  @dreamference/agent
+/runs/5835.sh                                     @dreamference/models
+/runs/5819.sh                                     @dreamference/night-shift

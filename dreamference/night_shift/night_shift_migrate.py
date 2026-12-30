@@ -4,7 +4,7 @@
 and `night/recurring/r*.json` templates into `role = "template"` automations without touching
 `night/tasks/`. When `runner.lock` is held, migration touches nothing and schedules a retry after
 the window closes. Removing `ragon-night.timer` is gated on verified `night-shift` + sidecar
-persistence and active scheduler readiness (`.scheduler.lock` held and fresh `scheduler.json`).
+persistence and a ready scheduler running as an enabled service.
 """
 
 from __future__ import annotations
@@ -63,12 +63,14 @@ RETRY_BUFFER_S: Final[int] = 60
 # 271 of 20,000 reads while five processes took and dropped locks). A lock is held if any of these
 # reads shows it; all of them missing it at once was never seen.
 PROC_LOCKS_READS: Final[int] = 5
+PROC_LOCK_KEY_INDEX: Final[int] = 5
 DISABLED_TIMER_STATES: Final[frozenset[str]] = frozenset(
     {"disabled", "masked", "masked-runtime", "static", "indirect"}
 )
 
+SYSTEMD_ENABLED: Final[str] = "enabled"
 TIMER_ENABLED_RUNTIME: Final[str] = "enabled-runtime"
-ENABLED_TIMER_STATES: Final[frozenset[str]] = frozenset({"enabled", TIMER_ENABLED_RUNTIME})
+ENABLED_TIMER_STATES: Final[frozenset[str]] = frozenset({SYSTEMD_ENABLED, TIMER_ENABLED_RUNTIME})
 
 
 class NightShiftMigrate:
@@ -89,31 +91,35 @@ class NightShiftMigrate:
         sys.stdout.write(text + "\n")
 
     @classmethod
-    def lock_held(cls, lock_path: Path) -> bool:
+    def lock_held(cls, lock_path: Path, *, owner_pids: set[str] | None = None) -> bool:
         """Checks `/proc/locks` for an active flock on `lock_path` without taking the lock.
 
         One read can miss a held lock while other processes lock and unlock (see
         `PROC_LOCKS_READS`), so a miss is read again before it counts. Hosts without
         `/proc/locks` (macOS) probe with a shared non-blocking flock on a fresh descriptor,
-        released at once; only an exclusive holder makes it fail.
+        released at once; only an exclusive holder makes it fail. When owner PIDs are
+        supplied, only a matching exclusive flock in `/proc/locks` is sufficient.
         """
         try:
             st = lock_path.stat()
         except OSError:
             return False
         if not hasattr(os, "major"):
-            return cls._probe_flock(lock_path)
+            return owner_pids is None and cls._probe_flock(lock_path)
         key = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}".lower()
         for _ in range(PROC_LOCKS_READS):
             try:
                 locks_text = Path("/proc/locks").read_text(encoding="utf-8")
             except OSError:
-                return cls._probe_flock(lock_path)
-            if any(
-                any(field.lower() == key for field in line.split())
-                for line in locks_text.splitlines()
-            ):
-                return True
+                return owner_pids is None and cls._probe_flock(lock_path)
+            for line in locks_text.splitlines():
+                fields = line.split()
+                if len(fields) <= PROC_LOCK_KEY_INDEX or fields[PROC_LOCK_KEY_INDEX].lower() != key:
+                    continue
+                if owner_pids is None:
+                    return True
+                if fields[1:4] == ["FLOCK", "ADVISORY", "WRITE"] and fields[4] in owner_pids:
+                    return True
         return False
 
     @classmethod
@@ -149,19 +155,48 @@ class NightShiftMigrate:
             and NightShiftAutomations.now_ms() - tick <= SCHEDULER_STALE_MS
         )
 
+    @staticmethod
+    def _scheduler_service_pids() -> set[str]:
+        """Get the main PIDs of enabled services that can run the Linux scheduler."""
+        pids: set[str] = set()
+        for unit in ("ragon-web.service", "ragon-automations.service"):
+            try:
+                result = NightShiftScheduler.systemctl(
+                    ["show", "--property=MainPID,UnitFileState", unit]
+                )
+            except OSError:
+                continue
+            if result.returncode != 0:
+                continue
+            properties = {
+                key: value
+                for key, _, value in (line.partition("=") for line in result.stdout.splitlines())
+            }
+            pid = properties.get("MainPID", "0")
+            if (
+                properties.get("UnitFileState") == SYSTEMD_ENABLED
+                and pid.isdecimal()
+                and int(pid) > 0
+            ):
+                pids.add(pid)
+        return pids
+
     @classmethod
-    def scheduler_ready(cls, codex_home: Path) -> bool:
-        """Verifies an active scheduler holds `.scheduler.lock` and has written a fresh `scheduler.json`."""
+    def scheduler_ready(cls, codex_home: Path, *, require_service: bool = False) -> bool:
+        """Check the scheduler's lock and recent tick, and its service owner for cutover."""
         sidecars = codex_home / "ragon-automations"
         lock_path = sidecars / ".scheduler.lock"
         state_path = sidecars / "scheduler.json"
         if not cls.lock_held(lock_path):
             return False
+        owner_pids = cls._scheduler_service_pids() if require_service else None
+        if require_service and not owner_pids:
+            return False
         deadline = time.monotonic() + SCHEDULER_WAIT_S
         while True:
             if cls._state_has_fresh_tick(state_path):
-                return cls.lock_held(lock_path)
-            if time.monotonic() >= deadline or not cls.lock_held(lock_path):
+                return cls.lock_held(lock_path, owner_pids=owner_pids)
+            if time.monotonic() >= deadline or not cls.lock_held(lock_path, owner_pids=owner_pids):
                 return False
             time.sleep(SCHEDULER_POLL_S)
 
@@ -452,7 +487,7 @@ class NightShiftMigrate:
             codex_home, window, active=target_active
         ):
             return "verification of night-shift automation failed; keeping ragon-night.timer"
-        if recovery is not None and not cls.scheduler_ready(codex_home):
+        if recovery is not None and not cls.scheduler_ready(codex_home, require_service=True):
             return "automation scheduler stopped before cutover; keeping ragon-night.timer"
         try:
             if timer_path.exists():
@@ -616,9 +651,11 @@ class NightShiftMigrate:
             )
             return {"ok": True, "status": "preserved legacy units"}
 
-        if (had_timer_now or recovery is not None) and not cls.scheduler_ready(resolved_home):
+        if (had_timer_now or recovery is not None) and not cls.scheduler_ready(
+            resolved_home, require_service=True
+        ):
             cls._say(
-                "❌ Automation scheduler is not ready (.scheduler.lock / scheduler.json); "
+                "❌ No enabled automation scheduler service is ready; "
                 "keeping ragon-night.timer and recurring templates untouched."
             )
             return {"ok": False, "status": "failed", "reason": "scheduler not ready"}
