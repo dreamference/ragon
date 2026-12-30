@@ -44,12 +44,23 @@ test("a context with nothing in it renders no block", () => {
 const uri = (path: string) => ({ fsPath: `/w/${path}`, toString: () => `file:///w/${path}` });
 const at = (line: number, character: number) => ({ line, character });
 
+/** Like the editor's own class: its documents read a `Range` and refuse an object that only looks like one. */
+class Range {
+  readonly start: ReturnType<typeof at>;
+  readonly end: ReturnType<typeof at>;
+  constructor(startLine: number, startCharacter: number, endLine: number, endCharacter: number) {
+    this.start = at(startLine, startCharacter);
+    this.end = at(endLine, endCharacter);
+  }
+}
+
 function fakeEditor(path: string, text: string, selection: { start: ReturnType<typeof at>; end: ReturnType<typeof at> }) {
   return { document: { uri: uri(path), getText: () => text }, selection, selections: [selection] };
 }
 
 function fakeApi(overrides: Partial<EditorApi["window"]> = {}, diagnostics: Record<string, unknown[]> = {}): EditorApi {
   return {
+    Range,
     window: { tabGroups: { all: [] }, ...overrides },
     languages: { getDiagnostics: (u) => (diagnostics[u.fsPath] ?? []) as never },
     workspace: {
@@ -151,20 +162,28 @@ describe("the collector with a requested root (red-team D8)", () => {
     expect(collectContext(api, "/gone")).toBeNull();
   });
 
-  test("caps a large selection before asking the document to read it (#6070)", () => {
+  test.each([
+    { name: "one long line", line: "😀".repeat(MAX_SELECTION_CHARS + 1), lines: 1 },
+    { name: "many lines", line: "0123456789", lines: 8_000 },
+  ])("caps a large selection of $name before asking the document to read it (#6070)", ({ line, lines }) => {
     const limit = MAX_SELECTION_CHARS * 2;
-    const text = "😀".repeat(MAX_SELECTION_CHARS + 1);
-    const selection = { start: at(0, 0), end: at(0, text.length) };
+    const text = Array(lines).fill(line).join("\n");
+    const width = line.length + 1;
+    const offsetAt = (position: ReturnType<typeof at>) => position.line * width + position.character;
+    const positionAt = (offset: number) => at(Math.floor(offset / width), offset % width);
+    const selection = new Range(0, 0, lines - 1, line.length);
+    expect(offsetAt(selection.end)).toBeGreaterThan(limit);
     const editor = {
       selection,
       selections: [selection],
       document: {
         uri: uri("a.ts"),
-        offsetAt: (position: ReturnType<typeof at>) => position.character,
-        positionAt: (offset: number) => at(0, offset),
-        getText: ({ start, end }: typeof selection) => {
-          expect(end.character - start.character).toBeLessThanOrEqual(limit);
-          return text.slice(start.character, end.character);
+        offsetAt,
+        positionAt,
+        getText: (range: unknown) => {
+          if (!(range instanceof Range)) throw new Error("Invalid argument");
+          expect(offsetAt(range.end) - offsetAt(range.start)).toBeLessThanOrEqual(limit);
+          return text.slice(offsetAt(range.start), offsetAt(range.end));
         },
       },
     };
@@ -226,6 +245,7 @@ describe("the collector with a requested root (red-team D8)", () => {
       const docUri = { fsPath: join(linkWs, "src", "a.ts"), toString: () => `file://${linkWs}/src/a.ts` };
       const sel = { start: at(0, 0), end: at(0, 2) };
       const api: EditorApi = {
+        Range,
         window: {
           activeTextEditor: { document: { uri: docUri, offsetAt: (p) => p.character, getText: () => "ok" }, selection: sel, selections: [sel] },
           tabGroups: { all: [{ tabs: [{ label: "a.ts", input: { uri: docUri } }] }] },

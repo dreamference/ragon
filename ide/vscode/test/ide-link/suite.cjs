@@ -138,6 +138,30 @@ async function checkInstalledContext(extension, workspace, filename, selected) {
   const endpoint = defaultSocketPath();
   // Activation starts the listener asynchronously. Wait for the Unix socket before sending a frame.
   for (let attempt = 0; attempt < 100 && !fs.existsSync(endpoint); attempt++) await delay(20);
+  const ask = () => askContext({ endpoint, encodeFrame, FrameDecoder }, workspace);
+  const { activeFile } = await ask();
+  assert.equal(activeFile.path, filename);
+  assert.equal(activeFile.activeSelectionContent, selected);
+  await checkLongSelections(ask);
+}
+
+// The editor's documents refuse a range that is not its own class, which no stand-in proves (#6070).
+async function checkLongSelections(ask) {
+  const cap = 40_000;
+  for (const [kind, text] of [["one line", "x".repeat(100_000)], ["many lines", "0123456789\n".repeat(10_000)]]) {
+    const name = "long-" + randomUUID() + ".txt";
+    const file = vscode.Uri.joinPath(vscode.workspace.workspaceFolders[0].uri, name);
+    await vscode.workspace.fs.writeFile(file, Buffer.from(text));
+    const document = await vscode.workspace.openTextDocument(file);
+    const editor = await vscode.window.showTextDocument(document);
+    editor.selection = new vscode.Selection(document.positionAt(0), document.positionAt(text.length));
+    const { activeFile } = await ask();
+    assert.equal(activeFile.path, name, "the context names the file with a long selection of " + kind);
+    assert.equal(activeFile.activeSelectionContent, text.slice(0, cap), "the long selection of " + kind + " arrives cut at its cap");
+  }
+}
+
+async function askContext({ endpoint, encodeFrame, FrameDecoder }, workspace) {
   const client = net.createConnection(endpoint);
   const decoder = new FrameDecoder();
   try {
@@ -156,9 +180,8 @@ async function checkInstalledContext(extension, workspace, filename, selected) {
       }));
     }), "installed extension did not answer the context request");
     assert.equal(reply.requestId, "vsix-smoke");
-    assert.equal(reply.resultType, "success");
-    assert.equal(reply.result.ideContext.activeFile.path, filename);
-    assert.equal(reply.result.ideContext.activeFile.activeSelectionContent, selected);
+    assert.equal(reply.resultType, "success", "the installed extension answered with a context");
+    return reply.result.ideContext;
   } finally {
     client.destroy();
   }
