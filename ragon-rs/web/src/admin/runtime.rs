@@ -2279,6 +2279,40 @@ esac
     }
 
     #[tokio::test]
+    #[ignore = "bug #4601"]
+    async fn the_board_reports_why_a_local_job_cannot_be_cancelled() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let node = "11111111-1111-4111-8111-111111111111";
+        let id = "0123456789abcdef";
+        let config = home.join(".config/dreamference");
+        let jobs = home.join(".local/state/dreamference/admin-jobs");
+        let admin = home.join(".local/bin/ragon-admin");
+        for dir in [&config, &jobs, admin.parent().unwrap()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(config.join("node-id"), node).unwrap();
+        let record = json!({ "id": id, "node": node, "action": "diag.bundle", "state": "running" });
+        std::fs::write(jobs.join(format!("{id}.json")), record.to_string()).unwrap();
+
+        // Use the native runner's actual refusal. The script only carries it across the process boundary.
+        let reply = super::super::native_runner::run_one(
+            home,
+            &json!({ "op": "job.cancel", "owner": node, "job": id }),
+        );
+        assert_eq!(reply["refused"], "not_stopped", "{reply}");
+        let summary = reply["summary"].as_str().filter(|text| !text.is_empty()).unwrap();
+        std::fs::write(home.join("cancel-reply.json"), reply.to_string()).unwrap();
+        std::fs::write(&admin, "#!/bin/sh\ncat >/dev/null\ncat cancel-reply.json\n").unwrap();
+        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let server = Server::new(Config::for_test(home, home.join("ragon"), 3100)).unwrap();
+        install(&server, home);
+        let cancel = server.admin.jobs.board().cancel(node, id, "sample", "sample").await;
+        assert_eq!(cancel, Err(JobError::Refused(summary.to_owned())));
+    }
+
+    #[tokio::test]
     async fn a_start_and_a_cancel_go_through_while_reads_hold_every_member_place() {
         let home = std::env::temp_dir().join(format!("ragon-admin-places-{}", rand::random::<u64>()));
         let (config, bin) = (home.join(".config/dreamference"), home.join(".local/bin"));
