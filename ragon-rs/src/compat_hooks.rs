@@ -813,11 +813,17 @@ fn run_shim_with(args: &[String], caller: Caller, mut source: impl std::io::Read
             return 1;
         }
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        let text = if input.is_null() { raw } else { input.to_string() };
-        let _ = stdin.write_all(text.as_bytes());
-    }
-    let Ok(output) = child.wait_with_output() else { return 1 };
+    let output = std::thread::scope(|scope| {
+        if let Some(mut stdin) = child.stdin.take() {
+            let text = if input.is_null() { raw } else { input.to_string() };
+            // Drain stdout while the child is reading stdin. Dropping stdin also sends EOF.
+            scope.spawn(move || {
+                let _ = stdin.write_all(text.as_bytes());
+            });
+        }
+        child.wait_with_output()
+    });
+    let Ok(output) = output else { return 1 };
     let code = output.status.code().unwrap_or(1);
     let mut stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if caller != Caller::Mode
@@ -872,7 +878,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #5817: synchronous pipe I/O stalls a streaming hook"]
     fn streaming_hook_can_read_and_write_large_tool_results() {
         let executable = std::env::current_exe().unwrap();
         // Keep the fixture in this case's private home without the launcher test
