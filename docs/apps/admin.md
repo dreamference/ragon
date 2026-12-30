@@ -25,6 +25,12 @@ Some changes need root on the node, and the web server cannot make them. The pag
 
 The commands use the default options. The [administrator command reference](../reference/admin.md) and the [Signal guide](messengers/signal.md) list the others.
 
+## Restart and rollback on Linux
+
+In **Services**, restarting the model server replaces its gate and keeps the model loaded. **Restart updated services** does the same when you select **Server**. If the gate is absent, use `ragon-admin server start` on the node.
+
+The legacy Admin rollback restores the backed-up programs and version file. Check each node's result for services that still need a restart.
+
 ## Ask about a setting {#ask-advisor}
 
 Use **Ask** inside Admin to find out what a setting does and where to change it. Try “Where can I see which services are running?” Open the suggested page and make the change there. Ask can point to the wrong place, so check the setting and selected node before applying a change.
