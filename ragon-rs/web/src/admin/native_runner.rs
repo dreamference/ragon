@@ -2958,6 +2958,21 @@ mod tests {
         assert_eq!(low["fields"]["items"], low["fields"]["alerts"]);
     }
 
+    #[test]
+    #[ignore = "bug #6444: the native dashboard shows the web crate version"]
+    fn native_dashboard_reports_the_release_version() {
+        let Some(version) = option_env!("RAGON_VERSION").filter(|version| !version.is_empty()) else {
+            return;
+        };
+        let home = tempfile::tempdir().unwrap();
+        let config = super::config_dir(home.path());
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("node-advertise.json"), r#"{"port":0}"#).unwrap();
+
+        let answer = super::run_one(home.path(), &serde_json::json!({"action": "dashboard.summary"}));
+        assert_eq!(answer["fields"]["version"], version);
+    }
+
     /// The card that Admin asks for names the chip of this machine: a Mac's own, and none elsewhere.
     #[test]
     fn the_dashboard_answer_carries_the_chip_of_this_machine() {
