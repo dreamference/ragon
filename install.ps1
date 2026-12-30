@@ -994,7 +994,7 @@ function Save-NodeRecord($Paths, [string]$Tag, [string[]]$Created, [int]$Port, [
     if ($Choice) { $Lines += "choice=$Choice" }
     if ($SshConsent) { $Lines += "ssh-consent=yes" }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Paths.Record) | Out-Null
-    Set-Content -Path $Paths.Record -Encoding ASCII -Value $Lines
+    [IO.File]::WriteAllLines($Paths.Record, [string[]]$Lines)
 }
 
 # The release's sidecar archive (bar W13), copied where users cannot write and checked again there,
@@ -1625,7 +1625,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     $Choice = ""
     $UsedConsent = $false
     if (Test-Path $Paths.Record) {
-        $RecordLines = Get-Content -LiteralPath $Paths.Record
+        $RecordLines = Get-Content -LiteralPath $Paths.Record -Encoding UTF8
         $UsedConsent = $RecordLines -contains "ssh-consent=yes"
         $ChoiceLine = $RecordLines | Where-Object { $_ -like "choice=*" } | Select-Object -First 1
         if ($ChoiceLine) { $Choice = $ChoiceLine.Substring(7) }

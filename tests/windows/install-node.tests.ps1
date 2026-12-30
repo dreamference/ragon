@@ -6,7 +6,7 @@
 # service manager, icacls and ragon are fake .cmd files that append their arguments to a log; the
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
-param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [int]$Regression, [switch]$RunKnownFailures)
+param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [int]$Regression)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -884,13 +884,8 @@ function Test-UnicodeNodeRecord {
         }
         function Invoke-NodeNative { return 0 }
         Uninstall-RagonNode $Paths @{ Ragon = "fixture" } $Hooks "" $false | Out-Null
-        if ($RunKnownFailures) {
-            Check "the recorded choice path round-trips" $SavedChoice "choice=$Choice"
-            Check "uninstall removes the recorded choice file" (Test-Path -LiteralPath $Choice) $false
-        } else {
-            Check "strict xfail bug #5627: ASCII corrupts the choice" $SavedChoice ("choice=" + $Choice.Replace([string][char]0xE9, "?"))
-            Check "strict xfail bug #5627: uninstall leaves the choice file" (Test-Path -LiteralPath $Choice) $true
-        }
+        Check "the recorded choice path round-trips" $SavedChoice "choice=$Choice"
+        Check "uninstall removes the recorded choice file" (Test-Path -LiteralPath $Choice) $false
     } finally {
         Remove-Item -Recurse -Force -LiteralPath $Temp
     }
