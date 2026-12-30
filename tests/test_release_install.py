@@ -4160,7 +4160,6 @@ def test_a_deb_that_will_not_unpack_leaves_the_client_installed_and_the_step_fai
     assert not (tmp_path / ".local/share/dreamference/ragon/desktop-app").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5932: a Desktop retry leaves its only copy aside")
 @pytest.mark.parametrize("mac", [False, True], ids=["linux", "mac"])
 def test_a_failed_app_retry_restores_the_only_copy(tmp_path, release_server, mac):
     if mac:

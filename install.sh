@@ -993,7 +993,37 @@ mac_lock() {
     mac_folder "$MAC_PREFIX" && mac_root touch "$lock" && mac_root chmod 0644 "$lock" \
         && { exec 8< "$lock"; } 2>> "$LOG" || fail "$MAC_PREFIX could not be made ready for the node, see $LOG. The node on this Mac is as it was."
     lockf -s -t 0 8 2>> "$LOG" || fail "another installer is changing the node on this Mac. Run this again when it is done; the node is as it was."
-    mac_root sh -c 'rm -rf "$1/.step" "$1/.step."* "$2/.step."*' sh "$MAC_PREFIX" "$MAC_STATE"
+    mac_root sh -c '
+        prefix=$1 state=$2
+        live=$(readlink "$prefix/engine") || live=
+        case "$live" in
+            */*|engine-) live= ;;
+            engine-*) ;;
+            *) live= ;;
+        esac
+        if [ -n "$live" ] && [ ! -e "$prefix/$live" ] && [ ! -L "$prefix/$live" ] \
+                && [ -d "$prefix/.$live.old" ]; then
+            mv -h "$prefix/.$live.old" "$prefix/$live" || exit 1
+        fi
+        for stage in "$prefix/.step" "$prefix/.step."*; do
+            if [ -e "$stage/engine.old" ]; then
+                # Older installers staged the only engine here. Without a link naming it, retain it.
+                [ -n "$live" ] && [ ! -e "$prefix/$live" ] && [ ! -L "$prefix/$live" ] \
+                    && mv -h "$stage/engine.old" "$prefix/$live" || continue
+            fi
+            rm -rf "$stage" || exit 1
+        done
+        [ -d "$state/node" ] && [ ! -L "$state/node" ] || exit 0
+        for stage in "$state/.step."*; do
+            [ -d "$stage" ] && [ ! -L "$stage" ] || continue
+            for name in model drafter; do
+                [ -d "$stage/$name" ] && [ ! -L "$stage/$name" ] || continue
+                [ ! -e "$state/node/$name" ] && [ ! -L "$state/node/$name" ] || continue
+                mv -h "$stage/$name" "$state/node/$name" || exit 1
+            done
+            rmdir "$stage" 2>/dev/null || true
+        done
+    ' sh "$MAC_PREFIX" "$MAC_STATE" || fail "Could not recover the previous Mac node install, see $LOG."
 }
 mac_unlock() { exec 8<&-; }
 
@@ -1053,11 +1083,13 @@ mac_adopt() {
             && mac_root mv "$MAC_STATE/node/$name" "$step/$name" || return 1
         odd="$($SUDO find "$step/$name" \( ! -user "$root" -o ! -type d ! -type f -o -type f -links +1 \) 2>> "$LOG" < /dev/null)" \
             || odd=unread
+        local adoption=0
         if [ -z "$odd" ]; then
             mac_root chown -R "$MAC_ROLE_USER:$MAC_ROLE_USER" "$step/$name" \
-                && mac_root chmod -R u=rwX,g=rX,o= "$step/$name" || return 1
+                && mac_root chmod -R u=rwX,g=rX,o= "$step/$name" || adoption=1
         fi
         mac_root mv -h "$step/$name" "$MAC_STATE/node/$name" && mac_root rmdir "$step" || return 1
+        [ "$adoption" = 0 ] || return 1
     done
 }
 
@@ -2185,6 +2217,22 @@ defer_desktop_app() {
     if [ "$ROLE" = "node" ]; then step deferred "$message"; else say "$message"; fi
 }
 
+# Restore the only app before preparing its replacement. A failed rename leaves it available
+# immediately or in the backup for the next run to restore.
+restore_app() {
+    [ -e "$1" ] || [ -L "$1" ] || [ ! -e "$2" ] || mv "$2" "$1"
+}
+swap_app() {
+    local live="$1" staged="$2" backup="$3"
+    rm -rf "$backup" || return 1
+    if [ -e "$live" ] || [ -L "$live" ]; then mv "$live" "$backup" || return 1; fi
+    if ! mv "$staged" "$live"; then
+        restore_app "$live" "$backup"
+        return 1
+    fi
+    rm -rf "$backup"
+}
+
 # The app goes where a copy already is, else into /Applications when this user may write there
 # (an administrator of the Mac may), else ~/Applications, which needs no one's permission. It is
 # copied out of the mounted dmg under a hidden name and renamed over the old one, so a failure
@@ -2192,7 +2240,8 @@ defer_desktop_app() {
 if [ -n "$APP_DMG" ]; then
     if [ -z "$APP_DIR" ]; then
         for candidate in /Applications "$HOME/Applications"; do
-            if [ -d "$candidate/Ragon.app" ] && [ -w "$candidate" ]; then APP_DIR="$candidate"; break; fi
+            if { [ -d "$candidate/Ragon.app" ] || [ -d "$candidate/.Ragon.app.old" ]; } \
+                && [ -w "$candidate" ]; then APP_DIR="$candidate"; break; fi
         done
     fi
     if [ -z "$APP_DIR" ]; then
@@ -2207,7 +2256,9 @@ elif [ -n "$APP_DMG" ]; then
     xattr -d com.apple.quarantine "$WORK/$APP_DMG" 2>/dev/null || true
     mkdir -p "$WORK/dmg" "$APP_DIR"
     rm -rf "$APP_DIR/.Ragon.app.new"
-    if ! hdiutil attach "$WORK/$APP_DMG" -nobrowse -readonly -noverify -noautoopen -quiet -mountpoint "$WORK/dmg" >> "$WORK/app.log" 2>&1; then
+    if ! restore_app "$APP_PATH" "$APP_DIR/.Ragon.app.old" 2>> "$WORK/app.log"; then
+        step failed "desktop app: could not restore $APP_DIR/.Ragon.app.old; run this script again"
+    elif ! hdiutil attach "$WORK/$APP_DMG" -nobrowse -readonly -noverify -noautoopen -quiet -mountpoint "$WORK/dmg" >> "$WORK/app.log" 2>&1; then
         say "⚠️  Could not open $APP_DMG ($(tail -n 1 "$WORK/app.log")); the desktop app was not installed."
         step failed "desktop app: $APP_DMG did not mount; run this script again"
     else
@@ -2215,15 +2266,15 @@ elif [ -n "$APP_DMG" ]; then
         if [ -d "$WORK/dmg/Ragon.app" ] && ditto "$WORK/dmg/Ragon.app" "$APP_DIR/.Ragon.app.new" >> "$WORK/app.log" 2>&1; then
             hdiutil detach "$WORK/dmg" -quiet >> "$WORK/app.log" 2>&1 || hdiutil detach "$WORK/dmg" -force -quiet 2>/dev/null || true
             MOUNTED=""
-            rm -rf "$APP_DIR/.Ragon.app.old"
-            if [ -e "$APP_PATH" ]; then mv "$APP_PATH" "$APP_DIR/.Ragon.app.old"; fi
-            mv "$APP_DIR/.Ragon.app.new" "$APP_PATH"
-            rm -rf "$APP_DIR/.Ragon.app.old"
-            xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
-            # What `ragon update` reads to update the app too (update.rs, APP_RECORD).
-            printf 'path=%s\nversion=%s\n' "$APP_PATH" "$TAG" | record_put "$INSTALL_DIR/desktop-app"
-            say "✅ Installed the desktop app: $APP_PATH (open it from Launchpad or Spotlight)"
-            step done "desktop app installed: $APP_PATH"
+            if swap_app "$APP_PATH" "$APP_DIR/.Ragon.app.new" "$APP_DIR/.Ragon.app.old" 2>> "$WORK/app.log"; then
+                xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
+                # What `ragon update` reads to update the app too (update.rs, APP_RECORD).
+                printf 'path=%s\nversion=%s\n' "$APP_PATH" "$TAG" | record_put "$INSTALL_DIR/desktop-app"
+                say "✅ Installed the desktop app: $APP_PATH (open it from Launchpad or Spotlight)"
+                step done "desktop app installed: $APP_PATH"
+            else
+                step failed "desktop app: could not put $APP_PATH in place; run this script again"
+            fi
         else
             rm -rf "$APP_DIR/.Ragon.app.new"
             say "⚠️  Could not copy Ragon.app out of $APP_DMG; the desktop app was not installed."
@@ -2252,14 +2303,13 @@ if [ "$os" = "unknown-linux-gnu" ]; then
             defer_desktop_app
         elif [ -n "$APP_DEB" ]; then
             APP_PATH="$INSTALL_DIR/app"
-            rm -rf "$WORK/deb" "$INSTALL_DIR/.app.new" "$INSTALL_DIR/.app.old"
+            rm -rf "$WORK/deb" "$INSTALL_DIR/.app.new"
             mkdir -p "$WORK/deb"
-            if dpkg-deb -x "$WORK/$APP_DEB" "$WORK/deb" >> "$WORK/app.log" 2>&1 \
+            if restore_app "$APP_PATH" "$INSTALL_DIR/.app.old" 2>> "$WORK/app.log" \
+                    && dpkg-deb -x "$WORK/$APP_DEB" "$WORK/deb" >> "$WORK/app.log" 2>&1 \
                     && [ -x "$WORK/deb/usr/lib/ragon/Ragon" ] \
-                    && mv "$WORK/deb/usr/lib/ragon" "$INSTALL_DIR/.app.new" 2>> "$WORK/app.log"; then
-                [ ! -e "$APP_PATH" ] || mv "$APP_PATH" "$INSTALL_DIR/.app.old"
-                mv "$INSTALL_DIR/.app.new" "$APP_PATH"
-                rm -rf "$INSTALL_DIR/.app.old"
+                    && mv "$WORK/deb/usr/lib/ragon" "$INSTALL_DIR/.app.new" 2>> "$WORK/app.log" \
+                    && swap_app "$APP_PATH" "$INSTALL_DIR/.app.new" "$INSTALL_DIR/.app.old" 2>> "$WORK/app.log"; then
                 ln -sfn "$APP_PATH/Ragon" "$LINK_DIR/.ragon-app.new" && mv -f "$LINK_DIR/.ragon-app.new" "$LINK_DIR/ragon-app"
                 # The launcher entry and icon of this user (ragon-admin desktop run writes the same two).
                 data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -2800,15 +2850,18 @@ if [ "$MAC_NODE" = 1 ]; then
     fi
     engine_version="${ENGINE#ragon-engine-macos-arm64-}"; engine_version="${engine_version%.tar.gz}"
     staged="$MAC_STEP/engine"; engine_dir="$MAC_PREFIX/engine-$engine_version"
-    if mac_take "$ENGINE" \
+    engine_backup="$MAC_PREFIX/.engine-$engine_version.old"
+    if { [ -e "$engine_dir" ] || [ ! -e "$engine_backup" ] || mac_root mv -h "$engine_backup" "$engine_dir"; } \
+        && mac_take "$ENGINE" \
         && mac_root install -d -m 0755 -o root -g wheel "$staged" \
         && mac_root tar -xzf "$MAC_STEP/$ENGINE" -C "$staged" \
         && mac_note_engine "$staged" \
         && mac_root chown -R root:wheel "$staged" \
-        && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.new" "$MAC_PREFIX/.engine-$engine_version.old" \
-        && { [ ! -e "$engine_dir" ] || mac_root mv "$engine_dir" "$staged.old"; } \
+        && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.new" "$engine_backup" \
+        && { [ ! -e "$engine_dir" ] || mac_root mv "$engine_dir" "$engine_backup"; } \
         && { mac_root mv "$staged" "$engine_dir" \
-            || { [ ! -e "$engine_dir" ] && mac_root mv "$staged.old" "$engine_dir"; false; }; } \
+            || { [ ! -e "$engine_dir" ] && [ -e "$engine_backup" ] && mac_root mv -h "$engine_backup" "$engine_dir"; false; }; } \
+        && mac_root rm -rf "$engine_backup" \
         && mac_note link "engine-$engine_version" "$MAC_PREFIX/engine" \
         && mac_root ln -sfn "engine-$engine_version" "$MAC_PREFIX/engine"; then
         step done "engine $engine_version in $MAC_PREFIX/engine, checked against SHA256SUMS, root-owned"

@@ -1297,7 +1297,6 @@ def test_a_download_that_an_older_release_left_to_root_goes_on(tmp_path, release
     assert not list((tmp_path / "mac/state-root").glob(".step*"))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5932: a failed adoption leaves the model aside")
 def test_a_failed_adoption_keeps_the_model(tmp_path, release_server, monkeypatch):
     chown = MAC_TOOLS["chown"]
     monkeypatch.setitem(
@@ -1318,7 +1317,6 @@ def test_a_failed_adoption_keeps_the_model(tmp_path, release_server, monkeypatch
     assert weights.read_bytes() == b"local weights"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5932: retry cleanup drops the old engine")
 def test_a_failed_engine_retry_restores_the_only_copy(tmp_path, release_server, monkeypatch):
     prefix = tmp_path / "mac/lib"
     backup = prefix / ".step.previous/engine.old"
