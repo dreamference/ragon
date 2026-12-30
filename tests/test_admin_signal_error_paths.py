@@ -169,3 +169,23 @@ def test_untrusted_identities_merge_the_list_and_the_refusal_count_without_dupli
     assert Sig._untrusted_from_status(status) == ["a", "b", "a", "o"]
     assert Sig._untrusted_from_status({"identityRefusals": 1}) == ["owner"]
     assert Sig._untrusted_from_status({"identityRefusals": 0, "untrustedIdentities": "x"}) == []
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6256: sudo's refusal is the whole result summary")
+@pytest.mark.parametrize("refusal", [
+    "sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper",
+    "sudo: a password is required",
+])
+def test_a_sudo_refusal_says_to_run_the_command_in_a_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """Admin runs `ragon signal` with no terminal, so a `sudo` that asks for a password refuses."""
+    ragon = tmp_path / "ragon"
+    ragon.write_text(f'#!/bin/sh\necho "{refusal}" >&2\nexit 1\n', encoding="utf-8")
+    ragon.chmod(0o755)
+    monkeypatch.setattr(Sig, "_ragon_executable", staticmethod(lambda: str(ragon)))
+
+    ok, summary, _ = Sig._run_signal_cli(["delivery", "edit", "--name", "work"])
+
+    assert not ok
+    assert "run `ragon signal delivery edit --name work` in a terminal" in summary
