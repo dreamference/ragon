@@ -89,6 +89,22 @@ describe("loadPrefs in the desktop app", () => {
 });
 
 describe("savePrefs", () => {
+  it.fails("preserves a different preference saved by another tab (#6445)", async () => {
+    let stored: string | null = null;
+    stubWeb({
+      getItem: () => stored,
+      setItem: (_key, value) => { stored = value; },
+    });
+    const firstTab = await loadPrefs();
+    const secondTab = await loadPrefs();
+
+    await savePrefs(firstTab, { enterBehaviour: "ctrlEnter" });
+    expect((await loadPrefs()).enterBehaviour).toBe("ctrlEnter");
+    await savePrefs(secondTab, { followUp: "queue" });
+
+    expect(await loadPrefs()).toMatchObject({ enterBehaviour: "ctrlEnter", followUp: "queue" });
+  });
+
   it("keeps the choice in storage in a browser and answers with all preferences", async () => {
     const written: Record<string, string> = {};
     stubWeb({ setItem: (key: string, value: string) => { written[key] = value; } });
