@@ -344,7 +344,6 @@ def test_a_gate_that_serves_goes_on_when_a_new_docker_network_is_taken(monkeypat
     assert [line for line in said if PortClaim.advice(port) in line] == said[:1]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6050: a failed look at the networks ends the follower")
 @needs_other_local
 def test_a_local_gate_retries_a_failed_network_enumeration(monkeypatch):
     """The bridge that serves stays open over one failed look, and a later look adds another."""

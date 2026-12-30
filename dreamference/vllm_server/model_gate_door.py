@@ -186,10 +186,14 @@ class ModelGateDoor(asyncio.StreamWriter):
 
     @staticmethod
     async def _taken(following: Awaitable[None]) -> str:
-        """Why another program keeps this gate from a port it follows, or ""."""
+        """Why this gate does not serve all of Docker's networks now, or "".
+
+        Another program holds the port at one, or the look at the networks failed: what is served
+        stays, and the next look tries again.
+        """
         try:
             await following
-        except port_claim.PortTakenError as error:
+        except OSError as error:  # also a `PortTakenError`
             return str(error)
         return ""
 
