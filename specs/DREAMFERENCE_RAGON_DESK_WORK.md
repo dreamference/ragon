@@ -335,6 +335,8 @@ The files arrive as the user's own; their text is untrusted as APPS §6.1 alread
 
 ### 8.1a Sending a result (DK-3, row DW2)
 
+**0.9.13 (2026-12-30).** The blanket rules below requiring a card for every send and forbidding background or scheduled sends are superseded for the owner’s verified Night Shift and automation runs. See [Apps §15](DREAMFERENCE_RAGON_APPS.md#15-connect-once-for-every-session-0913-tracker-6398) for run authorization and proof 4. Attended writes still require confirmation.
+
 Two write verbs join the apps service's tools, each a send out of the machine through the user's own connector, with no new scope (the Gmail and Drive grants already cover them):
 
 | Tool | Does | Bound |
