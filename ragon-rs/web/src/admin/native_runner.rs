@@ -3872,6 +3872,26 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "bug #6234"]
+    fn audit_reads_the_good_rows_around_a_cut_character() {
+        let home = tempfile::tempdir().unwrap();
+        let state = state_dir(home.path());
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join("admin-audit.jsonl"),
+            b"{\"action\":\"first\"}\n{\"action\":\"broken\xc3\"}\n{\"action\":\"last\"}\n",
+        ).unwrap();
+
+        for action in ["audit.search", "audit.export"] {
+            let reply = action_audit(home.path(), action, &json!({}));
+            let rows = reply["fields"]["items"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0]["action"], "first");
+            assert_eq!(rows[1]["action"], "last");
+        }
+    }
+
     const JOB: &str = "00112233445566aa";
 
     /// A running job's record and its pid file (`None`: there is none), as `spawn_detached_job` leaves them.

@@ -61,6 +61,17 @@ def _stored(audit):
     return [json.loads(raw) for raw in audit.path.read_text(encoding="utf-8").splitlines()]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6234: unreadable audit row")
+def test_a_cut_character_does_not_hide_the_other_lines(audit):
+    _action(audit, action="first")
+    _action(audit, action="last")
+    first, last = audit.path.read_bytes().splitlines(keepends=True)
+    audit.path.write_bytes(first + b'{"action":"broken\xc3"}\n' + last)
+
+    assert [row["action"] for row in audit.search()] == ["first", "last"]
+    assert audit.prune() == 0
+
+
 def test_every_action_writes_who_what_when_node_result(audit, journal):
     _action(audit, job="job-7", step_up=True, risk="danger", action="node.remove")
     (line,) = _stored(audit)
