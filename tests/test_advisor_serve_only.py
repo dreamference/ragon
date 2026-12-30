@@ -56,6 +56,8 @@ from dreamference.chat.speech_sidecar import SpeechSidecar
 from dreamference.cli import dreamference_cli_controller as controller
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
 from dreamference.config import DreamferenceConfig
+from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.config.labs_registry import DIFFUSION_SIDECAR, LabsRegistry
 from dreamference.forge.forge_backup import ForgeBackup
 from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_move import ForgeMove
@@ -194,13 +196,13 @@ class Box:
     def setup(self) -> int:
         return run(self.env, "setup", "--half", "0", "--peer", "peer-a")
 
-    def server_start(self) -> int:
+    def server_start(self, *, no_diffusion: bool = False) -> int:
         """`ragon-admin server start` up to the model server's launch; its exit code."""
         args = SimpleNamespace(
             **dict.fromkeys(("model", "engine", "max_context", "diffusion_model")),
             port=8000,
             diffusion_port=8001,
-            no_diffusion=False,
+            no_diffusion=no_diffusion,
         )
         with pytest.raises(SystemExit) as end:
             Cli._handle_server_start(args, DreamferenceConfig(), [])
@@ -1448,6 +1450,40 @@ def test_what_could_not_be_started_again_starts_at_the_next_server_start(
         monkeypatch.setattr(sidecar, "ensure_on_node", Mock(return_value=None))
     advisor.server_start()
     assert set(advisor.states().values()) == {"running"}
+
+
+@pytest.mark.parametrize(
+    "no_diffusion",
+    [
+        pytest.param(
+            True,
+            id="no-diffusion",
+            marks=pytest.mark.xfail(
+                strict=True, reason="bug #6080: recovery starts diffusion despite --no-diffusion"
+            ),
+        ),
+        pytest.param(False, id="default"),
+    ],
+)
+def test_server_start_recovery_honors_no_diffusion(box, monkeypatch, no_diffusion):
+    LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, ConfigPathResolver.user_path())
+    box.set_containers({DIFFUSION: "exited", IMAGES: "exited"})
+    AdvisorState(services_off=[DIFFUSION, IMAGES]).write(box.root)
+    for sidecar in (GoogleService, ImageSearchSidecar, SpeechSidecar):
+        monkeypatch.setattr(sidecar, "ensure_on_node", Mock(return_value=None))
+    diffusion_start = Mock(return_value=True)
+    monkeypatch.setattr(DiffusionServerManager, "start_server", diffusion_start)
+
+    assert box.server_start(no_diffusion=no_diffusion) == 0 and box.launched == 1
+    assert box.states()[IMAGES] == "running"
+    if no_diffusion:
+        diffusion_start.assert_not_called()
+        assert ["start", DIFFUSION] not in box.docker.argv(), (
+            "Recovery requested docker start for diffusion despite --no-diffusion"
+        )
+        assert box.states().get(DIFFUSION) != "running"
+    else:
+        assert box.states()[DIFFUSION] == "running"
 
 
 def test_a_container_that_was_removed_meanwhile_is_forgotten(advisor, capsys):
