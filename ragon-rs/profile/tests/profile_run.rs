@@ -590,3 +590,28 @@ fn foreign_request_still_running_discards_a_repetition() {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+#[ignore = "bug #5999"]
+fn fanout_cli_requires_window_before_posting() {
+    let dir = tmp("fanout-cli");
+    let f = fake(
+        &dir,
+        |_| "sglang:num_running_reqs 0\nsglang:num_queue_reqs 0\n".to_string(),
+        1,
+    );
+    let out = dir.join("out");
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-profile"))
+        .args(["run", "fanout-32", "--yes", "--reps", "1", "--no-gpu", "--url"])
+        .arg(format!("http://{}", f.addr))
+        .arg("--log").arg(&f.log)
+        .arg("--out").arg(&out)
+        .arg("--lock").arg(dir.join("gpu.lock"))
+        .output()
+        .unwrap();
+    let posts = *f.done.lock().unwrap();
+    assert_eq!(posts, 0, "fanout posted {posts} requests without a window");
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("fanout-32 needs a profiling window"));
+    assert!(!out.exists());
+}
