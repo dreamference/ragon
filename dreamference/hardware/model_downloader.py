@@ -8,8 +8,11 @@ import contextlib
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+import uuid
 from pathlib import Path
 from typing import Any, Final
 
@@ -206,6 +209,34 @@ class ModelDownloader:
         """
         return cls.get_tensorized_path(model_key) is not None
 
+    @staticmethod
+    def _run_serializer(
+        cmd: list[str], container: str, staging: Path
+    ) -> subprocess.CompletedProcess[str]:
+        """Runs the serializer container; when stopped, removes it and the partial file.
+
+        TERM and HUP raise KeyboardInterrupt meanwhile. Only the main thread may set a handler,
+        and an ignored signal (``nohup``) stays ignored.
+        """
+        previous: dict[int, Any] = {}
+
+        def interrupt(*_: object) -> None:
+            raise KeyboardInterrupt
+
+        signums = [getattr(signal, n) for n in ("SIGTERM", "SIGHUP") if hasattr(signal, n)]
+        try:
+            if threading.current_thread() is threading.main_thread():
+                stops = [n for n in signums if signal.getsignal(n) != signal.SIG_IGN]
+                previous = {n: signal.signal(n, interrupt) for n in stops}
+            return subprocess.run(cmd, capture_output=True, text=True)
+        except BaseException:
+            subprocess.run(["docker", "rm", "-f", container], capture_output=True)
+            staging.unlink(missing_ok=True)
+            raise
+        finally:
+            for signum, handler in previous.items():
+                signal.signal(signum, handler)
+
     @classmethod
     def tensorize_model(
         cls, model_key: str, force: bool = False, hf_token: str | None = None
@@ -323,10 +354,16 @@ class ModelDownloader:
                     # Imported here: dreamference.config imports this package at load.
                     from dreamference.config.container_log_options import ContainerLogOptions
 
+                    # Stopping this program only signals the docker client: the container is named
+                    # so that it can be removed, and has an init that passes signals on.
+                    container = f"dreamference-tensorize-{os.getpid()}-{uuid.uuid4().hex[:8]}"
                     cmd = [
                         "docker",
                         "run",
                         "--rm",
+                        "--init",
+                        "--name",
+                        container,
                         *ContainerLogOptions.args("model-downloader"),
                         *gpu_docker_args(),
                         f"--cpus={cpus_limit:.1f}",
@@ -352,9 +389,7 @@ class ModelDownloader:
                     ]
                     from dreamference.config.host_mount_sources import HostMountSources
 
-                    res = subprocess.run(
-                        HostMountSources.ensure(cmd), capture_output=True, text=True
-                    )
+                    res = cls._run_serializer(HostMountSources.ensure(cmd), container, staging)
                     if res.returncode == 0 and staging.exists():
                         staging.replace(tensors_file)
                         serialization_success = True

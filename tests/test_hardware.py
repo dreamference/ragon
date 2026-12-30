@@ -1077,7 +1077,6 @@ def _assert_the_container_was_removed(tmp_path, runs):
     assert not list(tmp_path.rglob("model.tensors*"))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6348: the serializer container is left running")
 def test_an_interrupted_serialization_removes_its_container(tmp_path, monkeypatch):
     seen = []
 
@@ -1090,7 +1089,6 @@ def test_an_interrupted_serialization_removes_its_container(tmp_path, monkeypatc
     _assert_the_container_was_removed(tmp_path, seen[0])
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6348: a stop signal leaves the container running")
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 @pytest.mark.parametrize("signal_name", ["SIGTERM", "SIGHUP"])
 def test_a_stop_signal_removes_the_serializer_container(tmp_path, monkeypatch, signal_name):
