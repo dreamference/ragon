@@ -399,9 +399,13 @@ fn deploy_box(
         tunnel_public_key: &tunnel_public_key,
         relay_binary: &binary,
     };
-    box_deploy::deploy(&ssh_program(), run.destination(), &files, ssh_runner)?;
-    tunnel_key::write_known_host(dirs, &run.dns_name, setup_run::box_fact(facts, "host_key"))?;
-    Ok(())
+    install_box(dirs, run, facts, &files, ssh_runner)
+}
+
+/// The files on the box and its host key pinned here.
+fn install_box(dirs: &RemoteDirs, run: &Inputs, facts: &[(String, String)], files: &BoxFiles, ssh_runner: &mut dyn Ssh) -> Result<(), String> {
+    box_deploy::deploy(&ssh_program(), run.destination(), files, ssh_runner)?;
+    tunnel_key::write_known_host(dirs, &run.dns_name, setup_run::box_fact(facts, "host_key")).map(|_| ())
 }
 
 /// The node's own peer (`remote_node_peer::ensure`): joined once with a one-use key, its name

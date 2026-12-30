@@ -536,3 +536,57 @@ fn a_windows_purge_allows_setup_again_with_the_profile_listener_off() {
     // The ssh here gets in nowhere: setup must have got as far as asking the box.
     assert!(!ssh.commands.is_empty(), "{outcome:?}");
 }
+
+/// An ssh that copies the files and then loses the box's script.
+struct CutOff(Vec<String>);
+
+impl Ssh for CutOff {
+    fn run(&mut self, argv: &[String], _input: Option<&[u8]>, _timeout: Duration) -> RunOutput {
+        self.0.push(argv.join(" "));
+        let code = if self.0.len() == 1 { 0 } else { 255 };
+        RunOutput { code, stdout: String::new(), stderr: "haproxy cannot bind port 443".into() }
+    }
+}
+
+/// `install_box` on `dirs` for a box reached as `ssh_to`, stopped inside the box's script.
+fn failed_first_deploy(dirs: &RemoteDirs, ssh_to: &str) {
+    let run = Inputs {
+        dns_name: "remote.example.org".into(),
+        scope: "example.org".into(),
+        ssh_to: Some(ssh_to.into()),
+        node_id: "01234567-89ab-cdef-0123-456789abcdef".into(),
+        overlay_name: "ragon-01234567.example.internal".into(),
+    };
+    let files = BoxFiles {
+        dns_name: &run.dns_name,
+        relay_name: &run.dns_name,
+        arch: "amd64",
+        packages: "apt",
+        secret: "secret",
+        relay_certificate: b"certificate",
+        relay_key: b"key",
+        tunnel_public_key: "ssh-ed25519 AAAA ragon-remote-tunnel",
+        relay_binary: b"relay",
+    };
+    let mut ssh = CutOff(Vec::new());
+    let why = install_box(dirs, &run, &[], &files, &mut ssh).unwrap_err();
+    assert!(why.contains("cannot bind port 443") && ssh.0.len() == 2, "{why}");
+}
+
+/// Tracker #6173: the box was changed, but nothing on this machine said which box it was.
+#[test]
+#[ignore = "bug #6173"]
+fn a_first_deploy_that_fails_on_the_box_is_cleaned_there_by_remove() {
+    use super::super::remove::tests::{placed, removed_with};
+    for purge in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = RemoteDirs::unix(root.path());
+        placed(&dirs, None, None);
+        failed_first_deploy(&dirs, "the-box");
+        let args = super::super::remove::RemoveArgs { purge, yes: true };
+        let switches = [dirs.state.join("hooks.json")];
+        let (outcome, asked, _) = removed_with(&dirs, &switches, root.path().join("supervisor").join("node"), &args);
+        assert_eq!(outcome, Ok(()), "purge {purge}");
+        assert!(asked.len() == 1 && asked[0].contains(" the-box "), "purge {purge}: {asked:?}");
+    }
+}
