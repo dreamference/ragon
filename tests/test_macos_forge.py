@@ -459,6 +459,46 @@ def test_the_backup_writes_a_set_with_a_consistent_snapshot_and_keeps_three(tmp_
 
 
 @needs_macos_forge_bash
+@needs_sqlite3
+@pytest.mark.xfail(strict=True, reason="bug #5792: the nightly set has no restore manifest")
+def test_macos_nightly_forge_set_restores_every_ref(tmp_path, monkeypatch, capsys):
+    from dreamference.forge.forge_backup import ForgeBackup
+    from test_forge_backup import _build_repositories
+
+    binary, data, dest = backup_stand_in(tmp_path)
+    monkeypatch.setattr(forge_settings.ForgeSettings, "data_dir", classmethod(lambda cls: data))
+    monkeypatch.setattr(ForgeBackup, "local_dir", classmethod(lambda cls: dest))
+    repos, commit = _build_repositories(tmp_path)
+    run(["git", "-C", str(repos / "owner/demo.git"), "tag", "checkpoint", commit])
+    dump = tmp_path / "dump.tar.gz"
+    with tarfile.open(dump, "w:gz") as archive:
+        archive.add(repos, arcname="repos")
+        for name, contents in (
+            ("forgejo-db.sql", b"CREATE TABLE repo (name TEXT);"),
+            ("custom/conf/app.ini", b"[server]\n"),
+        ):
+            member = tarfile.TarInfo(name)
+            member.size = len(contents)
+            archive.addfile(member, io.BytesIO(contents))
+    binary.write_text(
+        '#!/bin/sh\nwhile [ "$1" != --file ]; do shift; done\ncp "$FIXTURE_DUMP" "$2"\n',
+        encoding="utf-8",
+    )
+    run(
+        [str(FORGE / "backup.sh"), str(binary), str(data), str(dest)],
+        env={"FIXTURE_DUMP": str(dump)},
+    )
+
+    assert ForgeBackup.check() == 0
+    assert "2 refs in 1 repositories match" in capsys.readouterr().out
+    folder = ForgeBackup.latest()
+    assert folder is not None
+    assert json.loads((folder / "manifest.json").read_text())["refs"] == {
+        "owner/demo": {"refs/heads/main": commit, "refs/tags/checkpoint": commit}
+    }
+
+
+@needs_macos_forge_bash
 def test_a_failed_dump_leaves_no_set(tmp_path: Path) -> None:
     binary, data, dest = backup_stand_in(tmp_path, dump_exit=1)
     result = run([str(FORGE / "backup.sh"), str(binary), str(data), str(dest)], check=False)
