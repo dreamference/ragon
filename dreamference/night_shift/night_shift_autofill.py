@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 from collections.abc import Callable
 from datetime import date, timedelta
@@ -90,7 +91,8 @@ MIN_ITEM_CHARS: Final[int] = 12
 DETAIL_CHARS: Final[int] = 400
 
 #: The full suite, the acceptance test of a finding no narrower test names.
-FULL_SUITE: Final[str] = ".venv/bin/python -m pytest tests/ -q"
+FULL_SUITE: Final[str] = "tests/"
+WINDOWS_OS_NAME: Final[str] = "nt"
 
 #: Where the desktop QA writes its report, under the user's state directory.
 QA_DESKTOP_DIR: Final[Path] = Path.home() / ".local/state/dreamference/qa/desktop"
@@ -186,6 +188,17 @@ class NightShiftAutofill:
         """
         return bool(SENSITIVE.search(f"{candidate.key}\n{candidate.title}\n{candidate.detail}"))
 
+    @staticmethod
+    def pytest_command(repo: Path | None, target: str) -> str:
+        """Use the owning checkout's interpreter while running tests in the task worktree."""
+        python = "python" if os.name == WINDOWS_OS_NAME else "python3"
+        if repo is not None:
+            relative = ".venv/Scripts/python.exe" if os.name == WINDOWS_OS_NAME else ".venv/bin/python"
+            interpreter = repo.absolute() / relative
+            if interpreter.is_file():
+                python = interpreter.as_posix()
+        return shlex.join([python, "-m", "pytest", target, "-q"])
+
     @classmethod
     def ci_candidates(
         cls, run: Runner = subprocess.run, repo: Path | None = None
@@ -249,8 +262,8 @@ class NightShiftAutofill:
                     source="ci",
                     title=f"failing CI test {test}",
                     detail=f"CI on main failed {test} (workflow {cls.clean(str(entry.get('workflowName')), 60)}).",
-                    test=f".venv/bin/python -m pytest {test} -q",
-                    acceptance=f"`.venv/bin/python -m pytest {test} -q` passes and the full suite still passes.",
+                    test=cls.pytest_command(repo, test),
+                    acceptance=f"`{cls.pytest_command(repo, test)}` passes and the full suite still passes.",
                 )
                 for test in list(ids)[:HARD_MAX]
             ]
@@ -288,10 +301,10 @@ class NightShiftAutofill:
                     source="qa",
                     title=f"desktop QA check failing: {name}",
                     detail=f"Check '{name}' of the daily desktop QA failed: {cls.clean(str(check.get('detail', '')))}",
-                    test=FULL_SUITE,
+                    test=cls.pytest_command(repo, FULL_SUITE),
                     acceptance=(
                         "a regression test for the finding exists and passes, and "
-                        f"`{FULL_SUITE}` still passes."
+                        f"`{cls.pytest_command(repo, FULL_SUITE)}` still passes."
                     ),
                 )
             )
@@ -335,10 +348,10 @@ class NightShiftAutofill:
                             "(.github/workflows/windows-qa.yml is read-only for you), and fix "
                             "the code or test under dreamference/, tests/ or scripts/."
                         ),
-                        test=FULL_SUITE,
+                        test=cls.pytest_command(repo, FULL_SUITE),
                         acceptance=(
                             "a regression test for the finding exists and passes, and "
-                            f"`{FULL_SUITE}` still passes."
+                            f"`{cls.pytest_command(repo, FULL_SUITE)}` still passes."
                         ),
                     )
                 )
@@ -378,10 +391,10 @@ class NightShiftAutofill:
                             "change that closes it, in the code the spec names, and update the spec line "
                             "(tick the box or drop the TODO) only if the work is complete."
                         ),
-                        test=FULL_SUITE,
+                        test=cls.pytest_command(repo, FULL_SUITE),
                         acceptance=(
                             "a test for the new behaviour exists and passes, and "
-                            f"`{FULL_SUITE}` still passes."
+                            f"`{cls.pytest_command(repo, FULL_SUITE)}` still passes."
                         ),
                     )
                 )

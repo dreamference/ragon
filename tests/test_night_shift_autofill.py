@@ -98,7 +98,8 @@ def test_candidates_come_from_ci_qa_and_specs_in_that_order(tmp_path: Path) -> N
         + NightShiftAutofill.spec_candidates(repo)
     )
     assert [c.source for c in found] == ["ci", "qa", "qa", "spec"]
-    assert found[0].test == ".venv/bin/python -m pytest tests/test_a.py::test_one -q"
+    python = "python" if os.name == "nt" else "python3"
+    assert found[0].test == f"{python} -m pytest tests/test_a.py::test_one -q"
     assert found[1].key.startswith("qa-desktop:") and "\x00" not in found[1].detail
     assert found[2].key == "qa-windows:12"
 
@@ -238,7 +239,8 @@ def test_fill_queues_at_most_five_through_ragon_night_add_and_writes_the_ledger(
     lines = fill_with(monkeypatch, tmp_path, repo, run, 9)
     assert len(run.adds) == 5 and sum(line.startswith("Autofill queued") for line in lines) == 5
     first = run.adds[0]
-    assert first[:5] == ["ragon", "night", "add", "--test", ".venv/bin/python -m pytest tests/ -q"]
+    python = "python" if os.name == "nt" else "python3"
+    assert first[:5] == ["ragon", "night", "add", "--test", f"{python} -m pytest tests/ -q"]
     assert first[-1].startswith("[autofill:spec:X.md:") and "Acceptance test:" in first[-1]
     assert "codex-patches/" in first[-1]
     assert len(json.loads((night / "autofill.json").read_text(encoding="utf-8"))) == 5
@@ -392,9 +394,6 @@ def test_night_shift_autofill_add_task_returns_the_reason_when_the_command_canno
 
 
 @pytest.mark.skipif(os.name == "nt", reason="fixture uses a Unix virtual environment launcher")
-@pytest.mark.xfail(
-    strict=True, reason="bug #6074: generated Python path is absent in linked worktrees"
-)
 def test_generated_pytest_command_runs_from_linked_worktree(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
