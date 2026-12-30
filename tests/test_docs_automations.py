@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 REPO = Path(__file__).resolve().parents[1]
 AGENTS = REPO / "AGENTS.md"
 MKDOCS = REPO / "mkdocs.yml"
@@ -64,7 +62,6 @@ def test_scheduled_tasks_guide_covers_import_edit_permissions_airgap_phone_and_s
         assert required in guide, required
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5670: desktop setup omits the Windows sandbox")
 def test_windows_desktop_automation_instructions_link_to_windows_setup() -> None:
     windows_setup = "../../night-shift/scheduled-tasks.md#on-windows"
     turn_it_on = DESKTOP_GUIDE.read_text(encoding="utf-8").split("## Create an automation", 1)[0]
