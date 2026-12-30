@@ -859,6 +859,19 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "bug #6135: the bot token files are rewritten in place"]
+    fn write_private_replaces_the_file_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("discord.json");
+        write_private(&path, "the old token").unwrap();
+        let before = dir.path().join("before.json");
+        std::fs::hard_link(&path, &before).unwrap();
+        write_private(&path, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&before).unwrap(), "the old token", "the old file was written into");
+    }
+
+    #[test]
     fn every_adapter_that_redeems_a_code_can_be_paired() {
         // The WeChat poller redeems `chat_kind: "wechat"` on an accounts node (wechat_ilink.rs), the
         // others likewise; `ragon pair <kind>` and the primary accept only what KINDS lists.
