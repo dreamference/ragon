@@ -51,6 +51,123 @@ def test_all_checks_pass_and_one_report_is_written(tmp_path: Path) -> None:
     assert "Adapter eval" in (tmp_path / "eval" / "report.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    ("stopped_arm", "stopped_before_first_task"),
+    [
+        pytest.param("base", True, id="base-before-first"),
+        pytest.param("base", False, id="base-after-last"),
+        pytest.param("adapter", True, id="adapter-before-first"),
+        pytest.param("adapter", False, id="adapter-after-last"),
+    ],
+)
+def test_stopped_holdout_cannot_recommend_adapter(
+    tmp_path: Path, stopped_arm: str, stopped_before_first_task: bool
+) -> None:
+    tasks = ["a", "b", "c"]
+
+    def holdout(host: str, arm: str) -> dict[str, Any]:
+        if arm == stopped_arm and stopped_before_first_task:
+            return {"resolved": [], "attempted": [], "stopped": True}
+        result: dict[str, Any] = {"resolved": ["a"] if arm == "base" else tasks, "attempted": tasks}
+        if arm == stopped_arm:
+            result["stopped"] = True
+        return result
+
+    report = _stage(tmp_path, holdout_runner=holdout).execute()
+
+    assert (report["E1"]["status"] == "ran", report["E1"]["gain"], report["make_default"]) == (
+        False,
+        False,
+        False,
+    ), f"a stopped holdout cannot recommend the adapter: {report['E1']}"
+    assert report["E4"]["passed"] and report["E5"]["passed"]
+    assert report["E1"]["warnings"] == [
+        f"E1: incomplete, stopped early ({stopped_arm}): not made the default"
+    ]
+
+
+@pytest.mark.parametrize("base_attempted", [["a"], ["a", "x", "y"]], ids=["fewer", "others"])
+def test_arms_that_attempted_different_tasks_cannot_recommend_the_adapter(
+    tmp_path: Path, base_attempted: list[str]
+) -> None:
+    def holdout(host: str, arm: str) -> dict[str, Any]:
+        if arm == "base":
+            return {"resolved": ["a"], "attempted": base_attempted}
+        return {"resolved": ["a", "b", "c"], "attempted": ["a", "b", "c"]}
+
+    report = _stage(tmp_path, holdout_runner=holdout).execute()
+
+    assert not report["E1"]["gain"] and not report["make_default"]
+    assert report["E1"]["status"] == "incomplete"
+    assert report["passed"], "E4 and E5 are reported on their own"
+    assert "attempted different tasks" in (tmp_path / "eval" / "report.md").read_text(
+        encoding="utf-8"
+    )
+
+
+def _arms(base: dict[str, Any], adapter: dict[str, Any]) -> Any:
+    return lambda host, label: base if label == "base" else adapter
+
+
+@pytest.mark.parametrize(
+    ("base_attempted", "adapter_attempted", "wins", "arm"),
+    [
+        pytest.param(["a", "b"], ["a", "a", "b"], ["a", "a"], "adapter", id="one-win-twice"),
+        pytest.param(["a", "b"], ["a", "a", "b"], ["a", "b"], "adapter", id="adapter-two-wins"),
+        pytest.param(["a", "a", "b"], ["a", "b"], ["a", "b"], "base", id="base-two-wins"),
+    ],
+)
+def test_a_task_attempted_twice_makes_the_comparison_incomplete(
+    tmp_path: Path,
+    base_attempted: list[str],
+    adapter_attempted: list[str],
+    wins: list[str],
+    arm: str,
+) -> None:
+    runner = _arms(
+        {"resolved": [], "attempted": base_attempted},
+        {"resolved": wins, "attempted": adapter_attempted},
+    )
+
+    report = _stage(tmp_path, holdout_runner=runner).execute()
+
+    assert report["E1"]["status"] == "incomplete"
+    assert not report["E1"]["gain"] and not report["make_default"]
+    assert report["E1"]["warnings"] == [
+        f"E1: incomplete, a task was attempted more than once ({arm}): not made the default"
+    ]
+
+
+@pytest.mark.parametrize(
+    "resolved", [["a", "a"], ["a", "x"]], ids=["the-same-task-twice", "a-task-not-attempted"]
+)
+def test_a_win_counts_once_and_only_for_an_attempted_task(
+    tmp_path: Path, resolved: list[str]
+) -> None:
+    runner = _arms(
+        {"resolved": [], "attempted": ["a", "b"]},
+        {"resolved": resolved, "attempted": ["a", "b"]},
+    )
+
+    report = _stage(tmp_path, holdout_runner=runner).execute()
+
+    assert report["E1"]["status"] == "ran"
+    assert (report["E1"]["adapter_resolved"], report["E1"]["difference"]) == (1, 1)
+    assert not report["E1"]["gain"] and not report["make_default"]
+
+
+def test_the_order_of_the_attempted_tasks_does_not_matter(tmp_path: Path) -> None:
+    runner = _arms(
+        {"resolved": [], "attempted": ["a", "b"]},
+        {"resolved": ["b", "a"], "attempted": ["b", "a"]},
+    )
+
+    report = _stage(tmp_path, holdout_runner=runner).execute()
+
+    assert report["E1"]["status"] == "ran"
+    assert report["E1"]["gain"] and report["make_default"]
+
+
 def test_speed_warns_above_five_percent_and_refuses_nothing(tmp_path: Path) -> None:
     report = _stage(tmp_path).execute()
     assert report["E3"]["loss_pct"]["adapter"] == 2.0
@@ -74,6 +191,57 @@ def test_control_slice_loses_at_most_one(tmp_path: Path) -> None:
     report = _stage(tmp_path, control_runner=control).execute()
     assert report["E2"]["lost"] == ["y", "z"] and report["E2"]["regressed"]
     assert not report["make_default"]
+
+
+@pytest.mark.parametrize(
+    ("base", "adapter", "reason"),
+    [
+        pytest.param(
+            {"resolved": [], "attempted": [], "stopped": True},
+            {"resolved": ["x", "y"], "attempted": ["x", "y"]},
+            "stopped early (base)",
+            id="base-stopped",
+        ),
+        pytest.param(
+            {"resolved": ["x"], "attempted": ["x", "y"]},
+            {"resolved": ["x"], "attempted": ["x", "y"], "stopped": True},
+            "stopped early (adapter)",
+            id="adapter-stopped",
+        ),
+        pytest.param(
+            {"resolved": ["x"], "attempted": ["x"]},
+            {"resolved": ["x"], "attempted": ["x", "y"]},
+            "the base and the adapter attempted different tasks",
+            id="other-tasks",
+        ),
+        pytest.param(
+            {"resolved": ["x"], "attempted": ["x", "x"]},
+            {"resolved": ["x"], "attempted": ["x"]},
+            "a task was attempted more than once (base)",
+            id="a-task-twice",
+        ),
+    ],
+)
+def test_an_incomplete_control_slice_cannot_recommend_the_adapter(
+    tmp_path: Path, base: dict[str, Any], adapter: dict[str, Any], reason: str
+) -> None:
+    def control(host: str) -> dict[str, Any]:
+        return base if host == "http://base" else adapter
+
+    report = _stage(tmp_path, control_runner=control).execute()
+
+    assert report["E1"]["gain"] and not report["make_default"]
+    assert report["E2"]["status"] == "incomplete"
+    assert f"E2: incomplete, {reason}: not made the default" in report["warnings"]
+    assert report["passed"], "E4 and E5 are reported on their own"
+
+
+def test_a_complete_control_slice_leaves_the_recommendation(tmp_path: Path) -> None:
+    report = _stage(
+        tmp_path, control_runner=lambda host: {"resolved": ["x"], "attempted": ["x", "y"]}
+    ).execute()
+
+    assert report["E2"]["status"] == "ran" and report["make_default"]
 
 
 def test_exactness_failure_fails_the_stage(tmp_path: Path) -> None:

@@ -42,6 +42,10 @@ GENERATION_PATHS: Final[tuple[str, ...]] = (
 )
 MODELS_PATH: Final[str] = "/v1/models"
 ENGINE_TIMEOUT_S: Final[float] = 120.0
+# To learn whether the engine holds an adapter, the wait for another one's load included. The answer
+# is a short list over loopback, so an engine that needs longer is stuck; a person waits this once.
+INVENTORY_TIMEOUT_S: Final[float] = 10.0
+NO_INVENTORY: Final[str] = "the engine did not say in time which adapters it holds"
 CHUNK: Final[int] = 1 << 20
 HTTP_OK: Final[int] = 200
 LORA_PATH_FIELD: Final[str] = "lora_path"
@@ -49,7 +53,7 @@ FRAMING_LENGTH: Final[str] = "length"
 FRAMING_CHUNKED: Final[str] = "chunked"
 CRLF: Final[bytes] = b"\r\n"
 ADAPTER_FIELDS: Final[tuple[str, ...]] = ("version", "display_name", "description", "trust")
-CHUNKED: Final[bytes] = b"transfer-encoding: chunked"
+CHUNKED: Final[bytes] = b"chunked"
 
 
 class ModelGateAdapters:
@@ -64,9 +68,9 @@ class ModelGateAdapters:
         """
         self.state_dir = state_dir
         self.upstream = upstream
+        # What the engine held when it was last asked, least recently used first: the order alone is
+        # the gate's own. The engine can restart without the gate, so no request relies on this.
         self.loaded: OrderedDict[str, bool] = OrderedDict()
-        self.synced = False
-        self.locks: dict[str, asyncio.Lock] = {}
         # One load at a time: a load makes room against the count of what is loaded, and two
         # concurrent loads would each count without the other and leave the engine over its limit.
         self.load_lock = asyncio.Lock()
@@ -165,6 +169,8 @@ class ModelGateAdapters:
     async def ensure_loaded(self, name: str, listing: dict[str, object]) -> str | None:
         """Loads an adapter into the engine if it is not loaded, once under concurrent requests.
 
+        The engine is asked every time: one that restarted holds only what it was started with.
+
         Args:
             name: An adapter of the list.
             listing: `listing()`'s answer.
@@ -172,45 +178,76 @@ class ModelGateAdapters:
         Returns:
             str | None: None when it is loaded; otherwise why it could not be.
         """
-        lock = self.locks.setdefault(name, asyncio.Lock())
-        async with lock:
-            # A loaded adapter does not wait behind another adapter's load.
-            if self.synced and name in self.loaded:
-                self.loaded.move_to_end(name)
-                return None
-            async with self.load_lock:
-                if not self.synced:
-                    await self.sync(listing)
-                if name in self.loaded:
+        deadline = asyncio.get_running_loop().time() + INVENTORY_TIMEOUT_S
+        try:
+            async with asyncio.timeout_at(deadline):
+                # A loaded adapter does not wait behind another adapter's load. `loaded` is read
+                # after the answer: a load that made room meanwhile took the name out, and the
+                # answer is then old.
+                held = await self.held(listing) if name in self.loaded else []
+                if held is None:
+                    return NO_INVENTORY
+                if name in held and name in self.loaded:
                     self.loaded.move_to_end(name)
                     return None
-                adapters = listing["adapters"]
-                entry = adapters[name] if isinstance(adapters, dict) else {}
-                problem = await asyncio.to_thread(self.files_problem, entry)
-                if problem:
-                    return problem
-                await self.make_room(int(str(listing.get("max_loaded") or 8)))
-                # ragon-serve takes the adapter's name in its library; SGLang the path.
-                status, body = await self.engine_call(
-                    "POST",
-                    "/load_lora_adapter",
-                    {
-                        "lora_name": name,
-                        "lora_path": entry.get(LIBRARY_NAME_FIELD) or entry["path"],
-                    },
-                )
-                if status != HTTP_OK or not self.load_succeeded(body):
-                    shown = body[:300].decode("utf-8", "replace") or "no answer"
-                    return f"the engine did not load {name}: {shown}"
-                self.loaded[name] = True
-                return None
+                await self.load_lock.acquire()
+        except TimeoutError:
+            return NO_INVENTORY
+        try:
+            return await self.load(name, listing, deadline)
+        finally:
+            self.load_lock.release()
 
-    @classmethod
-    def load_succeeded(cls, body: bytes) -> bool:
-        """Whether an engine's 200 answer to a load says it worked (a body with `success: false` does not).
+    async def load(self, name: str, listing: dict[str, object], deadline: float) -> str | None:
+        """Loads an adapter that the engine does not hold; the caller has the load lock.
 
         Args:
-            body: The load answer's body.
+            name: An adapter of the list.
+            listing: `listing()`'s answer.
+            deadline: When the engine must have said what it holds, in the loop's time.
+
+        Returns:
+            str | None: None when it is loaded; otherwise why it could not be.
+        """
+        try:
+            async with asyncio.timeout_at(deadline):
+                known = await self.sync(listing)
+        except TimeoutError:
+            known = False
+        if not known:
+            return NO_INVENTORY
+        await self.unload_unlisted(listing)
+        if name in self.loaded:
+            self.loaded.move_to_end(name)
+            return None
+        adapters = listing["adapters"]
+        entry = adapters[name] if isinstance(adapters, dict) else {}
+        problem = await asyncio.to_thread(self.files_problem, entry)
+        if problem:
+            return problem
+        if not await self.make_room(int(str(listing.get("max_loaded") or 8))):
+            return "the engine did not unload another adapter to make room for it"
+        # ragon-serve takes the adapter's name in its library; SGLang the path.
+        status, body = await self.engine_call(
+            "POST",
+            "/load_lora_adapter",
+            {
+                "lora_name": name,
+                "lora_path": entry.get(LIBRARY_NAME_FIELD) or entry["path"],
+            },
+        )
+        if status != HTTP_OK or not self.succeeded(body):
+            shown = body[:300].decode("utf-8", "replace") or "no answer"
+            return f"the engine did not load {name}: {shown}"
+        self.loaded[name] = True
+        return None
+
+    @classmethod
+    def succeeded(cls, body: bytes) -> bool:
+        """Whether an engine's 200 answer to a load or unload says it worked (`success: false` does not).
+
+        Args:
+            body: The answer's body.
 
         Returns:
             bool: False only when the body is JSON that reports a failure.
@@ -233,37 +270,77 @@ class ModelGateAdapters:
         """
         return ADAPTER_SEPARATOR if listing.get(ENGINE_FIELD) == ENGINE_RAGON else ENGINE_SEPARATOR
 
-    async def sync(self, listing: dict[str, object]) -> None:
-        """Learns which adapters the engine holds (those given at its start), and unloads removed ones.
+    async def held(self, listing: dict[str, object]) -> list[str] | None:
+        """Asks the engine which adapters it holds.
+
+        Args:
+            listing: `listing()`'s answer.
+
+        Returns:
+            list[str] | None: Their names, or None when the engine did not answer or its answer is
+            no list of models.
+        """
+        status, body = await self.engine_call("GET", MODELS_PATH, None)
+        return self.engine_adapters(body, self.separator(listing)) if status == HTTP_OK else None
+
+    async def sync(self, listing: dict[str, object]) -> bool:
+        """Makes `loaded` what the engine holds, in the order of use.
+
+        Args:
+            listing: `listing()`'s answer.
+
+        Returns:
+            bool: False when the engine did not answer; `loaded` is then as it was.
+        """
+        held = await self.held(listing)
+        if held is None:
+            return False
+        used = [name for name in self.loaded if name in held]
+        self.loaded = OrderedDict.fromkeys([*used, *held], True)
+        return True
+
+    async def unload_unlisted(self, listing: dict[str, object]) -> None:
+        """Unloads the adapters that are no longer on the list.
 
         Args:
             listing: `listing()`'s answer.
         """
-        status, body = await self.engine_call("GET", MODELS_PATH, None)
-        if status != HTTP_OK:
-            return
         adapters = listing.get("adapters")
-        for name in self.engine_adapters(body, self.separator(listing)):
-            if isinstance(adapters, dict) and name in adapters:
-                self.loaded[name] = True
-            else:
-                await self.engine_call("POST", "/unload_lora_adapter", {"lora_name": name})
-        self.synced = True
+        for name in list(self.loaded):
+            if not isinstance(adapters, dict) or name not in adapters:
+                await self.unload(name)
 
-    async def make_room(self, limit: int) -> None:
+    async def make_room(self, limit: int) -> bool:
         """Unloads the least recently used adapters until one more fits.
 
         Args:
             limit: The most the engine holds at once.
+
+        Returns:
+            bool: False when the engine refused to unload one, so that there is no room.
         """
         while len(self.loaded) >= max(1, limit):
-            oldest, _ = self.loaded.popitem(last=False)
-            status, _ = await self.engine_call(
-                "POST", "/unload_lora_adapter", {"lora_name": oldest}
-            )
-            if status != HTTP_OK:
-                # The engine may still hold it: the next request asks the engine what it holds.
-                self.synced = False
+            if not await self.unload(next(iter(self.loaded))):
+                return False
+        return True
+
+    async def unload(self, name: str) -> bool:
+        """Unloads one adapter; its place is free only when the engine says so.
+
+        Args:
+            name: An adapter of `loaded`.
+
+        Returns:
+            bool: False when the engine did not unload it. It then counts as the most recently used,
+            so that the next load tries another one.
+        """
+        # Out before the question: a request for it must not take it for loaded meanwhile.
+        del self.loaded[name]
+        status, body = await self.engine_call("POST", "/unload_lora_adapter", {"lora_name": name})
+        if status == HTTP_OK and self.succeeded(body):
+            return True
+        self.loaded[name] = True
+        return False
 
     @classmethod
     def files_problem(cls, entry: object) -> str | None:
@@ -306,29 +383,39 @@ class ModelGateAdapters:
     # -- /v1/models ----------------------------------------------------------------------------
 
     @classmethod
-    def engine_adapters(cls, body: bytes, separator: str = ENGINE_SEPARATOR) -> list[str]:
+    def engine_adapters(cls, body: bytes, separator: str = ENGINE_SEPARATOR) -> list[str] | None:
         """The adapter names the engine's own `/v1/models` lists.
+
+        An answer that cannot be read says nothing about what the engine holds: it is never taken
+        for an engine without adapters.
 
         Args:
             body: Its JSON body.
             separator: The engine's: ragon-serve lists `<base>+<name>`, SGLang the bare name.
 
         Returns:
-            list[str]: Names of the entries that have a parent.
+            list[str] | None: Names of the entries that are adapters; None when the body is no JSON,
+            has no `data` list, or an entry has no usable id or parent.
         """
         try:
-            data = json.loads(body).get("data")
-        except (ValueError, AttributeError):
-            return []
+            record = json.loads(body)
+        except (ValueError, RecursionError):
+            return None
+        data = record.get("data") if isinstance(record, dict) else None
+        if not isinstance(data, list):
+            return None
         names = []
-        for entry in data or []:
-            if not isinstance(entry, dict):
-                continue
-            ident = str(entry.get("id"))
+        for entry in data:
+            ident = entry.get("id") if isinstance(entry, dict) else None
+            if not isinstance(ident, str) or not isinstance(entry.get("parent"), str | None):
+                return None
             if separator == ADAPTER_SEPARATOR and separator in ident:
-                names.append(ident.partition(separator)[2])
-            elif entry.get("parent"):
-                names.append(ident)
+                ident = ident.partition(separator)[2]
+            elif ident and not entry.get("parent"):
+                continue
+            if not ident:
+                return None
+            names.append(ident)
         return names
 
     @classmethod
@@ -346,11 +433,12 @@ class ModelGateAdapters:
             record = json.loads(body)
         except ValueError:
             record = None
-        if not isinstance(record, dict):
+        listed = record.get("data") if isinstance(record, dict) else None
+        if not isinstance(record, dict) or not isinstance(listed, list):
             return {"object": "list", "data": []}
         data = [
             entry
-            for entry in record.get("data") or []
+            for entry in listed
             if isinstance(entry, dict)
             and not entry.get("parent")
             and ADAPTER_SEPARATOR not in str(entry.get("id"))
@@ -503,37 +591,53 @@ class ModelGateAdapters:
             answer: The bytes the engine sent before closing.
 
         Returns:
-            tuple[int, bytes]: The status and the body, de-chunked.
+            tuple[int, bytes]: The status and the body, de-chunked; `(0, b"")`, no answer, when the
+            engine closed before the end that its framing declares. A 200 cut off in its body can be
+            a refusal.
         """
-        head, _, body = answer.partition(b"\r\n\r\n")
-        parts = head.split(b"\r\n", 1)[0].split(b" ")
-        status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
-        if CHUNKED in head.lower():
-            body = cls.dechunk(body)
-        return status, body
+        head, ended, body = answer.partition(CRLF * 2)
+        first, *lines = head.split(CRLF)
+        parts = first.split(b" ")
+        if not ended or len(parts) <= 1 or not parts[1].isdigit():
+            return 0, b""
+        fields = {
+            name.strip().lower(): value.strip().lower()
+            for name, _, value in (line.partition(b":") for line in lines)
+        }
+        length = fields.get(b"content-length")
+        whole: bytes | None = body
+        if CHUNKED in fields.get(b"transfer-encoding", b""):
+            whole = cls.dechunk(body)
+        elif length is not None:
+            size = int(length) if length.isdigit() else len(body) + 1
+            whole = body[:size] if size <= len(body) else None
+        return (0, b"") if whole is None else (int(parts[1]), whole)
 
     @classmethod
-    def dechunk(cls, body: bytes) -> bytes:
+    def dechunk(cls, body: bytes) -> bytes | None:
         """Joins a chunked body's chunks.
 
         Args:
             body: The chunked body.
 
         Returns:
-            bytes: Its data.
+            bytes | None: Its data, or None when it does not reach its last chunk and the empty line
+            after it.
         """
         out = bytearray()
-        while body:
-            size_line, _, rest = body.partition(b"\r\n")
+        while True:
+            line, _, rest = body.partition(CRLF)
             try:
-                size = int(size_line.split(b";", 1)[0].strip() or b"0", 16)
+                size = int(line.split(b";", 1)[0], 16)
             except ValueError:
-                break
+                return None
             if size == 0:
-                break
+                # Trailer lines may stand between the last chunk and the empty line.
+                return bytes(out) if CRLF * 2 in CRLF + rest else None
+            if size < 0 or rest[size : size + 2] != CRLF:
+                return None
             out += rest[:size]
             body = rest[size + 2 :]
-        return bytes(out)
 
     # -- the rewrites --------------------------------------------------------------------------
 

@@ -3,7 +3,8 @@
 Five checks compare the served base with the base plus the adapter, on the same node:
 
 - E1: the hold-out tasks' resolve rate, with the generate stage's own runner and grading, so the
-  train and eval numbers cannot drift apart. "Gain" is at least two more tasks resolved.
+  train and eval numbers cannot drift apart. "Gain" is at least two more tasks resolved, when both
+  arms attempted the same tasks to the end; otherwise the comparison is incomplete.
 - E2: the Python control slice, when its images are present, else skipped with a note; at most one
   task lost.
 - E3: single-stream decode speed (`scripts/decode_speed.py`), with the adapter's own drafter and
@@ -16,6 +17,7 @@ agent call goes through a method that a test replaces.
 """
 
 import json
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -30,15 +32,27 @@ REPORT_JSON: Final[str] = "report.json"
 REPORT_MD: Final[str] = "report.md"
 EVAL_DIR: Final[str] = "eval"
 GAIN_MIN: Final[int] = 2
+EVAL_ATTEMPTS: Final[int] = 2
 CONTROL_LOSS_MAX: Final[int] = 1
 SPEED_LOSS_WARN_PCT: Final[float] = 5.0
 CONFIG_FILE: Final[str] = "train-config.json"
 SKIPPED: Final[str] = "skipped"
+INCOMPLETE: Final[str] = "incomplete"
 BASE: Final[str] = "base"
 ADAPTER: Final[str] = "adapter"
 HOLDOUT: Final[str] = "holdout"
 BASE_DRAFTER: Final[str] = "adapter_base_drafter"
 WARNINGS: Final[str] = "warnings"
+# The options of `adapter train` that a run's train-config.json keeps.
+RUN_OPTIONS: Final[tuple[str, ...]] = (
+    "repo",
+    "test_cmd",
+    "language",
+    "trainer",
+    "budget_hours",
+    "rank",
+    "epochs",
+)
 # The hosts a run's train-config.json names under `eval_hosts`.
 HOST_KEYS: Final[tuple[str, ...]] = (
     "base",
@@ -79,7 +93,8 @@ class AdapterTrainEval:
             hosts: Server URLs by role: `base`, `adapter`, and optionally `adapter_speculation_off`
                 and `adapter_base_drafter`.
             holdout_runner: `(host, label) -> {"resolved": [task ids], "attempted": [task ids]}`,
-                the generate stage's runner and grading over the hold-out tasks; required for E1.
+                with `"stopped": True` when it ended early; the generate stage's runner and grading
+                over the hold-out tasks; required for E1.
             control_runner: `(host) -> {"resolved": [...], "attempted": [...]}` over the Python
                 control slice; None skips E2 with a note.
             speed_runner: `(host) -> tokens per second`; `scripts/decode_speed.py` by default.
@@ -128,7 +143,36 @@ class AdapterTrainEval:
         stage = cls(Path(run.directory), hosts, holdout_runner=runner)
         report = stage.execute()
         print(f"✅ Eval report: {stage.report_path(REPORT_MD)}")  # noqa: T201
+        incomplete = [
+            report[key] for key in ("E1", "E2") if report.get(key, {}).get("status") == INCOMPLETE
+        ]
+        for entry in incomplete:
+            print(f"⚠️ {entry[WARNINGS][0]}")  # noqa: T201
+        if incomplete:
+            command = cls.rerun_command(Path(run.directory).name, config)
+            print(f"💡 Run the evaluation again: {command}")  # noqa: T201
         return 0 if report["passed"] else 1
+
+    @classmethod
+    def rerun_command(cls, name: str, config: dict[str, Any]) -> str:
+        """The command that runs a run's eval stage again.
+
+        Every option is named: the command writes the run's options anew, so one left out would go
+        back to its default.
+
+        Args:
+            name: The run's name.
+            config: The run's `train-config.json`.
+
+        Returns:
+            str: The command, quoted for a shell.
+        """
+        options = [
+            f"--{key.replace('_', '-')}={config[key]}"
+            for key in RUN_OPTIONS
+            if config.get(key) is not None
+        ]
+        return shlex.join(["ragon-admin", "adapter", "train", name, *options, "--stage", "eval"])
 
     @classmethod
     def generate_holdout_runner(
@@ -159,7 +203,7 @@ class AdapterTrainEval:
                 holdout,
                 host,
                 test_cmd=config.get("test_cmd"),
-                attempts=int(config.get("eval_attempts", 2)),
+                attempts=EVAL_ATTEMPTS,
             )
             return cls.grade_holdout(stage)
 
@@ -176,7 +220,7 @@ class AdapterTrainEval:
             stage: An `AdapterTrainGenerate` built with the hold-out tasks.
 
         Returns:
-            dict[str, Any]: `resolved` and `attempted` task ids.
+            dict[str, Any]: `resolved` and `attempted` task ids, and `stopped` when it ended early.
         """
         stage.prepare_clone()
         if not stage.detect_all():
@@ -219,8 +263,10 @@ class AdapterTrainEval:
         report["warnings"] = [
             w for key in ("E1", "E2", "E3") for w in report[key].get(WARNINGS, [])
         ]
-        report["make_default"] = bool(report["E1"].get("gain")) and not report["E2"].get(
-            "regressed"
+        report["make_default"] = (
+            bool(report["E1"].get("gain"))
+            and not report["E2"].get("regressed")
+            and report["E2"]["status"] != INCOMPLETE
         )
         report["passed"] = bool(report["E4"]["passed"] and report["E5"]["passed"])
         directory = self.out_dir / EVAL_DIR
@@ -242,11 +288,48 @@ class AdapterTrainEval:
         """
         return self.out_dir / EVAL_DIR / name
 
+    @classmethod
+    def incomplete_reason(cls, base: dict[str, Any], adapter: dict[str, Any]) -> str | None:
+        """Why two arms cannot be compared: both must attempt the same tasks to the end, once each.
+
+        Args:
+            base: The base's `resolved` and `attempted` task ids, and `stopped`.
+            adapter: The adapter's.
+
+        Returns:
+            str | None: The reason, or None when the comparison is complete.
+        """
+        arms = ((BASE, base), (ADAPTER, adapter))
+        stopped = [name for name, arm in arms if arm.get("stopped")]
+        if stopped:
+            return f"stopped early ({', '.join(stopped)})"
+        repeated = [
+            name for name, arm in arms if len(set(arm["attempted"])) < len(arm["attempted"])
+        ]
+        if repeated:
+            return f"a task was attempted more than once ({', '.join(repeated)})"
+        if set(base["attempted"]) != set(adapter["attempted"]):
+            return "the base and the adapter attempted different tasks"
+        return None
+
+    @classmethod
+    def wins(cls, arm: dict[str, Any]) -> set[str]:
+        """The tasks an arm resolved, each counted once and only when it was attempted.
+
+        Args:
+            arm: Its `resolved` and `attempted` task ids.
+
+        Returns:
+            set[str]: The task ids.
+        """
+        return set(arm["resolved"]) & set(arm["attempted"])
+
     def check_holdout(self) -> dict[str, Any]:
         """E1: the hold-out resolve rate, base against adapter.
 
         Returns:
-            dict[str, Any]: Both resolved lists, the counts and `gain` (at least two more).
+            dict[str, Any]: The counts and `gain` (at least two more); `incomplete` and no gain when
+            the arms cannot be compared (`incomplete_reason`).
         """
         if self.holdout_runner is None:
             return {
@@ -256,17 +339,21 @@ class AdapterTrainEval:
             }
         base = self.holdout_runner(self.hosts[BASE], BASE)
         adapter = self.holdout_runner(self.hosts[ADAPTER], ADAPTER)
-        difference = len(adapter["resolved"]) - len(base["resolved"])
+        reason = self.incomplete_reason(base, adapter)
+        base_wins, adapter_wins = self.wins(base), self.wins(adapter)
+        difference = len(adapter_wins) - len(base_wins)
         entry: dict[str, Any] = {
-            "status": "ran",
-            "base_resolved": len(base["resolved"]),
-            "adapter_resolved": len(adapter["resolved"]),
-            "attempted": len(base["attempted"]),
+            "status": INCOMPLETE if reason else "ran",
+            "base_resolved": len(base_wins),
+            "adapter_resolved": len(adapter_wins),
+            "attempted": len(set(base["attempted"])),
             "difference": difference,
-            "gain": difference >= GAIN_MIN,
+            "gain": reason is None and difference >= GAIN_MIN,
             "warnings": [],
         }
-        if not entry["gain"]:
+        if reason:
+            entry["warnings"].append(f"E1: incomplete, {reason}: not made the default")
+        elif not entry["gain"]:
             entry["warnings"].append(
                 f"E1: no gain ({difference:+d}, {GAIN_MIN} needed): not made the default"
             )
@@ -276,7 +363,8 @@ class AdapterTrainEval:
         """E2: the Python control slice; at most one task lost.
 
         Returns:
-            dict[str, Any]: The counts and `regressed`, or a skipped note.
+            dict[str, Any]: The counts and `regressed`; `incomplete` when the arms cannot be compared
+            (`incomplete_reason`); or a skipped note.
         """
         if self.control_runner is None:
             return {
@@ -286,15 +374,19 @@ class AdapterTrainEval:
             }
         base = self.control_runner(self.hosts[BASE])
         adapter = self.control_runner(self.hosts[ADAPTER])
-        lost = sorted(set(base["resolved"]) - set(adapter["resolved"]))
+        reason = self.incomplete_reason(base, adapter)
+        base_wins, adapter_wins = self.wins(base), self.wins(adapter)
+        lost = sorted(base_wins - adapter_wins)
         entry: dict[str, Any] = {
-            "status": "ran",
-            "base_resolved": len(base["resolved"]),
-            "adapter_resolved": len(adapter["resolved"]),
+            "status": INCOMPLETE if reason else "ran",
+            "base_resolved": len(base_wins),
+            "adapter_resolved": len(adapter_wins),
             "lost": lost,
             "regressed": len(lost) > CONTROL_LOSS_MAX,
             "warnings": [],
         }
+        if reason:
+            entry["warnings"].append(f"E2: incomplete, {reason}: not made the default")
         if entry["regressed"]:
             entry["warnings"].append(
                 f"E2: {len(lost)} control tasks lost, at most {CONTROL_LOSS_MAX}"

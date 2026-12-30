@@ -16,6 +16,7 @@ STAGES: Final[tuple[str, ...]] = ("data", "generate", "train", "eval", "install"
 RUN_NAME: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 STATE_FILE: Final[str] = "state.json"
 CONFIG_FILE: Final[str] = "train-config.json"
+EVAL_HOSTS: Final[str] = "eval_hosts"
 # stage: (module, class, the lane that brings it). A stage class has `run(run: AdapterTrainRun)
 # -> int`; the data stage is in this package already.
 STAGE_CLASSES: Final[dict[str, tuple[str, str, str]]] = {
@@ -149,12 +150,20 @@ class AdapterTrainRun:
         return config
 
     def write_config(self, config: dict[str, Any]) -> None:
-        """Keep the recipe the run was started with.
+        """Keep the recipe the run was started with, and the `eval_hosts` of the file before it.
+
+        They are written there by hand, as no option of the command names them. Every other key of
+        an older file is dropped: it would silently change the run.
 
         Args:
             config: The hyperparameters and options.
         """
-        self._write(CONFIG_FILE, config)
+        try:
+            old = json.loads((self.directory / CONFIG_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = None
+        hosts = old.get(EVAL_HOSTS) if isinstance(old, dict) else None
+        self._write(CONFIG_FILE, {**({EVAL_HOSTS: hosts} if hosts else {}), **config})
 
     def next_stage(self) -> str | None:
         """The first stage not done.
