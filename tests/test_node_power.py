@@ -5,7 +5,9 @@ pairing through `NodePairing.run`/`find`, both replaced.
 """
 
 import json
+import signal
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -314,3 +316,48 @@ def test_the_command_line_flags_set_the_cut_the_wait_and_the_force(
         assert code == 0
         assert clock.slept == [7] + [10] * 3
         assert "house-1 answers again" in out
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6286: an interrupted wait leaves the plug off")
+def test_an_interrupted_wait_still_switches_the_plug_on(monkeypatch):
+    _, plug = _paired(monkeypatch, lambda name: False)
+
+    def interrupted(seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(node_power_cycle.time, "sleep", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        NodePowerCycle._cut_and_restore("house-1", "p1", "house-2", 60)
+    assert plug.on
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="POSIX signals")
+@pytest.mark.xfail(strict=True, reason="bug #6286: a dropped session leaves the plug off")
+@pytest.mark.parametrize("name", ["SIGHUP", "SIGTERM"])
+def test_a_dropped_session_during_the_wait_still_switches_the_plug_on(tmp_path, name):
+    # In a child: without the fix the signal ends the process.
+    code = """
+import os, signal, sys, time
+from pathlib import Path
+from dreamference.node import NodePowerCycle, node_power_cycle
+
+log = Path(sys.argv[1])
+
+def plug(cls, node, plug, via, action):
+    with log.open("a") as handle:
+        handle.write(action + "\\n")
+    return {"on": action != "off"}
+
+NodePowerCycle._plug = classmethod(plug)
+node_power_cycle.time.sleep = lambda seconds: os.kill(os.getpid(), getattr(signal, sys.argv[2]))
+NodePowerCycle._cut_and_restore("house-1", "p1", None, 60)
+"""
+    log = tmp_path / "plug.log"
+    subprocess.run([sys.executable, "-c", code, str(log), name], check=False, timeout=60)
+    assert log.read_text().split() == ["status", "off", "on"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6286: a node can be set to cut its own plug")
+def test_a_node_cannot_be_the_way_to_its_own_plug():
+    refused = NodePowerSettings.set_node("house-1", "p1", "house-1")
+    assert refused and "house-1" not in NodePowerSettings.load()["nodes"]
