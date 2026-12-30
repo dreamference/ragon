@@ -262,7 +262,7 @@ impl ServerCertVerifier for OnePrimary {
             let pinned = signed_under(&anchor.roots);
             if pinned.is_err() {
                 if !self.system {
-                    return pinned;
+                    return pinned.map(|()| false);
                 }
                 signed_under(system_roots())?;
             }
@@ -270,7 +270,8 @@ impl ServerCertVerifier for OnePrimary {
             if role || (pinned.is_ok() && !anchor.given) {
                 check(end_entity, anchor.node.as_deref(), anchor.at_door).map_err(rustls::Error::General)?;
             }
-            Ok(())
+            // Under its own pinned authority the certificate has just been held against the id of that machine.
+            Ok(pinned.is_ok() && anchor.node.is_some() && (role || !anchor.given))
         };
         let mut passed = Err(rustls::Error::General("no authority".into()));
         for (index, anchor) in self.anchors.iter().enumerate() {
@@ -283,8 +284,9 @@ impl ServerCertVerifier for OnePrimary {
                 break;
             }
         }
-        passed?;
-        if !self.any_name {
+        let identified = passed?;
+        // An address is only the route, and no certificate names one: there the identity alone counts.
+        if !self.any_name && !(identified && matches!(server_name, ServerName::IpAddress(_))) {
             rustls::client::verify_server_name(&leaf, server_name)?;
         }
         Ok(ServerCertVerified::assertion())
@@ -391,6 +393,30 @@ mod tests {
         assert!(takes(&with, &vouched, "example.com") && !takes(&without, &vouched, "example.com"));
         assert!(same_host(&ServerName::try_from("127.0.0.1").unwrap(), &ServerName::try_from("::ffff:127.0.0.1").unwrap()));
         assert!(trust.config_at("[2001:db8::1]", Vec::new(), false).is_ok() && trust.config_at("no name", Vec::new(), false).is_err());
+    }
+
+    /// Bug #5935: no certificate names an address, so there the machine has to prove who it is.
+    #[test]
+    fn at_an_address_the_identity_counts_and_nothing_less() {
+        let (cluster, by_cluster) = authority();
+        let (_, by_stranger) = authority();
+        let trust = |node: Option<&str>| Trust { pem: cluster.clone().into(), node: node.map(str::to_string), at_door: false, system: false, any_name: false };
+        let takes = |verifier: &OnePrimary, shown: &CertificateDer<'static>, name: &'static str| verifier.verify_server_cert(shown, &[], &ServerName::try_from(name).unwrap(), &[], UnixTime::now()).is_ok();
+        let named = |id: &str| [format!("{id}.node.ragon.internal"), "ragon.local".to_string()];
+        let signed = |role, id: &str| by_cluster(role, &named(id).each_ref().map(String::as_str));
+        let primary = signed(Some(PRIMARY_ORGANIZATION), "one");
+        let one = trust(Some("one")).verifier().unwrap();
+        for address in ["192.0.2.1", "2001:db8::1"] {
+            assert!(takes(&one, &primary, address), "{address}");
+            assert!(!takes(&one, &signed(Some(PRIMARY_ORGANIZATION), "two"), address), "another primary of the cluster");
+            assert!(!takes(&one, &signed(Some("ragon-node"), "one"), address), "a member of the cluster");
+            assert!(!takes(&one, &by_stranger(Some(PRIMARY_ORGANIZATION), &["one.node.ragon.internal"]), address), "another authority");
+            assert!(!takes(&trust(None).verifier().unwrap(), &primary, address), "nobody said which machine is meant");
+            // A given authority may be anybody's: without a role its certificate is only a name.
+            let given = verifier(&[Given { pem: cluster.clone().into(), node: Some("one".into()) }]).unwrap();
+            assert!(takes(&given, &primary, address) && !takes(&given, &signed(None, "one"), address));
+        }
+        assert!(!takes(&one, &primary, "other.local"), "a name is still compared");
     }
 
     /// Whether a client that trusts by `verifier` takes `shown` for ragon.local.

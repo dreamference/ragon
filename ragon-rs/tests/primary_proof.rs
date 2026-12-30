@@ -760,6 +760,43 @@ mod door {
         place.refuses(&signed, "the door of another member", &door).await;
     }
 
+    /// Bug #5935: a benchmark's container has the address of its node, no name that resolves there, a key and
+    /// the fingerprint of the machine's own authority. A door at that address may be that of another machine.
+    #[test]
+    async fn an_address_is_enough_for_the_machine_whose_fingerprint_is_confirmed() {
+        if !here("an_address_is_enough_for_the_machine_whose_fingerprint_is_confirmed") {
+            return;
+        }
+        let key = "sk-ragon-fixture-env";
+        set("RAGON_API_KEY", key);
+        let place = Place::new().await;
+        // `box-alpha.local`, the name it gives itself, does not resolve in this network either.
+        let gate = format!("https://192.0.2.1:{}", place.gate.addr.port());
+        let relayed = place.door("mu", place.other.door("mu", &place.other), &place.other, &place.other).await;
+        for (what, door) in [("its cluster's door", place.genuine().await), ("another machine's door", relayed)] {
+            open(&door);
+            for wrong in [None, Some(Ca::new("nobody").sha256())] {
+                match wrong {
+                    Some(value) => set("RAGON_CLUSTER_FINGERPRINT", value),
+                    None => unset("RAGON_CLUSTER_FINGERPRINT"),
+                }
+                assert!(!session(&place.home, &gate).await, "{what}: nobody confirmed it");
+                place.gate.got_nothing_of(&[key.into()], what);
+            }
+            set("RAGON_CLUSTER_FINGERPRINT", place.machine.sha256());
+            assert!(session(&place.home, &gate).await && place.gate.got(key), "{what}: the confirmed machine got no key");
+            assert!(door.asked("/ragon/v1/info"), "{what}: the door was never asked");
+            door.got_nothing_of(&[key.into()], what);
+            place.gate.forget();
+        }
+        for (what, door) in &place.forged().await {
+            open(door);
+            assert!(!session(&place.home, &gate).await, "{what}");
+            assert!(door.asked("/ragon/v1/info"), "{what}: the door was never asked");
+            place.gate.got_nothing_of(&[key.into()], what);
+        }
+    }
+
     /// A door that does not answer says nothing about the primary: wait, do not ask to sign in again.
     #[test]
     async fn a_silent_door_is_not_another_identity() {
