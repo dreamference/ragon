@@ -16,5 +16,5 @@ install_js
 cd "$fixture/source/desktop/ui"
 install_js
 npm test -- src/AppSend.test.tsx -t 'Hand off checkout guard' --reporter=json --outputFile="$RUN_EVIDENCE/handoff.json"
-expect_vitest_passes "$RUN_EVIDENCE/handoff.json" 9 'Hand off checkout guard'
+expect_vitest_passes "$RUN_EVIDENCE/handoff.json" 18 'Hand off checkout guard'
 finish_run
