@@ -67,7 +67,7 @@ Every requirement has a number and can be tested. "Must" is meant literally.
 ### 2.1 Install roles
 
 - **R1.** There are three kinds of install: primary, node and client. A client is a terminal, app or IDE extension only; it connects to a primary and serves nothing. [A96, A103]
-- **R2.** The installer asks one question: "First machine" or "Add to my cluster". The first makes a primary. The second lists the primaries it finds and pairs with the chosen one. If it finds none, it offers to become one. [A99] How a client is chosen is OP26.
+- **R2.** In 0.9.13 the interactive script first asks node or client on eligible hardware when no role was supplied (OP26). Only a new node install then asks "First machine" or "Add to my cluster". The first makes a primary on Linux under R7 and selects work-alone on Mac and Windows under OP25. The second lists discovered primaries and pairs with the one the user chooses. If none are found, offer "First machine" interactively. An unattended new node uses `--yes --role node --node-mode first|join` (`-Yes -Role node -NodeMode first|join` in PowerShell). Join also takes `--primary <name>` (`-Primary <name>` in PowerShell) to select the existing primary and submits the ordinary pairing request. The primary admin still approves it. If inputs are missing, stop before changes. If the primary cannot be reached or pairing is refused, report it and keep the node unpaired. An unattended join never falls back to first-machine setup. [A99]
 - **R3.** A primary with no nodes must need no extra step and show nothing of FrontDoor, except the quiet line "Add another machine to go faster" at its first run. It uses the same code, with a pool of one, and its door is always on. [A41, A96, A106]
 - **R4.** An unpaired node, or a node whose primary is gone, only waits and shows how to pair. It serves no model and accepts no client. One command turns it into a primary. [A100]
 - **R5.** `join` turns a primary into a node of another cluster. Its users and folders are archived on the box, untouched, and can be exported. Nothing is deleted. [A104]
@@ -257,7 +257,7 @@ Rule 3 weights the load with the speed reading of the self-test: the smallest `(
 - **R35.** The link is mutual TLS on the LAN. The primary issues the node's certificate at pairing. The node port accepts only the primary's certificate. [A9, A25]
 - **R36.** The node's own service enforces this. The firewall is not changed. [A57] It covers all of Ragon's own ports on a node. SSH stays for the admin and the primary. [A40]
 - **R37.** The certificate authority's key is on the primary in a file that only root can read. It is part of the backup. [A75]
-- **R38.** The backup covers the primary only: accounts, folders, settings and the certificate authority. Nodes can be rebuilt. [A74] Moving the primary to another box is a documented restore from backup. [A47] Each client asks once whether to trust the new box, also under the restored authority (OP24).
+- **R38.** The cluster backup covers the Linux primary's accounts, folders, settings and certificate authority. [A74] Members can be rebuilt from the primary. From 0.9.13 a Mac or Windows member can also back up its local settings, threads and node keys, and a work-alone native node can back up its local accounts as well. This uses [Admin UI §7.18](DREAMFERENCE_RAGON_ADMIN_UI.md#718-native-mac-and-windows-node-backups-6051) and carries no cluster authority. Moving the primary to another box is a documented restore from backup. [A47] Each client asks once whether to trust the new box, also under the restored authority (OP24).
 
 ### 2.6 Nodes: joining, holding out, draining, removing
 
@@ -484,7 +484,7 @@ Each is one question with a recommended default. The text above uses the default
 | # | Question | Recommended default |
 |---|---|---|
 | OP25 | A one-box Mac or Windows install becomes a primary (A101), but Mac and Windows primaries come in stage 2 (A45). What do these boxes do in 0.9.12? | They keep working alone as today. They can be nodes. They cannot have nodes until stage 2 |
-| OP26 | The installer's one question has two answers (A99), but there are three kinds (A103). How is a client chosen? | By the client installer, as today; the question appears only for a machine that can run the model |
+| OP26 | How is a client chosen? (A99, A103) | In 0.9.13 client packages and client-only hardware select client automatically. On node-capable hardware the script takes `--role client\|node` or asks for the role first. Only new node installs continue to the setup choice in R2. |
 | OP27 | What happens to a primary's users and folders when it becomes a node? *(listed by the owner)* | Settled by A104: archived on the box, exportable, nothing deleted |
 | OP28 | A30 has a remove button, A67 names only drain. How is a node removed in the MVP, and are its running answers cut? | By a command on the primary. Removal is immediate; running answers are retried elsewhere (R45). For a quiet removal, drain first |
 | OP29 | May an upgraded box stay unpaired and serve the old way for ever (R57)? | Yes in 0.9.12, with a reminder in Admin |
