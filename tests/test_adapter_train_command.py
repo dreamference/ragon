@@ -149,8 +149,6 @@ def test_the_first_upload_asks_for_the_host_typed(repo: Path) -> None:
     assert AdapterCommand._consent(run, "gpu1") is True
 
 
-
-@pytest.mark.xfail(strict=True, raises=EOFError, reason="bug #5835: trainer confirmation at EOF")
 def test_remote_trainer_confirmation_eof_refuses_cleanly(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

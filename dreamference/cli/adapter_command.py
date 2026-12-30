@@ -515,7 +515,11 @@ class AdapterCommand:
             f"Type the host name to allow it: ",
             end="",
         )
-        if input().strip() != host:
+        try:
+            answer = input().strip()
+        except EOFError:
+            answer = None
+        if answer != host:
             print("❌ Not confirmed; nothing was sent.")
             return False
         run.record_consent(host)
