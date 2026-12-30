@@ -2,6 +2,7 @@
 //! clock and a fake machine, against `ragon-automations@1` (the stand-in, or the real crate under
 //! `AGREED_INTERFACE=ragon-rs-automations@1 AGREED_INTERFACE_IMPL=real`).
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -43,6 +44,7 @@ struct Fake {
     /// The start fails, and from then on nothing can be written in this folder.
     fails_and_blocks: Option<std::path::PathBuf>,
     before_admission: Option<Box<dyn FnOnce()>>,
+    before_record: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
 impl Fake {
@@ -57,13 +59,20 @@ impl Fake {
         }
     }
     fn new() -> Self {
-        Self { timezone: None, running: 0, active_automation: None, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), started_automations: Vec::new(), started_projects: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0, fails_and_blocks: None, before_admission: None }
+        Self { timezone: None, running: 0, active_automation: None, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), started_automations: Vec::new(), started_projects: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0, fails_and_blocks: None, before_admission: None, before_record: RefCell::default() }
     }
 }
 
 impl Machine for Fake {
     fn local_timezone(&self) -> Option<String> {
         self.timezone.clone()
+    }
+
+    fn airgapped(&self, _file: Option<&AutomationFile>) -> bool {
+        if let Some(before_record) = self.before_record.borrow_mut().take() {
+            before_record();
+        }
+        true
     }
 
     fn automations_disabled(&self) -> bool {
@@ -3140,8 +3149,11 @@ fn deletion_before_admission_prevents_launch() {
     );
     rig.machine.before_admission = Some(Box::new(move || assert_eq!(delete_watch(&api), 200)));
     create(&rig.store, "sibling", AutomationKind::Cron, HOURLY, T0, None);
+    create(&rig.store, "queued", AutomationKind::Cron, HOURLY, T0, None);
     rig.control.request_run("watch", "losing-run");
     rig.control.request_run("sibling", "sibling-run");
+    rig.control.request_run("queued", "queued-run");
+    rig.machine.pool = Some(3);
     let report = rig.scheduler.tick(&mut rig.machine, &rig.control, T0 + MIN).unwrap();
     assert_eq!(rig.machine.asked, ["losing-run", "sibling-run"]);
     assert_eq!(rig.machine.left, ["losing-run"]);
@@ -3149,4 +3161,50 @@ fn deletion_before_admission_prevents_launch() {
     assert_eq!(report.started, ["sibling-run"]);
     assert_eq!(rig.store.load_scheduler_state().unwrap().last_tick_ms, Some(T0 + MIN));
     assert!(!rig.store.sidecar_dir("watch").exists());
+
+    rig.machine.running = 0;
+    let report = rig.scheduler.tick(&mut rig.machine, &rig.control, T0 + 2 * MIN).unwrap();
+    assert_eq!(report.started, ["queued-run"]);
+}
+
+#[test]
+fn deletion_before_skip_or_wait_note_does_not_abort_tick() {
+    for skip in [true, false] {
+        let mut rig = rig(HOURLY);
+        rig.tick(T0 + MIN);
+        rig.machine.project_missing = skip;
+        rig.machine.benchmark = (!skip).then(|| "fixture benchmark".to_string());
+        let store = rig.store.clone();
+        *rig.machine.before_record.get_mut() = Some(Box::new(move || {
+            store.remove_to_trash("watch", T0 + HOUR).unwrap();
+        }));
+
+        let report = rig.scheduler.tick(&mut rig.machine, &rig.control, T0 + HOUR).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(report.skipped.is_empty());
+        assert_eq!(rig.store.load_scheduler_state().unwrap().last_tick_ms, Some(T0 + HOUR));
+        assert!(!rig.store.sidecar_dir("watch").exists());
+    }
+}
+
+#[test]
+fn deletion_before_missed_history_does_not_abort_tick() {
+    for hours in [2, 103] {
+        let mut rig = rig(HOURLY);
+        create(&rig.store, "sibling", AutomationKind::Cron, HOURLY, T0, None);
+        rig.machine.model_up = false;
+        rig.control.request_run("sibling", "first");
+        rig.tick(T0 + MIN);
+        rig.control.request_run("sibling", "duplicate");
+        let store = rig.store.clone();
+        let now = T0 + hours * HOUR;
+        *rig.machine.before_record.get_mut() = Some(Box::new(move || {
+            store.remove_to_trash("watch", now).unwrap();
+        }));
+
+        let report = rig.scheduler.tick(&mut rig.machine, &rig.control, now).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(rig.store.load_scheduler_state().unwrap().last_tick_ms, Some(now));
+        assert!(!rig.store.sidecar_dir("watch").exists());
+    }
 }

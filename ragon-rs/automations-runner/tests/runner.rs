@@ -3079,6 +3079,8 @@ impl Transport for ObserveClose {
 impl Drop for ObserveClose {
     fn drop(&mut self) {
         let state = self.store.load_run(&self.automation_id, "run-1").unwrap().state;
+        let deletion = self.store.remove_to_trash(&self.automation_id, 1_800_000_000_001);
+        assert!(matches!(deletion, Err(ragon_automations::AutomationError::Conflict(_))), "{deletion:?}");
         self.states.lock().unwrap().push(state);
     }
 }
@@ -3118,6 +3120,15 @@ fn setup_skip_closes_owned_transport_before_terminal_record() {
     let mut stub = Stub::new(Turn::Fail);
     stub.requirements = json!({"featureRequirements": {"in_app_local_automation": false}});
     assert_eq!(observed_attempts(&fx, &auto, vec![stub]), (RunState::Skipped, vec![RunState::Starting]));
+    fx.store.remove_to_trash(&auto.id, 1_800_000_000_001).unwrap();
+}
+
+#[test]
+fn finished_turn_closes_owned_transport_before_terminal_record() {
+    let fx = fixture();
+    let auto = with_best_of(&fx, None);
+    let stub = Stub::new(Turn::Complete { text: "done", touch: false });
+    assert_eq!(observed_attempts(&fx, &auto, vec![stub]), (RunState::Done, vec![RunState::Running]));
     fx.store.remove_to_trash(&auto.id, 1_800_000_000_001).unwrap();
 }
 
