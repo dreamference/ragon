@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -146,6 +147,66 @@ def test_a_streamed_answer_arrives_as_it_is_sent(front, path):
     assert (status, headers["Content-Type"]) == (200, "text/event-stream")
     assert headers["Transfer-Encoding"] == "chunked"
     assert body == b"".join(events)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #4696: concurrent speech requests are forwarded without admission control",
+)
+def test_three_speech_requests_do_not_overload_the_speech_service(front, monkeypatch):
+    service = front.services[SPOKEN]
+    speak = service.serve
+    lock = threading.Lock()
+    release = threading.Event()
+    overloaded = threading.Event()
+    start = threading.Barrier(3)
+    active = 0
+
+    def serve(handler):
+        nonlocal active
+        with lock:
+            active += 1
+            if active > 2:
+                overloaded.set()
+        try:
+            release.wait(5)
+            speak(handler)
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(service, "serve", serve)
+    body = json.dumps(
+        {
+            "model": "tts-1",
+            "voice": "alloy",
+            "input": "A sentence. " * 330,
+            "response_format": "wav",
+        }
+    ).encode()
+
+    def post():
+        start.wait(timeout=5)
+        return front.post(SPOKEN, body=body)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        requests = [pool.submit(post) for _ in range(3)]
+        try:
+            overloaded.wait(2)
+        finally:
+            release.set()
+        answers = [request.result(timeout=10) for request in requests]
+
+    assert not overloaded.is_set(), "the speech sidecar received three simultaneous requests"
+    successes = 0
+    for status, _, text in answers:
+        if status == 200:
+            assert text == SPEECH
+            successes += 1
+        else:
+            assert status in (429, 503)
+            assert json.loads(text)["error"]["message"]
+    assert successes >= 2
 
 
 def test_an_answer_that_breaks_off_is_not_taken_as_whole(front):
