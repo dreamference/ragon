@@ -218,10 +218,17 @@ pub(crate) fn mark_withdrawn(path: &Path, leaving: bool) -> Result<(), String> {
 /// # Errors
 /// The pin could not be deleted.
 pub fn leave(path: &Path) -> Result<(), String> {
+    leave_with_lock(path, pin_lock)
+}
+
+fn leave_with_lock(
+    path: &Path,
+    take_lock: impl FnOnce(&Path) -> Result<fs::File, String>,
+) -> Result<(), String> {
     if !withdrawn(path).exists() {
         return Ok(());
     }
-    let _lock = pin_lock(path)?;
+    let _lock = take_lock(path)?;
     match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(format!("Could not delete the pin of the primary: {error}")),
         _ => mark_withdrawn(path, false),
@@ -310,4 +317,31 @@ fn pin(path: &Path, comment: &str, member: Option<&str>) -> Result<bool, String>
     let text = format!("{PIN_HEADER}{}\n{}", wanted.primary, wanted.pem);
     private_file::write(path, text.as_bytes()).map_err(|error| format!("Could not pin the primary Admin signing key: {error}"))?;
     Ok(new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "bug #6180: the saved pin changes while leave waits for the lock"]
+    fn leave_preserves_a_pin_reclaimed_before_it_locks() {
+        let home = std::env::temp_dir().join(format!("ragon-pin-leave-{}", std::process::id()));
+        let path = path(&home);
+        let text = format!("{PEM_BEGIN}\nfixture\n{PEM_END}\n");
+        private_file::write(&path, text.as_bytes()).unwrap();
+        mark_withdrawn(&path, true).unwrap();
+
+        leave_with_lock(&path, |path| {
+            let competing_lock = pin_lock(path)?;
+            mark_withdrawn(path, false)?;
+            drop(competing_lock);
+            pin_lock(path)
+        })
+        .unwrap();
+
+        let remaining = Pin::read(&path).unwrap().map(|pin| pin.pem);
+        fs::remove_dir_all(home).unwrap();
+        assert_eq!(remaining.as_deref(), Some(text.as_str()));
+    }
 }
