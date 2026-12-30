@@ -193,6 +193,8 @@ One patch is counted outside the cap: `0055-ragon-shared-realtime` (5,699 bytes;
 
 `0078-one-file-write-grant` (2,526 bytes; tracker #2588) has an allowance of its own too. The Linux sandbox helper protects `.git`, `.agents` and `.codex` below every writable root. For a grant that names one file it asked bubblewrap for mounts below that file, and the helper died before the command started. `ragon-rs/granted_file.rs` now opens such a file once, checks that it is a plain file and hands that open file to bubblewrap, so what was checked is what the command may write; a file replaced meanwhile is refused. A bubblewrap without `--bind-fd` mounts it by name and compares the two before the command starts. Every other root (a folder, a pipe, a socket, one that cannot be opened) keeps its protections, with which bubblewrap refuses what is not a folder.
 
+`0034-doctor-windows` grew by 832 bytes for tracker #5597 (the doctor's search check on a Mac falls back to the `rg` it finds), so the cap went from 135,348 to 136,180 bytes; the patches take 136,179. The coordinator allowed the raise on 2026-12-30 (19:59 UTC), after it had landed with the 0.9.13 line.
+
 ### V8 is not denoland's
 
 Codex needs V8 built with pointer compression and the sandbox on, which denoland does not publish for aarch64 Linux, so the `v8` crate's own download 404s. `fetch_rusty_v8()` does what the submodule's `.github/actions/setup-rusty-v8` does: it fetches the upstream vendor's `rusty-v8-v<version>` release assets, checks them against `third_party/v8/rusty_v8_*_release_manifests.sha256` from the submodule, and passes them to Cargo as `RUSTY_V8_ARCHIVE` / `RUSTY_V8_SRC_BINDING_PATH`.
