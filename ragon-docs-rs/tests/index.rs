@@ -248,6 +248,73 @@ fn a_rebuild_defers_on_unreadable_quiet_hours_before_removing_the_database() {
     assert_eq!(std::fs::read_to_string(db).unwrap(), "existing index");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "bug #6223: a non-UTF-8 path aborts the extraction batch"]
+fn a_name_that_is_not_utf8_does_not_stop_the_other_files() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let root = home.join("Documents");
+    std::fs::create_dir(&root).unwrap();
+    let text = "Quartz is a crystalline mineral.";
+    // The shorter invalid name sorts first but must not claim the valid file as its duplicate.
+    std::fs::write(root.join("quartz.md"), text).unwrap();
+    std::fs::write(root.join(OsStr::from_bytes(b"\xe9.md")), text).unwrap();
+    let mut docs = DocsToml::default();
+    assert_eq!(docs.ensure_defaults(&home), vec!["documents".to_string()]);
+    docs.save().unwrap();
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    let env = env(&host, &home, exe());
+    let expected = vec![("documents".to_string(), Outcome::Ok)];
+    assert_eq!(index::run(&env, &docs, None, false).unwrap(), expected);
+
+    let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
+        .unwrap()
+        .unwrap();
+    let counts = ragon_docs::store::counts(&conn).unwrap();
+    assert_eq!((counts.indexed, counts.failed, counts.pending), (1, 1, 0));
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM documents WHERE status LIKE 'failed:%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "failed: the path is not UTF-8");
+    drop(conn);
+
+    let mut searcher = Searcher::default();
+    searcher
+        .refresh(&docs.enabled().cloned().collect::<Vec<_>>())
+        .unwrap();
+    let answer = searcher
+        .search(
+            "quartz",
+            3,
+            &Filters::default(),
+            Some(&HashEmbedder { dim: 64 }),
+            0.25,
+        )
+        .unwrap();
+    assert_eq!(answer.hits[0].rel, "quartz.md");
+
+    host.started.lock().unwrap().clear();
+    assert_eq!(index::run(&env, &docs, None, false).unwrap(), expected);
+    assert!(
+        host.started
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(unit, _)| !unit.contains("-x"))
+    );
+}
+
 #[test]
 fn a_collection_is_indexed_searched_read_and_kept_current() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
