@@ -561,8 +561,31 @@ pub fn key_path(home: &Path) -> PathBuf {
 /// Creates the key pair on first use, and a missing `.pub` file from its private key; the public key's text,
 /// or None when `ssh-keygen` failed. A private key that is there is never replaced: every paired node trusts it.
 pub fn ensure_key(key: &Path) -> Option<String> {
+    if let Some(text) = public_text(key) {
+        return Some(text);
+    }
+    let folder = key.parent()?;
+    std::fs::create_dir_all(folder).ok()?;
+    // One caller at a time, `NodePairing.ensure_key` (Python) included, which locks the same file.
+    let held = folder.join(format!(".{KEY_NAME}.lock"));
+    let held = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(held).ok()?;
+    held.lock().ok()?;
+    public_text(key).or_else(|| make_key(key, folder))
+}
+
+/// The text of the `.pub` file beside a private key that is there; None for a cut one.
+fn public_text(key: &Path) -> Option<String> {
+    let text = key.is_file().then(|| std::fs::read_to_string(format!("{}.pub", key.display())).ok()).flatten()?;
+    (text.split_whitespace().count() >= 2).then(|| text.trim().to_string())
+}
+
+/// Makes what is missing of the pair in a folder of its own and moves it in whole. The caller holds the lock.
+fn make_key(key: &Path, folder: &Path) -> Option<String> {
     let public = PathBuf::from(format!("{}.pub", key.display()));
-    if key.is_file() && !public.is_file() {
+    let made = tempfile::Builder::new().prefix(&format!(".{KEY_NAME}.")).tempdir_in(folder).ok()?;
+    let made_key = made.path().join(KEY_NAME);
+    let made_public = made.path().join(format!("{KEY_NAME}.pub"));
+    if key.is_file() {
         // An empty passphrase: a key that has one fails here instead of asking for it.
         let shown = ragon_safegit::programs::start("ssh-keygen").args(["-y", "-P", "", "-f"]).arg(key).output().ok()?;
         let text = String::from_utf8(shown.stdout).ok()?;
@@ -570,13 +593,12 @@ pub fn ensure_key(key: &Path) -> Option<String> {
         let (true, Some(kind), Some(data)) = (shown.status.success(), fields.next(), fields.next()) else {
             return None;
         };
-        std::fs::write(&public, format!("{kind} {data} {KEY_COMMENT}\n")).ok()?;
-    } else if !key.is_file() {
-        std::fs::create_dir_all(key.parent()?).ok()?;
+        std::fs::write(&made_public, format!("{kind} {data} {KEY_COMMENT}\n")).ok()?;
+    } else {
         let _ = std::fs::remove_file(&public);
         let ok = ragon_safegit::programs::start("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-C", KEY_COMMENT, "-f"])
-            .arg(key)
+            .arg(&made_key)
             .stdout(Stdio::null())
             .status()
             .ok()?
@@ -584,8 +606,10 @@ pub fn ensure_key(key: &Path) -> Option<String> {
         if !ok {
             return None;
         }
+        std::fs::rename(&made_key, key).ok()?;
     }
-    Some(std::fs::read_to_string(public).ok()?.trim().to_string())
+    std::fs::rename(&made_public, &public).ok()?;
+    public_text(key)
 }
 
 /// What the `info` request answered, reduced to the id it reports.
@@ -2207,7 +2231,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6117: two callers at once disagree about the key"]
     fn callers_at_once_get_the_one_key_and_never_a_cut_public_file() {
         let d = dir("key-at-once");
         let key = key_path(&d);
@@ -2235,7 +2258,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6117: a cut .pub file stays"]
     fn a_public_key_file_cut_before_its_first_byte_is_made_whole() {
         let d = dir("cut-pub");
         let key = key_path(&d);

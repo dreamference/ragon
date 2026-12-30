@@ -981,7 +981,6 @@ def test_ensure_key_rebuilds_missing_pub_from_private_key():
     assert public.read_text(encoding="utf-8").strip() == made
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6117: a cut .pub file stays")
 @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
 @pytest.mark.parametrize("cut", ["by a full disk", "before its first byte"])
 def test_a_public_key_file_whose_write_was_cut_is_made_whole(cut):
@@ -1006,7 +1005,6 @@ def test_a_public_key_file_whose_write_was_cut_is_made_whole(cut):
     assert [path.name for path in key.parent.iterdir() if path.is_dir()] == []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6117: two callers at once disagree about the key")
 @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
 @pytest.mark.parametrize("missing", ["both files", "the public file"])
 def test_two_callers_at_once_get_the_one_key(missing, tmp_path, monkeypatch):

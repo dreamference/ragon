@@ -27,6 +27,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.node.key_accounts import (
     CHECKED,
@@ -278,31 +279,56 @@ class NodePairing:
             that is there is never replaced: every paired node trusts it.
         """
         key = cls.key_path()
-        public = Path(str(key) + ".pub")
-        if key.is_file() and not public.is_file():
+        if text := cls._public_text(key):
+            return text
+        key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # One caller at a time, the launcher's `ensure_key` included, which locks the same file.
+        with key.with_name(f".{KEY_NAME}.lock").open("a", encoding="utf-8") as held:
+            FileLock.lock(held)
+            try:
+                return cls._public_text(key) or cls._make_key(key)
+            finally:
+                FileLock.unlock(held)
+
+    @staticmethod
+    def _public_text(key: Path) -> str | None:
+        """The text of the `.pub` file beside a private key that is there; None for a cut one."""
+        try:
+            text = Path(f"{key}.pub").read_text(encoding="utf-8").strip() if key.is_file() else ""
+        except (FileNotFoundError, UnicodeDecodeError):
+            return None
+        return text if len(text.split()) >= MIN_KEY_FIELDS else None
+
+    @classmethod
+    def _make_key(cls, key: Path) -> str | None:
+        """Makes what is missing of the pair in a folder of its own and moves it in whole. Locked."""
+        public = Path(f"{key}.pub")
+        with tempfile.TemporaryDirectory(prefix=f".{KEY_NAME}.", dir=key.parent) as folder:
+            made = Path(folder) / KEY_NAME
+            made_public = Path(f"{made}.pub")
+            fresh = not key.is_file()
             # An empty passphrase: a key that has one fails here instead of asking for it.
-            result = subprocess.run(
-                ["ssh-keygen", "-y", "-P", "", "-f", str(key)],
-                capture_output=True,
-                text=True,
-                check=False,
+            argv = (
+                ["-q", "-t", "ed25519", "-N", "", "-C", KEY_COMMENT, "-f", str(made)]
+                if fresh
+                else ["-y", "-P", "", "-f", str(key)]
             )
-            fields = result.stdout.split()
-            if result.returncode != 0 or len(fields) < MIN_KEY_FIELDS:
-                return None
-            public.write_text(f"{fields[0]} {fields[1]} {KEY_COMMENT}\n", encoding="utf-8")
-        elif not key.is_file():
-            key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            public.unlink(missing_ok=True)
+            if fresh:
+                public.unlink(missing_ok=True)
             result = subprocess.run(
-                ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", KEY_COMMENT, "-f", str(key)],
-                capture_output=True,
-                text=True,
-                check=False,
+                ["ssh-keygen", *argv], capture_output=True, text=True, check=False
             )
             if result.returncode != 0:
                 return None
-        return public.read_text().strip()
+            if fresh:
+                made.replace(key)
+            else:
+                fields = result.stdout.split()
+                if len(fields) < MIN_KEY_FIELDS:
+                    return None
+                made_public.write_text(f"{fields[0]} {fields[1]} {KEY_COMMENT}\n", encoding="utf-8")
+            made_public.replace(public)
+        return cls._public_text(key)
 
     @classmethod
     def host_alias(cls, node_id: str) -> str:
