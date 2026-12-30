@@ -40,6 +40,22 @@ describe("Night Shift's unread results", () => {
 });
 
 describe("Night Shift's archive", () => {
+  it.fails("finds a run outside the recent history in a large archive (bug #5948)", () => {
+    const night = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-archive-"));
+    const archive = path.join(night, "archive");
+    try {
+      for (let index = 0; index < 1001; index++) {
+        task(archive, `entry-${String(index).padStart(4, "0")}`, {});
+      }
+      const [first] = fs.readdirSync(path.join(archive, "tasks"));
+      const id = first.slice(0, -5);
+      task(archive, id, { history: [{ at: "2000-01-01T00:00:00Z" }] });
+      expect(searchArchive(night, id).tasks.map((entry) => entry.id)).toEqual([id]);
+    } finally {
+      fs.rmSync(night, { recursive: true, force: true });
+    }
+  });
+
   it("finds archived runs and reports by every word, newest first, and lists the newest with no words", () => {
     const night = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-archive-"));
     const archive = path.join(night, "archive");
