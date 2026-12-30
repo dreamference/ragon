@@ -820,6 +820,25 @@ async fn pair_telegram_reads_the_supervised_nodes_key_places_and_the_profile_nev
     assert!(!out_profile.contains(no_key), "{out_profile}");
 }
 
+#[test]
+#[ignore = "bug #5638: missing service key points to an unsupported command"]
+async fn signal_missing_setup_points_to_supported_recovery() {
+    let (stub, profile) = (stub(&[]), tempdir("signal-missing-setup"));
+    let home = profile.join("ragon-home");
+    std::fs::create_dir(&home).unwrap();
+    let file = profile.join("binding.json");
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+
+    let args = ["signal", "--identity", "+15550001", "--out", file.to_str().unwrap()];
+    let (code, out) = pair_in(&args, &stub, &home, &profile, "right\n").await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("no node service key"), "{out}");
+    assert!(!file.exists());
+    assert!(out.contains("primary node administrator"), "{out}");
+    assert!(out.contains("rerun `ragon signal setup`"), "{out}");
+    assert!(!out.contains("`ragon-admin node service-key`"), "{out}");
+}
+
 /// `ragon signal setup` with accounts on: the signed-in user gives the password again, the code
 /// minted for that user is redeemed with the node's service key, and the binding goes to a 0600
 /// file for the bridge, never to the output.
