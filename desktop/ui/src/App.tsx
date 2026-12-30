@@ -11,6 +11,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 
+import { checkAttachmentSize } from "../../shared/attachment-limits";
 import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskThread, turnInput, viewTabs, type Attached } from "./ask";
 import * as bridge from "./bridge";
 import { mayLackLocalNetwork, modelWait, needsNodeChoice, pickable, primaryWait } from "./nodechoice";
@@ -1997,6 +1998,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const shell = view === "work" ? parseShell(message) : null;
     if (shell) return runShell(shell);
     if (view === "ask") {
+      // Refuse the whole batch before starting a question or clearing its draft.
+      if (bridge.host() === "electron") {
+        try {
+          for (const item of pending) checkAttachmentSize(item.file.size, item.kind);
+        } catch (error) {
+          return notice(error);
+        }
+      }
       if (message || pending.length) await sendAsk(message, mode);
     } else if (message || pending.length) {
       await sendWork(message, mode);
