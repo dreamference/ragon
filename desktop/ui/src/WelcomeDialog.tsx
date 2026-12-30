@@ -3,7 +3,9 @@
 // Continue button and dots for where you are: how to start (a project folder, a chat with no folder,
 // another agent's setup brought over, a question in Ask), two things worth knowing, then Start. Start,
 // or Not now, marks it seen (`welcomed`).
-import { useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+
+import { wrapFocus } from "./AccountGate";
 
 import { useDesktopText, withParts } from "./i18n/desktop";
 import type { DesktopMessage } from "./i18n/desktopMessages";
@@ -41,12 +43,32 @@ export function WelcomeDialog(props: { quickShortcut: string; model?: Model; onC
   const [picked, setPicked] = useState<Exclude<WelcomeChoice, "later"> | null>(null);
   const chosen = CHOICES.find((choice) => choice.id === picked) ?? null;
   const nextChoice = chosen ? text(chosen.title) : null;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const skip = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    const page = dialog.current;
+    page?.showModal();
+    return () => page?.close();
+  }, []);
+  useEffect(() => { (step === 0 ? skip.current : heading.current)?.focus(); }, [step]);
+
+  function keys(event: KeyboardEvent<HTMLDialogElement>) {
+    if (event.key !== "Tab") return;
+    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+    const next = wrapFocus(items, document.activeElement, event.shiftKey);
+    if (!next) return;
+    event.preventDefault();
+    next.focus();
+  }
+
   return (
-    <div className="welcome-page">
-      <section className="welcome" role="dialog" aria-label={text("welcomeTitle")}>
+    <dialog ref={dialog} className="welcome-page" role="dialog" aria-label={text("welcomeTitle")} aria-modal="true"
+      onCancel={(event) => event.preventDefault()} onKeyDown={keys}>
+      <section className="welcome">
         <header className="welcome-head">
           <RagonMark size={44} />
-          <button className="link-button welcome-skip" onClick={() => props.onChoose("later")}>{shared("admin.first-run.firstRunText.later")}</button>
+          <button ref={skip} className="link-button welcome-skip" onClick={() => props.onChoose("later")}>{shared("admin.first-run.firstRunText.later")}</button>
         </header>
         {step === 0 ? (
           <>
@@ -65,14 +87,14 @@ export function WelcomeDialog(props: { quickShortcut: string; model?: Model; onC
         ) : null}
         {step === 1 ? (
           <>
-            <h2>{text("welcomeKnow")}</h2>
+            <h2 ref={heading} tabIndex={-1}>{text("welcomeKnow")}</h2>
             <p>{withParts(text("welcomeAirgap"), { command: <code>/airgapped on</code> })}</p>
             <p>{line("welcomeQuick", { shortcut: props.quickShortcut })}</p>
           </>
         ) : null}
         {step === 2 ? (
           <>
-            <h2>{text("welcomeReady")}</h2>
+            <h2 ref={heading} tabIndex={-1}>{text("welcomeReady")}</h2>
             <p>{nextChoice ? line("welcomeNext", { choice: !locale || locale === "en" ? nextChoice.toLowerCase() : nextChoice }) : text("welcomeAnywhere")}</p>
           </>
         ) : null}
@@ -86,6 +108,6 @@ export function WelcomeDialog(props: { quickShortcut: string; model?: Model; onC
           {WELCOME_STEPS.map((name, index) => <span key={name} className={index === step ? "on" : ""} />)}
         </div>
       </section>
-    </div>
+    </dialog>
   );
 }

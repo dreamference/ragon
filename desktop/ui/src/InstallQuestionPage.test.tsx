@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import contract from "../../../contracts/install-question.json";
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import type { InstallKind, InstallQuestion, NodeEntry, NodeList } from "./bridge";
 import { InstallQuestionPage } from "./InstallQuestionPage";
 import { INSTALL_WORDS as WORDS } from "./installWords";
@@ -156,7 +157,7 @@ describe("the page", () => {
 
 describe("the app's first start", () => {
   const sent: { type: string; kind?: string; values?: object }[] = [];
-  const start = async (question: unknown, prefs = {}) => {
+  const start = async (question: unknown, prefs = {}, accountReady = false) => {
     sent.length = 0;
     window.electronBridge = {
       sendMessageFromView: async (message: { type: string; kind?: string; message?: { id?: number; method?: string } }) => {
@@ -165,6 +166,7 @@ describe("the app's first start", () => {
           if (question instanceof Error) throw question;
           return question;
         }
+        if (message.type === "account/state" && accountReady) return ACCOUNT_FREE_NODE;
         if (message.type === "node/list") return listOf(OFFICE);
         if (message.type === "work/start") return { served_model: "test-model", started: true };
         if (message.type === "work/target") return { cwd: null, thread: null };
@@ -212,7 +214,7 @@ describe("the app's first start", () => {
     await vi.waitFor(() => expect(dialog("Welcome to Ragon")).not.toBeNull());
   });
 
-  it.fails("#6472 keeps Tab and Shift+Tab in the visible Welcome controls", async () => {
+  it("#6472 keeps Tab and Shift+Tab in the visible Welcome controls", async () => {
     await start({ ask: false, self: null, command: null });
     await vi.waitFor(() => expect(dialog("Welcome to Ragon")).not.toBeNull());
     const welcome = dialog("Welcome to Ragon");
@@ -233,12 +235,12 @@ describe("the app's first start", () => {
     expect(document.activeElement).toBe(skip);
     await click("Not now");
     expect(dialog("Welcome to Ragon")).toBeNull();
-    await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector(".composer textarea")));
+    await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector('.rail-button[aria-label="Home"]')));
     expect(sent).toContainEqual(expect.objectContaining({ type: "prefs/write", values: { welcomed: true } }));
   });
 
-  it.fails("#6472 keeps focus on Welcome while continuing to the selected destination", async () => {
-    await start({ ask: false, self: null, command: null });
+  it("#6472 keeps focus on Welcome while continuing to the selected destination", async () => {
+    await start({ ask: false, self: null, command: null }, {}, true);
     await vi.waitFor(() => expect(dialog("Welcome to Ragon")).not.toBeNull());
     await click("Ask a question");
     await click("Continue");

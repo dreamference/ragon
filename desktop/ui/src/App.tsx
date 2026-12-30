@@ -2961,7 +2961,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     else if (choice === "import") { setSettingsPage("import"); setSettingsOpen(true); }
     else if (choice === "ask") {
       showView(destination.asks(), "ask");
-      requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus());
+    }
+    if (choice === "ask" || choice === "later") {
+      requestAnimationFrame(() => {
+        const composer = document.querySelector<HTMLTextAreaElement>(".composer:not([inert]) textarea:not(:disabled)");
+        (composer ?? document.querySelector<HTMLButtonElement>(".rail .rail-button"))?.focus();
+      });
     }
   };
 
