@@ -9,7 +9,7 @@ import type { Listen } from "./turns";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-it.fails("bug #5847: requests_mcp_status_for_the_active_thread", async () => {
+it("bug #5847: requests_mcp_status_for_the_active_thread", async () => {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   const requests: { id: number; params: { threadId?: string } }[] = [];

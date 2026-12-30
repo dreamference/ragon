@@ -11,7 +11,7 @@
 // an MCP server's environment, folder, headers and token variable, Remove and its startup status
 // are DESKTOP §16 B34 (mcpservers.ts).
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Icon } from "./icons";
 import type { AdminLocale } from "./i18n";
@@ -107,6 +107,7 @@ function NoSkills() {
 export function ExtensionsView(props: { /** The app's place for this page's own sidebar (PageSide.tsx). */ sidebar?: HTMLElement | null; client: RpcClient; listen: Listen; cwd: string | null; tab: ExtensionsTab; setTab: (tab: ExtensionsTab) => void; onClose: () => void; notice: (error: unknown) => void; focusPlugin?: string | null; airgapped?: boolean; thread?: string | null; embedded?: boolean; /** Opens Settings › Import. */ onImport?: () => void; noteHidden?: boolean; onHideNote?: () => void }) {
   const { locale, text: t, line } = useDesktopText();
   const { client, cwd, notice } = props;
+  const thread = props.thread ?? null;
   const [skills, setSkills] = useState<SkillMetadata[] | null>(null);
   const [servers, setServers] = useState<McpServer[] | null>(null);
   const [apps, setApps] = useState<AppInfo[] | null>(null);
@@ -132,22 +133,36 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
   const [addingMarket, setAddingMarket] = useState(false);
   const addRef = useDismiss(addMenu, () => setAddMenu(false));
 
-  const loadServers = useCallback(() => {
-    return client.request("mcpServerStatus/list", {})
-      .then((answer) => setServers((answer as { data?: McpServer[] }).data ?? []))
-      .catch(() => setServers([]));
+  const serverRequest = useRef(0);
+  const serverThread = useRef(thread);
+  useEffect(() => {
+    serverThread.current = thread;
+    setServers(null);
+    setStartups({});
+    return () => { serverRequest.current += 1; };
+  }, [thread, client]);
+
+  const loadServers = useCallback(async () => {
+    const currentThread = serverThread.current;
+    const request = ++serverRequest.current;
+    try {
+      const answer = await client.request("mcpServerStatus/list", currentThread ? { threadId: currentThread } : {});
+      if (request === serverRequest.current) setServers((answer as { data?: McpServer[] }).data ?? []);
+    } catch {
+      if (request === serverRequest.current) setServers([]);
+    }
   }, [client]);
+  useEffect(() => { void loadServers(); }, [loadServers, thread]);
   const load = useCallback(() => {
     client.request("skills/list", cwd ? { cwds: [cwd] } : {})
       .then((answer) => setSkills((answer as { data?: { skills: SkillMetadata[] }[] }).data?.flatMap((entry) => entry.skills) ?? []))
       .catch(() => setSkills([]));
-    void loadServers();
     client.request("config/read", {}).then((answer) => setConfig((answer as { config?: unknown }).config ?? null)).catch(() => setConfig(null));
     client.request("app/list", {}).then((answer) => setApps((answer as { data?: AppInfo[] }).data ?? [])).catch(() => setApps([]));
     client.request("plugin/list", cwd ? { cwds: [cwd] } : {}).then((answer) => setMarketplaces((answer as { marketplaces?: PluginMarketplaceEntry[] }).marketplaces ?? [])).catch(() => setMarketplaces([]));
     client.request("hooks/list", cwd ? { cwds: [cwd] } : {}).then((answer) => setHooks((answer as { data?: HooksListEntry[] }).data ?? [])).catch(() => setHooks([]));
     if (mcpBundles.available()) mcpBundles.list().then((list) => setBundles(list.map((bundle) => bundle.name)), () => setBundles([]));
-  }, [client, cwd, loadServers]);
+  }, [client, cwd]);
   useEffect(load, [load]);
   useEffect(() => {
     if (props.tab !== "mcp") return;
@@ -168,9 +183,11 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
   }, [signinEnabled, props.listen, loadServers, awaitingBrowser]);
   useEffect(() => props.listen((notification) => {
     if (notification.method !== "mcpServer/startupStatus/updated") return;
-    const { name, status, error } = notification.params;
+    const { threadId, name, status, error } = notification.params;
+    if (threadId !== thread) return;
     setStartups((known) => ({ ...known, [name]: { status, error } }));
-  }), [props.listen]);
+    if (thread && status === "ready") void loadServers();
+  }), [props.listen, thread, loadServers]);
 
   /** A change through the server, then everything read again. */
   const act = async (method: "skills/config/write" | "plugin/install" | "plugin/uninstall" | "marketplace/add" | "marketplace/remove" | "config/mcpServer/reload", params: Record<string, unknown>) => {
@@ -178,6 +195,7 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
       await client.request(method, params as never);
       setChanged(true);
       load();
+      void loadServers();
       return true;
     } catch (error) {
       notice(error);
@@ -191,6 +209,7 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
       await client.request("config/batchWrite", params);
       setChanged(true);
       load();
+      void loadServers();
     } catch (error) {
       notice(error);
     }
@@ -208,6 +227,7 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
       await client.request("config/value/write", { keyPath, value: value as never, mergeStrategy: "upsert" });
       setChanged(true);
       load();
+      void loadServers();
     } catch (error) {
       notice(error);
     }
@@ -246,7 +266,7 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
   const content = (
     <>
         {changed ? <div className="notice">{t("savedToConfig")}</div> : null}
-        {props.tab === "import" ? <ImportPanel client={client} listen={props.listen} cwd={cwd} notice={notice} onImported={() => { setChanged(true); load(); }} /> : null}
+        {props.tab === "import" ? <ImportPanel client={client} listen={props.listen} cwd={cwd} notice={notice} onImported={() => { setChanged(true); load(); void loadServers(); }} /> : null}
         {props.tab === "skills" ? (
           <>
             {props.onImport && !props.noteHidden ? (
@@ -401,7 +421,7 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
                 <button className="link-button" onClick={() => void act("config/mcpServer/reload", {})}>Read the servers again</button>
               </div>
             )}
-            {mcpBundles.available() ? <McpBundles client={client} config={config} airgapped={props.airgapped} notice={notice} onChanged={() => { setChanged(true); load(); }} /> : null}
+            {mcpBundles.available() ? <McpBundles client={client} config={config} airgapped={props.airgapped} notice={notice} onChanged={() => { setChanged(true); load(); void loadServers(); }} /> : null}
           </>
         ) : null}
         {props.tab === "apps" ? (

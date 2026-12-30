@@ -1,0 +1,69 @@
+--- a/codex-rs/codex-mcp/src/mcp/mod.rs
++++ b/codex-rs/codex-mcp/src/mcp/mod.rs
+@@ -492,2 +492,3 @@
+     detail: McpSnapshotDetail,
++    runtime: Option<&crate::McpRuntime>,
+ ) -> McpServerStatusSnapshot {
+@@ -517,2 +518,15 @@
+     let server_names = mcp_servers.keys().cloned().collect();
++    if let Some(connections) = runtime.and_then(|runtime| runtime.matching_connections(config, auth)) {
++        let ready = connections.connected_for_inventory().await;
++        let mut snapshot = collect_mcp_server_status_snapshot_from_manager(
++            &ready, auth_status_entries, server_names, detail,
++        )
++        .await;
++        for name in connections.authentication_failed_servers().await {
++            if snapshot.auth_statuses.get(&name) == Some(&McpAuthStatus::OAuth) {
++                snapshot.auth_statuses.insert(name, McpAuthStatus::NotLoggedIn);
++            }
++        }
++        return snapshot;
++    }
+
+--- a/codex-rs/codex-mcp/src/runtime.rs
++++ b/codex-rs/codex-mcp/src/runtime.rs
+@@ -709,2 +709,9 @@
+
++    pub(crate) fn matching_connections(&self, config: &McpConfig, auth: Option<&CodexAuth>) -> Option<Arc<McpConnectionSet>> {
++        let current = self.current.load();
++        let published = current.config.as_ref()?;
++        (current.auth_matches(auth) && published.mcp_server_catalog.has_same_servers(&config.mcp_server_catalog))
++            .then(|| Arc::clone(&current.connections))
++    }
++
+     pub(crate) fn latest_connections(&self) -> Arc<McpConnectionSet> {
+--- a/codex-rs/core/src/codex_thread.rs
++++ b/codex-rs/core/src/codex_thread.rs
+@@ -916,2 +916,6 @@
+
++    pub fn mcp_runtime(&self) -> &codex_mcp::McpRuntime {
++        &self.session.services.mcp_runtime
++    }
++
+     /// Observes this thread's published MCP connections that match the requested config.
+--- a/codex-rs/app-server/src/request_processors/mcp_processor.rs
++++ b/codex-rs/app-server/src/request_processors/mcp_processor.rs
+@@ -343,2 +343,3 @@
+             detail,
++            thread.as_deref().map(codex_core::CodexThread::mcp_runtime),
+         )
+--- a/codex-rs/codex-mcp/src/connection_manager.rs
++++ b/codex-rs/codex-mcp/src/connection_manager.rs
+@@ -853,2 +853,17 @@
+
++    /// Inventory may use running clients without triggering dormant ones.
++    pub(crate) async fn connected_for_inventory(&self) -> Self {
++        use codex_protocol::mcp::McpServerConnectionStatus::Connected;
++
++        let mut view = Self::empty(self.prefix_mcp_tool_names);
++        view.tool_plugin_context = Arc::clone(&self.tool_plugin_context);
++        view.non_prefixed_mcp_tool_servers = self.non_prefixed_mcp_tool_servers.clone();
++        for (name, status) in self.connection_statuses().await {
++            if status == Connected && let Some(server) = self.servers.get(&name) {
++                view.servers.insert(name, server.clone());
++            }
++        }
++        view
++    }
++
+     pub fn has_servers(&self) -> bool {
