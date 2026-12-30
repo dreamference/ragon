@@ -140,7 +140,7 @@ pub(crate) async fn settle(home: &Path, words: &[String]) {
 enum Daemon {
     Stopped,
     Idle { version: String },
-    /// Chats at work.
+    /// Chats at work, a background process counted as work.
     Working { version: String, chats: usize },
     /// It did not say: treated as working.
     Silent(String),
@@ -190,7 +190,11 @@ async fn call(socket: &mut Socket, id: u64, method: &str, params: Value) -> anyh
 
 async fn ask(stream: codex_uds::UnixStream) -> anyhow::Result<Daemon> {
     let (mut socket, _) = tokio_tungstenite::client_async("ws://localhost/", stream).await?;
-    let client = json!({ "clientInfo": { "name": "ragon-daemon-update", "title": null, "version": env!("CARGO_PKG_VERSION") } });
+    // `thread/backgroundTerminals/list` is one of the experimental methods.
+    let client = json!({
+        "clientInfo": { "name": "ragon-daemon-update", "title": null, "version": env!("CARGO_PKG_VERSION") },
+        "capabilities": { "experimentalApi": true },
+    });
     let hello = call(&mut socket, 0, "initialize", client).await?;
     // `<client>/<version> (<system>) …`
     let agent = hello["userAgent"].as_str().unwrap_or_default();
@@ -206,7 +210,7 @@ async fn ask(stream: codex_uds::UnixStream) -> anyhow::Result<Daemon> {
     Ok(if chats == 0 { Daemon::Idle { version } } else { Daemon::Working { version, chats } })
 }
 
-/// How many of the daemon's chats are at work.
+/// How many of the daemon's chats are at work: with a turn running, or with a background process.
 async fn working(socket: &mut Socket, id: &mut u64) -> anyhow::Result<usize> {
     let mut chats = 0;
     let mut cursor = Value::Null;
@@ -218,7 +222,12 @@ async fn working(socket: &mut Socket, id: &mut u64) -> anyhow::Result<usize> {
             let read = call(socket, *id, "thread/read", json!({ "threadId": thread })).await?;
             match read["thread"]["status"]["type"].as_str().context("a chat has no status")? {
                 "active" => chats += 1,
-                "idle" | "notLoaded" | "systemError" => {}
+                // A restart would end a process the chat left running.
+                "idle" | "notLoaded" | "systemError" => {
+                    *id += 1;
+                    let running = call(socket, *id, "thread/backgroundTerminals/list", json!({ "threadId": thread })).await?;
+                    chats += usize::from(!running["data"].as_array().context("it listed no processes")?.is_empty());
+                }
                 other => bail!("a chat has the unknown status {other}"),
             }
         }
@@ -285,7 +294,11 @@ async fn run(home: &Path) -> anyhow::Result<Value> {
     };
     match daemon {
         Daemon::Working { version, chats } => {
-            Ok(left_alone(Some(version), if chats == 1 { "A chat is at work".into() } else { format!("{chats} chats are at work") }))
+            Ok(left_alone(Some(version), if chats == 1 {
+                "A chat is at work (a turn or a background process)".into()
+            } else {
+                format!("{chats} chats are at work (turns or background processes)")
+            }))
         }
         Daemon::Silent(why) => Ok(left_alone(None, format!("The daemon did not say whether a chat is at work ({why})"))),
         Daemon::Stopped => {
@@ -597,7 +610,6 @@ mod tests {
     /// method is experimental: a daemon refuses it to a client that did not say it takes such methods.
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6352"]
     async fn an_idle_chat_with_a_background_process_is_at_work() {
         use std::sync::atomic::{AtomicBool, Ordering};
         static EXPERIMENTAL: AtomicBool = AtomicBool::new(false);
