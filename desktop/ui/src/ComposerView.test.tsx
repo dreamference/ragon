@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PromptHistory } from "./composer";
-import { Composer, type ComposerProps } from "./ComposerView";
+import { Composer, ModelPicker, type ComposerProps } from "./ComposerView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -207,5 +207,28 @@ describe("an open approval", () => {
     press(area, "Enter");
     press(area, "Escape");
     expect(onApprovalKey).not.toHaveBeenCalled();
+  });
+});
+
+describe("the model and effort menu", () => {
+  const models = [{ id: "base", model: "base", displayName: "Base", description: "", supportedReasoningEfforts: [] }] as unknown as ComposerProps["models"];
+  function Picker() {
+    const [picker, setPicker] = useState<ComposerProps["picker"]>("closed");
+    return <ModelPicker models={models} model="base" effort={null} recentModels={[]} picker={picker} setPicker={setPicker} onPick={() => setPicker("closed")} />;
+  }
+
+  it.fails.each(["Escape", "a selection"])("gives focus back to its button when %s closes it (#6468)", (how) => {
+    act(() => root.render(<Picker />));
+    const chip = host.querySelector<HTMLButtonElement>(".model-chip")!;
+    act(() => { chip.focus(); chip.click(); });
+    const row = host.querySelector<HTMLButtonElement>("[role=menuitemradio]")!;
+    act(() => row.focus());
+    expect(document.activeElement).toBe(row);
+    act(() => {
+      if (how === "Escape") row.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      else row.click();
+    });
+    expect(host.querySelector("[role=menu]")).toBeNull();
+    expect(document.activeElement).toBe(chip);
   });
 });
