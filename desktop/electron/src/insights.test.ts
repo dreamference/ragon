@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { skipWithoutLinks } from "./symlink-support";
 import { insights, lastTotal, readPersonal, startedAt, streaks, writePersonal } from "./insights";
 
 const token = (total: number) => JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: total, total_tokens: total } } } });
@@ -67,6 +68,22 @@ describe("the profile's statistics", () => {
     try {
       fs.mkdirSync(file);
       expect(() => readPersonal(home)).toThrow();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.fails("bug #6355: refuses to replace linked personal instructions", (context) => {
+    skipWithoutLinks(context);
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-personal-link-"));
+    const file = path.join(home, "AGENTS.md");
+    const target = path.join(home, "instructions.md");
+    try {
+      fs.writeFileSync(target, "Existing instructions.\n");
+      fs.symlinkSync(target, file);
+      expect(() => writePersonal(home, "Replacement instructions.\n")).toThrow("symbolic link");
+      expect(fs.lstatSync(file).isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync(target, "utf8")).toBe("Existing instructions.\n");
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
