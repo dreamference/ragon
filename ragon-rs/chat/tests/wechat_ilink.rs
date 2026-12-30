@@ -781,7 +781,6 @@ async fn errcode_minus_14_pauses_for_an_hour_and_status_says_when_it_ends() {
 }
 
 #[tokio::test]
-#[ignore = "bug #6043"]
 async fn a_pause_recorded_during_a_poll_survives_it() {
     let mut rig = rig("concurrent-pause", false, false).await;
     let gate = Arc::new(PollGate::default());
