@@ -1,7 +1,10 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import { PlacementBody } from "./Placement";
-import type { PlacementView } from "./placementFlow";
+import { describe, expect, it, vi } from "vitest";
+import { Placement, PlacementBody } from "./Placement";
+import { mockPlacement, type PlacementView } from "./placementFlow";
 import { placementText as t } from "./text";
 
 const view: PlacementView = {
@@ -71,4 +74,26 @@ describe("PlacementBody set-aside notice", () => {
     expect(told).toContain(`<p role="status">${t["admin.placement.setAside"]}</p>`);
     expect(render()).not.toContain(t["admin.placement.setAside"]);
   });
+});
+
+// Expected failure for bug #6093: cancellation currently triggers the save-error path.
+it.fails("cancels a drain without saving, reloading or showing an error", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const transport = mockPlacement(view);
+  const confirm = vi.fn(async () => false);
+  try {
+    await act(async () => root.render(<Placement transport={transport} confirm={confirm} openJob={() => {}} />));
+    const drain = host.querySelector<HTMLButtonElement>('[data-admin-control="placement.drain"]')!;
+    await act(async () => drain.click());
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect.soft(transport.calls).toEqual(["placement.show {}"]);
+    expect.soft(host.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
 });
