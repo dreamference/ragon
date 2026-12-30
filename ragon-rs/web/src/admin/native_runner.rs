@@ -3103,15 +3103,6 @@ mod cancel_tests;
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_card_marks_an_untested_chip() {
-        let card = |chip| super::gpu_card(chip, true);
-        for (chip, untested) in [("Apple M3 Max", true), ("Apple M4 Pro", true), ("Apple M5 Max", false), ("Apple M2 Ultra", true)] {
-            assert_eq!(card(Some(chip)), serde_json::json!({ "name": chip, "inUse": true, "untested": untested }));
-        }
-        assert_eq!(card(None), serde_json::json!({ "name": null, "inUse": true, "untested": false }));
-    }
-
     /// The card that Admin asks for names the chip of this machine: a Mac's own, and none elsewhere.
     #[test]
     fn the_dashboard_answer_carries_the_chip_of_this_machine() {
@@ -3125,16 +3116,18 @@ mod tests {
         } else {
             assert!(gpu.is_object() && name.is_none(), "{answer}");
         }
-        assert_eq!(gpu["untested"], name.is_some_and(ragon_supervisor::mac_chip::untested));
+        assert!(gpu.get("untested").is_none());
     }
 
-    /// On every system: the chip that is read reaches the answer, with its mark.
     #[test]
-    fn the_dashboard_answer_marks_an_untested_chip() {
+    fn the_dashboard_names_each_mac_chip() {
         let home = tempfile::tempdir().unwrap();
-        for (chip, untested) in [("Apple M3 Max", true), ("Apple M4 Pro", true), ("Apple M5 Max", false), ("Apple M2 Ultra", true)] {
-            let gpu = super::dashboard_summary(home.path(), Some(chip))["fields"]["gpu"].clone();
-            assert_eq!((gpu["name"].as_str(), gpu["untested"].as_bool()), (Some(chip), Some(untested)));
+        for chip in ["Apple M2 Max", "Apple M2 Ultra", "Apple M3 Max", "Apple M4 Pro", "Apple M5 Max"] {
+            let answer = super::dashboard_summary(home.path(), Some(chip));
+            let gpu = &answer["fields"]["gpu"];
+            assert_eq!(gpu["name"], chip);
+            assert!(gpu["inUse"].is_boolean());
+            assert!(gpu.get("untested").is_none());
         }
     }
 
