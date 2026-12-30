@@ -667,6 +667,7 @@
   "admin.audit.auditText.failed": "The audit could not be read.",
   "admin.audit.auditText.exported": "Saved {n} lines to {name}.",
   "admin.audit.auditText.retention": "Lines older than 90 days are removed.",
+  "admin.backups.backupsText.linuxRequired": "Backups from this page require a Linux node in this version.",
   "admin.backups.backupsText.loading": "Reading the backup state.",
   "admin.backups.backupsText.unreadable": "The backup state could not be read.",
   "admin.backups.backupsText.unavailable": "This node offers no backups.",

@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "ऑडिट पढ़ा नहीं जा सका।",
   "admin.audit.auditText.exported": "{n} पंक्तियाँ {name} में सहेजी गईं।",
   "admin.audit.auditText.retention": "90 दिनसे पुरानी पंक्तियाँ हटा दी जाती हैं।",
+  "admin.backups.backupsText.linuxRequired": "इस संस्करण में इस पेज से बैकअप लेने के लिए Linux नोड चाहिए।",
   "admin.backups.backupsText.loading": "बैकअप स्थिति पढ़ी जा रही है।",
   "admin.backups.backupsText.unreadable": "बैकअप स्थिति पढ़ी नहीं जा सकी।",
   "admin.backups.backupsText.unavailable": "यह नोड बैकअप नहीं प्रदान करता।",

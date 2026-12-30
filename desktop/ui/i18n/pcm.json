@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "The audit no dey readable.",
   "admin.audit.auditText.exported": "We save {n} lines into {name}.",
   "admin.audit.auditText.retention": "Lines wey older pass 90 days go remove.",
+  "admin.backups.backupsText.linuxRequired": "For dis version, you need Linux node to do backup from dis page.",
   "admin.backups.backupsText.loading": "We dey read the backup state.",
   "admin.backups.backupsText.unreadable": "The backup state no read well.",
   "admin.backups.backupsText.unavailable": "This node no dey offer any backups.",
