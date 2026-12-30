@@ -46,7 +46,7 @@ ragon automations import        # copy ~/.codex/automations in as PAUSED
 ragon automations doctor        # last scheduler tick, invalid files and blockers
 ```
 
-Add `--json` to `list`, `show`, `pause`, `resume`, `run`, `rm`, `import` or `doctor` for scripts.
+Add `--json` to `add`, `list`, `show`, `pause`, `resume`, `run`, `rm`, `import` or `doctor` for scripts.
 
 `ragon automations import` copies your automations from `~/.codex/automations` (or `--from <dir>`)
 without changing the originals. Every imported automation arrives **PAUSED**: read it first, then
@@ -68,7 +68,7 @@ ragon web start
 
 Then make the task in the desktop app. While the web server does not run, the app does not save a new
 task and says why. On a Mac that is a node, the node's own page may hold the port: the command then
-names another one to use. The `ragon automations` commands are on Linux only.
+names another one to use. The `ragon automations` commands other than `serve` are on Linux only.
 
 - Tasks run as you, never as an administrator, and only while you are logged in.
 - A task that came due while the Mac slept runs once after it wakes, unless it is too late by then.
@@ -96,7 +96,7 @@ not run, the app does not save a new task and says why.
 - `ragon web stop` stops the web server and its start at your sign-in. `ragon web start` over SSH
   starts it until the PC restarts, and again when you next sign in at the PC. With `CODEX_HOME` set
   to another folder than your own `.ragon`, both leave the start at your sign-in as it is.
-- The `ragon automations` commands are on Linux only.
+- The `ragon automations` commands other than `serve` are on Linux only.
 
 ## What a run may do
 
@@ -143,8 +143,9 @@ ragon-admin night migrate --undo
 
 - **The machine was off.** A standalone automation catches up once when the machine returns if it
   is less than 12 hours late (or one period, if shorter); older misses are recorded as `missed`.
-- **A benchmark or GPU job is running.** The run is skipped with "benchmark running" and caught up
-  afterwards.
+- **A benchmark or GPU job is running.** A standalone run waits with the inbox note
+  "held back by a benchmark; it runs after the benchmark ends" and starts once it finishes (a
+  manual `run` is skipped with "benchmark running: run now refused").
 - **The model server is down.** Ragon retries every 5 minutes for up to 30 minutes, then skips with
   "model down".
 - **The project folder is gone.** The run is skipped with "project not found".
