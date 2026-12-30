@@ -47,7 +47,6 @@ test("bug #5757: a large agent list keeps the composer and transcript in view", 
     await expect(pane.locator(".approval-host")).toHaveCount(0);
     await expect(composer).toBeVisible();
 
-    test.fail(true, "bug #5757: the unbounded subagent list crowds out the thread");
     expect((await pane.locator(".turns").boundingBox())!.height).toBeGreaterThan(100);
     await expect(composer).toBeInViewport({ ratio: 1 });
     expect(await panel.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);

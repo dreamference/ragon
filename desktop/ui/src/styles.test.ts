@@ -132,7 +132,7 @@ describe("the look", () => {
     expect(rules).toMatch(/\.menu \{[^}]*padding: 4px;[^}]*border-radius: 20px/);
     expect(rules).not.toMatch(/\.picker > button\[aria-checked/);
     expect(rules).toMatch(/\.permission-menu > button\[role="menuitemradio"\] \{ min-height: 43px; \}/);
-    expect(rules).toMatch(/\.subagents \{ max-width: var\(--column\); width: calc\(100% - 32px\); margin: 0 auto 6px; font-size: 13px; \}/);
+    expect(rules).toMatch(/\.subagents \{ max-width: var\(--column\); width: calc\(100% - 32px\);[^}]* margin: 0 auto 6px; font-size: 13px; \}/);
     expect(rules).toMatch(/button\.icon\.bar-action \{[^}]*min-width: 28px; height: 28px; border-radius: 12px;/);
   });
 

@@ -44,7 +44,7 @@ button.steer { border-radius: var(--radius-pill); padding: 0 14px; font-size: 13
 .other-follow-up { font-size: 12px; }
 .picker-anchor { position: relative; display: inline-flex; }
 /* As wide as the box under it, with no card of its own. */
-.subagents { max-width: var(--column); width: calc(100% - 32px); margin: 0 auto 6px; font-size: 13px; }
+.subagents { max-width: var(--column); width: calc(100% - 32px); max-height: min(12rem, 30vh); overflow-y: auto; margin: 0 auto 6px; font-size: 13px; }
 .subagents .link-button { color: var(--text); font-weight: 400; }
 .subagents .link-button.danger { color: var(--muted); }
 .subagents > header { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
