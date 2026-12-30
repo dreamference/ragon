@@ -50,6 +50,7 @@ export function Placement({ transport, confirm, offered, drains, openJob }: {
       toggleAccepts={(name, accepts) => { const row = state.view.nodes.find(n => n.node === name);
         void setRule(transport, name, accepts, row?.reservedFor ?? null, () => setSetAside(true)).then(after); }}
       toggleDrain={(name, drain) => { void setDrain(transport, name, drain, confirm).then(reply => {
+        if (reply === undefined) return;
         if (typeof reply === "string") {
           setError(false);
           openJob(reply);

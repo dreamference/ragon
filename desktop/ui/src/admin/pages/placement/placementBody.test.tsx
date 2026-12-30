@@ -76,8 +76,7 @@ describe("PlacementBody set-aside notice", () => {
   });
 });
 
-// Expected failure for bug #6093: cancellation currently triggers the save-error path.
-it.fails("cancels a drain without saving, reloading or showing an error", async () => {
+it("cancels a drain without saving, reloading or showing an error", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);

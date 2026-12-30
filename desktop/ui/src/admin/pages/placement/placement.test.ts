@@ -46,7 +46,7 @@ describe("placement page flow", () => {
   it("drains and undrains only after the confirm", async () => {
     const m = mockPlacement(view);
     const lines: string[] = [];
-    expect(await setDrain(m, "alpha", true, async l => { lines.push(l); return false; })).toBe(false);
+    expect(await setDrain(m, "alpha", true, async l => { lines.push(l); return false; })).toBeUndefined();
     expect(m.calls).toEqual([]);
     expect(await setDrain(m, "alpha", true, async l => { lines.push(l); return true; })).toBe(true);
     expect(await setDrain(m, "beta", false, async () => true)).toBe(true);
