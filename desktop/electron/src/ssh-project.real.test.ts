@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { WebSocketServer } from "ws";
 import { Asked } from "../../ui/src/approval-scope";
 import { RpcClient } from "../../ui/src/rpc";
 import type { ServerNotification } from "../../ui/src/protocol/ServerNotification";
@@ -37,6 +38,68 @@ it("takes every alias OpenSSH does, never an option", () => {
   }
   for (const host of ["-oProxyCommand=x", ".hidden", "user@host", "a b", ""]) {
     expect(() => sshProjectTarget(host, "/project")).toThrow("Enter a host name");
+  }
+});
+
+it.skipIf(process.platform === "win32").fails("bug #5658: SSH Stop cleans only the selected remote thread's terminals", async () => {
+  const home = await folder();
+  await fs.writeFile(path.join(home, "config.toml"), "[features]\nremote_sessions = true\n");
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const exited = once(child, "exit");
+  const server = http.createServer();
+  const sockets = new WebSocketServer({ server });
+  const serving = once(server, "listening");
+  server.listen(0, "127.0.0.1");
+  const client = new RpcClient({ send: async (message) => project.send(message) });
+  const project = new SshProject(home, (message) => client.receive(message), (reason) => client.fail(reason));
+  try {
+    await serving;
+    sockets.on("connection", (socket) => socket.on("message", (data) => {
+      const { id, method, params } = JSON.parse(data.toString());
+      const send = (result: unknown) => socket.send(JSON.stringify({ id, result }));
+      if (method === "thread/start") {
+        send({ thread: { id: "remote-thread", cwd: "/project" } });
+      } else if (method === "turn/start") {
+        send({ turn: { id: "remote-turn" } });
+      } else if (method === "turn/interrupt") {
+        send({});
+      } else if (method === "thread/backgroundTerminals/clean") {
+        if (params.threadId !== "remote-thread") throw new Error("Cleanup escaped the selected thread");
+        child.kill();
+        void exited.then(() => send({}));
+      }
+    }));
+
+    const port = (server.address() as AddressInfo).port;
+    const fixture = path.join(home, "fixture.cjs");
+    const executable = path.join(home, "ssh");
+    await fs.writeFile(executable, `#!/bin/sh\nexec "${process.execPath}" "${fixture}"\n`, { mode: 0o700 });
+    await fs.writeFile(fixture, `
+      process.stdout.write("RAGON_PROJECT_CWD=/project\\n");
+      const socket = require("node:net").connect(${port}, "127.0.0.1");
+      process.stdin.pipe(socket);
+      socket.pipe(process.stdout);
+      socket.on("close", () => process.exit(0));
+    `);
+    expect(await project.open(executable, "fixture", "/project")).toBe("/project");
+    const { thread } = await client.request("thread/start", {});
+    const { turn } = await client.request("turn/start", {
+      threadId: thread.id, input: [{ type: "text", text: "start fixture", text_elements: [] }],
+    });
+    expect(child.exitCode).toBeNull();
+    expect(child.signalCode).toBeNull();
+    await expect(client.request("thread/backgroundTerminals/clean", { threadId: "another-thread" })).rejects.toThrow();
+    expect(child.signalCode).toBeNull();
+
+    await client.interruptTurn(thread.id, turn.id);
+    expect(child.signalCode).toBe("SIGTERM");
+  } finally {
+    project.close();
+    for (const socket of sockets.clients) socket.terminate();
+    sockets.close();
+    server.close();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
   }
 });
 
