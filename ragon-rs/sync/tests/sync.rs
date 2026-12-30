@@ -1436,3 +1436,32 @@ async fn review_5615_kept_grandchild_is_private_in_every_cycle() {
     writer.cycle(&client).await;
     assert!(hub.server.sync_store().unwrap().record(SECRET_PROJECT).is_some());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cached_rollout_is_withdrawn_when_its_missing_spawn_parent_appears() {
+    let scratch = scratch("cached-descendant");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    let root = rollout_path(&home, THREAD);
+    write(&root, &meta_line(THREAD, "cli", "/w"));
+    let leaf = rollout_path(&home, REVERTED);
+    write(&leaf, &child_meta(REVERTED, EXEC));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle(&client).await;
+    let store = hub.server.sync_store().unwrap();
+    assert!(store.record(REVERTED).is_some());
+    append(&root, "offline");
+    deleted_elsewhere(&hub, THREAD).await;
+    writer.cycle(&client).await;
+    assert!(writer.state.kept.contains_key(THREAD));
+
+    write(&rollout_path(&home, EXEC), &child_meta(EXEC, THREAD));
+    for _ in 0..3 {
+        writer = agent(&home, &ragon, Settings::default());
+        append(&leaf, &said("AgentMessage", "private"));
+        assert!(writer.cycle(&client).await.published.is_empty());
+    }
+    assert!(store.threads().is_empty(), "the previously published descendant must leave the hub");
+}

@@ -175,11 +175,6 @@ fn chain_of(local: &Local, length: u64) -> std::io::Result<Chain> {
     }
 }
 
-/// The thread that spawned a sub-agent's, from its `session_meta`.
-fn parent_of(meta: &Value) -> Option<&str> {
-    meta.get("parent_thread_id").or_else(|| meta.pointer("/source/subagent/thread_spawn/parent_thread_id"))?.as_str()
-}
-
 /// Verify the inventory used for a family decision. The ordinary display scan
 /// skips unreadable entries and coalesces plain and compressed copies.
 fn family_edges(home: &Path, locals: &[Local]) -> Result<Vec<(String, String)>, String> {
@@ -223,7 +218,14 @@ fn family_edges(home: &Path, locals: &[Local]) -> Result<Vec<(String, String)>, 
         if line["type"] != "session_meta" || meta["id"].as_str() != Some(local.thread.as_str()) || meta["source"].is_null() {
             return Err(uncertain());
         }
-        if let Some(parent) = parent_of(meta) {
+        let explicit = meta.get("parent_thread_id").filter(|value| !value.is_null());
+        let spawn = meta.pointer("/source/subagent/thread_spawn");
+        let spawned_by = spawn.and_then(|value| value.get("parent_thread_id"));
+        if spawn.is_some() && spawned_by.is_none() || explicit.zip(spawned_by).is_some_and(|(a, b)| a != b) {
+            return Err(uncertain());
+        }
+        if let Some(value) = explicit.or(spawned_by) {
+            let parent = value.as_str().filter(|id| sync_store::valid_id(id)).ok_or_else(uncertain)?;
             edges.push((local.thread.clone(), parent.to_string()));
         }
     }
@@ -535,6 +537,12 @@ impl Agent {
     /// A thread with no rollout left on this device was deleted here: delete it on the hub.
     async fn notice_deletions(&mut self, hub: &HubClient, locals: &[Local], report: &mut Report) {
         let present: BTreeSet<&str> = locals.iter().map(|local| local.thread.as_str()).collect();
+        if self.state.threads.keys().any(|id| !present.contains(id.as_str())) {
+            if let Err(err) = family_edges(&self.codex_home, locals) {
+                report.errors.push(err);
+                return;
+            }
+        }
         let threads: Vec<String> = self.state.threads.keys().cloned().collect();
         for thread in threads {
             let leaves = self.state.threads.get(&thread).is_some_and(|state| state.parent_deleted);
