@@ -35,7 +35,7 @@ for hour, ids, title in [("10", thread, "original"), ("11", f"{thread}_{revert}"
         "type": "message", "role": "user", "content": [{"type": "input_text", "text": title}]
     }}
     (day / f"rollout-2031-05-03T{hour}-00-00-{ids}.jsonl").write_text(
-        "\n".join(map(json.dumps, (meta, message))) + "\n"
+        "\n".join(json.dumps(record, separators=(",", ":")) for record in (meta, message)) + "\n"
     )
 
 def run(*args):
