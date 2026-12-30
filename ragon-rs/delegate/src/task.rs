@@ -2599,6 +2599,43 @@ pub(crate) mod tests {
         execute(&q, world, env)
     }
 
+    #[test]
+    fn a_cancel_during_the_write_back_puts_the_worktree_as_it_was() {
+        /// Cancels the request when git first reads the diff of what was just written back.
+        struct CancelsOnWriteBack {
+            real: Real,
+            request: std::sync::Arc<crate::exec::Cancellation>,
+        }
+
+        impl Runner for CancelsOnWriteBack {
+            fn run(&self, spec: &RunSpec) -> Result<RunOutput, String> {
+                if spec.argv[0] == "git" && spec.cwd == self.real.wt && spec.argv.iter().any(|a| a == "--name-only") {
+                    self.request.cancel();
+                }
+                self.real.run(spec)
+            }
+
+            fn cancellation(&self) -> Option<&crate::exec::Cancellation> {
+                Some(&self.request)
+            }
+        }
+
+        let (mut real, env, _) = repository("cancel-write-back", &[], |_| {});
+        real.model = Box::new(|dir| {
+            put(dir, "src/a.py", "x = 1\n");
+            put(dir, "src/new.py", "y = 1\n");
+        });
+        let mut q = request(&real.wt, "T3");
+        q.allowed_files = vec!["src/a.py".into(), "src/new.py".into()];
+        let runner = CancelsOnWriteBack { real, request: Default::default() };
+        let r = execute(&q, &runner, &env).unwrap();
+        assert!(runner.request.requested(), "the write back was not reached: {:?}", r.notes);
+        assert!(!r.pass && r.diff.is_empty(), "{} {:?}", r.reason, r.notes);
+        assert_eq!(text(&runner.real.wt, "src/a.py"), "x = 0\n");
+        assert!(!runner.real.wt.join("src/new.py").exists());
+        assert_eq!(git_in(&runner.real.wt, &["status", "--porcelain"]), "");
+    }
+
     /// The whole diff was refused for `reason` and the worktree is as it was committed.
     fn refused_whole(world: &Real, r: &TaskResult, reason: &str, what: &str) {
         assert!(
