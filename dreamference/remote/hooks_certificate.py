@@ -29,13 +29,10 @@ class HooksCertificate(RemotePublicCertificate):
             body = {**body, "comment": journal["marker"]}
         status, response = super()._cloudflare(method, path, body)
         if method == HTTPMethod.GET and RECORD_LIST in path:
-            records = response.get("result")
-            info = response.get("result_info") or {}
+            records = cls._whole_listing(response)
             if (
-                not isinstance(records, list)
+                records is None
                 or len(records) > MAX_RECORDS
-                or not isinstance(info, dict)
-                or info.get("total_count", len(records)) != len(records)
                 or not all(isinstance(item, dict) and item.get("id") for item in records)
             ):
                 return 0, {}

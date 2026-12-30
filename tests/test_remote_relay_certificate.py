@@ -152,7 +152,6 @@ def test_addresses_already_right_are_left_alone(monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["A", "AAAA"])
-@pytest.mark.xfail(strict=True, reason="bug #5091: partial DNS listings allow writes")
 def test_an_address_listing_not_known_to_be_whole_changes_nothing(monkeypatch, kind):
     calls = _cloudflare(
         monkeypatch,
@@ -167,7 +166,6 @@ def test_an_address_listing_not_known_to_be_whole_changes_nothing(monkeypatch, k
     assert result is False
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5091: partial DNS listings allow writes")
 def test_hooks_rejects_an_incomplete_record_listing(monkeypatch):
     _cloudflare(
         monkeypatch,

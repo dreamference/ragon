@@ -115,11 +115,14 @@ class RemoteRelayCertificate:
         if zone is None:
             LOG.error(f"❌ Cloudflare holds no zone for {relay_name} that the token may read.")
             return False
+        addresses = []
         for kind in ADDRESS_TYPES:
             source = cls._records(zone, dns_name, kind, api)
             current = cls._records(zone, relay_name, kind, api)
             if source is None or current is None:
                 return False
+            addresses.append((kind, source, current))
+        for kind, source, current in addresses:
             wanted = sorted(str(record.get("content")) for record in source)
             if sorted(str(record.get("content")) for record in current) == wanted and not any(
                 record.get("proxied") for record in current
@@ -160,8 +163,8 @@ class RemoteRelayCertificate:
     ) -> list[dict[str, Any]] | None:
         query = urllib.parse.urlencode({"type": kind, "name": name})
         status, body = api._cloudflare("GET", f"/zones/{zone}/dns_records?{query}")
-        result = body.get("result") if status == HTTP_OK else None
-        if not isinstance(result, list):
+        result = api._whole_listing(body) if status == HTTP_OK else None
+        if result is None:
             LOG.error(f"❌ Cloudflare did not list the {kind} records of {name} ({status}).")
             return None
         return result
