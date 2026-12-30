@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=8 needs=none
+# est_minutes=8 needs=none platform=linux,spark,mac scope=shared kit=none tools=cargo
 set -euo pipefail
 export RUN_REPO="${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 export RUN_ISSUE="${RUN_ISSUE:-5557}" RUN_PLATFORM="${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}"
