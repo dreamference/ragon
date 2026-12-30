@@ -40,9 +40,18 @@ Respect the standard proxy and certificate settings. The wheel stays while
 its commands are in Python. The Rust migration replaces the frozen-admin plan.
 
 On first start, package installs automatically prepare missing components
-outside agent sessions. Use the app already installed by the Mac cask and the
-app supplied with other channels when present. Fetch a missing desktop app
-automatically on a desktop-capable client. Show one progress display with
+outside agent sessions. The named **Desktop app download** step runs without
+asking on a desktop-capable client with no installed app. Use the app already
+supplied by the cask or another channel when present. A client is desktop-capable
+when it has a matching release asset and starts in a graphical user session:
+a macOS desktop login, a Windows desktop login outside a service session, or
+an active Wayland or X11 desktop session on supported Linux. A headless, SSH-only
+or service launch defers this step. On Linux, fetch the signed-sums-listed
+`Ragon-<version>-linux-<x64|arm64>.tar.gz` containing the unpacked desktop app.
+Stage it in the user's Ragon data directory, activate it after verification,
+and register its launcher under the user's XDG applications directory. The app
+install never invokes sudo or a system package manager. If a desktop prerequisite
+is missing, name it and keep the CLI usable. Show one progress display with
 component names and sizes and allow the CLI as soon as its component is ready.
 Report a failed optional component in one line and retry on the next eligible
 start. A command that needs a missing component gives its error and exits
@@ -58,14 +67,18 @@ first-run desktop or Python download.
   Include a checked form that downloads and verifies the installer signature
   before running it. Give each platform one install page with the contents,
   update and removal commands for each channel.
-- An interactive script run asks once for node or client on node-capable
-  hardware. A client-only machine defaults to client without prompting. An
-  explicit role bypasses the question. In unattended mode use `--yes` and
-  provide the role on node-capable hardware. If a required choice is missing,
-  exit nonzero before making changes and say which option to supply. Every
-  choice has a flag or environment setting. Document exit codes and print a
-  short result summary. The first-node recommendation is in
-  [Front Door §2.1](DREAMFERENCE_FRONTDOOR.md#21-install-roles).
+- On node-capable hardware, an interactive script run first asks for node or
+  client unless the role was supplied. Client-only hardware defaults to
+  client. Client packages choose client and ask neither role question. Use
+  `--role client|node` (`-Role client|node` in PowerShell). When installing a
+  new node, choose its setup mode next as specified in
+  [Front Door R2](DREAMFERENCE_FRONTDOOR.md#21-install-roles). Preserve the
+  setup mode on a configured node. In unattended mode use `--yes`
+  (`-Yes` in PowerShell) with the required role and node setup inputs.
+  `--yes` never installs system updates or firmware. Give every choice a flag
+  or environment setting. Print a short result summary and document exit
+  codes: 0 for success, 1 for a failed required step, and 2 for invalid or
+  missing inputs, detected before making changes.
 - Put build-time completions from the CLI definitions in every install
   channel for Bash, Zsh, Fish and PowerShell. Keep the existing install
   directory. The script shows the PATH entry before adding one marked line
@@ -123,8 +136,10 @@ six Linux distributions is planned for 2.0.
 ### 1.4 Tests to write first
 
 1. On supported targets exercise each script entry point, explicit role,
-   interactive role prompt, client-only default, unattended refusal when the
-   role is missing, and checked download. Reject tampered installers, archives,
+   interactive prompt order (including both node setup choices), client-only
+   default, and unattended first and join forms. Check that missing role or join
+   inputs fail before changes and that unattended mode skips system updates and
+   firmware. Verify the checked download. Reject tampered installers, archives,
    and language dependencies before they change the active install. Verify
    upgrade from 0.9.12 with the same managed or script ownership.
 2. Install npm on each supported system with lifecycle scripts disabled and
@@ -149,17 +164,35 @@ six Linux distributions is planned for 2.0.
    Missing or wrong-head channel receipts block that publication. Missing
    mandatory sign-in receipts fail release preflight. Exercise publication
    retries, deprecation and alias rollback without deleting release files.
+6. For each channel, including the client image, check generated Bash, Zsh,
+   Fish and PowerShell completions against the shipped CLI definitions and load
+   them in their shells. For each script entry point, verify the PATH entry is
+   shown before writing, added only once across a repeat install attempt, and
+   removed on uninstall without changing existing entries.
+7. Drive install, update and first-start fetch through a test proxy with a
+   configured trusted CA, then reject an untrusted certificate. Check the
+   single progress display for names and sizes, the CLI becoming usable while
+   an optional part is pending, the summary and each documented exit code.
+   On each desktop target, check the no-prompt fetch of the matching verified
+   asset and no fetch on headless, cask-with-app or air-gapped starts. On Linux,
+   verify user-only installation and launcher registration without elevation.
+8. With no CLI, open each published editor extension. Check that the one-click
+   action displays the exact install command, installs the client, and lets the
+   extension discover it. Cancelling leaves the machine unchanged, and an
+   install error is shown with a way to retry.
 
 ### 1.5 Draft install-page text
 
 > Start with the Ragon install script for your system. You can also install
 > the client with npm, the Mac Homebrew cask, or a supported Windows package
 > manager. Use the script to set up a node. On a machine that can run a node,
-> the script asks which role you want. Choose the role explicitly for an
-> unattended install.
+> the script asks which role you want. For a new node it then asks whether
+> this is your first machine or you want to join a cluster. Supply those
+> choices explicitly for an unattended install.
 >
-> On first start, Ragon sets up any missing desktop or admin components and
-> checks the downloads. If an optional download fails, you can still use
+> On first start, Ragon downloads missing components without asking and checks
+> them before they are used. A missing desktop app downloads only when you
+> start from a supported desktop session. If an optional download fails, you can still use
 > the CLI and Ragon will try the download again at the next eligible start.
 > The Mac cask includes the unsigned app. See its quarantine instructions.
 >
