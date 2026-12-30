@@ -139,7 +139,7 @@ jobs:
             cp -r "ragon-rs/$crate" "$RUNNER_TEMP/$crate"
             (cd "$RUNNER_TEMP/$crate" && cargo test --release)
           done
-      # Log rotation and the telemetry writer take a file lock, which Windows grants on other terms.
+      # Log rotation and the telemetry store take a file lock, which Windows grants on other terms.
       - name: Test the log crate's files and locks
         shell: bash
         run: |
@@ -147,9 +147,10 @@ jobs:
           tree="$RUNNER_TEMP/log-crate"
           rm -rf "$tree"
           mkdir -p "$tree/ragon-rs" "$tree/specs"
-          cp -r ragon-rs/log ragon-rs/vectors "$tree/ragon-rs/"
+          cp -r ragon-rs/log ragon-rs/telemetry-store ragon-rs/vectors "$tree/ragon-rs/"
           cp specs/DREAMFERENCE_OBSERVABILITY.md "$tree/specs/"
           cd "$tree/ragon-rs/log" && cargo test --release --test behaviour --test telemetry --test content_debug
+          cd ../telemetry-store && cargo test --release --test producer --test receiver_windows
       # It names its neighbours by path, so it stays in the checkout.
       - name: Test the primary's watchdog
         shell: bash
