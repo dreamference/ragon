@@ -1625,6 +1625,28 @@ pub(crate) mod tests {
     }
 
     /// The environment of a test: its folders are in the temp folder, so none is open to all.
+    #[test]
+    #[ignore = "bug #6126: concurrent ledger appends tear records"]
+    fn concurrent_ledger_appends_preserve_every_record() {
+        let dir = std::env::temp_dir().join(format!("ragon-ledger-append-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let record = json!({"kind": "task", "note": "n".repeat(512), "files": vec!["src/lib.rs"; 64]});
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let ledger = Ledger::in_folder(&dir);
+                    for _ in 0..200 {
+                        ledger.append(&record).expect("append");
+                    }
+                });
+            }
+        });
+        let records = Ledger::in_folder(&dir).records();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(records.len(), 1600, "records were torn");
+        assert!(records.iter().all(|read| *read == record), "records were mixed");
+    }
+
     fn test_env(base: &Path) -> TaskEnv {
         TaskEnv {
             codex_home: base.join("home"),
