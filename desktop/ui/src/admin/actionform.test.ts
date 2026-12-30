@@ -1,15 +1,68 @@
+// @vitest-environment happy-dom
 // F15a: the shared action form field: visible required marker, accepted range, help link, its own inline error, drafts kept.
-import { createElement as h } from "react";
+import { act, createElement as h } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ActionForm, Field, fieldHint, fieldProblem, fixedChoices, formProblems, keepsDraft, numberInput } from "./ActionForm";
 import { DeveloperField, DeveloperPage } from "./pages/developer/DeveloperPage";
+import { connectAdmin } from "./production";
 import { mockPrimary, type Session } from "./transport";
 
 const session: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-admin", role: "admin", apiKey: false };
 const noop = () => {};
 
 describe("F15a shared action form field", () => {
+  it.fails("reports an unknown outcome after losing an accepted reply (bug #6336)", async () => {
+    const accepted: string[] = [];
+    let refuse = true;
+    const transport = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") {
+        return { status: 200, body: { primary: "primary", nodes: [{ id: "primary", name: "Primary", state: "online", hasSource: true, sources: { codex: true, desktop: false } }] } };
+      }
+      if (message.type === "admin/catalogue") {
+        return { status: 200, body: { actions: { "codex.test": { risk: "change" } } } };
+      }
+      if (message.type === "admin/run" && message.action === "codex.test") {
+        if (refuse) return { status: 403, body: { error: "Refused by the node." } };
+        accepted.push(String((message.inputs as Record<string, unknown>).filter));
+        throw new TypeError("Connection closed before the reply arrived");
+      }
+      return { status: 200, body: {} };
+    }, true);
+    const node = transport.nodes[0];
+    const action = transport.catalogue(node.id).find(entry => entry.id === "codex.test")!;
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const previous = environment.IS_REACT_ACT_ENVIRONMENT;
+    environment.IS_REACT_ACT_ENVIRONMENT = true;
+    try {
+      await act(async () => root.render(h(ActionForm, { action, node, session, transport, openJob: noop })));
+      const filter = host.querySelector<HTMLInputElement>('[data-field$="-filter"] input')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(filter, "test_parser");
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const submit = () => act(async () => {
+        filter.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+      await submit();
+      expect(host.textContent).toContain("Not done");
+      expect(accepted).toEqual([]);
+      refuse = false;
+      await submit();
+      expect(accepted).toEqual(["test_parser"]);
+      expect(filter.value).toBe("test_parser");
+      expect(host.textContent).toContain("The action may have run. Check Jobs before submitting again.");
+      expect(host.textContent).not.toContain("Not done");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      environment.IS_REACT_ACT_ENVIRONMENT = previous;
+    }
+  });
+
   it("states the accepted range or format from the field's kind", () => {
     expect(fieldHint("int:1..64?")).toBe("Whole number from 1 to 64.");
     expect(fieldHint("port?")).toBe("Port number from 1024 to 65535.");
