@@ -469,7 +469,7 @@ impl Scheduler {
         if !self.booted {
             self.boot(machine, now_ms, &mut report)?;
         }
-        if prev_tick > now_ms + CLOCK_STEP_TOLERANCE_MS {
+        if prev_tick > now_ms {
             self.clock_set_back(prev_tick, now_ms, &mut report)?;
             prev_tick = now_ms;
         }

@@ -332,7 +332,7 @@ describe("desktop automations bridge", () => {
     });
 
     if (platform !== "freebsd") {
-      it.fails("accepts a live scheduler after a short clock correction (bug #5811)", async () => {
+      it("accepts a live scheduler after a short clock correction (bug #5811)", async () => {
         const { home, codexHome, cleanup } = tempHome();
         const sidecars = path.join(codexHome, "ragon-automations");
         fs.mkdirSync(sidecars, { recursive: true });

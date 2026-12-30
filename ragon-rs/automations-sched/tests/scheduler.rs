@@ -246,7 +246,6 @@ fn the_clock_jumping_back_does_not_fire_twice() {
 }
 
 #[test]
-#[ignore = "bug #5811: a recent tick hides times in the recrossed interval"]
 fn newly_due_run_survives_three_minute_clock_step() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + 59 * MIN);
