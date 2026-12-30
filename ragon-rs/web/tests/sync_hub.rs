@@ -264,6 +264,42 @@ async fn an_upload_carries_its_thread_and_archive_flag_and_a_read_starts_where_i
 }
 
 #[tokio::test]
+#[ignore = "bug #5622: mixed rollouts hide legacy messages"]
+async fn mixed_rollout_retains_legacy_messages() {
+    let (_scratch, server) = world("mixed-rollout", true);
+    let owner = sign_in(&server).await;
+    let (_, secret) = agent(&server, "laptop");
+    let rollout = concat!(
+        r#"{"type":"event_msg","payload":{"type":"user_message","message":"old question"}}"#, "\n",
+        r#"{"type":"event_msg","payload":{"type":"agent_message","message":"old reply"}}"#, "\n",
+        r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#, "\n",
+        r#"{"type":"event_msg","payload":{"type":"user_message","message":"new question"}}"#, "\n",
+        r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"new question"}]}}}"#, "\n",
+        r#"{"type":"event_msg","payload":{"type":"agent_message","message":"new reply"}}"#, "\n",
+        r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"text","text":"new reply"}]}}}"#, "\n",
+        r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#, "\n",
+        r#"{"type":"event_msg","payload":{"type":"agent_message","message":"partial"#,
+    );
+    let uri = upload_uri(&format!("offset=0&prefix={}&thread={THREAD}&file={FILE}", empty()));
+    let (status, body) = ask(&server, "PUT", &uri, &secret, rollout).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = ask(&server, "GET", &format!("/api/sync/threads/{THREAD}"), &owner, "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let transcript: Vec<_> = body["items"].as_array().unwrap().iter()
+        .map(|item| (item["kind"].as_str().unwrap(), item["text"].as_str().unwrap()))
+        .collect();
+    assert_eq!(transcript, [
+        ("user", "old question"),
+        ("agent", "old reply"),
+        ("turn", "Turn finished"),
+        ("user", "new question"),
+        ("agent", "new reply"),
+        ("turn", "Turn finished"),
+    ]);
+}
+
+#[tokio::test]
 async fn only_an_agent_hosts_and_a_host_with_nothing_to_take_waits_for_a_command() {
     let (_scratch, server) = world("host", true);
     let (_, secret) = agent(&server, "laptop");
