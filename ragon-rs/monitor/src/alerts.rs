@@ -202,6 +202,31 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6009: one-time rule findings disappear before delivery"]
+    fn a_one_time_alert_survives_a_failed_send_and_quiet_hours() {
+        let rule = [finding("rule", "commit", false, 1)];
+        let write = [finding("home-write", "entry", false, 1)];
+        let mut failed = Alerts::default();
+        assert_eq!(failed.step(&rule, 1000, false, 6, false), vec!["rule commit"]);
+        failed.unsend("rule commit");
+
+        let mut quiet = Alerts::default();
+        assert!(quiet.step(&write, 1000, true, 6, false).is_empty());
+        assert!(quiet.step(&[], 1300, true, 6, false).is_empty());
+
+        assert_eq!(
+            [failed.step(&[], 1600, false, 6, false), quiet.step(&[], 1600, false, 6, false)],
+            [vec!["rule commit"], vec!["home-write entry"]],
+        );
+        assert!(failed.step(&[], 1900, false, 6, false).is_empty());
+        assert!(quiet.step(&[], 1900, false, 6, false).is_empty());
+
+        let mut baseline = Alerts::default();
+        assert!(baseline.step(&rule, 1000, false, 6, true).is_empty());
+        assert!(baseline.step(&[], 1300, false, 6, false).is_empty());
+    }
+
+    #[test]
     fn past_the_hourly_cap_one_message_counts_the_rest() {
         let mut alerts = Alerts::default();
         let names: Vec<String> = (0..9).map(|i| i.to_string()).collect();
