@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=8 needs=none platform=macos scope=platform-specific kit=none
+# est_minutes=8 needs=none platform=mac scope=platform-specific kit=none tools=python3.11,zstd
 # covers: #5279, the macOS 12 deployment target and bundled runtime imports
 set -euo pipefail
 
@@ -10,7 +10,7 @@ start_run 5279 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 cd "$RUN_REPO"
 target=aarch64-apple-darwin
 export RAGON_DESK_CACHE="$fixture/cache"
-PYTHONPATH="$RUN_REPO/scripts" python3 - "$target" "$fixture" <<'PY'
+PYTHONPATH="$RUN_REPO/scripts" "${RUN_PYTHON:-python3}" - "$target" "$fixture" <<'PY'
 import json
 import os
 import sys
@@ -58,6 +58,21 @@ modules = (
 )
 for module in modules:
     importlib.import_module(module)
+import io
+import numpy as np
+import pdfplumber
+import pypdfium2
+
+assert np.allclose(np.linalg.svd(np.eye(2), compute_uv=False), [1.0, 1.0])
+doc = pypdfium2.PdfDocument.new()
+page = doc.new_page(72, 72)
+page.close()
+buffer = io.BytesIO()
+doc.save(buffer)
+doc.close()
+buffer.seek(0)
+with pdfplumber.open(buffer) as pdf:
+    assert len(pdf.pages) == 1
 print(f"Python imports passed: {len(modules)} pinned distributions")
 PY
 
