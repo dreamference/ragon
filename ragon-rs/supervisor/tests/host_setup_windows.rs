@@ -134,17 +134,26 @@ impl Windows {
 }
 
 /// A PC whose graphics chip needs nothing of this.
-struct NoAdvisor;
+struct Memory {
+    readings: Readings,
+    said: String,
+}
 
-impl Computer for NoAdvisor {
+impl Memory {
+    fn no_advisor() -> Self {
+        Self { readings: Readings { graphics_chip: Some(false), ..Readings::default() }, said: String::new() }
+    }
+}
+
+impl Computer for Memory {
     fn read(&mut self) -> Readings {
-        Readings { graphics_chip: Some(false), ..Readings::default() }
+        self.readings.clone()
     }
     fn record(&mut self) -> Result<Option<String>, String> {
         Ok(None)
     }
     fn write_record(&mut self, _: Option<&str>) -> Result<(), String> {
-        panic!("the memory is not set here")
+        Err("the memory record is unwritable".into())
     }
     fn set_page_files(&mut self, _: &[String]) -> Result<(), String> {
         panic!("the memory is not set here")
@@ -158,7 +167,10 @@ impl Computer for NoAdvisor {
     fn ask(&mut self, _: &str) -> Option<String> {
         panic!("there is one question, and it is not here")
     }
-    fn say(&mut self, _: &str) {}
+    fn say(&mut self, line: &str) {
+        self.said.push_str(line);
+        self.said.push('\n');
+    }
     fn now(&self) -> String {
         String::new()
     }
@@ -194,10 +206,10 @@ impl Pc {
         Pc { windows: Rc::new(RefCell::new(windows)), folder }
     }
 
-    fn with<T>(&self, act: impl FnOnce(&mut WindowsNode<NoAdvisor, Box<dyn FnMut(&str) -> Result<String, String>>>) -> T) -> T {
+    fn with<T>(&self, act: impl FnOnce(&mut WindowsNode<Memory, Box<dyn FnMut(&str) -> Result<String, String>>>) -> T) -> T {
         let windows = self.windows.clone();
         act(&mut WindowsNode {
-            memory: NoAdvisor,
+            memory: Memory::no_advisor(),
             administrator: true,
             run: Box::new(move |script: &str| windows.borrow_mut().answer(script)),
             service: Rule::new("ragon-node", PROGRAM, 8000),
@@ -559,4 +571,35 @@ fn the_way_back_by_hand_asks_once_and_a_network_that_is_gone_is_settled() {
     assert!(person.said.contains("  gone     network Office"), "{}", person.said);
     assert_eq!(pc.record(), Vec::<[String; 3]>::new());
     assert_eq!(pc.restore(Form::Ask, Some("yes\n")).0, 0);
+}
+
+#[test]
+#[ignore = "bug #6281: a memory refusal after a network change reports that nothing changed"]
+fn a_refused_memory_step_after_network_changes_is_not_nothing_changed() {
+    let pc = Pc::new("memory-record", vec![cable()]);
+    let mut person = Person { answer: Some("yes"), asked: 0, said: String::new() };
+    let (code, memory_said) = pc.with(|node| {
+        node.memory.readings = Readings {
+            administrator: Some(true),
+            graphics_chip: Some(true),
+            dedicated: Some(1872),
+            physical: Some(128_682),
+            commit_used: Some(10_079),
+            page_file_active: Some(30_720),
+            page_files: Some(vec![r"?:\pagefile.sys".into()]),
+            graphics: Some((2048, vec![2048, 98_304])),
+            system_drive: Some("C:".into()),
+            free: Some(1_500_000),
+            encryption_on: Some(false),
+            restart_pending: Some(false),
+        };
+        let code = run(&Form::Ask, node, &mut person);
+        (code, node.memory.said.clone())
+    });
+    let said = person.said + &memory_said;
+    assert_eq!(person.asked, 1, "{said}");
+    assert_eq!(pc.category(CABLE), "Private", "{said}");
+    assert!(said.contains("the memory record is unwritable"), "{said}");
+    assert_eq!(code, 1, "{said}");
+    assert!(!said.contains("Nothing was changed"), "{said}");
 }
