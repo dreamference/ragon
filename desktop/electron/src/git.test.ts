@@ -57,8 +57,7 @@ function hunkPatches(diff: string): string[] {
 }
 
 describe("window-side git", () => {
-  // Expected failure, bug #6407.
-  it.fails("shows the changes a merge introduced relative to its first parent (#6407)", async () => {
+  it("shows the changes a merge introduced relative to its first parent (#6407)", async () => {
     const root = repo();
     run(root, "reset", "--hard", "HEAD");
     fs.rmSync(path.join(root, "new.txt"));
