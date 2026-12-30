@@ -9,5 +9,6 @@ prepare_run_python || exit 1
 # The runner's checkout is read only.
 copy_source . || exit 1
 cd "$fixture/source"
-run_pytest 3 "tests/test_admin_x14_4.py::test_refused_fleet_import_leaves_settings_nodes_and_placement_unchanged"
+run_pytest 7 "tests/test_admin_x14_4.py::test_refused_fleet_import_leaves_settings_nodes_and_placement_unchanged" \
+    "tests/test_admin_x14_4.py::test_a_fleet_import_that_fails_after_its_checks_is_put_back"
 finish_run
