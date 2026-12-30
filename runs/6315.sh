@@ -9,7 +9,10 @@ prepare_run_python || exit 1
 # The runner's checkout is read only.
 copy_source . || exit 1
 cd "$fixture/source"
-run_pytest 8 "tests/test_admin_x14_4.py::test_refused_fleet_import_leaves_settings_nodes_and_placement_unchanged" \
+run_pytest 11 "tests/test_admin_x14_4.py::test_refused_fleet_import_leaves_settings_nodes_and_placement_unchanged" \
     "tests/test_admin_x14_4.py::test_a_fleet_import_that_fails_after_its_checks_is_put_back" \
-    "tests/test_admin_x14_4.py::test_putting_a_saved_file_back_on_a_full_disk_does_not_cut_it_short"
+    "tests/test_admin_x14_4.py::test_putting_a_saved_file_back_on_a_full_disk_does_not_cut_it_short" \
+    "tests/test_admin_x14_4.py::test_one_put_back_that_fails_does_not_stop_the_others" \
+    "tests/test_admin_x14_4.py::test_a_refused_import_keeps_a_node_paired_meanwhile" \
+    "tests/test_admin_x14_4.py::test_a_failed_accounts_copy_leaves_no_empty_database"
 finish_run
