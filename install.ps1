@@ -2872,6 +2872,13 @@ if ($NoSandbox) {
     }
     if ($Lines -contains "sandbox-setup-exit=0") {
         Say "Windows sandbox: set up for $User."
+        foreach ($Line in $Lines) {
+            if ($Line -eq "sandbox-setup-exit=0") { break }
+            if ($Line -match "^The sandbox accounts' new passwords were given to " -or
+                $Line -match "^\u26A0\uFE0F?\s+Could not give the sandbox accounts' new passwords to ") {
+                Say $Line
+            }
+        }
     } elseif (Test-SandboxSetUp $CodexHome) {
         # A reinstall: the setup of an earlier install is still in place, and still what Codex uses.
         Say "Windows sandbox: set up for $User (by an earlier install; still in place)."

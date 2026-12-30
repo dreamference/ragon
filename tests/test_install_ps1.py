@@ -296,7 +296,6 @@ def test_a_sandbox_set_up_earlier_is_not_reported_missing():
     assert '".sandbox\\setup_marker.json", ".sandbox-secrets\\sandbox_users.json"' in text
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6216: successful setup hides sharing notices")
 def test_install_echoes_sandbox_share_warnings_when_setup_exits_zero(tmp_path: Path) -> None:
     pwsh = shutil.which("pwsh") or shutil.which("powershell")
     if pwsh is None:
