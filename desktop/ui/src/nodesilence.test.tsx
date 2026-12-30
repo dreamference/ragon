@@ -67,7 +67,7 @@ describe("a turn whose model node has sent nothing for a while", () => {
     note("error", { turnId: "u1", willRetry: true, error: { message, codexErrorInfo, additionalDetails: null } });
   const quiet = run([warning(QUIET)], running);
 
-  it.fails("silent-node progress uses the selected Desktop language (bug #5878)", () => {
+  it("silent-node progress uses the selected Desktop language (bug #5878)", () => {
     const named = run([warning(QUIET.replace("box", "Fixture: alpha"))], running);
     const html = drawn(named, "ja")[0];
     expect(html).toContain('role="status"');
