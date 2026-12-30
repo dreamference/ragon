@@ -5,10 +5,11 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { safariCompatibility } from "./safari-compat";
 import { workspaceStyles } from "./workspace-styles";
 
 export default defineConfig({
-  plugins: [react(), workspaceStyles(), {
+  plugins: [react(), workspaceStyles(), safariCompatibility(), {
     name: "signed-out-fonts",
     generateBundle() {
       // The public stylesheet also works before the signed-in UI assets are available.
