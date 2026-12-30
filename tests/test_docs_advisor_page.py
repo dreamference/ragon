@@ -126,7 +126,7 @@ def test_the_windows_pair_is_described_as_it_is() -> None:
 
 def test_nothing_a_user_reads_names_the_advisor_on_three_macs() -> None:
     """The advisor on three Macs is not in 0.9.12; the developer pages keep their section."""
-    named = re.compile(r"three[ -]+macs?|advisor[-_]three|advisor_mac_chain", re.IGNORECASE)
+    named = re.compile(r"three[ -]+macs?\b|advisor[-_]three|advisor_mac_chain", re.IGNORECASE)
     pages = [
         path
         for path in (REPO / "docs").rglob("*.md")
