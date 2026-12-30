@@ -517,6 +517,39 @@ for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["o
 }
 // An approval shows all it asks for: each case of the list the app's cards are held to as well.
 const text = (node) => [node.textContent, ...node.children.map(text)].filter(Boolean).join("\n");
+
+async function oversized_approval_keeps_other_cards_usable() {
+  const p = await page({});
+  await click(p.els.sessions.children[0]);
+  const first = approval("long", "t1");
+  first.params.command = "echo " + "x".repeat(8192);
+  first.params.turnId = "turn";
+  first.params.itemId = "item";
+  p.socket.emit(first);
+  assert.match(text(p.els.approvals), /too large to display/, "large approval needs an answer elsewhere");
+  assert.doesNotMatch(text(p.els.approvals), /Approve|Decline/);
+  assert.doesNotMatch(p.els.route.textContent, /limit reached/i);
+  const next = approval("next", "t1");
+  p.socket.emit(next);
+  await click(p.els.approvals.children[1].children[1]);
+  assert.deepEqual(p.socket.sent.at(-1).message.message.result, { decision: "accept" });
+  assert.equal(p.socket.sent.at(-1).message.message.id, "next");
+  p.socket.emit({ method: "serverRequest/resolved", params: { requestId: "long" } });
+  assert.equal(p.els.approvals.children.length, 0);
+  p.socket.emit(first);
+  p.socket.emit({ ...next, params: { ...next.params, turnId: "turn", itemId: "item" } });
+  assert.equal(p.els.approvals.children.length, 1, "the newer approval supersedes the notice");
+  assert.match(text(p.els.approvals), /cmd-next/);
+}
+if (process.env.RAGON_PROVE_RED === "6081") {
+  await oversized_approval_keeps_other_cards_usable();
+} else {
+  // Strict expected failure, bug #6081. An unrelated error or an unexpected pass fails the test.
+  await assert.rejects(oversized_approval_keeps_other_cards_usable, {
+    code: "ERR_ASSERTION", message: "large approval needs an answer elsewhere",
+  });
+}
+
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/approval-scope.json", import.meta.url), "utf8"));
 for (const { name, method, params, ran, changes, approve, shown } of vectors.cases) {
   const p = await page({});
