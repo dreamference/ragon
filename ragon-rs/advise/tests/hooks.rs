@@ -438,7 +438,37 @@ fn adv_t2_a_skip_from_before_the_hook_does_not_end_the_consult() {
     std::fs::create_dir_all(b.env.skip_file.parent().unwrap()).unwrap();
     std::fs::write(&b.env.skip_file, "").unwrap();
     assert!(stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(3), false)).contains("src/parser.py:12"));
-    assert!(!b.env.skip_file.exists(), "the old skip is cleared");
+}
+
+#[test]
+#[ignore = "bug #6178"]
+fn a_hook_that_did_not_see_a_press_leaves_the_file() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into(), ADVICE.into()]);
+    let older = session_box(&stub);
+    let mut newer = session_box(&stub);
+    newer.env.skip_file = older.env.skip_file.clone();
+
+    let lines = failing_rollout(3);
+    let path = older.dir.join("rollout.jsonl");
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": older.dir, "tool_use_id": "c2"});
+
+    // The older hook has already taken its snapshot when its ledger runs. Hold it there while
+    // the newer hook starts and finishes with the press already present in its own snapshot.
+    let survived_newer = std::cell::Cell::new(false);
+    let ledger = |_: &str, _: &Path| {
+        ragon_advise::press_skip(&older.env.skip_file).unwrap();
+        let reply = hook(&newer, Event::PostToolUse, &lines, false);
+        assert!(stuck_ok(&reply).contains("src/parser.py:12"), "the press predates the newer hook");
+        survived_newer.set(older.env.skip_file.exists());
+        String::new()
+    };
+
+    let reply = run_hook(Event::PostToolUse, &input.to_string(), &older.env, &ledger);
+    assert!(survived_newer.get(), "the newer hook removed a press belonging to the older hook");
+    assert_eq!(reply, None, "the older hook must take the press");
+    assert!(session_log(&older).iter().any(|line| line.contains("skipped by the user")));
+    assert!(!older.env.skip_file.exists(), "the hook that used the press removes it");
 }
 
 #[test]
