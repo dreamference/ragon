@@ -2727,6 +2727,46 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5776: the phone progress message omits the queue position"]
+    fn messages_delivery_shows_the_queue_position_once() {
+        use crate::agent::{Translated, Translator};
+
+        let mut b = connected_messages();
+        let mut translator = Translator::default();
+        b.on_message(msg("queued question", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
+        let placement = |turn, place| serde_json::json!({
+            "method": "error",
+            "params": {
+                "threadId": "t1",
+                "turnId": turn,
+                "willRetry": true,
+                "error": {
+                    "message": format!("You are number {place} in the queue"),
+                    "codexErrorInfo": "serverOverloaded",
+                },
+            },
+        });
+        for (now, turn, place) in [(16_000, "u1", 4), (18_000, "u1", 2), (19_000, "old", 9)] {
+            for translated in translator.read(&placement(turn, place)) {
+                if let Translated::Event(event) = translated {
+                    assert!(notices(&b.on_agent(event, now)).is_empty());
+                }
+            }
+        }
+        let first = b.on_tick(MESSAGES_PROGRESS_MS);
+        assert_eq!(notices(&first), ["Still working (20s): You are number 2 in the queue"]);
+        for translated in translator.read(&placement("u1", 1)) {
+            if let Translated::Event(event) = translated {
+                assert!(notices(&b.on_agent(event, 22_000)).is_empty());
+            }
+        }
+        assert!(notices(&b.on_tick(60_000)).is_empty());
+        assert!(no_edit_actions(&first));
+    }
+
+    #[test]
     fn messages_delivery_sends_one_progress_message_after_twenty_silent_seconds() {
         let mut b = connected_messages();
         b.on_message(msg("a long one", 1), 0);
