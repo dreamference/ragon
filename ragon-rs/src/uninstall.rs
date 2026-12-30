@@ -481,6 +481,12 @@ pub fn refusal(version: Option<&str>, bin: &Path, is_node: bool, builds_share_th
 const WINDOWS_NODE: &str = "❌ A Windows node is removed by its installer, from an elevated shell (it takes down the service, \
 its firewall rules and accounts): install.ps1 -Role node -Uninstall (add -RemoveData to delete the node's data too).";
 
+/// Validates the Windows route before any uninstall work starts.
+#[cfg(any(windows, test))]
+fn windows_uninstall_refusal(explicit_node: bool, _exe: &Path, _node_root: Option<&Path>) -> Option<&'static str> {
+    explicit_node.then_some(WINDOWS_NODE)
+}
+
 /// Runs `ragon uninstall …` and returns the exit code.
 pub fn run_cli(args: &[String]) -> i32 {
     let Some(options) = parse(args) else {
@@ -506,8 +512,11 @@ pub fn run_cli(args: &[String]) -> i32 {
         return uninstall_mac_node(&mac, args, &options, &exe, bin);
     }
     let is_node = !cfg!(windows) && ragon_node_locator::is_node();
-    if options.node && cfg!(windows) {
-        eprintln!("{WINDOWS_NODE}");
+    #[cfg(windows)]
+    let node_root = std::env::var_os("ProgramFiles").filter(|base| !base.is_empty()).map(|base| PathBuf::from(base).join("Ragon"));
+    #[cfg(windows)]
+    if let Some(reason) = windows_uninstall_refusal(options.node, &exe, node_root.as_deref()) {
+        eprintln!("{reason}");
         return 2;
     }
     if options.node && !is_node {
@@ -2029,6 +2038,30 @@ mod tests {
         std::fs::create_dir_all(&app).unwrap();
         assert_eq!(app_record(&bin), Some((record, Some(app))), "the app is there: both stay");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore = "bug #5735: the Windows client uninstall accepts the node launcher"]
+    fn windows_client_uninstall_refuses_node_launcher() {
+        let temp = tempfile::tempdir().unwrap();
+        let node_root = temp.path().join("Program Files/Ragon");
+        let node_bin = node_root.join("current/bin");
+        let client_bin = temp.path().join("client/bin");
+        for bin in [&node_bin, &client_bin] {
+            std::fs::create_dir_all(bin).unwrap();
+            std::fs::write(bin.join("ragon.exe"), b"fixture").unwrap();
+        }
+        #[cfg(unix)]
+        let node_bin = {
+            let path_bin = temp.path().join("machine-bin");
+            std::os::unix::fs::symlink(&node_bin, &path_bin).unwrap();
+            path_bin
+        };
+        let node = node_bin.join("ragon.exe");
+        let client = client_bin.join("ragon.exe");
+        assert_eq!(windows_uninstall_refusal(false, &node, Some(&node_root)), Some(WINDOWS_NODE), "node launcher must be refused");
+        assert_eq!(windows_uninstall_refusal(false, &client, Some(&node_root)), None);
+        assert!(node.is_file() && client.is_file());
     }
 
     #[cfg(unix)]
