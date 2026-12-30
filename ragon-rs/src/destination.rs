@@ -7,7 +7,7 @@ use ragon_node_locator as locator;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -137,6 +137,14 @@ impl Network {
         if known.is_some() {
             return Ok(known);
         }
+        if damaged_path(path).exists() {
+            bail!(
+                "cannot read the installed VPN's network: {} was damaged; connect the VPN once, \
+                 or delete {}",
+                path.display(),
+                damaged_path(path).display()
+            );
+        }
         // A fresh install can report a real logged-out state before it owns any network.
         if status.is_some_and(|s| {
             matches!(
@@ -168,7 +176,11 @@ impl Network {
     }
 
     fn remember_at(path: &Path, live: Option<Self>) -> Result<Option<Self>> {
-        let stored = read_record(path)?;
+        let stored = match read_record(path) {
+            // The live network is written below, which moves a damaged record aside.
+            Err(error) if live.is_some() && is_damaged(&error) => serde_json::json!({}),
+            other => other?,
+        };
         if let Some(network) = live {
             if Self::recorded(&stored)?.as_ref() != Some(&network) {
                 update_record(path, |record| {
@@ -309,27 +321,48 @@ fn read_record(path: &Path) -> io::Result<Value> {
 
 // Both the remembered node and the VPN snapshot live in node.json. Serialize their updates so
 // a late status read cannot resurrect a previous node or discard a concurrently learned network.
+/// A record that is not JSON (and not one that could not be read).
+fn is_damaged(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof)
+}
+
+/// Where [`update_record`] keeps a damaged record. While it is there, a record without a VPN network
+/// proves nothing: the damaged one may have named it.
+fn damaged_path(path: &Path) -> PathBuf {
+    path.with_extension("json.damaged")
+}
+
 pub(crate) fn update_record(
     path: &Path,
     update: impl FnOnce(&mut Value) -> io::Result<()>,
 ) -> io::Result<()> {
     let _lock = crate::node::node_file_lock(path.parent().unwrap_or_else(|| Path::new(".")))?;
-    let mut record = read_record(path)?;
-    if !record.is_object() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid node record",
-        ));
-    }
+    let mut record = match read_record(path) {
+        Ok(record) if record.is_object() => record,
+        Err(error) if !is_damaged(&error) => return Err(error),
+        _ => {
+            let kept = damaged_path(path);
+            fs::rename(path, &kept)?;
+            eprintln!(
+                "{} was damaged; it is kept as {} and written anew.",
+                path.display(),
+                kept.display()
+            );
+            serde_json::json!({})
+        }
+    };
     update(&mut record)?;
     if record.is_null() {
         return fs::remove_file(path);
     }
     let staging = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&staging, serde_json::to_vec_pretty(&record)?)?;
-    fs::rename(&staging, path).inspect_err(|_| {
-        let _ = fs::remove_file(&staging);
-    })
+    let bytes = serde_json::to_vec_pretty(&record)?;
+    fs::File::create(&staging)
+        .and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all()))
+        .and_then(|()| fs::rename(&staging, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&staging);
+        })
 }
 
 #[derive(Clone, Debug, Default)]
@@ -949,8 +982,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6458: a damaged node.json is never repaired"]
-    fn damaged_node_record_is_quarantined_and_repaired() {
+        fn damaged_node_record_is_quarantined_and_repaired() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("node.json");
         let logged_out = serde_json::json!({"daemonStatus": "NeedsLogin"});
