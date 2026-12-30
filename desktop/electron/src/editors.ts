@@ -3,6 +3,7 @@
 // that opens a file at a line in each. The page names an editor by id and a file inside a
 // repository; the command and its arguments are this table's, never the page's. No Electron here.
 
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -132,6 +133,17 @@ export const DOCUMENT_TYPES: ReadonlySet<string> = new Set([
   ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp",
 ]);
 
+/** Finder's package classification includes types registered by installed apps. */
+function isMacPackage(target: string, real: string): Promise<boolean> {
+  const script = 'ObjC.import("AppKit"); function run(paths) { return paths.some(path => $.NSWorkspace.sharedWorkspace.isFilePackageAtPath(path)); }';
+  return new Promise((resolve) => {
+    execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", script, "--", target, real], { timeout: 3_000 }, (error, stdout) => {
+      // If the classifier is unavailable, reveal the folder without asking the system to open it.
+      resolve(error !== null || stdout.trim() !== "false");
+    });
+  });
+}
+
 /**
  * Why `target` is not opened with the system's app (null when it is). A path the page names comes
  * from an answer or a file the agent wrote, and the system's choice for a file runs, mounts or
@@ -149,7 +161,11 @@ export async function whyNotOpened(target: string, kind: "document" | "folder" =
   const ext = (candidate: string) => path.extname(platform === "win32" ? candidate.replace(/[. ]+$/, "") : candidate).toLowerCase();
   if (kind === "folder") {
     if (!stat.isDirectory()) return `${names[0]} is not a folder`;
-    return platform === "darwin" && names.some((candidate) => ext(candidate) !== "") ? `${names[0]} is a bundle a Mac would launch, not a folder: shown in its folder instead` : null;
+    if (platform !== "darwin") return null;
+    if (names.some((candidate) => ext(candidate) === ".app") || await isMacPackage(target, real ?? target)) {
+      return `${names[0]} is a bundle a Mac would launch, not a folder: shown in its folder instead`;
+    }
+    return null;
   }
   const why = `${names[0]} is not a document type the system opens from here (text, PDF, an image, an Office file without macros): shown in its folder instead; choose an editor in the review pane to open it`;
   if (!stat.isFile()) return why;
