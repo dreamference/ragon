@@ -24,7 +24,11 @@ export function keepPetCorner(
       const pet = currentPet();
       if (!pet || pet.isDestroyed()) return;
       const bounds = pet.getBounds();
-      prefs.write({ petCorner: { right: bounds.x + bounds.width, bottom: bounds.y + bounds.height } });
+      try {
+        prefs.write({ petCorner: { right: bounds.x + bounds.width, bottom: bounds.y + bounds.height } });
+      } catch (error) {
+        console.error("Could not save the pet's position:", error);
+      }
     }, 400);
   };
 }

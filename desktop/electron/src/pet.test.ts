@@ -69,7 +69,7 @@ describe("the pet's state", () => {
 
 
 
-it.fails("bug #6357: a failed pet corner save is reported without escaping the timer", () => {
+it("bug #6357: a failed pet corner save is reported without escaping the timer", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-pet-corner-"));
   vi.useFakeTimers();
   const report = vi.spyOn(console, "error").mockImplementation(() => {});
