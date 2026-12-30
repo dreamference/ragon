@@ -10,9 +10,7 @@ DOCS = ROOT / "docs"
 
 def test_offline_admin_openapi_matches_registry() -> None:
     registry = json.loads((ROOT / "ragon-rs/web/admin-rest.json").read_text(encoding="utf-8"))
-    schema = json.loads(
-        (DOCS / "reference/admin-rest-v1.openapi.json").read_text(encoding="utf-8")
-    )
+    schema = json.loads((DOCS / "reference/admin-rest-v1.openapi.json").read_text(encoding="utf-8"))
     live = {(op["method"].lower(), op["path"]) for op in registry}
     bundled = {
         (method, path)

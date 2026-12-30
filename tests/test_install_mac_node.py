@@ -358,7 +358,6 @@ def test_a_mac_that_cannot_be_a_node_is_refused_before_any_change(
     assert not (tmp_path / "sudo.log").exists() and not (tmp_path / ".local").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4665: refused Mac still gets a startup warning")
 def test_a_refused_mac_does_not_get_the_small_memory_start_warning(tmp_path, release_server):
     result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M1", FAKE_MEM_GB="16")
     assert result.returncode == 1, result.stdout + result.stderr

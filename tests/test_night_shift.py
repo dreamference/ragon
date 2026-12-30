@@ -2122,7 +2122,6 @@ def test_admission_waits_for_the_model_to_be_idle(fake_host, monkeypatch):
     assert clock["now"] >= 1000.0 + 60 + 30
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5463: a busy sample starts the idle interval")
 def test_replica_idle_interval_starts_at_first_zero_request_sample(monkeypatch):
     clock = iter((0.0, 30.0, 60.0, 90.0))
     monkeypatch.setattr(
@@ -3249,9 +3248,6 @@ def test_a_lane_still_in_use_gets_no_task_while_the_idle_one_takes_them(
     )
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #5097: admission misses replicas that wake during the idle wait"
-)
 def test_admission_refreshes_replicas_that_wake_during_the_idle_wait(setup, fake_host, monkeypatch):
     from dreamference.node import NodePairing
     from dreamference.node.door_node_list import DoorNodeList
@@ -3330,7 +3326,6 @@ def test_refused_admission_does_not_announce_replica_use(setup, fake_host, monke
     assert notes == []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5464: lane probes can outlast the window")
 def test_slow_standby_probe_does_not_start_a_task_after_window_close(setup, fake_host, monkeypatch):
     task = queue(setup["night"], setup["repo"])
     clock = {"now": 1000.0}

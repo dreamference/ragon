@@ -1631,9 +1631,6 @@ def test_a_hand_run_with_another_program_does_not_start(
 
 
 @needs_ctest
-@pytest.mark.xfail(
-    strict=True, reason="bug #4458: hand run starts without pytest in contract Python"
-)
 def test_hand_run_refuses_contract_python_without_pytest_before_running(tmp_path: Path) -> None:
     built = Build(tmp_path, CONTRACT)
     interpreter_dir = tmp_path / "contract-python"

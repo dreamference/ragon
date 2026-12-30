@@ -680,7 +680,6 @@ def logged(home, name):
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the update state mount uses Linux namespaces")
 @pytest.mark.parametrize("unfinished", [False, True], ids=["held-lock", "unfinished-record"])
-@pytest.mark.xfail(strict=True, reason="bug #4758: installer ignores the shared update lock")
 def test_install_stops_before_a_download_when_the_shared_update_lock_is_held(
     tmp_path, release_server, unfinished
 ):
@@ -2189,7 +2188,6 @@ def test_the_update_question_defaults_to_no(tmp_path, release_server):
     assert "available, not installed" in result.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4759: failed apt simulation reports no updates")
 def test_failed_apt_simulation_does_not_report_no_system_updates(tmp_path, release_server):
     diagnostic = "E: Unable to correct problems, you have held broken packages."
     (tmp_path / "apt-simulation-error").write_text(diagnostic + "\n", encoding="utf-8")
