@@ -420,4 +420,3 @@ def test_a_second_power_cycle_of_the_same_plug_is_refused_while_one_runs(monkeyp
     assert second == [False] and plug.on
     assert [request for _, request in sent].count("power-plug p1 off") == 1
     assert "already being power-cycled" in capsys.readouterr().out
-
