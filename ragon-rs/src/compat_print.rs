@@ -795,11 +795,12 @@ async fn run_inner(user_args: &[String], adapter_flag: Option<&str>) -> anyhow::
 }
 
 /// The prompt as it goes to the session, and the folder the stream's `init` message names.
-fn in_session_folder(_request: &Request, prompt: String) -> (String, String) {
-    let cwd = std::env::current_dir().ok();
+fn in_session_folder(request: &Request, prompt: String) -> (String, String) {
+    // The session's folder, not this process's: `-C` is passed through to the child.
+    let cwd = crate::code_index::session_dir(&request.passthrough);
     // A custom command or a skill typed as `/name args`, as at Claude Code's prompt (compat_commands.rs).
-    let prompt = cwd.as_deref().and_then(|cwd| crate::compat_commands::expand_prompt(&prompt, cwd)).unwrap_or(prompt);
-    (prompt, cwd.map(|dir| dir.display().to_string()).unwrap_or_default())
+    let prompt = crate::compat_commands::expand_prompt(&prompt, &cwd).unwrap_or(prompt);
+    (prompt, cwd.display().to_string())
 }
 
 fn run_session(
@@ -940,7 +941,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5993"]
     fn print_expands_the_selected_projects_command() {
         // The private Ragon home of this case (test_home.rs): trust is read from its config.toml.
         let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
