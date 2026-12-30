@@ -1167,6 +1167,58 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5824"]
+    fn advisor_notice_reports_skipped_registration() {
+        const CHILD_HOME: &str = "RAGON_TEST_ADVISOR_NOTICE_HOME";
+        if let Some(home) = std::env::var_os(CHILD_HOME) {
+            register(Path::new(&home), true);
+            return;
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let url = "http://127.0.0.1:1";
+        let peer = "test-advisor";
+        let key = b"fixture key";
+        let peers = b"ssh-ed25519 fixture";
+        let pair = ragon_advise::setup::binding_digest(peer, url, "", b"", key, peers);
+        std::fs::write(home.join("link.key"), key).unwrap();
+        std::fs::write(home.join("link.peers"), peers).unwrap();
+        std::fs::write(home.join("link.bind"), &pair).unwrap();
+        let state = serde_json::json!({"installed": true, "peer": peer, "url": url});
+        std::fs::write(home.join("state.json"), state.to_string()).unwrap();
+
+        // Keep the test harness's isolation marker when re-running this case.
+        let start = || {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "advise::tests::advisor_notice_reports_skipped_registration", "--include-ignored", "--nocapture"])
+                .current_dir(home)
+                .env("HOME", home)
+                .env("USERPROFILE", home)
+                .env(CHILD_HOME, home)
+                .env("RAGON_ADVISOR_STATE_DIR", home)
+                .env("RAGON_ADVISOR_URL", url)
+                .env("RAGON_ADVISOR_PAIR", &pair)
+                .env("RAGON_ADVISOR_LEVEL", "auto")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stderr).unwrap()
+        };
+        let notice = start();
+        assert!(notice.contains("(auto consults)"), "{notice}");
+        let config = home.join("config.toml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(text.contains("[[hooks.PostToolUse]]") && text.contains("[[hooks.Stop]]"), "{text}");
+
+        std::fs::write(home.join("hooks.json"), "{}").unwrap();
+        let notice = start();
+        let text = std::fs::read_to_string(config).unwrap();
+        assert!(!text.contains("[[hooks.PostToolUse]]") && !text.contains("[[hooks.Stop]]"), "{text}");
+        assert!(notice.contains("hooks.json") && !notice.contains("(auto consults)"), "{notice}");
+    }
+
+    #[test]
     fn a_resolved_advisor_registers_both_hooks_with_timeout_and_message_and_none_removes_them() {
         let config = Path::new("/tmp/codex/config.toml");
         let on = with_advisor_hooks("model = \"m\"\n", config, Path::new("/bin/ragon"), &entries(), true, false).unwrap();
