@@ -117,5 +117,5 @@ fn server_help_is_as_the_installers_tests_have_it() {
     let out = Command::new(env!("CARGO_BIN_EXE_ragon-supervisor")).args(["server", "--help"]).output().unwrap();
     assert_eq!(out.status.code().map(i64::from), known.get("exit").and_then(Value::as_u64).map(|code| code as i64));
     assert_eq!(String::from_utf8_lossy(&out.stderr), known.get("stderr").and_then(Value::as_str).unwrap());
-    assert!(out.stdout.is_empty());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), known.get("stdout").and_then(Value::as_str).unwrap());
 }
