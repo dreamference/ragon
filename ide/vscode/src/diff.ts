@@ -142,7 +142,7 @@ export function relativeInside(on: DiffSystem, root: string, file: string): stri
   return relative;
 }
 
-function canonicalRoot(on: DiffSystem, dir: string): string | null {
+export function canonicalRoot(on: DiffSystem, dir: string): string | null {
   try {
     return diffPathKey(on.realpath(dir));
   } catch {

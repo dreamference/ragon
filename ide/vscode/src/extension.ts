@@ -20,7 +20,7 @@ import {
   type FinderInput,
   type Found,
 } from "./node";
-import { diffPathKey, DiffDocuments, DiffSession, diffSystem, type DiffSystem, nativeDiffsEnabled, OPEN_DIFF_COMMAND, relativeInside, UNDO_TURN_COMMAND } from "./diff";
+import { canonicalRoot, diffPathKey, DiffDocuments, DiffSession, diffSystem, type DiffSystem, nativeDiffsEnabled, OPEN_DIFF_COMMAND, relativeInside, UNDO_TURN_COMMAND } from "./diff";
 import { ApprovalSession, registerApprovals } from "./approvals";
 import { requirementsFault } from "../../../desktop/electron/src/ask";
 import { devContainersEnabled, INSTALL_COMMAND, offerInstall, placement } from "./container";
@@ -191,7 +191,18 @@ function attachSurface(
 
   const filter = new PolicyFilter(undefined, platform);
   const cwd = workspaceFolder();
-  const editorContext = () => cwd === null ? null : collectContext(vscode as unknown as EditorApi, cwd);
+  /** The open workspace folder a turn runs in: its context is read from that folder and from no other. */
+  const contextRoot = (place: unknown): string | null => {
+    if (typeof place !== "string" || place === "") return null;
+    const root = canonicalPath(place);
+    const open = (vscode.workspace.workspaceFolders ?? []).filter(({ uri }) => uri.fsPath !== "" && canonicalPath(uri.fsPath) === root);
+    return open.length === 1 ? root : null;
+  };
+  /** The folder of the thread on screen, as the panel last named it. */
+  let shownFolder = cwd;
+  const editorContext = (root: string) => collectContext(vscode as unknown as EditorApi, root);
+  /** The folder the attached file and selection were added for. */
+  let attachedRoot: string | null = null;
   let attachedFile: { name: string; path: string } | null = null;
   let attachedSelection: { snapshot: IdeContext; path: string } | null = null;
   let contextRevision = 0;
@@ -201,9 +212,9 @@ function attachSurface(
     vscode.window.onDidChangeTextEditorSelection?.(() => changedContext()),
     vscode.window.tabGroups.onDidChangeTabs(() => changedContext()),
   ];
-  const pendingFile = () => cwd !== null && attachedFile && pathInside(attachedFile.path, cwd) ? attachedFile : null;
-  const panelContext = () => cwd !== null && attachedSelection && pathInside(attachedSelection.path, cwd)
-    ? attachedSelection.snapshot : editorContext();
+  const pendingFile = (root: string) => attachedRoot === root && attachedFile && pathInside(attachedFile.path, root) ? attachedFile : null;
+  const panelContext = (root: string) => attachedRoot === root && attachedSelection && pathInside(attachedSelection.path, root)
+    ? attachedSelection.snapshot : editorContext(root);
   const system = options.diffSystem ?? diffSystem(platform);
   const diffSessions = new Map<string, DiffSession>();
   const diffRoots = () => (vscode.workspace.workspaceFolders ?? [])
@@ -226,11 +237,12 @@ function attachSurface(
         (thread) => {
           const place = filter.placeOf(thread);
           if (!place) return null;
-          // Nested workspace folders own their own turns.
-          const owner = diffRoots()
-            .filter((candidate) => relativeInside(system, candidate, place) !== null)
-            .sort((a, b) => b.length - a.length)[0];
-          return owner && diffPathKey(owner) === key ? place : null;
+          // Nested workspace folders own their own turns. The place can carry the editor's spelling of a folder or its real path.
+          const owner = diffRoots().flatMap((candidate) => [candidate, canonicalRoot(system, candidate)].flatMap((spelling) => {
+            const below = spelling === null ? null : relativeInside(system, spelling, place);
+            return below === null ? [] : [{ candidate, depth: below.length }];
+          })).sort((a, b) => a.depth - b.depth)[0];
+          return owner && diffPathKey(owner.candidate) === key ? place : null;
         },
         documents,
         system,
@@ -488,22 +500,24 @@ function attachSurface(
             if (message.used === contextRevision) {
               attachedFile = null;
               attachedSelection = null;
+              attachedRoot = null;
               changedContext();
             }
             return null;
           }
-          const inWorkspace = cwd !== null && typeof message.cwd === "string" && canonicalPath(cwd) === canonicalPath(message.cwd);
+          const root = contextRoot(message.cwd);
+          if (root !== null) shownFolder = root;
           if (typeof message.text === "string") {
-            const enabled = message.enabled === true && inWorkspace;
+            if (message.enabled !== true || root === null) return { text: message.text, file: null, revision: null };
             return {
-              text: enabled ? applyContext(panelContext(), message.text) : message.text,
-              file: enabled ? pendingFile() : null,
-              revision: enabled && (attachedSelection || attachedFile) ? contextRevision : null,
+              text: applyContext(panelContext(root), message.text),
+              file: pendingFile(root),
+              revision: attachedRoot === root ? contextRevision : null,
             };
           }
-          const snapshot = inWorkspace ? panelContext() : null;
+          const snapshot = root === null ? null : panelContext(root);
           const active = snapshot?.activeFile;
-          const file = inWorkspace ? pendingFile() : null;
+          const file = root === null ? null : pendingFile(root);
           if (!active && !snapshot?.openTabs.length && !file) return null;
           return {
             activeFile: active?.descriptor.path ?? null,
@@ -557,12 +571,18 @@ function attachSurface(
   let disposeSub: vscode.Disposable | undefined;
   const session = {
     addEditorContext(kind: "file" | "selection") {
-      const current = editorContext();
+      const root = contextRoot(shownFolder);
+      const current = root === null ? null : editorContext(root);
       const active = current?.activeFile;
       const uri = vscode.window.activeTextEditor?.document.uri;
       if (!current || !active || !uri) return;
+      if (kind === "selection" && !active.activeSelectionContent) return;
+      if (attachedRoot !== root) {
+        attachedFile = null;
+        attachedSelection = null;
+        attachedRoot = root;
+      }
       if (kind === "selection") {
-        if (!active.activeSelectionContent) return;
         attachedSelection = { path: uri.fsPath, snapshot: { activeFile: active, openTabs: [], diagnostics: current.diagnostics } };
       } else {
         attachedFile = { name: active.descriptor.label, path: uri.fsPath };
