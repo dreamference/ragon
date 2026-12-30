@@ -1,6 +1,10 @@
 """`ragon-admin node user`: the sub-commands over a store."""
 
 import argparse
+import os
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -125,6 +129,37 @@ def test_node_user_add_without_a_node_id_says_what_to_run(tmp_path, capsys, monk
     with patch("getpass.getpass", return_value="a-chosen-secret"):
         assert AccountsAdmin.run(_parse("add", "root"), store) == 0
     assert "run ragon-admin node migrate" in capsys.readouterr().out
+
+
+@pytest.mark.xfail(
+    strict=True, reason="bug #5833: a password prompt without input ends in a traceback"
+)
+@pytest.mark.skipif(os.name == "nt", reason="Windows reads a password from the console only")
+@pytest.mark.parametrize("typed", ["", "a-chosen-secret\n"])
+def test_add_eof_leaves_account_store_untouched(typed):
+    """The input ends at the first prompt or at the second, in a process without a terminal."""
+    store = AccountsStore()
+    store.create_user("root", "pw")
+    code = (
+        "import sys; "
+        "from dreamference.accounts import AccountsStore; "
+        "from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController; "
+        "assert str(AccountsStore.default_path()) == sys.argv[1]; "  # the test's own, no real one
+        "DreamferenceCLIController.run_cli(['node', 'user', 'add', 'carol'])"
+    )
+    ended = subprocess.run(
+        [sys.executable, "-c", code, str(store.path)],
+        input=typed,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        start_new_session=True,  # no controlling terminal: the prompt reads the input
+        cwd=Path(__file__).resolve().parents[1],
+        check=False,
+    )
+    assert "Traceback" not in ended.stderr and ended.returncode == 1, ended.stderr
+    assert "❌" in ended.stdout and "--no-password" in ended.stdout
+    assert [user["username"] for user in store.list_users()] == ["root"]
 
 
 def test_accounts_admin_add_with_no_password_sets_none_anyone_knows(tmp_path, capsys):
