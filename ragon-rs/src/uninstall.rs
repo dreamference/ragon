@@ -1079,7 +1079,7 @@ mod platform {
         }
 
         let mut left = Vec::new();
-        left.extend(remove_web_service(home, codex_home));
+        left.extend(remove_web_service(home, codex_home, bin));
         // First: it would start the services below again.
         if let Some((sudo, program)) = &watchdog {
             left.extend(remove_watchdog(sudo, program, options));
@@ -1254,10 +1254,9 @@ fn kept_watchdog_line(program: &Path) -> String {
     )
 }
 
-/// What starts `ragon web` at the user's sign-in on a Mac and on Windows, which would look for a
-/// `ragon` that is gone; the line for what could not be removed.
-fn remove_web_service(home: Option<&Path>, codex_home: Option<&Path>) -> Option<String> {
-    match ragon_web_server::remove_service(home?, codex_home?) {
+/// Removes this install's web service and returns the line for what could not be removed.
+fn remove_web_service(home: Option<&Path>, codex_home: Option<&Path>, bin: &Path) -> Option<String> {
+    match ragon_web_server::remove_service(home?, codex_home?, &bin.join("ragon")) {
         Ok(true) => println!("✅ Web server: stopped, and no longer started at your sign-in."),
         Ok(false) => {}
         Err(why) => return Some(format!("the web server's start at your sign-in: {why}")),
@@ -1346,7 +1345,7 @@ mod platform {
         }
 
         let mut left = Vec::new();
-        left.extend(remove_web_service(ragon_node_locator::home_dir().as_deref(), codex_home));
+        left.extend(remove_web_service(ragon_node_locator::home_dir().as_deref(), codex_home, bin));
         // The steps that may need someone at the screen come first.
         if let Some(program) = &watchdog {
             let command = watchdog_command(program, options.purge);

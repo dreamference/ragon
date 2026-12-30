@@ -329,13 +329,7 @@ def test_partial_node_install_can_be_removed_before_node_id(node_home, unfinishe
         assert "removes the client" in result.stderr
 
 
-@pytest.mark.parametrize(
-    "owned",
-    [
-        pytest.param(True, marks=pytest.mark.xfail(strict=True, reason="bug #5745: unit survives")),
-        False,
-    ],
-)
+@pytest.mark.parametrize("owned", [True, False])
 def test_linux_client_uninstall_removes_owned_web_unit(
     tmp_path, release_server, node_assets, owned
 ):
