@@ -358,3 +358,65 @@ NodePowerCycle._cut_and_restore("house-1", "p1", None, 60)
 def test_a_node_cannot_be_the_way_to_its_own_plug():
     refused = NodePowerSettings.set_node("house-1", "p1", "house-1")
     assert refused and "house-1" not in NodePowerSettings.load()["nodes"]
+
+
+def test_a_saved_way_through_the_node_itself_cuts_nothing(monkeypatch, capsys):
+    # An earlier version saved `--via <the node>`: off would go through, on never could.
+    sent, plug = _paired(monkeypatch, lambda name: False)
+    NodePowerSettings._save({"plugs": {}, "nodes": {"house-1": {"plug": "p1", "via": "house-1"}}})
+    assert NodePowerCycle.cycle("house-1", force=True, wait_minutes=0) == 1
+    assert plug.on and sent == []
+    assert "cannot switch its own plug" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_a_second_ctrl_c_does_not_stop_the_restore(tmp_path):
+    # In a child, so that a signal the code does not hold cannot end the test run.
+    code = """
+import os, signal, sys
+from pathlib import Path
+from dreamference.node import NodePowerCycle, node_power_cycle
+
+log = Path(sys.argv[1])
+signal.signal(signal.SIGINT, signal.default_int_handler)
+
+def plug(cls, node, plug, via, action):
+    if action == "on":
+        os.kill(os.getpid(), signal.SIGINT)
+    with log.open("a") as handle:
+        handle.write(action + "\\n")
+    return {"on": action != "off"}
+
+def interrupted(seconds):
+    os.kill(os.getpid(), signal.SIGINT)
+
+NodePowerCycle._plug = classmethod(plug)
+node_power_cycle.time.sleep = interrupted
+try:
+    NodePowerCycle._cut_and_restore("house-1", "p1", None, 60)
+except KeyboardInterrupt:
+    pass
+if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+    with log.open("a") as handle:
+        handle.write("handler-back\\n")
+"""
+    log = tmp_path / "plug.log"
+    subprocess.run([sys.executable, "-c", code, str(log)], check=False, timeout=60)
+    assert log.read_text().split() == ["status", "off", "on", "handler-back"]
+
+
+def test_a_second_power_cycle_of_the_same_plug_is_refused_while_one_runs(monkeypatch, capsys):
+    sent, plug = _paired(monkeypatch, lambda name: False)
+    second = []
+
+    def meanwhile(seconds):
+        if not second:
+            second.append(None)
+            second[0] = NodePowerCycle._cut_and_restore("house-1", "p1", "house-2", 60)
+
+    monkeypatch.setattr(node_power_cycle.time, "sleep", meanwhile)
+    assert NodePowerCycle._cut_and_restore("house-1", "p1", "house-2", 60) is True
+    assert second == [False] and plug.on
+    assert [request for _, request in sent].count("power-plug p1 off") == 1
+    assert "already being power-cycled" in capsys.readouterr().out
+
