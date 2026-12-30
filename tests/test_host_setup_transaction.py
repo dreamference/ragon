@@ -89,6 +89,31 @@ def test_setup_invalidates_approval_if_a_displayed_value_changes(host, monkeypat
     assert not (state / "journal.json").exists()
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6201: skipped setup reports success")
+@pytest.mark.parametrize("with_other_change", [False, True])
+def test_setup_reports_a_skipped_required_sysctl(host, capsys, with_other_change):
+    knob, dropins, state = host
+    dropin = dropins / f"99-ragon-node-vm.{knob.name}.conf"
+    managed = f"vm.{knob.name}=20\n"
+    dropin.write_text(managed)
+    dropin.chmod(0o644)
+    minimum = knob.with_name("min_free_kbytes")
+    if with_other_change:
+        minimum.write_text("512\n")
+
+    result = setup("--yes")
+
+    assert "existing drop-in is managed independently" in capsys.readouterr().out
+    assert knob.read_text() == CURRENT
+    assert dropin.read_text() == managed
+    if with_other_change:
+        assert minimum.read_text() == "1024\n"
+        assert (state / "journal.json").is_file()
+    else:
+        assert not state.exists()
+    assert result == 1
+
+
 def test_setup_retries_after_write_and_restores_the_original_value(host, monkeypatch, capsys):
     knob, dropins, state = host
     write_text = Path.write_text
