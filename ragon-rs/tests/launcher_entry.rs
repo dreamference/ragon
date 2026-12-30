@@ -31,6 +31,12 @@ fn ragon_child() {
     let command = clap::Command::new("ragon")
         .subcommand(clap::Command::new("exec").arg(clap::Arg::new("prompt")))
         .subcommand(clap::Command::new("resume"))
+        .subcommand(clap::Command::new("cloud").alias("cloud-tasks"))
+        .subcommand(clap::Command::new("apply").alias("a").arg(clap::Arg::new("task").required(true)))
+        .arg(clap::Arg::new("color").long("color").value_parser(["always", "never", "auto"]))
+        .arg(clap::Arg::new("model").short('m').long("model"))
+        .arg(clap::Arg::new("oss").long("oss").action(clap::ArgAction::SetTrue).conflicts_with("remote"))
+        .arg(clap::Arg::new("remote").long("remote"))
         .arg(clap::Arg::new("config").short('c').long("config").action(clap::ArgAction::Append).global(true))
         .arg(clap::Arg::new("prompt"));
     let args = std::iter::once("ragon".to_string()).chain(words).map(OsString::from).collect();
@@ -201,6 +207,78 @@ fn unknown_root_option_skips_model_discovery() {
     assert_eq!(requests.load(Ordering::Relaxed), 0, "{}{}", run.out, run.err);
     assert_eq!(run.code, Some(2), "{}{}", run.out, run.err);
     assert!(run.err.contains("unexpected argument '--definitely-unknown'"), "{}", run.err);
+}
+
+#[test]
+#[cfg(not(windows))]
+fn claude_tui_permission_flags_survive_early_validation() {
+    let project = machine();
+    for flags in [
+        &["--permission-mode", "plan", "--allowedTools", "Read", "--disallowed-tools=Write"][..],
+        &["--permission-mode=plan", "--allowed-tools=Read", "--disallowedTools", "Write"],
+    ] {
+        let words = ["--compat", "claude"].into_iter().chain(flags.iter().copied()).collect::<Vec<_>>();
+        let run = ragon(&project, &words);
+        let args = run.args();
+        for flag in flags.iter().filter(|flag| flag.starts_with("--")) {
+            assert!(!args.contains(flag), "{args}");
+        }
+        assert!(run.err.contains("Permission mode plan"), "{}", run.err);
+    }
+}
+
+#[test]
+fn invalid_options_skip_model_discovery() {
+    let project = machine();
+    let (host, requests) = model_server();
+    set_env("DREAMFERENCE_VLLM_HOST", host);
+    for (words, diagnostic) in [
+        (&["--color", "bogus"][..], "invalid value"),
+        (&["-m"][..], "a value is required"),
+        (&["--oss", "--remote", "http://127.0.0.1:1"][..], "cannot be used with"),
+    ] {
+        let run = ragon(&project, words);
+        assert_eq!(requests.swap(0, Ordering::Relaxed), 0, "{words:?}: {}{}", run.out, run.err);
+        assert_eq!(run.code, Some(2), "{words:?}: {}{}", run.out, run.err);
+        assert!(run.err.contains(diagnostic), "{}", run.err);
+    }
+}
+
+#[test]
+fn invalid_backend_options_skip_primary_discovery() {
+    let project = machine();
+    let (host, requests) = model_server();
+    set_env("DREAMFERENCE_VLLM_HOST", host);
+    for command in ["cloud", "cloud-tasks", "apply", "a"] {
+        let run = ragon(&project, &[command, "--definitely-unknown"]);
+        assert_eq!(requests.swap(0, Ordering::Relaxed), 0, "{command}: {}{}", run.out, run.err);
+        assert_eq!(run.code, Some(2), "{command}: {}{}", run.out, run.err);
+        assert!(run.err.contains("unexpected argument '--definitely-unknown'"), "{}", run.err);
+    }
+}
+
+#[test]
+fn invalid_pair_options_skip_primary_discovery() {
+    let project = machine();
+    let (host, requests) = model_server();
+    set_env("DREAMFERENCE_VLLM_HOST", "");
+    let url = reqwest::Url::parse(&host).unwrap();
+    let node = ragon_node_locator::Node {
+        address: url.host_str().unwrap().into(),
+        model_port: url.port().unwrap(),
+        ..Default::default()
+    };
+    write(&ragon_node_locator::node_file().unwrap(), &node.render());
+    for words in [
+        &["pair", "--definitely-unknown"][..],
+        &["chat", "pair", "telegram", "--definitely-unknown"][..],
+        &["pair", "signal", "--identity"][..],
+    ] {
+        let run = ragon(&project, words);
+        assert_eq!(requests.swap(0, Ordering::Relaxed), 0, "{words:?}: {}{}", run.out, run.err);
+        assert_eq!(run.code, Some(2), "{words:?}: {}{}", run.out, run.err);
+        assert!(run.out.contains("Usage: ragon pair"), "{}", run.out);
+    }
 }
 
 #[test]
