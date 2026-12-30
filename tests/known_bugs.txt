@@ -19,3 +19,5 @@
 4867 tests/test_native_service_port_conflicts.py::test_relay_unwinds_on_port_conflict
 4867 tests/test_service_port_conflicts.py::test_occupied_second_port
 4867 tests/test_service_port_conflicts.py::test_occupied_service_port
+5682 tests/test_service_port_conflicts.py::test_gmail_port_hold_matches_the_listener
+5682 tests/test_service_port_conflicts.py::test_advisor_ports_fit_together

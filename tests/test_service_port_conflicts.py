@@ -315,6 +315,36 @@ def check_service(tmp_path, service, occupied, front, span=0):
         )
 
 
+@contextmanager
+def occupied_service_port(service):
+    with socket.socket() as holder:
+        holder.bind((LOCAL, 0))
+        holder.listen()
+        yield holder
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5682: the hold uses loopback for a wildcard service")
+def test_gmail_port_hold_matches_the_listener():
+    from dreamference.chat.gmail_search_service import GmailSearchService
+    from dreamference.chat.image_search_service import CONTAINER_BIND_HOST
+
+    with occupied_service_port("gmail") as holder:
+        host, port = holder.getsockname()
+        assert host == CONTAINER_BIND_HOST
+        with pytest.raises(OSError) as conflict:
+            with GmailSearchService._http_server((host, port), None):
+                pytest.fail("the server bound the occupied port")
+        assert conflict.value.errno == errno.EADDRINUSE
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5682: the advisor link hold uses loopback")
+def test_advisor_ports_fit_together():
+    from dreamference.advisor.advisor_link_server import BIND
+
+    with pair(NODE_LINK_PORT_OFFSET) as (first, second):
+        assert second.getsockname() == (BIND, first.getsockname()[1] + NODE_LINK_PORT_OFFSET)
+
+
 @pytest.mark.parametrize(
     "service",
     [
@@ -344,9 +374,7 @@ def check_service(tmp_path, service, occupied, front, span=0):
     ],
 )
 def test_occupied_service_port(tmp_path, service):
-    with socket.socket() as holder:
-        holder.bind((LOCAL, 0))
-        holder.listen()
+    with occupied_service_port(service) as holder:
         port = holder.getsockname()[1]
         check_service(tmp_path, service, port, port)
 
