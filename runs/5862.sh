@@ -9,6 +9,7 @@ result=FAIL
 finish() {
     printf 'RUN-RESULT issue=5862 result=%s platform=%s head=%s needs=none\n' \
         "$result" "$platform" "$head"
+    [[ "$result" == PASS ]] || exit 1
 }
 trap finish EXIT
 
@@ -19,6 +20,7 @@ fi
 
 "$python" -m pytest -q tests/test_porttests_collision.py
 "$python" -m pytest -q -n 6 --dist worksteal \
+    tests/test_accounts_enterprise_brokers.py \
     tests/test_accounts_enterprise_browser.py \
     tests/test_accounts_page_browser.py \
     tests/test_accounts_page_phone_and_must_change_browser.py \
@@ -36,6 +38,7 @@ fi
     tests/test_advisor_shipped.py \
     tests/test_ask_conformance_run.py \
     tests/test_cli_sidecar_real_commands.py \
+    tests/test_cluster_door.py \
     tests/test_e2e_node_pair.py \
     tests/test_e2e_remote_session.py \
     tests/test_egress_audit.py \
@@ -44,6 +47,7 @@ fi
     tests/test_forge_oauth_client.py \
     tests/test_forge_private.py \
     tests/test_forge_signin_browser.py \
+    tests/test_forge_windows_scripts.py \
     tests/test_front_door.py \
     tests/test_google_service_origin.py \
     tests/test_invite_page_browser.py \
@@ -52,6 +56,7 @@ fi
     tests/test_messenger_round_trip.py \
     tests/test_model_gate.py \
     tests/test_model_gate_claude.py \
+    tests/test_model_gate_router.py \
     tests/test_model_gate_tls.py \
     tests/test_native_service_port_conflicts.py \
     tests/test_node_report.py \
