@@ -841,6 +841,32 @@ def test_the_served_certificate_is_due_when_it_differs_from_legos(monkeypatch):
     assert RemotePublicCertificate.due(BOX) is True
 
 
+
+@pytest.mark.xfail(strict=True, reason="bug #6205: a failed reload is not tried again")
+@pytest.mark.parametrize("fault", ["docker refuses the restart", "the old leaf stays"])
+def test_a_reload_that_was_not_seen_is_due_until_the_control_plane_shows_the_leaf(
+    monkeypatch, fault
+):
+    crt, key = RemotePublicCertificate.files(BOX)
+    crt.parent.mkdir(parents=True)
+    crt.write_text(ssl.DER_cert_to_PEM_cert(b"new-leaf"), encoding="utf-8")
+    key.write_text("key", encoding="utf-8")
+    restarted, presented = [fault != "docker refuses the restart"], [b"old-leaf"]
+    monkeypatch.setattr(RemoteControlPlane, "running", classmethod(lambda cls: True))
+    monkeypatch.setattr(RemoteControlPlane, "restart", classmethod(lambda cls: restarted[0]))
+    monkeypatch.setattr(
+        RemotePublicCertificate, "_served_der", classmethod(lambda cls, h, p, n: presented[0])
+    )
+    clock = iter(range(0, 100000, 40))
+    monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(module.time, "sleep", lambda s: None)
+    assert RemotePublicCertificate.install(BOX) is False
+    assert RemotePublicCertificate.due(BOX) is True, "the next daily run tries again"
+    restarted[0], presented[0] = True, b"new-leaf"
+    assert RemotePublicCertificate.install(BOX) is True
+    assert RemotePublicCertificate.due(BOX) is False, "seen: nothing is left to do"
+
+
 # -- the renewal timer
 
 
