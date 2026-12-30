@@ -24,7 +24,9 @@ VALID_PS1_RUN: Final[re.Pattern[str]] = re.compile(
     r"^powershell -ExecutionPolicy Bypass -File \.\\(?P<script>install|fit)\.ps1(?P<flags>(?: -\w+(?: node)?)*)$"
 )
 # "Run `fit.ps1`" tells a reader to type a name that PowerShell does not find.
-RUN_BY_NAME: Final[re.Pattern[str]] = re.compile(r"\b[Rr]un (?:`[^`\n]+` or )?`(?:install|fit)\.ps1`")
+RUN_BY_NAME: Final[re.Pattern[str]] = re.compile(
+    r"\b[Rr]un (?:`[^`\n]+` or )?`(?:install|fit)\.ps1`"
+)
 PS1_ENTRY_POINTS: Final[dict[str, list[str]]] = {
     "docs/dev/install-modes.md": ["install -Role node"],
     "docs/get-started/installation.md": ["install -Role node"],
@@ -172,11 +174,15 @@ def test_the_windows_commands_say_where_the_script_comes_from() -> None:
         page = (REPO / "docs" / name).read_text(encoding="utf-8")
         for block in re.findall(r"```powershell\n(.*?)```", page, re.DOTALL):
             lines = [line.strip() for line in block.splitlines()]
-            for index, line in enumerate(lines):
-                if run := re.search(r"-File \.\\(\w+\.ps1)", line):
-                    download = f"irm {release}/{run[1]} -OutFile {run[1]}"
-                    assert download in lines[:index], f"{name}: {line}"
-                    fences += 1
+            runs = [
+                (index, run[1])
+                for index, line in enumerate(lines)
+                if (run := re.search(r"-File \.\\(\w+\.ps1)", line))
+            ]
+            for index, script in runs:
+                download = f"irm {release}/{script} -OutFile {script}"
+                assert download in lines[:index], f"{name}: {lines[index]}"
+            fences += len(runs)
     assert fences == 6
 
     requirements = (REPO / "docs" / "get-started" / "system-requirements.md").read_text(
