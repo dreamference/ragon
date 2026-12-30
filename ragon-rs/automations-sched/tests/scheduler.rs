@@ -103,7 +103,10 @@ impl Machine for Fake {
     fn leave(&mut self, run_id: &str) {
         self.left.push(run_id.to_string());
     }
-    fn start(&mut self, file: &AutomationFile, _sidecar: &Sidecar, record: &RunRecord, project_index: usize) -> Result<(), String> {
+    fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
+        self.start_project(file, sidecar, record, 0)
+    }
+    fn start_project(&mut self, file: &AutomationFile, _sidecar: &Sidecar, record: &RunRecord, project_index: usize) -> Result<(), String> {
         self.started_projects.extend(file.cwds.get(project_index).cloned());
         self.started.push(record.run_id.clone());
         self.started_automations.push(file.id.clone());
@@ -764,7 +767,7 @@ fn night_templates_fire_ahead_of_night_shift_window_on_same_tick() {
         fn project_problem(&self, _file: &AutomationFile) -> Option<String> {
             None
         }
-        fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, _record: &RunRecord, _project_index: usize) -> Result<(), String> {
+        fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, _record: &RunRecord) -> Result<(), String> {
             self.order.push(file.id.clone());
             if sidecar.is_night() && sidecar.role == Some(ragon_automations::NightRole::Window) {
                 self.night_running += 1;
@@ -867,7 +870,6 @@ fn heartbeat_admission_enforces_five_minute_floor_and_never_catches_up_on_busy_b
             _file: &AutomationFile,
             _sidecar: &Sidecar,
             _record: &RunRecord,
-            _project_index: usize,
         ) -> Result<(), String> {
             unreachable!("slot is full")
         }
@@ -929,7 +931,6 @@ fn heartbeats_never_run_two_at_once_on_same_thread_or_mid_turn_thread() {
             file: &AutomationFile,
             _sidecar: &Sidecar,
             _record: &RunRecord,
-            _project_index: usize,
         ) -> Result<(), String> {
             if let Some(tid) = &file.target_thread_id {
                 self.active_threads.insert(tid.clone());

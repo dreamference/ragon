@@ -142,7 +142,15 @@ pub trait Machine {
     ///
     /// # Errors
     /// The reason the runner could not be started.
-    fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord, project_index: usize) -> std::result::Result<(), String>;
+    fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> std::result::Result<(), String>;
+    /// Starts a selected project of a standalone firing. Index zero is the default project.
+    fn start_project(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord, project_index: usize) -> std::result::Result<(), String> {
+        if project_index == 0 {
+            self.start(file, sidecar, record)
+        } else {
+            Err(format!("the runner cannot start project number {project_index}"))
+        }
+    }
 }
 
 /// The scheduler's settings.
@@ -1059,7 +1067,7 @@ impl Scheduler {
         let mut record = RunRecord::starting(run_id.clone(), automation.id.clone(), pending.scheduled_ms, now_ms, Some(self.settings.machine.clone()));
         self.store.save_run(&record)?;
         self.seen.insert((automation.id.clone(), pending.scheduled_ms));
-        let started = machine.start(file, &automation.sidecar, &record, pending.project_index.unwrap_or(0));
+        let started = machine.start_project(file, &automation.sidecar, &record, pending.project_index.unwrap_or(0));
         let runs = started.is_ok();
         if let Err(reason) = started {
             record.state = RunState::Failed;

@@ -1391,7 +1391,11 @@ impl Machine for HostMachine {
         self.children.iter().any(|entry| entry.run_id == record.run_id)
     }
 
-    fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord, project_index: usize) -> Result<(), String> {
+    fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
+        self.start_project(file, sidecar, record, 0)
+    }
+
+    fn start_project(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord, project_index: usize) -> Result<(), String> {
         let held = self.held.take();
         self.reap();
         if sidecar.is_night() {
