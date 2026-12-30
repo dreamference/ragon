@@ -2886,11 +2886,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
   };
 
+  const handOffBusy = "Stop the other chat in this checkout before handing off.";
+
   /** Hand-off (§2.6): the thread and its work move between its worktree and the local checkout. */
   const handOff = async (direction: "toLocal" | "toWorktree") => {
     if (!selected) return;
     if (selected.activeTurnId) return notice("Stop the turn before handing the chat off.");
     const threadId = selected.thread.id;
+    const checkoutBusy = () => busyHere(stateRef.current, prefsRef.current.worktreeThreads, workFolder, threadId).length > 0;
+    if (checkoutBusy()) return notice(handOffBusy);
     try {
       let link = links[threadId];
       if (!link) {
@@ -2898,6 +2902,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         const created = await bridge.worktrees.create(selected.thread.cwd, null, false, wtSettings.root);
         await bridge.worktrees.bind(created.root, threadId).catch(() => {});
         link = { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: selected.thread.cwd, location: "local", snapshot: null };
+        if (checkoutBusy()) return notice(handOffBusy);
       }
       await bridge.worktrees.handOff(direction, link.checkout, link.source, wtSettings.root, threadId);
       setLink(threadId, { ...link, location: direction === "toLocal" ? "local" : "worktree" });
@@ -4453,7 +4458,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           return live && !plainWork ? <LiveChecklist checklist={live} /> : null;
         })()}
         {(() => {
-          // Another thread working in this checkout (DESKTOP §16 B9): said, with a way out; nothing is blocked.
+          // Name the other thread working in this checkout and let the user open it.
           if (view !== "work" || HOST !== "electron" || !bridge.git.available()) return null;
           const others = busyHere(state, links, workFolder, selected?.thread.id ?? null);
           if (!others.length) return null;
@@ -4467,7 +4472,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               <span className="spacer" />
               <button className="link-button" onClick={() => void openThread(first.id)}>Open it</button>
               {selected ? (
-                <button disabled={Boolean(selected.activeTurnId)} title={selected.activeTurnId ? "Stop this chat's turn first" : "Move this chat's work to a worktree of its own"} onClick={() => void handOff("toWorktree")}>Hand off to a worktree</button>
+                <button disabled title={handOffBusy}>Hand off to a worktree</button>
               ) : (
                 <button onClick={() => setNewChoice((choice) => ({ ...choice, mode: "worktree" }))}>Start it in a worktree</button>
               )}
