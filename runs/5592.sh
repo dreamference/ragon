@@ -30,7 +30,7 @@ class Doctor(unittest.TestCase):
         self.config = self.home / ".ragon"
         self.config.mkdir(mode=0o700)
 
-    def doctor(self, *args):
+    def run_cli(self, *args):
         env = {
             "PATH": os.environ["PATH"],
             "HOME": str(self.home),
@@ -38,8 +38,11 @@ class Doctor(unittest.TestCase):
             "XDG_CONFIG_HOME": str(self.home / ".config"),
             "TERM": "dumb",
         }
-        run = subprocess.run([*apart, ragon, "doctor", *args], env=env, cwd=self.home,
-                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        return subprocess.run([*apart, ragon, *args], env=env, cwd=self.home,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+
+    def doctor(self, *args):
+        run = self.run_cli("doctor", *args)
         # Doctor may exit 1 when the report diagnoses a failure in the fixture.
         self.assertIn(run.returncode, (0, 1), run.stderr)
         return run.stdout
@@ -66,6 +69,17 @@ class Doctor(unittest.TestCase):
                 out = self.doctor(flag)
                 self.assertIn("Usage: ragon doctor", out)
                 self.assertNotIn("Account:", out)
+
+    def test_flags_before_doctor_leave_stdout_clean(self):
+        for flag in ("--help", "-h", "--version", "-V"):
+            with self.subTest(flag=flag):
+                direct = self.run_cli(flag)
+                prefixed = self.run_cli(flag, "doctor")
+                self.assertEqual(prefixed.returncode, 0, prefixed.stderr)
+                self.assertEqual(prefixed.stdout, direct.stdout)
+        prefixed = self.run_cli("--json", "doctor")
+        self.assertEqual(prefixed.returncode, 2, prefixed.stderr)
+        self.assertEqual(prefixed.stdout, "")
 
     def test_plain_report_has_account_and_ragon_branding(self):
         out = self.doctor()

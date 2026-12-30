@@ -188,6 +188,34 @@ fn called(name: &str) -> String {
 }
 
 #[test]
+fn help_uses_the_launcher_commands_own_usage() {
+    for (command, code, expected) in [
+        ("login", 0, "--primary"),
+        ("node", 2, "list"),
+        ("content-debug", 0, "delete --all"),
+    ] {
+        let direct = ragon(&home(), &[command, "--help"]);
+        assert_eq!(direct.code, Some(code), "{}{}", direct.out, direct.err);
+        assert!(direct.out.contains(expected), "{}", direct.out);
+        let help = ragon(&home(), &["help", command]);
+        assert_eq!(help.code, direct.code, "{command}: {}", help.err);
+        assert_eq!(help.out, direct.out, "{command}");
+        assert_eq!(help.err, direct.err, "{command}");
+    }
+}
+
+#[test]
+fn doctor_preamble_stays_off_with_flags_before_or_after_doctor() {
+    for flag in ["--help", "-h", "--version", "-V", "--json"] {
+        for words in [[flag, "doctor"], ["doctor", flag]] {
+            let run = ragon(&home(), &words);
+            assert_eq!(run.args(), format!("ragon\n{}", words.join("\n")));
+            assert_eq!(run.out.lines().count(), words.len() + 1, "{words:?}: {}", run.out);
+        }
+    }
+}
+
+#[test]
 fn a_session_start_starts_the_document_index_bound_to_its_own_process() {
     let project = machine();
     let run = ragon(&project, &["exec", "hi"]);

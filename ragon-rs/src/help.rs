@@ -214,8 +214,9 @@ mod tests {
         assert_eq!(help.kind(), ErrorKind::DisplayHelp);
         let help = help.to_string();
         let completion = crate::with_own_commands(Sample::command());
+        let internal = ["ide-bridge", "relay-forward", "admin-exec", "ledger", "notice", "guard"];
         for &word in crate::LAUNCHER_SUBCOMMANDS {
-            let public = crate::is_launcher_subcommand(word) && !crate::INTERNAL_SUBCOMMANDS.contains(&word);
+            let public = crate::is_launcher_subcommand(word) && !internal.contains(&word);
             let in_help = help.lines().any(|line| {
                 line.strip_prefix("  ").and_then(|line| line.split_whitespace().next()) == Some(word)
             });

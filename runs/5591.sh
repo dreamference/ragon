@@ -33,8 +33,8 @@ env = {
 }
 
 # The public commands named by the issue. The launcher unit test checks the full dispatch list.
-PUBLIC = set("node worktree airgapped uninstall threads skill prompt automations browser ide server audit web night".split())
-INTERNAL = set("content-debug ide-bridge relay-forward admin-exec".split())
+PUBLIC = set("node worktree airgapped uninstall threads skill prompt automations browser ide server audit web night content-debug".split())
+INTERNAL = set("ide-bridge relay-forward admin-exec ledger notice guard".split())
 PLUGIN = {"add", "list", "marketplace", "remove"}
 
 
@@ -67,15 +67,26 @@ class Cli(unittest.TestCase):
         bash_names = self.complete_bash("ragon")
         zsh = self.run_cli("completion", "zsh").stdout
         fish = self.run_cli("completion", "fish").stdout
-        self.assertEqual(PUBLIC - help_names, set())
-        self.assertEqual(PUBLIC - bash_names, set())
-        self.assertFalse(INTERNAL & (help_names | bash_names))
+        for source, names in (("help", help_names), ("bash", bash_names)):
+            with self.subTest(source=source, visibility="public"):
+                self.assertEqual(PUBLIC - names, set())
+            with self.subTest(source=source, visibility="internal"):
+                self.assertEqual(INTERNAL & names, set())
         for word in sorted(PUBLIC | INTERNAL):
             with self.subTest(word=word):
                 self.assertEqual(bool(re.search(rf"['\"]{word}:", zsh)), word in PUBLIC)
                 self.assertEqual(bool(re.search(rf"-a ['\"]?{word}(?:['\"]|\s|$)", fish, re.M)), word in PUBLIC)
-        for word in ("node", "server", "web"):
-            self.assertIn(f"Usage: ragon {word}", self.run_cli("help", word).stdout)
+
+    def test_help_dispatch_matches_the_commands_own_help(self):
+        for word in ("login", "node", "content-debug", "server", "web", "doctor", "update", "plugin"):
+            with self.subTest(word=word):
+                direct = self.run_cli(word, "--help", check=False)
+                self.assertIn(direct.returncode, (0, 2), direct.stderr)
+                self.assertTrue(direct.stdout or direct.stderr)
+                help_run = self.run_cli("help", word, check=False)
+                self.assertEqual(help_run.returncode, direct.returncode, help_run.stderr)
+                self.assertEqual(help_run.stdout, direct.stdout)
+                self.assertEqual(help_run.stderr, direct.stderr)
 
     def test_help_names_ragon_config_path(self):
         out = self.run_cli("--help").stdout
