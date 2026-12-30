@@ -527,6 +527,8 @@ export function previewRrule(options: {
   const results: number[] = [];
   let totalCounted = 0;
   let lastEmitted = -Infinity;
+  let lastSeen = -Infinity;
+  let minGapMs = 0;
 
   const acceptPeriodCandidates = (periodInstants: number[]): boolean => {
     const inOrder = [...new Set(periodInstants)].sort((a, b) => a - b);
@@ -535,7 +537,9 @@ export function previewRrule(options: {
       if (ts < anchorMs) continue;
       if (parsed.untilMs !== null && ts > parsed.untilMs) return true;
       // Two local times of one spring-forward gap can fall on the same instant.
-      if (ts <= lastEmitted) continue;
+      if (ts <= lastSeen) continue;
+      lastSeen = ts;
+      if (ts - lastEmitted < minGapMs) continue;
       lastEmitted = ts;
       totalCounted += 1;
       if (ts > options.afterMs) {
@@ -550,21 +554,42 @@ export function previewRrule(options: {
   const maxIterations = 200_000;
 
   if (parsed.freq === "MINUTELY") {
-    const stepMs = interval * 60_000;
-    const baseMinuteMs = Math.floor(anchorMs / 60_000) * 60_000;
-    let startStep = 0;
-    if (parsed.count === null && options.afterMs > baseMinuteMs) {
-      startStep = Math.max(0, Math.floor((options.afterMs - baseMinuteMs) / stepMs) - 2);
-    }
-    for (let i = startStep; i < startStep + maxIterations; i++) {
-      const ts = baseMinuteMs + i * stepMs;
-      const loc = utcToLocal(ts, effectiveTz);
-      if (parsed.byMonth && !parsed.byMonth.includes(loc.month)) continue;
-      if (parsed.byMonthDay && !matchingMonthDays(loc.year, loc.month, parsed, anchorLocal.day).includes(loc.day)) continue;
-      if (parsed.byDay && !parsed.byDay.some((d) => d.day === weekdayCodeOf(loc.year, loc.month, loc.day))) continue;
-      if (parsed.byHour && !parsed.byHour.includes(loc.hour)) continue;
-      if (parsed.byMinute && !parsed.byMinute.includes(loc.minute)) continue;
-      if (acceptPeriodCandidates([ts])) break;
+    const filtered = parsed.byMonth || parsed.byMonthDay || parsed.byDay ||
+      parsed.byHour || parsed.byMinute || parsed.bySetPos;
+    const second = parsed.bySecond.length || parsed.secondRounded ? 0 : anchorLocal.second;
+    if (filtered) {
+      // The scheduler steps through civil minutes for rules with BY filters.
+      // Resolve each matching slot once, including during a repeated hour.
+      const base = localTupleMs({ ...anchorLocal, second });
+      const stepMs = parsed.interval * 60_000;
+      minGapMs = (options.floorMinutes ?? 0) * 60_000;
+      let startStep = 0;
+      if (parsed.count === null && stepMs >= minGapMs && options.afterMs > anchorMs) {
+        const after = localTupleMs(utcToLocal(options.afterMs, effectiveTz));
+        startStep = Math.max(0, Math.floor((after - base - 2 * 86_400_000) / stepMs));
+      }
+      for (let i = startStep; i < startStep + maxIterations; i++) {
+        const slot = new Date(base + i * stepMs);
+        const loc = {
+          year: slot.getUTCFullYear(), month: slot.getUTCMonth() + 1, day: slot.getUTCDate(),
+          hour: slot.getUTCHours(), minute: slot.getUTCMinutes(), second,
+        };
+        if (parsed.byMonth && !parsed.byMonth.includes(loc.month)) continue;
+        if (parsed.byMonthDay && !matchingMonthDays(loc.year, loc.month, parsed, anchorLocal.day).includes(loc.day)) continue;
+        if (parsed.byDay && !parsed.byDay.some((d) => d.day === weekdayCodeOf(loc.year, loc.month, loc.day))) continue;
+        if (parsed.byHour && !parsed.byHour.includes(loc.hour)) continue;
+        if (parsed.byMinute && !parsed.byMinute.includes(loc.minute)) continue;
+        if (acceptPeriodCandidates([localToUtcMs(loc, effectiveTz)])) break;
+      }
+    } else {
+      const stepMs = interval * 60_000;
+      const base = Math.floor(anchorMs / 60_000) * 60_000;
+      const startStep = parsed.count === null
+        ? Math.max(0, Math.floor((options.afterMs - base) / stepMs) - 2)
+        : 0;
+      for (let i = startStep; i < startStep + maxIterations; i++) {
+        if (acceptPeriodCandidates([base + i * stepMs])) break;
+      }
     }
   } else if (parsed.freq === "HOURLY") {
     // The hours are those of the wall clock, as in the runner: cut in UTC they would be half an

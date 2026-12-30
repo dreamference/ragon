@@ -6,15 +6,75 @@ file written here.
 
 import calendar
 import json
+import os
 import subprocess
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from dreamference.night_shift import NightShiftRecurring
+from dreamference.night_shift import (
+    NightShiftAutomations,
+    NightShiftRecurring,
+    NightShiftRunner,
+    NightShiftSettings,
+)
+
+
+def test_manual_night_round_queues_due_automation_template_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, built_example: Any
+) -> None:
+    ragon = os.environ.get("RAGON_NIGHT_REAL_BIN")
+    if not ragon:
+        pytest.skip("set RAGON_NIGHT_REAL_BIN to a built launcher")
+    ragon_bin = built_example(ragon)
+    home = tmp_path / "home"
+    codex_home = home / ".ragon"
+    node_config = home / ".config" / "dreamference"
+    node_config.mkdir(parents=True)
+    (node_config / "node-id").write_text("fixture", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.delenv("RAGON_AUTOMATION_RUN_ID", raising=False)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture",
+            "commit",
+            "-qm",
+            "base",
+            "--allow-empty",
+        ],
+        cwd=repo,
+        check=True,
+    )
+    now = datetime.now().astimezone()
+    weekday = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[now.weekday()]
+    NightShiftAutomations.add_template(
+        codex_home,
+        repo,
+        "Review the changelog",
+        "weekly",
+        weekday,
+        best_of=2,
+        now=now - timedelta(days=1),
+    )
+    night = codex_home / "night"
+    for _ in range(2):
+        NightShiftRunner._queue_new(night, NightShiftSettings(), ragon_bin)
+    tasks = list((night / "tasks").glob("*.json"))
+    assert len(tasks) == 1
+    task = json.loads(tasks[0].read_text(encoding="utf-8"))
+    assert task["task"] == "Review the changelog"
+    assert task["best_of"] == 2
 
 
 def test_a_template_is_written_whole_and_checked(tmp_path: Path) -> None:

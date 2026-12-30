@@ -300,6 +300,20 @@ pub fn run_cli(args: &[String]) -> i32 {
     if args.first().is_some_and(|verb| verb == "run") {
         return crate::night_run::run_cli(&dir, &args[1..]);
     }
+    if args.len() == 1 && args[0] == "queue-due-templates" {
+        return match queue_due_templates(&dir, None) {
+            Ok(notes) => {
+                for note in notes {
+                    println!("{note}");
+                }
+                0
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                1
+            }
+        };
+    }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let request = Request::from_args(args);
     if let Some(refusal) = client_refusal(&request, runner_present(), &primary_name) {
@@ -311,6 +325,19 @@ pub fn run_cli(args: &[String]) -> i32 {
         println!("{line}");
     }
     i32::from(failed) * 2
+}
+
+/// Shares template dispatch between the manual runners and the automation scheduler.
+pub(crate) fn queue_due_templates(dir: &Path, repo: Option<&Path>) -> Result<Vec<String>, String> {
+    use ragon_automations_sched::host::{HostMachine, home_dir};
+
+    if !runner_present() {
+        return Ok(Vec::new());
+    }
+    let codex_home = dir.parent().ok_or("could not resolve CODEX_HOME")?;
+    let home = home_dir().ok_or("could not resolve the user home")?;
+    let ragon = std::env::current_exe().map_err(|err| err.to_string())?;
+    HostMachine::new(&home, codex_home).with_ragon_bin(ragon).queue_due_night_templates(repo)
 }
 
 /// `line` without control characters but tab and newline. The report and a task's record carry
@@ -672,7 +699,7 @@ fn task_lines(tasks: &[Value]) -> Vec<String> {
 }
 
 fn show(dir: &Path, repo: &Path, id: &str) -> Vec<String> {
-    let Some(task) = find(dir, repo, id) else {
+    let Some((task, _)) = find_result(dir, repo, id) else {
         return vec![format!("No task {id} for this repository (see /night list).")];
     };
     let mut lines = vec![
@@ -817,7 +844,7 @@ fn apply_attempt(dir: &Path, repo: &Path, cwd: &Path, id: &str, k: u32) -> Vec<S
 /// uncommitted changes, all or nothing (worktree.rs's `apply_between`, shared with
 /// `/worktree apply`). The runner never merges; this is the user's step, taken when they ask.
 fn apply(dir: &Path, repo: &Path, cwd: &Path, id: &str) -> Vec<String> {
-    let Some(task) = find(dir, repo, id) else {
+    let Some((task, storage)) = find_result(dir, repo, id) else {
         return vec![format!("No task {id} for this repository (see /night list).")];
     };
     let id = text(&task, "id");
@@ -832,10 +859,17 @@ fn apply(dir: &Path, repo: &Path, cwd: &Path, id: &str) -> Vec<String> {
         Ok(applied) => {
             let into = git(cwd, &["rev-parse", "--show-toplevel"]).unwrap_or_else(|| cwd.display().to_string());
             let at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
-            let noted = update_task(dir, &id, |task| {
+            let note = |task: &mut Value| {
                 task["applied"] = json!({"at": at, "into": into});
                 Ok(())
-            });
+            };
+            let mut noted = update_task(&storage, &id, note);
+            // The archive may have moved the record while git was applying the patch.
+            if noted.is_err() && storage == dir {
+                if let Some((_, archive)) = find_archived_result(dir, repo, &id) {
+                    noted = update_task(&archive, &id, note);
+                }
+            }
             lines.extend(applied);
             if let Err(error) = noted {
                 lines.push(format!("(Could not note it in the task: {error}.)"));
@@ -1005,6 +1039,24 @@ fn find(dir: &Path, repo: &Path, id: &str) -> Option<Value> {
     }
     let matches: Vec<&Value> = tasks.iter().filter(|task| text(task, "id").ends_with(id)).collect();
     (matches.len() == 1).then(|| matches[0].clone())
+}
+
+/// Read actions may also use an archived record when given its complete id.
+fn find_result(dir: &Path, repo: &Path, id: &str) -> Option<(Value, PathBuf)> {
+    find(dir, repo, id)
+        .map(|task| (task, dir.to_path_buf()))
+        .or_else(|| find_archived_result(dir, repo, id))
+}
+
+fn find_archived_result(dir: &Path, repo: &Path, id: &str) -> Option<(Value, PathBuf)> {
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
+        return None;
+    }
+    let archive = dir.join("archive");
+    let task = read_task(&archive.join("tasks").join(format!("{id}.json")))?;
+    (task["id"].as_str() == Some(id)
+        && task["repo"].as_str() == Some(repo.to_string_lossy().as_ref()))
+        .then_some((task, archive))
 }
 
 pub(crate) fn read_task(path: &Path) -> Option<Value> {
@@ -1295,7 +1347,16 @@ mod tests {
 
     #[test]
     fn apply_brings_a_finished_branch_here_as_uncommitted_changes() {
-        let (repo, dir) = repo("apply");
+        check_apply_retained_branch("apply", false);
+    }
+
+    #[test]
+    fn archived_task_remains_showable_and_applicable() {
+        check_apply_retained_branch("apply-archived", true);
+    }
+
+    fn check_apply_retained_branch(name: &str, archive: bool) {
+        let (repo, dir) = repo(name);
         let lines = run(&dir, Request::from_line("add Make it return True"), &repo);
         let id = lines[0].split_whitespace().nth(1).unwrap_or_default().to_string();
         assert_eq!(run(&dir, Request::Apply(id.clone()), &repo), vec![format!("{id} is queued: it has no branch to apply.")]);
@@ -1317,10 +1378,29 @@ mod tests {
             Ok(())
         });
         assert_eq!(noted, Ok(()));
+        let archived_record = dir.join("archive/tasks").join(format!("{id}.json"));
+        if archive {
+            std::fs::create_dir_all(dir.join("archive/tasks")).expect("archive directory");
+            std::fs::rename(dir.join("tasks").join(format!("{id}.json")), &archived_record)
+                .expect("move the finished record into the archive");
+            assert!(tasks_for(&dir, &repo).is_empty());
+            let (unrelated, _) = self::repo("apply-archived-unrelated");
+            let lines = run(&dir, Request::Show(id.clone()), &unrelated);
+            assert!(lines[0].starts_with("No task"), "{lines:?}");
+            let _ = std::fs::remove_dir_all(unrelated.parent().expect("fixture root"));
+
+            let lines = run(&dir, Request::Show(id.clone()), &repo);
+            assert_eq!(lines[0], format!("{id}  done"), "{lines:?}");
+        }
         assert!(!repo.join("auth.py").exists());
         let lines = run(&dir, Request::Apply(id.clone()), &repo);
         assert!(lines[0].starts_with(&format!("Applied {branch} to")), "{lines:?}");
         assert!(std::fs::read_to_string(repo.join("auth.py")).unwrap_or_default().contains("True"));
+        if archive {
+            let record = read_task(&archived_record).expect("archived record");
+            assert!(record["applied"]["at"].is_string());
+            assert!(!dir.join("tasks").join(format!("{id}.json")).exists());
+        }
         // Applied again over itself: refused whole, and said to have been applied before.
         let lines = run(&dir, Request::Apply(id.clone()), &repo);
         assert!(lines[0].contains("was applied before"), "{lines:?}");

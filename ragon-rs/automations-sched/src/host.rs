@@ -3,6 +3,7 @@
 //! the runs it starts (`ragon automations run-one <run id>`, §4.4).
 
 use std::ffi::{OsStr, OsString};
+use std::fs::OpenOptions;
 use std::io::Read as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
@@ -10,7 +11,8 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use ragon_automations::{
-    AutomationFile, AutomationKind, AutomationStore, NightRole, RunRecord, RunState, Sidecar, local_date_iso,
+    AutomationFile, AutomationKind, AutomationStore, NightRole, RunRecord, RunState, Sidecar,
+    local_date_iso, make_run_id, next_due_time, resolve_anchor_ms,
 };
 use ragon_node_locator::{self as locator, Node};
 use serde_json::{Value, json};
@@ -1027,11 +1029,69 @@ impl HostMachine {
         });
     }
 
-    fn start_night_template(&self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
+    /// Queues today's templates for a manually started Night Shift round.
+    pub fn queue_due_night_templates(&self, repo: Option<&Path>) -> Result<Vec<String>, String> {
+        if primary_of_node(&self.home).is_some() {
+            return Ok(Vec::new());
+        }
+        let store = AutomationStore::new(&self.codex_home);
+        let now = crate::serve::now_ms();
+        let tz = local_timezone();
+        let today = local_date_iso(now, &tz).map_err(|err| err.to_string())?;
+        let midnight = resolve_anchor_ms(&Sidecar { anchor: Some(today.clone()), ..Sidecar::default() }, &tz, now)
+            .map_err(|err| err.to_string())?;
+        let templates = store.list().map_err(|err| err.to_string())?;
+        let machine = machine_name(&self.home);
+        let mut notes = Vec::new();
+        for template in templates {
+            if !template.is_active()
+                || !template.sidecar.is_night()
+                || template.sidecar.role != Some(NightRole::Template)
+                || template.sidecar.node.as_deref().is_some_and(|node| node != machine)
+                || template.sidecar.last_queued.as_deref() == Some(today.as_str())
+            {
+                continue;
+            }
+            let Some(file) = &template.file else { continue };
+            if repo.is_some_and(|root| {
+                file.cwds.first().is_none_or(|cwd| {
+                    let path = Path::new(cwd);
+                    path != root && path.canonicalize().ok().zip(root.canonicalize().ok())
+                        .is_none_or(|(path, root)| path != root)
+                })
+            }) {
+                continue;
+            }
+            let scheduled = resolve_anchor_ms(&template.sidecar, &tz, file.created_at)
+                .and_then(|anchor| next_due_time(&file.rrule, &tz, anchor, midnight - 1, None));
+            let scheduled = match scheduled {
+                Ok(Some(at)) if local_date_iso(at, &tz).as_deref().ok() == Some(today.as_str()) => at,
+                Ok(_) => continue,
+                Err(err) => {
+                    notes.push(format!("Repeating task {} not queued: {err}", file.id));
+                    continue;
+                }
+            };
+            let record = RunRecord::starting(make_run_id(now), &file.id, scheduled, now, Some(machine.clone()));
+            match self.start_night_template(file, &template.sidecar, &record) {
+                Ok(Some(line)) => notes.push(line),
+                Ok(None) => {}
+                Err(err) => notes.push(format!("Repeating task {} not queued: {err}", file.id)),
+            }
+        }
+        Ok(notes)
+    }
+
+    fn start_night_template(&self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<Option<String>, String> {
         let Some(repo) = file.cwds.first() else {
             return Err("night template automation has no repository in cwds".to_string());
         };
         let store = AutomationStore::new(&self.codex_home);
+        // The scheduler and a manually started round can both reach this template.
+        let lock = OpenOptions::new().create(true).truncate(false).write(true)
+            .open(store.sidecar_toml_path(&file.id).with_file_name("night-template.lock"))
+            .map_err(|err| format!("could not open the template lock: {err}"))?;
+        lock.lock().map_err(|err| format!("could not lock the template: {err}"))?;
         let tz = local_timezone();
         let scheduled_date = local_date_iso(record.scheduled_at_ms, &tz).unwrap_or_default();
         if !scheduled_date.is_empty()
@@ -1046,7 +1106,7 @@ impl HostMachine {
             skipped.findings = false;
             skipped.skip_reason = Some(format!("{REASON_ALREADY_QUEUED_PREFIX}{scheduled_date}"));
             let _ = store.save_run(&skipped);
-            return Ok(());
+            return Ok(None);
         }
 
         let ragon = self.resolve_ragon();
@@ -1121,7 +1181,8 @@ impl HostMachine {
         if !scheduled_date.is_empty() {
             let mut updated_sidecar = store.load(&file.id).map(|a| a.sidecar).unwrap_or_else(|_| sidecar.clone());
             updated_sidecar.last_queued = Some(scheduled_date);
-            let _ = store.save_sidecar(&file.id, &updated_sidecar);
+            store.save_sidecar(&file.id, &updated_sidecar)
+                .map_err(|err| format!("queued the task but could not save its date: {err}"))?;
         }
 
         let mut done = record.clone();
@@ -1132,7 +1193,7 @@ impl HostMachine {
         done.findings = false;
         done.archived = true;
         store.save_run(&done).map_err(|err| format!("could not save template run record: {err}"))?;
-        Ok(())
+        Ok(done.final_message)
     }
 
     fn start_night_window(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
@@ -1400,7 +1461,7 @@ impl Machine for HostMachine {
         self.reap();
         if sidecar.is_night() {
             if sidecar.role == Some(NightRole::Template) {
-                return self.start_night_template(file, sidecar, record);
+                return self.start_night_template(file, sidecar, record).map(|_| ());
             }
             return self.start_night_window(file, sidecar, record);
         }

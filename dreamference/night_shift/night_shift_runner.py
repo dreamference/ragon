@@ -17,6 +17,7 @@ at all: it is handed to that node, whose own runner works it (`NightShiftRemote`
 import contextlib
 import os
 import re
+import subprocess
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -193,7 +194,27 @@ class NightShiftRunner:
             return nothing
         today = date.today()
         repeating = NightShiftRecurring.queue_due(night_dir, ragon_bin, today)
+        codex_home = NightShiftAutomations.codex_home(night_dir)
+        if not os.environ.get("RAGON_AUTOMATION_RUN_ID") and (codex_home / "automations").is_dir():
+            repeating.extend(cls._queue_automation_templates(codex_home, ragon_bin))
         return repeating + NightShiftAutofill.for_run(night_dir, settings, ragon_bin, today)
+
+    @classmethod
+    def _queue_automation_templates(cls, codex_home: Path, ragon_bin: str) -> list[str]:
+        """Queues current templates through the same writer as the automation scheduler."""
+        try:
+            completed = subprocess.run(
+                [ragon_bin, "night", "queue-due-templates"],
+                env={**os.environ, "CODEX_HOME": str(codex_home)},
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except subprocess.CalledProcessError as error:
+            return [f"Could not queue repeating tasks: {error.stderr.strip() or error}"]
+        except OSError as error:
+            return [f"Could not queue repeating tasks: {error}"]
+        return completed.stdout.splitlines()
 
     @classmethod
     def _summary(cls, final: list[dict[str, Any]]) -> str:

@@ -31,6 +31,7 @@ export interface NightTask {
 }
 
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
+const TASK_HISTORY_LIMIT = 1000;
 const REPORT = /^[A-Za-z0-9_.-]{1,80}\.md$/;
 
 const text = (value: unknown) => (typeof value === "string" ? value : null);
@@ -45,7 +46,17 @@ export function readTasks(nightDir: string): NightTask[] {
     return [];
   }
   const tasks: NightTask[] = [];
-  for (const name of names.slice(-1000)) {
+  const newestFirst = (a: NightTask, b: NightTask): number => {
+    const timeA = Date.parse(a.at ?? "");
+    const timeB = Date.parse(b.at ?? "");
+    if (Number.isFinite(timeA) && Number.isFinite(timeB)) {
+      return timeB - timeA || b.id.localeCompare(a.id);
+    }
+    if (Number.isFinite(timeA)) return -1;
+    if (Number.isFinite(timeB)) return 1;
+    return b.id.localeCompare(a.id);
+  };
+  for (const name of names) {
     try {
       const value = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")) as Record<string, unknown>;
       const history = Array.isArray(value.history) ? (value.history as { at?: unknown }[]) : [];
@@ -62,11 +73,15 @@ export function readTasks(nightDir: string): NightTask[] {
         attempts: typeof value.attempts === "number" ? value.attempts : null,
         applied: text((value.applied as { at?: unknown } | null)?.at),
       });
+      if (tasks.length === 2 * TASK_HISTORY_LIMIT) {
+        tasks.sort(newestFirst);
+        tasks.length = TASK_HISTORY_LIMIT;
+      }
     } catch {
       // A task being replaced, or not a task: skipped.
     }
   }
-  return tasks.sort((a, b) => (b.at ?? b.id).localeCompare(a.at ?? a.id));
+  return tasks.sort(newestFirst).slice(0, TASK_HISTORY_LIMIT);
 }
 
 /** The morning reports, newest first. */

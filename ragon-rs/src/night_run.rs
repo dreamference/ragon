@@ -282,12 +282,22 @@ pub(crate) fn run_with_level(dir: &Path, options: &Options, level: &dyn Fn() -> 
         Err(error) => return Outcome { lines: vec![format!("Night Shift: {error}")], code: 1, report: None },
     };
     let started = chrono::Local::now();
+    let mut lines = Vec::new();
+    if cfg!(windows)
+        && options.remote.is_none()
+        && std::env::var_os("RAGON_AUTOMATION_RUN_ID").is_none()
+    {
+        match night::queue_due_templates(dir, options.repo.as_deref()) {
+            Ok(notes) => lines.extend(notes),
+            Err(err) => lines.push(format!("Could not queue repeating tasks: {err}")),
+        }
+    }
     let tasks = runnable(dir, options.repo.as_deref(), options.remote.as_ref());
     if tasks.is_empty() {
         release(lock);
-        return Outcome { lines: vec!["Nothing queued.".to_string()], code: 0, report: None };
+        lines.push("Nothing queued.".to_string());
+        return Outcome { lines, code: 0, report: None };
     }
-    let mut lines = Vec::new();
     let mut ended = Vec::new();
     for task in tasks {
         let id = night::text(&task, "id");
