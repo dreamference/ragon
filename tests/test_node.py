@@ -5316,6 +5316,7 @@ def test_a_sweep_leaves_the_folder_a_receive_with_the_same_pid_just_made(tmp_pat
     # A sweep that has opened a dead folder's lock file must not remove the folder of a receive
     # that reused the pid before the sweep got the lock.
     from dreamference.config.file_lock import FileLock
+    from dreamference.node import NodeModelSync
 
     hub = tmp_path / "hub"
     staging = hub / ".ragon-sync-999999999"
