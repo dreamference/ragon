@@ -316,7 +316,6 @@ def test_monitor_status_returns_structured_check_items(
     assert [row["id"] for row in adapted["items"]] == ["engine_health", "disk_space"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6259: monitor status reads the wrong state field")
 @pytest.mark.parametrize(
     ("node", "state"),
     [({"state": "degraded"}, "degraded"), ({}, "unknown")],

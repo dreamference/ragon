@@ -4857,7 +4857,9 @@ class AdminRunner:
                         "summary": entry.get("summary") or entry.get("detail"),
                     }
                 )
-        node_state = str(payload.get("state") or STATE_OK)
+        node = payload.get("node")
+        native_state = node.get("state") if isinstance(node, Mapping) else None
+        node_state = str(native_state or payload.get("state") or "unknown")
         return {
             "summary": f"Node monitor state: {node_state} ({len(items)} check(s)).",
             "fields": {"state": node_state, "port": port, "items": items},
