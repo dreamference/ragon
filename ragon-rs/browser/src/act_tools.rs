@@ -4085,6 +4085,7 @@ pub(crate) mod tests {
         paused_session_override: Option<String>,
         /// A redirect hop (method, url, type) the browser pauses once `requestId` continues.
         on_continue: HashMap<String, (String, String, String)>,
+        redirect_delay: Option<std::time::Duration>,
         /// Pop-ups a click opens: (target id, session id, method, url of its first request).
         click_popups: HashMap<u32, Vec<(String, String, String, String)>>,
         /// First request of an attached pop-up, paused when it is resumed: session -> (method, url).
@@ -4128,6 +4129,7 @@ pub(crate) mod tests {
                 click_requests: HashMap::new(),
                 paused_session_override: None,
                 on_continue: HashMap::new(),
+                redirect_delay: None,
                 click_popups: HashMap::new(),
                 popup_requests: HashMap::new(),
                 refuse_auto_attach: HashSet::new(),
@@ -4320,7 +4322,18 @@ pub(crate) mod tests {
                 }
                 (Some(sid), "Fetch.continueRequest") => {
                     let request_id = params["requestId"].as_str().unwrap_or_default();
+                    if self.redirect_delay.is_some() && request_id.ends_with("-hop") {
+                        self.navigate_to("http://127.0.0.1:8080/saved", writer);
+                        let _ = write!(
+                            writer,
+                            "{}\0",
+                            json!({"method": "Page.loadEventFired", "sessionId": self.session_id})
+                        );
+                    }
                     if let Some((method, url, kind)) = self.on_continue.remove(request_id) {
+                        if let Some(delay) = self.redirect_delay {
+                            std::thread::sleep(delay);
+                        }
                         let _ = write!(
                             writer,
                             "{}\0",
@@ -4535,6 +4548,21 @@ pub(crate) mod tests {
                         }
                         if let Some(requests) = self.click_requests.get(&clicked_bid).cloned() {
                             for (i, (method, url, kind)) in requests.iter().enumerate() {
+                                if self.redirect_delay.is_some() && kind == "Document" {
+                                    let _ = write!(
+                                        writer,
+                                        "{}\0",
+                                        json!({
+                                            "method": "Network.requestWillBeSent",
+                                            "sessionId": self.session_id,
+                                            "params": {
+                                                "requestId": format!("navigation-{clicked_bid}-{i}"),
+                                                "type": kind,
+                                                "request": {"url": url, "method": method},
+                                            },
+                                        })
+                                    );
+                                }
                                 let _ = write!(
                                     writer,
                                     "{}\0",
@@ -9431,6 +9459,50 @@ pub(crate) mod tests {
         assert_eq!(result["result"]["isError"], true);
         let failed = calls(&recorded, "Fetch.failRequest");
         assert!(failed.iter().any(|p| p["requestId"] == "req-12-0-hop"));
+    }
+
+    #[test]
+    #[should_panic(expected = "bug #6136: the approved POST redirect was not continued")]
+    fn an_approved_post_follows_a_slow_document_redirect() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        {
+            let mut mock = state.lock().unwrap();
+            mock.click_requests.insert(
+                12,
+                vec![(
+                    "POST".into(),
+                    "http://127.0.0.1:8080/note".into(),
+                    "Document".into(),
+                )],
+            );
+            mock.on_continue.insert(
+                "req-12-0".into(),
+                (
+                    "GET".into(),
+                    "http://127.0.0.1:8080/saved".into(),
+                    "Document".into(),
+                ),
+            );
+            mock.redirect_delay = Some(std::time::Duration::from_millis(650));
+        }
+        let save = ref_of(&rd, &ad, &channel, "button \"Save\"");
+        let (result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": save, "element": "Save"}),
+            |_| "once",
+        );
+        assert_eq!(prompts.len(), 1, "{prompts:?}");
+        let continued = calls(&recorded, "Fetch.continueRequest");
+        assert!(continued.iter().any(|p| p["requestId"] == "req-12-0"));
+        assert!(
+            continued.iter().any(|p| p["requestId"] == "req-12-0-hop"),
+            "bug #6136: the approved POST redirect was not continued; {result}"
+        );
+        assert_eq!(result["result"]["isError"], false, "{result}");
     }
 
     #[test]
