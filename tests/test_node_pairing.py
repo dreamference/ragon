@@ -281,7 +281,10 @@ PUSH_HOST = "fixture.invalid"
 PUSH_USER = "fixture-user"
 PUSH_PORT = 2222
 PUSH_PRIMARY = "eeeeeeee-2222-4333-8444-555555555555"
-PUSH_PUBLIC_KEY = "ssh-ed25519 AAAAfixture ragon-node"
+# A whole key, as ensure_key takes no other; its 32 bytes say what it is.
+PUSH_PUBLIC_KEY = (
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGZpeHR1cmUtcHVibGljLWtleS1vZi10aGUtcGFpcmVy ragon-node"
+)
 PASSWORD_CANARY = "fixture-password-canary"
 
 
