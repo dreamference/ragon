@@ -287,9 +287,25 @@ impl SocketServer {
             }
         }
         let mut git = ragon_safegit::programs::given(service)?;
-        git.arg(&repo).stdin(OwnedFd::from(stream.try_clone()?)).stdout(OwnedFd::from(stream.try_clone()?));
-        stream.write_all(b"ok\n")?;
-        git.status().map(|_| ())
+        git.arg(&repo).stdin(OwnedFd::from(stream.try_clone()?)).stdout(std::process::Stdio::piped());
+        let mut child = git.spawn()?;
+        let mut output = child.stdout.take().ok_or_else(|| io::Error::other("no git output"))?;
+        let sent = (|| {
+            stream.write_all(b"ok\n")?;
+            let mut chunk = [0; 32 * 1024];
+            loop {
+                let n = output.read(&mut chunk)?;
+                if n == 0 { return Ok::<(), io::Error>(()); }
+                stream.write_all(&(n as u32).to_be_bytes())?;
+                stream.write_all(&chunk[..n])?;
+            }
+        })();
+        drop(output);
+        if sent.is_err() { let _ = child.kill(); }
+        let status = child.wait()?;
+        sent?;
+        stream.write_all(&0u32.to_be_bytes())?;
+        stream.write_all(&status.code().unwrap_or(1).to_be_bytes())
     }
 
 }

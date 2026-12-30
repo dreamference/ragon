@@ -131,8 +131,8 @@ fn git_service(service: &str, name: &str, paths: &Paths, err: &mut dyn Write) ->
 
 /// Relay git's full-duplex protocol after the daemon has checked the peer.
 #[cfg(target_os = "macos")]
-fn relay_git(socket: &Path, service: &str, name: &str) -> std::io::Result<()> {
-    use std::io::{BufRead, BufReader};
+fn relay_git(socket: &Path, service: &str, name: &str) -> std::io::Result<i32> {
+    use std::io::{BufRead, BufReader, Read};
     use std::os::unix::net::UnixStream;
     let mut stream = UnixStream::connect(socket)?;
     writeln!(stream, "{service} {name}")?;
@@ -148,8 +148,20 @@ fn relay_git(socket: &Path, service: &str, name: &str) -> std::io::Result<()> {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut stream);
         let _ = stream.shutdown(std::net::Shutdown::Write);
     });
-    std::io::copy(&mut reader, &mut std::io::stdout().lock())?;
-    Ok(())
+    let mut word = [0; 4];
+    let mut stdout = std::io::stdout().lock();
+    loop {
+        reader.read_exact(&mut word)?;
+        let size = u32::from_be_bytes(word) as u64;
+        if size == 0 {
+            reader.read_exact(&mut word)?;
+            return Ok(i32::from_be_bytes(word));
+        }
+        if std::io::copy(&mut reader.by_ref().take(size), &mut stdout)? != size {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        stdout.flush()?;
+    }
 }
 
 /// `job-submit`'s argument: JSON in URL-safe base64 (padded or not).
@@ -360,7 +372,7 @@ pub fn run_serve_job(args: &[String]) -> i32 {
                 paths.socket = node.state.join(SOCKET_NAME);
                 if let Operation::Git(service, name) = parse_operation(&original) {
                     return match relay_git(&paths.socket, &service, &name) {
-                        Ok(()) => 0,
+                        Ok(code) => code,
                         Err(e) => { eprintln!("could not access the job repository: {e}"); 1 }
                     };
                 }
