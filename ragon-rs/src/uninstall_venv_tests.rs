@@ -213,7 +213,6 @@ fn of_a_set_ups_folder_only_its_own_names_go() {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "bug #5955: uninstall deletes files below a nested mount"]
 fn a_tree_with_a_mount_below_it_stays() {
     let (home, venv) = home("nested-mount");
     let indexers = venv.with_file_name("ragon").join("indexers");

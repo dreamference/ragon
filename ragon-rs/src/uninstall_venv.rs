@@ -80,9 +80,14 @@ fn is_mount_point(folder: &Path) -> bool {
         return true;
     }
     let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-    mounts.lines().filter_map(|line| line.split(' ').nth(4)).any(|at| {
+    mount_points(&mounts).any(|at| at == folder)
+}
+
+/// Linux escapes certain characters in column five of mountinfo.
+fn mount_points(mounts: &str) -> impl Iterator<Item = PathBuf> + '_ {
+    mounts.lines().filter_map(|line| line.split(' ').nth(4)).map(|at| {
         let at = [("\\040", " "), ("\\011", "\t"), ("\\012", "\n"), ("\\134", "\\")].iter().fold(at.to_string(), |at, (code, text)| at.replace(code, text));
-        Path::new(&at) == folder
+        PathBuf::from(at)
     })
 }
 
@@ -351,17 +356,28 @@ fn set_up(folder: &Path, below: &str, names: &[&str], found: &mut Survey) {
 impl Survey {
     /// Removes what goes; what could not be removed is added to `left`.
     pub fn remove(self, left: &mut Vec<String>) {
-        self.remove_with_mounts(left, Ok(String::new()));
+        let mounts = if cfg!(target_os = "linux") && !self.trees.is_empty() {
+            std::fs::read_to_string("/proc/self/mountinfo")
+        } else {
+            Ok(String::new())
+        };
+        self.remove_with_mounts(left, mounts);
     }
 
-    fn remove_with_mounts(self, left: &mut Vec<String>, _mounts: std::io::Result<String>) {
+    fn remove_with_mounts(self, left: &mut Vec<String>, mounts: std::io::Result<String>) {
         let mut failed = self.unread;
         let gone = |done: std::io::Result<()>, path: &Path, failed: &mut Vec<String>| match done {
             Err(error) if error.kind() != ErrorKind::NotFound => failed.push(format!("{}: {error}", path.display())),
             _ => {}
         };
         for path in &self.trees {
-            gone(std::fs::remove_dir_all(path), path, &mut failed);
+            match &mounts {
+                Ok(mounts) if mount_points(mounts).any(|at| at.starts_with(path)) => {
+                    failed.push(format!("{}: it contains a mount point", path.display()));
+                }
+                Ok(_) => gone(std::fs::remove_dir_all(path), path, &mut failed),
+                Err(error) => failed.push(format!("{}: cannot check mount points: {error}", path.display())),
+            }
         }
         for path in &self.files {
             let proof = path.ends_with(CONFIG) || info(path).is_some();
