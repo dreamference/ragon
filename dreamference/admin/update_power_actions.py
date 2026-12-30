@@ -113,15 +113,14 @@ PRIVATE_DIR_MODE: Final[int] = 0o700
 PRIVATE_FILE_MODE: Final[int] = 0o600
 EXEC_FILE_MODE: Final[int] = 0o755
 
-SERVICE_UNITS: Final[dict[str, str]] = {
+SERVICE_UNITS: Final[dict[str, str | None]] = {
     "web": "ragon-web.service",
     "monitor": "ragon-node-monitor.service",
     "chat": "ragon-chat.service",
     "automations": "ragon-automations.service",
-    "model-server": "ragon-model-gate.service",
+    "model-server": None,
 }
 RESTART_GROUP_UNITS: Final[dict[str, tuple[str, ...]]] = {
-    "server": ("ragon-model-gate.service",),
     "web": ("ragon-web.service",),
     "bridges": ("ragon-chat.service",),
 }
@@ -766,9 +765,56 @@ class AdminUpdatePowerActions:
         return True, f"Restarted {unit}."
 
     @classmethod
+    def _restart_gate(cls, fields: dict[str, Any]) -> dict[str, Any]:
+        """Replaces the installed Linux gate using its existing port and image."""
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        fields["changed"] = False
+        missing = "No model gate container was found. Run `ragon-admin server start`."
+        try:
+            listed = subprocess.run(
+                ["docker", "ps", "-a", "--filter", "label=ragon.model-gate=1", "--format", "{{.Names}}"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+            ).stdout
+            gates = re.findall(r"^dreamference-gate-([0-9]{1,5})$", listed, re.MULTILINE)
+            if not gates:
+                return {"ok": False, "summary": missing, "fields": fields}
+            if len(gates) != 1:
+                return {"ok": False, "summary": "Multiple model gates were found.", "fields": fields}
+            port = int(gates[0])
+            name = ModelGate.container_name(port)
+            image = subprocess.run(
+                ["docker", "inspect", "--format", "{{.Image}}", name],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return {
+                "ok": False,
+                "summary": "Could not read the model gate from Docker. See `ragon-admin server start`.",
+                "fields": fields,
+            }
+        if not image:
+            return {"ok": False, "summary": "The model gate has no image.", "fields": fields}
+        fields.update(port=port, container=name)
+        try:
+            ok, summary = ModelGate.replace(port, image)
+        except (OSError, subprocess.SubprocessError, SystemExit):
+            ok, summary = False, "Could not replace the model gate. See `ragon-admin server start`."
+        fields["changed"] = ok
+        return {"ok": ok, "summary": summary, "fields": fields}
+
+    @classmethod
     def update_restart(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`update.restart`: restarts `server`, `web` or `bridges` on the updated binaries."""
         which = str(inputs.get("which") or "").strip()
+        if which == "server":
+            return cls._restart_gate({"which": which})
         units = RESTART_GROUP_UNITS.get(which)
         if units is None:
             return cls._refused("Field 'which' must be one of server, web or bridges.")
@@ -1330,6 +1376,8 @@ class AdminUpdatePowerActions:
         if not node or (own and node != own):
             return cls._refused("Target node does not match this node.")
         service = str(inputs.get("service") or "").strip()
+        if service == "model-server":
+            return cls._restart_gate({"node": node, "service": service})
         unit = SERVICE_UNITS.get(service)
         if unit is None:
             return cls._refused("Unknown Ragon service.")

@@ -803,7 +803,6 @@ def test_starting_the_gate_copies_the_service_beside_its_state(monkeypatch):
 
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5740: Admin restarts a nonexistent systemd unit")
 @pytest.mark.parametrize("which_action", ["update", "services"])
 @pytest.mark.parametrize("has_gate", [True, False])
 def test_model_server_restart_uses_installed_server_lifecycle(monkeypatch, which_action, has_gate):

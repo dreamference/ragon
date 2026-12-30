@@ -532,6 +532,19 @@ class ModelGate:
         Raises:
             SystemExit: The node's `config.toml` cannot be read; the gate that runs stays.
         """
+        ok, detail = cls.replace(port, docker_image)
+        if ok:
+            cls.start_accounts()
+            cls.start_web()
+            cls.start_app_server(port)
+            cls.follow_nodes()
+        else:
+            print(f"⚠️  {detail}")  # noqa: T201 - console output of server start
+        return ok
+
+    @classmethod
+    def replace(cls, port: int, docker_image: str) -> tuple[bool, str]:
+        """Replace only the gate container and wait for its probe to answer."""
         GATE_DIR.mkdir(parents=True, exist_ok=True)
         cls.write_auth_settings()  # First: it ends the start before anything else is changed.
         GateSettings(GATE_DIR).set_aside_legacy()
@@ -576,18 +589,13 @@ class ModelGate:
         )
         if result is None or result.returncode != 0:
             detail = (getattr(result, "stderr", "") or "").strip()[:300]
-            print(f"⚠️  The model gate did not start{': ' + detail if detail else ''}")  # noqa: T201 - console output of server start
-            return False
+            return False, f"The model gate did not start{': ' + detail if detail else ''}"
         # A container that started is not a gate that answers (the port may be held, the copy
         # unreadable): one that crash-looped would leave the engine, on loopback, unreachable.
         deadline = time.time() + START_WAIT_S
         while time.time() < deadline:
             if cls.probe(f"http://127.0.0.1:{port}", timeout=1.0) is not None:
-                cls.start_accounts()
-                cls.start_web()
-                cls.start_app_server(port)
-                cls.follow_nodes()
-                return True
+                return True, f"Replaced {cls.container_name(port)}."
             cls.sleep(0.25)
         logs = subprocess.run(
             ["docker", "logs", "--tail", "5", cls.container_name(port)],
@@ -597,11 +605,11 @@ class ModelGate:
         detail = " ".join(
             ((getattr(logs, "stdout", "") or "") + (getattr(logs, "stderr", "") or "")).split()
         )[-300:]
-        print(  # noqa: T201 - console output of server start
-            f"⚠️  The model gate started but did not answer on port {port}{': ' + detail if detail else ''}"
-        )
         cls.remove(port)
-        return False
+        return (
+            False,
+            f"The model gate started but did not answer on port {port}{': ' + detail if detail else ''}",
+        )
 
     @classmethod
     def start_accounts(cls) -> bool:
