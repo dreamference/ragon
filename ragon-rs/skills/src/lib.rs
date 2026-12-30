@@ -53,7 +53,7 @@ Usage: ragon skill <command>
                             at a terminal; one it calls malicious is never installed
   remove <name>             delete a skill ragon installed
   search <words>            search the public skill catalogues and ClawHub
-  enable <name>             offer a skill although it is unavailable, manual-only or shadowed
+  enable <name|path>        offer an unavailable or manual-only skill; use its path if shadowed
   disable <name>            never offer a skill
   source <agent> on|off     link, or stop linking, the skills of claude, gemini, openclaw or hermes,
                             or (repo) a trusted repository's .claude/skills and .gemini/skills
@@ -629,7 +629,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5828"]
     fn path_override_links_both_same_source_skills() {
         let fixture = Fixture::new("same-source-links");
         let machine = fixture.machine();

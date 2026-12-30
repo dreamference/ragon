@@ -313,13 +313,36 @@ impl Plan {
                     Scope::Builtin => Source::Folder(self.builtin_folder.clone()),
                     Scope::Repository => Source::AnyRepository(agent.folder),
                 },
-                links: self
-                    .offered()
-                    .filter(|entry| entry.skill.origin == Origin::Linked(agent))
-                    .map(|entry| (link_name(&entry.skill), entry.skill.dir.clone()))
-                    .collect(),
+                links: self.links_for(agent),
             })
             .collect()
+    }
+
+    fn links_for(&self, agent: &'static Agent) -> BTreeMap<String, PathBuf> {
+        let skills: Vec<_> = self
+            .offered()
+            .filter(|entry| entry.skill.origin == Origin::Linked(agent))
+            .map(|entry| (link_name(&entry.skill), &entry.skill))
+            .collect();
+        // Keep ordinary names even when a generated name would have matched one.
+        let reserved: BTreeSet<_> = skills.iter().map(|(name, _)| name.to_lowercase()).collect();
+        let mut used = BTreeSet::new();
+        let mut links = BTreeMap::new();
+        for (mut name, skill) in skills {
+            if !used.insert(name.to_lowercase()) {
+                use sha2::{Digest, Sha256};
+                let id = format!("{:x}", Sha256::digest(skill.dir.as_os_str().as_encoded_bytes()));
+                let base = format!("{name}-{}", &id[..12]);
+                name = base.clone();
+                let mut suffix = 2;
+                while reserved.contains(&name.to_lowercase()) || !used.insert(name.to_lowercase()) {
+                    name = format!("{base}-{suffix}");
+                    suffix += 1;
+                }
+            }
+            links.insert(name, skill.dir.clone());
+        }
+        links
     }
 
     /// The `SKILL.md` files to switch off in `config.toml`, each with its reason: skills Codex
