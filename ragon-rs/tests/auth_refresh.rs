@@ -211,7 +211,6 @@ fn asked() -> usize {
 }
 
 #[test]
-#[ignore = "bug #6182"]
 async fn a_slash_command_renews_an_expired_sign_in_and_asks_again() {
     let home = started("ann").await;
     assert_eq!(slash::command("sessions", ""), ["id=s1  machine=laptop"]);
@@ -223,7 +222,6 @@ async fn a_slash_command_renews_an_expired_sign_in_and_asks_again() {
 }
 
 #[test]
-#[ignore = "bug #6182"]
 async fn a_slash_command_says_that_the_session_ended_when_it_cannot_be_renewed() {
     let home = started("ended").await;
     let before = stored(&home);

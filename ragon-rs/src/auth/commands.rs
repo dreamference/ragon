@@ -649,26 +649,10 @@ impl Primary {
     }
 
     async fn refresh(&self) -> bool {
-        let Some(proof) = self.proof.as_ref() else { return false };
-        let expected = proof.binding();
-        let Some(mut entry) = self.entry() else { return false };
-        let Some(refresh) = entry.pointer("/tokens/refresh_token").and_then(Value::as_str).map(str::to_string) else { return false };
-        let body = json!({ "grant_type": "refresh_token", "refresh_token": refresh, "client_id": CLIENT_ID });
-        let Some(request) = self.proof.as_ref().and_then(|peer| peer.request(reqwest::Method::POST, "/oauth/token").ok()) else { return false };
-        let Ok(response) = request.json(&body).send().await else { return false };
-        if !response.status().is_success() {
-            return false;
+        match self.proof.as_ref() {
+            Some(proof) => proof.refresh(&self.home).await,
+            None => false,
         }
-        let Ok(tokens) = response.json::<Value>().await else { return false };
-        // The refresh token rotates: keep the successor, or the next refresh signs the session out.
-        for key in ["id_token", "access_token", "refresh_token"] {
-            if let Some(value) = tokens.get(key).filter(|v| v.as_str().is_some_and(|text| !text.is_empty())).cloned() {
-                entry["tokens"][key] = value;
-            }
-        }
-        super::fill_account_id(&mut entry);
-        entry["last_refresh"] = Value::String(chrono::Utc::now().to_rfc3339());
-        store::renew_bound(&self.home, &expected, &entry).is_ok()
     }
 
     /// A request with this machine's bearer; one refresh and retry when the gate says it expired.

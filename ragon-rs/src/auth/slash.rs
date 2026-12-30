@@ -220,18 +220,26 @@ fn send(gate: &str, request: &Request) -> Result<(u16, String), String> {
     let home = super::ragon_home().ok_or_else(silent)?;
     // Only the primary that this session proved gets a credential.
     let peer = super::prove::session(&home, gate).ok_or_else(silent)?;
-    let mut call = peer.request(method, &request.path).map_err(|e| e.to_string())?.timeout(Duration::from_secs(10));
-    if let Some(bearer) = peer.bearer(&home) {
-        call = call.bearer_auth(bearer);
-    }
-    if let Some(body) = &request.body {
-        call = call.json(body);
-    }
+    let (path, body) = (request.path.clone(), request.body.clone());
     // Its own thread and runtime: the TUI calls in from inside Codex's runtime, which cannot block.
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
         runtime.block_on(async {
-            let response = call.send().await.map_err(|_| "the node did not answer".to_string())?;
+            let ask = async || {
+                let mut call = peer.request(method.clone(), &path).map_err(|e| e.to_string())?.timeout(Duration::from_secs(10));
+                if let Some(bearer) = peer.bearer(&home) {
+                    call = call.bearer_auth(bearer);
+                }
+                if let Some(body) = &body {
+                    call = call.json(body);
+                }
+                call.send().await.map_err(|_| silent())
+            };
+            let mut response = ask().await?;
+            // The access token lasts an hour, the session until the sign-out: renew it once.
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED && peer.refresh(&home).await {
+                response = ask().await?;
+            }
             let status = response.status().as_u16();
             Ok((status, response.text().await.unwrap_or_default()))
         })
