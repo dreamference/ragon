@@ -181,9 +181,11 @@ def test_stopped_container_is_reported(monkeypatch, capsys):
 def test_fallback_after_fatal_hands_over_to_sglang(monkeypatch):
     handed = []
     monkeypatch.setattr(C, "_exit_unless_fall_back", classmethod(lambda cls, *a: "why"))
-    monkeypatch.setattr(C, "_fall_back_to_sglang", classmethod(lambda cls, *a: handed.append(a)))
+    monkeypatch.setattr(
+        C, "_fall_back_to_sglang", classmethod(lambda cls, *a, launched: handed.append(launched))
+    )
     _start(monkeypatch, _Monitor())
-    assert handed
+    assert handed == [True]
 
 
 def test_runtime_error_before_the_container_goes_through_fall_back(monkeypatch):

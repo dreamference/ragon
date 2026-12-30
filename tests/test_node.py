@@ -1522,7 +1522,7 @@ def test_a_start_that_fails_does_not_leave_the_node_saying_loading(monkeypatch):
         raise SystemExit(1)
 
     NodeServiceFile.service_path.write_text(
-        NodeServiceFile.render(8000, NODE_ID, "1.0.0", "ready"), encoding="utf-8"
+        NodeServiceFile.render(8000, NODE_ID, "1.0.0", "stopped"), encoding="utf-8"
     )
     monkeypatch.setattr(controller, "create_model_loading_monitor", lambda *a, **k: Monitor())
     monkeypatch.setattr(VLLMServerManager, "start_server", refused)

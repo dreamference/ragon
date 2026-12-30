@@ -685,7 +685,6 @@ EFFECTS = [
     "_ensure_node_sidecars",
     "_start_diffusion_sidecar",
     "create_model_loading_monitor",
-    "monitor.start",
     "docker",
     "on_server_stopped",
 ]
