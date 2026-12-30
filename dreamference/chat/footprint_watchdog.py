@@ -44,11 +44,14 @@ def watch(
         used = read()
         # A reading that fails stops nothing.
         if used is not None and used > limit_bytes:
-            sys.stderr.write(
-                f"memory {used // 2**20} MiB is past the {limit_bytes // 2**20} MiB cap; stopping\n"
-            )
-            sys.stderr.flush()
-            leave(1)
+            try:
+                sys.stderr.write(
+                    f"memory {used // 2**20} MiB is past the {limit_bytes // 2**20} MiB cap; "
+                    "stopping\n"
+                )
+                sys.stderr.flush()
+            finally:  # a full log volume must not leave the daemon serving past its cap
+                leave(1)
             return
         pause(INTERVAL_SECONDS)
 
