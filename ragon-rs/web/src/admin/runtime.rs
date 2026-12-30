@@ -79,14 +79,20 @@ fn process_home(is_windows: bool) -> Option<PathBuf> {
     }
 }
 
-/// Whether `dir` holds a `name` that may serve Admin mode. On Windows the `ragon-admin.exe` with an
-/// `advisor-runtime` beside it is the Advisor's (scripts/package_windows_advisor.py): its Python runner
-/// is made for Linux nodes, so it serves the command line only.
+/// Whether `program` is a `ragon-admin.exe` with an `advisor-runtime` beside it: the Advisor's
+/// (scripts/package_windows_advisor.py). Windows reads names without regard to case.
+fn is_advisor_program(program: &Path) -> bool {
+    program.file_name().is_some_and(|name| name.eq_ignore_ascii_case("ragon-admin.exe"))
+        && program.with_file_name("advisor-runtime").is_dir()
+}
+
+/// The `name` in `dir`, if it may serve Admin mode. On Windows the Advisor's program, or a link to it, may
+/// not: its Python runner is made for Linux nodes, so it serves the command line only.
 fn admin_program_in(dir: &Path, name: &str, is_windows: bool) -> Option<PathBuf> {
-    if is_windows && name == "ragon-admin.exe" && dir.join("advisor-runtime").is_dir() {
-        return None;
-    }
-    Some(dir.join(name)).filter(|candidate| candidate.is_file())
+    let candidate = Some(dir.join(name)).filter(|candidate| candidate.is_file())?;
+    let refused = is_windows
+        && (is_advisor_program(&candidate) || candidate.canonicalize().is_ok_and(|file| is_advisor_program(&file)));
+    (!refused).then_some(candidate)
 }
 
 /// The `ragon-admin` to run. One that the user named is that file or an error with its name: another
@@ -162,7 +168,9 @@ pub(super) fn resolve_admin_executable_for(
             }
         }
     }
-    Ok(home.join(".local/bin").join(names[0]))
+    let last = home.join(".local/bin").join(names[0]);
+    // The search looked here too, so a file here is one that it refused: name a path below it, where no file can be.
+    Ok(if is_windows && last.is_file() { last.join(names[0]) } else { last })
 }
 
 pub(crate) fn resolve_admin_executable(home: &Path, launcher: &Path) -> std::io::Result<PathBuf> {
@@ -2768,6 +2776,60 @@ sys.exit(2)
         std::fs::write(&venv, "mz").unwrap();
         let path = node.program.parent().unwrap().as_os_str();
         assert_eq!(resolve_admin_executable_for(&node.home, &node.launcher, None, Some(path), true).unwrap(), venv);
+    }
+
+    #[test]
+    fn windows_admin_mode_names_no_file_when_the_advisor_program_is_in_the_users_own_bin() {
+        let node = advisor_node();
+        let bin = node.home.join(".local/bin");
+        std::fs::create_dir_all(bin.join("advisor-runtime")).unwrap();
+        std::fs::write(bin.join("ragon-admin.exe"), "mz").unwrap();
+        for path in [None, Some(bin.as_os_str())] {
+            let answer = resolve_admin_executable_for(&node.home, &node.launcher, None, path, true).unwrap();
+            assert!(!answer.is_file(), "PATH {path:?}: {answer:?}");
+        }
+        // A Python install is still found, and so is what the user names.
+        let venv = node.home.join(".local/share/dreamference/venv/Scripts/ragon-admin.exe");
+        std::fs::create_dir_all(venv.parent().unwrap()).unwrap();
+        std::fs::write(&venv, "mz").unwrap();
+        assert_eq!(resolve_admin_executable_for(&node.home, &node.launcher, None, None, true).unwrap(), venv);
+        let named = bin.join("ragon-admin.exe");
+        assert_eq!(resolve_admin_executable_for(&node.home, &node.launcher, Some(named.as_os_str()), None, true).unwrap(), named);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn windows_admin_mode_skips_a_link_to_the_advisor_program() {
+        use std::os::unix::fs::symlink;
+        let node = advisor_node();
+        let shouted = node.root.path().join("shouted/Ragon-Admin.EXE");
+        std::fs::create_dir_all(shouted.with_file_name("advisor-runtime")).unwrap();
+        std::fs::write(&shouted, "mz").unwrap();
+        let python = node.root.path().join("python/ragon-admin.exe");
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "mz").unwrap();
+        let elsewhere = node.root.path().join("elsewhere/ragon.exe");
+        for dir in [".local/share/dreamference/venv/Scripts", ".local/bin"] {
+            let link = node.home.join(dir).join("ragon-admin.exe");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            for program in [&node.program, &shouted] {
+                symlink(program, &link).unwrap();
+                let answer = resolve_admin_executable_for(&node.home, &elsewhere, None, None, true).unwrap();
+                assert!(!answer.is_file(), "{link:?} to {program:?}: {answer:?}");
+                // Linux and Mac follow the link as before, and so does Windows when the user names it.
+                let unix = link.with_file_name("ragon-admin");
+                symlink(program, &unix).unwrap();
+                let path = unix.parent().unwrap().as_os_str();
+                assert_eq!(resolve_admin_executable_for(&node.home, &elsewhere, None, Some(path), false).unwrap(), unix);
+                assert_eq!(resolve_admin_executable_for(&node.home, &elsewhere, Some(link.as_os_str()), None, true).unwrap(), link);
+                std::fs::remove_file(&unix).unwrap();
+                std::fs::remove_file(&link).unwrap();
+            }
+            // A link to a Python install's program is taken.
+            symlink(&python, &link).unwrap();
+            assert_eq!(resolve_admin_executable_for(&node.home, &elsewhere, None, None, true).unwrap(), link);
+            std::fs::remove_file(&link).unwrap();
+        }
     }
 
     #[test]
