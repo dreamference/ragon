@@ -31,6 +31,7 @@ ragon-safegit = { path = "../safegit" }
 ragon-airgapped = { path = "../airgapped" }
 chrono = "0.4.43"
 regex-lite = "0.1"
+same-file = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9.5"

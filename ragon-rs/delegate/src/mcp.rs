@@ -650,8 +650,12 @@ mod tests {
             "2015-10-27T12:00:00Z".to_string()
         }
         fn sleep_s(&mut self, _seconds: u64) {}
-        fn read_file_lines(&mut self, _path: &Path) -> Result<Vec<String>, String> {
-            Ok(vec!["line 1".to_string(), "READY on port 8000".to_string()])
+        fn read_file_lines(
+            &mut self,
+            _path: &Path,
+            _scan: &mut crate::watch::FileScan,
+        ) -> Result<(u64, Vec<String>), String> {
+            Ok((1, vec!["line 1".to_string(), "READY on port 8000".to_string()]))
         }
         fn is_pid_alive(&mut self, _pid: i32) -> bool {
             false

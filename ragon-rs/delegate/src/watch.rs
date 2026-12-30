@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -567,6 +567,15 @@ pub struct CommandOutput {
     pub stderr: String,
 }
 
+/// Position in a large log, scoped to a single watch request.
+#[derive(Default)]
+pub struct FileScan {
+    file: Option<same_file::Handle>,
+    offset: u64,
+    lines: u64,
+    skipping_line: bool,
+}
+
 /// Abstraction over operating-system probes and clock for deterministic unit testing.
 pub trait Probe {
     /// Current wall-clock time in seconds (monotonic or epoch seconds).
@@ -581,7 +590,8 @@ pub trait Probe {
     fn sleep_s(&mut self, seconds: u64);
 
     /// Reads lines of `path` (bounded by [`MAX_FILE_BYTES`]).
-    fn read_file_lines(&mut self, path: &Path) -> Result<Vec<String>, String>;
+    fn read_file_lines(&mut self, path: &Path, scan: &mut FileScan)
+        -> Result<(u64, Vec<String>), String>;
 
     /// Returns `true` if process `pid` is still alive, `false` if it has exited.
     fn is_pid_alive(&mut self, pid: i32) -> bool;
@@ -651,18 +661,62 @@ impl Probe for SystemProbe {
         }
     }
 
-    fn read_file_lines(&mut self, path: &Path) -> Result<Vec<String>, String> {
-        let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let limited = file.take(MAX_FILE_BYTES);
-        let reader = BufReader::new(limited);
+    fn read_file_lines(
+        &mut self,
+        path: &Path,
+        scan: &mut FileScan,
+    ) -> Result<(u64, Vec<String>), String> {
+        let read = || format!("cannot read {}", path.display());
+        let err = |e| format!("{}: {e}", read());
+        let file = File::open(path).map_err(err)?;
+        let len = file.metadata().map_err(err)?.len();
+        let file_id = same_file::Handle::from_file(file).map_err(err)?;
+        if len <= MAX_FILE_BYTES || scan.file.as_ref() != Some(&file_id) || len < scan.offset {
+            *scan = FileScan::default();
+        }
+
+        let mut file = file_id.as_file();
+        file.seek(SeekFrom::Start(scan.offset)).map_err(err)?;
+        let mut reader = BufReader::new(file.take(MAX_FILE_BYTES));
         let mut lines = Vec::new();
-        for line in reader.lines() {
-            match line {
-                Ok(l) => lines.push(l),
-                Err(e) => return Err(format!("{}: {e}", path.display())),
+        let mut line = Vec::new();
+        let first_line = scan.lines + 1 + u64::from(scan.skipping_line);
+        let mut offset = scan.offset;
+        let mut complete = scan.lines;
+        let mut skipping_line = scan.skipping_line;
+        loop {
+            line.clear();
+            let bytes = reader.read_until(b'\n', &mut line).map_err(err)? as u64;
+            if bytes == 0 {
+                break;
+            }
+            if line.last() == Some(&b'\n') {
+                line.pop();
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                if !skipping_line {
+                    lines.push(String::from_utf8_lossy(&line).into_owned());
+                }
+                complete += 1;
+                offset += bytes;
+                skipping_line = false;
+            } else {
+                if reader.get_ref().limit() == 0 && offset + bytes < len {
+                    if offset == scan.offset {
+                        // This line exceeds an entire read window. Advance until its newline.
+                        offset += bytes;
+                        skipping_line = true;
+                    }
+                } else if !skipping_line {
+                    // A final line may match before its newline arrives. Reread it on append.
+                    lines.push(String::from_utf8_lossy(&line).into_owned());
+                }
+                break;
             }
         }
-        Ok(lines)
+        *scan = FileScan { file: Some(file_id), offset, lines: complete, skipping_line };
+        Ok((first_line, lines))
     }
 
     fn is_pid_alive(&mut self, pid: i32) -> bool {
@@ -869,8 +923,9 @@ pub fn execute_validated(
         }
         _ => None,
     };
+    let mut file_scan = FileScan::default();
     loop {
-        let last_observation = match check_once(&watch.condition, &mut initial_git_ref, probe) {
+        let last_observation = match check_once(&watch.condition, &mut initial_git_ref, &mut file_scan, probe) {
             PollStep::Met(observed) => {
                 return Ok(WatchResult {
                     met: true,
@@ -907,6 +962,7 @@ enum PollStep {
 fn check_once(
     condition: &ValidatedCondition,
     initial_git_ref: &mut Option<String>,
+    file_scan: &mut FileScan,
     probe: &mut dyn Probe,
 ) -> PollStep {
     match condition {
@@ -914,8 +970,8 @@ fn check_once(
             path,
             pattern,
             is_regex,
-        } => match probe.read_file_lines(path) {
-            Ok(lines) => {
+        } => match probe.read_file_lines(path, file_scan) {
+            Ok((first_line, lines)) => {
                 let compiled = if *is_regex {
                     Regex::new(pattern).ok()
                 } else {
@@ -927,7 +983,7 @@ fn check_once(
                         None => line.contains(pattern.as_str()),
                     };
                     if matched {
-                        let line_no = idx + 1;
+                        let line_no = first_line + idx as u64;
                         return PollStep::Met(format!("{}:{}: {}", path.display(), line_no, line));
                     }
                 }
@@ -1512,10 +1568,12 @@ mod tests {
             self.now = self.now.saturating_add(seconds);
         }
 
-        fn read_file_lines(&mut self, _path: &Path) -> Result<Vec<String>, String> {
-            self.file_polls
-                .pop_front()
-                .unwrap_or_else(|| Ok(Vec::new()))
+        fn read_file_lines(
+            &mut self,
+            _path: &Path,
+            _scan: &mut FileScan,
+        ) -> Result<(u64, Vec<String>), String> {
+            self.file_polls.pop_front().unwrap_or_else(|| Ok(Vec::new())).map(|lines| (1, lines))
         }
 
         fn is_pid_alive(&mut self, _pid: i32) -> bool {
@@ -1869,7 +1927,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6123: file_line cannot scan past invalid UTF-8 or outside the initial window"]
     fn file_line_matches_after_non_utf8_and_the_initial_read_cap() {
         use std::io::{Seek, SeekFrom};
 
