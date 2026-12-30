@@ -8,7 +8,7 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 source "$RUN_REPO/runs/ci-result.bash" || exit 1
 start_run 689 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 serves='.github/workflows/windows.yml#engine#The zip serves a completion'
-# The named commit pins engine 242c6dde for 0.9.12; the gate itself is required by --source.
+# The named commit is where the gate came in: a run of it or of a later one counts. --source has the engine pinned now.
 check_ci release-dry-run.yml 2a1d0517942d2bcf5564bfbce7bc1c89efe32715 \
     'build / windows / Node engine - windows-gfx1151@self-hosted|Package the signed-off engine|The zip serves a completion' \
     --also-workflow 'windows.yml|Node engine - windows-gfx1151@self-hosted|Package the signed-off engine|The zip serves a completion' \
