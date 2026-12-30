@@ -375,6 +375,8 @@ pairing, repeat `node add` from the current primary to bind its ID to its key.
 
 ### Moving the primary to another machine
 
+In this version, backing up or restoring from the Admin Backups page requires a Linux node.
+
 The primary's backup holds the accounts, the settings, the users' folders (Ask and sessions), the
 pairing with its nodes and the certificate authority. Restored on another machine, it makes that
 machine the primary. The nodes accept it without being paired again. Each computer that signs in to it
