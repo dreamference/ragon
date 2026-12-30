@@ -61,10 +61,26 @@ impl Endpoint {
     /// The next peer; `None` for one that may not write here.
     pub(crate) async fn accept(&mut self) -> io::Result<Option<Conn>> {
         let (stream, _) = self.listener.accept().await?;
-        let peer = stream.peer_cred().ok().map(|peer| peer.uid());
+        let peer = peer_uid(&stream);
         let allowed = peer_allowed(self.store_uid, peer, self.component, self.engine_peer_root);
         Ok(allowed.then_some(Conn(stream)))
     }
+}
+
+#[cfg(target_vendor = "apple")]
+fn peer_uid(stream: &UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+
+    // The UID remains available after close, even when a peer PID lookup fails.
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: the stream owns the fd and both output pointers are writable.
+    let result = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
+    (result == 0).then_some(uid)
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn peer_uid(stream: &UnixStream) -> Option<u32> {
+    stream.peer_cred().ok().map(|peer| peer.uid())
 }
 
 impl Drop for Endpoint {

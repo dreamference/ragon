@@ -136,17 +136,21 @@ fn socket(dir: &Path, component: &str) -> PathBuf {
     dir.join(format!("{component}.sock"))
 }
 
-fn connect(dir: &Path, component: &str) -> UnixStream {
+fn open_stream(dir: &Path, component: &str) -> UnixStream {
     let path = socket(dir, component);
     // Unix connect itself can block if a broken receiver fills its listen backlog.
     let (result, bounded) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let _ = result.send(UnixStream::connect(path));
     });
-    let stream = bounded
+    bounded
         .recv_timeout(WAIT)
         .expect("connect exceeded deadline")
-        .unwrap_or_else(|error| panic!("connect to {component}: {error}"));
+        .unwrap_or_else(|error| panic!("connect to {component}: {error}"))
+}
+
+fn connect(dir: &Path, component: &str) -> UnixStream {
+    let stream = open_stream(dir, component);
     stream.set_read_timeout(Some(WAIT)).unwrap();
     stream.set_write_timeout(Some(WAIT)).unwrap();
     stream
@@ -501,7 +505,9 @@ fn a_connection_flood_cannot_starve_other_components() {
     frame(&mut flood[0], wire(&first).as_bytes()).unwrap();
     saw_record(&dir, &first); // A real same-UID socket was admitted.
     for _ in 1..128 {
-        flood.push(connect(&dir, "app"));
+        // These connections are only read in nonblocking mode. macOS can reject
+        // timeout options with EINVAL after the receiver closes its end.
+        flood.push(open_stream(&dir, "app"));
     }
     // A flooding peer must have been turned away before probing the other endpoints.
     assert!(
