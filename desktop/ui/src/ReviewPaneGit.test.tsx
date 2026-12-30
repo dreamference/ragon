@@ -135,6 +135,27 @@ async function comment(line: string, text: string) {
 }
 
 describe("the review pane over the window's git", () => {
+  // Expected failure, bug #6405.
+  it.fails("refreshes the Commit choices with the diff (#6405)", async () => {
+    const git = windowGit();
+    const bridge = window.electronBridge!;
+    const send = bridge.sendMessageFromView.bind(bridge);
+    const previous = { sha: "9f2c4a71", subject: "Previous HEAD", author: "Test", time: 1 };
+    const next = { sha: "9f2c4a72", subject: "New external HEAD", author: "Test", time: 2 };
+    let history = [previous];
+    bridge.sendMessageFromView = async (message) =>
+      (message as Message).type === "git/log" ? history : send(message);
+    const choices = () => [...host.querySelectorAll(".commit-choice option")].map((entry) => entry.textContent);
+    await showPane();
+    await click(button(".review-scopes", "Commit"));
+    await vi.waitFor(() => expect(choices()).toEqual(["HEAD: Previous HEAD"]));
+    history = [next, previous];
+    git.tree.set("new-head.txt", "new commit");
+    await click(host.querySelector('button[aria-label="Refresh"]')!);
+    await vi.waitFor(() => expect(files()).toContain("new-head.txt"));
+    expect(choices()).toEqual(["HEAD: New external HEAD", "9f2c4a71 Previous HEAD"]);
+  });
+
   it("hides the old files and their actions while a new scope loads (#6354)", async () => {
     windowGit();
     const bridge = window.electronBridge!;
