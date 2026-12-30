@@ -33,7 +33,7 @@ const CHANGED: [path: string, text: string][] = [
  * the files of `changed` (each a change to its second line), an index that `git/stage` fills and `git/unstage` empties,
  * and every message the window sent.
  */
-function windowGit(changed: [path: string, text: string][] = CHANGED) {
+function windowGit(changed: [path: string, text: string][] = CHANGED, unmerged: string[] = []) {
   const tree = new Map(changed);
   const index = new Set<string>();
   const sent: Message[] = [];
@@ -47,7 +47,10 @@ function windowGit(changed: [path: string, text: string][] = CHANGED) {
     upstream: "origin/main",
     ahead: 0,
     behind: 0,
-    files: [...tree.keys()].map((path) => ({ path, staged: index.has(path) ? "M" : ".", unstaged: index.has(path) ? "." : "M", from: null })),
+    files: [
+      ...[...tree.keys()].map((path) => ({ path, staged: index.has(path) ? "M" : ".", unstaged: index.has(path) ? "." : "M", from: null })),
+      ...unmerged.map((path) => ({ path, staged: "U", unstaged: "U", from: null })),
+    ],
   });
   window.electronBridge = {
     sendMessageFromView: async (message: Message) => {
@@ -217,4 +220,12 @@ describe("the review pane over the window's git", () => {
     expect(sent).toEqual([commentsMessage([{ path: "a.txt", line: 2, side: "new", quote: "first change", text: "the later note" }])]);
     expect(notices).toEqual([]);
   });
+});
+
+it.fails("lists an unmerged file even with no ordinary hunks (bug #5914)", async () => {
+  windowGit([], ["conflicted.txt"]);
+  await showPane();
+  await vi.waitFor(() => expect(host.textContent).toContain("Unmerged"));
+  expect(host.textContent).toContain("conflicted.txt");
+  expect(emptyHeading()).toBeUndefined();
 });

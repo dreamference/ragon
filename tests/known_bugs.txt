@@ -62,3 +62,6 @@
 5462 tests/test_ask_evals.py::test_inline_marker_does_not_hide_unfetched_forbidden_bare_url
 5463 tests/test_night_shift.py::test_replica_idle_interval_starts_at_first_zero_request_sample
 5464 tests/test_night_shift.py::test_slow_standby_probe_does_not_start_a_task_after_window_close
+5914 ragon-rs/web/src/chat_repos.rs::repo_commit_refuses_unmerged_index
+5914 desktop/electron/src/git.test.ts::commit all preserves an unmerged index (bug #5914)
+5914 desktop/ui/src/ReviewPaneGit.test.tsx::lists an unmerged file even with no ordinary hunks (bug #5914)
