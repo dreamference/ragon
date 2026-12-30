@@ -63,6 +63,10 @@ const BODY_CAP: usize = 16 * 1024;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
 const CHANGE_TIMEOUT: Duration = Duration::from_secs(180);
 const RESPONSE_CAP: u64 = 64 * 1024;
+/// Held while a restart or a promote runs: this node does one at a time.
+static CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+const BUSY: &str = "A restart or a promote is still running at this node. Check again in a few minutes.";
+const NO_ANSWER_YET: &str = "This takes longer than expected and is still running at this node. Check again in a few minutes.";
 
 /// Whether a path is one of the emergency page's: `ragon web`'s guard lets them through without a
 /// device credential, because they judge the request themselves.
@@ -102,6 +106,11 @@ impl Emergency for AdminCommand {
     fn call(&self, verb: &'static str, body: Value) -> Boxed<Option<Value>> {
         let (home, executable) = (self.home.clone(), self.executable.clone());
         Box::pin(async move {
+            let changes = verb != "status";
+            let held = match changes.then(|| CHANGE.try_lock()).transpose() {
+                Ok(held) => held,
+                Err(_) => return Some(json!({ "ok": false, "error": BUSY })),
+            };
             let program = ragon_safegit::programs::given(&executable).and_then(|program| program.into_program()).ok()?;
             let mut child = tokio::process::Command::from(program)
                 .args(["node", "emergency", verb, "--json"])
@@ -112,7 +121,8 @@ impl Emergency for AdminCommand {
                 // on a node whose console code page is not UTF-8.
                 .env("PYTHONUTF8", "1")
                 .env("PYTHONIOENCODING", "utf-8")
-                .kill_on_drop(true)
+                // A change that has begun is never stopped half-way.
+                .kill_on_drop(!changes)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -120,12 +130,8 @@ impl Emergency for AdminCommand {
                 .ok()?;
             let mut stdin = child.stdin.take()?;
             let mut stdout = child.stdout.take()?;
-            let limit = if verb == "status" {
-                STATUS_TIMEOUT
-            } else {
-                CHANGE_TIMEOUT
-            };
             let run = async move {
+                let _held = held;
                 stdin.write_all(body.to_string().as_bytes()).await.ok()?;
                 drop(stdin);
                 let mut text = Vec::new();
@@ -139,8 +145,23 @@ impl Emergency for AdminCommand {
                     .ok()
                     .filter(Value::is_object)
             };
-            tokio::time::timeout(limit, run).await.ok().flatten()
+            if changes {
+                to_its_end(run, CHANGE_TIMEOUT).await
+            } else {
+                tokio::time::timeout(STATUS_TIMEOUT, run).await.ok().flatten()
+            }
         })
+    }
+}
+
+/// Runs a change in a task of its own, so that neither a closed page nor the end of the wait ends it.
+async fn to_its_end(
+    run: impl Future<Output = Option<Value>> + Send + 'static,
+    wait: Duration,
+) -> Option<Value> {
+    match tokio::time::timeout(wait, tokio::spawn(run)).await {
+        Ok(answer) => answer.ok().flatten(),
+        Err(_) => Some(json!({ "ok": false, "error": NO_ANSWER_YET })),
     }
 }
 
@@ -339,6 +360,19 @@ mod tests {
             seen,
             Some(json!({ "utf8": "1", "io": "utf-8", "profile": home.to_string_lossy() }))
         );
+    }
+
+    #[tokio::test]
+    async fn a_change_that_outlasts_the_wait_is_said_to_run_on_and_does() {
+        let (done, ended) = tokio::sync::oneshot::channel();
+        let run = async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            done.send(()).unwrap();
+            None
+        };
+        let answer = to_its_end(run, Duration::from_millis(10)).await;
+        assert_eq!(answer, Some(json!({ "ok": false, "error": NO_ANSWER_YET })));
+        ended.await.unwrap();
     }
 
     #[test]

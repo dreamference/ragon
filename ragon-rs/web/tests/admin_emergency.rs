@@ -601,7 +601,6 @@ async fn browser_restart_replaces_the_model() {
 /// kill the takeover half-way, and a second one must not run beside it.
 #[cfg(unix)]
 #[tokio::test]
-#[ignore = "bug #6153"]
 async fn a_promote_whose_page_is_closed_runs_to_its_end_alone() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
