@@ -148,3 +148,25 @@ fn write(folder: &Path, held: &BTreeSet<String>) -> Result<(), String> {
         format!("{}: {error}", folder.display())
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "bug #6212: a full journal accepts records it cannot reopen"]
+    fn a_full_journal_keeps_every_record_it_can_reopen() {
+        let folder = tempfile::tempdir().unwrap();
+        let token = |n: u64| format!("{n:043}");
+        let limit = (MAX_FILE - 14) / 46;
+        let before: BTreeSet<_> = (0..limit).map(token).collect();
+        write(folder.path(), &before).unwrap();
+
+        let (journal, _) = Journal::open(folder.path()).unwrap();
+        assert!(journal.add(&token(limit)).is_err(), "a full journal must refuse the next record");
+        drop(journal);
+
+        let (_, reopened) = Journal::open(folder.path()).unwrap();
+        assert_eq!(reopened.into_iter().collect::<BTreeSet<_>>(), before);
+    }
+}
