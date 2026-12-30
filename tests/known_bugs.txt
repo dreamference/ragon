@@ -63,3 +63,5 @@
 5462 tests/test_ask_evals.py::test_inline_marker_does_not_hide_unfetched_forbidden_bare_url
 5463 tests/test_night_shift.py::test_replica_idle_interval_starts_at_first_zero_request_sample
 5464 tests/test_night_shift.py::test_slow_standby_probe_does_not_start_a_task_after_window_close
+5830 ragon-rs/apps/src/http.rs::tests::oversized_get_reports_reply_size
+5830 tests/test_google_workspace_reader.py::test_calendar_lists_are_compact_but_single_event_keeps_description

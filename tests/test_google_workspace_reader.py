@@ -4,6 +4,8 @@ import io
 import json
 import urllib.error
 
+import pytest
+
 from dreamference.chat.google_workspace_reader import (
     CALENDAR_SCOPE,
     DRIVE_SCOPE,
@@ -330,3 +332,20 @@ def test_calendar_event_reads_one_event_or_reports(monkeypatch):
     route(monkeypatch, lambda u, t, r: (404, {"error": "no event"}))
     assert GoogleWorkspaceReader.calendar_event([account("a")], "a|c", "e") == {"error": "no event"}
     assert "Calendar access holds" in GoogleWorkspaceReader.calendar_event([], "c", "e")["error"]
+
+@pytest.mark.xfail(strict=True, reason="bug #5830")
+def test_calendar_lists_are_compact_but_single_event_keeps_description(monkeypatch):
+    item = {"id": "e", "summary": "S", "description": "é" * MAX_TEXT_CHARACTERS}
+
+    def handler(url, token, raw):
+        if "/events/e" in url:
+            return 200, item
+        return 200, {"items": [item]}
+
+    route(monkeypatch, handler)
+    holders = [account("a")]
+    detail = GoogleWorkspaceReader.calendar_event(holders, "a|cal", "e")
+    assert detail["description"] == item["description"]
+    summary = GoogleWorkspaceReader.calendar_events(holders, "s", "e", calendar="a|cal")
+    assert summary["events"][0]["id"] == "e"
+    assert "description" not in summary["events"][0]

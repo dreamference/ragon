@@ -468,6 +468,30 @@ X-Ragon-File-Name: %C3%9Cbersicht%20%E6%BC%A2%E5%AD%97%20100%25.pdf\r\nX-Ragon-F
     }
 
     #[test]
+    #[ignore = "bug #5830"]
+    fn oversized_get_reports_reply_size() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            let body = serde_json::json!({"events": [{"description": "é".repeat(MAX_RESPONSE_BYTES / 2)}]})
+                .to_string();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+            // The client is allowed to close its side once it has read through the cap.
+            let _ = stream.write_all(body.as_bytes());
+        });
+        let answer = get(&addr, "/calendar/events", None, Duration::from_secs(5));
+        server.join().unwrap();
+        assert_eq!(answer.err().as_deref(), Some("reply too large"));
+    }
+
+    #[test]
     fn a_closed_port_is_an_error_not_a_hang() {
         // Port 1: no test beside this one can be given it, so the connection is refused.
         assert!(get("127.0.0.1:1", "/status", None, Duration::from_millis(500)).is_err());
