@@ -91,7 +91,7 @@ class Cli(unittest.TestCase):
         run = subprocess.run(
             ["zsh", "-fc", """
                 compdef() { : }
-                _describe() { local -a candidates; candidates=("${(@P)2}"); print -rl -- "${candidates[@]%%:*}"; }
+                _describe() { local -a candidates; candidates=("${(@P)4}"); print -rl -- "${candidates[@]%%:*}"; }
                 source "$1"
                 _ragon__plugin_commands
             """, "ragon-completion-test", str(script)],
