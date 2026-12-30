@@ -141,6 +141,8 @@ It has no network code and no knowledge of vLLM. Its unit tests run with the oth
 | `cancel-requested` | Dropped while running; the runner stops the task’s processes and writes `cancelled` (§5.3, step 7). Other runner statuses cannot take precedence. |
 | `cancelled` | Dropped. |
 
+After a repository moves, Night Shift automatically finds its existing tasks from the new location.
+
 **Ordering:** tasks run first in, first out within a repository. Across repositories they round-robin, so one long list cannot starve another.
 
 ---
@@ -149,7 +151,7 @@ It has no network code and no knowledge of vLLM. Its unit tests run with the oth
 
 ### 5.1. Trigger
 
-**Enabling.** `ragon-admin night enable --window 01:00-07:00` installs a systemd **user** timer and service, `ragon-night.{timer,service}`, which run `ragon-admin night run` at the window's start. `night disable` removes them, and `night status` shows the timer, the window and the queue across repositories.
+**Enabling.** A fresh `ragon-admin night enable` defaults to 01:00–07:00. A saved window is preserved. `ragon-admin night enable --window 01:00-07:00` installs a systemd **user** timer and service, `ragon-night.{timer,service}`, which run `ragon-admin night run` at the window's start. `night disable` removes them, and `night status` shows the timer, the window and the queue across repositories.
 
 **Where the pieces live.** The runner is Python, in `ragon-admin`, because host safety, vLLM health and the memory checks already live there. The slash command and the queue format belong to the launcher, and the runner reads the same JSON files.
 

@@ -820,6 +820,9 @@ Branch `docs-index/phase3`, on top of Phase 2. Same machine and conditions as §
 | `extract/sheets.rs` | `.xlsx` `.xlsm` `.xlsb` `.xls` `.ods` | `calamine` 0.37 (MIT, pure Rust; it brings its own `zip` and `quick-xml`, the versions Phase 2 pinned). Each worksheet (chart sheets left out) is read as a CSV file is (§18.1): its first non-empty row the header and the heading (`Budget > Item, Cost, Due`), every other row `column: value, …`, 20 rows a unit. Every row of the sheet's used range is a line, empty ones included, so the locator is the sheet's own row numbers as the spreadsheet shows them, `sheet Budget, rows 2-21`; a sheet is chunked apart from the others. The stored values are read (a formula's last result); dates as `2025-03-14` (with the time when it has one), durations as `h:mm:ss`, whole numbers without a decimal point. At most 100,000 rows a file |
 | `extract/slides.rs` | `.pptx` `.odp` | The streamed ZIP and XML reading of DOCX and ODT, the same inflation cap. One unit per slide, `slide N` in the order the presentation shows (PowerPoint's `sldIdLst` through its relationships; the slide parts by number when it has none), its title placeholder the heading; every text frame's paragraphs and every table row, then the speaker notes after a `Notes:` line. Slide numbers, dates, footers and headers are left out. A slide is a chunk of its own (more when long), as a message is |
 
+XLSX, XLSM and XLSB sheets are streamed. An over-size XLS or ODS sheet is indexed as the line
+`sheet X is too large to index`, with X replaced by its name. This uses the existing dependencies.
+
 The sniff wants a ZIP for the Office Open XML and OpenDocument kinds and the OLE header for
 `.xls`. `read` takes `sheet Budget` (the whole sheet), `sheet Budget, rows 5-9` (shifted to the
 file's line numbering by where the sheet's first unit starts), `slide 4`, or any range of lines.

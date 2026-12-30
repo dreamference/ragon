@@ -355,7 +355,7 @@ Every skip is a run record with its reason. Skips are archived, not in the inbox
   - **Discard:** removes the worktree and the branch, after the snapshot of row 13 of §1.
   - **Archive** and **pin**.
   - **Mark read** and **archive all read**.
-- **Runs without findings** are archived at once (row 11). The "All runs" tab shows them.
+- **Runs without findings** are archived at once (row 11). A quiet run deletes its verified-clean worktree and branch when it ends. The "All runs" tab shows them.
 - **Retention.** Run records are kept 90 days, pinned ones for ever. Worktrees follow row 13 of §1 (15 kept).
 
 ### 4.7 Notifications
@@ -648,7 +648,7 @@ Phase 8 grew from 1.5 to 3 days with A2 (the window moves, not only the template
 - **AU-1. Placement, asked.** When an automation is created, the user is asked whether it runs on the node or on the user's own computer; there is no silent default (owner answer Q34 of 2026-12-07, a correction of the first answer). A node run is placed by the primary on a node that has the run's repository, like any task; a computer run runs only while that computer is awake and is skipped with an inbox note otherwise. A test creates one of each and checks the question is asked and the choice is stored with the automation.
 - **AU-2. Results** go to the one inbox and, when a phone bridge is paired, as one line to it (owner answer Q35 of 2026-12-07).
 - **AU-3. Concurrency.** Up to the node's session pool minus two sessions kept for people run at once; the rest queue (owner answer Q36 of 2026-12-07). A test with a pool of four starts five due runs and checks two run, three wait, and a person's session still opens.
-- **AU-4. Attempts.** The Night Shift kind keeps best-of-3 and its 20:00 to 08:00 default window; other kinds run one attempt unless the user sets more (coordinator default, owner may veto, questions Q37 and Q39).
+- **AU-4. Attempts.** The Night Shift kind keeps best-of-3. Fresh `night enable` uses 01:00 to 07:00 and preserves saved windows; other kinds run one attempt unless the user sets more (coordinator default, owner may veto, questions Q37 and Q39).
 - **AU-5. From a phone bridge.** "Every morning, …" sent to a bridge creates an automation only after a confirmation reply (owner answer Q38 of 2026-12-07).
 - **AU-6. `/airgapped on`.** Automations run in the same empty network namespace as interactive commands (lead default, no answer in the 12-07 round, owner may veto, question Q40).
 - **AU-7. The benchmark gate.** A run due while a SWE-bench run holds the node's model gate waits in the queue and runs after the gate opens, with a note in the inbox (coordinator default, owner may veto, question Q41).
