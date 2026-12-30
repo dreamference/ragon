@@ -1,7 +1,7 @@
 {
   "platforms.heading": "Auf Ihrer Plattform installieren",
   "platforms.lead": "Jede Plattform hat auf der Installationsseite einen eigenen Abschnitt mit Befehl, Ablauf und erstem Startbefehl.",
-  "platforms.tile_node": "NVIDIA-DGX-Spark-Knoten",
+  "platforms.tile_node": "Knoten mit NVIDIA DGX Spark",
   "platforms.tile_linux": "Linux-Client · AMD-Knoten",
   "platforms.tile_mac": "Mac-Client · Mac-Knoten",
   "platforms.tile_windows": "Windows 11-Client · AMD-Knoten",
