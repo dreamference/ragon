@@ -422,7 +422,6 @@ def test_the_overlay_snapshots_keep_upstreams_widths():
     assert wrong == []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4434: snapshot target uses an unprefixed path")
 def test_the_overlay_replaces_an_existing_windows_long_path_snapshot(tmp_path, monkeypatch):
     tmp_path = tmp_path.resolve()
     export = tmp_path / ("export-" + "x" * 170)
