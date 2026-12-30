@@ -89,7 +89,7 @@ describe("loadPrefs in the desktop app", () => {
 });
 
 describe("savePrefs", () => {
-  it.fails("preserves a different preference saved by another tab (#6445)", async () => {
+  it("preserves a different preference saved by another tab (#6445)", async () => {
     let stored: string | null = null;
     stubWeb({
       getItem: () => stored,
