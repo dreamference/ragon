@@ -1542,7 +1542,7 @@ async fn reach<B: Browser>(
     // the browse missed it, without stopping anything.
     told.notes.extend(wifi_hint(missed));
     if remember {
-        remember_node(&node);
+        remember_node(&node, false);
     }
     let closed = session.is_some() && !over_overlay && silent(&node.model_url()).await;
     let door = if closed { at_its_door(&node.model_url(), &node).await? } else { None };
@@ -1566,7 +1566,7 @@ async fn reach<B: Browser>(
         let (host, primary) = overlay_primary_session(&crate::auth::system_resolver, locator::codex_home().as_deref(), &node, listed_peers).await?;
         if let Some(primary) = primary {
             if inputs.instead.is_none() {
-                remember_node(&primary);
+                remember_node(&primary, false);
             }
             went = primary;
         }
@@ -2036,7 +2036,7 @@ fn session_settings(node: Option<&Node>, upper: Option<&str>, lower: Option<&str
 
 /// Writes `node.json`, unless it already says the same apart from when the node was last seen
 /// today: the file is rewritten when something changed, not on every start.
-pub(crate) fn remember_node(node: &Node) {
+pub(crate) fn remember_node(node: &Node, address_only: bool) {
     let Some(path) = locator::node_file() else { return };
     let now = chrono::Local::now();
     let mut node = node.clone();
@@ -2052,7 +2052,7 @@ pub(crate) fn remember_node(node: &Node) {
             return;
         }
     }
-    if let Err(error) = write_node_file(&path, &node) {
+    if let Err(error) = write_node_record(&path, &node, address_only) {
         eprintln!("Could not remember the node in {}: {error}", path.display());
     }
 }
@@ -2093,13 +2093,25 @@ pub(crate) fn node_file_lock(home: &Path) -> std::io::Result<std::fs::File> {
 }
 
 pub(crate) fn write_node_file(path: &Path, node: &Node) -> std::io::Result<()> {
+    write_node_record(path, node, false)
+}
+
+fn write_node_record(path: &Path, node: &Node, address_only: bool) -> std::io::Result<()> {
     crate::destination::update_record(path, |record| {
         let mut next: serde_json::Value = serde_json::from_str(&node.render())?;
-        if node.remote_management.is_empty() && !node.node.is_empty()
-            && record["node"].as_str() == Some(node.node.as_str())
-            && let Some(management) = record["remote_management"].as_str()
-        {
-            next["remote_management"] = management.into();
+        if !node.node.is_empty() && record["node"].as_str() == Some(node.node.as_str()) {
+            if node.remote_management.is_empty()
+                && let Some(management) = record["remote_management"].as_str()
+            {
+                next["remote_management"] = management.into();
+            }
+            if address_only {
+                for key in ["remote", "web_port", "search_port"] {
+                    if let Some(value) = record.get(key) {
+                        next[key] = value.clone();
+                    }
+                }
+            }
         }
         for key in ["netbird_network", "netbird_domain"] {
             if let Some(value) = record.get(key) { next[key] = value.clone(); }
@@ -5188,7 +5200,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6459"]
     fn url_login_to_same_primary_keeps_overlay_name_and_ports() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join(locator::NODE_FILE);
@@ -5203,7 +5214,7 @@ mod tests {
             model_port: 8443,
             ..Node::default()
         };
-        write_node_file(&path, &by_url).unwrap();
+        write_node_record(&path, &by_url, true).unwrap();
         let saved = locator::remembered_at(&path).unwrap();
         assert_eq!(
             (saved.remote.as_str(), saved.web_port, saved.search_port),
@@ -5218,7 +5229,7 @@ mod tests {
 
         write_node_file(&path, &enrolled).unwrap();
         let other = Node { node: "another".into(), ..by_url };
-        write_node_file(&path, &other).unwrap();
+        write_node_record(&path, &other, true).unwrap();
         let saved = locator::remembered_at(&path).unwrap();
         assert_eq!((saved.remote.as_str(), saved.web_port, saved.search_port), ("", None, None));
     }
