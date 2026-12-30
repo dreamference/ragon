@@ -71,7 +71,7 @@ describe("Night Shift for the Scheduled view", () => {
     expect(readTasks(path.join(dir, "none"))).toEqual([]);
   });
 
-  it.fails("bug #5769: keeps the newest tasks regardless of directory order", () => {
+  it("bug #5769: keeps the newest tasks regardless of directory order", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-history-"));
     try {
       const tasks = path.join(dir, "tasks");
