@@ -345,6 +345,17 @@ pub fn send(conn: &mut UnixStream, ids: std::ops::Range<u8>) -> io::Result<()> {
     conn.write_all(&frames)
 }
 
+/// Waits until the store has ended this connection. At the sign to stop it takes what has arrived, so only a
+/// record sent after this is surely too late.
+pub fn hung_up(conn: &mut UnixStream) {
+    conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    match std::io::Read::read(conn, &mut [0; 16]) {
+        Ok(0) => {}
+        Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+        other => panic!("the store kept a connection after the sign to stop: {other:?}"),
+    }
+}
+
 pub fn span_ids(dir: &Path) -> Vec<u8> {
     let mut ids = Vec::new();
     if let Ok(files) = fs::read_dir(dir.join("otlp")) {
@@ -416,6 +427,7 @@ pub fn check_direct_drain(program: &str, signal: bool) {
         "store to close its receiver on stop",
         || connect(&dir, "engine").is_err().then_some(()),
     );
+    hung_up(&mut conn);
     let _ = send(&mut conn, 25..26);
     let status = child.finish(Duration::from_secs(3));
     assert_eq!(

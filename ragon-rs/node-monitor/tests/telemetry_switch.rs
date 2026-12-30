@@ -530,6 +530,7 @@ fn switching_off_drains_the_exact_accepted_records() {
     send(&mut conn, 1..25).unwrap();
     monitor.set(false);
     monitor.fresh_beat();
+    hung_up(&mut conn);
     let _ = send(&mut conn, 25..26);
     monitor.beats(3);
     assert!(
