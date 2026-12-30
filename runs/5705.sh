@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# est_minutes=1 needs=none platform=linux scope=shared kit=none tools=git,python3.11,pytest
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 5705 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+cd "$RUN_REPO"
+"$RUN_PYTHON" -m pytest -q "tests/test_docs_commands.py::test_extensions_index_example_is_linux_only"
+finish_run
