@@ -298,6 +298,7 @@ impl ExtensionRoute {
         self.situation = Box::new(move |_| crate::choice::Situation {
             attended,
             screen,
+            node: false,
             airgapped: false,
             unattended: false,
             phone: false,
