@@ -90,6 +90,8 @@ def write_json(path: Path, document: Any) -> None:  # noqa: ANN401
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
         temp.replace(path)
     finally:
         temp.unlink(missing_ok=True)

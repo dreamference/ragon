@@ -70,7 +70,10 @@ class NodePowerSettings:
         path = cls.path()
         path.parent.mkdir(parents=True, exist_ok=True)
         staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        with staging.open("w") as handle:
+            handle.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         Path(staging).replace(path)
 
     @classmethod

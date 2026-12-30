@@ -39,6 +39,9 @@ class EnterpriseSecretBox:
             fd = os.open(made, os.O_CREAT | os.O_EXCL | os.O_WRONLY, SECRET_KEY_MODE)
             with os.fdopen(fd, "wb") as handle:
                 handle.write(os.urandom(SECRET_KEY_BYTES))
+                # On disk before it gets its name: a power cut must not leave it empty.
+                handle.flush()
+                os.fsync(handle.fileno())
             try:
                 # A link never replaces: of two processes making the key, one wins.
                 os.link(made, self.path)

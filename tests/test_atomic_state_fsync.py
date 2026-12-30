@@ -23,7 +23,6 @@ WRITERS = {
 }
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6101: no fsync before the name")
 @pytest.mark.parametrize("writer", WRITERS)
 def test_state_writers_fsync_before_replace_or_link(writer, tmp_path, monkeypatch):
     synced, published = set(), []

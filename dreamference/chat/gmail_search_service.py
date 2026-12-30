@@ -641,6 +641,8 @@ class GmailSearchService:
                 temporary, "w", opener=lambda name, flags: os.open(name, flags, 0o600)
             ) as handle:
                 json.dump({"accounts": accounts}, handle, indent=2)
+                handle.flush()
+                os.fsync(handle.fileno())
             temporary.replace(path)
         except OSError:
             with contextlib.suppress(OSError):

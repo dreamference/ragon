@@ -174,7 +174,11 @@ class NodeSettings:
                 else:
                     data[key] = value
             staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            staging.write_text(json.dumps(data, indent=2) + "\n")
+            with staging.open("w") as handle:
+                handle.write(json.dumps(data, indent=2) + "\n")
+                # On disk before it replaces the old one: a power cut must not leave it empty.
+                handle.flush()
+                os.fsync(handle.fileno())
             staging.replace(path)
             return data
 

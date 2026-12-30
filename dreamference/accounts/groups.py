@@ -263,6 +263,8 @@ class AccountsGroups:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(data, handle, sort_keys=True, indent=1)
+                handle.flush()
+                os.fsync(handle.fileno())
             Path(tmp).chmod(0o600)
             Path(tmp).replace(self._path)
         except BaseException:
