@@ -1726,6 +1726,21 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
 }
 
 
+function Replace-ClientBinary([string]$Staging, [string]$Destination) {
+    # A running .exe cannot be overwritten, but it can be renamed: move it aside, as
+    # `ragon update` does; ragon deletes the leftovers at its next start.
+    if (Test-Path $Destination) {
+        $Aside = "$Destination.old"
+        $Copy = 1
+        while (Test-Path $Aside) {
+            try { Remove-Item -Force $Aside } catch { $Copy += 1; $Aside = "$Destination.$Copy.old" }
+        }
+        Move-Item -Force -Path $Destination -Destination $Aside
+    }
+    Move-Item -Force -Path $Staging -Destination $Destination
+}
+
+
 $Repo = if ($env:RAGON_RELEASE_REPO) { $env:RAGON_RELEASE_REPO } else { "dreamference/ragon" }
 $Api = if ($env:RAGON_RELEASE_API) { $env:RAGON_RELEASE_API } else { "https://api.github.com" }
 $InstallDir = if ($env:RAGON_INSTALL_DIR) { $env:RAGON_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\Ragon\bin" }
@@ -2436,18 +2451,7 @@ try {
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     foreach ($Name in $Ready) {
-        $Destination = Join-Path $InstallDir "$Name.exe"
-        # A running .exe cannot be overwritten, but it can be renamed: move it aside, as
-        # `ragon update` does; ragon deletes the leftovers at its next start.
-        if (Test-Path $Destination) {
-            $Aside = "$Destination.old"
-            $Copy = 1
-            while (Test-Path $Aside) {
-                try { Remove-Item -Force $Aside } catch { $Copy += 1; $Aside = "$Destination.$Copy.old" }
-            }
-            Move-Item -Force -Path $Destination -Destination $Aside
-        }
-        Move-Item -Force -Path (Join-Path $Work "$Name.exe") -Destination $Destination
+        Replace-ClientBinary (Join-Path $Work "$Name.exe") (Join-Path $InstallDir "$Name.exe")
     }
 
     $PluginMirrorInstalled = $null

@@ -3744,6 +3744,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5620: a failed publish leaves the launcher moved aside"]
+    fn replace_aside_restores_old_binary_on_publish_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("ragon.exe");
+        std::fs::write(&target, b"old launcher").unwrap();
+        let error = super::replace_aside(dir.path(), "ragon.exe", &dir.path().join("missing.exe")).unwrap_err();
+        assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(std::fs::read(&target).expect("old launcher is still at its original path"), b"old launcher");
+    }
+
+    #[test]
     fn a_running_binary_is_moved_aside_and_swept_later() {
         let dir = std::env::temp_dir().join(format!("ragon-update-aside-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

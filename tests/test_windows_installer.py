@@ -145,7 +145,7 @@ def test_install_ps1_checks_the_installer_then_runs_it_silently_with_no_mark_of_
     run = text.index('Start-Process -FilePath $AppSetup -ArgumentList "/S" -PassThru -Wait')
     assert check < unblock < run
     # The installer runs after the client's files are in place and before the download folder goes.
-    placed = text.index("Move-Item -Force -Path (Join-Path $Work")
+    placed = text.index('Replace-ClientBinary (Join-Path $Work "$Name.exe")')
     cleaned = text.index(
         "    if (-not ($Uninstall -or $UndoSsh)) { Remove-Item -Recurse -Force -LiteralPath $Work"
     )
