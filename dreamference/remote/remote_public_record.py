@@ -14,13 +14,16 @@ from dreamference.remote.remote_record_error import RemoteRecordError
 from dreamference.remote.remote_settings import RemoteSettings
 
 RECORD_FILE: Final[str] = "public-route.json"
+# A setup that began changing a box and has not finished; only `web public remove` and the check
+# against a second box read it, so no configuration is ever written from it.
+PENDING_FILE: Final[str] = "public-route-pending.json"
 
 
 class RemotePublicRecord:
     """Reads, writes and forgets the record, and makes the box's files that keep the route."""
 
     @classmethod
-    def read(cls) -> PublicRouteRecord | None:
+    def read(cls, pending: bool = False) -> PublicRouteRecord | None:
         """The recorded route.
 
         Returns:
@@ -32,7 +35,7 @@ class RemotePublicRecord:
         from dreamference.remote.remote_public_route import RemotePublicRoute
         from dreamference.remote.remote_public_route_error import PublicRouteError
 
-        path = RemoteSettings.path(RECORD_FILE)
+        path = RemoteSettings.path(PENDING_FILE if pending else RECORD_FILE)
         value = RemoteRecord.json_object(path)
         if value is None:
             return None
@@ -49,8 +52,8 @@ class RemotePublicRecord:
         return PublicRouteRecord(box, public, box_log, ssh)
 
     @classmethod
-    def write(cls, record: PublicRouteRecord) -> None:
-        """Remembers a route the box reported ready."""
+    def write(cls, record: PublicRouteRecord, pending: bool = False) -> None:
+        """Remembers a route the box reported ready, or with `pending` one that is being set up."""
         value = {
             "box": record.box,
             "public_name": record.public_name,
@@ -58,13 +61,17 @@ class RemotePublicRecord:
             "ssh": record.ssh,
         }
         RemoteSettings.write_private(
-            RECORD_FILE, json.dumps(value, indent=2, sort_keys=True) + "\n"
+            PENDING_FILE if pending else RECORD_FILE,
+            json.dumps(value, indent=2, sort_keys=True) + "\n",
         )
+        if not pending:
+            RemoteSettings.path(PENDING_FILE).unlink(missing_ok=True)
 
     @classmethod
     def forget(cls) -> None:
         """Forgets the route."""
         RemoteSettings.path(RECORD_FILE).unlink(missing_ok=True)
+        RemoteSettings.path(PENDING_FILE).unlink(missing_ok=True)
 
     @classmethod
     def box_files(

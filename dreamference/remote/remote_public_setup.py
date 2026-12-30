@@ -53,7 +53,7 @@ class RemotePublicSetup:
             RemotePublicRoute.names(control, public_name)
         except PublicRouteError as error:
             return str(error)
-        saved = RemotePublicRecord.read()
+        saved = RemotePublicRecord.read() or RemotePublicRecord.read(pending=True)
         if saved is not None and saved.box != control:
             return f"The public route is on {saved.box}: run `ragon-admin web public remove` first."
         return RemoteAccess.ssh_destination_problem(destination) if destination else None
@@ -95,11 +95,20 @@ class RemotePublicSetup:
         if problem:
             print(f"❌ {problem}")
             return 1
-        if RemotePublicRoute.setup_command(control, public_name, destination, box_log, yes):
+        route = PublicRouteRecord(control, public_name, box_log, destination)
+        if RemotePublicRoute.setup_command(
+            control,
+            public_name,
+            destination,
+            box_log,
+            yes,
+            # A setup that fails leaves the box changed: `remove` needs to know which box.
+            before_box=lambda: RemotePublicRecord.write(route, pending=True),
+        ):
             return 1
         if host_key:
             RemoteTunnel.write_known_host(control, host_key)
-        RemotePublicRecord.write(PublicRouteRecord(control, public_name, box_log, destination))
+        RemotePublicRecord.write(route)
         return 0
 
     @staticmethod
@@ -128,7 +137,7 @@ class RemotePublicSetup:
             int: The exit status: 0 when nothing is left.
         """
         try:
-            route = RemotePublicRecord.read()
+            route = RemotePublicRecord.read() or RemotePublicRecord.read(pending=True)
         except RemoteRecordError as error:
             return cls._remove_unusable(error, yes, box_gone)
         if route is None:

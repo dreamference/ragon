@@ -188,7 +188,6 @@ def test_a_box_that_does_not_answer_keeps_the_record_unless_it_is_gone(box, caps
     assert RemotePublicRecord.read() is None
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6305: a failed setup leaves no record to remove by")
 def test_remove_after_a_failed_setup_cleans_the_box(box, monkeypatch, capsys):
     _remote()
 
