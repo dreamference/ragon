@@ -22,7 +22,7 @@ fi
 ) > "$RUN_EVIDENCE/playwright.log" 2>&1
 browser=$(cd desktop/electron && node -p 'require("playwright").chromium.executablePath()')
 prepare_linux_desktop_runtime "$browser"
-cargo test --manifest-path ragon-rs/web/Cargo.toml -j 4 --test server --test browser_real safari_ -- --test-threads=1 2>&1 | tee "$RUN_EVIDENCE/safari.log"
+cargo test --manifest-path ragon-rs/web/Cargo.toml -j 4 --test server --test browser_real safari_ -- --test-threads=1 2> "$RUN_EVIDENCE/cargo-stderr.log" | tee "$RUN_EVIDENCE/safari.log"
 for name in safari_socket_policy_names_only_the_requested_authority safari_pdf_worker_is_allowed_without_opening_frames \
     safari_mermaid_draws_without_a_constructable_sheet safari_pdf_worker_sends_ready_under_the_document_policy; do
     grep -Fxq "test $name ... ok" "$RUN_EVIDENCE/safari.log"
