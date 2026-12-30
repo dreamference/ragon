@@ -1916,17 +1916,24 @@ fn action_audit(home: &Path, action: &str, inputs: &Value) -> Value {
     }
 }
 
+fn alert_channels(settings: &Value) -> Map<String, Value> {
+    let nested = settings.get("channels");
+    ALERT_KINDS.iter().map(|(_, kind)| {
+        // The notice filter gives legacy flat values priority when both layouts are present.
+        let value = settings.get(*kind).or_else(|| nested.and_then(|channels| channels.get(*kind)));
+        let channel = match value.and_then(Value::as_str) {
+            Some("dashboard and phone") => "dashboardAndPhone",
+            Some(value) => value,
+            None => "dashboard",
+        };
+        ((*kind).to_string(), json!(channel))
+    }).collect()
+}
+
 fn action_alerts_list(home: &Path) -> Value {
     let settings = read_json_file(&state_dir(home).join("admin-alerts.json"))
         .unwrap_or_else(|| json!({}));
-    let mut channels = Map::new();
-    for (_, kind) in ALERT_KINDS {
-        let val = settings
-            .get(*kind)
-            .and_then(Value::as_str)
-            .unwrap_or("dashboard");
-        channels.insert((*kind).to_string(), json!(val));
-    }
+    let channels = alert_channels(&settings);
     let (free, total) = host_disk_bytes(home);
     let alerts: Vec<_> = disk_problem(free, total)
         .into_iter()
@@ -1965,11 +1972,15 @@ fn action_alerts_set(home: &Path, inputs: &Value) -> Value {
     let Some(mut stored) = state_object_to_change(&path) else {
         return refused("Could not read alert settings.", "config_unwritable");
     };
+    let mut channels = stored.remove("channels").and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
     for (field, kind) in ALERT_KINDS {
-        if let Some(val) = inputs.get(*field).and_then(Value::as_str) {
-            stored.insert((*kind).to_string(), json!(val));
+        let legacy = stored.remove(*kind);
+        if let Some(val) = inputs.get(*field).and_then(Value::as_str).map(|val| json!(val)).or(legacy) {
+            channels.insert((*kind).to_string(), val);
         }
     }
+    stored.insert("channels".into(), Value::Object(channels));
     if let (Some(f), Some(t)) = (q_from, q_to) {
         stored.insert("quietFrom".into(), json!(f));
         stored.insert("quietTo".into(), json!(t));
@@ -1977,6 +1988,8 @@ fn action_alerts_set(home: &Path, inputs: &Value) -> Value {
     if atomic_write_json(&path, &Value::Object(stored.clone())).is_err() {
         return refused("Could not update alert settings.", "config_unwritable");
     }
+    let channels = alert_channels(&Value::Object(stored.clone()));
+    stored.insert("channels".into(), Value::Object(channels));
     stored.insert("changed".into(), json!(true));
     ok_answer("Alert settings updated.", Value::Object(stored))
 }
@@ -2969,7 +2982,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6392: the native alert reader ignores nested channels"]
     fn native_alert_settings_round_trip_nested_and_legacy_channels() {
         let home = tempfile::tempdir().unwrap();
         let state = super::state_dir(home.path());

@@ -85,12 +85,26 @@ ALERT_FIELD_TO_KIND: Final[dict[str, str]] = {
     "updateFailed": "update-failed",
 }
 ALERT_CHANNELS: Final[frozenset[str]] = frozenset({"dashboard", "dashboardAndPhone"})
+LEGACY_PHONE_ALERT_CHANNEL: Final[str] = "dashboard and phone"
 TIME_RE: Final[re.Pattern[str]] = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 DURATION_RE: Final[re.Pattern[str]] = re.compile(r"^([1-9][0-9]{0,5})([smhd])$")
 DURATION_MULTIPLIERS: Final[dict[str, int]] = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 DB_SUFFIXES: Final[tuple[str, ...]] = ("", "-journal", "-wal", "-shm")
 NODE_IDENTITY_FIELDS: Final[tuple[str, ...]] = ("node", "name", "address")
 NODE_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def alert_channels(stored: Mapping[str, Any]) -> dict[str, str]:
+    """Read channels with the same legacy precedence as the notice filter."""
+    nested = stored.get("channels")
+    channels = dict.fromkeys(ALERT_FIELD_TO_KIND.values(), "dashboard")
+    for kind in channels:
+        value = stored.get(kind, nested.get(kind) if isinstance(nested, Mapping) else None)
+        if value == LEGACY_PHONE_ALERT_CHANNEL:
+            value = "dashboardAndPhone"
+        if isinstance(value, str) and value in ALERT_CHANNELS:
+            channels[kind] = value
+    return channels
 
 
 class AdminClusterIndexActions:
@@ -465,12 +479,7 @@ class AdminClusterIndexActions:
         """`alerts.set`: persists alert delivery channels and phone quiet hours for `/api/monitor/notices`."""
         alert_path = cls._state_dir() / ALERTS_FILE
         stored = cls._read_json_dict(alert_path)
-        channels = dict.fromkeys(ALERT_FIELD_TO_KIND.values(), "dashboard")
-        raw_channels = stored.get("channels")
-        if isinstance(raw_channels, Mapping):
-            for kind in channels:
-                if raw_channels.get(kind) in ALERT_CHANNELS:
-                    channels[kind] = str(raw_channels[kind])
+        channels = alert_channels(stored)
         cur_from = (
             str(stored["quietFrom"])
             if isinstance(stored.get("quietFrom"), str) and stored["quietFrom"]

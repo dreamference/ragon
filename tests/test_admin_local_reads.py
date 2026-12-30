@@ -7,8 +7,6 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.groups import AccountsGroups
 from dreamference.admin.availability import READY, AdminAvailability, NodeFacts
@@ -245,7 +243,6 @@ def test_storage_clean_unused_images_checks_docker_exit_status(monkeypatch, tmp_
     assert prune_ok["fields"]["changed"] is True
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6392: the Python reader ignores flat legacy channels")
 def test_alert_channels_keep_legacy_delivery_on_read_and_save(monkeypatch, tmp_path: Path) -> None:
     _seed_home(monkeypatch, tmp_path)
     path = tmp_path / "home/.local/state/dreamference/admin-alerts.json"
