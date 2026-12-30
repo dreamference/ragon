@@ -68,7 +68,9 @@ ERROR_KINDS: Final = (
     (re.compile(r"not signed in|not logged in|unauthori[sz]ed", re.I), "not signed in"),
     (re.compile(r"no model|model\b.{0,80}?\bnot (?:found|available)", re.I), "no model"),
 )
-HTTP_STATUS: Final = re.compile(r"\b(?:http|status)(?: (?:status|code|error))?[ :=]+([45]\d\d)\b", re.I)
+HTTP_STATUS: Final = re.compile(
+    r"\b(?:http|status)(?: (?:status|code|error))?[ :=]+([45]\d\d)\b", re.I
+)
 # Draft lengths up to this many characters are placeholders, not text.
 PLACEHOLDER_MAX: Final = 20
 # The bridge's own button words; any other button's words are only counted.
