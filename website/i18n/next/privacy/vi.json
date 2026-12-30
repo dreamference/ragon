@@ -11,7 +11,7 @@
   "privacy.consent": "Ở EU và Vương quốc Anh, các quy định yêu cầu sự đồng ý trước khi các cookie này được đặt. Trang không hiển thị lời nhắc đồng ý trong bản dựng này; thành phần đồng ý có sẵn như một dòng tùy chọn và đang tắt.",
   "privacy.entity_heading": "Bên chịu trách nhiệm về trang web này",
   "privacy.entity_label": "Chịu trách nhiệm:",
-  "privacy.entity": "Dự án Ragon",
+  "privacy.entity": "The Ragon project",
   "privacy.sent_heading": "Ragon không gửi gì",
   "privacy.sent": "Ragon, chương trình trên máy của bạn, không gửi số liệu phân tích hay báo cáo lỗi cho chúng tôi hay bất kỳ ai khác, và theo mặc định không gửi dữ liệu đo từ xa. Trên nút Mac hoặc Windows, quản trị viên có thể bật việc xuất các bản ghi về hoạt động của nút, như tên, thời gian và lỗi, tới một bộ thu do họ kiểm soát. Những gì nó có gửi, như yêu cầu tới mô hình, tìm kiếm, tải xuống và cập nhật, được liệt kê trong <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">những gì ra mạng, và khi nào</a>. Để kiểm tra một phiên của tác tử, <code>ragon-admin audit egress</code> trên Linux và <code>ragon audit egress</code> trên Windows theo dõi phiên đó và báo nó liên lạc tới đâu; danh sách ở trên bao gồm nhiều hơn một phiên như vậy. Nút Mac không có bước kiểm tra này.",
   "privacy.set_heading": "Trang web này thiết lập gì",
