@@ -17,8 +17,12 @@ if [[ -z ${RUN_PYTHON:-} ]]; then
     prepare_run_python
 fi
 run_pytest 1 tests/test_node_pairing.py::test_push_replaces_an_imported_fleet_placeholder
+# The web crate can run outside the patched Codex workspace.
+mkdir "$fixture/source"
+git archive "$RUN_HEAD" | tar -xf - -C "$fixture/source"
+rm "$fixture/source/ragon-rs/Cargo.toml"
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}" cargo test -j 4 \
-    --manifest-path ragon-rs/web/Cargo.toml --lib \
+    --manifest-path "$fixture/source/ragon-rs/web/Cargo.toml" --lib \
     admin::runtime::tests::imported_unpaired_placeholder_does_not_block_confirmed_fleet \
     -- --exact | tee "$RUN_EVIDENCE/inventory.log"
 grep -q '1 passed; 0 failed' "$RUN_EVIDENCE/inventory.log"
