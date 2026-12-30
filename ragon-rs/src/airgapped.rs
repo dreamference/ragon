@@ -471,7 +471,11 @@ pub fn run_cli(args: &[String]) -> i32 {
             format!("For one run: {ENV_VAR}=on ragon exec …; inside a session: /airgapped <level>."),
         ])),
     };
-    let code = answered.as_ref().err().map_or(0, NotDone::exit_code);
+    let code = if crate::help::requested(args) {
+        0
+    } else {
+        answered.as_ref().err().map_or(0, NotDone::exit_code)
+    };
     for line in answered.unwrap_or_else(NotDone::lines) {
         println!("{line}");
     }

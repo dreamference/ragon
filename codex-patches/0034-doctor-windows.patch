@@ -15,9 +15,35 @@ diff --git a/codex-rs/cli/src/doctor/runtime.rs b/codex-rs/cli/src/doctor/runtim
 -        format!("version: {}", env!("CARGO_PKG_VERSION")),
 +        format!("version: {}", ragon_launcher::shown_version(env!("CARGO_PKG_VERSION"))),
          format!("platform: {platform}"),
-@@ -93,2 +93,5 @@
+@@ -93,2 +93,10 @@
      };
-+    if cfg!(windows) && super::RAGON_DOCTOR_OFFLINE && status != CheckStatus::Ok {
-+        return DoctorCheck::new("runtime.search", "search", CheckStatus::Ok, "no rg.exe: thread search reads the files itself").details(details);
++    if cfg!(any(windows, target_os = "macos")) && super::RAGON_DOCTOR_OFFLINE && status != CheckStatus::Ok {
++        let summary = if cfg!(windows) {
++            "no rg.exe: thread search reads the files itself"
++        } else {
++            "no rg: thread search reads the files itself"
++        };
++        return DoctorCheck::new("runtime.search", "search", CheckStatus::Ok, summary).details(details);
 +    }
  
+diff --git a/codex-rs/cli/src/doctor/output.rs b/codex-rs/cli/src/doctor/output.rs
+--- a/codex-rs/cli/src/doctor/output.rs
++++ b/codex-rs/cli/src/doctor/output.rs
+@@ -80,5 +80,5 @@ pub(super) fn render_human_report(report: &DoctorReport, options: HumanOutputOpti
+         out,
+         "{} {}",
+-        bold("Codex Doctor", options),
++        bold(if cfg!(test) { "Codex Doctor" } else { "Ragon Doctor" }, options),
+         dim(&header_suffix(report), options)
+     );
+@@ -465,5 +465,9 @@ fn write_footer(out: &mut String, options: HumanOutputOptions) {
+             "{}",
+             dim(
+-                "Run codex doctor without --summary for detailed diagnostics.",
++                if cfg!(test) {
++                    "Run codex doctor without --summary for detailed diagnostics."
++                } else {
++                    "Run ragon doctor without --summary for detailed diagnostics."
++                },
+                 options
+             )

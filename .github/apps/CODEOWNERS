@@ -2240,3 +2240,9 @@
 /runs/5680.sh @dreamference/quality
 /runs/5460.sh @dreamference/nodes
 /runs/5462.sh @dreamference/benchmarks
+/runs/5602.sh                                  @dreamference/night-shift
+/tests/test_mac_night_run_cli.py                @dreamference/night-shift
+/runs/5594.sh                                  @dreamference/agent
+/tests/test_mac_launcher_help.py               @dreamference/agent
+/runs/5597.sh                                  @dreamference/agent
+/tests/test_mac_doctor_cli.py                  @dreamference/agent
