@@ -165,6 +165,27 @@ def test_faster_whisper_passes_the_prompt_as_initial_prompt(tmp_path):
     assert seen.get("initial_prompt") in (None, "")
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5836: decoder errors return 503")
+def test_damaged_recording_reports_undecodable_audio(served):
+    av = pytest.importorskip("av")
+
+    class DecoderOnlyModel:
+        def transcribe(self, recording, **kwargs):
+            with av.open(recording) as container:
+                next(container.decode(audio=0))
+            raise RuntimeError("inference should not receive the damaged recording")
+
+    model = FasterWhisper()
+    model._model = DecoderOnlyModel()
+    damaged = b"RIFF\x24\x00\x00\x00WAVEfmt "
+    status, answer = post(
+        served(model),
+        multipart("b0", damaged, "audio/wav"),
+        "multipart/form-data; boundary=b0",
+    )
+    assert (status, answer) == (415, {"detail": speech_native.UNDECODABLE_DETAIL})
+
+
 def test_unknown_path_is_404(served):
     status, _ = post(served(StandInTranscriber()), b"x", "text/plain", path="/nope")
     assert status == 404
