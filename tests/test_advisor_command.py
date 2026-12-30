@@ -5157,6 +5157,46 @@ def test_a_failed_windows_start_leaves_the_stage_of_another_setup_alone(
     assert "stopped again" not in said
 
 
+def _snapshot_with_replaced_journal(root: Path) -> tuple[SetupSnapshot, Path, bytes]:
+    saved = AdvisorState(installed=True, half=0, previous_target="graphical.target")
+    saved.write(root)
+    snapshot = SetupSnapshot.take(root, None)
+    journal = root / "state.json"
+    replace(saved, previous_target="multi-user.target").write(root)
+    return snapshot, journal, journal.read_bytes()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6082: failed restore truncates the existing journal")
+def test_snapshot_restore_keeps_existing_journal_on_write_failure(tmp_path, monkeypatch):
+    snapshot, journal, before = _snapshot_with_replaced_journal(tmp_path)
+    fdopen = os.fdopen
+
+    @contextlib.contextmanager
+    def short_write(fd, mode, **kwargs):
+        with fdopen(fd, mode, **kwargs) as handle:
+
+            def write(data):
+                handle.write(data[: len(data) // 2])
+                raise OSError(errno.ENOSPC, "injected short write")
+
+            yield SimpleNamespace(write=write)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "fdopen", short_write)
+        with pytest.raises(OSError, match="injected short write"):
+            snapshot.restore_files(snapshot.state)
+
+    assert journal.read_bytes() == before, "A failed restore replaced the complete journal"
+
+
+def test_snapshot_restore_success_publishes_saved_journal_with_private_permissions(tmp_path):
+    snapshot, journal, before = _snapshot_with_replaced_journal(tmp_path)
+    snapshot.restore_files(snapshot.state)
+    assert journal.read_bytes() == snapshot.files[journal.name] != before
+    if os.name == "posix":
+        assert journal.stat().st_mode & 0o777 == 0o600
+
+
 def test_a_stage_that_a_setup_stopped_is_not_set_up_while_nothing_has_loaded_again(
     env, windows_scm, windows_setup, monkeypatch, capsys
 ):
