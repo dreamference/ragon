@@ -331,7 +331,15 @@ $Lines = @(Get-Content -LiteralPath $Log -Encoding UTF8)
         encoding="utf-8",
     )
     result = subprocess.run(
-        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(harness), str(INSTALL_PS1), str(step_log)],
+        [
+            pwsh,
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            str(harness),
+            str(INSTALL_PS1),
+            str(step_log),
+        ],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -344,6 +352,100 @@ $Lines = @(Get-Content -LiteralPath $Log -Encoding UTF8)
     assert notice in result.stdout.splitlines()
     assert "internal diagnostic" not in result.stdout
     assert "after setup" not in result.stdout
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6216: the warning is lost in the console's code page")
+def test_the_sandbox_warning_survives_the_code_page_of_the_administrator_step(
+    tmp_path: Path,
+) -> None:
+    """Windows PowerShell reads a program's output in the console's code page, never as UTF-8 by itself.
+
+    The step's own lines run here with such a page set, then the installer's summary reads their log.
+    """
+    pwsh = shutil.which("pwsh") or shutil.which("powershell")
+    if pwsh is None:
+        pytest.skip("PowerShell is required to exercise the sandbox step")
+    if sys.platform == "win32":
+        pytest.skip("the stand-in for ragon.exe is a shell script")
+    warning = (
+        "⚠️  Could not give the sandbox accounts' new passwords to Zoë; that user runs setup again."
+    )
+    ragon = tmp_path / "ragon"
+    ragon.write_text(f'#!/bin/sh\necho "{warning}" >&2\n', encoding="utf-8")
+    ragon.chmod(0o755)
+    harness = tmp_path / "step.ps1"
+    harness.write_text(
+        r"""
+param([string]$Installer, [string]$Log, [string]$Ragon, [string]$Fixed)
+$ErrorActionPreference = 'Stop'
+$Tokens = $null; $Errors = $null
+$Tree = [Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$Tokens, [ref]$Errors)
+if ($Errors.Count) { throw $Errors[0] }
+$Step = $Tree.Find({ param($Node)
+    $Node -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $Node.Left.Extent.Text -eq '$RaisedStep' }, $true)
+$Text = $Step.Right.Expression.Value
+$StepTree = [Management.Automation.Language.Parser]::ParseInput($Text, [ref]$Tokens, [ref]$Errors)
+if ($Errors.Count) { throw $Errors[0] }
+function Taken([string]$Pattern) {
+    @($StepTree.FindAll({ param($Node)
+        $Node -is [Management.Automation.Language.StatementAst] -and
+            $Node -isnot [Management.Automation.Language.CommandBaseAst] -and
+            $Node.Extent.Text -match $Pattern }, $true) |
+        Sort-Object { $_.Extent.Text.Length } | Select-Object -First 1 | ForEach-Object { $_.Extent.Text })
+}
+[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(28591)
+$ErrorActionPreference = 'Continue'
+$Values = [pscustomobject]@{ User = 'fixture-user'; CodexHome = 'fixture-home' }
+. ([scriptblock]::Create((Taken '^function Note\(')))
+if ($Fixed -eq 'yes') { . ([scriptblock]::Create((Taken '^\[Console\]::OutputEncoding = '))) }
+. ([scriptblock]::Create((Taken '^& \$Ragon sandbox setup --elevated ')))
+Note 'sandbox-setup-exit=0'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$Summary = $Tree.Find({ param($Node)
+    $Node -is [Management.Automation.Language.IfStatementAst] -and
+        $Node.Clauses[0].Item1.Extent.Text -eq '$Lines -contains "sandbox-setup-exit=0"' }, $true)
+function Say([string]$Text) { Write-Output $Text }
+$User = 'fixture-user'
+$Lines = @(Get-Content -LiteralPath $Log -Encoding UTF8)
+. ([scriptblock]::Create($Summary.Extent.Text))
+""",
+        encoding="utf-8",
+    )
+
+    def said(fixed: str) -> list[str]:
+        log = tmp_path / f"step-{fixed}.log"
+        result = subprocess.run(
+            [
+                pwsh,
+                "-NoProfile",
+                "-NonInteractive",
+                "-File",
+                harness,
+                INSTALL_PS1,
+                log,
+                ragon,
+                fixed,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
+        lines = result.stdout.splitlines()
+        assert "Windows sandbox: set up for fixture-user." in lines
+        return lines
+
+    # A console whose page cannot be set (the step goes on then) still shows the warning's own words.
+    lost = [
+        line
+        for line in said("no")
+        if "Could not give the sandbox accounts' new passwords to " in line
+    ]
+    assert len(lost) == 1 and lost != [warning]
+    assert warning in said("yes")
 
 
 def test_the_setup_version_is_the_patched_codexs():
