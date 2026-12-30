@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 
 import { FileEdits } from "./file-edit";
 
-it.fails("failed_save_preserves_original_bytes (bug #5606)", async () => {
+it("failed_save_preserves_original_bytes (bug #5606)", async () => {
   const folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "file-save-")));
   const file = path.join(folder, "note.txt");
   const original = Buffer.from("original bytes");

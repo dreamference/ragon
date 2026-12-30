@@ -2084,3 +2084,4 @@
 /runs/5603.sh                                      @dreamference/quality
 /runs/5605.sh                                     @dreamference/agent
 /desktop/electron/src/file-edit.test.ts @dreamference/desktop
+/runs/5606.sh @dreamference/desktop
