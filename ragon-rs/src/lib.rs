@@ -499,28 +499,44 @@ fn remote_sessions_on(home: &Path) -> bool {
 
 /// The original argument parse distinguishes user settings from the launcher's injected -c
 /// arguments, even when the user explicitly supplied the same key and value as the launcher.
-fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> bool {
-    remote_sessions_on(home)
-        && command.clone().try_get_matches_from(args).is_ok_and(|matches| {
-            matches.subcommand_name().is_none()
-                && [
-                    "raw_overrides",
-                    "enable",
-                    "disable",
-                    "web_search",
-                    "auto_review",
-                    "worktree",
-                    "no_daemon",
-                    "config_profile_v2",
-                    "strict_config",
-                    "bypass_hook_trust",
-                    "oss",
-                    "remote",
-                    "remote_auth_token_env",
-                ]
-                .iter()
-                .all(|id| matches.value_source(id) != Some(clap::parser::ValueSource::CommandLine))
+fn ordinary_daemon_launch(command: &Command, args: &[OsString]) -> bool {
+    command.clone().try_get_matches_from(args).is_ok_and(|matches| {
+        matches.subcommand_name().is_none()
+            && [
+                "raw_overrides",
+                "enable",
+                "disable",
+                "web_search",
+                "auto_review",
+                "worktree",
+                "no_daemon",
+                "config_profile_v2",
+                "strict_config",
+                "bypass_hook_trust",
+                "oss",
+                "remote",
+                "remote_auth_token_env",
+            ]
+            .iter()
+            .all(|id| matches.value_source(id) != Some(clap::parser::ValueSource::CommandLine))
+    })
+}
+
+/// Check both the root and the resume/fork arguments before the launcher adds settings.
+fn no_user_daemon_overrides(command: &Command, args: &[OsString]) -> bool {
+    let has_overrides = |matches: &clap::ArgMatches| {
+        matches.ids().any(|id| {
+            matches!(
+                id.as_str(),
+                "raw_overrides" | "enable" | "disable" | "web_search" | "config_profile_v2"
+                    | "strict_config" | "bypass_hook_trust" | "oss"
+            ) && matches.value_source(id.as_str()) == Some(clap::parser::ValueSource::CommandLine)
         })
+    };
+    command.clone().try_get_matches_from(args).is_ok_and(|matches| {
+        !has_overrides(&matches)
+            && matches.subcommand().is_none_or(|(_, subcommand)| !has_overrides(subcommand))
+    })
 }
 
 /// Rewrites the command line so Codex talks to the local model, doing the setup that requires.
@@ -1495,14 +1511,16 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // The vendor's channels stay shut whatever a project's `.codex/config.toml` says (plugins.rs).
     let args = compat_tui::with_settings(args, &plugins::vendor_settings());
     let args = compat_hooks::with_hooks(args, hook_plan, &codex_home);
+    let remote_sessions = tui && remote_sessions_on(&codex_home);
     let implicit_daemon = interactive
+        && remote_sessions
         && configured.level == airgapped::Level::Off
         && compat_mode.mode == compat::Mode::Off
         && !refine::enabled_now()
         && std::env::var_os("RAGON_API_KEY").is_none()
         && std::env::var_os("OPENAI_API_KEY").is_none()
         && adapter_flag.is_none()
-        && ordinary_daemon_launch(command, &original, &codex_home);
+        && ordinary_daemon_launch(command, &original);
     // A command runs with the daemon's environment, so only a terminal with the same one joins.
     let shares = implicit_daemon && daemon_env::may_join(&codex_home);
     if implicit_daemon && !shares {
@@ -1517,6 +1535,15 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         daemon_env::pass_on();
     }
     IMPLICIT_DAEMON.store(shares, std::sync::atomic::Ordering::Relaxed);
+    // When the launcher selects embedded mode, its injected settings must not
+    // produce a CLI override warning. Keep warnings for settings supplied by the user.
+    let quiet_embedded = tui && !shares
+        && (!remote_sessions || no_user_daemon_overrides(command, &original));
+    let args = if quiet_embedded {
+        compat_tui::with_settings(args, &["features.daemon_auto_start=false".to_string()])
+    } else {
+        args
+    };
     Ok(if app_server { with_configured_model(args, &session_model) } else { args })
 }
 
@@ -2209,10 +2236,15 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(10);
 
 /// What to do when the server did not come up: printed after the wait ends.
 fn server_down_advice(host: &str, waited: Duration) -> String {
+    let (status, start) = if cfg!(any(windows, target_os = "macos")) {
+        ("ragon server status", "ragon server start")
+    } else {
+        ("ragon-admin status", "ragon-admin server start")
+    };
     format!(
         "❌ The model server at {host} was not ready after {} seconds.\n\
-         💡 Check it with `ragon-admin server status`; if it is not running, start it with \
-         `ragon-admin server start` (a cold load takes several minutes), then run `ragon` again.",
+         💡 Check it with `{status}`; if it is not running, start it with \
+         `{start}` (a cold load takes several minutes), then run `ragon` again.",
         waited.as_secs()
     )
 }
@@ -4584,7 +4616,12 @@ args = ["apps", "serve", "gmail"]
     #[test]
     fn the_advice_names_status_and_start() {
         let text = server_down_advice("http://h:8000", Duration::from_secs(600));
-        assert!(text.contains("ragon-admin server status") && text.contains("ragon-admin server start"));
+        let (status, start) = if cfg!(any(windows, target_os = "macos")) {
+            ("ragon server status", "ragon server start")
+        } else {
+            ("ragon-admin status", "ragon-admin server start")
+        };
+        assert!(text.contains(status) && text.contains(start));
         assert!(text.contains("600 seconds") && text.contains("http://h:8000"));
         assert!(progress_line("h", Duration::from_secs(20), Duration::from_secs(600), &anyhow::anyhow!("offline")).contains("20s of up to 600s"));
     }
@@ -4629,6 +4666,34 @@ args = ["apps", "serve", "gmail"]
         let base = stand_in(&[("/v1/models", "503 Service Unavailable", "{}")]);
         let error = wait_for_model_within(&base, Duration::ZERO, Duration::ZERO, &|| false).await.unwrap_err();
         assert!(error.to_string().contains("HTTP 503 Service Unavailable"));
+    }
+
+    #[test]
+    async fn model_timeout_names_supported_status_command() {
+        const CHILD: &str = "RAGON_TEST_MODEL_TIMEOUT_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let base = stand_in(&[("/v1/models", "503 Service Unavailable", "{}")]);
+            let error = wait_for_model_within(&base, Duration::ZERO, Duration::ZERO, &|| false)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("HTTP 503 Service Unavailable"));
+            return;
+        }
+
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::model_timeout_names_supported_status_command", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let advice = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{advice}");
+        assert!(advice.contains("was not ready after"), "{advice}");
+        let expected = if cfg!(any(windows, target_os = "macos")) {
+            "`ragon server status`"
+        } else {
+            "`ragon-admin status`"
+        };
+        assert!(advice.contains(expected), "{advice}");
     }
 
     // Exercise the production resolver and HTTPS clients in a separate process: the

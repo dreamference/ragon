@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -115,13 +116,15 @@ def test_a_start_through_a_link_uses_the_helper_beside_the_real_program(ragon, m
 class Session:
     """The built terminal session on a pseudo terminal, typed into as its user does."""
 
-    def __init__(self, ragon: str, model: StandInModel, root: Path, *args: str) -> None:
+    def __init__(
+        self, ragon: str, model: StandInModel, root: Path, *args: str, config: str = CONFIG
+    ) -> None:
         pexpect = pytest.importorskip("pexpect")
         pyte = pytest.importorskip("pyte")
-        project, _, env = ragon_home(root, CONFIG)
+        project, _, env = ragon_home(root, config)
         # The home and the seals are where no sandboxed command can write, so `off` is trusted.
         for folder in ("tmp", "run"):
-            (root / folder).mkdir(mode=0o700)
+            (root / folder).mkdir(mode=0o700, exist_ok=True)
         env.update(
             DREAMFERENCE_VLLM_HOST=model.url,
             TMPDIR=str(root / "tmp"),
@@ -171,26 +174,110 @@ class Session:
 
 
 @contextlib.contextmanager
-def started_session(ragon: str, model: StandInModel, *args: str) -> Iterator[Session]:
+def started_session(
+    ragon: str,
+    model: StandInModel,
+    *args: str,
+    root: Path | None = None,
+    config: str = CONFIG,
+) -> Iterator[Session]:
     # Not under /tmp, which a sandboxed command can write.
-    with tempfile.TemporaryDirectory(prefix="ragon-session-", dir="/var/tmp") as raw:
-        started = Session(ragon, model, Path(raw), *args)
-        try:
-            started.wait_for(
-                lambda: ">_ Ragon" in started.text() and "\u203a" in started.text(), "composer", 120
+    with contextlib.ExitStack() as stack:
+        if root is None:
+            root = Path(
+                stack.enter_context(
+                    tempfile.TemporaryDirectory(prefix="ragon-session-", dir="/var/tmp")
+                )
             )
-            started.pause(3)
-            # The trust question shows both marks too, and would take what a test types.
-            assert "Trust this folder?" not in started.text(), started.text()
-            yield started
-        finally:
-            started.child.terminate(force=True)
+        started = Session(ragon, model, root, *args, config=config)
+        stack.callback(started.child.terminate, force=True)
+        started.wait_for(
+            lambda: ">_ Ragon" in started.text() and "\u203a" in started.text(), "composer", 120
+        )
+        started.pause(3)
+        # The trust question shows both marks too, and would take what a test types.
+        assert "Trust this folder?" not in started.text(), started.text()
+        yield started
 
 
 @pytest.fixture
 def session(ragon, model) -> Iterator[Session]:
     with started_session(ragon, model) as started:
         yield started
+
+
+def startup_warnings(session: Session) -> str:
+    if "warning" in session.text().lower():
+        session.child.send("\x1bOQ")  # F2 opens the startup warnings.
+        session.pause(1)
+    return session.text()
+
+
+def test_plain_interactive_start_has_no_cli_override_warning(session):
+    warnings = startup_warnings(session)
+    assert "command-line configuration overrides" not in warnings, warnings
+
+
+REMOTE_SESSIONS = CONFIG + "\n[features]\nremote_sessions = true\ndaemon_auto_start = true\n"
+
+
+@pytest.mark.parametrize(
+    ("args", "config", "warns"),
+    [
+        pytest.param(("resume", "--last"), CONFIG, False, id="resume"),
+        pytest.param(("fork", "--last"), CONFIG, False, id="fork"),
+        pytest.param(
+            ("resume", "--last", "-c", "model_reasoning_effort=low"),
+            REMOTE_SESSIONS,
+            True,
+            id="resume-with-user-config",
+        ),
+    ],
+)
+def test_reopening_a_saved_session_reports_only_user_cli_overrides(
+    ragon, model, args, config, warns
+):
+    with tempfile.TemporaryDirectory(prefix="ragon-session-", dir="/var/tmp") as raw:
+        root = Path(raw)
+        with started_session(ragon, model, root=root) as started:
+            started.submit("Save this thread")
+            started.shows("done")
+        with started_session(ragon, model, *args, root=root, config=config) as reopened:
+            warnings = startup_warnings(reopened)
+            assert ("command-line configuration overrides" in warnings) == warns, warnings
+
+
+@pytest.mark.parametrize("user_override", [False, True], ids=["compat", "compat-with-user-config"])
+def test_remote_sessions_reports_only_user_cli_overrides_in_compat_mode(
+    ragon, model, user_override
+):
+    args = ("-c", "model_reasoning_effort=low") if user_override else ()
+    with tempfile.TemporaryDirectory(prefix="ragon-session-", dir="/var/tmp") as raw:
+        root = Path(raw)
+        saved = root / "home" / ".config" / "dreamference" / "config.toml"
+        saved.parent.mkdir(parents=True)
+        saved.write_text('ragon_compat = "claude"\n', encoding="utf-8")
+        with started_session(ragon, model, *args, root=root, config=REMOTE_SESSIONS) as started:
+            warnings = startup_warnings(started)
+            assert ("command-line configuration overrides" in warnings) == user_override, warnings
+
+
+def test_remote_sessions_does_not_blame_cli_overrides_when_the_daemon_environment_differs(
+    ragon, model
+):
+    with (
+        tempfile.TemporaryDirectory(prefix="ragon-", dir="/var/tmp") as raw,
+        socket.socket(socket.AF_UNIX) as control,
+    ):
+        root = Path(raw).resolve()
+        socket_path = root / "home" / ".ragon" / "app-server-control" / "app-server-control.sock"
+        socket_path.parent.mkdir(parents=True)
+        # A listening control socket with no matching environment record.
+        control.bind(str(socket_path))
+        control.listen()
+        with started_session(ragon, model, root=root, config=REMOTE_SESSIONS) as started:
+            warnings = startup_warnings(started)
+            assert "command-line configuration overrides" not in warnings, warnings
 
 
 def test_the_help_of_the_compat_mode_names_the_commands_it_answers(ragon, model):

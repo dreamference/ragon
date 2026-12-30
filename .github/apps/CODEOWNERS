@@ -2195,3 +2195,6 @@
 /desktop/electron/src/file-edit.test.ts @dreamference/desktop
 /runs/5606.sh @dreamference/desktop
 /runs/5978.sh                                      @dreamference/desktop
+/runs/5596.sh @dreamference/agent
+/runs/5626.sh @dreamference/nodes
+/runs/5632.sh @dreamference/agent
