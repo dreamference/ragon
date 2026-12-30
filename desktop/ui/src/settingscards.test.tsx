@@ -266,6 +266,27 @@ describe("every Settings group is the one card", () => {
     expect(main().textContent).toContain("Saved. New chats read it.");
   });
 
+  it.fails("Worktrees saves only a whole auto-delete limit from 1 to 200 (#6503)", async () => {
+    const { onWorktree } = await show("worktrees");
+    const field = main().querySelector<HTMLInputElement>('input[aria-label="Auto-delete limit"]')!;
+    const edit = async (value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => field.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    };
+    expect(field.value).toBe("15");
+    for (const invalid of ["201", "0", "1.5", ""]) {
+      await edit(invalid);
+      expect(onWorktree).not.toHaveBeenCalled();
+      expect(field.getAttribute("aria-invalid")).toBe("true");
+    }
+    await edit("29");
+    expect(onWorktree).toHaveBeenCalledExactlyOnceWith("worktree-keep-count", 29);
+    expect(field.getAttribute("aria-invalid")).not.toBe("true");
+  });
+
   it("Worktrees lists what Ragon made for the projects, by name, and reads it again on Refresh (tracker #969)", async () => {
     vi.mocked(bridge.worktrees.list).mockImplementation(async (folder) => {
       if (folder === "/work/gone") throw new Error("no repository");
