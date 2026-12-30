@@ -747,19 +747,8 @@ async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
         return Ok(2);
     }
     let (model, window) = served.map(|m| (m.id, m.max_model_len)).unwrap_or_default();
-    let schema_file = match &request.json_schema {
-        Some(schema) => {
-            serde_json::from_str::<Value>(schema).map_err(|err| anyhow::anyhow!("--json-schema is not JSON: {err}"))?;
-            let path = std::env::temp_dir().join(format!("ragon-compat-schema-{}.json", std::process::id()));
-            std::fs::write(&path, schema)?;
-            Some(path)
-        }
-        None => None,
-    };
-    let args = exec_args(&request, &prompt, schema_file.as_deref());
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command
-        .args(args.iter().map(OsString::from))
         .env(crate::compat::ENV, "claude")
         .env("DREAMFERENCE_VLLM_HOST", &host)
         .envs(crate::node::session_env())
@@ -774,12 +763,33 @@ async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
     if !request.allowed.is_empty() || !request.disallowed.is_empty() {
         command.env(crate::compat_permissions::RULES_ENV, crate::compat_permissions::rules_to_env(&request.allowed, &request.disallowed));
     }
+    let cwd = std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default();
+    let translator = Translator::new(request.format, &model, &cwd, window, request.max_turns);
+    run_session(command, &request, &prompt, &std::env::temp_dir(), translator, std::io::stdout().lock())
+}
+
+fn run_session(
+    mut command: std::process::Command,
+    request: &Request,
+    prompt: &str,
+    schema_dir: &std::path::Path,
+    mut translator: Translator,
+    mut out: impl Write,
+) -> anyhow::Result<i32> {
+    let schema_file = match &request.json_schema {
+        Some(schema) => {
+            serde_json::from_str::<Value>(schema).map_err(|err| anyhow::anyhow!("--json-schema is not JSON: {err}"))?;
+            let path = schema_dir.join(format!("ragon-compat-schema-{}.json", std::process::id()));
+            std::fs::write(&path, schema)?;
+            Some(path)
+        }
+        None => None,
+    };
+    let args = exec_args(request, prompt, schema_file.as_deref());
+    command.args(args.iter().map(OsString::from));
     let started = Instant::now();
     let mut child = command.spawn()?;
-    let cwd = std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default();
-    let mut translator = Translator::new(request.format, &model, &cwd, window, request.max_turns);
     let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("the session's output could not be read"))?;
-    let mut out = std::io::stdout().lock();
     for line in std::io::BufReader::new(stdout).lines() {
         let Ok(line) = line else { break };
         let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
@@ -986,6 +996,62 @@ mod tests {
         let structured = t.last_text().and_then(|text| serde_json::from_str::<Value>(text).ok());
         let result = t.result(Duration::from_millis(10), structured);
         assert_eq!(result["structured_output"]["done"], true);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #5818: a closed print reader skips child and schema cleanup"]
+    fn broken_pipe_stops_child_and_removes_schema() {
+        struct CloseAfterInit {
+            reader: Option<std::io::PipeReader>,
+            writer: std::io::PipeWriter,
+        }
+
+        impl Write for CloseAfterInit {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.writer.write(bytes)
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.writer.flush()?;
+                self.reader.take();
+                Ok(())
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let schemas = temp.path().join("schemas");
+        std::fs::create_dir(&schemas).unwrap();
+        let pid_file = temp.path().join("child-pid");
+        let request = parse(&strings(&["-p", "--output-format", "stream-json", "--json-schema", "{}", "prompt"])).unwrap();
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", r#"
+            printf '%s\n' "$$" > "$1"
+            printf '%s\n' '{"type":"thread.started","thread_id":"fixture"}' \
+                '{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}'
+            exec sleep 30
+        "#, "print-fixture"]).arg(&pid_file).stdout(std::process::Stdio::piped());
+
+        let translator = Translator::new(request.format, "", "", 0, request.max_turns);
+        let (reader, writer) = std::io::pipe().unwrap();
+        let out = CloseAfterInit { reader: Some(reader), writer };
+        let result = run_session(command, &request, "prompt", &schemas, translator, out);
+        let pid: libc::pid_t = std::fs::read_to_string(pid_file).unwrap().trim().parse().unwrap();
+        // SAFETY: this PID was written by the fixture child we started. Wait without blocking to
+        // distinguish a reaped child from either a live child or a zombie.
+        let waited = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+        let reaped = waited == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD);
+        if waited == 0 {
+            // SAFETY: waitpid just confirmed this is still our own child. Clean up the red test.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, std::ptr::null_mut(), 0);
+            }
+        }
+        let error = result.unwrap_err().downcast::<std::io::Error>().unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        let schema_removed = std::fs::read_dir(schemas).unwrap().next().is_none();
+        assert!(reaped && schema_removed, "child reaped: {reaped}, schema removed: {schema_removed}");
     }
 
     #[test]
