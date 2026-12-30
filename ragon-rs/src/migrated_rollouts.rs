@@ -12,11 +12,11 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
 const DONE: &str = ".migrated-rollout-paths-v1";
 
-pub(super) fn repair(old: &Path, home: &Path) {
+pub(super) fn repair(old: &Path, home: &Path, published: &Path) {
     if home.join(DONE).exists() || !home.join(super::MIGRATION_MARKER).is_file() {
         return;
     }
-    if let Err(err) = repair_databases(old, home) {
+    if let Err(err) = repair_databases(old, home, published) {
         eprintln!(
             "ragon: session path repair will retry; keep {}. {err}",
             old.display()
@@ -24,7 +24,7 @@ pub(super) fn repair(old: &Path, home: &Path) {
     }
 }
 
-fn repair_databases(old: &Path, home: &Path) -> Result<()> {
+fn repair_databases(old: &Path, home: &Path, published: &Path) -> Result<()> {
     check_directory(home)?;
     let receipt = home.join(super::MIGRATION_MARKER);
     check_file(&receipt)?;
@@ -95,8 +95,16 @@ fn repair_databases(old: &Path, home: &Path) -> Result<()> {
             if !current {
                 continue;
             }
-            let copied = home.join(relative);
-            match reconcile(old, home, relative, &id, &writers) {
+            let copied = published.join(relative);
+            let result = if home == published {
+                reconcile(old, home, relative, &id, &writers).map(Some)
+            } else {
+                // In private staging there are no live writers or independently advanced copies.
+                representation(home, relative)
+                    .and_then(|path| verify_id(&path, &id))
+                    .map(|()| None)
+            };
+            match result {
                 Ok(_ownership) => {
                     tx.execute(
                         "UPDATE threads SET rollout_path=?1 WHERE id=?2 AND rollout_path=?3",
@@ -244,13 +252,35 @@ fn stamp(path: &Path) -> io::Result<(u64, std::time::SystemTime)> {
     Ok((meta.len(), meta.modified()?))
 }
 
+/// Keep existing source writers out while taking a snapshot. Opening their files read-only
+/// avoids creating a lock directory or cleaning stale locks in the former home.
+fn source_locks(old: &Path, thread: ThreadId) -> Result<Vec<File>> {
+    let dir = old.join("thread-writer-locks");
+    if !dir.try_exists()? {
+        return Ok(Vec::new());
+    }
+    check_directory(&dir)?;
+    let mut held = Vec::new();
+    for path in [
+        dir.join(".coordination.lock"),
+        dir.join(format!("{thread}.lock")),
+    ] {
+        if check_if_present(&path)? {
+            let file = File::open(path)?;
+            file.try_lock().map_err(io::Error::from)?;
+            held.push(file);
+        }
+    }
+    Ok(held)
+}
+
 fn reconcile(
     old: &Path,
     home: &Path,
     relative: &Path,
     id: &str,
     writers: &Arc<WriterLockCoordinator>,
-) -> Result<codex_rollout::WriterLockGuard> {
+) -> Result<(codex_rollout::WriterLockGuard, Vec<File>)> {
     let thread = ThreadId::from_string(id)?;
     let source = representation(old, relative)?;
     let dest = representation(home, relative)?;
@@ -261,6 +291,7 @@ fn reconcile(
         check_if_present(&lock_dir.join(format!("{thread}.lock")))?;
     }
     let guard = writers.acquire(thread)?;
+    let source_guards = source_locks(old, thread)?;
     let before = (stamp(&source)?, stamp(&dest)?);
     verify_id(&dest, id)?;
     verify_id(&source, id)?;
@@ -290,5 +321,54 @@ fn reconcile(
             "history changed during repair"
         );
     }
-    Ok(guard)
+    Ok((guard, source_guards))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archived_compressed_rollout_survives_a_failed_database_commit() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let old = temp.path().join("old");
+        let home = temp.path().join("new");
+        for root in [&old, &home] {
+            fs::create_dir_all(root.join("archived_sessions"))?;
+        }
+        let id = ThreadId::new().to_string();
+        let relative = PathBuf::from("archived_sessions").join(format!("rollout-{id}.jsonl"));
+        let selected = old.join(&relative);
+        let prefix = format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\"}}}}\n");
+        let advanced = format!("{prefix}{{\"type\":\"event_msg\",\"payload\":{{}}}}\n");
+        let original = zstd::encode_all(advanced.as_bytes(), 3)?;
+        let local = home.join(&relative).with_extension("jsonl.zst");
+        fs::write(selected.with_extension("jsonl.zst"), &original)?;
+        fs::write(&local, zstd::encode_all(prefix.as_bytes(), 3)?)?;
+        let db = Connection::open(home.join("state_5.sqlite"))?;
+        db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY, title TEXT, rollout_path TEXT);
+            CREATE TRIGGER interrupted BEFORE UPDATE ON threads BEGIN SELECT RAISE(ABORT,'stopped'); END;")?;
+        db.execute(
+            "INSERT INTO threads VALUES(?1,'archived',?2)",
+            params![id, selected.to_str()],
+        )?;
+        fs::write(
+            home.join(super::super::MIGRATION_MARKER),
+            format!("from {}\nstate_5.sqlite\n", old.display()),
+        )?;
+        assert!(repair_databases(&old, &home, &home).is_err());
+        assert_eq!(fs::read(selected.with_extension("jsonl.zst"))?, original);
+        assert_eq!(zstd::decode_all(File::open(&local)?)?, advanced.as_bytes());
+        let path = || {
+            db.query_row("SELECT rollout_path FROM threads", [], |r| {
+                r.get::<_, String>(0)
+            })
+        };
+        assert_eq!(Path::new(&path()?), selected);
+        assert!(!home.join(DONE).exists());
+        db.execute_batch("DROP TRIGGER interrupted")?;
+        repair_databases(&old, &home, &home)?;
+        assert_eq!(Path::new(&path()?), home.join(relative));
+        Ok(())
+    }
 }
