@@ -1,7 +1,10 @@
 """Night Shift's autofill (night_shift_autofill.py): candidates, filters, dedupe, queueing, the run hook."""
 
 import json
+import os
+import shlex
 import subprocess
+import sys
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -386,3 +389,56 @@ def test_night_shift_autofill_add_task_returns_the_reason_when_the_command_canno
     reason = NightShiftAutofill.add_task(tmp_path, "ragon", candidate)
 
     assert reason == "no such command"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fixture uses a Unix virtual environment launcher")
+@pytest.mark.xfail(
+    strict=True, reason="bug #6074: generated Python path is absent in linked worktrees"
+)
+def test_generated_pytest_command_runs_from_linked_worktree(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    repo = tmp_path / "main checkout"
+    repo.mkdir()
+    git = ["git", "-C", str(repo)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_fixture.py").write_text(
+        "import pytest\n"
+        "@pytest.mark.parametrize('value', [1, 2])\n"
+        "def test_fixture(value):\n"
+        "    assert value == 2\n"
+    )
+    subprocess.run([*git, "add", "tests"], check=True)
+    subprocess.run(
+        [
+            *git,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "Add fixture",
+        ],
+        check=True,
+    )
+    worktree = tmp_path / "linked checkout"
+    subprocess.run([*git, "worktree", "add", "-q", "--detach", str(worktree)], check=True)
+    python = repo / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+    python.chmod(0o755)
+    test_id = "tests/test_fixture.py::test_fixture[2]"
+    runner = FakeRun(
+        runs=[{"databaseId": 7, "workflowName": "CI", "event": "push"}],
+        log=f"FAILED {test_id} - fixture",
+    )
+    (candidate,) = NightShiftAutofill.ci_candidates(runner, repo)
+    monkeypatch.setattr(NightShiftAutofill, "runner", staticmethod(runner))
+    assert NightShiftAutofill.add_task(repo, "ragon", candidate) is None
+    command = runner.adds[0][4]
+    result = subprocess.run(
+        ["sh", "-c", command], cwd=worktree, capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
