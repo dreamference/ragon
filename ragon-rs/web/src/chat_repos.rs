@@ -3588,6 +3588,26 @@ fn find_checked_out_thread(server: &Server, thread: &str) -> Result<(CheckoutRec
     Ok((record, dir))
 }
 
+/// Reports why a writable checkout is no longer on the branch recorded for it.
+async fn checkout_branch_mismatch(server: &Server, dir: &Path, tracked: Option<&str>) -> Option<String> {
+    let Some(tracked) = tracked else {
+        return Some("This checkout has no recorded branch. Reopen it before using Commit.".to_string());
+    };
+    match run_git(server, Some(dir), &["symbolic-ref", "--quiet", "HEAD"], false).await {
+        Ok(out) if out.status.success() => {
+            let head = String::from_utf8_lossy(&out.stdout);
+            let current = head.trim_end().strip_prefix("refs/heads/").unwrap_or(head.trim_end());
+            (current != tracked).then(|| {
+                format!("This checkout is on {current}. Preserve your work and switch back to {tracked} before using Commit.")
+            })
+        }
+        Ok(out) if out.status.code() == Some(1) => Some(format!(
+            "This checkout has a detached HEAD. Save your detached work on a branch and switch back to {tracked} before using Commit."
+        )),
+        _ => Some("Could not verify the checkout branch. Check Git status before using Commit.".to_string()),
+    }
+}
+
 /// `GET /api/repos/state?thread=&intent=`: branch, ahead/behind against `base.git`'s default branch
 /// tip, uncommitted file stat list, `read_only`, `private`, `budget`, `warnings`, `allow_main`,
 /// `merge_in_progress`, and (when `intent` is given) a single-use 32-hex confirmation nonce `confirm`.
@@ -3664,6 +3684,11 @@ async fn repo_state(
         "full_access": full_access,
         "merge_in_progress": merge_in_progress,
     });
+    if !record.read_only
+        && let Some(warning) = checkout_branch_mismatch(&server, &worktree_dir, record.branch.as_deref()).await
+    {
+        payload["branch_mismatch"] = json!(warning);
+    }
     let head = worktree_head(&server, &worktree_dir).await.ok();
     if let (Some(branch), Some(head)) = (record.branch.as_deref(), head.as_deref()) {
         payload["head"] = json!(head);
@@ -4281,6 +4306,10 @@ async fn repo_commit(State(server): State<Arc<Server>>, headers: HeaderMap, body
 
     let repo_lock = server.chat_repos.repo_mutex(&record.repo);
     let _repo_guard = repo_lock.lock().await;
+
+    if let Some(error) = checkout_branch_mismatch(&server, &worktree_dir, record.branch.as_deref()).await {
+        return json_response(StatusCode::CONFLICT, json!({ "error": error }));
+    }
 
     if let Err(err) = run_git_checked(&server, Some(&worktree_dir), &["add", "-A"], false).await {
         return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err }));
@@ -7128,7 +7157,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #5916"]
     async fn repo_commit_refuses_detached_checkout_before_staging() {
         let s = scratch("detached-commit");
         let bare = make_bare_repo(&s.dir, "org/widget");
