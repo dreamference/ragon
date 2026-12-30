@@ -99,7 +99,7 @@ describe("findMatches (G8)", () => {
 });
 
 describe("OutputView (G8)", () => {
-  it.fails("isolates literal output inside Arabic and Urdu shells (bug #5777)", () => {
+  it("isolates literal output inside Arabic and Urdu shells (bug #5777)", () => {
     const thread = makeThread("thread-1", makeCommandItem("cmd-1", "--check ./report", "(stderr) --check"));
     const { threads } = reduce(initialState, { type: "opened", thread });
     const fixture = document.createElement("div");
@@ -115,7 +115,7 @@ describe("OutputView (G8)", () => {
     }
   });
 
-  it.fails("applies the selected direction to the separate title row (bug #5777)", () => {
+  it("applies the selected direction to the separate title row (bug #5777)", () => {
     const fixture = document.createElement("div");
     for (const locale of ["ar", "ur", "en"] as const) {
       fixture.innerHTML = renderToStaticMarkup(createElement(DesktopLanguage.Provider, { value: locale },

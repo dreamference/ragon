@@ -5721,7 +5721,7 @@ function Steps(props: { items: Extract<ThreadItem, { type: "commandExecution" }>
       <button type="button" className="steps-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Icon name={open ? "chevronDown" : "chevronRight"} size={14} />
         <span>{label.text}</span>
-        {label.command ? <code>{label.command}</code> : null}
+        {label.command ? <code dir="ltr">{label.command}</code> : null}
       </button>
       {open ? <div className="steps-body">{props.items.map((item) => <Item key={item.id} item={item} folded={props.folded} onOpenOutput={props.onOpenOutput} />)}</div> : null}
     </div>
@@ -5831,13 +5831,13 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
       return (
         // A `!` command is the user's own: its output stays open, as the Codex app shows it.
         <details className={`item command status-${item.status}${item.source === "userShell" ? " user-shell" : ""}`} open={item.source === "userShell" || (!folded && item.status === "inProgress")}>
-          <summary><Icon name="terminal" size={14} />{item.source === "userShell" ? <span className="shell-mark" title="Your command, run in your shell">!</span> : null}<code>{item.command}</code>{item.exitCode !== null && item.exitCode !== 0 ? <span className="exit"> exit {item.exitCode}</span> : null}
+          <summary><Icon name="terminal" size={14} />{item.source === "userShell" ? <span className="shell-mark" title="Your command, run in your shell">!</span> : null}<code dir="ltr">{item.command}</code>{item.exitCode !== null && item.exitCode !== 0 ? <span className="exit"> exit {item.exitCode}</span> : null}
             {onOpenOutput ? (
               <button type="button" className="ghost open-output" title="Open full-screen read-only output"
                 onClick={(event) => { event.preventDefault(); event.stopPropagation(); onOpenOutput(item.id); }}>Open output</button>
             ) : null}
           </summary>
-          {item.aggregatedOutput ? <pre>{item.aggregatedOutput}</pre> : null}
+          {item.aggregatedOutput ? <pre dir="ltr">{item.aggregatedOutput}</pre> : null}
         </details>
       );
     case "fileChange": {

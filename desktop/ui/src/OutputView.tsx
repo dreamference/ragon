@@ -197,7 +197,7 @@ export function OutputView({
       <header className="output-view-bar">
         <div className="output-view-command" title={command}>
           <span className={`pill ${status}`}>{status}</span>
-          <code>{command}</code>
+          <code dir="ltr">{command}</code>
         </div>
         <div className="output-view-controls">
           <div className="output-view-search" role="search">
@@ -256,7 +256,7 @@ export function OutputView({
           </button>
         </div>
       </header>
-      <pre ref={logRef} className="output-view-log">
+      <pre ref={logRef} className="output-view-log" dir="ltr">
         {renderedOutput}
       </pre>
     </div>

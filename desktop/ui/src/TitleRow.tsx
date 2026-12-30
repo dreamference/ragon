@@ -5,6 +5,7 @@
 import type { ReactNode } from "react";
 
 import type { AppMenuName } from "./bridge";
+import { adminLocaleAttributes } from "./i18n";
 import { useDesktopText } from "./i18n/desktop";
 import type { DesktopMessage } from "./i18n/desktopMessages";
 
@@ -12,9 +13,9 @@ export const APP_MENUS: readonly AppMenuName[] = ["File", "Edit", "View", "Help"
 const MENU_TEXT: Record<AppMenuName, DesktopMessage> = { File: "menuFile", Edit: "menuEdit", View: "menuView", Help: "menuHelp" };
 
 export function TitleRow(props: { mac: boolean; onMenu: (name: AppMenuName, x: number, y: number) => void; onMaximize: () => void; children: ReactNode }) {
-  const { text } = useDesktopText();
+  const { locale, text } = useDesktopText();
   return (
-    <div className="title-row" onDoubleClick={(event) => { if (event.target === event.currentTarget) props.onMaximize(); }}>
+    <div {...(locale ? adminLocaleAttributes(locale) : {})} className="title-row" onDoubleClick={(event) => { if (event.target === event.currentTarget) props.onMaximize(); }}>
       {props.children}
       {props.mac ? null : (
         <div className="title-menus" role="menubar" aria-label={text("applicationMenu")}>
