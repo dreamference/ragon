@@ -50,7 +50,7 @@ diff --git a/codex-rs/cli/src/exec_server_command.rs b/codex-rs/cli/src/exec_ser
 diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/custom_ca.rs
 --- a/codex-rs/http-client/src/custom_ca.rs
 +++ b/codex-rs/http-client/src/custom_ca.rs
-@@ -231,6 +231,11 @@ fn ragon_bound() -> Vec<(String, Vec<std::net::SocketAddr>)> {
+@@ -240,6 +240,11 @@
  
  pub(crate) fn ragon_apply_bound(mut builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
      if let Some(routes) = ROUTES.get() { builder = routes(builder); }
@@ -62,7 +62,7 @@ diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/cu
      let bound = ragon_bound();
      if !bound.is_empty() {
          builder = builder.tls_built_in_root_certs(false).redirect(reqwest::redirect::Policy::none());
-@@ -258,6 +263,7 @@ pub fn build_reqwest_client_for_subprocess_tests(
+@@ -267,6 +272,7 @@ pub fn build_reqwest_client_for_subprocess_tests(
  fn maybe_build_rustls_client_config_with_env(
      env_source: &dyn EnvSource,
  ) -> Result<Option<Arc<ClientConfig>>, BuildCustomCaTransportError> {
@@ -70,7 +70,7 @@ diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/cu
      let Some(bundle) = env_source.configured_ca_bundle() else {
          return Ok(None);
      };
-@@ -268,6 +274,7 @@ fn maybe_build_rustls_client_config_with_env(
+@@ -277,6 +283,7 @@ fn maybe_build_rustls_client_config_with_env(
  fn build_rustls_client_config_with_env(
      env_source: &dyn EnvSource,
  ) -> Result<Arc<ClientConfig>, BuildCustomCaTransportError> {
@@ -78,7 +78,7 @@ diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/cu
      let bundle = env_source.configured_ca_bundle();
      build_rustls_client_config(bundle.as_ref())
  }
-@@ -334,7 +341,8 @@ fn build_reqwest_client_with_env(
+@@ -343,7 +350,8 @@ fn build_reqwest_client_with_env(
      mut builder: reqwest::ClientBuilder,
  ) -> Result<reqwest::Client, BuildCustomCaTransportError> {
      builder = ragon_apply_bound(builder);
@@ -157,7 +157,7 @@ new file mode 100644
 +    PRIMARY.lock().unwrap_or_else(PoisonError::into_inner).clone()
 +}
 +
-+pub(crate) fn tls() -> Tls { primary()?.1 }
++pub(crate) fn tls() -> Tls { primary().and_then(|it| it.1).or_else(crate::custom_ca::ragon_bound_tls) }
 +
 +pub(crate) fn is(url: &str) -> bool {
 +    primary().is_some_and(|(host, _)| reqwest::Url::parse(url).is_ok_and(|url| url.host_str() == Some(&host)))

@@ -850,7 +850,6 @@ async fn socket_trusts(name: &str, to: &Standin) -> bool {
 /// A session over the VPN holds the node to its pin, before and after the sign-in, and leaves every
 /// other server to the authorities this computer trusts.
 #[test]
-#[ignore = "bug #6013"]
 async fn route_aware_pool_preserves_system_trust_for_non_overlay_host() {
     let (home, pin, public) = (home(), Ca::new("node"), Ca::new("a public authority"));
     let (roots, pinned) = (home.join("computer.pem"), home.join("pin.pem"));
@@ -882,7 +881,8 @@ async fn route_aware_pool_preserves_system_trust_for_non_overlay_host() {
         bind(&other);
         other.forget();
         assert!(!pool_reaches(&at(&other)).await && !socket_trusts(OVERLAY, &other).await, "signed in: {signed_in}");
-        assert!(other.seen.lock().unwrap().is_empty(), "a request went to another machine under the node's name");
+        // The WebSocket check above leaves a connection without a request.
+        assert!(other.seen.lock().unwrap().iter().all(|request| request.text.is_empty()), "a request went to another machine under the node's name");
     }
 }
 

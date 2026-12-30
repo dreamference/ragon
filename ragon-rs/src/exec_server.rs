@@ -230,7 +230,7 @@ async fn callers_own(url: &reqwest::Url, gate: &str, home: &Path, resolver: auth
     } else {
         return Ok(());
     };
-    let tls = trust.config_at(host, callers_authorities(), !vpn).map_err(|why| anyhow::anyhow!("{}: {why}", ca.display()))?;
+    let tls = trust.config_at(host, callers_authorities(), true).map_err(|why| anyhow::anyhow!("{}: {why}", ca.display()))?;
     codex_http_client::ragon_set_primary(host, Some(Arc::new(tls)));
     past_proxies(gate);
     trust_file(&ca);

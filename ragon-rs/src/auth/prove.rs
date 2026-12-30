@@ -206,7 +206,7 @@ impl Proven {
         let url = reqwest::Url::parse(self.gate())?;
         let host = url.host_str().context("Missing primary host.")?;
         let trust = pin::trust(self.pem(), &self.info().node_id, self.gate());
-        let tls = trust.config_at(host, crate::exec_server::callers_authorities(), !self.peer.overlay).map_err(anyhow::Error::msg)?;
+        let tls = trust.config_at(host, crate::exec_server::callers_authorities(), true).map_err(anyhow::Error::msg)?;
         codex_http_client::ragon_set_primary(host, Some(Arc::new(tls)));
         crate::proxy::trust_session_at(self.gate(), trust);
         Ok(())

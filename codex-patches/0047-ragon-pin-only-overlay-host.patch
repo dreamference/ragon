@@ -12,7 +12,7 @@ diff --git a/codex-rs/http-client/src/client_builder.rs b/codex-rs/http-client/s
 diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/custom_ca.rs
 --- a/codex-rs/http-client/src/custom_ca.rs
 +++ b/codex-rs/http-client/src/custom_ca.rs
-@@ -209,4 +209,37 @@
+@@ -209,4 +209,46 @@
  }
  
 +type Routes = fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder;
@@ -20,20 +20,29 @@ diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/cu
 +/// Install the launcher's checked DNS destinations.
 +pub fn ragon_set_routes(routes: Routes) { let _ = ROUTES.set(routes); }
 +
-+static RAGON_BOUND_HOSTS: std::sync::Mutex<Vec<(String, Vec<std::net::SocketAddr>)>> = std::sync::Mutex::new(Vec::new());
++type Bound = (String, Vec<std::net::SocketAddr>, Option<Arc<ClientConfig>>);
++static RAGON_BOUND_HOSTS: std::sync::Mutex<Vec<Bound>> = std::sync::Mutex::new(Vec::new());
 +
-+/// Bind the proven overlay host, or clear the binding.
-+pub fn ragon_bind_host(name: &str, addresses: Vec<std::net::SocketAddr>) {
++/// Bind the proven overlay host, or clear the binding. `tls` holds that host to its pin and leaves
++/// the others to the system's roots; without it the pin is the only root for all.
++pub fn ragon_bind_host(name: &str, addresses: Vec<std::net::SocketAddr>, tls: Option<Arc<ClientConfig>>) {
 +    if let Ok(mut bound) = RAGON_BOUND_HOSTS.lock() {
 +        bound.clear();
 +        if !addresses.is_empty() {
-+            bound.push((name.to_string(), addresses));
++            bound.push((name.to_string(), addresses, tls));
 +        }
 +    }
 +}
 +
-+fn ragon_bound() -> Vec<(String, Vec<std::net::SocketAddr>)> {
++fn ragon_bound() -> Vec<Bound> {
 +    RAGON_BOUND_HOSTS.lock().map(|bound| bound.clone()).unwrap_or_default()
++}
++
++pub(crate) fn ragon_bound_tls() -> Option<Arc<ClientConfig>> { ragon_bound().into_iter().find_map(|(_, _, tls)| tls) }
++
++pub(crate) fn ragon_is_bound(url: &reqwest::Url) -> bool {
++    let host = url.host_str().unwrap_or_default().trim_end_matches('.');
++    ragon_bound().iter().any(|(name, ..)| name.trim_end_matches('.').eq_ignore_ascii_case(host))
 +}
 +
 +pub(crate) fn ragon_apply_bound(mut builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
@@ -41,7 +50,7 @@ diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/cu
 +    let bound = ragon_bound();
 +    if !bound.is_empty() {
 +        builder = builder.tls_built_in_root_certs(false).redirect(reqwest::redirect::Policy::none());
-+        for (name, addresses) in &bound {
++        for (name, addresses, _) in &bound {
 +            builder = builder.resolve_to_addrs(name, addresses);
 +        }
 +    }
@@ -50,7 +59,7 @@ diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/cu
 +
  /// Builds a reqwest client for spawned subprocess tests that exercise CA behavior.
  ///
-@@ -249,6 +282,9 @@
+@@ -249,6 +291,9 @@
      // CA bundle on top when configured.
      let mut root_store = RootCertStore::empty();
 -    let rustls_native_certs::CertificateResult { certs, errors, .. } =
@@ -62,7 +71,7 @@ diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/cu
 +    };
      if !errors.is_empty() {
          warn!(
-@@ -298,4 +334,5 @@
+@@ -298,4 +343,5 @@
      mut builder: reqwest::ClientBuilder,
  ) -> Result<reqwest::Client, BuildCustomCaTransportError> {
 +    builder = ragon_apply_bound(builder);
@@ -77,3 +86,13 @@ diff --git a/codex-rs/http-client/src/lib.rs b/codex-rs/http-client/src/lib.rs
 +pub use crate::custom_ca::{ragon_bind_host, ragon_set_routes};
  pub use crate::custom_ca::build_rustls_client_config_with_custom_ca;
  pub use crate::custom_ca::maybe_build_rustls_client_config_with_custom_ca;
+diff --git a/codex-rs/http-client/src/route_aware_redirect.rs b/codex-rs/http-client/src/route_aware_redirect.rs
+--- a/codex-rs/http-client/src/route_aware_redirect.rs
++++ b/codex-rs/http-client/src/route_aware_redirect.rs
+@@ -43,4 +43,6 @@
+ 
+ pub(super) fn redirect_url(response: &reqwest::Response) -> Option<reqwest::Url> {
++    // Ragon: no redirect from the bound host is followed, as in its own client.
++    if crate::custom_ca::ragon_is_bound(response.url()) { return None; }
+     let location = response.headers().get(LOCATION)?.to_str().ok()?;
+     response.url().join(location).ok()

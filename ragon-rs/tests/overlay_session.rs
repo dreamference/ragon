@@ -465,6 +465,21 @@ async fn codexs_own_client_reaches_the_overlay_name_under_the_pin_alone() {
     assert!(codex_client(&pin, Some(&roots)).get(&direct).send().await.unwrap().status().is_success(), "the OS roots are honoured when nothing is bound");
 }
 
+/// T22 for the clients that ask for a proxy at every hop: they follow redirects themselves.
+#[test]
+async fn codexs_pool_follows_no_redirect_from_the_bound_node() {
+    use codex_http_client::{ClientRouteClass, HttpClientFactory, OutboundProxyPolicy, RouteAwareClientPool};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (gate, (elsewhere, connections, _)) = (ca("gate"), plain().await);
+    let (real, _) = node(&gate, &[OVERLAY], NODE, Info::Redirect(elsewhere)).await;
+    let ca_path = home("pool-redirect", Some((NODE, &gate))).join("unused.pem");
+    proxy::bind_overlay(Some(proxy::OverlayBinding { node_id: NODE.into(), name: OVERLAY.into(), addresses: vec![real], ca_pem: gate.cert.pem().into_bytes(), ca_path }));
+    let pool = RouteAwareClientPool::new(HttpClientFactory::new(OutboundProxyPolicy::RespectSystemProxy), ClientRouteClass::Other);
+    let answer = pool.get(format!("https://{OVERLAY}:{}/ragon/v1/info", real.port())).send().await.unwrap();
+    assert_eq!((answer.status().as_u16(), connections.load(Ordering::SeqCst)), (302, 0));
+    proxy::bind_overlay(None);
+}
+
 /// A remembered node: id `NODE`, known at `OVERLAY`, with the model port of `addr`.
 fn remembered(addr: SocketAddr) -> ragon_node_locator::Node {
     ragon_node_locator::Node { node: NODE.into(), remote: OVERLAY.into(), model_port: addr.port(), ..ragon_node_locator::Node::default() }
