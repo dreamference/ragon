@@ -1105,6 +1105,50 @@ mod tests {
     }
 
     /// A broker is already paired; the thread must still be left to the normal chooser.
+    #[test]
+    #[ignore = "bug #6030: a new conversation inherits the ended pairing"]
+    fn a_new_conversation_uses_the_replacement_pairing() {
+        let home = tempfile::tempdir().unwrap();
+        let route = enabled_route(home.path())
+            .with_situation(true, true, BrowserSetting::User)
+            .with_airgap(|_| false)
+            .with_timing(Duration::ZERO, Duration::from_millis(1));
+        let env = Env::new();
+        let gate = TestGate::default();
+        let open = |thread: &str| {
+            run_call(
+                &env,
+                thread,
+                "browser_open",
+                json!({"url": "https://shop.example/"}),
+                |_| json!({}),
+                |n, a, c| route.dispatch(&gate, n, a, c).expect("extension route"),
+            )
+            .0
+        };
+
+        for (conversation, title) in [("thr-1", "First pairing"), ("thr-2", "Second pairing")] {
+            let broker = Broker::bind(home.path()).unwrap();
+            let stop = AtomicBool::new(false);
+            let answer = std::thread::scope(|scope| {
+                let served = scope.spawn(|| {
+                    let mut fake =
+                        Fake::default().with_page(page("https://shop.example/", title, title, &[]));
+                    broker.serve_with(&mut fake, &|| stop.load(Ordering::SeqCst), &|_| true).unwrap();
+                });
+                let answer = open(conversation);
+                stop.store(true, Ordering::SeqCst);
+                served.join().unwrap();
+                answer
+            });
+            assert!(!is_error(&answer), "{}", text_of(&answer));
+            assert!(text_of(&answer).contains(title), "{}", text_of(&answer));
+        }
+
+        let old = open("thr-1");
+        assert!(is_error(&old) && text_of(&old) == LINK_GONE);
+    }
+
     fn paired_but_not_eligible(attended: bool, screen: bool, setting: BrowserSetting) {
         paired_but_not_eligible_with(attended, screen, setting, |route| route);
     }
