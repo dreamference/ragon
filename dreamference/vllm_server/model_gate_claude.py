@@ -657,16 +657,21 @@ class ModelGateClaude:
         final_role, final_blocks, _ = merged[-1]
         if final_role == ROLE_ASSISTANT and not final_blocks:
             out.append({"role": ROLE_ASSISTANT, "content": ""})
-        last = out[-1]
-        if last["role"] == ROLE_ASSISTANT:
-            content = last["content"]
-            if not isinstance(content, str):
-                raise ClaudeError(INVALID, "messages: final assistant content must be text")
-            if content != content.rstrip():
-                raise ClaudeError(
-                    INVALID, "messages: final assistant content cannot end with trailing whitespace"
-                )
+        cls.check_prefill(out[-1])
         return out
+
+    @staticmethod
+    def check_prefill(last: dict[str, Any]) -> None:
+        """A final assistant message is text the engine continues, without trailing whitespace."""
+        if last["role"] != ROLE_ASSISTANT:
+            return
+        content = last["content"]
+        if not isinstance(content, str):
+            raise ClaudeError(INVALID, "messages: final assistant content must be text")
+        if content != content.rstrip():
+            raise ClaudeError(
+                INVALID, "messages: final assistant content cannot end with trailing whitespace"
+            )
 
     @classmethod
     def merged(

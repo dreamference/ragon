@@ -413,6 +413,8 @@ def test_non_text_assistant_prefill_returns_invalid_request(gate):
         "invalid_request_error",
     )
     assert len(gate.engine.generated) == before
+
+
 @pytest.mark.parametrize("content", ["", []])
 def test_empty_final_assistant_prefill_reaches_the_engine(gate, content):
     gate.engine.server.owner = "sglang"
