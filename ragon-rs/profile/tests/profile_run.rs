@@ -494,3 +494,24 @@ fn fanout_32_sends_32_distinct_forks_per_repetition_and_reports_the_cold_repetit
     let b = ragon_profile::workload::fork_question(31);
     assert_ne!(a, b);
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #6006"]
+fn a_stalled_gpu_probe_does_not_hold_completion_or_the_lock() {
+    let dir = tmp("stalled-probe");
+    let f = fake(&dir, recorded, 1);
+    let mut cfg = config(&f, &dir, Shape::OneStream);
+    cfg.reps = 0;
+    cfg.sources.gpu_cmd = Some(vec!["sleep".into(), "8".into()]);
+    let started = std::time::Instant::now();
+    let result = run::run(&cfg).unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(result.state, "clean");
+    assert!(!result.machine.is_empty());
+    assert!(result.machine.iter().all(|sample| sample.sm_clock_mhz.is_none()));
+    let lock = std::fs::File::open(cfg.lock_path.unwrap()).unwrap();
+    lock.try_lock().unwrap();
+    assert!(elapsed < Duration::from_secs(6), "probe held completion for {elapsed:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
