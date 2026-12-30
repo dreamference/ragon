@@ -238,10 +238,11 @@ test.skipIf(process.platform === "win32")("the panel lists the clusters on the n
 /** Connects the real `media/preload.js` bridge inside a VM context to a `FakeWebview`. */
 function connectPreload(webview: FakeWebview) {
   const events: unknown[] = [];
-  const listeners: ((event: { data: unknown }) => void)[] = [];
+  type PageEvent = { data?: unknown; target?: { id: string } };
+  const listeners = new Map<string, (event: PageEvent) => void>();
   const windowObj: Record<string, unknown> = {
-    addEventListener: (_name: string, listener: (event: { data: unknown }) => void) => {
-      listeners.push(listener);
+    addEventListener: (name: string, listener: (event: PageEvent) => void) => {
+      listeners.set(name, listener);
     },
   };
   let seen = webview.posted.length;
@@ -253,7 +254,7 @@ function connectPreload(webview: FakeWebview) {
       if (next && typeof next === "object" && "channel" in (next as Record<string, unknown>)) {
         events.push(next);
       }
-      for (const listener of listeners) listener({ data: next });
+      listeners.get("message")?.({ data: next });
     }
     return p;
   };
@@ -262,7 +263,8 @@ function connectPreload(webview: FakeWebview) {
     acquireVsCodeApi: () => ({ postMessage: (msg: unknown) => webview.receive(msg) }),
   });
   const bridge = windowObj.electronBridge as { sendMessageFromView(msg: unknown): Promise<unknown> };
-  return { bridge, events };
+  const click = (id: string) => listeners.get("click")?.({ target: { id } });
+  return { bridge, events, click };
 }
 
 interface StandInChild {
@@ -3130,23 +3132,30 @@ describe("dev containers (IE-3), behind [features] ide_dev_containers", () => {
     return { harness, view };
   };
 
-  test.each([false, true])("a missing container binary is inert until installed (tab=%s)", async (tab) => {
+  test.each([false, true])("container_panel_explains_missing_binary_and_retries (tab=%s)", async (tab) => {
     let installed: string | null = null;
     const { harness, view } = open(true, "dev-container", () => installed);
     await vi.waitFor(() => expect(registered.clipboard).toEqual([INSTALL_COMMAND]));
     expect(registered.messages).toEqual([{ message: stringsFor("fr").containerNoRagon, actions: [stringsFor("fr").copyInstallCommand] }]);
     const surface = tab ? openContainerTab() : view;
-    expect(surface.webview.html).not.toContain("preload.js");
-    expect(surface.webview.options.enableScripts).toBe(false);
+    expect(surface.webview.html).toContain(stringsFor("fr").containerNoRagon);
+    expect(surface.webview.html).toContain(INSTALL_COMMAND);
+    expect(surface.webview.html).toContain('id="ragon-container-retry"');
+    expect(surface.webview.html).not.toContain("main.js");
+
+    const { click } = connectPreload(surface.webview);
     surface.webview.receive({ ragonRequest: 1, message: { type: "work/start" } });
+    click("ragon-container-retry");
     expect(harness.children).toHaveLength(0);
     expect(harness.runs).toHaveLength(0);
+    expect(surface.webview.html).not.toContain("main.js");
 
     installed = "/usr/bin/ragon";
-    if (!tab) (registered.views[0]!.provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
-    const ready = tab ? openContainerTab() : view;
-    const { bridge } = connectPreload(ready.webview);
-    await bridge.sendMessageFromView({ type: "work/start" });
+    click("ragon-container-retry");
+    expect(surface.webview.html).toContain("main.js");
+    const { bridge } = connectPreload(surface.webview);
+    await expect(bridge.sendMessageFromView({ type: "work/start" })).resolves.toMatchObject({ started: true });
+    await expect(bridge.sendMessageFromView({ type: "work/start" })).resolves.toMatchObject({ started: false });
     expect(harness.children).toHaveLength(1);
   });
 
@@ -3290,6 +3299,30 @@ describe("IE-5: [features] ide_version_check gates work/start", () => {
     expect(harness.compatibility.mock.calls[0][0]).toBe("/opt/ragon/bin/ragon");
     expect(harness.compatibility.mock.calls[0][2]).toBe("7.8.9");
     expect(harness.children).toHaveLength(1);
+  });
+
+  test("server_exit_reconnects_through_compatibility_check", async () => {
+    const harness = gated(ON, async () => ({ level: "ok", message: null }));
+    activate(context, { ...harness.options, restart: { max: 2, delayMs: 1 } });
+    const view = openSidebarView();
+    const { bridge, events } = connectPreload(view.webview);
+    const start = () => bridge.sendMessageFromView({ type: "work/start" });
+    await expect(start()).resolves.toMatchObject({ started: true });
+
+    harness.children[0]!.exit(1);
+    await vi.waitFor(() => expect(events).toContainEqual({ channel: "work://restart", payload: null }));
+    expect(harness.children).toHaveLength(1);
+    await expect(start()).resolves.toMatchObject({ started: true });
+    expect(harness.compatibility).toHaveBeenCalledTimes(2);
+    expect(harness.children).toHaveLength(2);
+
+    harness.compatibility.mockResolvedValueOnce({ level: "refuse", message: "Update ragon." });
+    events.length = 0;
+    harness.children[1]!.exit(1);
+    await vi.waitFor(() => expect(events).toContainEqual({ channel: "work://restart", payload: null }));
+    await expect(start()).rejects.toThrow("Update ragon.");
+    expect(harness.compatibility).toHaveBeenCalledTimes(3);
+    expect(harness.children).toHaveLength(2);
   });
 
   test("on: a second start joins the probe in flight, and a stop cancels both", async () => {

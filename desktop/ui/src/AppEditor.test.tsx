@@ -109,6 +109,27 @@ it("shows Work in the opened folder, and none of the app's other places", async 
   await vi.waitFor(() => expect(host.textContent).toContain("That page is in the Ragon app."));
 });
 
+it("ide_folderless_send_keeps_work_and_draft", async () => {
+  act(() => root.unmount());
+  root = createRoot(host);
+  const bridge = window.electronBridge!;
+  const send = bridge.sendMessageFromView;
+  bridge.sendMessageFromView = async (message) => {
+    if ((message as Message).type === "work/target") return { cwd: null, thread: null };
+    return send(message);
+  };
+
+  await act(async () => root.render(<App />));
+  await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>(".composer textarea")?.disabled).toBe(false));
+  const before = messages.length;
+  await submit("Keep this Work draft");
+
+  expect(host.querySelector(".work.view-work")).not.toBeNull();
+  expect(host.textContent).toContain("Name the project folder for the new chat.");
+  expect(host.querySelector<HTMLTextAreaElement>(".composer textarea")?.value).toBe("Keep this Work draft");
+  expect(messages.slice(before).filter(({ message }) => /^(thread|turn)\/start$/.test(message?.method ?? ""))).toEqual([]);
+});
+
 it("sends the air-gap command to the extension host and shows the level it answers", async () => {
   await submit("/airgapped default on");
   await vi.waitFor(() => expect(messages).toContainEqual({ type: "work/airgapped-default", level: "on" }));

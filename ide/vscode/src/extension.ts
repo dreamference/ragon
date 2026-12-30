@@ -6,10 +6,11 @@ import * as vscode from "vscode";
 import type { Run } from "../../../desktop/electron/src/account";
 import { codexHome } from "../../../desktop/electron/src/bridge";
 import { listNodes } from "../../../desktop/electron/src/nodes";
-import type { RestartPolicy } from "../../../desktop/shared/server";
+import { restartDelay, type RestartPolicy } from "../../../desktop/shared/server";
 import { AUTH_FILE, AccountGate, isAccountMessage, watchFolder, type Watch } from "./account";
 import {
   AppServer,
+  DEFAULT_RESTART,
   findRagon,
   notInstalled,
   readAirgapped,
@@ -22,7 +23,7 @@ import {
 import { diffPathKey, DiffDocuments, DiffSession, diffSystem, type DiffSystem, nativeDiffsEnabled, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND } from "./diff";
 import { ApprovalSession, registerApprovals } from "./approvals";
 import { requirementsFault } from "../../../desktop/electron/src/ask";
-import { devContainersEnabled, offerInstall, placement } from "./container";
+import { devContainersEnabled, INSTALL_COMMAND, offerInstall, placement } from "./container";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { startContextSocket, type IpcEditorApi } from "./ipc";
 import { extensionReleaseVersion, sessionCompatibility, versionCheckEnabled } from "./session";
@@ -105,13 +106,13 @@ function statDirectory(dir: string): DirectoryIdentity | null {
 }
 
 /** Points a webview at the extension's `media/` folder and fills it with the bundle's page. */
-function fill(webview: vscode.Webview, extensionUri: vscode.Uri, enableScripts = true): void {
+function fill(webview: vscode.Webview, extensionUri: vscode.Uri, install?: { language: string | undefined; command: string }): void {
   const media = vscode.Uri.joinPath(extensionUri, MEDIA_DIR);
-  webview.options = { enableScripts, localResourceRoots: [media] };
+  webview.options = { enableScripts: true, localResourceRoots: [media] };
   const script = webview.asWebviewUri(vscode.Uri.joinPath(media, SCRIPT_FILE)).toString();
   const style = webview.asWebviewUri(vscode.Uri.joinPath(media, STYLE_FILE)).toString();
   const preload = webview.asWebviewUri(vscode.Uri.joinPath(media, PRELOAD_FILE)).toString();
-  webview.html = webviewHtml(webview.cspSource, script, style, vscode.env.language, enableScripts ? preload : undefined);
+  webview.html = webviewHtml(webview.cspSource, script, style, install?.language ?? vscode.env.language, preload, install?.command);
 }
 
 /** Attaches one panel or editor-tab window: its `AppServer`, `PolicyFilter`, `AccountGate`, and `watchAuth`. */
@@ -195,6 +196,23 @@ function attachSurface(
     diffs.approvals = approvals;
     documents?.sessions.add(diffs);
   }
+  const restartPolicy = options.restart === undefined ? DEFAULT_RESTART : options.restart;
+  let restartTimer: ReturnType<typeof setTimeout> | null = null;
+  let restartAttempts = 0;
+  let startedAt: number | null = null;
+
+  function cancelRestart(): void {
+    if (restartTimer !== null) clearTimeout(restartTimer);
+    restartTimer = null;
+  }
+
+  function stopServer(): void {
+    cancelRestart();
+    startedAt = null;
+    restartAttempts = 0;
+    server.stop();
+  }
+
   const server = new AppServer(
     {
       message: (payload) => {
@@ -216,12 +234,21 @@ function attachSurface(
         diffs?.reset();
         approvals.reset();
         post({ channel: "work://exit", payload: code });
+        if (startedAt === null || !restartPolicy) return;
+        if (Date.now() - startedAt >= (restartPolicy.stableMs ?? 30_000)) restartAttempts = 0;
+        startedAt = null;
+        if (restartAttempts >= restartPolicy.max) return;
+        // Let the panel reconnect through work/start, which finds and checks the executable again.
+        restartTimer = setTimeout(() => {
+          restartTimer = null;
+          post({ channel: "work://restart", payload: null });
+        }, restartDelay(restartPolicy, ++restartAttempts));
       },
     },
     {
       env,
       cwd: cwd ?? undefined,
-      restart: options.restart,
+      restart: null,
       filter,
       spawn: options.spawnServer,
       composePrompt: options.composePrompt,
@@ -237,7 +264,7 @@ function attachSurface(
       locale,
       run: options.run,
       env,
-      stopServer: () => server.stop(),
+      stopServer,
       refresh: () => post({ channel: ACCOUNT_UPDATED_FRAME.channel, payload: { method: "account/updated", params: {} } }),
       restart: () => post({ channel: "work://restart", payload: null }),
     },
@@ -321,6 +348,7 @@ function attachSurface(
       server.stop();
       throw new Error("the panel is closed");
     }
+    if (started.started) startedAt = Date.now();
     ensureAuthWatch();
     return started;
   }
@@ -347,6 +375,7 @@ function attachSurface(
       switch (message.type) {
         case "work/start": {
           if (disposed) throw new Error("the panel is closed");
+          cancelRestart();
           const setting = executableSetting();
           const found = locateRagon({ setting, env, platform });
           if (!found) throw new Error(notInstalled(setting, platform, locale()).message);
@@ -362,7 +391,7 @@ function attachSurface(
         case "work/stop":
           if (starting) starting.cancelled = true;
           starting = null;
-          server.stop();
+          stopServer();
           return null;
         case "work/target":
           ensureAuthWatch();
@@ -460,7 +489,7 @@ function attachSurface(
       }
       approvals.reset();
       waitingSessions.delete(approvals);
-      server.stop();
+      stopServer();
       messageSub?.dispose();
       disposeSub?.dispose();
     },
@@ -535,17 +564,40 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
     context.extension?.packageJSON?.version as string | undefined,
   );
 
+  function openSurface(surface: WebviewSurface, onDisposed: () => void): vscode.Disposable {
+    const connect = () => attachSurface(surface, context.extensionUri, options, documents, onDisposed, ownVersion, context.globalState);
+    if (!missingInContainer()) return connect();
+
+    fill(surface.webview, context.extensionUri, { language: options.locale?.() ?? vscode.env?.language, command: INSTALL_COMMAND });
+    let session: vscode.Disposable | undefined;
+    const waiting = {
+      dispose() {
+        if (session) return session.dispose();
+        detach();
+        onDisposed();
+      },
+    };
+    const close = surface.onDidDispose?.(() => waiting.dispose());
+    const retry = surface.webview.onDidReceiveMessage((message: unknown) => {
+      if (!isRecord(message) || message.type !== "container/retry" || missingInContainer()) return;
+      detach();
+      session = connect();
+    });
+    function detach(): void {
+      close?.dispose();
+      retry.dispose();
+      activeSessions.delete(waiting);
+    }
+    activeSessions.add(waiting);
+    return waiting;
+  }
+
   const provider: vscode.WebviewViewProvider = {
     resolveWebviewView(view) {
       viewSession?.dispose();
-      if (missingInContainer()) {
+      viewSession = openSurface(view, () => {
         viewSession = null;
-        fill(view.webview, context.extensionUri, false);
-        return;
-      }
-      viewSession = attachSurface(view, context.extensionUri, options, documents, () => {
-        viewSession = null;
-      }, ownVersion, context.globalState);
+      });
     },
   };
 
@@ -557,13 +609,9 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
       enableScripts: true,
       retainContextWhenHidden: true,
     });
-    if (missingInContainer()) {
-      fill(panel.webview, context.extensionUri, false);
-      return;
-    }
-    const tabSession = attachSurface(panel, context.extensionUri, options, documents, () => {
+    const tabSession = openSurface(panel, () => {
       tabSessions.delete(tabSession);
-    }, ownVersion, context.globalState);
+    });
     tabSessions.add(tabSession);
   });
 

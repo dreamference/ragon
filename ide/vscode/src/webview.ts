@@ -33,10 +33,15 @@ export function contentSecurityPolicy(cspSource: string): string {
  * @param styleUri The webview URI of `media/main.css`.
  * @param language The editor's UI language id; English when absent or not one of the 20.
  * @param preloadUri The webview URI of `media/preload.js`, the page's bridge to the extension host.
+ * @param installCommand The extension's fixed install command when the container needs Ragon.
  */
-export function webviewHtml(cspSource: string, scriptUri: string, styleUri: string, language?: string, preloadUri?: string): string {
+export function webviewHtml(cspSource: string, scriptUri: string, styleUri: string, language?: string, preloadUri?: string, installCommand?: string): string {
   const lang = languageOf(language);
   const text = stringsFor(language);
+  const preload = preloadUri ? `<script src="${preloadUri}"></script>` : "";
+  const body = installCommand
+    ? `<main class="startup"><p>${text.containerNoRagon}</p><pre>${installCommand}</pre><button id="ragon-container-retry" type="button">Try again</button></main>${preload}`
+    : `<div id="root">${text.emptyBundle}</div>${preload}<script src="${scriptUri}"></script>`;
   return [
     "<!DOCTYPE html>",
     `<html lang="${lang}"${RTL.includes(lang) ? ' dir="rtl"' : ""}>`,
@@ -46,7 +51,7 @@ export function webviewHtml(cspSource: string, scriptUri: string, styleUri: stri
     `<link rel="stylesheet" href="${styleUri}">`,
     `<title>${text.panelTitle}</title>`,
     "</head>",
-    `<body><div id="root">${text.emptyBundle}</div>${preloadUri ? `<script src="${preloadUri}"></script>` : ""}<script src="${scriptUri}"></script></body>`,
+    `<body>${body}</body>`,
     "</html>",
   ].join("\n");
 }
