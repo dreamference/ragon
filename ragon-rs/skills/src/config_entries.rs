@@ -69,21 +69,29 @@ fn open_multiline(line: &str) -> Option<&'static str> {
         .find(|quotes| value.strip_prefix(quotes).is_some_and(|rest| !rest.contains(quotes)))
 }
 
-/// The `SKILL.md` paths the user's own entries select, on or off: the launcher leaves those
-/// skills to the user.
-pub fn user_paths(text: &str) -> Vec<PathBuf> {
+/// The user-owned path selectors, in config order, without the launcher's temporary entries.
+fn user_paths(text: &str) -> Vec<(PathBuf, bool)> {
     let Ok(table) = without_managed(text).parse::<toml::Table>() else { return Vec::new() };
-    table
-        .get("skills")
-        .and_then(|skills| skills.get("config"))
-        .and_then(toml::Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| entry.get("path").and_then(toml::Value::as_str).map(PathBuf::from))
-                .collect()
+    let Some(entries) = table.get("skills").and_then(|skills| skills.get("config")).and_then(toml::Value::as_array)
+    else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let path = PathBuf::from(entry.get("path")?.as_str()?);
+            let enabled = entry.get("enabled")?.as_bool()?;
+            Some((path, enabled))
         })
-        .unwrap_or_default()
+        .collect()
+}
+
+/// Customize writes path selectors. Resolve aliases as Codex does and let the last rule win.
+pub(crate) fn user_path_choices(text: &str) -> std::collections::BTreeMap<PathBuf, bool> {
+    user_paths(text)
+        .into_iter()
+        .map(|(path, enabled)| (std::fs::canonicalize(&path).unwrap_or(path), enabled))
+        .collect()
 }
 
 /// `text` with the launcher's entries replaced by `entries` (the `SKILL.md` to switch off, and
@@ -94,8 +102,8 @@ pub fn user_paths(text: &str) -> Vec<PathBuf> {
 /// `[[skills.config]]` tables, and a `config.toml` that does not parse stops Codex at start.
 pub fn with_managed(text: &str, entries: &[(PathBuf, String)]) -> Result<String, String> {
     let base = without_managed(text);
-    let user = user_paths(&base);
-    let entries: Vec<&(PathBuf, String)> = entries.iter().filter(|(path, _)| !user.contains(path)).collect();
+    let user = user_path_choices(&base);
+    let entries: Vec<&(PathBuf, String)> = entries.iter().filter(|(path, _)| !user.contains_key(path)).collect();
     if entries.is_empty() {
         return Ok(base);
     }
@@ -190,7 +198,7 @@ mod tests {
     #[test]
     fn a_path_the_user_has_an_entry_for_is_left_to_them() {
         let user = "[[skills.config]]\npath = \"/a/SKILL.md\"\nenabled = true\n";
-        assert_eq!(user_paths(user), vec![PathBuf::from("/a/SKILL.md")]);
+        assert_eq!(user_paths(user), vec![(PathBuf::from("/a/SKILL.md"), true)]);
         let out = with_managed(user, &entries(&["/a/SKILL.md", "/b/SKILL.md"])).unwrap_or_default();
         assert_eq!(out.matches("/a/SKILL.md").count(), 1);
         assert!(out.contains("/b/SKILL.md"));
@@ -206,7 +214,7 @@ mod tests {
     #[test]
     fn a_path_with_quotes_or_backslashes_is_escaped() {
         let out = with_managed("", &entries(&["/a/we\"ird\\name/SKILL.md"])).unwrap_or_default();
-        assert_eq!(user_paths(&out.replace(MARKER, "# mine:")), vec![PathBuf::from("/a/we\"ird\\name/SKILL.md")]);
+        assert_eq!(user_paths(&out.replace(MARKER, "# mine:")), vec![(PathBuf::from("/a/we\"ird\\name/SKILL.md"), false)]);
     }
 
     #[test]
@@ -214,7 +222,7 @@ mod tests {
         let path = "/r/.agents/skills/a\nb'c\"d\\e\u{7f}/SKILL.md";
         let once = with_managed(USER, &entries(&[path])).unwrap_or_default();
         assert_eq!(once.lines().count(), USER.lines().count() + 5, "{once}");
-        assert_eq!(user_paths(&once.replace(MARKER, "# mine:")).last(), Some(&PathBuf::from(path)));
+        assert_eq!(user_paths(&once.replace(MARKER, "# mine:")).last(), Some(&(PathBuf::from(path), false)));
         assert_eq!(with_managed(&once, &entries(&[path])).as_deref(), Ok(once.as_str()));
         assert_eq!(without_managed(&once), USER);
         // What an older launcher wrote for such a path goes as well, its continuation lines too.

@@ -544,16 +544,30 @@ pub fn register(codex_home: &Path, interactive: bool) {
     let hooks = resolve::hook_registration(resolved.as_ref(), env.level, "ragon", env.hook_timeout_secs());
     let config = codex_home.join("config.toml");
     let has_hooks_json = codex_home.join("hooks.json").is_file();
-    if let Ok(exe) = std::env::current_exe() {
-        let existing = std::fs::read_to_string(&config).unwrap_or_default();
-        if let Ok(updated) = with_advisor_hooks(&existing, &config, &exe, &hooks, !has_hooks_json, cfg!(windows))
-            && updated != existing
-        {
-            let _ = crate::write_atomically(&config, updated.as_bytes());
+    let install = || -> anyhow::Result<()> {
+        let exe = std::env::current_exe()?;
+        let existing = match std::fs::read_to_string(&config) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
+        };
+        let updated = with_advisor_hooks(&existing, &config, &exe, &hooks, !has_hooks_json, cfg!(windows))?;
+        if updated != existing {
+            crate::write_atomically(&config, updated.as_bytes())?;
         }
-    }
+        Ok(())
+    };
+    let installed = install();
     if let Some(resolved) = resolved.filter(|_| interactive) {
-        crate::notice::say(&format!("advisor: {} ({} consults)", resolved.peer.name, resolve::level_name(env.level)));
+        let name = &resolved.peer.name;
+        let message = if has_hooks_json {
+            format!("advisor: {name} (consults skipped while hooks.json is present; use hooks in config.toml)")
+        } else if let Err(error) = installed {
+            format!("advisor: {name} (could not register consult hooks: {error})")
+        } else {
+            format!("advisor: {name} ({} consults)", resolve::level_name(env.level))
+        };
+        crate::notice::say(&message);
     }
 }
 
@@ -1164,6 +1178,57 @@ mod tests {
             "ragon",
             1230,
         )
+    }
+
+    #[test]
+    fn advisor_notice_reports_skipped_registration() {
+        const CHILD_HOME: &str = "RAGON_TEST_ADVISOR_NOTICE_HOME";
+        if let Some(home) = std::env::var_os(CHILD_HOME) {
+            register(Path::new(&home), true);
+            return;
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let url = "http://127.0.0.1:1";
+        let peer = "test-advisor";
+        let key = b"fixture key";
+        let peers = b"ssh-ed25519 fixture";
+        let pair = ragon_advise::setup::binding_digest(peer, url, "", b"", key, peers);
+        std::fs::write(home.join("link.key"), key).unwrap();
+        std::fs::write(home.join("link.peers"), peers).unwrap();
+        std::fs::write(home.join("link.bind"), &pair).unwrap();
+        let state = serde_json::json!({"installed": true, "peer": peer, "url": url});
+        std::fs::write(home.join("state.json"), state.to_string()).unwrap();
+
+        // Keep the test harness's isolation marker when re-running this case.
+        let start = || {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "advise::tests::advisor_notice_reports_skipped_registration", "--include-ignored", "--nocapture"])
+                .current_dir(home)
+                .env("HOME", home)
+                .env("USERPROFILE", home)
+                .env(CHILD_HOME, home)
+                .env("RAGON_ADVISOR_STATE_DIR", home)
+                .env("RAGON_ADVISOR_URL", url)
+                .env("RAGON_ADVISOR_PAIR", &pair)
+                .env("RAGON_ADVISOR_LEVEL", "auto")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stderr).unwrap()
+        };
+        let notice = start();
+        assert!(notice.contains("(auto consults)"), "{notice}");
+        let config = home.join("config.toml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(text.contains("[[hooks.PostToolUse]]") && text.contains("[[hooks.Stop]]"), "{text}");
+
+        std::fs::write(home.join("hooks.json"), "{}").unwrap();
+        let notice = start();
+        let text = std::fs::read_to_string(config).unwrap();
+        assert!(!text.contains("[[hooks.PostToolUse]]") && !text.contains("[[hooks.Stop]]"), "{text}");
+        assert!(notice.contains("hooks.json") && !notice.contains("(auto consults)"), "{notice}");
     }
 
     #[test]

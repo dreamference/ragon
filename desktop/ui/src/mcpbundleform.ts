@@ -3,14 +3,8 @@
 // `config/batchWrite` that adds the bundle's server to config.toml (`mcp_servers.<name>`) or takes it
 // out. The main process reads and unpacks the bundle (desktop/electron/src/mcpb.ts). Pure: no DOM.
 
-import type { BundleServer, BundleSetting } from "./bridge";
+import type { BundleSetting } from "./bridge";
 import type { ConfigBatchWriteParams } from "./protocol/v2/ConfigBatchWriteParams";
-import type { JsonValue } from "./protocol/serde_json/JsonValue";
-
-/** The write that adds a bundle's server, replacing any entry of that name, reloaded at once. */
-export function bundleWrite(name: string, server: BundleServer): ConfigBatchWriteParams {
-  return { edits: [{ keyPath: `mcp_servers.${name}`, value: server as unknown as JsonValue, mergeStrategy: "replace" }], filePath: null, expectedVersion: null, reloadUserConfig: true };
-}
 
 /** The write that takes a bundle's server out of config.toml. */
 export function bundleRemoval(name: string): ConfigBatchWriteParams {

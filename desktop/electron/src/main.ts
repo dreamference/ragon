@@ -1472,7 +1472,18 @@ export function createMessageHandler({
         const values = typeof message.values === "object" && message.values !== null && !Array.isArray(message.values) ? message.values : {};
         // Checked on the command installBundle fills in from the file as it reads it then, not on an earlier read.
         const fetching = (command: string) => offline(null, `this bundle's command, ${command},`);
-        const installed = await mcpb.installBundle(picked.file, home, places, { expected: picked.name, values, replace: message.replace === true, fetching });
+        const saveConfig = async ({ name, server: bundleServer }: { name: string; server: mcpb.BundleServer }) => {
+          const reply = await server.request("config/batchWrite", {
+            edits: [{ keyPath: `mcp_servers.${name}`, value: bundleServer, mergeStrategy: "replace" }],
+            filePath: null, expectedVersion: null, reloadUserConfig: true,
+          }) as { result?: unknown; error?: { message?: string } };
+          if (reply.error || reply.result === undefined) {
+            throw new Error(reply.error?.message ?? "could not save the bundle's server configuration");
+          }
+        };
+        const installed = await mcpb.installBundle(picked.file, home, places, {
+          expected: picked.name, values, replace: message.replace === true, fetching, saveConfig,
+        });
         pickedBundles.delete(String(message.token));
         return installed;
       }

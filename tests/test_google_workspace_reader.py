@@ -265,11 +265,11 @@ def test_event_flattens_dates_and_truncates_the_description():
         "attendees": [{}, {}],
         "description": "d" * (MAX_TEXT_CHARACTERS + 1),
     }
-    event = GoogleWorkspaceReader._event(account("a"), "cal", item)
+    event = GoogleWorkspaceReader._event(account("a"), "cal", item, include_description=True)
     assert event["start"] == "2020-01-01T10:00:00Z" and event["end"] == "2020-01-02"
     assert (event["calendar"], event["organiser"], event["attendees"]) == ("a|cal", "o", 2)
     assert len(event["description"]) == MAX_TEXT_CHARACTERS
-    bare = GoogleWorkspaceReader._event(account("a"), "cal", {})
+    bare = GoogleWorkspaceReader._event(account("a"), "cal", {}, include_description=True)
     assert bare["start"] == "" and bare["attendees"] == 0 and "description" not in bare
 
 
@@ -330,3 +330,20 @@ def test_calendar_event_reads_one_event_or_reports(monkeypatch):
     route(monkeypatch, lambda u, t, r: (404, {"error": "no event"}))
     assert GoogleWorkspaceReader.calendar_event([account("a")], "a|c", "e") == {"error": "no event"}
     assert "Calendar access holds" in GoogleWorkspaceReader.calendar_event([], "c", "e")["error"]
+
+
+def test_calendar_lists_are_compact_but_single_event_keeps_description(monkeypatch):
+    item = {"id": "e", "summary": "S", "description": "é" * MAX_TEXT_CHARACTERS}
+
+    def handler(url, token, raw):
+        if "/events/e" in url:
+            return 200, item
+        return 200, {"items": [item]}
+
+    route(monkeypatch, handler)
+    holders = [account("a")]
+    detail = GoogleWorkspaceReader.calendar_event(holders, "a|cal", "e")
+    assert detail["description"] == item["description"]
+    summary = GoogleWorkspaceReader.calendar_events(holders, "s", "e", calendar="a|cal")
+    assert summary["events"][0]["id"] == "e"
+    assert "description" not in summary["events"][0]

@@ -313,13 +313,36 @@ impl Plan {
                     Scope::Builtin => Source::Folder(self.builtin_folder.clone()),
                     Scope::Repository => Source::AnyRepository(agent.folder),
                 },
-                links: self
-                    .offered()
-                    .filter(|entry| entry.skill.origin == Origin::Linked(agent))
-                    .map(|entry| (link_name(&entry.skill), entry.skill.dir.clone()))
-                    .collect(),
+                links: self.links_for(agent),
             })
             .collect()
+    }
+
+    fn links_for(&self, agent: &'static Agent) -> BTreeMap<String, PathBuf> {
+        let skills: Vec<_> = self
+            .offered()
+            .filter(|entry| entry.skill.origin == Origin::Linked(agent))
+            .map(|entry| (link_name(&entry.skill), &entry.skill))
+            .collect();
+        // Keep ordinary names even when a generated name would have matched one.
+        let reserved: BTreeSet<_> = skills.iter().map(|(name, _)| name.to_lowercase()).collect();
+        let mut used = BTreeSet::new();
+        let mut links = BTreeMap::new();
+        for (mut name, skill) in skills {
+            if !used.insert(name.to_lowercase()) {
+                use sha2::{Digest, Sha256};
+                let id = format!("{:x}", Sha256::digest(skill.dir.as_os_str().as_encoded_bytes()));
+                let base = format!("{name}-{}", &id[..12]);
+                name = base.clone();
+                let mut suffix = 2;
+                while reserved.contains(&name.to_lowercase()) || !used.insert(name.to_lowercase()) {
+                    name = format!("{base}-{suffix}");
+                    suffix += 1;
+                }
+            }
+            links.insert(name, skill.dir.clone());
+        }
+        links
     }
 
     /// The `SKILL.md` files to switch off in `config.toml`, each with its reason: skills Codex
@@ -551,6 +574,8 @@ pub fn plan(machine: &Machine, settings: &Settings) -> Plan {
     }
     add(skill_dirs(&skills_root.join(".system"), CODEX_SCAN_DEPTH), Origin::Bundled);
 
+    let config = std::fs::read_to_string(machine.codex_home.join("config.toml")).unwrap_or_default();
+    let user_paths = crate::config_entries::user_path_choices(&config);
     let mut entries: Vec<Entry> = Vec::new();
     let mut seen_files: BTreeSet<PathBuf> = BTreeSet::new();
     let mut winners: BTreeMap<String, String> = BTreeMap::new();
@@ -564,7 +589,8 @@ pub fn plan(machine: &Machine, settings: &Settings) -> Plan {
         let mut notes = Vec::new();
         let status = match &skill.frontmatter {
             Err(error) => Status::Unreadable(error.clone()),
-            Ok(_) if Settings::names(&settings.disabled, &skill.name, &paths) => Status::Disabled,
+            Ok(_) if user_paths.get(&skill.skill_md) == Some(&false)
+                || Settings::names(&settings.disabled, &skill.name, &paths) => Status::Disabled,
             Ok(_) if matches!(&skill.origin, Origin::Linked(agent) if settings.sources_off.contains(agent.source())) => {
                 Status::SourceOff
             }
@@ -802,6 +828,30 @@ mod tests {
         let off = plan(&machine, &Settings { sources_off: ["claude".to_string()].into(), ..Settings::default() });
         assert!(links(&off).links.is_empty());
         assert!(sources("claude-plugins").is_empty(), "it has no switch of its own");
+    }
+
+    #[test]
+    fn customize_disabled_skill_frees_catalogue_budget() {
+        let fixture = Fixture::new("customize-budget");
+        let installed = fixture.skill(".ragon/skills/installed", "installed", "");
+        fixture.skill(".hermes/skills/linked", "linked", "");
+        let mut machine = fixture.machine();
+        let settings = Settings::default();
+        let unlimited = plan(&machine, &settings);
+        let linked_cost = unlimited.find("linked").unwrap().cost;
+        machine.context_window = Some(linked_cost as u64 * 50);
+        assert_eq!(plan(&machine, &settings).find("linked").unwrap().status, Status::OverBudget);
+
+        let skill = toml::Value::String(installed.join("SKILL.md").to_string_lossy().into_owned());
+        std::fs::write(
+            fixture.codex_home.join("config.toml"),
+            format!("[[skills.config]]\npath = {skill}\nenabled = false\n"),
+        )
+        .unwrap();
+        let planned = plan(&machine, &settings);
+        let offered: Vec<_> = planned.offered().map(|entry| entry.skill.name.as_str()).collect();
+        assert_eq!(offered, ["linked"]);
+        assert_eq!(planned.find("installed").unwrap().status, Status::Disabled);
     }
 
     #[test]

@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { mcpBundles, type BundleSummary, type InstalledBundle } from "./bridge";
-import { bundleRemoval, bundleWrite, commandLine, configuredServer, formValues, initialForm, missingSettings, sizeText, type BundleForm } from "./mcpbundleform";
+import { bundleRemoval, commandLine, configuredServer, formValues, initialForm, missingSettings, sizeText, type BundleForm } from "./mcpbundleform";
 import type { RpcClient } from "./rpc";
 
 export function McpBundles(props: { client: RpcClient; config: unknown; airgapped?: boolean; notice: (error: unknown) => void; onChanged: () => void }) {
@@ -43,14 +43,7 @@ export function McpBundles(props: { client: RpcClient; config: unknown; airgappe
     if (!picked || !summary) return;
     setBusy(true);
     try {
-      const done = await mcpBundles.install(picked.token, formValues(summary.settings, form), replacing);
-      try {
-        await client.request("config/batchWrite", bundleWrite(done.name, done.server));
-      } catch (error) {
-        // Not in config.toml, so not left on disk either (a replaced bundle keeps its new folder: its old entry points there).
-        if (!replacing) await mcpBundles.remove(done.name).catch(() => null);
-        throw error;
-      }
+      await mcpBundles.install(picked.token, formValues(summary.settings, form), replacing);
       setPicked(null);
       refresh();
       onChanged();

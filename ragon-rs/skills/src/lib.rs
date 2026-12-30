@@ -53,7 +53,7 @@ Usage: ragon skill <command>
                             at a terminal; one it calls malicious is never installed
   remove <name>             delete a skill ragon installed
   search <words>            search the public skill catalogues and ClawHub
-  enable <name>             offer a skill although it is unavailable, manual-only or shadowed
+  enable <name|path>        offer an unavailable or manual-only skill; use its path if shadowed
   disable <name>            never offer a skill
   source <agent> on|off     link, or stop linking, the skills of claude, gemini, openclaw or hermes,
                             or (repo) a trusted repository's .claude/skills and .gemini/skills
@@ -626,6 +626,29 @@ mod tests {
         assert!(remove(&machine, "pdf").is_ok());
         assert!(!fixture.home.join(".ragon/skills/pdf").exists());
         assert!(fixture.home.join(".claude/skills/pdf/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn path_override_links_both_same_source_skills() {
+        let fixture = Fixture::new("same-source-links");
+        let machine = fixture.machine();
+        // Two skills from one linked source with the same catalogue name.
+        let first = fixture.skill(".hermes/skills/first/shared", "shared", "marker: first\n");
+        let second = fixture.skill(".hermes/skills/second/shared", "shared", "marker: second\n");
+        enable(&machine, second.to_str().unwrap()).unwrap();
+        let plan = catalog::plan(&machine, &Settings::load(&machine.codex_home));
+        assert_eq!(plan.offered().filter(|entry| entry.skill.name == "shared").count(), 2);
+
+        start(&machine, false, "t1");
+        let links = std::fs::read_dir(machine.skills_root().join("from-hermes")).unwrap();
+        let mut found: Vec<_> = links
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path().join("SKILL.md")).unwrap())
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [first, second].map(|dir| std::fs::read_to_string(dir.join("SKILL.md")).unwrap())
+        );
     }
 
     #[test]

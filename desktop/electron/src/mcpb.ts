@@ -452,13 +452,21 @@ export function settingValues(settings: BundleSetting[], given: Record<string, u
   return values;
 }
 
+type Installed = { name: string; dir: string; server: BundleServer };
+const installing = new Set<string>();
+
 /**
- * Unpacks a bundle read before (`expected` is the name shown) into `$CODEX_HOME/mcpb/<name>/` and
- * returns the server config.toml gets. A bundle of that name already there is replaced only when
- * `replace` says so; the old one is removed only once the new one is in place. `fetching` is asked,
- * and throws to refuse, when the command with the settings filled in is a package runner.
+ * Installs a bundle read before (`expected` is the name shown). Keeps the old folder until the
+ * replacement and its configuration have both succeeded. `fetching` can refuse package runners.
  */
-export async function installBundle(file: string, codexHome: string, places: Places, options: { expected: string; values: Record<string, unknown>; replace: boolean; platform?: NodeJS.Platform; fetching?: (command: string) => Promise<void> }): Promise<{ name: string; dir: string; server: BundleServer }> {
+export async function installBundle(file: string, codexHome: string, places: Places, options: {
+  expected: string;
+  values: Record<string, unknown>;
+  replace: boolean;
+  platform?: NodeJS.Platform;
+  fetching?: (command: string) => Promise<void>;
+  saveConfig?: (installed: Installed) => Promise<void>;
+}): Promise<Installed> {
   const platform = options.platform ?? process.platform;
   const { archive, manifest, summary } = await readBundle(file, codexHome, places, platform);
   if (summary.name !== options.expected) throw new Error("the file changed since it was read: choose it again");
@@ -466,16 +474,21 @@ export async function installBundle(file: string, codexHome: string, places: Pla
   const values = settingValues(summary.settings, options.values);
   const root = bundlesFolder(codexHome);
   const dir = path.join(root, summary.name);
-  if (summary.installed && !options.replace) throw new Error(`a bundle named ${summary.name} is installed already: remove it first, or replace it`);
-  // The command as it will run: a setting may name the runner (`${user_config.runner}`), which the summary leaves unfilled.
-  const fetches = fetchingCommand(bundleServer(manifest, dir, places, values, platform).command);
-  if (fetches && options.fetching) await options.fetching(fetches);
-  await fs.mkdir(root, { recursive: true });
+  const lock = process.platform === "linux" ? dir : dir.toLowerCase();
+  if (installing.has(lock)) throw new Error(`a bundle named ${summary.name} is being installed already`);
+  installing.add(lock);
+
   const partial = path.join(root, `.${summary.name}.${randomUUID()}.partial`);
-  await fs.mkdir(partial);
+  let backup: string | undefined;
+  let swapped = false;
   try {
-    await unpack(file, archive, partial);
+    if (await exists(dir) && !options.replace) throw new Error(`a bundle named ${summary.name} is installed already: remove it first, or replace it`);
     const server = bundleServer(manifest, dir, places, values, platform);
+    const fetches = fetchingCommand(server.command);
+    if (fetches && options.fetching) await options.fetching(fetches);
+    await fs.mkdir(root, { recursive: true });
+    await fs.mkdir(partial);
+    await unpack(file, archive, partial);
     // A command inside the bundle must be runnable, whatever the archive kept of its mode.
     const inside = path.relative(dir, server.command);
     if (platform !== "win32" && inside && !inside.startsWith("..") && !path.isAbsolute(inside)) {
@@ -486,13 +499,26 @@ export async function installBundle(file: string, codexHome: string, places: Pla
     if (await exists(dir)) {
       const old = path.join(root, `.${summary.name}.${randomUUID()}.old`);
       await fs.rename(dir, old);
-      await fs.rename(partial, dir);
-      await fs.rm(old, { recursive: true, force: true });
-    } else await fs.rename(partial, dir);
-    return { name: summary.name, dir, server };
+      backup = old;
+    }
+    await fs.rename(partial, dir);
+    swapped = true;
+    const installed = { name: summary.name, dir, server };
+    await options.saveConfig?.(installed);
+    // Once config was saved, a backup cleanup failure must leave the new install usable.
+    if (backup) await fs.rm(backup, { recursive: true, force: true }).catch(() => null);
+    return installed;
   } catch (error) {
-    await fs.rm(partial, { recursive: true, force: true });
+    try {
+      if (swapped) await fs.rename(dir, partial);
+      if (backup) await fs.rename(backup, dir);
+    } catch (restoreError) {
+      throw new Error(`bundle installation failed and the previous folder could not be restored: ${restoreError}`, { cause: error });
+    }
     throw error;
+  } finally {
+    await fs.rm(partial, { recursive: true, force: true }).catch(() => null);
+    installing.delete(lock);
   }
 }
 
