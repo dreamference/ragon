@@ -567,13 +567,14 @@ class NightShiftRunner:
                     notes.append(f"Not run: {quiet}. Queued tasks stay for the next night.")
                     queue.clear()
                     continue
-                if started:
+                if started or reason is None:
+                    # Close an expired window on the next pass.
                     paused_for = None
                     continue
                 # Compared without its numbers: the memory reason carries a free-memory figure that
                 # changes on every poll, and noting each one put the same wait in the report eight
                 # times a minute (live run).
-                kind = cls.reason_kind(reason or "")
+                kind = cls.reason_kind(reason)
                 if kind != paused_for:
                     notes.append(
                         f"{datetime.now():%H:%M}: waiting to start the next task: {reason}."
@@ -599,7 +600,7 @@ class NightShiftRunner:
 
         Returns:
             tuple[bool, str | None, str | None]: Whether a task started, else the blocker's reason
-            or the quiet hours'.
+            or the quiet hours'. All three are false or absent when the window closes.
         """
         with contextlib.ExitStack() as stack:
             try:
@@ -609,7 +610,10 @@ class NightShiftRunner:
             lane, reason = cls._pick_lane(free, ragon_bin, active, settings)
             if lane is None:
                 return False, reason, None
-            if quiet := BackgroundQuietHours.refusal("night"):
+            quiet = BackgroundQuietHours.refusal("night")
+            if time.time() >= end_ts:
+                return False, None, None
+            if quiet:
                 return False, None, quiet
             task = queue.pop(0)
             active.append(cls._start_task(night_dir, task, lane, settings, ragon_bin, end_ts))
