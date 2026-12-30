@@ -455,13 +455,20 @@ where
             // Another run's worktree or branch: it is neither used nor removed here.
             return ctx.fail("this run's worktree or branch already exists");
         }
+        // Restart marks this record interrupted without rerunning it. Save the checkout
+        // before asking Git to create it so even a partial setup remains accounted for.
+        ctx.rec.worktree = Some(dest.to_string_lossy().into_owned());
+        ctx.rec.branch = Some(branch.clone());
+        if let Err(e) = input.store.save_run(&ctx.rec) {
+            ctx.rec.worktree = None;
+            ctx.rec.branch = None;
+            return ctx.fail(format!("cannot record the run's worktree: {e}"));
+        }
         managed = Some((dest.clone(), branch.clone()));
         if let Err(e) = worktree::add(project, &dest, &branch) {
             cleanup(&mut ctx, project, managed.as_ref());
             return ctx.fail(e);
         }
-        ctx.rec.worktree = Some(dest.to_string_lossy().into_owned());
-        ctx.rec.branch = Some(branch);
         // A project that is a folder of its repository runs in the same folder of the worktree.
         let prefix = worktree::prefix(project);
         if prefix.as_os_str().is_empty() { dest } else { dest.join(prefix) }

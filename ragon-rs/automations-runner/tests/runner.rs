@@ -1701,7 +1701,6 @@ impl Transport for KilledRunner {
 }
 
 #[test]
-#[should_panic(expected = "bug #5614: the interrupted checkout must be recorded")]
 fn interrupted_start_keeps_checkout_discoverable() {
     let fx = fixture();
     git_project(&fx.project);
