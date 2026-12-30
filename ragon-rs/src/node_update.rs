@@ -3118,6 +3118,102 @@ esac
         assert!(error.contains("lacks bin/sidecars/policy.json"), "{error}");
     }
 
+    /// A node as `install.ps1` leaves it while the engine has no weights: the archive's sidecars in the
+    /// running tree, its model in the store and the journal of that still pending.
+    fn freshly_installed(name: &str) -> NodeInstall {
+        let install = running_node(name);
+        let zip = sidecar_archive(&install.root, b"model v1");
+        let staged = ragon_node_package::archive::stage(&zip, &install.current(), &install.models()).unwrap();
+        ragon_node_package::models::apply(&install.models(), &staged.incoming).unwrap();
+        install
+    }
+
+    /// `update` with the true sidecar archive of the release. The engine zip has its checksum and is no zip, so
+    /// the update ends there at the latest, before the service is touched.
+    fn update_to_a_true_sidecar_archive(install: &NodeInstall) -> String {
+        let archive = std::fs::read(sidecar_archive(&install.root, b"model v2")).unwrap();
+        let (engine, sidecars) = (engine_asset("v0.9.11"), sidecar_asset("v0.9.11"));
+        let sums = format!(
+            "{}  {engine}\n{}  {sidecars}\n",
+            crate::update::hex_sha256(b"zip bytes"),
+            crate::update::hex_sha256(&archive)
+        );
+        let assets: std::collections::HashMap<&str, &str> =
+            [(engine.as_str(), "https://example.invalid/a"), (sidecars.as_str(), "https://example.invalid/b")].into();
+        let download = |name: String| {
+            let bytes = if name == sidecars { archive.clone() } else { b"zip bytes".to_vec() };
+            async move { anyhow::Ok(bytes) }
+        };
+        let binaries = vec![("ragon.exe".to_string(), b"new".to_vec())];
+        let result = futures::executor::block_on(update(install, "v0.9.11", &assets, &download, sums.as_bytes(), &binaries));
+        unchanged(install);
+        format!("{:#}", result.unwrap_err())
+    }
+
+    const MODELS_PENDING: &str = "sidecar models were neither kept nor rolled back";
+
+    #[test]
+    #[ignore = "bug #6455: the update refuses the journal of a fresh install"]
+    fn an_update_after_an_uncommitted_fresh_install_settles_the_model_journal() {
+        // A tree from before the archive's list was kept (0.9.11) is as stuck as a newer one.
+        for (name, listed) in [("fresh-journal", true), ("fresh-journal-unlisted", false)] {
+            let install = freshly_installed(name);
+            let store = install.models();
+            if !listed {
+                std::fs::remove_file(install.current().join(ragon_node_package::manifest::MANIFEST)).unwrap();
+            }
+            assert!(ragon_node_package::models::pending(&store));
+
+            let error = update_to_a_true_sidecar_archive(&install);
+            assert!(!error.contains(MODELS_PENDING), "{name}: {error}");
+            assert!(error.contains("zip"), "{name}: it went on to the engine zip: {error}");
+            assert!(!store.join(ragon_node_package::models::ROLLBACK).exists(), "{name}");
+            assert_eq!(std::fs::read(store.join("whisper/ggml-small.bin")).unwrap(), b"model v1", "{name}");
+
+            // The rest of the update, with an engine and a service that starts.
+            for file in ["bin/ragon.exe", "engine/ragon-serve.exe"] {
+                let path = install.staging().join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "new").unwrap();
+            }
+            let zip = sidecar_archive(&install.root, b"model v2");
+            let asset = sidecar_asset("v0.9.11");
+            let sums = format!("{}  {asset}\n", ragon_node_package::sha256_file(&zip).unwrap());
+            stage_sidecars(&install, &zip, &asset, sums.as_bytes()).unwrap();
+            let mut host = host(&install, 0, &[]);
+            host.real_models = true;
+            assert_eq!(swap(&install, &host, "v0.9.11").unwrap(), Outcome::Updated, "{name}");
+            assert_eq!(std::fs::read(store.join("whisper/ggml-small.bin")).unwrap(), b"model v2", "{name}");
+            assert!(!ragon_node_package::models::pending(&store), "{name}");
+            std::fs::remove_dir_all(install.root.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_model_journal_that_may_still_be_needed_stops_the_update() {
+        type Change = fn(&NodeInstall);
+        let journal = |install: &NodeInstall| install.models().join(".rollback/journal.json");
+        let cases: [(&str, Change); 7] = [
+            ("replaced", |i| std::fs::write(i.models().join(".rollback/journal.json"), r#"{"replaced":["whisper/ggml-small.bin"],"added":[]}"#).unwrap()),
+            ("kept-model", |i| std::fs::write(i.models().join(".rollback/old.bin"), "old").unwrap()),
+            ("torn", |i| std::fs::write(i.models().join(".rollback/journal.json"), r#"{"replaced":[],"#).unwrap()),
+            // The version before the interrupted update, and the one that a rollback could not finish with.
+            ("previous", |i| std::fs::create_dir(i.previous()).unwrap()),
+            ("failed", |i| std::fs::create_dir(i.root.join("failed")).unwrap()),
+            ("lost-program", |i| std::fs::remove_file(i.current().join("bin/voice/ragon-voice.exe")).unwrap()),
+            ("lost-descriptor", |i| std::fs::remove_dir_all(i.current().join("bin/sidecars")).unwrap()),
+        ];
+        for (name, change) in cases {
+            let install = freshly_installed(&format!("needed-journal-{name}"));
+            change(&install);
+            let before = std::fs::read(journal(&install)).unwrap();
+            let error = update_to_a_true_sidecar_archive(&install);
+            assert!(error.contains(MODELS_PENDING), "{name}: {error}");
+            assert_eq!(std::fs::read(journal(&install)).unwrap(), before, "{name}");
+            std::fs::remove_dir_all(install.root.parent().unwrap()).unwrap();
+        }
+    }
+
     /// The supervisor's state file, scripted: one snapshot per read (the last repeats).
     struct Supervisor {
         snapshots: RefCell<Vec<String>>,
