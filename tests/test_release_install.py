@@ -1303,7 +1303,8 @@ def test_desktop_install_defers_while_app_is_running(tmp_path, release_server, m
     child = None
     if running != "closed":
         active.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(shutil.which("sleep"), active)
+        shutil.copyfile(shutil.which("sleep") or "/bin/sleep", active)
+        active.chmod(0o755)
         child = subprocess.Popen([str(active), "90"])
     if mac and sys.platform != "darwin":
         # Stand in for proc_pidpath when running the Darwin install fixture on Linux.
