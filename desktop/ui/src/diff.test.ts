@@ -33,6 +33,24 @@ index 0000000..ce01362
 `;
 
 describe("the diff reader", () => {
+  it.fails.each([
+    `index 1111111..2222222 160000
+--- a/lib
++++ b/lib
+@@ -1 +1 @@
+-Subproject commit 1111111
++Subproject commit 2222222`,
+    `new file mode 100644
+--- /dev/null
++++ b/lib
+@@ -0,0 +1 @@
++(not shown: not a regular file)`,
+  ])("shows repository placeholders without an editable hunk (#5927)", (diff) => {
+    const [file] = parseDiff(`diff --git a/lib b/lib\n${diff}\n`);
+    expect(file.hunks).toHaveLength(1);
+    expect(editable(file, 0)).toBe(false);
+  });
+
   it("reads git's diff: files, their status, hunks and both line numbers", () => {
     const files = parseDiff(GIT);
     expect(files.map((file) => [file.path, file.status, file.added, file.removed, file.hunks.length])).toEqual([
