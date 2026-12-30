@@ -79,6 +79,16 @@ fn process_home(is_windows: bool) -> Option<PathBuf> {
     }
 }
 
+/// Whether `dir` holds a `name` that may serve Admin mode. On Windows the `ragon-admin.exe` with an
+/// `advisor-runtime` beside it is the Advisor's (scripts/package_windows_advisor.py): its Python runner
+/// is made for Linux nodes, so it serves the command line only.
+fn admin_program_in(dir: &Path, name: &str, is_windows: bool) -> Option<PathBuf> {
+    if is_windows && name == "ragon-admin.exe" && dir.join("advisor-runtime").is_dir() {
+        return None;
+    }
+    Some(dir.join(name)).filter(|candidate| candidate.is_file())
+}
+
 /// The `ragon-admin` to run. One that the user named is that file or an error with its name: another
 /// installation never stands in for it.
 pub(super) fn resolve_admin_executable_for(
@@ -127,8 +137,7 @@ pub(super) fn resolve_admin_executable_for(
     }
     for dir in &dirs {
         for name in names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
+            if let Some(candidate) = admin_program_in(dir, name, is_windows) {
                 return Ok(candidate);
             }
         }
@@ -147,8 +156,7 @@ pub(super) fn resolve_admin_executable_for(
         // An entry that names no full folder is read in the working folder, which may be a project.
         for dir in path_dirs.into_iter().filter(|dir| ragon_safegit::programs::is_full(dir) || (is_windows && !cfg!(windows))) {
             for name in names {
-                let candidate = dir.join(name);
-                if candidate.is_file() {
+                if let Some(candidate) = admin_program_in(&dir, name, is_windows) {
                     return Ok(candidate);
                 }
             }
