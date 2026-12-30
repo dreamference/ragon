@@ -60,6 +60,17 @@ describe("the keymap", () => {
     for (const id of ids) expect(() => keyAction(id)).not.toThrow();
   });
 
+  it.fails("#5774 matches layout-produced punctuation without shadowing shifted bindings", () => {
+    const controlShift = { ctrlKey: true, shiftKey: true };
+    expect(matches(key("[", controlShift), keyAction("previousChat"))).toBe(true);
+    expect(matches(key("[", controlShift), keyAction("back"))).toBe(false);
+    expect(matches(key("{", controlShift), keyAction("previousChat"))).toBe(true);
+    expect(matches(key("{", controlShift), keyAction("back"))).toBe(false);
+    const altGraph = { ...key("[", { ctrlKey: true, altKey: true }), getModifierState: (name: string) => name === "AltGraph" };
+    expect(matches(altGraph, keyAction("back"))).toBe(false);
+    expect(matches(key("/", controlShift), keyAction("shortcuts"))).toBe(true);
+  });
+
   it("matches events to bindings, modifiers exactly", () => {
     expect(parseChord("Ctrl+Alt+Shift+O")).toEqual({ ctrl: true, shift: true, alt: true, meta: false, key: "O" });
     expect(matches(key("M", { ctrlKey: true, shiftKey: true }), keyAction("modelPicker"))).toBe(true);
