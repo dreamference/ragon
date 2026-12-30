@@ -3268,7 +3268,6 @@ async fn stop_after_new_still_stops_the_running_turn() {
 
 /// The link is down when a turn passes its bound: the interrupt is sent again, once it can be.
 #[tokio::test]
-#[ignore = "bug #6133"]
 async fn a_limit_interrupt_that_failed_is_sent_again() {
     let inner = default_script();
     let failed = Arc::new(Mutex::new(false));

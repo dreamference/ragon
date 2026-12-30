@@ -414,6 +414,9 @@ struct Turn {
     place_told: bool,
     /// Why the bridge interrupted it, when it did.
     limit_reason: Option<String>,
+    /// Set when a bound's interrupt could not be sent; `interrupted_at` is when it was last tried.
+    interrupt_failed: Arc<AtomicBool>,
+    interrupted_at: Instant,
     /// The chat stopped it, so an end that reads as interrupted is its end.
     stopped: bool,
     /// A group stop requested before this turn has an id.
@@ -591,6 +594,8 @@ impl Turn {
             place: None,
             place_told: false,
             limit_reason: None,
+            interrupt_failed: Arc::default(),
+            interrupted_at: Instant::now(),
             stopped: false,
             stop_pending: false,
             recheck: None,
@@ -3907,11 +3912,17 @@ impl Hub {
         let mut actions = Vec::new();
         for (thread, turn) in self.turns.iter_mut() {
             let Some(turn_id) = turn.id.clone() else { continue };
+            // A link that was down then: the bound holds once the interrupt gets through.
+            if turn.interrupted_at.elapsed() >= self.config.recheck_interval && turn.interrupt_failed.swap(false, Ordering::SeqCst) {
+                turn.interrupted_at = Instant::now();
+                actions.push((turn.chat.clone(), turn.to.clone(), thread.clone(), turn_id.clone(), None, None));
+            }
             let limits = Limits { answer_ms: adapter_answer_ms(&self.config, adapter_of(&turn.chat), limits.answer_ms), ..limits };
             match turn.watch.check(now, &limits) {
                 Some(Verdict::Steer(text)) => actions.push((turn.chat.clone(), turn.to.clone(), thread.clone(), turn_id, Some(text), None)),
                 Some(Verdict::Interrupt(reason)) => {
                     turn.limit_reason = Some(reason.clone());
+                    turn.interrupted_at = Instant::now();
                     let notice = (!turn.watch.final_turn && !turn.withheld).then(|| limits::interrupted_notice(&reason));
                     actions.push((turn.chat.clone(), turn.to.clone(), thread.clone(), turn_id, None, notice));
                 }
@@ -3930,8 +3941,11 @@ impl Hub {
                     if let Some(line) = notice {
                         self.notice(&to, line);
                     }
+                    let Some(failed) = self.turns.get(&thread).map(|turn| turn.interrupt_failed.clone()) else { continue };
                     tokio::spawn(async move {
-                        let _ = agent.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn_id })).await;
+                        if agent.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn_id })).await.is_err() {
+                            failed.store(true, Ordering::SeqCst);
+                        }
                     });
                 }
             }
@@ -5170,6 +5184,8 @@ mod tests {
             place: None,
             place_told: false,
             limit_reason: None,
+            interrupt_failed: Arc::default(),
+            interrupted_at: Instant::now(),
             stopped: false,
             stop_pending: false,
             recheck: None,
