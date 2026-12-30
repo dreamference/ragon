@@ -907,6 +907,7 @@ const cases = {
   "git/discard": (f) => {
     const restore = ["restore", "--worktree", "--", document];
     const { commands } = stubGit(f, [
+      [["ls-files", "-z"], `${document}\0`],
       [gitStatusArgs, gitStatus + `1 .M N... 100644 100644 100644 ${sha} ${sha} ${document}\0`],
       [["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U3", "--full-index", "--", document], patch],
       [restore, ""],
