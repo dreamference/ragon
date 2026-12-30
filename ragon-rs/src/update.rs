@@ -1265,6 +1265,16 @@ fn installed_release_from(
     .with_context(|| format!("the release {version} could not be compared with what is installed"))
 }
 
+pub(crate) const RELEASE_METADATA_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Bound time without incoming data, while allowing large release assets to keep transferring.
+pub(crate) fn release_client(version: &str) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .user_agent(format!("ragon/{version}"))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(15))
+}
+
 async fn fetch_installed_release(
     source: &ReleaseSource,
     installed: &Installed,
@@ -1276,9 +1286,7 @@ async fn fetch_installed_release(
         .filter(|repo| !repo.is_empty())
         .unwrap_or_else(|| RELEASE_REPO.to_string());
     let token = if source.install_dir.is_none() { github_token(&repo) } else { None };
-    let mut client = reqwest::Client::builder()
-        .user_agent(format!("ragon/{version}"))
-        .connect_timeout(Duration::from_secs(15));
+    let mut client = release_client(version);
     if source.install_dir.is_some() {
         client = client.no_proxy().timeout(Duration::from_secs(15));
     }
@@ -1292,7 +1300,11 @@ async fn fetch_installed_release(
     };
     // By its tag: a release candidate is never the latest, and may be installed all the same.
     let url = format!("{}repos/{repo}/releases/tags/v{version}", source.api);
-    let response = get(&url, "application/vnd.github+json").send().await.context("could not reach GitHub")?;
+    let response = get(&url, "application/vnd.github+json")
+        .timeout(RELEASE_METADATA_TIMEOUT)
+        .send()
+        .await
+        .context("could not reach GitHub; check the connection and retry")?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         bail!("no published release v{version} found in {repo}");
     }
@@ -1520,9 +1532,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     } else {
         None
     };
-    let mut client = reqwest::Client::builder()
-        .user_agent(format!("ragon/{}", RAGON_VERSION.unwrap_or("source")))
-        .connect_timeout(Duration::from_secs(15));
+    let mut client = release_client(RAGON_VERSION.unwrap_or("source"));
     if source.install_dir.is_some() {
         client = client.no_proxy().timeout(Duration::from_secs(15));
     }
@@ -1537,6 +1547,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         &latest_url,
         client
             .get(&latest_url)
+            .timeout(RELEASE_METADATA_TIMEOUT)
             .header("Accept", "application/vnd.github+json"),
     )
     .send()
@@ -2792,10 +2803,7 @@ async fn fetch_and_install_missing_sibling(
         .filter(|repo| !repo.is_empty())
         .unwrap_or_else(|| RELEASE_REPO.to_string());
     let token = github_token(&repo);
-    let client = reqwest::Client::builder()
-        .user_agent(format!("ragon/{current_version}"))
-        .connect_timeout(Duration::from_secs(15))
-        .build()?;
+    let client = release_client(current_version).build()?;
     let authorized = |url: &str, request: reqwest::RequestBuilder| match &token {
         Some(token) if sends_token(url) => request.bearer_auth(token),
         _ => request,
@@ -2807,6 +2815,7 @@ async fn fetch_and_install_missing_sibling(
         &latest_url,
         client
             .get(&latest_url)
+            .timeout(RELEASE_METADATA_TIMEOUT)
             .header("Accept", "application/vnd.github+json"),
     )
     .send()
@@ -2823,6 +2832,7 @@ async fn fetch_and_install_missing_sibling(
                 &tag_url,
                 client
                     .get(&tag_url)
+                    .timeout(RELEASE_METADATA_TIMEOUT)
                     .header("Accept", "application/vnd.github+json"),
             )
             .send()
@@ -2838,6 +2848,7 @@ async fn fetch_and_install_missing_sibling(
             &tag_url,
             client
                 .get(&tag_url)
+                .timeout(RELEASE_METADATA_TIMEOUT)
                 .header("Accept", "application/vnd.github+json"),
         )
         .send()
@@ -3221,7 +3232,6 @@ pub fn sweep_old_in(dir: &Path) {
 #[cfg(test)]
 pub(crate) mod tests {
     #[tokio::test]
-    #[ignore = "bug #5765"]
     async fn online_release_requests_time_out_on_stalled_headers_and_body() {
         use super::{Installed, ReleaseSource, asset_names, fetch_installed_release, target};
         use std::{net::Ipv4Addr, time::Duration};

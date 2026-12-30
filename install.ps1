@@ -1912,6 +1912,29 @@ $DownloadHeaders = @{ "Accept" = "application/octet-stream"; "User-Agent" = "rag
 
 # The token goes only to the API root, never to a download URL the release names: a release that was
 # tampered with, or an old repository name taken over, would otherwise collect it (as in install.sh).
+# Older web cmdlets can time out before headers but leave a stalled body open.
+function Read-LegacyRelease([uri]$Uri, [hashtable]$Headers, [string]$Path) {
+    $Request = [Net.HttpWebRequest][Net.WebRequest]::Create($Uri)
+    $Request.Timeout = 30000
+    $Request.ReadWriteTimeout = 60000
+    $Request.Accept = $Headers["Accept"]
+    $Request.UserAgent = $Headers["User-Agent"]
+    $Request.AutomaticDecompression = [Net.DecompressionMethods]"GZip, Deflate"
+    foreach ($Key in $Headers.Keys) {
+        if ($Key -notin @("Accept", "User-Agent")) { $Request.Headers[$Key] = $Headers[$Key] }
+    }
+    $Response = $Request.GetResponse()
+    try {
+        $Stream = $Response.GetResponseStream()
+        if ($Path) {
+            $File = [IO.File]::Create($Path)
+            try { $Stream.CopyTo($File) } finally { $File.Dispose() }
+        } else {
+            $Reader = [IO.StreamReader]::new($Stream)
+            try { $Reader.ReadToEnd() | ConvertFrom-Json } finally { $Reader.Dispose() }
+        }
+    } finally { $Response.Dispose() }
+}
 function Get-Asset([string]$Name, [switch]$Quiet) {
     $Path = Join-Path $Work $Name
     if ($Source) {
@@ -1924,7 +1947,11 @@ function Get-Asset([string]$Name, [switch]$Quiet) {
     if ($Token -and $Assets[$Name].StartsWith("$Api/", [StringComparison]::Ordinal)) {
         $Sent["Authorization"] = "Bearer $Token"
     }
-    Invoke-WebRequest -Uri $Assets[$Name] -Headers $Sent -OutFile $Path -UseBasicParsing
+    if ($PSVersionTable.PSVersion -ge [version]::new(7, 4)) {
+        Invoke-WebRequest -Uri $Assets[$Name] -Headers $Sent -OutFile $Path -UseBasicParsing -ConnectionTimeoutSeconds 30 -OperationTimeoutSeconds 60
+    } else {
+        Read-LegacyRelease -Uri $Assets[$Name] -Headers $Sent -Path $Path
+    }
     return $Path
 }
 
@@ -1969,10 +1996,21 @@ try {
         } else {
         $ReleaseUrl = if ($Version) { "$Api/repos/$Repo/releases/tags/v$($Version.TrimStart('v'))" } else { "$Api/repos/$Repo/releases/latest" }
         try {
-            $Release = Invoke-RestMethod -Uri $ReleaseUrl -Headers $Headers -UseBasicParsing
+            if ($PSVersionTable.PSVersion -ge [version]::new(7, 4)) {
+                $Release = Invoke-RestMethod -Uri $ReleaseUrl -Headers $Headers -UseBasicParsing -ConnectionTimeoutSeconds 30 -OperationTimeoutSeconds 60
+            } else {
+                $Release = Read-LegacyRelease -Uri $ReleaseUrl -Headers $Headers
+            }
         } catch {
-            $Status = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
-            if (($Status -eq 403 -or $Status -eq 429) -and "$($_.ErrorDetails.Message) $($_.Exception.Message)" -match "rate limit") {
+            $Response = $_.Exception.Response
+            if (-not $Response) { $Response = $_.Exception.InnerException.Response }
+            $Status = if ($Response) { [int]$Response.StatusCode } else { 0 }
+            $RateLimited = $Status -eq 429 -or ($Status -eq 403 -and (
+                "$($_.ErrorDetails.Message) $($_.Exception.Message)" -match "rate limit" -or
+                ($Response -is [Net.HttpWebResponse] -and $Response.Headers["X-RateLimit-Remaining"] -eq "0")
+            ))
+            if ($Response -is [Net.HttpWebResponse]) { $Response.Dispose() }
+            if ($RateLimited) {
                 Fail "GitHub's API rate limit is used up for this network ($ReleaseUrl). Wait a while, or set GH_TOKEN to any GitHub token and run this again."
             }
             Fail "could not read $ReleaseUrl ($($_.Exception.Message)). Drafts and pre-releases are not offered; a private fork needs GH_TOKEN."
