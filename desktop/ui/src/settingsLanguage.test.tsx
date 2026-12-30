@@ -13,7 +13,7 @@ import { desktopMessages } from "./i18n/desktopMessages";
 import { settingsEnglish } from "./i18n/settingsMessages";
 import { DEFAULT_PREFS, READABLE_FONT } from "./prefs";
 import { SettingsDialog, settingsNavigation, type SettingsPage, type SettingsProps } from "./SettingsDialog";
-import { AvatarMenu } from "./SidebarParts";
+import { AvatarMenu, SearchPalette } from "./SidebarParts";
 
 const { calls } = vi.hoisted(() => ({ calls: { remote: null as null | ((event: unknown) => void) } }));
 vi.mock("./bridge", async (original) => {
@@ -266,6 +266,33 @@ describe("Settings in the chosen language", () => {
     expect(find(desktopMessages.pt.pageArchived)).toEqual(["archived"]);
     expect(find("auto-delete")).toEqual(["worktrees"]);
   });
+});
+
+it.fails("finds Appearance by the displayed language control (bug #5785)", async () => {
+  await loadAdminLocale("de");
+  const find = (query: string) => settingsNavigation(query, true, "de").flatMap(({ pages }) => pages.map(({ id }) => id));
+  expect(find("auto-delete")).toEqual(["worktrees"]);
+  expect(find("Sprache")).toContain("appearance");
+});
+
+it.fails("opens Settings from a translated chat palette query (bug #5785)", async () => {
+  await loadAdminLocale("de");
+  const open = vi.fn();
+  const onQuery = vi.fn();
+  await show("de", <SearchPalette chats={[]} found={[]} actions={[]} onQuery={onQuery} onOpenChat={vi.fn()} onSettings={open} onClose={vi.fn()} />);
+  const input = host.querySelector<HTMLInputElement>(".palette-field input")!;
+  const search = (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await search("Settings");
+  expect(host.querySelector(".palette-option")).not.toBeNull();
+  await search("Einstellungen");
+  expect(onQuery).toHaveBeenLastCalledWith("Einstellungen");
+  const result = host.querySelector<HTMLButtonElement>(".palette-option");
+  expect(result?.textContent).toBe("Einstellungen");
+  await act(async () => result!.click());
+  expect(open).toHaveBeenCalledOnce();
 });
 
 it("the avatar menu speaks the chosen language, and keeps its own English", async () => {
