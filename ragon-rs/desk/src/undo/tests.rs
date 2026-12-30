@@ -1278,6 +1278,40 @@ fn empty_initial_folder_restores_to_empty_and_leaf_symlinks_are_not_task_drafts(
 }
 
 #[test]
+#[ignore = "bug #6175: a retry undoes the interrupted restore instead of finishing it"]
+fn an_undo_cut_off_during_restore_is_finished_by_the_next_one() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let first = fx.folder.join("a.txt");
+    let last = fx.folder.join("z.txt");
+    fs::write(&first, b"old first").unwrap();
+    fs::write(&last, b"old last").unwrap();
+    let target = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot;
+    fs::write(&first, b"new first").unwrap();
+    fs::write(&last, b"new last").unwrap();
+
+    // Make the last blob unreadable while retaining its tree entry.
+    let entries = read_snapshot(store.store_dir(), &target).unwrap();
+    let oid = &entries[&git_store::RelPath::from_bytes(b"z.txt").unwrap()].oid;
+    let blob = store.store_dir().join("objects").join(&oid[..2]).join(&oid[2..]);
+    let hidden = fx.user_home.join("temporarily-unavailable-blob");
+    fs::rename(&blob, &hidden).unwrap();
+    assert!(matches!(store.undo_at(UndoTarget::Latest, 2), Err(UndoError::Git(_))));
+    assert_eq!(fs::read(&first).unwrap(), b"old first");
+    assert_eq!(fs::read(&last).unwrap(), b"new last");
+    fs::rename(hidden, blob).unwrap();
+
+    let reopened = fx.store();
+    let outcome = reopened.undo_at(UndoTarget::Latest, 3).unwrap();
+    assert_eq!(outcome.restored.id, target.id);
+    assert_eq!(fs::read(&first).unwrap(), b"old first");
+    assert_eq!(fs::read(&last).unwrap(), b"old last");
+    reopened.undo_at(UndoTarget::Latest, 4).unwrap();
+    assert_eq!(fs::read(first).unwrap(), b"new first");
+    assert_eq!(fs::read(last).unwrap(), b"new last");
+}
+
+#[test]
 fn undo_when_present_state_exceeds_store_cap_leaves_folder_untouched() {
     let fx = Fixture::new();
     let capped_limits = Limits {
