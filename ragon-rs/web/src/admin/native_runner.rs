@@ -3657,26 +3657,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    #[test]
-    fn native_backup_mutations_refuse_without_writing() {
+    fn assert_backup_refused(action: &str, inputs: Value) {
         let home = tempfile::tempdir().unwrap();
         let destination = home.path().join("ragon-backups");
         std::fs::create_dir(&destination).unwrap();
-        for (action, inputs) in [
-            ("backup.now", json!({})),
-            ("backup.set", json!({"every": "day", "at": "02:30"})),
-            ("backup.destination", json!({"destination": destination, "passphrase": "test passphrase"})),
-            ("backup.restore", json!({"backup": "backup-1.tar.gz"})),
-        ] {
-            let answer = run_one(home.path(), &json!({"action": action, "inputs": inputs}));
-            assert_eq!(answer["greyed"], true, "{action}: {answer}");
-            assert_eq!(answer["ok"], false);
-            assert_eq!(answer["reason"], "Backups from this page require a Linux node in this version.");
-            assert!(!state_dir(home.path()).join("backups/state.json").exists());
-            assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 0);
-            let status = run_one(home.path(), &json!({"action": "backup.status"}));
-            assert!(status["fields"]["last"].is_null());
+        let inputs = if action == "backup.destination" {
+            json!({"destination": destination, "passphrase": "test passphrase"})
+        } else {
+            inputs
+        };
+        let answer = run_one(home.path(), &json!({"action": action, "inputs": inputs}));
+        assert_eq!(answer["greyed"], true, "{action}: {answer}");
+        assert_eq!(answer["ok"], false);
+        assert_eq!(answer["reason"], "Backups from this page require a Linux node in this version.");
+        assert!(!state_dir(home.path()).join("backups/state.json").exists());
+        assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 0);
+        let status = run_one(home.path(), &json!({"action": "backup.status"}));
+        assert!(status["fields"]["last"].is_null());
+        for platform in ["darwin", "win32"] {
+            let availability = run_one(home.path(), &json!({"op": "availability", "platform": platform}));
+            let row = &availability["fields"]["actions"][action];
+            assert_ne!(row["state"], "ready");
+            assert_eq!(row["reason"], answer["reason"]);
         }
+    }
+
+    #[test]
+    fn native_backup_now_refuses() {
+        assert_backup_refused("backup.now", json!({}));
+    }
+
+    #[test]
+    fn native_backup_schedule_refuses() {
+        assert_backup_refused("backup.set", json!({"every": "day", "at": "02:30"}));
+    }
+
+    #[test]
+    fn native_backup_destination_refuses() {
+        assert_backup_refused("backup.destination", json!({}));
+    }
+
+    #[test]
+    fn native_backup_restore_refuses() {
+        assert_backup_refused("backup.restore", json!({"backup": "backup-1.tar.gz"}));
     }
 
     #[test]
