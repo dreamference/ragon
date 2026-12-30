@@ -3633,7 +3633,9 @@ mod tests {
     }
 
     /// NetBird's client, which keeps the management server it is connected to in the file `to`: `up`
-    /// on a connected one says "Already connected", exits 0 and changes nothing.
+    /// on a connected one says "Already connected", exits 0 and changes nothing; `down` on one that
+    /// is not up fails. A file in `root` makes a fault: `mute` (no status), `stuck` (`down` fails),
+    /// `deaf` (`down` exits 0 and changes nothing), `trying` (up, its management out of reach).
     #[cfg(unix)]
     fn fake_netbird(root: &Path, connected_to: &str) -> String {
         use std::os::unix::fs::PermissionsExt;
@@ -3643,9 +3645,10 @@ mod tests {
 cd '{}' || exit 1
 echo "$*" >> calls
 case "$1" in
-status) if [ -s to ]; then c=true; else c=false; fi
-    printf '{{"peers": {{"total": 1, "connected": 0}}, "management": {{"url": "%s", "connected": %s, "error": ""}}}}\n' "$(cat to)" "$c";;
-down) : > to;;
+status) if [ -e mute ]; then echo "failed to connect to the daemon" >&2; exit 1; fi
+    if [ -e trying ] && [ -s to ]; then c=false; s=Connecting; elif [ -s to ]; then c=true; s=Connected; else c=false; s=Idle; fi
+    printf '{{"daemonStatus": "%s", "management": {{"url": "%s", "connected": %s, "error": ""}}}}\n' "$s" "$(cat to)" "$c";;
+down) if [ -e stuck ] || [ ! -s to ]; then echo "service is not up" >&2; exit 1; fi; [ -e deaf ] || : > to;;
 up) if [ -s to ]; then echo "Already connected"; elif [ ! -e dead ]; then printf %s "$3" > to; fi;;
 esac
 "#,
@@ -3710,6 +3713,78 @@ esac
         let why = outcome.unwrap_err();
         assert!(why.contains("did not connect to https://relay.example.org:443") && why.contains("no network"), "{why}");
         assert_eq!(record, None);
+    }
+
+    const THIS_NODE: &str = "https://relay.example.org:443";
+
+    fn calls(root: &Path) -> String {
+        std::fs::read_to_string(root.join("calls")).unwrap_or_default()
+    }
+
+    /// The old connection to this same node stays up: `netbird up` would say "Already connected",
+    /// and the status after it would name the right management.
+    #[cfg(unix)]
+    #[test]
+    fn a_rejoin_whose_old_connection_does_not_end_is_not_enrolled() {
+        for fault in ["stuck", "deaf"] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join(fault), "").unwrap();
+            let (outcome, record) = join_with(root.path(), THIS_NODE);
+            let why = outcome.expect_err("the new key was never used");
+            assert!(why.contains("netbird down"), "{fault}: {why}");
+            assert_eq!(record, None, "{fault}: node.json is not written");
+            assert!(calls(root.path()).contains("down") && !calls(root.path()).contains("up "), "{fault}: the key is not spent");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_client_whose_status_cannot_be_read_is_not_disconnected() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("mute"), "").unwrap();
+        let other = "https://vpn.example.net:443";
+        let (outcome, record) = join_with(root.path(), other);
+        let why = outcome.expect_err("nobody knows what this client is connected to");
+        assert!(why.contains("netbird status"), "{why}");
+        assert_eq!(record, None);
+        assert!(!calls(root.path()).contains("down") && !calls(root.path()).contains("up "), "{}", calls(root.path()));
+    }
+
+    /// Up for another network whose management does not answer now: still its owner's connection.
+    #[cfg(unix)]
+    #[test]
+    fn a_client_that_is_connecting_to_another_network_is_left_alone() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("trying"), "").unwrap();
+        let other = "https://vpn.example.net:443";
+        let (outcome, record) = join_with(root.path(), other);
+        assert!(outcome.expect_err("another network's client").contains(other));
+        assert_eq!(record, None);
+        assert!(!calls(root.path()).contains("down"), "{}", calls(root.path()));
+    }
+
+    /// NetBird is one per computer: a second join (another process, home or user) waits for the first.
+    #[cfg(unix)]
+    #[test]
+    fn a_join_waits_for_another_join_on_this_computer() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().to_path_buf();
+        std::fs::create_dir_all(state.join("ca")).unwrap();
+        std::fs::write(state.join("ca/ca.crt"), "another CA").unwrap();
+        let other_join = std::fs::File::open("/tmp").unwrap();
+        other_join.lock().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let joining = std::thread::spawn(move || {
+            // Stops at its first check, before anything on this computer is asked or changed.
+            let bundle = parse_bundle(&bundle_text(), NODE_ID, false).unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let _ = sender.send(runtime.block_on(join_network_as(&state, &bundle, &reqwest::Client::new(), Some("node"))));
+        });
+        assert!(receiver.recv_timeout(Duration::from_secs(1)).is_err(), "it went on beside the other join");
+        other_join.unlock().unwrap();
+        let outcome = receiver.recv_timeout(Duration::from_secs(30)).expect("it goes on once the other join is over");
+        assert!(outcome.unwrap_err().contains("The remote CA changed"));
+        joining.join().unwrap();
     }
 
     // -- the primary's CA in the system store (A11): a temporary root and a fake update command,
