@@ -87,7 +87,6 @@ def test_the_user_page_says_where_the_advisor_runs_and_that_windows_comes_later(
             assert "advisor_windows_pair" not in path.read_text(encoding="utf-8"), path
     page = (REPO / "docs" / "terminal" / "advisor.md").read_text(encoding="utf-8")
     assert "| Two DGX Spark |" in page
-    assert "| Three Macs | Preview: see [Advisor on three Macs](advisor-three-macs.md). |" in page
     assert "| Windows | Not yet. The advisor for Windows comes in Ragon 0.9.13." in page
     assert "Windows" not in page.replace(
         "| Windows | Not yet. The advisor for Windows", ""
@@ -125,21 +124,22 @@ def test_the_windows_pair_is_described_as_it_is() -> None:
     assert "ENDS_WITHIN: Duration = Duration::from_secs(10)" in stage and "waits 10 seconds" in dev
 
 
-def test_the_page_on_three_macs_promises_nothing_and_quotes_the_product() -> None:
-    """The preview is off by default, has no figure for speed or memory, and its words are the product's."""
-    page = (REPO / "docs" / "terminal" / "advisor-three-macs.md").read_text(encoding="utf-8")
-    hook = (REPO / "ragon-rs" / "advise" / "src" / "hook.rs").read_text(encoding="utf-8")
-    service = (REPO / "dreamference" / "advisor" / "service.py").read_text(encoding="utf-8")
-
-    assert page.startswith("# Advisor on three Macs (preview)\n")
-    assert "This release cannot set it up yet" in page and "off unless you switch it on" in page
-    assert "[features]\nadvisor_mac_chain = true" in page
-    assert "Speed: measured later" in page and "Memory for each stage: measured later" in page
-    assert not re.search(r"\d\s*(?:GB|GiB|tokens|seconds|minutes)", page)
-    lost = "The advisor did not answer, so this session goes on without advice."
-    assert lost in page and lost in hook
-    assert "stays an ordinary node" in page and "stays an ordinary node" in service
-    assert "not answering" in page and "set up differently; run its setup again" in service
+def test_nothing_a_user_reads_names_the_advisor_on_three_macs() -> None:
+    """The advisor on three Macs is not in 0.9.12; the developer pages keep their section."""
+    named = re.compile(r"three[ -]+macs?|advisor[-_]three|advisor_mac_chain", re.IGNORECASE)
+    pages = [
+        path
+        for path in (REPO / "docs").rglob("*.md")
+        if "dev" not in path.relative_to(REPO / "docs").parts
+    ]
+    pages += [REPO / "mkdocs.yml", REPO / "README.md", REPO / "docs" / "facts.json"]
+    pages += list((REPO / "website").rglob("*.html"))
+    pages += list((REPO / "specs").glob("DREAMFERENCE_RELEASE_0.9.12.md"))
+    assert not [
+        str(path.relative_to(REPO)) for path in pages if named.search(path.read_text("utf-8"))
+    ]
+    dev = (REPO / "docs" / "dev" / "advisor.md").read_text(encoding="utf-8")
+    assert "The advisor on three Macs is not in 0.9.12" in dev
 
 
 def test_the_disk_space_of_a_windows_half_is_what_the_pins_need() -> None:
