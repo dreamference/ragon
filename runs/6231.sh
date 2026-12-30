@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# est_minutes=8 needs=none tools=cargo
+# est_minutes=8 needs=none platform=linux scope=shared tools=cargo
 set -euo pipefail
-source "$(dirname "$0")/common.bash"
+source "${RUN_REPO:?}/runs/common.bash"
 start_run 6231 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source ragon-rs contracts dreamference
 cd "$fixture/source"
