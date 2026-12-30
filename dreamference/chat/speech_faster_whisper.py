@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.chat.speech_unavailable import SpeechUnavailable
+from dreamference.chat.speech_undecodable import SpeechUndecodable
 
 MAX_TRANSCRIPT_CHARS: Final[int] = 1024 * 1024
 MAX_SEGMENTS: Final[int] = 8192
@@ -34,6 +35,7 @@ class FasterWhisper:
             str: The text.
 
         Raises:
+            SpeechUndecodable: The recording could not be decoded.
             SpeechUnavailable: faster-whisper is not in the runtime, or the model is absent.
         """
         with self._init_lock:
@@ -44,6 +46,7 @@ class FasterWhisper:
         with tempfile.NamedTemporaryFile(suffix=".audio") as handle:
             handle.write(audio)
             handle.flush()
+            self._validate_recording(handle.name)
             segments, _ = model.transcribe(
                 handle.name, **({"initial_prompt": prompt} if prompt else {})
             )
@@ -55,6 +58,19 @@ class FasterWhisper:
                     raise SpeechUnavailable("transcript exceeds the output limit")
                 parts.append(segment.text.strip())
             return " ".join(parts).strip()
+
+    @staticmethod
+    def _validate_recording(path: str) -> None:
+        from av import open as open_audio  # type: ignore[import-not-found]
+        from av.error import EOFError as AudioEOFError  # type: ignore[import-not-found]
+        from av.error import InvalidDataError  # type: ignore[import-not-found]
+
+        try:
+            with open_audio(path) as container:
+                if not container.streams.audio or next(container.decode(audio=0), None) is None:
+                    raise SpeechUndecodable
+        except (InvalidDataError, AudioEOFError) as exc:
+            raise SpeechUndecodable from exc
 
     def _load_local(self) -> None:
         try:
