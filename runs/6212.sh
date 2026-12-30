@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=6 needs=none
+# est_minutes=6 needs=none platform=linux,spark scope=shared kit=none tools=git,cargo
 set -euo pipefail
 
 result=FAIL

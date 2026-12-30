@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none
+# est_minutes=2 needs=none platform=linux,mac,spark scope=shared kit=none tools=git,python3.11,pytest
 set -euo pipefail
 
 result=FAIL
@@ -17,5 +17,5 @@ repo=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
 head=$(git -C "$repo" rev-parse HEAD)
 [[ "${RUN_ISSUE:-6316}" == 6316 && "${RUN_HEAD:-$head}" == "$head" ]]
 cd "$repo"
-"${PYTHON:-python3}" -m pytest -q tests/test_web_canvas.py
+"${RUN_PYTHON:-python3}" -m pytest -q tests/test_web_canvas.py
 result=PASS

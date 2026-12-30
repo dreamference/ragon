@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none
+# est_minutes=3 needs=none platform=linux,mac scope=shared kit=none tools=git,npm
 set -euo pipefail
 
 result=FAIL

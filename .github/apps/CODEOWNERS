@@ -2740,8 +2740,8 @@
 /runs/5921.sh @dreamference/desktop
 /runs/6088.sh @dreamference/web
 /runs/6212.sh @dreamference/web
-/runs/6238.sh @dreamference/web
-/runs/6334.sh @dreamference/web
+/runs/6238.ps1 @dreamference/web
+/runs/6334.ps1 @dreamference/web
 /runs/6434.sh @dreamference/web
 /runs/6058.sh                                      @dreamference/nodes
 /runs/6101.sh                                      @dreamference/nodes
