@@ -100,6 +100,7 @@ function desktop({ prefs = {}, answers = {} }: Options = {}): Desktop {
       if (message.type === "night/list") return { tasks: [], reports: [] };
       if (message.type === "night/status") return { timer: "off", window: null };
       if (message.type === "git/repos") return [];
+      if (message.type === "editors/list") return [];
       if (message.type === "work/send") {
         const request = message.message;
         // A notification has no id to answer.
@@ -158,6 +159,32 @@ async function start(options: Options = {}): Promise<Desktop> {
 /** Of each write of the preferences, the value it asked the main process to keep for one setting. */
 const askedFor = (app: Desktop, setting: string) =>
   app.of("prefs/write").flatMap((message) => (message.values?.[setting] === undefined ? [] : [message.values[setting]]));
+
+it.fails("restores an archived chat from the second page (bug #5751)", async () => {
+  const oldest = { ...OTHER, name: "Oldest archived chat" };
+  const app = await start({ answers: {
+    "thread/list": ({ archived, cursor }) => !archived
+      ? { data: [THREAD], nextCursor: null }
+      : cursor === "older"
+        ? { data: [oldest], nextCursor: null }
+        : { data: [{ ...THREAD, id: "archived-first", name: "First archived chat" }], nextCursor: "older" },
+    "thread/unarchive": { thread: oldest },
+  } });
+  await press(",", { ctrlKey: true });
+  const archived = [...host.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
+    .find((button) => button.textContent === "Archived chats");
+  expect(archived).toBeDefined();
+  await act(async () => archived!.click());
+  const rows = [...host.querySelectorAll("table.archived tr")];
+  expect(rows.some((row) => row.textContent?.includes("First archived chat"))).toBe(true);
+  const oldRow = rows.find((row) => row.textContent?.includes(oldest.name));
+  expect(oldRow).toBeDefined();
+  await act(async () => oldRow!.querySelector("button")!.click());
+  expect(app.of("work/send").map(({ message }) => message)).toContainEqual(
+    expect.objectContaining({ method: "thread/unarchive", params: { threadId: oldest.id } }),
+  );
+  expect(oldRow!.isConnected).toBe(false);
+});
 
 describe("the window's keys", () => {
   it("F11 makes the window full screen, and leaves it at the next press (#3073)", async () => {
