@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -1223,19 +1224,15 @@ def cut(request):
     signal.signal(number, before)
 
 
-@pytest.mark.xfail(
-    sys.platform == "darwin",
-    strict=True,
-    raises=IndexError,
-    reason="bug #5683: the restarted child's signal check reads Linux procfs",
-)
 def test_a_setup_that_a_signal_cuts_off_is_undone(box, monkeypatch, cut):
     """A dropped session sends SIGHUP, `kill` and a shutdown SIGTERM."""
     box.set_containers({SERVER: "running"})
     ignored = box.asked.with_name("ignored")
     program = Path.home() / ".local/bin/ragon-admin"
+    disposition = f"import signal; print(signal.getsignal({cut.number}) == signal.SIG_IGN)"
+    probe = shlex.join([sys.executable, "-c", disposition])
     program.write_text(
-        f'#!/bin/sh\ngrep SigIgn /proc/$$/status > "{ignored}"\necho "$*" >> "{box.asked}"\n'
+        f'#!/bin/sh\n{probe} > {shlex.quote(str(ignored))} && echo "$*" >> "{box.asked}"\n'
     )
     monkeypatch.setattr(box.engine, "load", cut.send)
     monkeypatch.setattr(box.engine, "unload", unload := Mock())
@@ -1248,8 +1245,7 @@ def test_a_setup_that_a_signal_cuts_off_is_undone(box, monkeypatch, cut):
     assert not AdvisorServeOnly.on()
     cut.kept.assert_not_called()
     assert signal.getsignal(cut.number) is cut.kept
-    mask = int(ignored.read_text().split()[1], 16)
-    assert not mask & 1 << cut.number - 1  # the model server can still be ended
+    assert ignored.read_text().strip() == "False"  # the model server can still be ended
 
 
 def test_a_signal_does_not_cut_the_undo_off(box, monkeypatch, cut):
