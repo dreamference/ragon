@@ -235,6 +235,26 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5655: a tagged group stop enters the message queue"]
+    fn group_stop_waits_for_the_turn_id_and_clears_only_its_group() {
+        let mut turns = GroupTurns::default();
+        let thread = open(&mut turns, "g1");
+        let other = open(&mut turns, "g2");
+        turns.message("g1", "member", "discard this");
+        turns.message("g2", "member", "keep this");
+        assert!(turns.message("g1", "member", "/stop").is_empty());
+        let started = AgentEvent::TurnStarted { thread: thread.clone(), turn: "turn".into() };
+        let actions = turns.event(&started);
+        assert_eq!(actions.len(), 1, "the pending Stop must interrupt the newly named turn");
+        assert!(format!("{:?}", actions[0]).contains("Interrupt"));
+        assert!(turns.event(&started).is_empty());
+        assert!(!turns.event(&AgentEvent::TurnCompleted { thread, error: None }).iter()
+            .any(|action| matches!(action, Do::StartTurn { .. })));
+        assert!(turns.event(&AgentEvent::TurnCompleted { thread: other, error: None }).iter()
+            .any(|action| matches!(action, Do::StartTurn { text, .. } if text == "keep this")));
+    }
+
+    #[test]
     fn one_oversized_delta_is_bounded_and_queued_messages_keep_their_sender() {
         let mut turns = GroupTurns::default();
         let thread = open(&mut turns, "g1");

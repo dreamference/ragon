@@ -4812,6 +4812,62 @@ mod tests {
         link
     }
 
+    #[tokio::test]
+    #[ignore = "bug #5655: a tagged group stop enters the message queue"]
+    async fn group_stop_does_not_enqueue_a_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let group = "telegram:-100";
+        Groups::apply(dir.path(), &crate::groups::Change::Allow { chat: group, name: "Project room" }).unwrap();
+        Groups::apply(dir.path(), &crate::groups::Change::AddMember { chat: group, user: "42" }).unwrap();
+        let (link, mut commands) = AgentHandle::channel();
+        let (record, mut interrupts) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(command) = commands.recv().await {
+                match command {
+                    crate::agent::AgentCommand::Request { method, params, reply, .. } => {
+                        let result = match method.as_str() {
+                            "thread/start" => json!({ "thread": { "id": "thread" } }),
+                            "turn/interrupt" => {
+                                record.send(params).unwrap();
+                                json!({})
+                            }
+                            _ => json!({}),
+                        };
+                        let _ = reply.send(Ok(result));
+                    }
+                    crate::agent::AgentCommand::Web { reply, .. } => {
+                        let _ = reply.send(Ok(json!({ "thread": "thread", "level": "off" })));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let mut config = HubConfig::new(dir.path().to_path_buf());
+        config.messenger_groups = true;
+        let mut hub = Hub::new(config, link, Box::new(|| false));
+        let say = |topic: &str, sender: &str, text: &str| Inbound::Group {
+            chat: format!("{group}/{topic}"), sender: sender.into(), tagged: true, text: text.into(),
+        };
+
+        hub.on_inbound(say("1", "42", "first")).await;
+        assert!(hub.turns.get("thread").is_some_and(|turn| turn.id.is_none()));
+        hub.on_inbound(say("1", "42", "queued here")).await;
+        hub.on_inbound(say("2", "42", "queued elsewhere")).await;
+        hub.on_inbound(say("1", "99", "/stop")).await;
+        assert_eq!(hub.group_queue["thread"].len(), 2);
+
+        hub.on_inbound(say("1", "42", "/stop")).await;
+        assert!(interrupts.try_recv().is_err(), "wait for the turn id");
+        let started = json!({ "method": "turn/started", "params": { "threadId": "thread", "turn": { "id": "turn" } } });
+        hub.on_event(started.clone()).await;
+        hub.on_event(started).await;
+        assert_eq!(interrupts.try_recv().ok(), Some(json!({ "threadId": "thread", "turnId": "turn" })));
+        assert!(interrupts.try_recv().is_err());
+        let waiting = &hub.group_queue["thread"];
+        assert_eq!(waiting.len(), 1);
+        assert!(waiting[0].1.ends_with("/2"));
+    }
+
     /// Tracker #425: a one-shot answer to an unnamed group member leaves no subscription behind,
     /// whether it is answered, fails to start or is cut off; the group's own one stands.
     #[tokio::test]
