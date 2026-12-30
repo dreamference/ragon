@@ -553,6 +553,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [account, askedBinding]);
   const [companyEnded, setCompanyEnded] = useState<{ seq: number; success: boolean; loginId: string | null } | null>(null);
   const accountFace = accountView(account);
+  const publicPage = HOST === "web" && document.documentElement.dataset.publicSession === "1";
+  const publicUser = publicPage ? document.documentElement.dataset.publicAccount : null;
+  const webProfile = publicUser
+    ? { name: publicUser, line: null }
+    : HOST === "web" && !publicPage && webAccount !== "refused" && webAccount?.signedIn && webAccount.user
+      ? { name: webAccount.user, line: webAccount.role }
+      : null;
+  const profileFace = account && accountFace.kind === "signedIn"
+    ? { name: accountFace.user, line: chipText(account, accountFace) }
+    : webProfile;
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
   /** Whether a command may run now: behind the account gate only those that leave the app or change its text size. */
   const commandAllowed = (id: string) => !accountGate || GATE_COMMANDS.has(id);
@@ -3107,7 +3117,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       entries.push({ id: project.cwd, kind: "project", label: project.cwd.split(/[\\/]/).filter(Boolean).pop() ?? project.cwd, detail: project.cwd, shortcut: null });
     }
     // Every Settings page is in the palette (R17).
-    for (const { pages } of settingsNavigation("", bridge.git.available(), language.locale, reviewSettings)) {
+    for (const { pages } of settingsNavigation("", bridge.git.available(), language.locale, reviewSettings, Boolean(webProfile))) {
       for (const page of pages) entries.push({ id: page.id, kind: "settings", label: page.label, detail: desktopText("settings"), shortcut: page.id === "general" ? shortcutLabel("settings") : page.id === "shortcuts" ? shortcutLabel("shortcuts") : null });
     }
     return entries;
@@ -4759,6 +4769,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     else newThread(destination.asks());
   };
   const signOutNow = () => {
+    if (webProfile) {
+      window.location.assign(publicPage ? "/auth/signout" : "/account#signout");
+      return;
+    }
     setSigningOut(true);
     keeping.changing();
     showKept(false);
@@ -4831,14 +4845,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           onPin={(id) => updatePrefs({ pinnedSpaces: prefs.pinnedSpaces.includes(id) ? prefs.pinnedSpaces.filter((entry) => entry !== id) : [...prefs.pinnedSpaces, id] })}
           onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={scheduledUnread}
           avatar={POPOUT ? null : (
-            <AvatarMenu label={sharedText("admin.shell.en.name")} initial={accountFace.kind === "signedIn" ? accountFace.user.slice(0, 1).toUpperCase() || "R" : "R"}
-              name={account && accountFace.kind === "signedIn" ? accountFace.user : desktopText("notSignedIn")}
-              line={account && accountFace.kind === "signedIn" && accountFace.role ? chipText(account, accountFace) : null} primary={account ? primaryLine(account) : null}
+            <AvatarMenu label={sharedText("admin.shell.en.name")} initial={profileFace?.name.slice(0, 1).toUpperCase() || "R"}
+              name={profileFace?.name ?? desktopText("notSignedIn")}
+              line={webProfile?.line ?? (account && accountFace.kind === "signedIn" && accountFace.role ? profileFace?.line ?? null : null)} primary={account ? primaryLine(account) : null}
               settingsKey={shortcutLabel("settings")} shortcutsKey={shortcutLabel("shortcuts")}
               onSettings={() => setSettingsOpen(true)} onShortcuts={commands.shortcuts} busy={signingOut} shownTheme={shownTheme} onToggleTheme={toggleTheme}
               onWhatsNew={() => window.open(`${DOCS_URL}releases/release-notes/`, "_blank", "noopener")} onGuide={() => window.open(DOCS_URL, "_blank", "noopener")}
               onElsewhere={account && !account.reachable && elsewhere ? { label: say(account.text, "SignInElsewhereAction"), open: elsewhere } : null}
-              onLogOut={account && accountFace.kind === "signedIn" ? signOutNow : null} />
+              onLogOut={profileFace ? signOutNow : null} />
           )} />}
         {pageOpen ? <div className="sidebar-body" ref={setPageSide} /> : null}
         <div className="sidebar-body" hidden={pageOpen}>
@@ -5577,7 +5591,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             bridge.openWebLink(url, thread).catch((error: unknown) => notice(`The link was not opened: ${error instanceof Error ? error.message : String(error)}`));
           }} />
       ) : null}
-      {settingsOpen ? <SettingsDialog key={tenure} account={account} onPrimary={(choice, kind) => setPrimaryAsked({ choice, kind })} projectFolders={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd).filter(Boolean)} profile={account && accountFace.kind === "signedIn" ? { name: accountFace.user, line: chipText(account, accountFace) } : null} reviewSettings={reviewSettings} language={language.locale ? language : undefined} customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} connection={connection} setConnection={setConnection} prefs={prefs} onChange={updatePrefs} onClose={() => { setConnection(undefined); setSettingsOpen(false); }} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
+      {settingsOpen ? <SettingsDialog key={tenure} account={account} onPrimary={(choice, kind) => setPrimaryAsked({ choice, kind })} projectFolders={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd).filter(Boolean)} profile={profileFace} reviewSettings={reviewSettings} language={language.locale ? language : undefined} customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} connection={connection} setConnection={setConnection} prefs={prefs} onChange={updatePrefs} onClose={() => { setConnection(undefined); setSettingsOpen(false); }} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
         listArchived={listArchived} unarchive={unarchiveThread} notice={notice}
         removedProjects={serverProjects.filter(isRemoved)} restoreProject={(project) => void setProjectMetadata(project, { [REMOVED_KEY]: null }, `Restore ${project.name}`)}
         readConfig={readConfig} writeConfig={async (keyPath, value) => {

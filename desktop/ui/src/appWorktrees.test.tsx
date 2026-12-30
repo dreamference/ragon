@@ -3969,7 +3969,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
     });
 
     for (const publicPage of [false, true]) {
-      it.fails(`shows the signed-in ${publicPage ? "public" : "LAN"} browser profile and logout (bug #5921)`, async () => {
+      it(`shows the signed-in ${publicPage ? "public" : "LAN"} browser profile and logout (bug #5921)`, async () => {
         inBrowser = true;
         const user = "test-account";
         if (publicPage) {

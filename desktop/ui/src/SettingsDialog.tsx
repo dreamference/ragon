@@ -67,7 +67,7 @@ export interface SettingsProps {
   /** Archived threads (`thread/list` with `archived`), and bringing one back (`thread/unarchive`). */
   listArchived: () => Promise<Thread[]>;
   /** Who is signed in, for the Profile page; null when nobody is. */
-  profile?: { name: string; line: string } | null;
+  profile?: { name: string; line: string | null } | null;
   /** The window's account: its primary and fingerprint, for the Connections page. */
   account?: AccountState | null;
   /** Asks about a primary to sign in at: the first one, or another cluster in place of the stored one. */
@@ -126,10 +126,10 @@ const shortcutsTitle = (locale: AdminLocale | null): string => (locale && locale
 const GROUP_NAMES = { Personal: "groupPersonal", Integrations: "groupIntegrations", Coding: "groupCoding", Archived: "groupArchived", Ragon: null } as const satisfies Record<Group, DesktopMessage | null>;
 
 /** The pages a search leaves (R17): the label or a word of the page contains the query; groups with none are dropped. */
-export function settingsNavigation(query: string, desktop: boolean, locale: AdminLocale | null = null, reviewSettings = false): { group: Group; pages: { id: SettingsPage; label: string }[] }[] {
+export function settingsNavigation(query: string, desktop: boolean, locale: AdminLocale | null = null, reviewSettings = false, webProfile = false): { group: Group; pages: { id: SettingsPage; label: string }[] }[] {
   const q = query.trim().toLowerCase();
   const pages = PAGES
-    .filter((page) => (!page.desktopOnly || desktop) && (!page.reviewSettings || reviewSettings))
+    .filter((page) => (!page.desktopOnly || desktop || (page.id === "profile" && webProfile)) && (!page.reviewSettings || reviewSettings))
     .map((page) => ({ ...page, label: page.id === "shortcuts" ? shortcutsTitle(locale) : desktopLabel(page.label, locale) }))
     .filter((page) => !q || `${page.label} ${page.words ?? ""}`.toLowerCase().includes(q));
   return GROUPS.map((group) => ({ group, pages: pages.filter((page) => page.group === group) })).filter((entry) => entry.pages.length);
@@ -140,7 +140,7 @@ export function SettingsDialog(props: SettingsProps) {
   const [query, setQuery] = useState("");
   const { text: t, shared } = useDesktopText();
   const known = useContext(AccountKnown);
-  const groups = settingsNavigation(query, bridge.git.available(), props.language?.locale, props.reviewSettings);
+  const groups = settingsNavigation(query, bridge.git.available(), props.language?.locale, props.reviewSettings, bridge.host() === "web" && Boolean(props.profile));
   useEffect(() => {
     // Not while words in it are out of sight: they would go with it.
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented && known) props.onClose(); };
@@ -550,20 +550,21 @@ function WorktreeList({ folders, root }: { folders: string[]; root: string | nul
   );
 }
 
-function Profile({ who }: { who: { name: string; line: string } | null }) {
+function Profile({ who }: { who: { name: string; line: string | null } | null }) {
   const { text: t, line } = useDesktopText();
   const [data, setData] = useState<bridge.Insights | null | "loading">("loading");
   useEffect(() => {
-    bridge.insights().then(setData).catch(() => setData(null));
+    if (bridge.host() !== "web") bridge.insights().then(setData).catch(() => setData(null));
   }, []);
   // The person first, whatever the session files hold.
   const head = (
     <header className="profile-head">
       <span className="profile-avatar" aria-hidden="true">{(who?.name ?? "R").slice(0, 1).toUpperCase()}</span>
       <h3>{who?.name ?? t("pageProfile")}</h3>
-      {who ? <p className="profile-handle">{who.line}</p> : null}
+      {who?.line ? <p className="profile-handle">{who.line}</p> : null}
     </header>
   );
+  if (bridge.host() === "web") return head;
   if (data === "loading") return <>{head}<p className="empty small">{t("readingSessions")}</p></>;
   if (!data?.sessions) {
     return <>{head}<div className="profile-empty"><RagonMark size={72} /><p>{t("noSessions")}</p><p>{t("noSessionsNote")}</p></div></>;

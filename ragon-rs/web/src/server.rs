@@ -1686,13 +1686,23 @@ async fn asset(headers: HeaderMap, axum::extract::Path(path): axum::extract::Pat
     }
 }
 
-async fn bridge_js(public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
+async fn bridge_js(
+    public: Option<axum::Extension<crate::public::FromPublic>>,
+    session: Option<axum::Extension<crate::public_signin::PublicSession>>,
+) -> Response {
     let source = if public.is_some() {
-        format!("document.documentElement.dataset.publicSession = '1';\n{}", assets::BRIDGE_JS).into()
+        let account = session.map(|axum::Extension(session)| {
+            format!("document.documentElement.dataset.publicAccount = {};\n", serde_json::json!(session.0.account))
+        }).unwrap_or_default();
+        format!("document.documentElement.dataset.publicSession = '1';\n{account}{}", assets::BRIDGE_JS).into()
     } else {
         std::borrow::Cow::Borrowed(assets::BRIDGE_JS)
     };
-    (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], source).into_response()
+    let mut response = (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], source).into_response();
+    if public.is_some() {
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
 }
 
 /// The phone page's checks, run in the handler as well as in `guard`: the page's own switch, off
