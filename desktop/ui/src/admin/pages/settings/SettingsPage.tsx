@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { askAnchor } from "../../ask/anchors";
 import type { AdminTransport } from "../../transport";
 import { settingsEn as t } from "./strings";
@@ -9,6 +9,7 @@ type Values = Record<string, number | boolean>;
 export function SettingsForm({ section, answer, apply, filter = "" }: {
   section: string; answer: SettingsAnswer; filter?: string; apply?(values: Values): Promise<string>;
 }) {
+  const rawLabel = useId();
   const [draft, setDraft] = useState<Values>({});
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -43,7 +44,7 @@ export function SettingsForm({ section, answer, apply, filter = "" }: {
           onClick={() => { setDraft({}); setNote(""); }}>{t.cancel}</button></>}
     </fieldset>
     {note && <p role="status">{note}</p>}
-    <details><summary>{t.advanced}</summary><textarea data-ask-part="settings.get" readOnly aria-readonly="true" value={answer.raw} rows={10} /></details>
+    <details><summary id={rawLabel}>{t.advanced}</summary><textarea data-ask-part="settings.get" readOnly aria-labelledby={rawLabel} aria-readonly="true" value={answer.raw} rows={10} /></details>
   </form>;
 }
 

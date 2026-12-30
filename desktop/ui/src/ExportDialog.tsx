@@ -2,7 +2,7 @@
 // saved, and Save, which writes a file on this machine (the desktop app's save dialog; a download in a
 // browser). Nothing is uploaded anywhere.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
 import * as bridge from "./bridge";
 import { DEFAULT_EXPORT, exportName, threadHtml, threadMarkdown, type ExportOptions, type ExportSource } from "./exportthread";
@@ -24,11 +24,34 @@ async function allTurns(client: RpcClient, threadId: string): Promise<Turn[]> {
   return turns;
 }
 
-export function ExportDialog(props: { client: RpcClient; thread: Thread; title: string; home: string | null; onClose: () => void; notice: (error: unknown) => void }) {
+export function ExportDialog(props: { client: RpcClient; thread: Thread; title: string; home: string | null; opener?: HTMLElement | null; onClose: () => void; notice: (error: unknown) => void }) {
   const { client, thread, notice } = props;
   const [options, setOptions] = useState<ExportOptions>(DEFAULT_EXPORT);
   const [turns, setTurns] = useState<Turn[] | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const first = useRef<HTMLButtonElement>(null);
+  const opener = props.opener;
+  useEffect(() => {
+    const previous = opener ?? document.activeElement;
+    first.current?.focus();
+    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+  }, [opener]);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      props.onClose();
+    } else if (event.key === "Tab") {
+      const controls = [...event.currentTarget.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>("button, input, select")].filter((control) => !control.disabled);
+      const start = controls[0];
+      const end = controls[controls.length - 1];
+      if (event.shiftKey ? document.activeElement === start : document.activeElement === end) {
+        event.preventDefault();
+        (event.shiftKey ? end : start)?.focus();
+      }
+    }
+  };
 
   useEffect(() => {
     allTurns(client, thread.id).then(setTurns).catch((error) => { setTurns([]); notice(error); });
@@ -66,8 +89,8 @@ export function ExportDialog(props: { client: RpcClient; thread: Thread; title: 
 
   return (
     <div className="dialog-backdrop" onClick={props.onClose}>
-      <section className="dialog export-dialog" role="dialog" aria-label="Export the chat" onClick={(event) => event.stopPropagation()}>
-        <header><h2>Export the chat</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
+      <section className="dialog export-dialog" role="dialog" aria-modal="true" aria-label="Export the chat" onKeyDown={onKeyDown} onClick={(event) => event.stopPropagation()}>
+        <header><h2>Export the chat</h2><button ref={first} className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
         <p className="dialog-note">A file on this computer, nothing uploaded. Read it below before saving: what is redacted is redacted in the text you see.</p>
         <div className="export-options">
           <label className="field">Format

@@ -51,6 +51,35 @@ afterEach(() => {
 });
 
 describe("ExportDialog", () => {
+  it("bug #5800: Export traps keyboard focus and restores it on Escape", async () => {
+    const trigger = document.createElement("button");
+    host.before(trigger);
+    trigger.focus();
+    const behind = vi.fn();
+    window.addEventListener("keydown", behind);
+    try {
+      await mount();
+      const first = button("Close");
+      const last = host.querySelector<HTMLButtonElement>(".buttons button:last-child")!;
+      const press = (key: string, shiftKey = false) => act(() => {
+        document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true }));
+      });
+      expect(document.activeElement).toBe(first);
+      press("Tab", true);
+      expect(document.activeElement).toBe(last);
+      press("Tab");
+      expect(document.activeElement).toBe(first);
+      onClose.mockImplementationOnce(() => root.render(null));
+      press("Escape");
+      expect(host.querySelector("[role=dialog]")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      expect(behind).not.toHaveBeenCalledWith(expect.objectContaining({ key: "Escape" }));
+    } finally {
+      window.removeEventListener("keydown", behind);
+      trigger.remove();
+    }
+  });
+
   it("shows the loading note and a disabled Save until the turns arrive", async () => {
     let release: (value: unknown) => void = () => {};
     await mount(() => new Promise((resolve) => { release = resolve; }));

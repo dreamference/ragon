@@ -32,6 +32,7 @@ import { ThreadLoader, readThread } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
 import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, macKeys, shortcutLabel } from "./keymap";
 import { renderMarkdown } from "./markdown";
+import { minimum as minimumTextContrast, ratio as textContrast } from "./admin/palette/contrast";
 import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, savePrefs, type Prefs, type WorktreeLink } from "./prefs";
 import { offeredPlugins, pluginMentions, type OfferedPlugin } from "./plugins";
 import type { PluginMarketplaceEntry } from "./protocol/v2/PluginMarketplaceEntry";
@@ -712,7 +713,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [askFilesOpen, setAskFilesOpen] = useState(false);
   /** The plugin a `ragon://plugins/<id>` link named, shown first in Skills and tools › Plugins (DESKTOP §16 B19). */
   const [pluginFocus, setPluginFocus] = useState<string | null>(null);
-  const [exporting, setExporting] = useState<{ thread: Thread; title: string; home: string | null } | null>(null);
+  const [exporting, setExporting] = useState<{ thread: Thread; title: string; home: string | null; opener: HTMLElement | null } | null>(null);
   const draggedHeader = useRef<string | null>(null);
   const projectReads = useRef(0);
   const loadProjects = useCallback(async () => {
@@ -2795,6 +2796,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   useEffect(() => {
     const root = document.documentElement;
     const chosen = appearanceFor(prefs.appearance, shownTheme);
+    root.style.removeProperty("--dialog-text");
+    if (chosen.text) {
+      root.style.removeProperty("--text");
+      const palette = getComputedStyle(root);
+      const text = chosen.text.length === 4 ? chosen.text.replace(/[0-9a-f]/gi, (digit) => digit + digit) : chosen.text;
+      const fallsBelowMinimum = ["--raised", "--panel", "--code-bg"].some((surface) =>
+        textContrast(text, palette.getPropertyValue(surface).trim()) < minimumTextContrast);
+      if (fallsBelowMinimum) root.style.setProperty("--dialog-text", palette.getPropertyValue("--text").trim());
+    }
     for (const [key, token] of Object.entries(APPEARANCE_TOKENS)) {
       const value = chosen[key as keyof typeof chosen];
       if (value) root.style.setProperty(token, value);
@@ -4559,7 +4569,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           {HOST === "electron" ? <button role="menuitem" onClick={() => void bridge.popOut(thread.id).catch(notice)}>Open in a window of its own</button> : null}
           <button role="menuitem" onClick={() => copyLink(thread.id)}>Copy link</button>
           <button role="menuitem" onClick={() => void savedRecap(thread)} title="A saved copy of the chat, asked where the work stands">Recap in a saved copy</button>
-          <button role="menuitem" onClick={() => void bridge.homeFolder().catch(() => null).then((home) => setExporting({ thread, title: label, home }))}>Export…</button>
+          <button role="menuitem" onClick={(event) => {
+            const opener = event.currentTarget.closest(".thread-row")?.querySelector<HTMLButtonElement>("button.thread") ?? null;
+            void bridge.homeFolder().catch(() => null).then((home) => setExporting({ thread, title: label, home, opener }));
+          }}>Export…</button>
           {view === "ask" && !thread.ephemeral ? <button role="menuitem" onClick={() => setContinuing({ thread, label, busy: false })}>Continue in a project…</button> : null}
           {view === "work" ? (
             <>
@@ -4914,7 +4927,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                 copyId: () => void copyText(selected.thread.id).then((done) => done && dispatch({ type: "notice", message: "Copied the chat's ID." })),
                 openWindow: () => void bridge.popOut(selected.thread.id).catch(notice), archive: () => void archive(selected.thread.id),
                 markUnread: () => markUnread(selected.thread.id), recap: () => void savedRecap(selected.thread),
-                export: () => void bridge.homeFolder().catch(() => null).then((home) => setExporting({ thread: selected.thread, title, home })),
+                export: (opener) => void bridge.homeFolder().catch(() => null).then((home) => setExporting({ thread: selected.thread, title, home, opener: opener ?? null })),
                 continueInProject: () => setContinuing({ thread: selected.thread, label: title, busy: false }),
                 toSection: (id) => toSection(selected.thread.id, id), toProject: (id) => void moveToProject(selected.thread.id, id),
                 remove: () => void deleteThreads([selected.thread.id]),
@@ -5479,7 +5492,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <PathMenu menu={pathMenu} canAttach={view === "work" && canCompose} canReveal={HOST === "electron"} onClose={closePathMenu}
           onAction={(action) => void pathAction(action, pathMenu.path)} />
       ) : null}
-      {exporting ? <ExportDialog client={client} thread={exporting.thread} title={exporting.title} home={exporting.home} notice={notice} onClose={() => setExporting(null)} /> : null}
+      {exporting ? <ExportDialog client={client} thread={exporting.thread} title={exporting.title} home={exporting.home} opener={exporting.opener} notice={notice} onClose={() => setExporting(null)} /> : null}
       {sshProjectOpen ? <Kept key={tenure}><SshProjectDialog onClose={() => setSshProjectOpen(false)} /></Kept> : null}
       {projectDialog ? (
         <Kept key={tenure}><ProjectDialog client={client} account={whoseWindow} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}

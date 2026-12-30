@@ -1,6 +1,11 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ActivityView } from "../ActivityView";
+import { QuestionCard } from "../QuestionCard";
+import type { RpcClient } from "../rpc";
 import { describe, expect, it } from "vitest";
 import { adminLocales } from ".";
-import { desktopLabel, desktopLanguagesEnabled } from "./desktop";
+import { DesktopLanguage, desktopLabel, desktopLanguagesEnabled } from "./desktop";
 import { desktopMessages } from "./desktopMessages";
 import { placeholders } from "./placeholders";
 
@@ -40,4 +45,30 @@ describe("desktop languages", () => {
       }
     }
   });
+});
+
+
+it("bug #5806: Activity and question controls follow the Desktop language", () => {
+  const noop = () => {};
+  const markup = renderToStaticMarkup(createElement(DesktopLanguage.Provider, { value: "pt" },
+    createElement(ActivityView, {
+      client: {} as RpcClient, threads: [], projects: [], onOpen: noop, onClose: noop,
+      needs: { entries: [], scheduled: 0, label: () => "", onMarkAllRead: noop, onOpenScheduled: noop },
+    }),
+    createElement(QuestionCard, {
+      params: { questions: [{ id: "color", question: "Choose a color", options: [{ label: "Blue", description: "A cool tone." }], isOther: true }] },
+      onAnswer: noop,
+    }),
+  ));
+  expect.soft(markup).toContain('aria-label="Atividade"');
+  expect.soft(markup).toContain('aria-label="Fechar"');
+  expect.soft(markup).toContain(">Precisa de você</button>");
+  expect.soft(markup).toContain(">O que o agente fez</button>");
+  expect.soft(markup).toContain(">Marcar tudo como lido</button>");
+  expect.soft(markup).toContain(">Responder</button>");
+  expect.soft(markup).toContain(">Pular</button>");
+  expect.soft(markup).toContain(">Nenhuma das opções</span>");
+  expect(markup).toContain("Choose a color");
+  expect(markup).toContain(">Blue</span>");
+  expect(markup).toContain("A cool tone.");
 });

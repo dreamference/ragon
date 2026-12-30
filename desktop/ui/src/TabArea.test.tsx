@@ -40,12 +40,38 @@ const click = (el: Element | null | undefined) => {
 const q = (sel: string) => host.querySelector(sel);
 
 describe("TabArea", () => {
+  it("bug #5802: the tab strip selects the tenth workspace tab from the keyboard", () => {
+    const tabs = Array.from({ length: 10 }, (_, index) => fileTab(`file-${index + 1}.ts`));
+    const onClose = vi.fn();
+    const props = show({ tabs, active: tabs[0].key, onClose, onSelect: (key) => root.render(<TabArea {...props} active={key} />) });
+    const labels = [...host.querySelectorAll<HTMLElement>("[role=tab]")];
+    const press = (key: string) => act(() => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    });
+    expect(labels.map((label) => label.tabIndex)).toEqual([0, ...Array(9).fill(-1)]);
+    labels[0].focus();
+    press("End");
+    expect(document.activeElement).toBe(labels[9]);
+    expect(labels[9].getAttribute("aria-selected")).toBe("true");
+    expect(host.querySelector("[role=tabpanel]:not([hidden])")?.textContent).toBe(tabs[9].key);
+    press("ArrowRight");
+    expect(document.activeElement).toBe(labels[0]);
+    press("ArrowLeft");
+    expect(document.activeElement).toBe(labels[9]);
+    press("Home");
+    expect(document.activeElement).toBe(labels[0]);
+    const close = host.querySelector<HTMLButtonElement>('button[aria-label="Close the file-10.ts tab"]')!;
+    expect(labels[9].contains(close)).toBe(false);
+    click(close);
+    expect(onClose).toHaveBeenCalledWith(tabs[9].key);
+  });
+
   it("renders every tab mounted and hides all but the front one", () => {
     show();
     expect(host.querySelectorAll("[role=tab]")).toHaveLength(2);
     const bodies = [...host.querySelectorAll<HTMLElement>("[role=tabpanel]")];
     expect(bodies.map((body) => body.hidden)).toEqual([false, true]);
-    expect(q(".tab.selected")?.getAttribute("aria-selected")).toBe("true");
+    expect(q(".tab.selected [role=tab]")?.getAttribute("aria-selected")).toBe("true");
   });
 
   it("falls back to the first tab when active is unknown", () => {
@@ -71,7 +97,7 @@ describe("TabArea", () => {
     const tabs = host.querySelectorAll("[role=tab]");
     click(tabs[1]);
     expect(props.onSelect).toHaveBeenCalledWith("file:src/main.ts");
-    click(tabs[1].querySelector("button"));
+    click(tabs[1].nextElementSibling);
     expect(props.onClose).toHaveBeenCalledWith("file:src/main.ts");
     expect(props.onSelect).toHaveBeenCalledTimes(1);
     act(() => { tabs[0].dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 1 })); });

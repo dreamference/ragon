@@ -8,7 +8,7 @@ export interface ChatMenuEntry {
   label: string;
   /** The action whose key is shown at the right (keymap.json). */
   action?: string;
-  run?: () => void;
+  run?: (trigger?: HTMLButtonElement | null) => void;
   /** A submenu. */
   children?: ChatMenuEntry[];
   danger?: boolean;
@@ -42,7 +42,7 @@ export interface ChatMenuContext {
     archive(): void;
     markUnread(): void;
     recap(): void;
-    export(): void;
+    export(trigger?: HTMLButtonElement | null): void;
     continueInProject(): void;
     toSection(id: string | "new" | null): void;
     toProject(id: string | null): void;

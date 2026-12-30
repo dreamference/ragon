@@ -2,6 +2,9 @@
 // The bottom panel's own controls, worked as a user works them: Stop on a running task and Hide, and the
 // environment editor's Remove action, Add an action and Cancel. Each is followed to the call the panel makes
 // to the window; the app's wiring of those calls to the server is not covered here.
+import { readFileSync } from "node:fs";
+import { SettingsForm } from "./admin/pages/settings/SettingsPage";
+import { SwitchRow } from "./SettingRow";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -77,6 +80,30 @@ describe("BottomPanel", () => {
     act(() => root.render(<BottomPanel {...props} />));
     return props;
   }
+
+  it("bug #5812: settings and terminal controls have accessible names and descriptions", () => {
+    renderPanel([task("job-1", "tests", false)]);
+    const tablist = host.querySelector('[role="tablist"]')!;
+    expect.soft(tablist.getAttribute("aria-label")).toBe("Terminal and task tabs");
+    expect.soft(tablist.querySelector('[role="tab"]')?.textContent).toContain("tests");
+    expect.soft(tablist.contains(button("New terminal"))).toBe(false);
+    expect.soft(tablist.contains(button("Hide the bottom panel"))).toBe(false);
+
+    act(() => root.render(<>
+      <SettingsForm section="server" answer={{ fields: [], raw: "mode = true", note: "" }} />
+      <SwitchRow title="Use a setting" note="Description of the setting" checked={false} onChange={() => {}} />
+    </>));
+    act(() => host.querySelector("summary")?.click());
+    const rawLabel = host.querySelector("textarea")?.getAttribute("aria-labelledby");
+    expect.soft(rawLabel && document.getElementById(rawLabel)?.textContent).toBe("Advanced: the settings file (read-only)");
+    const note = host.querySelector("input.switch")?.getAttribute("aria-describedby");
+    expect.soft(note && document.getElementById(note)?.textContent).toBe("Description of the setting");
+
+    const phone = new DOMParser().parseFromString(readFileSync("../../ragon-rs/web/static/phone.html", "utf8"), "text/html");
+    for (const [id, label] of [["say", "Message"], ["env", "Environment ID"], ["branch", "Branch"], ["prompt", "Prompt"]]) {
+      expect.soft(phone.querySelector(`label[for="${id}"]`)?.textContent).toBe(label);
+    }
+  });
 
   it("stops the running task whose Stop was pressed: that task's id alone, and its tab stays until the server ends it (#3590)", () => {
     const props = renderPanel([task("job-1", "tests", false), task("job-2", "dev server", true), task("job-3", "lint", true)]);

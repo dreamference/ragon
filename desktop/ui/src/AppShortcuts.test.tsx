@@ -7,6 +7,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { readFileSync } from "node:fs";
+import { minimum, ratio } from "./admin/palette/contrast";
+
 // App.tsx reads the kind of window once, when it is loaded.
 vi.hoisted(() => {
   window.ragonWindowType = "electron";
@@ -329,4 +332,27 @@ describe("Work's header", () => {
     // Nothing else was opened.
     expect(app.sent.filter((message) => message.type.startsWith("open/"))).toEqual(choices.map(([, message]) => message));
   });
+});
+
+
+it("bug #5804: a custom canvas and text keep Export readable", async () => {
+  const html = document.documentElement;
+  const previous = html.style.cssText;
+  const style = document.head.appendChild(document.createElement("style"));
+  style.textContent = readFileSync("../../ragon-rs/web/static/design.css", "utf8");
+  try {
+    await start({ prefs: { theme: "light", appearance: { canvas: "#151515", text: "#f5f5f5" } } });
+    await act(async () => element<HTMLButtonElement>(".chat-menu > button").click());
+    const exportAction = [...host.querySelectorAll<HTMLButtonElement>(".chat-menu [role=menuitem]")]
+      .find((button) => button.textContent?.includes("Export…"))!;
+    await act(async () => exportAction.click());
+    const dialog = element(".export-dialog");
+    const palette = getComputedStyle(dialog);
+    expect(html.style.getPropertyValue("--text")).toBe("#f5f5f5");
+    expect(palette.backgroundColor).toBe("#ffffff");
+    expect(ratio(palette.color, palette.backgroundColor)).toBeGreaterThanOrEqual(minimum);
+  } finally {
+    style.remove();
+    html.style.cssText = previous;
+  }
 });
