@@ -192,6 +192,29 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "bug #6272: PDFium initialization is recorded as a document failure"]
+    fn unavailable_pdfium_leaves_documents_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = dir.path().join("jobs.jsonl");
+        let out = dir.path().join("out.jsonl");
+        let job = OcrJob {
+            id: 1,
+            path: dir.path().join("scan.pdf"),
+            kind: Kind::Pdf,
+            pages: vec![1],
+        };
+        std::fs::write(&job.path, b"%PDF-1.4\n").unwrap();
+        std::fs::write(&jobs, format!("{}\n", serde_json::to_string(&job).unwrap())).unwrap();
+
+        let result = worker(&jobs, &out, dir.path(), dir.path(), 1);
+        assert!(result.is_err(), "initialization must fail the worker");
+        assert!(
+            std::fs::read_to_string(&out).unwrap().is_empty(),
+            "initialization must fail before the document starts"
+        );
+    }
+
+    #[test]
     fn unit_locators_distinguish_images_from_pdf_pages_and_non_ocr_kinds_fail() {
         let img_unit = unit(Kind::Image, 1, "hello".into());
         assert_eq!(
