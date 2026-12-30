@@ -345,6 +345,32 @@ def door(primary, tmp_path_factory):  # noqa: F811
 # -- the issue's test ---------------------------------------------------------------------------------
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6193: missing cluster trust leaves an empty reply")
+def test_missing_cluster_trust_answers_and_logs_once(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ClusterTls, "directory", classmethod(lambda cls: tmp_path))
+    service = ClusterDoor(MODEL_PORT)
+
+    async def ask_twice():
+        listener = await asyncio.start_server(service.handle, "127.0.0.1", 0)
+        async with listener:
+            port = listener.sockets[0].getsockname()[1]
+            responses = []
+            for _ in range(2):
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                try:
+                    writer.write(b"GET / HTTP/1.1\r\nHost: node.local\r\n\r\n")
+                    await writer.drain()
+                    responses.append(await asyncio.wait_for(reader.read(), WAIT_S))
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+            return responses
+
+    responses = asyncio.run(ask_twice())
+    assert all(response.startswith(b"HTTP/1.1 503 ") for response in responses), responses
+    assert capsys.readouterr().err.count("cluster authority is unavailable") == 1
+
+
 def test_page_sign_in_and_models_answer_on_one_port_under_the_clusters_name(door):
     status, body = door.ask("/")
     assert (status, json.loads(body)["path"]) == (200, "/")
