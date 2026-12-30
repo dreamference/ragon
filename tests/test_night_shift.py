@@ -40,6 +40,7 @@ from dreamference.night_shift import (
     night_shift_runner,
     night_shift_settings,
 )
+from dreamference.night_shift.night_shift_idle_window import NightShiftIdleWindow
 from dreamference.night_shift.night_shift_task_run import NUDGE
 from dreamference.night_shift.refine_prompt import FIX_RULES_V2, STUDY_SECTIONS_V2, RefinePrompt
 
@@ -2121,6 +2122,21 @@ def test_admission_waits_for_the_model_to_be_idle(fake_host, monkeypatch):
     assert clock["now"] >= 1000.0 + 60 + 30
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5463: a busy sample starts the idle interval")
+def test_replica_idle_interval_starts_at_first_zero_request_sample(monkeypatch):
+    clock = iter((0.0, 30.0, 60.0, 90.0))
+    monkeypatch.setattr(
+        "dreamference.night_shift.night_shift_idle_window.time.time", lambda: next(clock)
+    )
+    window = NightShiftIdleWindow(60)
+    idle = {"running": 0.0, "served": 10.0}
+
+    assert window.observe({**idle, "running": 1.0}) is not None
+    assert window.observe(idle) is not None
+    assert window.observe(idle) is not None, "only 30 seconds of observed idleness"
+    assert window.observe(idle) is None
+
+
 def test_a_window_that_closes_while_waiting_reports_it(fake_host):
     FakeHost.samples = [{"running": 1.0, "served": 1.0, "kv_pool": 1.0}]
     past = datetime.now().astimezone() - timedelta(minutes=1)
@@ -3271,6 +3287,42 @@ def test_admission_refreshes_replicas_that_wake_during_the_idle_wait(setup, fake
     assert [lane["host"] for lane in lanes] == [local_host, replica_host], notes
     assert any("Also using replica's model server" in note for note in notes)
     assert all("so its model server was not used" not in note for note in notes)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5464: lane probes can outlast the window")
+def test_slow_standby_probe_does_not_start_a_task_after_window_close(setup, fake_host, monkeypatch):
+    task = queue(setup["night"], setup["repo"])
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(night_shift_runner.time, "time", lambda: clock["now"])
+    monkeypatch.setattr(
+        NightShiftRunner,
+        "sleep",
+        staticmethod(lambda seconds: clock.update(now=clock["now"] + seconds)),
+    )
+    samples = iter((1000.0, 1002.0))
+
+    def metrics(cls, host, timeout=3.0):
+        clock["now"] = next(samples)
+        return {"running": 0.0, "served": 1.0, "kv_pool": 144870.0}
+
+    monkeypatch.setattr(FakeHost, "metrics", classmethod(metrics))
+    notes = []
+    NightShiftRunner.schedule(
+        setup["night"],
+        [task],
+        NightShiftSettings({}),
+        setup["ragon"],
+        "http://x",
+        datetime.fromtimestamp(1001.0, tz=UTC),
+        1,
+        notes,
+        lanes=[dict(REPLICA)],
+        waiting={REPLICA["host"]: NightShiftIdleWindow(0)},
+    )
+
+    (record,) = NightShiftQueue.tasks(setup["night"])
+    assert (record["status"], record["attempts"]) == ("queued", 0)
+    assert "The window closed with 1 task(s) not started; they stay queued." in notes
 
 
 def test_a_replica_counts_only_its_own_tasks_and_never_a_session_here(fake_host, monkeypatch):
