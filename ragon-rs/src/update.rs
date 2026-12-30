@@ -664,6 +664,7 @@ thread_local! {
 thread_local! {
     /// Run once where another update of the same folder can get in before `VERSION` is written.
     static TEST_BEFORE_VERSION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    static TEST_AFTER_MIRROR_STAGE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -1890,6 +1891,10 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             return Err(error);
         }
     };
+    #[cfg(test)]
+    if let Some(run) = TEST_AFTER_MIRROR_STAGE.with(|run| run.borrow_mut().take()) {
+        run();
+    }
     if !binaries_due {
         place_plugin_mirror(staged_mirror);
         let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;

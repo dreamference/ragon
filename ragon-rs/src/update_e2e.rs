@@ -367,6 +367,44 @@ fn a_plugin_mirror_that_the_signed_sums_do_not_name_is_refused() {
     assert!(why.contains("is not of version"), "{why}");
 }
 
+#[test]
+#[ignore = "bug #5956: concurrent updates share the plugin mirror stage"]
+fn a_newer_update_keeps_its_own_plugin_mirror() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (root, bin) = installed_old();
+    let newer = serve_with(
+        "v0.9.12",
+        false,
+        &key,
+        None,
+        Some((PLUGIN_MIRROR_ASSET.into(), b"newer mirror".to_vec())),
+    );
+    let (other_key, other_bin) = (key.clone(), bin.clone());
+    TEST_AFTER_MIRROR_STAGE.with(|run| {
+        *run.borrow_mut() = Some(Box::new(move || {
+            std::thread::spawn(move || {
+                let older = serve_with(
+                    "v0.9.11",
+                    false,
+                    &other_key,
+                    None,
+                    Some((PLUGIN_MIRROR_ASSET.into(), b"older mirror".to_vec())),
+                );
+                update(&older, &other_bin, &other_key, false).unwrap();
+            })
+            .join()
+            .unwrap();
+        }));
+    });
+
+    update(&newer, &bin, &key, false).unwrap();
+    assert_eq!(version_of(&bin), "0.9.12");
+    assert_eq!(
+        std::fs::read(root.path().join(PLUGIN_MIRROR_ASSET)).unwrap(),
+        b"newer mirror",
+    );
+}
+
 /// The signed sums name each file once: of two answers a map would keep one without a word.
 #[test]
 fn signed_sums_that_name_a_file_twice_are_no_measure_for_what_is_installed() {
