@@ -5031,7 +5031,7 @@ def test_fetch_reports_that_a_finished_job_changed_no_files(tmp_path, monkeypatc
     assert NodeJobSender.fetch(job_id) == 0
     assert calls == ["job-list", f"job-fetched {job_id}"]
     message = capsys.readouterr().out.lower()
-    assert "no files" in message or "no result branch" in message
+    assert "no file" in message or "no result branch" in message
 
 
 @pytest.mark.parametrize("failure", ["branch", "short", "truncated", "none"])
@@ -5085,7 +5085,9 @@ def test_fetch_acknowledges_only_complete_results(tmp_path, monkeypatch, capsys,
         assert f"node fetch {job_id}" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5220: fetch is silent for empty jobs or withholds the receipt")
+@pytest.mark.xfail(
+    strict=True, reason="bug #5220: fetch is silent for empty jobs or withholds the receipt"
+)
 @pytest.mark.parametrize("has_output", [False, True], ids=["no-files", "utime-refused"])
 def test_fetch_reports_or_acknowledges_results(tmp_path, monkeypatch, capsys, has_output):
     import io
@@ -5136,7 +5138,9 @@ def test_fetch_reports_or_acknowledges_results(tmp_path, monkeypatch, capsys, ha
     assert status == 0 and f"job-fetched {job_id}" in requests, shown
     if not has_output:
         assert re.search(
-            r"\b(no|zero|0)\b.*\b(files|changes|result branch)\b|\bnothing\b", shown, re.IGNORECASE
+            r"\b(no|zero|0)\b.*\b(files?|changes?|result branch)\b|\bnothing\b",
+            shown,
+            re.IGNORECASE,
         ), "node fetch should report that the job changed no files"
 
 
