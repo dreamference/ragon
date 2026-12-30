@@ -173,6 +173,32 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
     expect(host.textContent).toContain("Undoing a turn's file changes is unavailable in the browser.");
   });
 
+  it.fails("shell_edit_does_not_reuse_prior_patch (#6446)", async () => {
+    await showChangedTurn(false);
+    await act(async () => host.querySelector<HTMLButtonElement>('button.bar-action[aria-label="Review"]')!.click());
+    const lastTurn = await vi.waitFor(() => {
+      const button = [...host.querySelectorAll<HTMLButtonElement>(".review-scopes button")].find((entry) => entry.textContent === "Last turn");
+      expect(button).toBeDefined();
+      return button!;
+    });
+    await act(async () => lastTurn.click());
+    expect(host.querySelector(".review-file .file-name")?.textContent).toBe("b.txt");
+
+    fs.writeFileSync(path.join(repo, "a.txt"), "changed by a shell command\n");
+    expect(run(repo, "diff", "--", "a.txt")).toContain("+changed by a shell command");
+    const shell = { id: "shell", type: "commandExecution", command: "edit a.txt", status: "completed", exitCode: 0 };
+    await act(async () => {
+      const turn = { id: "turn-3", items: [], status: "inProgress", error: null };
+      say({ method: "turn/started", params: { threadId: "thread-1", turn } });
+      say({ method: "item/completed", params: { threadId: "thread-1", turnId: turn.id, item: shell } });
+      say({ method: "turn/completed", params: { threadId: "thread-1", turn: { ...turn, status: "completed" } } });
+    });
+    expect({
+      files: [...host.querySelectorAll(".review-file .file-name")].map((element) => element.textContent),
+      explanation: host.querySelector(".review-empty p")?.textContent,
+    }).toEqual({ files: [], explanation: "The last turn ran commands whose file changes are unavailable." });
+  });
+
   it("browser checkout Review does not offer a desktop editor action (bug #5873)", async () => {
     await showChangedTurn(true, true);
     await act(async () => host.querySelector<HTMLButtonElement>('button.bar-action[aria-label^="Review"]')!.click());
