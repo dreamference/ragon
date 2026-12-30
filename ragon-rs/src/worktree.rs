@@ -2027,6 +2027,54 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5917"]
+    fn apply_refuses_unsupported_gitlinks_before_mutating_checkout() {
+        let fixture = Fixture::new("apply-submodule");
+        let session = session_with_submodule(&fixture);
+        let repo = fixture.repo();
+        run_git(&repo, &["-c", "protocol.file.allow=always", "submodule", "update", "--init"]);
+        let base = run_git(&repo, &["rev-parse", "HEAD"]);
+        let old_pin = run_git(&repo.join("sub_module"), &["rev-parse", "HEAD"]);
+        let submodule = check_out_submodule(&session);
+        let new_pin = commit_work(&submodule);
+        std::fs::write(session.checkout.join("ordinary.txt"), "keep the draft\n").unwrap();
+        run_git(&session.checkout, &["add", "-A"]);
+        run_git(&session.checkout, &["commit", "-qm", "advance the submodule"]);
+        let source = run_git(&session.checkout, &["rev-parse", "HEAD"]);
+
+        let refused = apply_between(&repo, &base, &source, &session.branch)
+            .expect_err("applying a gitlink should fail before writing normal files");
+        assert!(refused.join("\n").contains("sub_module"), "{refused:?}");
+        assert!(!repo.join("ordinary.txt").exists());
+        assert_eq!(run_git(&repo.join("sub_module"), &["rev-parse", "HEAD"]), old_pin);
+        assert_eq!(run_git(&submodule, &["rev-parse", "HEAD"]), new_pin);
+        assert_eq!(run_git(&session.checkout, &["rev-parse", "HEAD"]), source);
+    }
+
+    #[test]
+    #[ignore = "bug #5917"]
+    fn apply_refuses_a_git_lfs_path_before_writing_a_pointer() {
+        let fixture = Fixture::new("apply-lfs");
+        let repo = fixture.repo();
+        let base = run_git(&repo, &["rev-parse", "HEAD"]);
+        run_git(&repo, &["switch", "-qc", "large-file"]);
+        std::fs::write(repo.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+        let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 12\n", "a".repeat(64));
+        std::fs::write(repo.join("data.bin"), pointer).unwrap();
+        run_git(&repo, &["add", "-A"]);
+        run_git(&repo, &["commit", "-qm", "add the large file pointer"]);
+        let source = run_git(&repo, &["rev-parse", "HEAD"]);
+        run_git(&repo, &["switch", "-q", "main"]);
+
+        let refused = apply_between(&repo, &base, &source, "large-file")
+            .expect_err("applying an LFS path should fail before writing the pointer");
+        assert!(refused.join("\n").contains("data.bin"), "{refused:?}");
+        assert!(!repo.join("data.bin").exists());
+        assert!(!repo.join(".gitattributes").exists());
+        assert_eq!(run_git(&repo, &["rev-parse", "large-file"]), source);
+    }
+
+    #[test]
     fn discard_is_refused_while_a_submodule_has_a_commit_of_its_own() {
         let fixture = Fixture::new("submodule-commit");
         let session = session_with_submodule(&fixture);
