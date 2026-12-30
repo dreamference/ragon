@@ -46,6 +46,8 @@ pub struct Lifecycle {
     /// The program that exports, beside this one; run only while `telemetry_export` is on too.
     program: Option<PathBuf>,
     exporter: Option<Exporter>,
+    /// Whether the store served at the last tick: without it an exporter has nothing to send.
+    served: bool,
     /// The last line said about the export, so that a restart does not say it again.
     export_said: Option<String>,
 }
@@ -63,6 +65,7 @@ impl Lifecycle {
             engine_sends: false,
             program: telemetry_export::beside_this_program(),
             exporter: None,
+            served: false,
             export_said: None,
         }
     }
@@ -97,9 +100,11 @@ impl Lifecycle {
         store.tick(self.on, now, say);
         let lines = store.take_lines();
         let wait = if store.runs() { WHILE_IT_RUNS } else { RECHECK };
-        if !self.on {
+        let serves = store.serves();
+        let served = std::mem::replace(&mut self.served, serves);
+        if !serves {
             self.exporter = None;
-        } else if due {
+        } else if due || !served {
             self.export(say);
         }
         if let Some(exporter) = &self.exporter {
@@ -116,7 +121,7 @@ impl Lifecycle {
         }
     }
 
-    /// Follows the export's switch while the store's is on. With it off, or without a collector, there
+    /// Follows the export's switch while the store serves. With it off, or without a collector, there
     /// is no process.
     fn export(&mut self, say: &dyn Fn(&str)) {
         let mut tell = |said: &mut Option<String>, line: String| {
@@ -334,8 +339,7 @@ mod tests {
         b.tick_until(|b| !b.runs());
         std::fs::write(settings.join("settings.json"), "{}").unwrap();
         b.config(BOTH);
-        b.tick();
-        wait_for(|| given.exists());
+        b.tick_until(|_| given.exists());
         let environment = std::fs::read_to_string(b.home.join("environment")).unwrap();
         // The shell adds these two itself.
         let own = ["PWD=", "_=", "SHLVL="];
@@ -394,8 +398,7 @@ mod tests {
         // #1692: confirmed while nothing could export. The exporter started now answers that itself.
         std::fs::write(settings.join("air-gap-unanswered"), "").unwrap();
         b.config("[features]\ntelemetry = true\ntelemetry_export = true\n");
-        b.tick();
-        wait_for(|| pid.exists());
+        b.tick_until(|_| pid.exists());
 
         // It reads the air gap as off, and says so before it is started again.
         std::fs::write(settings.join("air-gap-not-confirmed"), "an environment value").unwrap();
@@ -428,7 +431,7 @@ mod tests {
         b.config("[features]\ntelemetry = true\ntelemetry_export = true\n");
         b.tick_until(|b| b.said(ON) == 1);
         assert_eq!(b.tick(), 2, "{:?}", b.said.borrow());
-        assert!(b.said.borrow()[0].starts_with("telemetry export: not started"));
+        assert!(b.said.borrow()[1].starts_with("telemetry export: not started"));
         assert!(b.runs());
     }
 

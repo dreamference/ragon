@@ -136,6 +136,11 @@ impl Keeper {
         self.child.is_some() && self.again.is_none()
     }
 
+    /// Whether that store is ready and was not asked to stop.
+    pub fn serves(&self) -> bool {
+        self.runs() && self.ready.is_some() && self.stopped.is_none()
+    }
+
     /// What was stored since the last call, as OTLP lines; see [`Child::take_lines`].
     pub fn take_lines(&mut self) -> Vec<String> {
         self.child.as_mut().map_or_else(Vec::new, Child::take_lines)
