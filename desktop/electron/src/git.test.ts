@@ -190,7 +190,7 @@ describe("window-side git", () => {
     await expect(git.apply(root, "--- a/../x\n+++ b/../x\n@@ -1 +1 @@\n-a\n+b\n", { cached: true })).rejects.toThrow("outside the repository");
   });
 
-  it.fails("discard_refuses_a_tracked_case_alias (bug #6449)", async () => {
+  it("discard_refuses_a_tracked_case_alias (bug #6449)", async () => {
     const root = repo();
     const upper = "CaseProbe.txt";
     const lower = "caseprobe.txt";
@@ -204,7 +204,8 @@ describe("window-side git", () => {
       run(root, "-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", "100644", lowerBlob, lower);
       run(root, "commit", "-qm", "case variants");
       fs.writeFileSync(upperPath, "unsaved work\n");
-      if (fs.statSync(upperPath).ino !== fs.statSync(lowerPath).ino) {
+      const caseSensitive = fs.statSync(upperPath).ino !== fs.statSync(lowerPath).ino;
+      if (caseSensitive) {
         // On a case-sensitive build host, emulate only the filesystem lookup.
         fs.writeFileSync(lowerPath, "unsaved work\n");
         setUserFs({ lstat: (file) => fs.promises.lstat(file === lowerPath ? upperPath : file) });
@@ -214,6 +215,12 @@ describe("window-side git", () => {
       await expect(git.discard(root, [lower])).rejects.toThrow(/caseprobe\.txt.*CaseProbe\.txt/);
       expect(fs.readFileSync(upperPath, "utf8")).toBe("unsaved work\n");
       expect(await git.status(root)).toEqual(before);
+      if (caseSensitive) {
+        setUserFs(null);
+        await git.discard(root, [lower]);
+        expect(fs.readFileSync(lowerPath, "utf8")).toBe("lower baseline\n");
+        expect(fs.readFileSync(upperPath, "utf8")).toBe("unsaved work\n");
+      }
     } finally {
       setUserFs(null);
       fs.rmSync(root, { recursive: true, force: true });

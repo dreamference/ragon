@@ -512,12 +512,42 @@ const LITERAL = { GIT_LITERAL_PATHSPECS: "1" };
 export const stage = async (root: string, files: unknown) => void (await git(root, ["add", "--", ...paths(root, files)], undefined, undefined, LITERAL));
 export const unstage = async (root: string, files: unknown) => void (await git(root, ["restore", "--staged", "--", ...paths(root, files)], undefined, undefined, LITERAL));
 
+/** Git can track spellings that the worktree filesystem resolves to one entry. */
+async function refuseTrackedCaseAliases(root: string, selected: string[]): Promise<void> {
+  const fold = (file: string) => file.normalize("NFD").toUpperCase();
+  const names = new Map<string, Set<string>>();
+  for (const file of selected) names.set(fold(file), new Set());
+  const indexed = await git(root, ["ls-files", "-z"]);
+  for (const file of indexed.split("\0").filter(Boolean).map((file) => path.normalize(file))) {
+    names.get(fold(file))?.add(file);
+  }
+  for (const file of selected) {
+    const others = names.get(fold(file))!;
+    if (others.size < 2) continue;
+    const target = path.join(root, file);
+    const entry = await userFs.lstatOrNull(target);
+    if (!entry) continue;
+    for (const other of others) {
+      if (other === file) continue;
+      const alternate = path.join(root, other);
+      const alias = await userFs.lstatOrNull(alternate);
+      if (!alias || alias.dev !== entry.dev || alias.ino !== entry.ino) continue;
+      // Separate hard links on a case-sensitive filesystem have the same inode.
+      if (entry.nlink > 1 && await userFs.realPath(target) !== await userFs.realPath(alternate)) continue;
+      throw new GitError(`cannot discard ${file}: it shares a worktree entry with ${other}`);
+    }
+  }
+}
+
 /** Throws away a file's unstaged changes; an untracked file is deleted (the page asks first). */
 export async function discard(root: string, files: unknown): Promise<void> {
   const list = paths(root, files);
   const untracked = new Set((await status(root)).files.filter((file) => file.unstaged === "?").map((file) => file.path));
   const tracked = list.filter((file) => !untracked.has(file));
-  if (tracked.length) await git(root, ["restore", "--worktree", "--", ...tracked], undefined, undefined, LITERAL);
+  if (tracked.length) {
+    await refuseTrackedCaseAliases(root, tracked);
+    await git(root, ["restore", "--worktree", "--", ...tracked], undefined, undefined, LITERAL);
+  }
   const gone = list.filter((file) => untracked.has(file));
   if (gone.length) await git(root, ["clean", "-f", "-q", "--", ...gone], undefined, undefined, LITERAL);
 }
