@@ -319,6 +319,22 @@ mod tests {
         assert_eq!(url(Some(Path::new(""))), "http://127.0.0.1:18001");
     }
 
+    #[test]
+    #[ignore = "bug #4446"]
+    fn unnamed_image_search_does_not_take_a_port_from_either_of_two_services() {
+        let dir = tempfile::tempdir().unwrap();
+        for (service, port) in [("node", 18001), ("two", 18002)] {
+            let state = dir.path().join(service);
+            std::fs::create_dir(&state).unwrap();
+            let card = format!(r#"[{{"id":"search","state":"running","port":{port}}}]"#);
+            std::fs::write(state.join(STATE_FILE), card).unwrap();
+        }
+
+        let e = env(&[(SECRET_ENV, "s"), (NODE_DIR_ENV, dir.path().to_str().unwrap())]);
+        let config = Config::from_env(&e, None, Some(dir.path().into())).unwrap();
+        assert_eq!(config.searxng_url, "http://127.0.0.1:8888");
+    }
+
     fn node_with_state(text: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(STATE_FILE), text).unwrap();
