@@ -41,9 +41,7 @@
 5390 ragon-rs/automations-sched/tests/api.rs::discard_is_refused_while_an_ignored_bare_repository_without_head_holds_a_commit
 5400 ragon-rs/web/src/public_log.rs::restoring_counts_keeps_complete_rows_before_a_cut_last_line
 5455 tests/test_install_ps1.py::test_reads_release_checksums_under_a_literal_bracketed_temp_path
-5460 tests/test_cli_sidecar_real_commands.py::test_whisper_fetch_repairs_nonempty_invalid_active_metadata
 5461 ragon-web-rs/src/fetch.rs::a_short_page_about_human_checks_is_read
-5462 tests/test_ask_evals.py::test_inline_marker_does_not_hide_unfetched_forbidden_bare_url
 4428 ragon-rs/web/src/admin/ask.rs::changing_the_model_includes_the_model_name_field_in_the_ask_reference
 4427 ragon-rs/web/src/admin/ask.rs::an_audit_retention_answer_in_other_words_still_cites_the_retention_fact
 5493 ragon-rs/desk/src/undo/tests.rs::an_empty_folder_with_a_non_utf8_name_does_not_stop_snapshots

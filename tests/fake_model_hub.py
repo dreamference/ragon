@@ -33,7 +33,8 @@ def snapshot_download(model, cache_dir, allow_patterns):
     for name in sorted(allow_patterns, key=lambda name: name != "README.md"):
         if how == "lacks " + name:
             continue
-        (folder / name.replace("*", "json")).write_text("x")
+        content = "{}" if name in ("config.json", "tokenizer.json") else "x"
+        (folder / name.replace("*", "json")).write_text(content)
         note(name)
     return str(folder)
 """
@@ -91,4 +92,5 @@ class FakeModelHub:
         folder = repo / "snapshots" / "1"
         folder.mkdir(parents=True)
         for name in names:
-            (folder / name).write_text("x")
+            content = "{}" if name in ("config.json", "tokenizer.json") else "x"
+            (folder / name).write_text(content, encoding="utf-8")
