@@ -141,6 +141,24 @@ async function comment(line: string, text: string) {
 }
 
 describe("Review over real repository discovery", () => {
+  it.fails("explains the repository selector limit for a shared folder (#6138)", async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-many-repos-"));
+    try {
+      for (let index = 0; index < 40; index++) {
+        const name = `repo-${String(index).padStart(2, "0")}`;
+        execFileSync("git", ["init", "-q", path.join(folder, name)]);
+      }
+      installMain(null);
+      await showPane(folder);
+      await vi.waitFor(() => expect(host.querySelectorAll('select[aria-label="Repository"] option')).toHaveLength(20));
+      expect(host.textContent).toContain("Review shows up to 20 repositories.");
+      expect(host.textContent).toContain("Open a repository’s folder in Work to review it directly.");
+    } finally {
+      await act(settled);
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
   it("discovers Git initialized after opening Review when Refresh is clicked (#5988)", async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-discovery-"));
     try {
