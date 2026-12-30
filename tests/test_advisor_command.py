@@ -5288,6 +5288,59 @@ def test_a_restore_that_is_cut_off_leaves_each_file_whole(tmp_path, monkeypatch,
     assert sorted(path.name for path in tmp_path.iterdir()) == sorted(names)
 
 
+KILLED_WRITE = """
+import os, sys
+from pathlib import Path
+from dreamference.advisor.setup_snapshot import SetupSnapshot
+Path.replace = lambda *_: os._exit(9)
+SetupSnapshot.write_private(Path(sys.argv[1]), b"new")
+"""
+
+
+def _killed_before_the_replacement(path: Path) -> Path:
+    """Ends a program that writes `path` with no clean-up; what it leaves beside the old file."""
+    old = path.read_bytes() if path.exists() else None
+    top = Path(__file__).resolve().parent.parent
+    # Not `run`, which is the service manager's in the Windows tests.
+    with subprocess.Popen([sys.executable, "-c", KILLED_WRITE, str(path)], cwd=top) as writer:
+        assert writer.wait(60) == 9
+    assert (path.read_bytes() if path.exists() else None) == old
+    staged = path.with_name(f".{path.name}.tmp")
+    assert staged.read_bytes() == b"new"
+    return staged
+
+
+@pytest.mark.parametrize("name", [*LINK_FILES, "state.json"])
+def test_a_removal_deletes_what_a_killed_write_left(env, name):
+    """#6082: no later write replaces it then, and it can be a copy of the link's key."""
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    other = env.root / ".other.tmp"
+    other.touch()
+    staged = _killed_before_the_replacement(env.root / name)
+    assert run(env, "remove") == 0
+    assert not staged.exists() and not (env.root / "link.key").exists()
+    assert other.exists()  # not a file of this writer
+
+
+def test_a_rollback_deletes_what_a_killed_write_left(tmp_path):
+    """#6082: also beside a file that the setup before did not have."""
+    AdvisorState().write(tmp_path)
+    snapshot = SetupSnapshot.take(tmp_path, None)
+    for name in (*LINK_FILES, "state.json"):
+        _killed_before_the_replacement(tmp_path / name)
+    snapshot.restore_files(AdvisorState(services_off=["one"]))
+    assert [path.name for path in tmp_path.iterdir()] == ["state.json"]
+
+
+def test_a_windows_removal_with_the_preview_off_deletes_what_a_killed_write_left(env, windows_scm):
+    """#6082: the first setup can be killed at its first file, before anything is on record."""
+    env.windows_pair_enabled = False
+    env.root.mkdir(parents=True, exist_ok=True)
+    staged = _killed_before_the_replacement(env.root / "link.key")
+    assert run(env, "remove") == 0
+    assert not staged.exists()
+
+
 def test_a_private_file_has_no_wider_permissions_before_it_is_in_place(tmp_path, monkeypatch):
     """#6082: neither the file beside it nor an older, wider one gives its mode to the new one."""
     path, modes, replace_file = tmp_path / "link.key", [], Path.replace

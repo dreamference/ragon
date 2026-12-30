@@ -746,8 +746,7 @@ class AdvisorService:
         Returns:
             int: 0; 1 when a purge left some of the model.
         """
-        for name in LINK_FILES:
-            (self.env.root / name).unlink(missing_ok=True)
+        SetupSnapshot.remove_link_files(self.env.root)
         state.forget_setup()
         state.write(self.env.root)
         gone = self._purge() if purge else True
@@ -1151,8 +1150,7 @@ class AdvisorService:
                 raise OSError(
                     f"{error} The setup could not be undone: {left} Run {REMOVE_HINT}."
                 ) from error
-            for name in LINK_FILES:
-                (self.env.root / name).unlink(missing_ok=True)
+            SetupSnapshot.remove_link_files(self.env.root)
             state.forget_setup()
             state.write(self.env.root)
             raise
@@ -1189,6 +1187,7 @@ class AdvisorService:
             or state.half is not None
             or bool(state.setup_id or state.services_off)
             or any((root / name).exists() for name in LINK_FILES)
+            or bool(SetupSnapshot.staged(root))
             or self.store.present()
         )
 

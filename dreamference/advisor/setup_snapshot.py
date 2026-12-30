@@ -51,12 +51,29 @@ class SetupSnapshot:
             return None
 
     @staticmethod
+    def _staged(path: Path) -> Path:
+        """Where `write_private` has the new bytes of `path` until they replace it."""
+        return path.with_name(f".{path.name}.tmp")
+
+    @classmethod
+    def staged(cls, root: Path) -> list[Path]:
+        """The files that a killed `write_private` left in `root`; one can hold the link's key."""
+        paths = [cls._staged(root / name) for name in (*LINK_FILES, STATE_NAME)]
+        return [path for path in paths if path.is_symlink() or path.exists()]
+
+    @classmethod
+    def remove_link_files(cls, root: Path) -> None:
+        """Removes the pairing's link files and what a killed write left. The caller has the lock."""
+        for path in (*(root / name for name in LINK_FILES), *cls.staged(root)):
+            path.unlink(missing_ok=True)
+
+    @staticmethod
     def write_private(path: Path, data: bytes) -> None:
         """Replaces `path` with an owner-only file that never existed with wider permissions.
 
         The bytes go to a file beside it first, so a write that fails leaves the old one whole.
         """
-        tmp = path.with_name(f".{path.name}.tmp")
+        tmp = SetupSnapshot._staged(path)
         tmp.unlink(missing_ok=True)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
@@ -81,6 +98,8 @@ class SetupSnapshot:
         state = replace(self.state, services_off=stopped.services_off, stopping=stopped.stopping)
         if not state.installed:
             state.forget_setup()
+        for path in self.staged(self.root):
+            path.unlink(missing_ok=True)
         for name, data in self.files.items():
             if name == STATE_NAME and state != self.state:
                 state.write(self.root)
