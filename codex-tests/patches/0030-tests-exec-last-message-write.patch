@@ -1,19 +1,17 @@
 diff --git a/codex-rs/exec/tests/suite/output_schema.rs b/codex-rs/exec/tests/suite/output_schema.rs
 --- a/codex-rs/exec/tests/suite/output_schema.rs
 +++ b/codex-rs/exec/tests/suite/output_schema.rs
-@@ -60,3 +60,52 @@
+@@ -60,3 +60,50 @@
  
      Ok(())
  }
 +
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+#[ignore = "bug #5678: exec succeeds when the requested last message file cannot be written"]
 +async fn exec_last_message_write_failure_text() -> anyhow::Result<()> {
 +    check_exec_last_message_write_failure(false).await
 +}
 +
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+#[ignore = "bug #5678: exec succeeds when the requested last message file cannot be written"]
 +async fn exec_last_message_write_failure_json() -> anyhow::Result<()> {
 +    check_exec_last_message_write_failure(true).await
 +}
@@ -54,3 +52,15 @@ diff --git a/codex-rs/exec/tests/suite/output_schema.rs b/codex-rs/exec/tests/su
 +
 +    Ok(())
 +}
+diff --git a/codex-rs/exec/src/event_processor_with_jsonl_output_tests.rs b/codex-rs/exec/src/event_processor_with_jsonl_output_tests.rs
+--- a/codex-rs/exec/src/event_processor_with_jsonl_output_tests.rs
++++ b/codex-rs/exec/src/event_processor_with_jsonl_output_tests.rs
+@@ -54,7 +54,7 @@
+     assert_eq!(status, CodexStatus::InitiateShutdown);
+     assert_eq!(processor.final_message(), None);
+ 
+-    EventProcessor::print_final_output(&mut processor);
++    EventProcessor::print_final_output(&mut processor).expect("finalize failed turn");
+ 
+     assert_eq!(
+         std::fs::read_to_string(&output_path).expect("read output file"),
