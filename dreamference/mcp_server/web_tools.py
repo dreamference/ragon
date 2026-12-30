@@ -114,6 +114,9 @@ class WebTools:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                # The programs write UTF-8; the locale may name another code page.
+                encoding="utf-8",
+                errors="replace",
             ) as process:
                 if started is not None:
                     started(process)

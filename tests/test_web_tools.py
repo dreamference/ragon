@@ -171,14 +171,16 @@ def _under_an_ansi_locale(tmp_path, program: str, code: str) -> str:
     }
     guard = "import locale, sys\nassert 'utf' not in locale.getpreferredencoding(False).lower()\n"
     done = subprocess.run(
-        [sys.executable, "-c", guard + code, str(tmp_path)], env=env, capture_output=True, check=False
+        [sys.executable, "-c", guard + code, str(tmp_path)],
+        env=env,
+        capture_output=True,
+        check=False,
     )
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
     return done.stdout.decode("ascii")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in program is a shell script")
-@pytest.mark.xfail(strict=True, reason="bug #6232: web results are read in the locale encoding")
 def test_utf8_output_survives_an_ansi_locale(tmp_path):
     code = (
         "from dreamference.mcp_server.web_tools import WebTools\n"
@@ -189,7 +191,6 @@ def test_utf8_output_survives_an_ansi_locale(tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in program is a shell script")
-@pytest.mark.xfail(strict=True, reason="bug #6232: code search results are read in the locale encoding")
 def test_code_search_output_survives_an_ansi_locale(tmp_path):
     code = (
         "from dreamference.mcp_server import code_index_search\n"

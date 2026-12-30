@@ -82,6 +82,8 @@ class CodeIndexSearch:
                 cwd=cwd or str(pathlib.Path.cwd()),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 stdin=subprocess.DEVNULL,
                 timeout=SEARCH_TIMEOUT_S,
             )
