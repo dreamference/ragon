@@ -726,6 +726,14 @@ pub(crate) fn read_reply(text: &str, open: &[Open]) -> Reading {
             (Some(true), _) => Reading::Forward("yes".to_string()),
             _ => Reading::Forward("no".to_string()),
         },
+        // The number of a listed choice with the code shown under it. A yes-or-no or free-text question lists none,
+        // so there a number answers nothing; it names an open question and never reaches the model either.
+        [n, code] if is_code(code) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && open.iter().any(|entry| entry.code == *code) => {
+            match (n.parse::<usize>(), open.iter().find(|entry| entry.code == *code)) {
+                (Ok(n), Some(entry)) if entry.options > 2 && (1..=entry.options).contains(&n) => Reading::Answer { approval: entry.nonce.clone(), choice: n - 1 },
+                _ => Reading::Refused,
+            }
+        }
         [w, code] if polarity(w).is_some() && is_code(code) => match open.iter().find(|entry| entry.code == *code) {
             Some(entry) => decide(polarity(w) == Some(true), entry),
             None => Reading::Refused,

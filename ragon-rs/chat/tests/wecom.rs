@@ -627,7 +627,6 @@ async fn a_question_with_options_is_answered_by_its_number_and_a_yes_cannot_pick
 }
 
 #[tokio::test]
-#[ignore = "bug #6041"]
 async fn a_number_with_the_shown_code_picks_that_choice() {
     let rig = default_rig("pick-code").await;
     rig.deliver(callback("req-1", "m1", OWNER, None, "ask me"));

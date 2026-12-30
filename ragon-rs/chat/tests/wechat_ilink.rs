@@ -1886,7 +1886,6 @@ async fn a_stopped_bridge_says_so_to_a_message() {
 }
 
 #[tokio::test]
-#[ignore = "bug #6041"]
 async fn a_number_with_the_shown_code_picks_that_choice() {
     let mut rig = rig("pick-code", false, false).await;
     open_question(&mut rig, &["Red", "Blue"], 70).await;
