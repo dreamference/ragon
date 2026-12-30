@@ -222,6 +222,33 @@ describe("chat commands typed into the composer", () => {
     expect(selectedChat()).toBe("thread-1");
   });
 
+  it.fails("bug #6437: offers Queue instead of Steer during manual compaction", async () => {
+    window.location.hash = "#work";
+    const threadId = "thread-1";
+    const requests = fakeBridge({
+      target: { cwd: FOLDER, thread: threadId }, list: [chat(threadId, 1)],
+      stored: { ...STORED, followUp: "steer" },
+      answers: { "thread/resume": { thread: asked(chat(threadId, 1), "the first task") } },
+    });
+    await openWindow(requests);
+    await vi.waitFor(() => expect(questions()).toEqual(["the first task"]));
+    await typeInComposer("/compact");
+    await press("Enter", composer());
+    await vi.waitFor(() => expect(sent(requests, "thread/compact/start")).toEqual([{ threadId }]));
+
+    const turn = { id: "compact-turn", status: "inProgress", items: [], error: null };
+    await act(async () => window.dispatchEvent(new MessageEvent("message", {
+      data: { channel: "work://message", payload: { method: "turn/started", params: { threadId, turn } } },
+    })));
+    expect(host.querySelector(".composer .stop")).not.toBeNull();
+    await typeInComposer("after the summary");
+    expect(host.querySelector(".composer .steer")?.textContent).toBe("Queue");
+    expect(host.querySelector(".composer .other-follow-up")).toBeNull();
+    await press("Enter", composer());
+    await vi.waitFor(() => expect(sent(requests, "thread/queue/add")).toHaveLength(1));
+    expect(sent(requests, "turn/steer")).toEqual([]);
+  });
+
   it("asks the app-server to compact nothing for /compact when no chat is in front (#3261)", async () => {
     window.location.hash = "#work";
     const requests = fakeBridge({ target: { cwd: FOLDER }, stored: STORED });
