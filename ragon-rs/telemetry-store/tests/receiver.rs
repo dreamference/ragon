@@ -585,26 +585,28 @@ fn occupied_link_is_untouched_and_startup_is_all_or_none() {
 
 #[test]
 fn occupied_live_listener_survives_all_or_none_startup() {
-    let (_home, dir) = fixture();
-    let endpoint = socket(&dir, "sglang");
-    let listener = UnixListener::bind(&endpoint).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let inode = fs::symlink_metadata(&endpoint).unwrap().ino();
-    occupied(
-        &dir,
-        &endpoint,
-        &["listener", "occupied", "in use", "live", "already bound"],
-    );
-    assert_eq!(fs::symlink_metadata(&endpoint).unwrap().ino(), inode);
-    let _probe = connect(&dir, "sglang");
-    assert!(
-        wait_for(|| match listener.accept() {
-            Ok(peer) => Some(peer),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
-            Err(error) => panic!("original listener: {error}"),
-        })
-        .is_some()
-    );
+    for component in ragon_log::telemetry::components() {
+        let (_home, dir) = fixture();
+        let endpoint = socket(&dir, component);
+        let listener = UnixListener::bind(&endpoint).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let inode = fs::symlink_metadata(&endpoint).unwrap().ino();
+        occupied(
+            &dir,
+            &endpoint,
+            &["listener", "occupied", "in use", "live", "already bound"],
+        );
+        assert_eq!(fs::symlink_metadata(&endpoint).unwrap().ino(), inode);
+        let _probe = connect(&dir, component);
+        assert!(
+            wait_for(|| match listener.accept() {
+                Ok(peer) => Some(peer),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
+                Err(error) => panic!("original listener: {error}"),
+            })
+            .is_some()
+        );
+    }
 }
 
 #[test]
