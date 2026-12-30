@@ -2,14 +2,19 @@
 //! driven from outside by the contract of `ragon-rs/telemetry-store/src/lib.rs`.
 #![cfg(unix)]
 
-use ragon_log::telemetry::otlp::{Message, decode_line, encode};
-use ragon_log::telemetry::{Operation, Outcome, Record, Severity, TraceContext, components};
+use ragon_log::telemetry::otlp::{Message, decode_line, encode, encode_batch};
+use ragon_log::telemetry::{
+    COUNTERS_FILE, Limits, Operation, Outcome, Record, Severity, TraceContext, components, view,
+};
+use ragon_telemetry_store::{Batch, FileWriter};
+use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Store {
     child: Child,
@@ -249,4 +254,347 @@ fn a_folder_that_is_not_ours_and_other_arguments_are_refused() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn the_view_reads_all_segments_a_rotated_set_a_half_written_last_line_and_0912_files() {
+    let (home, dir) = home();
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let old1_ms = now_ms - 120_000;
+    let old2_ms = now_ms - 60_000;
+
+    let web_submit = Operation::registered("web", "web.submit").unwrap();
+    let web_turn = Operation::registered("web", "web.turn").unwrap();
+    let gate_route = Operation::registered("gate", "gate.route").unwrap();
+    let engine_req = Operation::registered("engine", "engine.request").unwrap();
+
+    // 1. Files written by 0.9.12 in `traces/<ms>-<number>.jsonl` and `counters.json`:
+    //    - segment 1: one standalone 0.9.12 trace and the root span of a trace whose child span
+    //      and first-word event arrive later in 0.9.13 `otlp/` segments;
+    //    - segment 2: one complete 0.9.12 trace followed by a half-written 0.9.12 last line.
+    let old_only = TraceContext::root().unwrap();
+    let split_root = TraceContext::root().unwrap();
+    let split_child = split_root.child().unwrap();
+    let old_second = TraceContext::root().unwrap();
+    let old_torn = TraceContext::root().unwrap();
+
+    let rec_old_only = Record::span(
+        web_turn,
+        &old_only,
+        None,
+        old1_ms * 1_000_000,
+        12_000_000,
+        Outcome::Ok,
+    );
+    let rec_split_root = Record::span(
+        web_submit,
+        &split_root,
+        None,
+        (old1_ms + 100) * 1_000_000,
+        90_000_000,
+        Outcome::Ok,
+    );
+    let rec_old_second = Record::span(
+        gate_route,
+        &old_second,
+        None,
+        old2_ms * 1_000_000,
+        20_000_000,
+        Outcome::Ok,
+    );
+    let rec_old_torn = Record::span(
+        web_turn,
+        &old_torn,
+        None,
+        (old2_ms + 50) * 1_000_000,
+        10_000_000,
+        Outcome::Ok,
+    )
+    .to_json();
+
+    let traces_dir = dir.join("traces");
+    fs::create_dir_all(&traces_dir).unwrap();
+    let legacy_seg1 = traces_dir.join(format!("{old1_ms:013}-000001.jsonl"));
+    let legacy_seg2 = traces_dir.join(format!("{old2_ms:013}-000002.jsonl"));
+    fs::write(
+        &legacy_seg1,
+        format!("{}\n{}\n", rec_old_only.to_json(), rec_split_root.to_json()),
+    )
+    .unwrap();
+    fs::write(
+        &legacy_seg2,
+        format!(
+            "{}\n{}",
+            rec_old_second.to_json(),
+            &rec_old_torn[..rec_old_torn.len() / 2]
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join(COUNTERS_FILE),
+        format!(
+            "{}\n",
+            json!({
+                "schema_version": 1,
+                "written": 3,
+                "dropped": { "queue_full": 2 },
+                "reported": []
+            })
+        ),
+    )
+    .unwrap();
+
+    // `ragon-node-monitor instruments` reads its SQLite database, never `traces/` or `otlp/`.
+    let db_path = home.path().join("monitor.db");
+    let instruments_out = Command::new(env!("CARGO_BIN_EXE_ragon-node-monitor"))
+        .args(["instruments", "--days", "1", "--db"])
+        .arg(&db_path)
+        .output()
+        .unwrap();
+    assert!(instruments_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&instruments_out.stdout).trim(), "{}");
+    assert!(!dir.join("otlp").exists());
+
+    // 2. First 0.9.13 `telemetry-store` run: writes both `otlp/traces-*` and `otlp/logs-*`
+    //    continuing segment numbers after 0.9.12's `000002`, then we append a half-written last
+    //    line to each before starting a second rotated run.
+    let otlp_first = TraceContext::root().unwrap();
+    let torn_otlp = TraceContext::root().unwrap();
+    let mut store1 = start(&dir);
+    assert_eq!(store1.line(), "ready");
+    send(
+        &dir,
+        "gate",
+        &[encode(&Message::Record(Record::span(
+            gate_route,
+            &split_child,
+            Some(&split_root),
+            (now_ms - 5_000) * 1_000_000,
+            40_000_000,
+            Outcome::Ok,
+        )))],
+    );
+    send(
+        &dir,
+        "web",
+        &[
+            encode(&Message::Record(
+                Record::event(web_submit, Severity::Info, (now_ms - 4_900) * 1_000_000)
+                    .in_span(&split_root)
+                    .duration_ns(15_000_000),
+            )),
+            encode(&Message::Record(Record::span(
+                web_submit,
+                &otlp_first,
+                None,
+                (now_ms - 4_000) * 1_000_000,
+                30_000_000,
+                Outcome::Ok,
+            ))),
+        ],
+    );
+    let mut got1 = 0;
+    while got1 < 3 {
+        let line = store1.line();
+        got1 += decode_line(line.as_bytes()).unwrap().len();
+    }
+    assert_eq!(store1.stop(), (Some(0), String::new()));
+
+    let first_otlp: Vec<PathBuf> = fs::read_dir(dir.join("otlp"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(first_otlp.len(), 2);
+    for path in &first_otlp {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let torn = if name.starts_with("traces-") {
+            let line = encode_batch(&[Record::span(
+                engine_req,
+                &torn_otlp,
+                None,
+                now_ms * 1_000_000,
+                10_000,
+                Outcome::Ok,
+            )])
+            .0
+            .unwrap();
+            line[..line.len() / 2].to_owned()
+        } else {
+            let line = encode_batch(&[
+                Record::event(web_submit, Severity::Info, now_ms * 1_000_000)
+                    .in_span(&otlp_first)
+                    .duration_ns(999_000_000),
+            ])
+            .1
+            .unwrap();
+            line[..line.len() / 2].to_owned()
+        };
+        fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(torn.as_bytes())
+            .unwrap();
+    }
+
+    // 3. Second 0.9.13 `telemetry-store` run: opens a new rotated segment pair in `otlp/`
+    //    (including a 0.9.12 v1 wire record on `engine.sock`), leaving the torn segments and
+    //    0.9.12 `traces/` files in place.
+    let otlp_second = TraceContext::root().unwrap();
+    let v1_wire = TraceContext::root().unwrap();
+    let mut store2 = start(&dir);
+    assert_eq!(store2.line(), "ready");
+    send(
+        &dir,
+        "web",
+        &[
+            encode(&Message::Record(Record::span(
+                web_submit,
+                &otlp_second,
+                None,
+                now_ms * 1_000_000,
+                50_000_000,
+                Outcome::Ok,
+            ))),
+            encode(&Message::Record(
+                Record::event(web_submit, Severity::Info, now_ms * 1_000_000 + 1_000)
+                    .in_span(&otlp_second)
+                    .duration_ns(22_000_000),
+            )),
+        ],
+    );
+    send(
+        &dir,
+        "engine",
+        &[Record::span(
+            engine_req,
+            &v1_wire,
+            None,
+            (now_ms + 10) * 1_000_000,
+            18_000_000,
+            Outcome::Ok,
+        )
+        .to_json()],
+    );
+    let mut got2 = 0;
+    while got2 < 3 {
+        let line = store2.line();
+        got2 += decode_line(line.as_bytes()).unwrap().len();
+    }
+    assert_eq!(store2.stop(), (Some(0), String::new()));
+
+    // Both 0.9.12 `traces/*.jsonl` files stay untouched on disk (readable in place, not rewritten),
+    // and `otlp/` holds 4 segments numbered 000003..=000006.
+    assert!(legacy_seg1.exists() && legacy_seg2.exists());
+    let mut numbers: Vec<u64> = view::segments(&dir)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.number)
+        .collect();
+    numbers.sort_unstable();
+    assert_eq!(numbers, vec![1, 2, 3, 4, 5, 6]);
+
+    let read_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 1_000;
+    let overview = view::overview(&dir, read_ms, 1);
+    assert_eq!(overview["total"], 6);
+    assert_eq!(overview["written"], 9);
+    assert_eq!(overview["dropped"]["queue_full"], 2);
+
+    for present in [
+        &old_only,
+        &old_second,
+        &split_root,
+        &otlp_first,
+        &otlp_second,
+        &v1_wire,
+    ] {
+        assert!(
+            view::trace(&dir, read_ms, &present.trace_id()).is_some(),
+            "missing trace {}",
+            present.trace_id()
+        );
+    }
+    for cut in [&old_torn, &torn_otlp] {
+        assert!(
+            view::trace(&dir, read_ms, &cut.trace_id()).is_none(),
+            "half-written trace must be skipped: {}",
+            cut.trace_id()
+        );
+    }
+    let joined = view::trace(&dir, read_ms, &split_root.trace_id()).unwrap();
+    assert_eq!(joined["total"], 2);
+    assert_eq!(joined["first_word_ns"], 15_000_000);
+    assert_eq!(joined["queue_wait_ns"], 40_000_000);
+    assert_eq!(
+        view::trace(&dir, read_ms, &otlp_first.trace_id()).unwrap()["first_word_ns"],
+        Value::Null
+    );
+    assert_eq!(
+        view::trace(&dir, read_ms, &otlp_second.trace_id()).unwrap()["first_word_ns"],
+        22_000_000
+    );
+
+    // 4. Size-rotated and partially evicted set across `otlp/traces-*` and `otlp/logs-*`:
+    //    `view` reads the surviving rotated set as a whole.
+    let rotated_dir = home.path().join("rotated").join("telemetry");
+    fs::create_dir_all(&rotated_dir).unwrap();
+    let sample_ctx = TraceContext::root().unwrap();
+    let sample_span = Record::span(web_submit, &sample_ctx, None, 1_000_000, 1_000, Outcome::Ok);
+    let sample_ev = Record::event(web_submit, Severity::Info, 1_000_100)
+        .in_span(&sample_ctx)
+        .duration_ns(500);
+    let (s_line, e_line) = encode_batch(&[sample_span, sample_ev]);
+    let pair_bytes = (s_line.unwrap().len() + e_line.unwrap().len() + 2) as u64;
+    let one_max = s_line_len(&web_submit) + 1;
+    let limits = Limits {
+        segment_bytes: one_max + 16,
+        trace_bytes: 3 * pair_bytes + 32,
+        ..Limits::default()
+    };
+    let mut writer = FileWriter::open(&rotated_dir, limits, now_ms).unwrap();
+    let mut rotated_ids = Vec::new();
+    for step in 0..5u64 {
+        let ctx = TraceContext::root().unwrap();
+        rotated_ids.push(ctx.trace_id());
+        let ts_ns = (now_ms + step) * 1_000_000;
+        let span = Record::span(web_submit, &ctx, None, ts_ns, 10_000_000, Outcome::Ok);
+        let ev = Record::event(web_submit, Severity::Info, ts_ns + 100)
+            .in_span(&ctx)
+            .duration_ns((step + 1) * 1_000_000);
+        assert_eq!(
+            writer
+                .write(&Batch { records: vec![span, ev] }, now_ms + step)
+                .len(),
+            2
+        );
+    }
+    writer.close().unwrap();
+
+    let rot_overview = view::overview_with(&rotated_dir, limits, now_ms + 10, 1);
+    assert_eq!(rot_overview["total"], 3);
+    assert!(rot_overview["dropped"]["storage_evicted"].as_u64().unwrap() >= 4);
+    for evicted in &rotated_ids[..2] {
+        assert!(view::trace_with(&rotated_dir, limits, now_ms + 10, evicted).is_none());
+    }
+    for (idx, kept) in rotated_ids[2..].iter().enumerate() {
+        let tr = view::trace_with(&rotated_dir, limits, now_ms + 10, kept).unwrap();
+        assert_eq!(tr["first_word_ns"], ((idx as u64 + 3) * 1_000_000));
+    }
+}
+
+fn s_line_len(op: &Operation) -> u64 {
+    let ctx = TraceContext::root().unwrap();
+    let span = Record::span(*op, &ctx, None, 1_000_000_000_000_000_000, 10_000_000, Outcome::Ok);
+    let ev = Record::event(*op, Severity::Info, 1_000_000_000_000_000_100)
+        .in_span(&ctx)
+        .duration_ns(9_000_000);
+    let (s, e) = encode_batch(&[span, ev]);
+    s.unwrap().len().max(e.unwrap().len()) as u64
 }
