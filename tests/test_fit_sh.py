@@ -199,9 +199,6 @@ def test_client_sentences(tmp_path):
     )
     assert "macOS 27.2 or later" in _run("m4pro-24-macos15", tmp_path).stdout
     assert "needs at least 48 GB" in _run("m3-16-macos27", tmp_path).stdout
-    untested = _run("m3ultra-192-macos27", tmp_path).stdout
-    assert "Untested chip: " in untested and "has not been tested on M2, M3 and M4 Macs" in untested
-    assert "ntested chip" not in _run("m5max-128-macos26", tmp_path).stdout
     assert "does not run on this chip yet" in _run("x86-linux-32", tmp_path).stdout
 
 
@@ -458,16 +455,24 @@ def test_an_entry_node_on_older_silicon_does_not_claim_the_full_speed(tmp_path):
     assert "the same speed per conversation as the 128 GB model" not in got["text"]
 
 
-def test_an_untested_chip_is_named_and_gets_no_figure(tmp_path):
-    for i, chip in enumerate(("Apple M3 Ultra", "Apple M4 Pro")):
-        size = str((48, 128)[i] * 1073741824) + "\n"
-        got = _variant("m3-16-macos27", tmp_path / f"c{i}", cpu_brand=chip + "\n", memsize=size)
-        assert got["json"]["untested"] is True, chip
-        assert "Untested chip: " in got["text"] and "asks you to confirm" in got["text"], chip
-        assert "tokens/s" not in got["text"] and "supported" not in got["text"].lower(), chip
-        assert set(got["json"]["expect"].values()) == {None}, chip
-    tested = _variant("m5max-128-macos26", tmp_path / "m5")
-    assert "untested" not in tested["json"] and "ntested" not in tested["text"]
+@pytest.mark.parametrize(
+    "chip,gb,tier",
+    [
+        ("Apple M2 Max", 64, "entry"),
+        ("Apple M2 Ultra", 128, "full"),
+        ("Apple M3 Max", 64, "entry"),
+        ("Apple M4 Pro", 48, "entry"),
+    ],
+)
+def test_supported_mac_has_the_m5_memory_tier_without_a_notice_or_figures(tmp_path, chip, gb, tier):
+    size = f"{gb * 1073741824}\n"
+    got = _variant("m3-16-macos27", tmp_path / "supported", cpu_brand=chip + "\n", memsize=size)
+    m5 = _variant("m3-16-macos27", tmp_path / "m5", cpu_brand="Apple M5 Pro\n", memsize=size)
+    assert got["json"]["tier"] == m5["json"]["tier"] == tier
+    assert got["json"]["reason_key"] == m5["json"]["reason_key"]
+    assert "untested" not in got["json"] and "untested" not in got["text"].lower()
+    assert "asks you to confirm" not in got["text"] and "tokens/s" not in got["text"]
+    assert set(got["json"]["expect"].values()) == {None}
 
 
 def test_later_chip_generations_are_full_speed_like_the_installer(tmp_path):
