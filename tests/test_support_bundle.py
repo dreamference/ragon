@@ -1306,7 +1306,6 @@ def test_redacted_json_log_with_lone_surrogate_is_encodable(
     assert "fixture-value" not in text
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6027: incomplete certificate blocks remain")
 def test_diag_redacts_truncated_certificate_log(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: NODE_A))
     home = Path.home()

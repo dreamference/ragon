@@ -206,7 +206,7 @@ _PEM_OR_PGP_BLOCK: Final[re.Pattern[str]] = re.compile(
     re.DOTALL,
 )
 _UNCLOSED_PRIVATE_HEADER: Final[re.Pattern[str]] = re.compile(
-    r"-----BEGIN [A-Z0-9 _-]*(?:KEY|SIGNATURE|SECRET|TOKEN|PGP)[A-Z0-9 _-]*-----.*",
+    r"-----BEGIN [A-Z0-9 _-]*(?:KEY|SIGNATURE|SECRET|TOKEN|PGP|CERTIFICATE)[A-Z0-9 _-]*-----.*",
     re.DOTALL,
 )
 _UNOPENED_PRIVATE_FOOTER: Final[re.Pattern[str]] = re.compile(
