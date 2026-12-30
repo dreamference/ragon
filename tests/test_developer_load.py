@@ -19,6 +19,17 @@ import pytest
 KIT = Path(__file__).resolve().parents[1] / "scripts" / "developer_load"
 
 
+@pytest.fixture(autouse=True)
+def own_modules():
+    """The kit's modules, not another kit's `run`: a shared worker may have imported one before."""
+    names = [path.stem for path in KIT.glob("*.py")]
+    others = {name: sys.modules.pop(name) for name in names if name in sys.modules}
+    yield
+    for name in names:
+        sys.modules.pop(name, None)
+    sys.modules.update(others)
+
+
 class StandIn(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
