@@ -50,7 +50,7 @@ function repo(): string {
   return root;
 }
 
-it.fails("commit all preserves an unmerged index (bug #5914)", async () => {
+it("commit all preserves an unmerged index (bug #5914)", async () => {
   const root = repo();
   try {
     run(root, "reset", "--hard", "HEAD");

@@ -550,7 +550,12 @@ export async function apply(root: string, patch: unknown, options: { cached?: bo
 /** Commits what is staged, or everything first when `all` is set; resolves with the new commit's sha. */
 export async function commit(root: string, message: unknown, all: boolean): Promise<string> {
   if (typeof message !== "string" || !message.trim()) throw new GitError("a commit needs a message");
-  if (all) await git(root, ["add", "-A"]);
+  if (all) {
+    if (await git(root, ["ls-files", "--unmerged", "-z"])) {
+      throw new GitError("Resolve and stage the unmerged files before committing.");
+    }
+    await git(root, ["add", "-A"]);
+  }
   await git(root, ["commit", "--quiet", "--file=-"], message.trim() + "\n");
   return (await git(root, ["rev-parse", "HEAD"])).trim();
 }

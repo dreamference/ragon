@@ -4311,6 +4311,17 @@ async fn repo_commit(State(server): State<Arc<Server>>, headers: HeaderMap, body
         return json_response(StatusCode::CONFLICT, json!({ "error": error }));
     }
 
+    match run_git_checked(&server, Some(&worktree_dir), &["ls-files", "--unmerged", "-z"], false).await {
+        Ok(entries) if !entries.is_empty() => {
+            return json_response(
+                StatusCode::CONFLICT,
+                json!({ "error": "Resolve and stage the unmerged files before committing." }),
+            );
+        }
+        Ok(_) => {}
+        Err(err) => return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err })),
+    }
+
     if let Err(err) = run_git_checked(&server, Some(&worktree_dir), &["add", "-A"], false).await {
         return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err }));
     }
@@ -7599,7 +7610,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #5914"]
     async fn repo_commit_refuses_unmerged_index() {
         let s = scratch("unmerged-commit");
         let bare = make_bare_repo(&s.dir, "org/widget");

@@ -222,7 +222,7 @@ describe("the review pane over the window's git", () => {
   });
 });
 
-it.fails("lists an unmerged file even with no ordinary hunks (bug #5914)", async () => {
+it("lists an unmerged file even with no ordinary hunks (bug #5914)", async () => {
   windowGit([], ["conflicted.txt"]);
   await showPane();
   await vi.waitFor(() => expect(host.textContent).toContain("Unmerged"));
