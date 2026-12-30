@@ -4,7 +4,8 @@ diff --git a/codex-rs/features/src/lib.rs b/codex-rs/features/src/lib.rs
 @@ -1188,7 +1188,7 @@
          id: Feature::ApplyPatchPreserveLineEndings,
          key: "apply_patch_preserve_line_endings",
-         stage: Stage::UnderDevelopment,
+-        stage: Stage::UnderDevelopment,
++        stage: Stage::Stable,
 -        default_enabled: false,
 +        default_enabled: true,
      },

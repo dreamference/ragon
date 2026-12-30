@@ -10,4 +10,9 @@ export CARGO_INCREMENTAL=0
 name=tools::handlers::apply_patch::tests::default_update_preserves_crlf
 cargo test --release -j "${CARGO_BUILD_JOBS:-4}" -p codex-core --lib "$name" -- --exact 2>&1 | tee "$RUN_EVIDENCE/tests.log"
 expect_cargo_pass "$RUN_EVIDENCE/tests.log" "$name"
+for name in tests::default_enabled_features_are_stable tests::under_development_features_are_disabled_by_default; do
+    log="$RUN_EVIDENCE/${name#tests::}.log"
+    cargo test --release -j "${CARGO_BUILD_JOBS:-4}" -p codex-features --lib "$name" -- --exact 2>&1 | tee "$log"
+    expect_cargo_pass "$log" "$name" || exit 1
+done
 finish_run
