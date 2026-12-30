@@ -27,7 +27,7 @@ INPUT_FIELDS: Final[str] = (
 )
 ANSWER_FIELDS: Final[str] = (
     "stream stream_options tool_stream n best_of max_tokens max_completion_tokens max_output_tokens min_tokens "
-    "stop stop_token_ids ignore_eos no_stop_trim include_stop_str_in_output logprobs top_logprobs "
+    "stop return_matched_stop stop_token_ids ignore_eos no_stop_trim include_stop_str_in_output logprobs top_logprobs "
     "skip_special_tokens spaces_between_special_tokens include store truncation text "
     "response_format json_schema regex ebnf structured_outputs guided_json guided_regex "
     "guided_choice guided_grammar"

@@ -1238,7 +1238,6 @@ def answered_by(front, *headers, **fields):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.xfail(strict=True, reason="bug #5891: FrontDoor strips the matched stop opt-in")
 def test_a_routed_claude_message_reports_its_matched_stop(messages, stream):
     front, *_ = messages
     body, headers = ask(front, stop_sequences=["END"], stream=stream)
