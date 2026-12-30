@@ -108,13 +108,12 @@ impl ragon_log::Sink for Collect {
     }
 }
 
-/// A telemetry writer and producer in the same process change nothing in a readable log.
+/// A telemetry producer in the same process changes nothing in a readable log.
 #[test]
 fn the_readable_log_is_unchanged_with_telemetry_on() {
-    use ragon_log::telemetry::{Operation, Producer, Record, Severity, Writer};
+    use ragon_log::telemetry::{Operation, Producer, Record, Severity};
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("telemetry");
-    let writer = Writer::start(true, &dir).unwrap();
     let producer = Producer::start(true, "web", &dir).unwrap();
     let event = Record::event(Operation::registered("web", "web.turn").unwrap(), Severity::Info, 1);
     let wait = std::time::Duration::from_secs(20);
@@ -143,9 +142,7 @@ fn the_readable_log_is_unchanged_with_telemetry_on() {
         assert_eq!(lines[0].split_once(' ').unwrap().1, expected);
         compared += 1;
     }
-    drop(writer);
     assert!(compared > 5, "only {compared} cases");
-    assert!(std::fs::read_dir(dir.join("traces")).unwrap().count() == 1);
 }
 
 #[test]

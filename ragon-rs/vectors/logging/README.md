@@ -12,8 +12,8 @@ and `ragon-rs/src/log_vectors.rs` check the shape of every file and every case a
 `lines`, each `allowed` or not. `tests/test_log_content_free.py` and `ragon-rs/log/tests/content_free.rs` run them.
 
 `drop-reports.json` holds what a telemetry producer before the OTLP form tells the writer about the records it lost.
-`totals` are whole reports. The writer (`ragon-rs/log/src/telemetry/writer.rs`) counts them, and the `new` ones, which name
-no producer; each of `refused` is one invalid record.
+`totals` are whole reports and the `new` ones name no producer; the store (`ragon-rs/telemetry-store/tests/receiver_life.rs`)
+counts both, and each of `refused` as one invalid record.
 
 `telemetry-otlp-v1.json` holds the telemetry records as OTLP JSON. `records` and `dropped` are whole messages of a sender,
 beside the record in the form it had before and the numbers of the report; a sender writes exactly these, a receiver reads

@@ -16,17 +16,15 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::context::hex;
+use super::counters::{COUNTERS_FILE, read_counters};
 use super::otlp::decode_line;
-use super::storage::{COUNTERS_FILE, read_counters};
-use super::{Limits, Outcome, Record, instrument};
+use super::{LINE_MAX_BYTES, Limits, Outcome, Record, instrument};
 
 /// The folder of the segments with OTLP lines.
 pub const FOLDER: &str = "otlp";
 /// How the names of its segments begin: those of spans and those of events.
 pub const SIGNALS: [&str; 2] = ["traces", "logs"];
 const OLD_FOLDER: &str = "traces";
-/// The longest line, with its newline: the store's queue closes a batch at 60 KiB.
-const LINE_MAX_BYTES: u64 = 60 * 1024 + 1;
 /// Segments the view holds, the newest. The writer begins one for each signal at a start, after a day and
 /// after 4 MiB, and keeps them for 14 days.
 const SEGMENTS_MAX: usize = 4096;
@@ -164,7 +162,10 @@ fn first(record: &Record, operations: &[&str]) -> Option<u64> {
 }
 
 fn failed(record: &Record) -> bool {
-    !matches!(record.outcome, None | Some(Outcome::Ok | Outcome::Cancelled))
+    !matches!(
+        record.outcome,
+        None | Some(Outcome::Ok | Outcome::Cancelled)
+    )
 }
 
 #[derive(Default)]
@@ -224,8 +225,7 @@ pub fn overview_with(dir: &Path, limits: Limits, now_ms: u64, days: u64) -> Valu
             if let Some(ns) = first_word {
                 word.entry(at).or_insert_with(Mean::default).add(ns);
             }
-            if let (true, QUEUE, Some(ns)) =
-                (is_span, record.operation.name(), record.duration_ns)
+            if let (true, QUEUE, Some(ns)) = (is_span, record.operation.name(), record.duration_ns)
             {
                 wait.entry(at).or_insert_with(Mean::default).add(ns);
             }
