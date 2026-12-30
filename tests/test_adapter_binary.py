@@ -183,7 +183,6 @@ def test_adapter_command_switches_the_session_and_resume_keeps_it(node, monkeypa
 
 
 @pytest.mark.skipif(os.name == "nt", reason="compatibility mode is unavailable on Windows")
-@pytest.mark.xfail()
 @pytest.mark.parametrize("selection", [("--adapter", "rust"), ("--model", ADAPTER)])
 def test_print_selects_the_requested_listed_adapter(node, selection):
     _, work = node
