@@ -742,3 +742,33 @@ describe("a new project saved while another account signs in (#4288)", () => {
     expect(requests("project/create").map((message) => message.message!.params!.metadata)).toEqual([{ "ragon.instructions": "Ann's private plan" }]);
   });
 });
+
+describe("#6120 Work attachment refusal", () => {
+  it.each([
+    { scenario: "a new chat with a folder", folder: true, mixed: false },
+    { scenario: "a new chat without a folder", folder: false, mixed: false },
+    { scenario: "a new chat with only one oversized image in the batch", folder: true, mixed: true },
+  ])("keeps the draft and attachments in $scenario", async ({ folder, mixed }) => {
+    if (!folder) target = {};
+    account = ANN;
+    await open();
+    await write(composer(), "Review these notes");
+
+    const large = new File([], "oversized.png", { type: "image/png" });
+    Object.defineProperty(large, "size", { value: 20 * 1024 * 1024 + 1 });
+    const files = mixed ? [new File(["pixels"], "small.png", { type: "image/png" }), large] : [large];
+    const reads = files.map((file) => vi.spyOn(file, "arrayBuffer"));
+    await pick(files);
+    await click(document.querySelector<HTMLButtonElement>('.composer button[aria-label="Send"]')!);
+    await settle();
+
+    expect(composer().value).toBe("Review these notes");
+    expect(page()).toContain("The limit is 20 MB.");
+    for (const file of files) {
+      expect(document.querySelector(`.composer button[aria-label="Remove ${file.name}"]`)).not.toBeNull();
+    }
+    for (const read of reads) expect(read).not.toHaveBeenCalled();
+    expect(left()).toEqual([]);
+    expect(sent.filter((message) => message.type === "work/attach" || message.type === "ask/upload")).toEqual([]);
+  });
+});
