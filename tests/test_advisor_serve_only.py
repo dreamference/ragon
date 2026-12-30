@@ -39,6 +39,7 @@ from test_advisor_command import (
 )
 from test_model_gate import _quiet_start
 
+import dreamference.advisor.rename_new as model_rename
 from dreamference.advisor import (
     AdvisorEnv,
     AdvisorState,
@@ -46,7 +47,6 @@ from dreamference.advisor import (
     windows_access_list,
 )
 from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
-from dreamference.advisor.rename_new import _native, rename_new
 from dreamference.advisor.serve_only import AdvisorServeOnly
 from dreamference.advisor.systemd_host import SystemdHost
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
@@ -212,6 +212,8 @@ class Box:
 @pytest.fixture
 def box(tmp_path, monkeypatch):
     NodeIdentity.ensure()
+    # The simulated Linux node still renames files on the real host filesystem.
+    monkeypatch.setattr(model_rename, "sys", SimpleNamespace(platform=sys.platform))
     monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.setattr(WindowsServiceManager, "here", staticmethod(lambda: False))
     monkeypatch.setattr(Cli, "_is_airgapped", classmethod(lambda cls: False))
@@ -256,22 +258,16 @@ def advisor(box, capsys):
 @pytest.fixture
 def native_rename_used(tmp_path):
     """Run a native rename as an earlier test on this worker could have done."""
-    _native.cache_clear()
+    model_rename._native.cache_clear()
     try:
         source = tmp_path / "before"
         source.touch()
-        rename_new(str(source), str(tmp_path / "after"))
+        model_rename.rename_new(str(source), str(tmp_path / "after"))
         yield
     finally:
-        _native.cache_clear()
+        model_rename._native.cache_clear()
 
 
-@pytest.mark.xfail(
-    sys.platform == "darwin",
-    strict=True,
-    raises=AssertionError,
-    reason="bug #5684: a cached Darwin rename is called with Linux flags during model fetch",
-)
 def test_setup_turns_the_five_services_off_before_the_model_loads(
     native_rename_used, box, monkeypatch, capsys
 ):
