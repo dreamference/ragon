@@ -92,4 +92,28 @@ describe("the Backups page buttons (tracker #3478)", () => {
     await settle();
     expect(runs.filter(request => request.action === "backup.now")).toEqual([{ node: "member", action: "backup.now", inputs: { nodes: ["member"] } }]);
   });
+
+  it.fails("a started backup opens its job and reads the status again when the job ends", async () => {
+    const { transport, runs } = fakeNode();
+    const answer = transport.run;
+    transport.run = async request => request.action === "backup.now"
+      ? (runs.push(request), { summary: "Started.", job: "j1" })
+      : answer(request);
+    let state = "running";
+    transport.readJob = async id => ({ id, state, summary: "" }) as Awaited<ReturnType<NonNullable<AdminTransport["readJob"]>>>;
+    const opened: string[] = [];
+    await act(async () => { root.render(<BackupsPage node={nodes[1]} session={session} transport={transport} openJob={id => opened.push(id)} />); });
+    await settle();
+    await act(async () => { control("backup-node").click(); });
+    await settle();
+    expect(opened).toEqual(["j1"]);
+    // While it runs the status is not read again and the button stays off.
+    const reads = () => runs.filter(request => request.action === "backup.status").length;
+    const before = reads();
+    expect(control("backup-node").disabled).toBe(true);
+    state = "failed";
+    await act(async () => { await new Promise(done => setTimeout(done, 1200)); });
+    expect(reads()).toBe(before + 1);
+    expect(control("backup-node").disabled).toBe(false);
+  });
 });
