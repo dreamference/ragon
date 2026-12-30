@@ -119,8 +119,8 @@
 </div>
 </div>
 <div class="numbers">
-<div><b>0</b><span>फ़ोन-होम कनेक्शन, egress ऑडिट से सत्यापित</span></div>
-<div><b>$0</b><span>प्रति टोकन, हमेशा के लिए</span></div>
+<div><b>0</b><span>फ़ोन-होम कनेक्शन, बाहरी कनेक्शन ऑडिट से सत्यापित</span></div>
+<div><b>$0</b><span>प्रति टोकन, जब तक आप इसका उपयोग करें</span></div>
 </div>
 </div>
 </div>
@@ -146,7 +146,7 @@
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>macOS, Linux और Windows पर डेस्कटॉप ऐप, और Night Shift best-of-N</h3>
-<p>Ask और Work रिव्यू पेन, वर्क्री और टर्मिनल टैब के साथ एक ही विंडो साझा करते हैं; <code>/night add --best-of N</code> किसी कार्य को N बार चलाकर सर्वश्रेष्ठ प्रयास रखता है।</p>
+<p>Ask and Work रिव्यू पेन, वर्कट्री और टर्मिनल टैब के साथ एक ही विंडो साझा करते हैं; <code>/night add --best-of N</code> किसी कार्य को N बार चलाकर सर्वश्रेष्ठ प्रयास रखता है।</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 </div>
@@ -220,7 +220,7 @@
 </div>
 <div class="pillar">
 <h3>🔎 वेब सर्च और फ़ेच</h3>
-<p>आपकी अपनी मशीन पर निजी SearXNG के ज़रिए: न सर्च अकाउंट, न API कुंजी।</p>
+<p>खोज आपकी अपनी मशीन पर एक निजी SearXNG के ज़रिए जाती है, इसलिए न कोई सर्च खाता चाहिए और न कोई कुंजी। जवाब पाने के लिए सवाल फिर भी वेब पर बाहर जाते हैं।</p>
 </div>
 <div class="pillar">
 <h3>🌙 Night Shift</h3>
@@ -232,7 +232,7 @@
 <section id="surfaces">
 <div class="wrap">
 <h2>आपको क्या मिलता है</h2>
-<p class="sub">Ragon का डेस्कटॉप ऐप Ask और Work को एक ही विंडो में रखता है। Work एजेंट सेशनों के लिए पूरा वर्कबेंच है: फ़ाइलों, स्किल और कमांड वाला कम्पोज़र, स्टेज, रिवर्ट और कमिट करने के लिए रिव्यू पेन, वर्कट्री, टर्मिनल टैब, और थ्रेड के साथ फ़ाइल ट्री और फ़ाइल टैब। आपके दूसरे कंप्यूटरों पर यह आपके DGX Spark का क्लाइंट है, जिसे वह लोकल नेटवर्क पर ढूँढ लेता है।</p>
+<p class="sub">डेस्कटॉप ऐप Ragon के इस्तेमाल के दोनों तरीकों को एक ही विंडो में रखता है: Ask, जहाँ आप सवाल पूछते हैं, और Work, जहाँ सहायक आपका कोड संपादित करता है। Work में टास्क टाइप करने का एक बॉक्स (आप फ़ाइलें, स्किल और कमांड जोड़ सकते हैं), बदलावों को रखने या पूर्ववत करने से पहले देखने का पेन, आपके कोड की अलग कार्य प्रतिलिपियाँ (वर्कट्री), टर्मिनल टैब, और बातचीत के बगल में एक फ़ाइल ट्री है। आपके दूसरे कंप्यूटरों पर यह ऐप आपके DGX Spark से बात करता है, जिसे वह आपके नेटवर्क पर ढूँढ लेता है।</p>
 <div class="surface-rows">
 <div class="surface-row" id="surface-terminal">
 <div class="surf-copy">
@@ -254,7 +254,7 @@
 <span id="surface-web"></span>
 <div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
 <h3>🪟 डेस्कटॉप ऐप <span class="tag">प्रीव्यू</span></h3>
-<p>Ask और Work एक विंडो में, DGX Spark, Mac, Linux या Windows पर: अनुमोदन वाले एजेंट सेशन, रिव्यू पेन, वर्कट्री और अनडू।</p>
+<p>Ask and Work एक विंडो में, DGX Spark, Mac, Linux या Windows पर: अनुमोदन वाले एजेंट सेशन, रिव्यू पेन, वर्कट्री और अनडू।</p>
 <p>वेब सर्च, इमेज सर्च और डिक्टेशन के साथ सवाल, और आपके एजेंट सेशन, इसी मशीन से या अपने खाते में साइन इन किए फ़ोन से, उसी लोकल मॉडल पर।</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/apps/desktop/install/#install-and-run">डॉक्स →</a></div>
 </div>
@@ -266,7 +266,7 @@
 </div>
 <div class="pillar">
 <h3>Linux</h3>
-<p>DGX Spark पर <code>ragon_&lt;version&gt;_arm64.deb</code> ऐप, उसकी लॉन्चर एंट्री और <code>ragon-app</code> कमांड इंस्टॉल करता है, साथ में उसके लिए ज़रूरी सैंडबॉक्स प्रोफ़ाइल:</p>
+<p>DGX Spark पर, <code>ragon_&lt;version&gt;_arm64.deb</code> फ़ाइल ऐप, उसकी मेन्यू एंट्री और <code>ragon-app</code> कमांड इंस्टॉल करती है, साथ में उसके लिए ज़रूरी सैंडबॉक्स प्रोफ़ाइल भी। (सैंडबॉक्स कमांड चलाने का एक बंद कमरा होता है, ताकि वे मशीन के बाकी हिस्से को छू न सकें।)</p>
 <div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
 <p>फिर इसे एप्लिकेशन मेन्यू से खोलें, या <code>ragon app</code> से। <a href="/docs/apps/desktop/install/#install-and-run">और जानें</a>।</p>
 </div>
@@ -282,7 +282,7 @@
 <span id="surface-phone"></span>
 <div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
 <h3>JetBrains, VS Code और आपका फ़ोन</h3>
-<p>stdio MCP (<code>ragon-admin mcp</code>) के ज़रिए JetBrains या VS Code जोड़ें, या Signal (Note to Self), Telegram (Mini App रिपॉज़िटरी वर्कबेंच सहित) और Tailscale पर Matrix से अपने DGX Spark को संदेश भेजें। हर फ़ोन ब्रिज तब तक बंद रहता है जब तक आप उसे चालू नहीं करते।</p>
+<p>आप stdio MCP (<code>ragon-admin mcp</code>) के ज़रिए JetBrains या VS Code जोड़ सकते हैं। आप अपने DGX Spark को Signal (खुद को, Note to Self में), Telegram (रिपॉज़िटरी पर काम करने वाले Mini App सहित) और Tailscale पर Matrix से भी संदेश भेज सकते हैं। हर फ़ोन लिंक तब तक बंद रहता है जब तक आप उसे चालू नहीं करते। Signal एंड-टू-एंड एन्क्रिप्टेड है, और Matrix आपके अपने सर्वर पर चलता है। Telegram संदेश Telegram के सर्वरों से बिना एन्क्रिप्शन के गुज़रते हैं, इसलिए उसका उपयोग केवल उन्हीं चीज़ों के लिए करें जिन्हें उस तरह साझा करने में आपको आपत्ति न हो।</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">डॉक्स →</a></div>
 </div>
 <div class="surf-media">
@@ -301,7 +301,7 @@
 <p class="sub">क्लाउड कोडिंग एजेंट आपका सोर्स कोड किसी और के सर्वर पर भेजते हैं। Ragon उसे कहीं नहीं भेजता: मॉडल आपके DGX Spark पर चलता है, और Ragon में कुछ भी बाहर किसी सर्वर से संपर्क नहीं करता। कोई उपयोग विश्लेषण नहीं, कोई मेट्रिक्स नहीं, कोई साइन-इन नहीं, कोई "अनाम" क्रैश रिपोर्ट नहीं। इसलिए इसे उस कोड पर इस्तेमाल किया जा सकता है जिसे अपलोड करने की अनुमति नहीं: क्लाइंट का काम, नियंत्रित डेटा, अप्रकाशित उत्पाद।</p>
 <div class="proof">
 <div>
-<p>एक कमांड <code>strace</code> के अंतर्गत असली Ragon सेशन चलाती है और उसके बनाए हर नेटवर्क कनेक्शन की सूची देती है:</p>
+<p>एक कमांड <code>strace</code> के अंतर्गत असली Ragon सेशन चलाती है—यह एक ऐसा टूल है जो प्रोग्राम की हर कॉल पर नज़र रखता है—और फिर सेशन द्वारा खोले गए हर नेटवर्क कनेक्शन की सूची देती है:</p>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin audit egress
 <span class="ok">✔ Egress audit: pass</span>
 Network destinations:
@@ -309,13 +309,13 @@ Network destinations:
    127.0.0.1:8767      1x  Gmail search service
 DNS queries: none
 Networked git commands: none</pre></div>
-<p>सब कुछ <code>127.0.0.1</code> पर रहा। एक भी DNS लुकअप नहीं।</p>
+<p>सब कुछ <code>127.0.0.1</code> पर रहा, यानी मशीन का खुद से बात करना। एक भी DNS लुकअप नहीं हुआ (DNS लुकअप का मतलब किसी नाम का पता इंटरनेट से पूछना है)।</p>
 </div>
 <div>
 <h3>पक्की गारंटी चाहिए?</h3>
 <p><code>/airgapped on</code> लिखें और एजेंट की चलाई हर कमांड को Linux कर्नेल से खाली नेटवर्क नेमस्पेस मिलता है। यह मॉडल से विनम्र अनुरोध नहीं है: पहुँचने के लिए नेटवर्क है ही नहीं। Full Access, जो सैंडबॉक्स को बायपास करता, उसी समय अस्वीकार कर दिया जाता है।</p>
 <h3>क्या बाहर जा सकता है, और कब</h3>
-<p>सिर्फ़ वही जो आप या एजेंट माँगें: वेब सर्च (आपकी अपनी मशीन पर निजी SearXNG के ज़रिए), पेज फ़ेच, आपके जोड़े हुए Google अकाउंट को रीड-ओनली अनुरोध, या अपडेट की जाँच। <code>/airgapped on</code> पर इनमें से कुछ नहीं।</p>
+<p>सिर्फ़ वही जो आप या सहायक माँगें: वेब सर्च (आपकी अपनी मशीन पर चलने वाले निजी SearXNG के ज़रिए, हालाँकि खोज खुद वेब पर बाहर जाती है), किसी वेब पेज का फ़ेच, आपके जोड़े हुए Google खाते को रीड-ओनली अनुरोध, या अपडेट की जाँच। <code>/airgapped on</code> के साथ, इनमें से कुछ नहीं होता।</p>
 </div>
 </div>
 </div>
@@ -329,7 +329,7 @@ Networked git commands: none</pre></div>
 <p>मॉडल, आपका कोड, आपके प्रॉम्प्ट और आपके जवाब उसी मशीन पर रहते हैं जिस पर वे हैं।</p>
 <ul>
 <li>न क्लाउड खाता, न ट्रैकिंग</li>
-<li>egress ऑडिट जिसे आप दोबारा चला सकते हैं</li>
+<li>बाहरी कनेक्शन ऑडिट जिसे आप दोबारा चला सकते हैं</li>
 <li><code>/airgapped on</code>, कर्नेल द्वारा लागू</li>
 </ul>
 </div>
@@ -343,7 +343,7 @@ Networked git commands: none</pre></div>
 <h3>✨ कुछ कॉन्फ़िगर नहीं करना</h3>
 <ul>
 <li><b>कोई ट्यूनिंग नहीं:</b> मॉडल, कॉन्टेक्स्ट, कर्नेल और स्पेकुलेटिव डिकोडिंग DGX Spark के लिए चुने गए हैं।</li>
-<li><b>यह आपकी मशीन को फ़्रीज़ नहीं करेगा:</b> होस्ट की जाँच होती है और लोड के दौरान मेमोरी प्रेशर पर नज़र रखी जाती है।</li>
+<li><b>इसे आपकी मशीन को फ़्रीज़ नहीं करना चाहिए:</b> यह मॉडल लोड करने से पहले मशीन की जाँच करता है, और लोड करते समय मेमोरी पर नज़र रखता है।</li>
 <li><b>आपकी दूसरी मशीनें इसे ढूँढ लेती हैं</b>, लोकल नेटवर्क पर।</li>
 <li><b>अपडेट एक कमांड में:</b> <code>ragon update</code>।</li>
 </ul>
@@ -358,8 +358,8 @@ Networked git commands: none</pre></div>
 <tr><td>अकाउंट ज़रूरी</td><td>हाँ</td><td class="yes">नहीं</td></tr>
 <tr><td>प्रति टोकन लागत</td><td>उपयोग के अनुसार</td><td class="yes">शून्य</td></tr>
 <tr><td>रेट लिमिट</td><td>हाँ</td><td class="yes">नहीं</td></tr>
-<tr><td>नेटवर्क कटा होने पर भी चलता है</td><td>नहीं</td><td class="yes">हाँ</td></tr>
-<tr><td>आप जाँच सकते हैं कि क्या बाहर जाता है</td><td>नहीं</td><td class="yes"><code>ragon-admin audit egress</code></td></tr>
+<tr><td>नेटवर्क केबल निकले होने पर भी चलता है (पहले डाउनलोड के बाद)</td><td>नहीं</td><td class="yes">हाँ</td></tr>
+<tr><td>आप जाँच सकते हैं कि क्या बाहर जाता है</td><td>आपकी तरफ़ से नहीं</td><td class="yes"><code>ragon-admin audit egress</code></td></tr>
 </table>
 </div>
 </div>
@@ -371,7 +371,7 @@ Networked git commands: none</pre></div>
 <details><summary>क्या मुझे DGX Spark चाहिए?</summary>
 <p>मॉडल DGX Spark पर चलता है। Ragon पूर्ण समर्थन के साथ AMD Ryzen AI Max वाले Linux (64 GB या 128 GB) पर भी मॉडल चलाता है; Apple silicon Mac (M5 Max व M5 Pro, 64 GB या 128 GB) और AMD Ryzen AI Max वाला Windows 11 समर्थित हैं। कोई भी Linux, macOS या Windows 11 कंप्यूटर क्लाइंट बन सकता है (Windows <a href="#install">PowerShell लाइन</a> का उपयोग करता है)।</p></details>
 <details><summary>क्या यह सच में मुफ़्त है?</summary>
-<p>हाँ। Ragon AGPL के तहत ओपन सोर्स है, और मॉडल के वेट्स मुफ़्त हैं। आपका एकमात्र चालू खर्च बिजली है।</p></details>
+<p>प्रोग्राम या मॉडल के लिए कुछ नहीं। Ragon AGPL के तहत ओपन सोर्स है, और मॉडल के वेट्स उपयोग के लिए मुफ़्त हैं। आप मशीन और उसकी इस्तेमाल की गई बिजली का भुगतान करते हैं।</p></details>
 <details><summary>मशीन के अलावा मुझे क्या चाहिए?</summary>
 <p>DGX Spark पर: DGX OS 7 या Ubuntu 24.04, NVIDIA Container Toolkit सहित Docker, Python 3 और Git। AMD Ryzen AI Max वाले Linux पर फ़र्मवेयर GPU कार्व-आउट सहित Ubuntu 24.04 व Docker; Apple silicon Mac पर macOS 27.2 या नया; AMD Ryzen AI Max वाले Windows 11 पर PowerShell। <code>ragon-admin host check</code> बताता है कि क्या कम है।</p></details>
 <details><summary>क्या कुछ कभी इंटरनेट तक पहुँचता है?</summary>
@@ -436,7 +436,7 @@ Networked git commands: none</pre></div>
 <p>GNU AGPL-3.0-or-later के तहत ओपन सोर्स। NVIDIA, DGX और DGX Spark NVIDIA Corporation के ट्रेडमार्क हैं; अन्य नाम उनके मालिकों के ट्रेडमार्क हैं। Ragon और Dreamference का उनसे कोई संबंध नहीं है।</p>
 </div>
 <div>
-<p><a href="https://github.com/dreamference/ragon">GitHub</a> · <a href="https://github.com/dreamference/ragon/issues">Issues</a> · <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">लाइसेंस</a></p>
+<p><a href="https://github.com/dreamference/ragon">GitHub</a> · <a href="https://github.com/dreamference/ragon/issues">मुद्दे</a> · <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">लाइसेंस</a></p>
 </div>
 </div>
 </div>

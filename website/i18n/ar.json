@@ -77,7 +77,7 @@
  "features.h312": "💬 Ask، في المتصفح",
  "features.p13": "أسئلة مع بحث في الويب وبحث عن الصور وإملاء صوتي، وجلسات الوكيل، من هذا الجهاز أو من هاتف سُجّل الدخول فيه بحسابك، على النموذج المحلي نفسه.",
  "features.h314": "🪟 تطبيق سطح المكتب <span class=\"tag\">معاينة</span>",
- "features.p15": "Ask وWork في نافذة واحدة، على DGX Spark أو Mac أو Linux أو Windows: جلسات وكيل مع موافقات ولوحة مراجعة وworktrees وتراجع.",
+ "features.p15": "Ask and Work في نافذة واحدة، على DGX Spark أو Mac أو Linux أو Windows: جلسات وكيل مع موافقات ولوحة مراجعة وworktrees وتراجع.",
  "features.h316": "📬 Gmail وDrive وCalendar <span class=\"tag\">معاينة</span>",
  "features.p17": "للقراءة فقط، عبر تسجيل دخول يبقى على جهازك. ويتوقف تمامًا عند <code>/airgapped on</code>.",
  "compare.h201": "Ragon ووكلاء البرمجة السحابية",
@@ -134,11 +134,11 @@
  "new.c2_h3": "محرك ragon-serve ومسودة ScaleSearch وForgejo على العقدة",
  "new.c2_p": "يشغّل <code>ragon-serve</code> نموذج Qwen3.8-27B على DGX Spark بذاكرة سعتها 262K رمز. وتحصل كل عقدة على Forgejo خاص بها (مكان لحفظ مستودعات git)، ويعمل تطبيق Telegram المصغّر مباشرة على مستودعاتك.",
  "new.c3_h3": "تطبيق سطح المكتب على macOS وLinux وWindows، وأفضل محاولة من N في Night Shift",
- "new.c3_p": "يجتمع Ask وWork في نافذة واحدة مع لوحة مراجعة وأشجار عمل وألسنة طرفية؛ ويشغّل <code>/night add --best-of N</code> المهمة N مرات ويحتفظ بأفضل محاولة.",
+ "new.c3_p": "يجتمع Ask and Work في نافذة واحدة مع لوحة مراجعة وأشجار عمل وألسنة طرفية؛ ويشغّل <code>/night add --best-of N</code> المهمة N مرات ويحتفظ بأفضل محاولة.",
  "workflows.t1": "فهم قاعدة الشيفرة",
  "workflows.t2": "إصلاح الاختبارات الفاشلة",
  "workflows.t3": "جدولة Night Shift",
  "surfaces.r3_h3": "JetBrains وVS Code وهاتفك",
- "surfaces.r3_p": "يمكنك ربط JetBrains أو VS Code عبر MCP القياسي (<code>ragon-admin mcp</code>). ويمكنك أيضًا إرسال رسائل إلى جهاز DGX Spark من Signal (إلى نفسك، في «رسالة إلى نفسي»)، ومن Telegram (مع التطبيق المصغّر للعمل على المستودعات)، ومن Matrix عبر Tailscale. كل رابط هاتف يبقى متوقفًا حتى تفعّله. رسائل Signal مشفّرة بين الطرفين، ويعمل Matrix على خادم خاص بك. أما رسائل Telegram فتمر عبر خوادم Telegram دون تشفير، لذا لا تستخدمه إلا لما لا تمانع مشاركته بهذه الطريقة.",
+ "surfaces.r3_p": "يمكنك ربط JetBrains أو VS Code عبر MCP باستخدام الإدخال والإخراج القياسيين (<code>ragon-admin mcp</code>). ويمكنك أيضًا إرسال رسائل إلى جهاز DGX Spark من Signal (إلى نفسك، في «رسالة إلى نفسي»)، ومن Telegram (مع التطبيق المصغّر للعمل على المستودعات)، ومن Matrix عبر Tailscale. كل رابط هاتف يبقى متوقفًا حتى تفعّله. رسائل Signal مشفّرة بين الطرفين، ويعمل Matrix على خادم خاص بك. أما رسائل Telegram فتمر عبر خوادم Telegram دون تشفير، لذا لا تستخدمه إلا لما لا تمانع مشاركته بهذه الطريقة.",
  "footer.trust_old": "Ragon لا يرسل شيئًا"
 }

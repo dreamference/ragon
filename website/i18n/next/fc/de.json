@@ -9,7 +9,7 @@
   "fc.col.reading": "Eignungstest: Lesen",
   "fc.col.writing": "Eignungstest: Schreiben",
   "fc.col.conversations": "Gleichzeitige Gespräche",
-  "fc.col.source": "Quelldatum",
+  "fc.col.source": "Datum der Quelle",
   "fc.tier.full": "Vollständiger Knoten",
   "fc.tier.entry": "Einstiegsknoten",
   "fc.tier.client": "Nur Client",

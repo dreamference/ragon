@@ -7,7 +7,7 @@
   "privacy.no_banner": "Tidak ada banner persetujuan yang ditampilkan di halaman mana pun.",
   "privacy.gpc": "Jika browser mengirim Global Privacy Control atau Do Not Track, tidak ada cookie yang dipasang.",
   "privacy.optout": "Kontrol penolakan di halaman ini diingat di penyimpanan milik situs di perangkat Anda sampai Anda menghapusnya. Kontrol ini dibaca sebelum cookie apa pun diatur.",
-  "privacy.consent_heading": "Pengunjung UE dan Inggris",
+  "privacy.consent_heading": "Pengunjung dari UE dan Kerajaan Bersatu",
   "privacy.consent": "Di UE dan Inggris, aturan meminta persetujuan sebelum cookie ini dipasang. Situs ini tidak menampilkan permintaan persetujuan di versi ini; komponen persetujuan ada sebagai baris opsional dan dimatikan.",
   "privacy.entity_heading": "Penanggung jawab situs web ini",
   "privacy.entity_label": "Penanggung jawab:",

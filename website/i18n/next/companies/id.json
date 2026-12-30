@@ -110,7 +110,7 @@
   "companies.page_q_seats": "Berapa node yang sudah termasuk?",
   "companies.page_a_seats": "Bisnis mencakup hingga [[companies_nodes]] node. Node adalah mesin yang menjalankan dan melayani model, termasuk node cadangan.",
   "companies.page_q_extra": "Bagaimana jika kami memerlukan lebih dari [[companies_nodes]] node?",
-  "companies.page_a_extra": "Hubungi kami: itu Korporasi.",
+  "companies.page_a_extra": "Hubungi kami untuk paket Korporasi.",
   "companies.page_q_users": "Apakah pengguna dihitung?",
   "companies.page_a_users": "Tidak. Pengguna dan komputer klien tidak dihitung dan tidak dibatasi.",
   "companies.page_q_billing": "Bagaimana penagihannya?",

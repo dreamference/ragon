@@ -110,7 +110,7 @@
   "companies.page_q_seats": "¿Cuántos nodos están incluidos?",
   "companies.page_a_seats": "Empresa cubre hasta [[companies_nodes]] nodos. Un nodo es una máquina que sirve el modelo, incluida la de reserva.",
   "companies.page_q_extra": "¿Y si necesitamos más de [[companies_nodes]] nodos?",
-  "companies.page_a_extra": "Hable con nosotros: eso es Gran empresa.",
+  "companies.page_a_extra": "Hable con nosotros sobre el plan Gran empresa.",
   "companies.page_q_users": "¿Se cuentan los usuarios?",
   "companies.page_a_users": "No. Los usuarios y los equipos cliente no se cuentan y son ilimitados.",
   "companies.page_q_billing": "¿Cómo se factura?",
