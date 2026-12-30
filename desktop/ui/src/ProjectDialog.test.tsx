@@ -377,8 +377,19 @@ describe("ProjectDialog", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("keeps the new project's folder when the project/create answer is lost (#6185)", async () => {
+    const failure = new Error("connection closed");
+    request.mockRejectedValueOnce(failure);
+    const props = renderDialog();
+    type("Name", "Delta");
+    await act(async () => button("Create project").click());
+    expect(request).toHaveBeenCalledWith("project/create", expect.objectContaining({ name: "Delta" }));
+    expect(props.notice).toHaveBeenCalledWith(failure);
+    expect(folders.remove).not.toHaveBeenCalled();
+  });
+
   it("takes the empty folder back when the project could not be made", async () => {
-    request.mockRejectedValueOnce(new Error("boom"));
+    request.mockRejectedValueOnce(new RpcError(-32600, "refused"));
     const props = renderDialog();
     type("Name", "Delta");
     await act(async () => button("Create project").click());

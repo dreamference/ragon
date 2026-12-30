@@ -216,8 +216,8 @@ export function ProjectDialog(props: {
         });
         created = (answer as { project: Project }).project;
       } catch (failure) {
-        // The folder is still empty: take it back, so the name is free again.
-        await bridge.projectFolders.remove(folder).catch(() => undefined);
+        // A lost answer may have left a project pointing here. Only a refusal releases its folder.
+        if (failure instanceof RpcError) await bridge.projectFolders.remove(folder).catch(() => undefined);
         throw failure;
       }
       const failed = items.length ? await copyIn(folder) : 0;

@@ -96,6 +96,37 @@ describe("window-side git", () => {
     }
   });
 
+  it("reports untracked files omitted from the Review preview (#6141)", async () => {
+    const root = repo();
+    fs.rmSync(path.join(root, "new.txt"));
+    for (let index = 0; index < 201; index++) {
+      const file = path.join(root, `preview-${String(index).padStart(3, "0")}.txt`);
+      fs.writeFileSync(file, "untracked preview\n");
+    }
+    const answer = await git.diff(root, "unstaged");
+    expect(answer.diff).toContain("preview-199.txt");
+    expect(answer.diff).not.toContain("preview-200.txt");
+    expect(answer).toHaveProperty("omittedUntracked", 1);
+  }, 20_000);
+
+  it("shows the changes a merge introduced relative to its first parent (#6407)", async () => {
+    const root = repo();
+    run(root, "reset", "--hard", "HEAD");
+    fs.rmSync(path.join(root, "new.txt"));
+    run(root, "checkout", "-qb", "incoming");
+    fs.writeFileSync(path.join(root, "feature.txt"), "incoming change\n");
+    run(root, "add", "feature.txt");
+    run(root, "commit", "-qm", "Incoming change");
+    run(root, "checkout", "-q", "main");
+    fs.writeFileSync(path.join(root, "local.txt"), "local change\n");
+    run(root, "add", "local.txt");
+    run(root, "commit", "-qm", "Local change");
+    run(root, "merge", "-q", "--no-ff", "incoming", "-m", "Merge incoming");
+    const { diff } = await git.diff(root, "commit");
+    expect(diff).toContain("+incoming change");
+    expect(diff).not.toContain("local.txt");
+  });
+
   it("stages the exact bytes of a mixed-encoding hunk (#4770)", async () => {
     const root = repo();
     const file = "mixed.txt";

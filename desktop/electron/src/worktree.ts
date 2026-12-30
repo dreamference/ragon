@@ -517,8 +517,23 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
     throw new GitError("cannot verify the managed worktree's Git directory");
   }
   const removal: Removal = { paths: [root, admin], inspected: new Set([admin]), checkoutLinks: new Set() };
-  const saved = name ? await snapshot(root, name, true) : null;
-  for (const [dir, tree] of [[root, saved ?? "HEAD"], [admin, null]] as const) {
+  const marker = path.join(admin, "ragon-removing");
+  const pending = name ? await userFs.readText(marker).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }) : null;
+  const current = name ? await snapshot(root, name, true) : null;
+  const head = name ? (await git(root, ["rev-parse", "HEAD"])).trim() : null;
+  let saved = current;
+  if (pending !== null) {
+    const record = /^([0-9a-f]{40}|[0-9a-f]{64}) (-|[0-9a-f]{40}|[0-9a-f]{64})$/.exec(pending);
+    if (!record || record[1] !== head) throw new GitError("cannot verify the snapshot from the interrupted worktree removal");
+    saved = record[2] === "-" ? null : record[2];
+    // The failed removal can only have taken files away. Keep any later edits in the checkout.
+    const changed = await git(root, ["diff", "--name-only", "--no-renames", "--ignore-submodules=none", "--diff-filter=d", saved ?? "HEAD", current ?? "HEAD", "--"]);
+    if (changed) throw new GitError("the worktree changed after the interrupted removal. Preserve the new work before retrying.");
+  }
+  for (const [dir, tree] of [[root, current ?? "HEAD"], [admin, null]] as const) {
     const nested = await nestedWork(dir, tree, removal);
     if (nested) throw new GitError(`${checkout} is not removed: ${nested} is a git repository of its own, with work a snapshot cannot keep. Move it out of the worktree or preserve its commits elsewhere.`);
   }
@@ -529,7 +544,17 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
   const only = await git(root, ["rev-list", "--max-count=1", "--single-worktree", "--all", "HEAD", "--stdin"],
     [...roots, ...refs.map((oid) => `^${oid}`)].join("\n") + "\n", 60_000, historyEnv);
   if (only) throw new GitError(`${checkout} is not removed: a worktree commit has no surviving ref. Create a branch or tag first.`);
-  await git(sourceRoot, ["worktree", "remove", "--force", checkout]);
+  if (head && pending === null) {
+    // Record the intact snapshot before Git starts deleting. A competing removal cannot replace it.
+    const temporary = `${marker}.${crypto.randomUUID()}.tmp`;
+    await userFs.writeText(temporary, `${head} ${saved ?? "-"}`);
+    try {
+      await userFs.link(temporary, marker);
+    } finally {
+      await userFs.removeFile(temporary);
+    }
+  }
+  await git(sourceRoot, ["worktree", "remove", "--force", checkout], undefined, 300_000);
   if (process.platform === "win32") await removeJunctionRemnants(root, removal.checkoutLinks);
   await removeEmptyBucket(checkout);
   return saved;

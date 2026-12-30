@@ -9,15 +9,16 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { WRITE_FILE, environments, readEnvironment, writeEnvironment } from "./environments";
-import { gitEnv } from "./git";
+import { gitEnv, gitProgram } from "./git";
 import { samePath } from "./platform";
 import { Tasks, type TaskEvent } from "./tasks";
 import * as userFs from "./userfs";
 import * as worktree from "./worktree";
 import { skipWithoutLinks } from "./symlink-support";
+import { nodeScript } from "./test-ragon";
 
 const scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-wt-home-"));
 const saved = { HOME: process.env.HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM };
@@ -56,6 +57,44 @@ function repo(): { source: string; root: string } {
 }
 
 describe("managed worktrees", () => {
+  it("restores the intact snapshot after an interrupted worktree removal (#6188)", async () => {
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const tracked = path.join(checkout, "src", "main.py");
+    fs.writeFileSync(tracked, "kept edit\n");
+    fs.writeFileSync(path.join(checkout, "new.txt"), "kept addition\n");
+
+    const realGit = gitProgram();
+    expect(realGit).not.toBeNull();
+    const shim = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-remove-git-"));
+    nodeScript(shim, "git", `
+      const args = process.argv.slice(2);
+      if (args.includes("worktree") && args.includes("remove") && args.includes("--force")) {
+        require("node:fs").unlinkSync(${JSON.stringify(tracked)});
+        process.stderr.write("simulated interrupted worktree removal\\n");
+        process.exit(1);
+      }
+      const result = require("node:child_process").spawnSync(${JSON.stringify(realGit)}, args, {
+        stdio: "inherit",
+      });
+      process.exitCode = result.status ?? 1;
+    `);
+    vi.stubEnv("PATH", `${shim}${path.delimiter}${process.env.PATH}`);
+    try {
+      await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow("simulated interrupted worktree removal");
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(shim, { recursive: true, force: true });
+    }
+    expect(fs.existsSync(tracked)).toBe(false);
+    const first = run(source, "rev-parse", "refs/ragon/snapshots/thread-1");
+    const retry = await worktree.remove(source, checkout, root, "thread-1");
+    expect(retry).toBe(first);
+    const restored = await worktree.restore(source, retry!, root);
+    expect(fs.readFileSync(path.join(restored.root, "src", "main.py"), "utf8")).toBe("kept edit\n");
+    expect(fs.readFileSync(path.join(restored.root, "new.txt"), "utf8")).toBe("kept addition\n");
+  }, 30_000);
+
   it("keeps the original bytes through hand-off, restore and bring my changes (#4770)", async () => {
     const { source, root } = repo();
     const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });

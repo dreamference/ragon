@@ -135,6 +135,73 @@ async function comment(line: string, text: string) {
 }
 
 describe("the review pane over the window's git", () => {
+  it("limits Undo all to the visible files when some untracked files are omitted (#6141)", async () => {
+    const git = windowGit();
+    const bridge = window.electronBridge!;
+    const send = bridge.sendMessageFromView.bind(bridge);
+    bridge.sendMessageFromView = async (message) => {
+      const answer = await send(message);
+      return (message as Message).type === "git/diff"
+        ? { ...(answer as object), omittedUntracked: 2 }
+        : answer;
+    };
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    try {
+      await showPane();
+      await vi.waitFor(() => expect(files()).toEqual(["a.txt", "b.txt"]));
+      expect(host.textContent).toContain("2 untracked files are outside this preview.");
+      await click(button(".review-all", "Undo shown files"));
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("every shown unstaged change"));
+      expect(git.of("git/discard")[0].paths).toEqual(["a.txt", "b.txt"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("refreshes the Commit choices with the diff (#6405)", async () => {
+    const git = windowGit();
+    const bridge = window.electronBridge!;
+    const send = bridge.sendMessageFromView.bind(bridge);
+    const previous = { sha: "9f2c4a71", subject: "Previous HEAD", author: "Test", time: 1 };
+    const next = { sha: "9f2c4a72", subject: "New external HEAD", author: "Test", time: 2 };
+    let history = [previous];
+    bridge.sendMessageFromView = async (message) =>
+      (message as Message).type === "git/log" ? history : send(message);
+    const choices = () => [...host.querySelectorAll(".commit-choice option")].map((entry) => entry.textContent);
+    await showPane();
+    await click(button(".review-scopes", "Commit"));
+    await vi.waitFor(() => expect(choices()).toEqual(["HEAD: Previous HEAD"]));
+    history = [next, previous];
+    git.tree.set("new-head.txt", "new commit");
+    await click(host.querySelector('button[aria-label="Refresh"]')!);
+    await vi.waitFor(() => expect(files()).toContain("new-head.txt"));
+    expect(choices()).toEqual(["HEAD: New external HEAD", "9f2c4a71 Previous HEAD"]);
+  });
+
+  it("hides the old files and their actions while a new scope loads (#6354)", async () => {
+    windowGit();
+    const bridge = window.electronBridge!;
+    const send = bridge.sendMessageFromView.bind(bridge);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    bridge.sendMessageFromView = async (message) => {
+      const request = message as Message;
+      if (request.type === "git/diff" && request.scope === "staged") await pending;
+      return send(message);
+    };
+    await showPane();
+    await vi.waitFor(() => expect(files()).toEqual(["a.txt", "b.txt"]));
+    await click(button(".review-scopes", "Staged"));
+    try {
+      expect(files()).toEqual([]);
+      expect(host.querySelector(".review-all")).toBeNull();
+    } finally {
+      await act(async () => release());
+    }
+    await vi.waitFor(() => expect(emptyHeading()).toBe("Nothing to review"));
+  });
+
   it("reads the repository again on Refresh and shows the lines changed since the last read (tracker #3551)", async () => {
     const git = windowGit();
     const { notices } = await showPane();

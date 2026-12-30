@@ -2558,11 +2558,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // `/chat` and `/project` choose another place, which is what a message that is held needs.
     const held = keeping.sure && (slash?.command.name === "chat" || slash?.command.name === "project") ? null : heldBecause();
     if (held) return notice(held);
-    if (slash) {
-      setDraft("");
-      if (!selected) setOpened(null);
-      return runCommand(slash.command, slash.args);
-    }
+    if (slash) return runCommand(slash.command, slash.args, true);
     const shell = view === "work" ? parseShell(message) : null;
     if (shell) return runShell(shell);
     // Check the whole batch before starting a chat. Local Work uploads only images without a path.
@@ -3972,8 +3968,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };  updatePrefsRef.current = updatePrefs;
 
 
-  const runCommand = async (command: SlashCommand, args = ""): Promise<void> => {
+  const runCommand = async (command: SlashCommand, args = "", fromComposer = false): Promise<void> => {
     const threadId = selected?.thread.id ?? null;
+    // Keep the draft if this window already knows it cannot run the command.
+    if (command.name === "rename" && !threadId) return notice("Open a chat to rename it.");
+    if (command.name === "goal" && !threadId) return notice("Open a chat to set its goal.");
+    if (command.name === "plan" && !planAvailable) return notice("The server offers no Plan mode.");
+    const nightTask = command.name === "night" ? args.match(/^add\s+([\s\S]+)$/) : null;
+    const nightFolder = workFolder ?? composeRoot;
+    if (nightTask && !nightFolder) return notice("Open a chat in a project to queue a task for it.");
+    if (command.name === "init" && view !== "work") return notice("/init is Work's: open a chat in a project.");
+    if (fromComposer) {
+      setDraft("");
+      if (!selected) setOpened(null);
+    }
     // Words that are given back go to the composer they were sent from, whatever is on screen by then.
     const from = draftKeyRef.current;
     // A command picked in the completion menu does not pass `send`: what it would tell the folder waits too.
@@ -4011,7 +4019,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           }
           return setGoalEditing(true);
         case "plan":
-          if (!planAvailable) return notice("The server offers no Plan mode.");
           if (args) {
             setPlanning((set) => new Set([...set, planKey]));
             setDraft(args);
@@ -4060,13 +4067,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         case "review":
           return startReview(reviewTarget(args));
         case "night": {
-          const words = args.match(/^add\s+([\s\S]+)$/);
-          if (words) {
-            const folder = workFolder ?? composeRoot;
-            if (!folder) return notice("Open a chat in a project to queue a task for it.");
+          if (nightTask && nightFolder) {
             // From a thread, the task carries what was said there (tonight.ts; the owner's decision 7).
-            const task = selected ? withThreadContext(words[1], workLabel(selected.thread), threadContext(selected)) : words[1];
-            const said = await bridge.night.add(folder, task, null);
+            const task = selected ? withThreadContext(nightTask[1], workLabel(selected.thread), threadContext(selected)) : nightTask[1];
+            const said = await bridge.night.add(nightFolder, task, null);
             // The task shows in the Work thread it was queued from, as a card (nightthread.ts, DESKTOP §16 B40).
             if (selected && view === "work") updatePrefs({ nightThreads: tieTask(prefsRef.current.nightThreads, said, selected.thread.id) });
             return setInfo({ title: "Night Shift", body: <pre className="info-pre">{said}</pre> });
@@ -4076,7 +4080,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         case "side":
           return commands.sideChat();
         case "init":
-          if (view !== "work") return notice("/init is Work's: open a chat in a project.");
           return initRepo(args);
         case "pin":
           return commands.pinChat();

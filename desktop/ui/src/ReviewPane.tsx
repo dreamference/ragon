@@ -127,7 +127,8 @@ export function ReviewPane(props: ReviewPaneProps) {
   const [repoLines, setRepoLines] = useState<Record<string, Lines>>({});
   const [linesTick, setLinesTick] = useState(0);
   /** The folder and repository the diff and status on screen were read for. */
-  const [shown, setShown] = useState<{ cwd: string | null; root: string | null } | null>(null);
+  const [omittedUntracked, setOmittedUntracked] = useState(0);
+  const [shown, setShown] = useState<{ cwd: string | null; root: string | null; scope: ReviewScope; commit: string | null } | null>(null);
   const { notice } = props;
   const cwdRef = useRef(props.cwd);
   cwdRef.current = props.cwd;
@@ -238,38 +239,42 @@ export function ReviewPane(props: ReviewPaneProps) {
       setStatus(null);
       setAgainst(null);
       setCommits([]);
-      setShown({ cwd, root: null });
+      setOmittedUntracked(0);
+      setShown({ cwd, root: null, scope, commit });
       return;
     }
     try {
-      const [answer, now] = await Promise.all([bridge.git.diff(root, scope, scope === "commit" ? commit : null), bridge.git.status(root)]);
+      const [answer, now, log] = await Promise.all([
+        bridge.git.diff(root, scope, scope === "commit" ? commit : null),
+        bridge.git.status(root),
+        scope === "commit" ? bridge.git.log(root) : null,
+      ]);
       // An answer for a repository, or a folder, the pane has since left is dropped.
       if (loads.current !== ask || rootRef.current !== root || cwdRef.current !== cwd) return;
       setFilesFromGit(answer.files ?? parseDiff(answer.diff));
       setDiff(answer.diff);
       setAgainst(answer.against);
       setStatus(now);
-      setShown({ cwd, root });
-      if (scope === "commit" && commits.length === 0) {
-        const log = await bridge.git.log(root);
-        if (loads.current === ask && rootRef.current === root) setCommits(log);
-      }
+      setOmittedUntracked(answer.omittedUntracked ?? 0);
+      setShown({ cwd, root, scope, commit });
+      if (log) setCommits(log);
     } catch (failure) {
       if (loads.current !== ask) return;
       setFilesFromGit([]);
+      setOmittedUntracked(0);
       setDiff("");
       setError(failure instanceof Error ? failure.message : String(failure));
     }
-  }, [scope, root, commit, commits.length, props.turnDiff]);
+  }, [scope, root, commit, props.turnDiff]);
 
   useEffect(() => {
     void load();
   }, [load, props.refreshKey]);
 
-  // What is on screen belongs to this thread's folder and the repository chosen in it, or nothing is
+  // What is on screen belongs to this thread's folder, repository, scope and commit, or nothing is
   // shown: no diff, no Stage or Revert, no commit box (decided during the render, so not even one
   // frame of the last thread's repository with live buttons). Last turn is the thread's own diff.
-  const ready = props.initialDiff !== undefined || (!windowGit && scope === "turn") || (windowGit && resolvedCwd === props.cwd && shown !== null && shown.cwd === props.cwd && shown.root === root);
+  const ready = props.initialDiff !== undefined || (!windowGit && scope === "turn") || (windowGit && resolvedCwd === props.cwd && shown !== null && shown.cwd === props.cwd && shown.root === root && shown.scope === scope && shown.commit === commit);
   const turnFiles = useMemo(() => parseDiff(props.turnDiff ?? ""), [props.turnDiff]);
   const turnCounts = useMemo(() => turnLines(turnFiles, props.cwd, repos), [turnFiles, props.cwd, repos]);
   const files = useMemo(() => (scope === "turn" ? filesIn(turnFiles, props.cwd, repos, repos.length > 1 && turnRepo && repos.includes(turnRepo) ? turnRepo : null) : ready ? filesFromGit : []),
@@ -620,12 +625,15 @@ export function ReviewPane(props: ReviewPaneProps) {
         ) : !windowGit ? null : root ? "…" : gitMissing ? "Git is unavailable on this machine." : !props.cwd ? "Name the project folder to see its changes." : "This folder is not in a git repository."}
       </div>
       {gitMissing && scope !== "turn" ? <div className="notice">{gitMissing}</div> : error ? <div className="notice">{error}</div> : null}
+      {ready && scope === "unstaged" && omittedUntracked > 0 ? (
+        <div className="notice">{omittedUntracked === 1 ? "1 untracked file is" : `${omittedUntracked} untracked files are`} outside this preview.</div>
+      ) : null}
       {currentHost === "electron" && files.length > 0 && root && ready && (scope === "unstaged" || scope === "staged") ? (
         <div className="review-all">
           {scope === "unstaged" ? (
             <>
-              <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, files.map((file) => file.path)))} title="Accept every changed file">Accept all</button>
-              <button className="link-button danger" onClick={() => confirmRevert("every unstaged change") && void step("revert", () => bridge.git.discard(root, files.map((file) => file.path), diff))} title="Undo every unstaged change">Undo all</button>
+              <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, files.map((file) => file.path)))} title={omittedUntracked ? "Accept every shown file" : "Accept every changed file"}>{omittedUntracked ? "Accept shown files" : "Accept all"}</button>
+              <button className="link-button danger" onClick={() => confirmRevert(omittedUntracked ? "every shown unstaged change" : "every unstaged change") && void step("revert", () => bridge.git.discard(root, files.map((file) => file.path), diff))} title={omittedUntracked ? "Undo every shown unstaged change" : "Undo every unstaged change"}>{omittedUntracked ? "Undo shown files" : "Undo all"}</button>
             </>
           ) : <button className="link-button" onClick={() => void step("unstage", () => bridge.git.unstage(root, files.flatMap(stagedPaths)))}>Unstage all</button>}
         </div>

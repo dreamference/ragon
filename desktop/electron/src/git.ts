@@ -478,6 +478,7 @@ function diffNoIndex(root: string, file: string): Promise<string | null> {
 }
 
 export interface DiffAnswer {
+  omittedUntracked?: number;
   scope: Scope;
   diff: string;
   /** What the diff is against, in words: the base branch, the commit. */
@@ -501,27 +502,28 @@ async function untrackedPatch(root: string, file: string): Promise<string | null
   return diffNoIndex(root, file);
 }
 
-async function unstagedDiff(root: string): Promise<string> {
+async function unstagedDiff(root: string): Promise<{ diff: string; omittedUntracked: number }> {
   const added: string[] = [];
   const untracked = (await status(root)).files.filter((file) => file.unstaged === "?");
-  for (const { path: file } of untracked.slice(0, 200)) {
+  const preview = untracked.slice(0, 200);
+  for (const { path: file } of preview) {
     const patch = await untrackedPatch(root, file).catch(() => null);
     if (patch) added.push(patch);
   }
   const tracked = patchText(await gitPatch(root, ["diff", ...UNSTAGED_DIFF_FLAGS]));
-  return tracked + added.join("");
+  return { diff: tracked + added.join(""), omittedUntracked: untracked.length - preview.length };
 }
 
 /** The diff of one scope (Last turn is the server's, `turn/diff/updated`). */
 export async function diff(root: string, scope: Scope, commit?: string | null): Promise<DiffAnswer> {
   switch (scope) {
     case "unstaged":
-      return { scope, diff: await unstagedDiff(root), against: "the index" };
+      return { scope, ...(await unstagedDiff(root)), against: "the index" };
     case "staged":
       return { scope, diff: patchText(await gitPatch(root, ["diff", "--cached", ...DIFF_FLAGS, "--find-renames"])), against: "HEAD" };
     case "commit": {
       const sha = typeof commit === "string" && /^[0-9a-fA-F]{4,64}$/.test(commit) ? commit : "HEAD";
-      return { scope, diff: patchText(await gitPatch(root, ["show", "--format=", ...DIFF_FLAGS, sha, "--"])), against: sha };
+      return { scope, diff: patchText(await gitPatch(root, ["show", "--format=", "--diff-merges=first-parent", ...DIFF_FLAGS, sha, "--"])), against: sha };
     }
     case "branch": {
       const base = await baseBranch(root);
