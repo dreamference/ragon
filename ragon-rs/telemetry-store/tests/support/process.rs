@@ -346,9 +346,10 @@ pub fn send(conn: &mut UnixStream, ids: std::ops::Range<u8>) -> io::Result<()> {
 }
 
 /// Waits until the store has ended this connection. At the sign to stop it takes what has arrived, so only a
-/// record sent after this is surely too late.
+/// record sent after this is surely too late. Shorter than the two seconds after which an owner ends it by
+/// force, which hangs up too.
 pub fn hung_up(conn: &mut UnixStream) {
-    conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    conn.set_read_timeout(Some(WATCHDOG_MAX)).unwrap();
     match std::io::Read::read(conn, &mut [0; 16]) {
         Ok(0) => {}
         Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
