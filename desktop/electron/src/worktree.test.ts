@@ -861,7 +861,7 @@ describe("local environments", () => {
     const { found, problems } = await environments(source, "linux");
     expect(problems).toEqual([]);
     expect(found).toEqual([{ file: ".codex/environments/environment.toml", folder: ".codex", name: "Shared", setup: "npm ci",
-      actions: [{ name: "Run", icon: "play", script: "npm start" }, { name: "Tests", icon: "test", script: "npm test" }] }]);
+      actions: [{ sourceIndex: 0, name: "Run", icon: "play", script: "npm start" }, { sourceIndex: 1, name: "Tests", icon: "test", script: "npm test" }] }]);
     expect(readEnvironment('[[actions]]\nname = "T"\nscript = "a"\nmacos = "b"\n', ".codex/environment.toml", "darwin").actions[0].script).toBe("b");
 
     expect(await writeEnvironment(source, { name: "Mine", setup: "uv sync", actions: [{ name: "Serve", icon: "globe", script: "uv run serve" }, { name: "empty", script: " " }] })).toBe(WRITE_FILE);
