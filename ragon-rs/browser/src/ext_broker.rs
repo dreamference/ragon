@@ -282,11 +282,32 @@ impl Broker {
             }
         };
         let disconnected = |mine: BTreeSet<String>| {
-            let mut seen = threads.lock().unwrap_or_else(|p| p.into_inner());
-            for thread in mine {
-                if let Some(users) = seen.get_mut(&thread) {
-                    *users -= 1;
+            let users_left = || threads.lock().unwrap_or_else(|p| p.into_inner());
+            let mut ended = Vec::new();
+            {
+                let mut seen = users_left();
+                for thread in mine {
+                    if let Some(users) = seen.get_mut(&thread) {
+                        *users -= 1;
+                        if *users == 0 {
+                            ended.push(thread);
+                        }
+                    }
                 }
+            }
+            // At a session's end its window closes (spec 5.2). A pairing that ends itself takes
+            // its windows with it.
+            if ended.is_empty() || stop() || revoked.load(Ordering::SeqCst) {
+                return;
+            }
+            let mut link = link.lock().unwrap_or_else(|p| p.into_inner());
+            for thread in ended {
+                // A server of the conversation may have come back meanwhile.
+                if users_left().get(&thread) != Some(&0) {
+                    continue;
+                }
+                // A conversation that never opened a window is refused, which changes nothing.
+                let _ = link.call(&thread, &Command::CloseScope, Instant::now() + Duration::from_secs(30));
             }
         };
         let alive = || {
@@ -1018,7 +1039,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6157"]
     fn a_conversation_whose_server_ended_loses_its_window() {
         let home = tempfile::tempdir().unwrap();
         let fake = Fake::default();
