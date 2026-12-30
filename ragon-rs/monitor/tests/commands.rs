@@ -55,14 +55,18 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_with_path(
+            args,
+            format!("{}:/usr/bin:/bin", self.0.join("bin").display()),
+        )
+    }
+
+    fn run_with_path(&self, args: &[&str], path: impl AsRef<std::ffi::OsStr>) -> Output {
         Command::new(env!("CARGO_BIN_EXE_ragon-monitor"))
             .args(args)
             .env("HOME", &self.0)
             .env("TZ", "Europe/Lisbon")
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", self.0.join("bin").display()),
-            )
+            .env("PATH", path)
             .output()
             .unwrap()
     }
@@ -143,6 +147,29 @@ fn notify_test_runs_the_configured_command_and_reports_its_failure() {
         err(&failed).contains("the notify command failed"),
         "{}",
         err(&failed)
+    );
+}
+
+#[test]
+#[ignore = "bug #4416: notifier stops after the first executable has a missing interpreter"]
+fn notify_continues_after_an_unavailable_interpreter() {
+    let home = Home::new("notify-interpreter");
+    let missing = home.0.join("missing-interpreter");
+    write_script(&home.0.join("bin/notify"), &format!("#!{}\n", missing.display()));
+    home.script("later/notify", "printf '%s\\n' \"$1\" > \"$HOME/sent.log\"");
+    home.config("notify_command = \"notify\"");
+
+    let path = std::env::join_paths([home.0.join("bin"), home.0.join("later")]).unwrap();
+    let sent = home.run_with_path(&["notify-test"], path);
+    assert_eq!(
+        sent.status.code(),
+        Some(0),
+        "notifier exited after the unavailable interpreter: {}",
+        err(&sent)
+    );
+    assert_eq!(
+        home.read("sent.log"),
+        "monitor: test alert; checks run every 5 min\n"
     );
 }
 
