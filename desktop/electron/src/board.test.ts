@@ -57,6 +57,38 @@ describe("the agent message board", () => {
     }
   });
 
+  it.fails("keeps a quiet channel visible after a busy board fills the window (bug #5782)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "board-"));
+    const file = boardFile(dir, null, {});
+    try {
+      const db = new DatabaseSync(file);
+      try {
+        db.exec(SCHEMA);
+        const channel = db.prepare("INSERT INTO channels VALUES (?, ?, ?, '', 0, 'agent')");
+        channel.run("quiet", "notes", "notes");
+        channel.run("busy", "log", "log");
+        const post = db.prepare("INSERT INTO posts (board, id, channel, root, author, timestamp, body_search, payload, request_id, request) VALUES (?, ?, ?, ?, 'agent', ?, '', ?, ?, '')");
+        post.run("quiet", "old", "notes", "old", 1000, '{"text":"Still here"}', "old");
+        db.exec("BEGIN");
+        for (let index = 0; index < 501; index += 1) {
+          const id = `post-${index}`;
+          post.run("busy", id, "log", id, 2000 + index, '{"text":"Update"}', id);
+        }
+        db.exec("COMMIT");
+      } finally {
+        db.close();
+      }
+      const boards = readBoards(file);
+      expect(boards.map(({ board }) => board)).toEqual(["busy", "quiet"]);
+      expect(boards[0].posts).toHaveLength(500);
+      expect(boards[0].posts[0].id).toBe("post-500");
+      expect(boards[1].channels[0].posts).toBe(1);
+      expect(boards[1].posts).toMatchObject([{ id: "old", channel: "notes", text: "Still here" }]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reads a post's text from its payload", () => {
     expect(postText('{"metadata":{},"text":"hi"}')).toBe("hi");
     expect(postText("not json")).toBe("");
