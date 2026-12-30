@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { conversionCommand, findOffice, isOfficeFile, officePreview, onPath } from "./office";
@@ -23,6 +24,23 @@ describe("office previews", () => {
     expect(args.slice(0, 3)).toEqual(["--ro-bind", "/", "/"]);
     expect(args).toContain("-env:UserInstallation=file:///tmp/s/profile");
     expect(args.slice(-6)).toEqual(["--nolockcheck", "--convert-to", "pdf", "--outdir", "/tmp/s/out", "/d/a.docx"]);
+  });
+
+  it.fails("bug #5844: office_preview_preserves_the_profile_path_in_its_file_url", () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "office #% space-"));
+    const profile = path.join(scratch, "profile");
+    const file = path.join(scratch, "report.docx");
+    try {
+      fs.mkdirSync(profile);
+      fs.writeFileSync(file, "");
+      const { args } = conversionCommand("bwrap", "soffice", file, scratch);
+      expect(args.slice(args.indexOf("--bind"), args.indexOf("--bind") + 3)).toEqual(["--bind", scratch, scratch]);
+      const prefix = "-env:UserInstallation=";
+      const profileUrl = args.find((arg) => arg.startsWith(prefix));
+      expect(fileURLToPath(profileUrl!.slice(prefix.length))).toBe(profile);
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
   });
 
   // A read-only root still lets a process connect to a socket that has a path: the session bus under
