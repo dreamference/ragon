@@ -36,7 +36,6 @@ export interface MockNodeOverride {
   totalGb?: number;
   gpuName?: string | null;
   gpuInUse?: boolean;
-  gpuUntested?: boolean;
   temperatureC?: number | null;
   watts?: number | null;
   freeDiskGb?: number;
@@ -234,7 +233,7 @@ export function mockFleet(count: number, options: MockFleetOptions = {}) {
           serverUp: cfg.serverUp ?? (node.state !== "offline"),
           sessions: cfg.sessions ?? (idx % 4),
           memory: { usedGb: cfg.usedGb ?? (72 + (idx % 20)), totalGb: cfg.totalGb ?? 128 },
-          gpu: { name: cfg.gpuName === undefined ? "NVIDIA GB10" : cfg.gpuName, inUse: cfg.gpuInUse ?? ((idx % 4) > 0), untested: cfg.gpuUntested },
+          gpu: { name: cfg.gpuName === undefined ? "NVIDIA GB10" : cfg.gpuName, inUse: cfg.gpuInUse ?? ((idx % 4) > 0) },
           temperatureC: cfg.temperatureC === undefined ? (49 + (idx % 11)) : cfg.temperatureC,
           watts: cfg.watts === undefined ? (65 + (idx % 20)) : cfg.watts,
           disk: { freeGb, totalGb: totalDiskGb },

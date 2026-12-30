@@ -57,7 +57,7 @@ if (( macos_major < 27 || (macos_major == 27 && macos_minor < 2) )); then
         tail -n 25 "$host_installer" >&2
         exit 1
     fi
-    grep -Fq "$chip. Untested chip:" "$host_installer"
+    grep -Fq "✅ $chip" "$host_installer"
     grep -Fq "Older-Mac mode:" "$host_installer"
     grep -Fq "macOS $macos_version: the engine needs macOS 27.2 or later" "$host_installer"
     [[ $(grep -Fc "  ❌ " "$host_installer" || true) == 1 ]]
@@ -92,13 +92,12 @@ if ! "${plan_env[@]}" /bin/bash "${RUN_REPO:?}/install.sh" --role node --dry-run
     tail -n 25 "$installer" >&2
     exit 1
 fi
-grep -Fq "$chip. Untested chip:" "$installer"
+grep -Fq "✅ $chip" "$installer"
 grep -Fq "Older-Mac mode:" "$installer"
-grep -Fq "ask you to confirm the untested chip" "$installer"
+if grep -iq untested "$installer"; then exit 1; fi
 
 fit="$RUN_EVIDENCE/fit.log"
 "${plan_env[@]}" /bin/sh "$RUN_REPO/scripts/fit/fit.sh" > "$fit"
 grep -Eq 'Tier: (entry|full) node' "$fit"
-grep -Fq 'Untested chip:' "$fit"
-grep -Fq 'The installer asks you to confirm it.' "$fit"
+if grep -iq untested "$fit"; then exit 1; fi
 [[ -z $(find "$scratch/home" ! -path "$scratch/home" -print) ]]

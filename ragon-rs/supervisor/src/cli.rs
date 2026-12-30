@@ -8,8 +8,8 @@
 //!   LaunchDaemon), otherwise a detached `run` with the same options; `stop` stops the service,
 //!   otherwise asks the running supervisor to stop through a `stop` file in the state directory.
 //! - `status` prints stable `key: value` lines (see [`status_report`]); exit 0 when healthy, 3 not.
-//!   On macOS two more lines follow the shared ones: `power: mains|battery|unknown` and `chip: <name>`,
-//!   with ` (untested chip)` on an M3 or M4 (src/mac_chip.rs). On battery the
+//!   On macOS two more lines follow the shared ones: `power: mains|battery|unknown` and `chip: <name>`.
+//!   On battery the
 //!   state of a serving engine is `battery` (exit 0 too) and `charge` and `admission` follow
 //!   `updated` (src/macos_power.rs).
 //! - `install` / `uninstall` (administrator / root): on Windows the service under

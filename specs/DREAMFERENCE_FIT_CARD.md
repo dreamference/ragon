@@ -41,7 +41,7 @@ Each has a recommended default (first). The questions file of the job that wrote
 | # | Question | Default | Alternatives |
 |---|---|---|---|
 | **FC1** | 48 GB Macs (under study): what does the fit check say? | on Macs, the warning tier of §3.1 since 2026-12-08 (lead default, owner may veto, question Q135); before that: **client only**, with the sentence "48 GB is under study; today the model does not fit with room for a conversation" and no speed | entry with "estimated, 1 conversation, about 64K context" once the memory fixes (R0) land |
-| **FC2** | Apple chips with enough memory but no measured row (M3, M4 families; M1/M2 until the Apple8 fix lands) | **client only today**, sentence "not yet checked on this chip generation"; the release table moves a family to full/entry when a measured row exists | full/entry by memory with speed "not measured yet" (risk: the M2 gave wrong text before its fix) |
+| **FC2** | M2, M3 and M4 Macs on macOS 27.2 or later | **Supported nodes from 48 GB**. Apply the same memory tiers as M5: entry at 48 GB with the memory warning, entry at 64 GB, full at 128 GB. Show no speed or quality figure. | — |
 | **FC3** | The image card's format | **PNG 1200×630** (the common link-preview size), rendered in Rust (`resvg`, no network, no system fonts: the font is embedded), plus the SVG it was drawn from | SVG only (most sites do not accept it); PNG only from the app (no image from the command) |
 | **FC4** | Comparison line ("x times a general local runner") on the card and in the fit check | **fit check and website only, never on the card** (the card is the machine's own numbers only) | also on the card, with the date and "measured by us on the same chip family" |
 | **FC5** | Where the fit check is served | **a release asset beside the installers** (`fit.sh`, `fit.ps1`, signed in `SHA256SUMS`), linked from the site | also a copy on the website's own domain (one more place to keep in step) |
@@ -53,7 +53,7 @@ Each has a recommended default (first). The questions file of the job that wrote
 
 A machine's tier is decided by three facts, in this order. The first that fails decides.
 
-1. **A supported engine for the chip family.** The node engine runs on: the NVIDIA GB10 (Linux, CUDA); the AMD `Ryzen AI Max+ 395` / `gfx1151` (Windows 11 and Linux); Apple silicon with a measured row (today the M5 family) on **the newest macOS** the Metal engine needs (Metal 4 / MSL 4.0; macOS 27.2 or later; the check names the version from the release table, not from code). Anything else is a **client** of a node.
+1. **A supported engine for the chip family.** The node engine runs on: the NVIDIA GB10 (Linux, CUDA); the AMD `Ryzen AI Max+ 395` / `gfx1151` (Windows 11 and Linux); Apple M2 or later (FC2) on **the newest macOS** the Metal engine needs (Metal 4 / MSL 4.0; macOS 27.2 or later; the check names the version from the release table, not from code). Anything else is a **client** of a node.
 2. **Memory.** Nominal unified memory, rounded as in §3.3:
    - **128 GB: full.** The model, the drafter and the paged KV pool with room for many conversations [M].
    - **64 GB: entry.** The same per-conversation speed as the 128 GB machine of the same chip, fewer conversations (§4). On a 64 GB Mac the default is two conversations of 131,072 tokens each, dropping to one by itself when apps hold memory (owner ruling of 2026-12-08, in force after that night's run).
@@ -76,7 +76,7 @@ Each answer is one plain sentence, from a fixed list (translated with the site's
 - client, memory: "24 GB is not enough to hold the model with room to work; this machine can use Ragon as a client of a node."
 - client, OS: "The Mac engine needs macOS 27.2 or later; this Mac has macOS 15.1. After an update it runs Ragon as an entry node."
 - client, chip: "Ragon's model server does not run on this chip yet; this machine can use Ragon as a client of a node."
-- client, chip generation: "Ragon has not yet been checked on this chip generation (Apple M4); for now it can use Ragon as a client of a node." (FC2)
+- entry, Apple M4 Pro with 48 GB on `macOS 27.2`: "This Mac runs Ragon as an entry node, using the older Apple silicon mode." (FC2)
 
 No sentence names another product, and no sentence promises a date.
 
@@ -123,7 +123,7 @@ The table lives in the repository as `release/fit-table.json` (schema in §5) an
 | AMD Ryzen AI Max+ 395 | 128 GB | Windows 11 | full | 508 [M] | 38 without drafter [M]; with drafter [?] | 3.8 s [M] | [?] (4 streams measured: 34 tok/s total) | Windows comparison table 2026-11-30 |
 | AMD Ryzen AI Max+ 395 | 128 GB | Linux | full | 333-337 [M] (agent-long run) | within 1 % of Windows [M] | [?] | [?] | 1.0 speed bars plan 2026-11-23 |
 | AMD Ryzen AI Max+ 395 | 64 GB | Windows 11 / Linux | entry | as the 128 GB row [E] (same chip) | as the 128 GB row [E] | as the 128 GB row [E] | 2 [E] | the entry-node plan |
-| Apple M2 Ultra | 128 GB | macOS 27.2 or newer | client only until the Apple8 fix lands (FC2) | — | — | — | — | the M2 Ultra setup 2026-11-30 (wrong text before the fix) |
+| Apple M2 Ultra | 128 GB | macOS 27.2 or newer | full (FC2) | — | — | — | — | FC2 memory tier |
 
 Rules for the table (the honesty rules, §8, made concrete):
 
@@ -160,7 +160,7 @@ Where a comparison shows a loss on a row the product cares about (the second tur
   "families": [
     {"id": "nvidia-gb10", "match": {"os": "linux", "gpu_pci": "10de:2e12", "gpu_name": "GB10"}, "engine": true},
     {"id": "apple-m5", "match": {"os": "macos", "cpu_brand_re": "^Apple M5"}, "engine": true, "min_os": "27.2"},
-    {"id": "apple-m2", "match": {"os": "macos", "cpu_brand_re": "^Apple M2"}, "engine": false, "reason": "chip_generation"},
+    {"id": "apple-silicon", "match": {"os": "macos", "cpu_brand_re": "^Apple M[234]([^0-9]|$)"}, "engine": true, "min_os": "27.2", "min_memory_gb": 48, "warn_memory_gb": 48, "speed": "slower"},
     {"id": "amd-gfx1151", "match": {"cpu_brand_re": "Ryzen AI Max\\+? 395"}, "engine": true}
   ],
   "rows": [
@@ -340,7 +340,7 @@ All tests run on stand-ins; none reads the real machine's hardware or talks to a
 | Part | Test | Stand-in | Where it runs |
 |---|---|---|---|
 | Table | schema; every [M] cell has its measurement file; every [E] names an [M] base and a known rule; no host name or address in the measurement files; the rules block's tiers agree with §3 | the JSON | pytest, any dev box (Linux) and CI |
-| `fit.sh` | one fixture directory per family and OS listed here: GB10 (Linux), AMD `gfx1151` Linux with a carve-out, M5 Max 128 on macOS 27.2, M5 Pro 64, an M5 Pro 32 and a 48 GB Mac (warning tier), M4 Pro 24 on macOS 15 (client: OS and chip generation), M2 Ultra 128 (client until the fix), an x86 Linux laptop 32 GB, a 96 GB machine (entry by rounding), disk short; each asserts tier, reason key, expectations, `--json` | `RAGON_FIT_FIXTURES` | pytest under `sh` and `dash` on Linux; the macOS fixtures also under `/bin/sh` on the macOS CI runner (`mac-preview.yml`) |
+| `fit.sh` | one fixture directory per family and OS listed here: GB10 (Linux), AMD `gfx1151` Linux with a carve-out, M5 Max 128 on macOS 27.2, M5 Pro 64, an M5 Pro 32 and a 48 GB Mac (warning tier), M4 Pro 24 on macOS 15 (client: OS and memory), M2 Ultra 128 (full), an x86 Linux laptop 32 GB, a 96 GB machine (entry by rounding), disk short; each asserts tier, reason key, expectations, `--json` | `RAGON_FIT_FIXTURES` | pytest under `sh` and `dash` on Linux; the macOS fixtures also under `/bin/sh` on the macOS CI runner (`mac-preview.yml`) |
 | `fit.ps1` | the same families for Windows: AMD 128 with a 96 GB carve-out (reports 32 GB), AMD 64, an NVIDIA PC, an Arm laptop; text read on Linux as `tests/test_install_ps1.py` does, and run under Windows PowerShell 5.1 in `windows.yml` with the fixtures | `RAGON_FIT_FIXTURES` | pytest on Linux; `windows.yml` on GitHub's Windows runner |
 | No network | the scripts contain no network command (§6.1); `fit.sh` runs in `unshare -rn` (no interfaces) and still answers | none | pytest on Linux |
 | No identifiers | fixtures plant a host name, user name, serial, MAC, IP and path; none appears in any output | fixtures | pytest; cargo test |

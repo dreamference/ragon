@@ -201,7 +201,6 @@
   "admin.dashboard.dashboardText.gpu": "GPU",
   "admin.dashboard.dashboardText.gpuValue": "{name} · उपयोग में",
   "admin.dashboard.dashboardText.gpuValue.2": "{name} · खाली",
-  "admin.dashboard.dashboardText.untestedChip": "{gpu} · बिना जाँची चिप",
   "admin.dashboard.dashboardText.temperature": "तापमान",
   "admin.dashboard.dashboardText.temperatureValue": "{temp} °C",
   "admin.dashboard.dashboardText.version": "संस्करण",

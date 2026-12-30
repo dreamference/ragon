@@ -75,9 +75,8 @@ function fixAnchor(actionId: string, nodeId: string) {
     : {};
 }
 
-function gpuText({ name, inUse, untested }: NodeCardData["gpu"]): string {
-  const said = inUse === null ? (name ?? t.unavailableValue) : t.gpuValue(name, inUse);
-  return untested ? t.untestedChip(said) : said;
+function gpuText({ name, inUse }: NodeCardData["gpu"]): string {
+  return inUse === null ? (name ?? t.unavailableValue) : t.gpuValue(name, inUse);
 }
 
 function nodeFieldStrings(card: NodeCardData) {
