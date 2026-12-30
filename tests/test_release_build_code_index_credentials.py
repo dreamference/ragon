@@ -47,7 +47,8 @@ def test_the_model_load_test_has_bubblewraps_permission_and_opens_no_more(tmp_pa
     done, log = _run(tmp_path, *MODEL_LOAD, profile_loads=True)
     assert "test_model_load_stops_a_running_code_index" in log
     assert done.returncode == 0, log
-    assert "sysctl -w" not in log
+    # The rule is read once, and nothing sets it.
+    assert [line for line in log.splitlines() if "sysctl" in line] == [f"sysctl -n {SETTING}"]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
