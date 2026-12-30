@@ -149,10 +149,6 @@ def test_a_streamed_answer_arrives_as_it_is_sent(front, path):
     assert body == b"".join(events)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #4696: concurrent speech requests are forwarded without admission control",
-)
 def test_three_speech_requests_do_not_overload_the_speech_service(front, monkeypatch):
     service = front.services[SPOKEN]
     speak = service.serve
