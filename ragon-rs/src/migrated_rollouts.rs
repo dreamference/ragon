@@ -16,15 +16,30 @@ pub(super) fn repair(old: &Path, home: &Path, published: &Path) {
     if home.join(DONE).exists() || !home.join(super::MIGRATION_MARKER).is_file() {
         return;
     }
-    if let Err(err) = repair_databases(old, home, published) {
+    let result = if home == published && home.is_symlink() {
+        fs::canonicalize(home)
+            .map_err(anyhow::Error::from)
+            .and_then(|resolved| {
+                if let Ok(source) = fs::canonicalize(old) {
+                    ensure!(
+                        !resolved.starts_with(source),
+                        "home link points into the former home"
+                    );
+                }
+                repair_databases(old, &resolved, &resolved)
+            })
+    } else {
+        repair_databases(old, home, published)
+    };
+    if let Err(err) = result {
         eprintln!(
-            "ragon: session path repair will retry; keep {}. {err}",
+            "ragon: session path repair will retry for {}. {err}",
             old.display()
         );
     }
 }
 
-fn repair_databases(old: &Path, home: &Path, published: &Path) -> Result<()> {
+pub(super) fn repair_databases(old: &Path, home: &Path, published: &Path) -> Result<()> {
     check_directory(home)?;
     let receipt = home.join(super::MIGRATION_MARKER);
     check_file(&receipt)?;
@@ -36,10 +51,12 @@ fn repair_databases(old: &Path, home: &Path, published: &Path) -> Result<()> {
     let mut text = String::new();
     lock.read_to_string(&mut text)?;
     let mut lines = text.lines();
-    ensure!(
-        lines.next() == Some(format!("from {}", old.display()).as_str()),
-        "unknown source"
-    );
+    if lines.next() != Some(format!("from {}", old.display()).as_str()) {
+        mark_done(home)?;
+        eprintln!("ragon: session paths unchanged: the recorded import source is unknown.");
+        return Ok(());
+    }
+    let mut writer_busy = false;
     let writers = Arc::new(WriterLockCoordinator::new(home));
     for name in lines.filter(|s| s.starts_with("state_") && s.ends_with(".sqlite")) {
         ensure!(
@@ -47,7 +64,9 @@ fn repair_databases(old: &Path, home: &Path, published: &Path) -> Result<()> {
             "invalid database name"
         );
         let path = home.join(name);
-        check_file(&path)?;
+        if !check_if_present(&path)? {
+            continue;
+        }
         for suffix in ["-wal", "-shm", "-journal"] {
             check_if_present(&home.join(format!("{name}{suffix}")))?;
         }
@@ -99,10 +118,7 @@ fn repair_databases(old: &Path, home: &Path, published: &Path) -> Result<()> {
             let result = if home == published {
                 reconcile(old, home, relative, &id, &writers).map(Some)
             } else {
-                // In private staging there are no live writers or independently advanced copies.
-                representation(home, relative)
-                    .and_then(|path| verify_id(&path, &id))
-                    .map(|()| None)
+                verify_first_copy(old, home, relative, &id).map(|()| None)
             };
             match result {
                 Ok(_ownership) => {
@@ -124,25 +140,43 @@ fn repair_databases(old: &Path, home: &Path, published: &Path) -> Result<()> {
                     tx.commit()?;
                 }
                 Err(reason) => {
+                    if reason
+                        .downcast_ref::<io::Error>()
+                        .is_some_and(|e| e.kind() == io::ErrorKind::WouldBlock)
+                    {
+                        writer_busy = true;
+                        continue;
+                    }
                     if let Some(io) = reason.downcast_ref::<io::Error>()
                         && matches!(
                             io.kind(),
                             io::ErrorKind::StorageFull
                                 | io::ErrorKind::FileTooLarge
                                 | io::ErrorKind::Interrupted
-                                | io::ErrorKind::WouldBlock
                         )
                     {
                         return Err(reason);
                     }
+                    let advice = if old.exists() {
+                        "; keep that folder"
+                    } else {
+                        ""
+                    };
                     eprintln!(
-                        "ragon: session {title:?} ({id}) still uses {}; keep that folder. {reason}",
+                        "ragon: session {title:?} ({id}) still uses {}{advice}. {reason}",
                         old.display()
                     );
                 }
             }
         }
     }
+    if writer_busy {
+        return Ok(());
+    }
+    mark_done(home)
+}
+
+fn mark_done(home: &Path) -> Result<()> {
     let _done = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -245,6 +279,21 @@ fn compare(old: &mut dyn BufRead, local: &mut dyn BufRead) -> Result<bool> {
         old.consume(n);
         local.consume(n);
     }
+}
+
+/// A first import may have stopped mid-file or raced a growing source.
+fn verify_first_copy(old: &Path, home: &Path, relative: &Path, id: &str) -> Result<()> {
+    let source = representation(old, relative)?;
+    let dest = representation(home, relative)?;
+    let before = stamp(&source)?;
+    verify_id(&dest, id)?;
+    let mut original = BufReader::new(File::open(&source)?);
+    let mut copied = BufReader::new(File::open(&dest)?);
+    ensure!(
+        compare(&mut original, &mut copied)? && before == stamp(&source)?,
+        "the first copy differs from its source"
+    );
+    Ok(())
 }
 
 fn stamp(path: &Path) -> io::Result<(u64, std::time::SystemTime)> {
@@ -358,30 +407,52 @@ mod tests {
             fs::write(&source, &header)?;
             if growing {
                 fs::copy(&source, &local)?;
-                OpenOptions::new().append(true).open(&source)?.write_all(turn)?;
+                OpenOptions::new()
+                    .append(true)
+                    .open(&source)?
+                    .write_all(turn)?;
             } else {
-                OpenOptions::new().append(true).open(&source)?.write_all(turn)?;
+                OpenOptions::new()
+                    .append(true)
+                    .open(&source)?
+                    .write_all(turn)?;
                 let mut dest = File::create(&local)?;
-                io::copy(&mut File::open(&source)?.take(header.len() as u64 + 4), &mut dest)?;
+                io::copy(
+                    &mut File::open(&source)?.take(header.len() as u64 + 4),
+                    &mut dest,
+                )?;
             }
             let original = fs::read(&source)?;
             let partial = fs::read(&local)?;
             let db = Connection::open(stage.join("state_5.sqlite"))?;
-            db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY, title TEXT, rollout_path TEXT)")?;
-            db.execute("INSERT INTO threads VALUES(?1,'partial copy',?2)", params![id, source.to_str()])?;
+            db.execute_batch(
+                "CREATE TABLE threads(id TEXT PRIMARY KEY, title TEXT, rollout_path TEXT)",
+            )?;
+            db.execute(
+                "INSERT INTO threads VALUES(?1,'partial copy',?2)",
+                params![id, source.to_str()],
+            )?;
             drop(db);
-            fs::write(stage.join(super::super::MIGRATION_MARKER), format!("from {}\nstate_5.sqlite\n", old.display()))?;
+            fs::write(
+                stage.join(super::super::MIGRATION_MARKER),
+                format!("from {}\nstate_5.sqlite\n", old.display()),
+            )?;
             let output = std::process::Command::new(std::env::current_exe()?)
                 .args(["incomplete_first_copy_preserves_source_row", "--nocapture"])
-                .env(FIXTURE, temp.path()).output()?;
+                .env(FIXTURE, temp.path())
+                .output()?;
             assert!(output.status.success());
             let notice = String::from_utf8(output.stderr)?;
             let published = temp.path().join("new");
             let db = Connection::open(published.join("state_5.sqlite"))?;
             let row: String = db.query_row("SELECT rollout_path FROM threads", [], |r| r.get(0))?;
-            if Path::new(&row) != source || notice.matches(&id).count() != 1
-                || !notice.contains("partial copy") || !notice.contains(old.to_str().unwrap())
-                || fs::read(&source)? != original || fs::read(published.join(&relative))? != partial {
+            if Path::new(&row) != source
+                || notice.matches(&id).count() != 1
+                || !notice.contains("partial copy")
+                || !notice.contains(old.to_str().unwrap())
+                || fs::read(&source)? != original
+                || fs::read(published.join(&relative))? != partial
+            {
                 failures.push((growing, row, notice));
             }
         }

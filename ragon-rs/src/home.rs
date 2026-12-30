@@ -102,15 +102,37 @@ fn set_codex_home() {
     if !ragon_home.exists() {
         if upstream.is_dir() {
             // Publish a whole first-run copy. A stopped copy must not look like a migrated home.
-            if let Ok(carried) = publish_first_home(&home, &upstream, &ragon_home)
-                && carried > 0
-            {
-                eprintln!(
+            match publish_first_home(&home, &upstream, &ragon_home) {
+                Ok(carried) if carried > 0 => eprintln!(
                     "ragon: copied your session history from {} to {} ({carried} items). \
                      No cloud sign-in was copied: Ragon signs in to your node instead.",
                     upstream.display(),
                     ragon_home.display()
-                );
+                ),
+                Err(err) if !ragon_home.exists() => {
+                    let notice = format!(
+                        "Import failed: {err}. Earlier sessions are whole and untouched in {}. \
+                         To import again, move {} away and start Ragon.",
+                        upstream.display(), ragon_home.display()
+                    );
+                    let mut builder = std::fs::DirBuilder::new();
+                    #[cfg(unix)]
+                    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+                    match builder.create(&ragon_home) {
+                        Ok(()) => {
+                            eprintln!("ragon: {notice}");
+                            if let Err(failure) = std::fs::OpenOptions::new().write(true)
+                                .create_new(true).open(ragon_home.join(".codex-import-failed"))
+                                .and_then(|mut file| io::Write::write_all(&mut file, notice.as_bytes()))
+                            {
+                                eprintln!("ragon: could not record the failed import: {failure}");
+                            }
+                        }
+                        Err(failure) if failure.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(failure) => eprintln!("ragon: {notice} Could not create the private home: {failure}"),
+                    }
+                }
+                _ => {}
             }
         } else {
             let _ = create_private_dir(&ragon_home);
@@ -132,7 +154,7 @@ fn publish_first_home(parent: &Path, old: &Path, home: &Path) -> io::Result<usiz
     let directory = staging.path().join("home");
     create_private_dir(&directory)?;
     let carried = migrate(old, &directory)?;
-    migrated_rollouts::repair(old, &directory, home);
+    migrated_rollouts::repair_databases(old, &directory, home).map_err(io::Error::other)?;
     std::fs::rename(directory, home)?;
     Ok(carried)
 }
