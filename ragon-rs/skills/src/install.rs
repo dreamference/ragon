@@ -1415,4 +1415,19 @@ mod tests {
         let refused = validate(&dir).map(|staged| staged.name);
         assert!(refused.as_ref().is_err_and(|error| error.contains("\"from-\"")), "{refused:?}");
     }
+
+    /// #6246: a named pipe with no writer is never opened; reading one blocks for ever.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6246"]
+    fn file_hashes_does_not_open_a_fifo() {
+        let dir = scratch("fifo");
+        std::fs::write(dir.join("SKILL.md"), SKILL).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(dir.join("p")).status().unwrap().success());
+        let (done, hashed) = std::sync::mpsc::channel();
+        let folder = dir.clone();
+        std::thread::spawn(move || done.send(file_hashes(&folder)));
+        let hashes = hashed.recv_timeout(std::time::Duration::from_secs(10)).expect("hashing blocked on the pipe");
+        assert_eq!(hashes.keys().collect::<Vec<_>>(), vec!["SKILL.md", "p"]);
+    }
 }
