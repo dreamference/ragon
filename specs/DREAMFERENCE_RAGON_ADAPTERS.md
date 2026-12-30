@@ -325,6 +325,62 @@ A new base (another checkpoint, a new revision, or a candidate model replacing t
 
 ---
 
+### 7.5 Ask-specific adapter training and acceptance
+
+**0.9.13 package #4985 (#60, #752, #754, #756, #779).** The Ask request
+uses the Admin reference in `ragon-rs/web/src/admin/ask.rs:36–41` and the
+typed reply in `ragon-rs/web/src/admin/ask/typed.rs:36–83`, behind
+`ask_typed_reply` (`ragon-rs/web/src/admin/ask/check.rs:44–76`).
+`scripts/adapters/ask_data.py:19–50` generates the older reply shape with a
+fixed action list. Generic training and routing are already available at
+`dreamference/cli/adapter_command.py:107–136` and
+`dreamference/vllm_server/model_gate_adapters.py:122–164`.
+
+Generate offline with a pinned strong model from synthetic Admin situations
+covering every action in the shipped Admin reference. Keep an example only
+if the production typed-reply parser and action/target checks accept it for
+the supplied fixture state. Pin the source fixtures, generator, reference,
+schema and final data hash. Keep the existing floor, conformance and hidden
+twin fixtures on the evaluation side, including paraphrases and variations
+of those cases. Use no user conversations, logs or live node data. An
+uncovered action or a split collision blocks training.
+
+Train once on that full accepted set for the pinned base and sign the
+package under §§4–6. Record the command and data hash. The language-adapter
+evaluation in §7.3 has a separate bar. For Ask, compare the instructions-only
+and adapter arms on the same release build, base, serving platform and
+fixed floor rows, with matched inputs and serving settings. The adapter arm
+uses fewer instruction tokens per turn and must pass all required floors
+with at least the baseline pass count. On each eligible serving recipe it
+must keep at least 90% of baseline Ask reply throughput (output tokens per
+second). Record time to first token and total reply time as well. Verify
+that non-Ask outputs and decode throughput stay at the base result within
+the repeat-run spread for throughput.
+
+`[features] ask_adapter` defaults to false. With the switch on, only Ask
+requests using the typed reply can select the approved signed adapter. The
+existing checks and confirmation flow still apply. An unsupported or
+unmeasured recipe, invalid signature, base mismatch, load error or missed
+speed bar leaves Ask on its full instructions and records a local reason.
+Switching off returns new turns to the base and frees the Ask adapter after
+in-flight requests drain. A batch review of the exact assembled head with
+the switch on must ACCEPT before any release enables the opt-in path. The
+package records the review and the proof from `runs/4985.sh`.
+
+**Tests to write first.**
+
+1. Generate a synthetic sample for each reference action. Feed fixtures
+   through the production checks and reject coverage gaps, invalid actions,
+   legacy reply fields, conformance/twin overlap and any user-data source.
+2. Build from the accepted-data manifest. Verify the signed package loads
+   for the pinned base, then unloads. A modified package, missing adapter,
+   wrong base or absent typed-reply support uses the full instructions.
+3. Exercise Ask and non-Ask requests with the switch omitted, enabled and
+   disabled again. Assert only eligible typed Ask requests use the adapter.
+4. Run paired floor and speed fixtures. Refuse fewer floor passes, no
+   instruction savings or a speed loss above 10%. Verify non-Ask traffic
+   and that enabling the release path requires an ACCEPT on its exact head.
+
 ## 8. Serving, Phase 1: SGLang multi-LoRA
 
 ### 8.1 What SGLang offers
