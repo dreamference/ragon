@@ -20,7 +20,7 @@ import os
 import re
 import subprocess
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -54,6 +54,23 @@ BEST_OF_THREE: Final[int] = 3
 EXPECTED_TWO_RUNS: Final[int] = 2
 
 
+def _scheduler_unit_properties(args: list[str]) -> subprocess.CompletedProcess[str]:
+    pid = os.getpid() if args[-1] == "ragon-web.service" else 0
+    return subprocess.CompletedProcess(args, 0, f"MainPID={pid}\nUnitFileState=enabled\n", "")
+
+
+def _mock_systemctl_with_scheduler(
+    monkeypatch: pytest.MonkeyPatch,
+    timer_commands: Callable[[list[str]], subprocess.CompletedProcess[str]],
+) -> None:
+    def fake(args: list[str]) -> subprocess.CompletedProcess[str]:
+        if args[0] == "show":
+            return _scheduler_unit_properties(args)
+        return timer_commands(args)
+
+    monkeypatch.setattr(NightShiftScheduler, "systemctl", staticmethod(fake))
+
+
 def _mock_systemctl(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -66,6 +83,8 @@ def _mock_systemctl(
         calls.append(args)
         if fail_verb is not None and args and args[0] == fail_verb:
             return subprocess.CompletedProcess(args, 1, "", "unit stop failed")
+        if args[0] == "show":
+            return _scheduler_unit_properties(args)
         if args[0] == "is-enabled":
             return subprocess.CompletedProcess(args, int(stdout == "disabled"), stdout, "")
         return subprocess.CompletedProcess(args, 0, "", "")
@@ -501,7 +520,7 @@ def test_migrate_cutover_drop_preserves_timer_pauses_window_and_leaves_templates
     monkeypatch.setattr(
         NightShiftMigrate,
         "scheduler_ready",
-        classmethod(lambda cls, _home: next(readiness)),
+        classmethod(lambda cls, _home, **_kwargs: next(readiness)),
     )
 
     result = NightShiftMigrate.migrate(night_dir, codex_home)
@@ -638,7 +657,6 @@ def _update_migrate() -> int:
     return result.value.code
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5819: foreground cutover")
 def test_foreground_scheduler_alone_preserves_legacy_timer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -821,7 +839,7 @@ def test_update_query_error_leaves_legacy_units_untouched(monkeypatch: pytest.Mo
     with _live_scheduler_standin(home):
         assert _update_migrate() == 1
 
-    assert calls == [["is-enabled", timer.name]]
+    assert [call for call in calls if call[0] != "show"] == [["is-enabled", timer.name]]
     assert (timer.read_bytes(), service.read_bytes()) == original_units
     assert NightShiftAutomations.window_from_automation(home) is None
     assert not (home / "night" / PENDING_CUTOVER).exists()
@@ -869,7 +887,7 @@ def test_failed_update_cutover_retries_with_original_enablement(
         return subprocess.CompletedProcess(args, 0, "", "")
 
     monkeypatch.setattr(Path, "unlink", fake_unlink)
-    monkeypatch.setattr(NightShiftScheduler, "systemctl", staticmethod(fake_systemctl))
+    _mock_systemctl_with_scheduler(monkeypatch, fake_systemctl)
     with _live_scheduler_standin(home):
         assert _update_migrate() == 1
         assert pending.is_file() and not completed.exists()
@@ -928,7 +946,7 @@ def test_owner_enable_or_disable_voids_stale_cutover_journal(
         )
 
     monkeypatch.setattr(Path, "unlink", fake_unlink)
-    monkeypatch.setattr(NightShiftScheduler, "systemctl", staticmethod(fake_systemctl))
+    _mock_systemctl_with_scheduler(monkeypatch, fake_systemctl)
     with _live_scheduler_standin(home):
         assert _update_migrate() == 1
         assert pending.is_file()
@@ -974,7 +992,7 @@ def test_failed_unit_restore_and_unsettled_commands_preserve_recovery_journal(
         return subprocess.CompletedProcess(args, 0, "", "")
 
     monkeypatch.setattr(NightShiftAutomations, "atomic_write_bytes", staticmethod(guarded_write))
-    monkeypatch.setattr(NightShiftScheduler, "systemctl", staticmethod(fake_systemctl))
+    _mock_systemctl_with_scheduler(monkeypatch, fake_systemctl)
     with _live_scheduler_standin(home):
         assert _update_migrate() == 1
         assert not timer.exists() and not service.exists()
@@ -1032,7 +1050,7 @@ def test_cutover_and_undo_hold_the_runner_and_user_unit_locks(
                 FileLock.lock(unit_lock, wait=False)
         return subprocess.CompletedProcess(args, 0, "enabled", "")
 
-    monkeypatch.setattr(NightShiftScheduler, "systemctl", staticmethod(check_locks))
+    _mock_systemctl_with_scheduler(monkeypatch, check_locks)
     with _live_scheduler_standin(codex_home):
         assert _update_migrate() == 0
     assert not timer.exists()
