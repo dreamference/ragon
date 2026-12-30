@@ -67,7 +67,9 @@ impl HubEndpoint {
         let sockets = if addresses.is_empty() {
             (host, port).to_socket_addrs().map_err(|err| format!("Could not resolve the sync hub: {err}"))?.collect()
         } else {
-            addresses.iter().map(|ip| SocketAddr::new(*ip, port)).collect::<Vec<_>>()
+            // Discovery names every address of the node, a global IPv6 one beside the private IPv4 one: only the
+            // own-network ones are ever dialled.
+            addresses.iter().filter(|ip| ragon_airgapped::private_ip(ip.to_canonical())).map(|ip| SocketAddr::new(*ip, port)).collect::<Vec<_>>()
         };
         if sockets.is_empty() || sockets.iter().any(|socket| !ragon_airgapped::private_ip(socket.ip().to_canonical())) {
             return Err("The sync hub must be on your own network".to_string());
