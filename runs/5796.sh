@@ -16,6 +16,5 @@ cd "$RUN_REPO"
 if [[ -z ${RUN_PYTHON:-} ]]; then
     prepare_run_python
 fi
-run_pytest 1 
-    tests/test_primary_backup.py::test_older_folder_restore_respects_archived_rollouts_and_merges_missing_titles
+run_pytest 1 tests/test_primary_backup.py::test_older_folder_restore_respects_archived_rollouts_and_merges_missing_titles
 finish_run
