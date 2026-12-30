@@ -1181,6 +1181,18 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6162: a cut long name can end in a space or a dot"]
+    fn a_long_name_cut_never_ends_in_a_space_or_a_dot() {
+        let head = "a".repeat(199);
+        for name in [format!("{head} tail"), format!("{head}.abcdefghijklmnopqrstuvwxyz"), format!("{} {}.txt", "a".repeat(195), "b".repeat(10))] {
+            let got = safe_name(&name, "download", &[]);
+            let stem = got.strip_suffix(".txt").unwrap_or(&got);
+            assert!(!got.ends_with([' ', '.']) && !stem.ends_with([' ', '.']), "{got:?}");
+            assert!(got.len() <= MAX_NAME_BYTES);
+        }
+    }
+
+    #[test]
     fn compat_project_docs_and_ruby_build_files_are_neutralized() {
         for name in ["CLAUDE.local.md", "claude.custom.md", "gems.rb", "rakefile.rb", "Rakefile.rb"] {
             assert_eq!(safe_name(name, "x", &[]), format!("saved-{name}"));
