@@ -313,6 +313,7 @@ class VLLMServerManager:
         self.host: str = host.rstrip("/")
         self.process: subprocess.Popen | None = None
         self.launched_container_id: str | None = None
+        self.replaced_engine = False
         self.streamer: VLLMLogStreamer = VLLMLogStreamer()
         # Armed at launch and left armed for the life of the container: a serving process that
         # stalls the whole host is as dangerous as one that stalls while loading.
@@ -3206,6 +3207,7 @@ class VLLMServerManager:
         recorded = self._prepare_record(container_name)
         try:
             self._remove_old_engine(container_name, port)
+            self.replaced_engine = True
         except BaseException:
             if recorded:
                 ContainerRecord.put_back(container_name)  # The old engine may run on.

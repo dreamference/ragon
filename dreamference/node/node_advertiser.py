@@ -367,9 +367,31 @@ class NodeAdvertiser:
         cls._report(NodeServiceFile.update(state="ready"))
 
     @classmethod
-    def on_server_stopped(cls) -> None:
-        """Called when the model server is stopped, removed, or failed to start."""
-        cls._report(NodeServiceFile.update(state="stopped"))
+    def on_server_stopped(cls, port: int | None = None) -> None:
+        """Advertise a stopped server if its port matches the advertised server."""
+        cls._report(NodeServiceFile.update(state="stopped", expected_port=port))
+
+    @classmethod
+    def on_server_start_failed(
+        cls, previous: dict[str, str] | None, port: int, *, replaced: bool
+    ) -> None:
+        """Restore the live advertisement when an attempt left its engine in place."""
+        if (
+            previous is None
+            or previous.get("state") not in {"ready", "loading"}
+            or (replaced and previous["port"] == str(port))
+        ):
+            cls.on_server_stopped()
+            return
+        cls._report(
+            NodeServiceFile.update(
+                state=previous["state"],
+                port=int(previous["port"]),
+                main=previous.get("main") == "1",
+                advisor=previous.get("advisor") == "1",
+                expected_port=port,
+            )
+        )
 
     @classmethod
     def on_searxng_started(cls) -> None:

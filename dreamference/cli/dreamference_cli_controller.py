@@ -5698,27 +5698,18 @@ class DreamferenceCLIController:
         """
         # A machine that loads a model is a node; an advertised one says `loading`.
         from dreamference.node import NodeAdvertiser
-        from dreamference.vllm_server.model_gate import ModelGate
 
-        ModelGate.require_ports(args.port, not getattr(args, "no_gate", False))
-        try:
-            NodeAdvertiser.on_server_starting(args.model, args.port)
-            cls._ensure_node_sidecars(config, args.model)
+        NodeAdvertiser.on_server_starting(args.model, args.port)
+        cls._ensure_node_sidecars(config, args.model)
+        diffusion_mgr = cls._start_diffusion_sidecar(args, config, engine)
 
-            diffusion_mgr = cls._start_diffusion_sidecar(args, config, engine)
+        from dreamference.hardware import get_model_launch_overrides
 
-            from dreamference.hardware import get_model_launch_overrides
-
-            recipe = get_model_launch_overrides(args.model, engine)
-            monitor = create_model_loading_monitor(
-                vllm_mgr, recipe_env_keys=set(recipe.get("env", {}).keys())
-            )
-            return diffusion_mgr, monitor
-        except BaseException:
-            # Ctrl-C while a sidecar is set up: nothing was launched, so, as after a
-            # failed launch, the node must not go on saying `loading`.
-            NodeAdvertiser.on_server_stopped()
-            raise
+        recipe = get_model_launch_overrides(args.model, engine)
+        monitor = create_model_loading_monitor(
+            vllm_mgr, recipe_env_keys=set(recipe.get("env", {}).keys())
+        )
+        return diffusion_mgr, monitor
 
     @staticmethod
     def _refuse_on_an_advisor_machine() -> None:
@@ -5791,7 +5782,16 @@ class DreamferenceCLIController:
         from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.node import NodeAdvertiser
 
-        diffusion_mgr, monitor = cls._prepare_model_load(vllm_mgr, args, config, engine)
+        from dreamference.node.node_service_file import NodeServiceFile
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        ModelGate.require_ports(args.port, not getattr(args, "no_gate", False))
+        previous = NodeServiceFile.read()
+        try:
+            diffusion_mgr, monitor = cls._prepare_model_load(vllm_mgr, args, config, engine)
+        except BaseException:
+            NodeAdvertiser.on_server_start_failed(previous, args.port, replaced=False)
+            raise
         try:
             print(
                 f"📊 Model Loading Monitor: Tracking initialization progress for '{args.model}'...\n"
@@ -5842,8 +5842,10 @@ class DreamferenceCLIController:
             # Whatever ended the start without a ready server (a refused pre-flight, a
             # docker failure, Ctrl-C): an advertised node must not go on saying `loading`,
             # or clients wait ten minutes for a model that is not coming.
-            if not monitor.server_ready:
-                NodeAdvertiser.on_server_stopped()
+            if not launched or not monitor.server_ready:
+                NodeAdvertiser.on_server_start_failed(
+                    previous, args.port, replaced=vllm_mgr.replaced_engine
+                )
         if fallback_reason:
             cls._fall_back_to_sglang(vllm_mgr, args, fallback_reason, raw_argv, launched=launched)
         elif diffusion_mgr is not None and monitor.server_ready:
@@ -6506,7 +6508,7 @@ class DreamferenceCLIController:
                     sys.exit(1)
                 from dreamference.node import NodeAdvertiser
 
-                NodeAdvertiser.on_server_stopped()
+                NodeAdvertiser.on_server_stopped(args.port)
                 cls._end_node_sidecars(remove=False)
                 if ModelMatrixRegistry.diffusion_enabled():
                     DiffusionServerManager(
@@ -6523,7 +6525,7 @@ class DreamferenceCLIController:
 
                 AdvisorServeOnly().forget_server(args.port)
 
-                NodeAdvertiser.on_server_stopped()
+                NodeAdvertiser.on_server_stopped(args.port)
                 cls._end_node_sidecars(remove=True)
                 if ModelMatrixRegistry.diffusion_enabled():
                     DiffusionServerManager(

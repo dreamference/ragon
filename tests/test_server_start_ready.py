@@ -263,7 +263,6 @@ def test_ctrl_c_while_a_sidecar_is_set_up_clears_loading_and_loads_no_model(
     assert launched == []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6057: a refused start or unrelated stop hides a node")
 @pytest.mark.parametrize("operation", ["start", "stop", "remove"])
 def test_a_refused_replacement_preserves_the_serving_advertisement(monkeypatch, tmp_path, operation):
     from dreamference.node.node_service_file import NodeServiceFile
@@ -314,7 +313,7 @@ def test_server_remove_removes_the_container_and_the_diffusion_leftover(monkeypa
         VLLMServerManager, "remove_server", lambda self, port=8000: calls.append(("remove", port))
     )
     monkeypatch.setattr(
-        NodeAdvertiser, "on_server_stopped", classmethod(lambda cls: calls.append(("node",)))
+        NodeAdvertiser, "on_server_stopped", classmethod(lambda cls, port=None: calls.append(("node",)))
     )
     monkeypatch.setattr(
         DiffusionServerManager,

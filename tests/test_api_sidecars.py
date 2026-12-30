@@ -329,7 +329,7 @@ def server(monkeypatch, command):
         for name in ("stop_server", "remove_server"):
             monkeypatch.setattr(manager, name, lambda self, *a, **k: None)
     monkeypatch.setattr(DiffusionServerManager, "remove_leftover", staticmethod(lambda *a: None))
-    monkeypatch.setattr(NodeAdvertiser, "on_server_stopped", classmethod(lambda cls: None))
+    monkeypatch.setattr(NodeAdvertiser, "on_server_stopped", classmethod(lambda cls, port=None: None))
     Cli.run_cli(["server", command])
 
 

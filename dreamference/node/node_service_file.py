@@ -379,6 +379,7 @@ class NodeServiceFile:
         auth_primary: bool | None = None,
         platform: object = KEEP,
         advisor: bool | None = None,
+        expected_port: int | None = None,
     ) -> bool | None:
         """Changes records of the installed file and leaves the others as they are.
 
@@ -396,6 +397,7 @@ class NodeServiceFile:
             auth_primary: Whether `auth=primary` is advertised; None leaves it as it is.
             platform: The node's GPU platform, or None to stop advertising it; `KEEP` leaves it.
             advisor: Whether `advisor=1` is advertised; None leaves it as it is.
+            expected_port: Only update an advertisement for this port, if given.
 
         Returns:
             Optional[bool]: None when the node is not advertised (nothing to do), True when the
@@ -404,6 +406,8 @@ class NodeServiceFile:
         with cls.locked():
             current = cls.read()
             if current is None or NODE_RECORD not in current:
+                return None
+            if expected_port is not None and current.get("port") != str(expected_port):
                 return None
             if forge is KEEP:
                 try:
