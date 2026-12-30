@@ -132,7 +132,10 @@ impl PageFile {
             Some(at) => entry.split_at(at + "pagefile.sys".len()),
             None => return None,
         };
-        let drive = path.chars().next().filter(|_| path[1..].eq_ignore_ascii_case(r":\pagefile.sys"))?;
+        let drive = path.chars().next()?;
+        if !path.get(1..).is_some_and(|suffix| suffix.eq_ignore_ascii_case(r":\pagefile.sys")) {
+            return None;
+        }
         let sizes: Vec<u64> = sizes.split_whitespace().map(|size| size.parse().ok()).collect::<Option<_>>()?;
         match sizes[..] {
             [] => Some(PageFile { drive: drive.to_ascii_uppercase(), least: 0, most: 0 }),
