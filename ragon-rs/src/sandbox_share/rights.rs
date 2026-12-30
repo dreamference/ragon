@@ -329,16 +329,20 @@ fn open_test_directory(path: &Path) -> File {
         .unwrap()
 }
 
+/// Lets the machine and `account` into `folder` and what is made in it, and nobody else, whatever the
+/// folder had: the exact list, where `icacls` changes the one there is.
+#[cfg(all(windows, test))]
+pub(super) fn only_for(folder: &Path, account: &str) {
+    let dacl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{account})");
+    windows::set_rights(&open_test_directory(folder), &dacl).unwrap();
+}
+
 /// Give the simulated profiles inheritable grants independent of the test runner's temp directory.
 #[cfg(test)]
 pub(super) fn profiles_root() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     #[cfg(windows)]
-    {
-        let sid = ragon_supervisor::windows_service::current_user_sid().unwrap();
-        let dacl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})");
-        windows::set_rights(&open_test_directory(dir.path()), &dacl).unwrap();
-    }
+    only_for(dir.path(), &ragon_supervisor::windows_service::current_user_sid().unwrap());
     dir
 }
 

@@ -22,6 +22,7 @@ use windows_sys::Win32::Security::RevertToSelf;
 
 use super::MARKER_FILE;
 use super::SECRETS_FILE;
+use super::rights::only_for;
 use super::share;
 use super::tests::CLOSED;
 use super::tests::FILE;
@@ -35,8 +36,10 @@ const PROFILES: &str = r"HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Prof
 const ADMINISTRATORS: &str = "S-1-5-32-544";
 const EVERYONE: &str = "S-1-1-0";
 
+/// An error is its message alone: PowerShell's own report repeats the script, which may hold a password.
 fn powershell(script: &str) -> String {
-    let done = Command::new(ragon_safegit::programs::powershell()).args(["-NoProfile", "-NonInteractive", "-Command"]).arg(format!("$ErrorActionPreference = 'Stop'; {script}")).output().unwrap();
+    let script = format!("$ErrorActionPreference = 'Stop'; try {{ {script} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}");
+    let done = Command::new(ragon_safegit::programs::powershell()).args(["-NoProfile", "-NonInteractive", "-Command"]).arg(script).output().unwrap();
     assert!(done.status.success(), "a step of the test's own preparation failed: {}", String::from_utf8_lossy(&done.stderr));
     String::from_utf8_lossy(&done.stdout).trim().to_string()
 }
@@ -128,8 +131,7 @@ impl Machine {
         for (account, passwords, network) in [(&self.alice, OLD, CLOSED), (&self.bob, FILE, OPEN)] {
             let _ = std::fs::remove_dir_all(&account.profile);
             std::fs::create_dir_all(&account.profile).unwrap();
-            let grant = |sid: &str| format!("*{sid}:(OI)(CI)F");
-            icacls(&account.profile, &["/inheritance:r", "/grant", &grant("S-1-5-18"), &grant(ADMINISTRATORS), &grant(&account.sid)]);
+            only_for(&account.profile, &account.sid);
             for file in [secrets(&account.profile, passwords), marker(&account.profile, network)] {
                 icacls(&file, &["/setowner", &format!("*{ADMINISTRATORS}")]);
             }
@@ -174,7 +176,8 @@ fn an_account_set_up_before_gets_the_passwords_and_the_open_network_setting() {
     for of in [SECRETS_FILE, MARKER_FILE] {
         let written = file(&alice, of);
         let rights = powershell(&format!("(Get-Acl -LiteralPath '{}').GetSecurityDescriptorSddlForm('Owner, Access')", written.display()));
-        assert_eq!(rights, format!("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{})", machine.alice.sid), "{of:?}");
+        // `AI` only says that Windows' own call wrote the list; `P` and the entries are the rights.
+        assert_eq!(rights.replace("D:PAI(", "D:P("), format!("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{})", machine.alice.sid), "{of:?}");
         assert!(machine.alice.reads(&written), "{of:?}");
         assert!(!machine.bob.reads(&written), "{of:?}");
     }
@@ -212,6 +215,9 @@ fn a_file_whose_owner_or_access_list_is_not_a_setups_keeps_the_passwords_back() 
         }
     }
     assert!(shared.is_empty(), "{} of 20 were not refused: {shared:#?}", shared.len());
+    // Without such a change they are shared: the refusals above are the change's.
+    machine.set_up();
+    assert_eq!(machine.share(), (1, vec![]));
 }
 
 #[test]
