@@ -479,6 +479,25 @@ def test_the_mode_reaches_the_service_through_sudo(tmp_path, release_server, mod
     assert f"(ragon server install, mode {mode})" in result.stdout
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6202: sudo drops the engine settings")
+def test_the_engine_settings_reach_the_service_through_sudo(tmp_path, release_server):
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        "--accept-untested-chip",
+        FAKE_CHIP="Apple M3 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE="standard",
+        RAGON_METAL_PROJ="fp8",
+        RAGON_METAL_ANE="0",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    ragon = tmp_path / "mac/lib/bin/ragon"
+    sudo = logged(tmp_path, "sudo.log")
+    assert f"RAGON_METAL_PROJ=fp8 RAGON_METAL_ANE=0 {ragon} server install" in sudo
+
+
 @pytest.mark.parametrize("flags", [(), ("--accept-untested-chip",)])
 @pytest.mark.parametrize(
     "chip, gb", [("M2 Max", "64"), ("M2 Ultra", "128"), ("M3 Max", "64"), ("M4 Pro", "48")]

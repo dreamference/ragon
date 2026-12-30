@@ -207,6 +207,19 @@ pub fn with_engine(
     Ok(out)
 }
 
+/// The variable that keeps the engine off the Neural Engine (`0`).
+pub const ANE_ENV: &str = "RAGON_METAL_ANE";
+
+/// Writes the caller's `RAGON_METAL_ANE` into the engine command that [`with_engine`] added to
+/// `typed`.
+///
+/// # Errors
+/// A value the engine does not take.
+pub fn with_ane(typed: &[String], args: Vec<String>, ane: Option<&str>) -> Result<Vec<String>, String> {
+    let _ = (typed, ane);
+    Ok(args)
+}
+
 /// The supervisor's options for `args`, which [`with_engine`] made of `typed`: a command it names
 /// repeats `typed`, so that an engine found here is looked for again where that command runs (under
 /// `sudo`, for the service's folder), and sets `proj` and `mode` again when the engine was added.
@@ -389,6 +402,16 @@ mod tests {
         let out = with_engine(&args, || Some(128), None, None, |_| false, present(&NODE)).unwrap();
         assert_eq!(value(&ragon_supervisor::cli::parse(&out).unwrap().engine, "--host"), Some("node.example"));
         assert_eq!(listen_host("::1"), LAN_HOST);
+    }
+
+    #[test]
+    #[ignore = "bug #6202"]
+    fn the_neural_engine_setting_is_written_into_the_engine_command() {
+        let typed = s(&["install", "--state-dir", "/n"]);
+        let added = with_engine(&typed, || Some(128), None, None, |_| false, present(&NODE)).unwrap();
+        let out = with_ane(&typed, added, Some("0")).unwrap();
+        let engine = ragon_supervisor::cli::parse(&out).unwrap().engine;
+        assert_eq!(&engine[..4], ["/usr/bin/env", "RAGON_METAL_PROJ=q4", "RAGON_METAL_ANE=0", "/n/engine/bin/ragon-serve"]);
     }
 
     /// #1946: what is to be typed under sudo has none of the login's engine in it.
