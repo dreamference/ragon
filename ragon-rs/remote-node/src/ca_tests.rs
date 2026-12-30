@@ -641,3 +641,24 @@ fn an_interrupted_rotation_never_leaves_a_key_without_its_certificate() {
     rotate(&stray.dirs, &["remote.example.org"]).unwrap();
     assert!(pair_matches(&ca_certificate(&stray.dirs), &ca_key(&stray.dirs)));
 }
+
+#[test]
+#[ignore = "bug #6177: a failed first setup strands ca.key"]
+fn empty_ca_certificate_is_not_left_behind_or_recovers_on_setup() {
+    let scratch = Scratch::new();
+    let (certificate, key) = (ca_certificate(&scratch.dirs), ca_key(&scratch.dirs));
+    // The certificate cannot be published: a folder stands in its place.
+    fs::create_dir_all(certificate.join("in-the-way")).unwrap();
+    let hosts = ["remote.example.org", "relay.example.org"];
+    assert!(ensure_at(&scratch.dirs, &hosts, SystemTime::now()).is_err());
+    assert!(!key.exists(), "a key without its certificate was left");
+    fs::remove_dir_all(&certificate).unwrap();
+    let left: Vec<_> = fs::read_dir(ca_dir(&scratch.dirs))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with("ca."))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    ensure_at(&scratch.dirs, &hosts, SystemTime::now()).unwrap();
+    assert!(certificate.is_file() && key.is_file());
+}
