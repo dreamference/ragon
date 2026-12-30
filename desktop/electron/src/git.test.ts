@@ -252,6 +252,27 @@ describe("window-side git", () => {
     expect(fs.existsSync(path.join(root, "b.txt"))).toBe(true);
   });
 
+  it("offers no hunk for an omitted file, and keeps a large one that changed after the diff was read (#5880)", async () => {
+    const root = repo();
+    const large = path.join(root, "large.txt");
+    fs.writeFileSync(large, "a line of a new large file\n".repeat(50_000));
+    const nested = path.join(root, "nested");
+    fs.mkdirSync(nested);
+    run(nested, "init", "-q");
+    fs.writeFileSync(path.join(nested, "inner.txt"), "inner\n");
+    const shown = (await git.diff(root, "unstaged")).diff;
+    const sections = shown.split(/(?=^diff --git )/m);
+    const standIn = sections.find((part) => part.startsWith("diff --git a/large.txt "))!;
+    for (const part of sections.filter((part) => /^diff --git a\/(large\.txt|nested)/.test(part))) expect(part).not.toMatch(/^@@/m);
+    expect(standIn).toContain("Preview omitted: larger than 1 MB");
+    await expect(git.apply(root, standIn, { cached: true })).rejects.toThrow("not a patch");
+    expect(run(root, "ls-files", "--", "large.txt", "nested")).toBe("");
+    const changed = Buffer.from("saved after the diff was read\n".repeat(50_000));
+    fs.writeFileSync(large, changed);
+    await expect(git.discard(root, ["large.txt"], shown)).rejects.toThrow(/diff changed/i);
+    expect(fs.readFileSync(large).equals(changed)).toBe(true);
+  });
+
   it("commits what is staged, or everything, and shows the Commit and Branch scopes", async () => {
     const root = repo();
     run(root, "checkout", "-q", "-b", "feature");
