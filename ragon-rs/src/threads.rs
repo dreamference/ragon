@@ -60,16 +60,14 @@ pub struct Message {
     pub at: String,
 }
 
-/// The thread id a rollout file is named after: `rollout-<time>-<id>.jsonl`, the id being the last
-/// 36 characters (a UUID).
+/// The thread id is the same across the original and revised rollouts.
 fn id_of(path: &Path) -> Option<String> {
-    let stem = path.file_name()?.to_str()?.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
-    let id = stem.get(stem.len().checked_sub(36)?..)?;
-    let shaped = id.chars().enumerate().all(|(at, c)| if matches!(at, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() });
-    shaped.then(|| id.to_string())
+    let name = path.file_name()?.to_str()?;
+    name.ends_with(".jsonl").then_some(())?;
+    ragon_sync::scan::parse_name(name).map(|(thread, _)| thread)
 }
 
-/// Every rollout file under `sessions/YYYY/MM/DD/`, newest first (the file name starts with its
+/// The newest rollout for each thread under `sessions/YYYY/MM/DD/`, newest first (the file name starts with its
 /// start time).
 fn rollouts(home: &Path) -> Vec<PathBuf> {
     fn sub_dirs(path: &Path) -> Vec<PathBuf> {
@@ -83,23 +81,16 @@ fn rollouts(home: &Path) -> Vec<PathBuf> {
         for month in sub_dirs(&year) {
             for day in sub_dirs(&month) {
                 let Ok(entries) = std::fs::read_dir(&day) else { continue };
-                files.extend(entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).map(|e| e.path()).filter(|p| id_of(p).is_some()));
+                files.extend(entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).map(|e| e.path()));
             }
         }
     }
     files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|path| id_of(path).is_some_and(|id| seen.insert(id)));
     files
 }
 
-/// The Ask folder of a thread: `ask/<id>` resolved, accepted only when it is a folder directly
-/// inside `ask/`.
-fn ask_folder(home: &Path, id: &str) -> Option<PathBuf> {
-    let root = home.join("ask").canonicalize().ok()?;
-    let folder = root.join(id).canonicalize().ok()?;
-    (folder.is_dir() && folder.parent() == Some(root.as_path())).then_some(folder)
-}
-
-/// The regular files under a folder, links not followed, sorted.
 fn files_in(folder: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut pending = vec![folder.to_path_buf()];
@@ -201,7 +192,7 @@ fn thread_at(home: &Path, rollout: &Path) -> Option<Thread> {
             break;
         }
     }
-    let folder = ask_folder(home, &id);
+    let folder = ragon_web_server::ask::folder_of(&ragon_web_server::ask::root(home), &id);
     let files = folder.as_deref().map(|dir| files_in(dir).len()).unwrap_or(0);
     let origin = origin_of(originator, folder.as_deref());
     Some(Thread { id, started, origin, title, rollout: rollout.to_path_buf(), folder, files })
@@ -360,8 +351,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     run_in(home.as_path(), args, &mut std::io::stdout())
 }
 
-// The fixtures link Ask folders with Unix symlinks, which Windows creates only with extra rights.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -389,7 +379,7 @@ mod tests {
         for file in files {
             std::fs::write(dir.join(file), b"x").unwrap();
         }
-        std::os::unix::fs::symlink(name, home.join("ask").join(id)).unwrap();
+        ragon_web_server::ask::link_thread(&home.join("ask"), id, &dir).unwrap();
     }
 
     /// A made-up home: a Signal thread, a chat-bridge thread and an app thread.
@@ -450,7 +440,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the Windows marker identifies a web thread")] // bug #5839
     fn lists_windows_ask_folder_markers() {
         let home = home();
         let root = home.path().join("ask");
@@ -468,7 +457,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a reverted rollout belongs to its original thread")] // bug #5839
     fn resolves_reverted_rollouts_by_thread_id() {
         let home = home();
         rollout(home.path(), "05-04", "11:00:00", &format!("{C}_{A}"), "ragon_vscode", "after revert");
@@ -541,6 +529,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_link_leaving_the_ask_folder_is_not_followed() {
         let home = home();
         let outside = tempfile::tempdir().unwrap();
