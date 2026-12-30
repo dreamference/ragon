@@ -546,7 +546,7 @@ pub fn read_tagged_nodes(path: &Path, tag: &str) -> Option<Vec<String>> {
     Some(table.into_iter().filter(|(_, tags)| tags.iter().any(|entry| entry == tag)).map(|(node, _)| node).collect())
 }
 
-fn read_tags(path: &Path) -> Option<BTreeMap<String, Vec<String>>> {
+pub(super) fn read_tags(path: &Path) -> Option<BTreeMap<String, Vec<String>>> {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).ok(),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(BTreeMap::new()),
@@ -561,8 +561,12 @@ pub fn node_tags_in(path: &Path, node_id: &str) -> Option<Vec<String>> {
     Some(tags)
 }
 
+pub(super) fn fleet_tags_path(home: &Path) -> std::path::PathBuf {
+    home.join(".local/state/dreamference/admin-fleet-tags.json")
+}
+
 fn fallback_tags_path(server: &Server) -> std::path::PathBuf {
-    server.config.codex_home.join(".local/state/dreamference/admin-fleet-tags.json")
+    fleet_tags_path(&server.config.codex_home)
 }
 
 /// The fleet selector (`tag` or `nodes`) carried by a `fleet.run` proposal.

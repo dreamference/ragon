@@ -987,18 +987,38 @@ fn command_text(item: &Value) -> String {
     }
 }
 
+fn event_payload(value: &Value) -> Option<&Value> {
+    (value.get("type").and_then(Value::as_str) == Some("event_msg"))
+        .then(|| value.get("payload"))
+        .flatten()
+}
+
 /// A rollout as a transcript a device can show without Codex: the user's and the agent's messages,
-/// commands with their exit, tool calls, and where each turn ended. Rollouts from 0.158 carry the
-/// app-server's items (`item_completed`); older ones only the event messages, which are read when
-/// a rollout has no items. A partial last line (an upload cut mid-line) is skipped.
+/// commands with their exit, tool calls, and where each turn ended. Prefer completed message items
+/// over legacy events of the same role within each turn. Skip a partial last line.
 pub fn items_of(bytes: &[u8]) -> Vec<Value> {
-    let lines: Vec<Value> = bytes.split(|byte| *byte == b'\n').filter_map(|line| serde_json::from_slice::<Value>(line).ok()).collect();
-    let has_items = lines.iter().any(|value| value.pointer("/payload/type").and_then(Value::as_str) == Some("item_completed"));
+    let events: Vec<Value> = bytes.split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .filter(|value| event_payload(value).is_some())
+        .collect();
     let mut items = Vec::new();
-    for value in &lines {
-        if value.get("type").and_then(Value::as_str) != Some("event_msg") {
-            continue;
-        }
+    for turn in events.split_inclusive(|value| {
+        matches!(value.pointer("/payload/type").and_then(Value::as_str),
+            Some("task_started" | "task_complete" | "turn_aborted"))
+    }) {
+        append_turn_items(turn, &mut items);
+    }
+    items
+}
+
+fn append_turn_items(turn: &[Value], items: &mut Vec<Value>) {
+    let has_message = |kind| turn.iter().any(|value| {
+        value.pointer("/payload/type").and_then(Value::as_str) == Some("item_completed")
+            && value.pointer("/payload/item/type").and_then(Value::as_str) == Some(kind)
+    });
+    let has_user = has_message("UserMessage");
+    let has_agent = has_message("AgentMessage");
+    for value in turn {
         let at = value.get("timestamp").cloned().unwrap_or(Value::Null);
         let Some(payload) = value.get("payload") else { continue };
         match payload.get("type").and_then(Value::as_str).unwrap_or_default() {
@@ -1041,10 +1061,10 @@ pub fn items_of(bytes: &[u8]) -> Vec<Value> {
                     _ => {}
                 }
             }
-            "user_message" if !has_items => {
+            "user_message" if !has_user => {
                 items.push(json!({ "kind": "user", "text": capped(payload.get("message").and_then(Value::as_str).unwrap_or_default()), "at": at }))
             }
-            "agent_message" if !has_items => {
+            "agent_message" if !has_agent => {
                 items.push(json!({ "kind": "agent", "text": capped(payload.get("message").and_then(Value::as_str).unwrap_or_default()), "at": at }))
             }
             "task_complete" => items.push(json!({ "kind": "turn", "text": "Turn finished", "at": at })),
@@ -1055,7 +1075,6 @@ pub fn items_of(bytes: &[u8]) -> Vec<Value> {
             _ => {}
         }
     }
-    items
 }
 
 #[cfg(test)]
