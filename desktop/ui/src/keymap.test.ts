@@ -60,7 +60,7 @@ describe("the keymap", () => {
     for (const id of ids) expect(() => keyAction(id)).not.toThrow();
   });
 
-  it.fails("#5774 matches layout-produced punctuation without shadowing shifted bindings", () => {
+  it("#5774 matches layout-produced punctuation without shadowing shifted bindings", () => {
     const controlShift = { ctrlKey: true, shiftKey: true };
     expect(matches(key("[", controlShift), keyAction("previousChat"))).toBe(true);
     expect(matches(key("[", controlShift), keyAction("back"))).toBe(false);
