@@ -29,6 +29,107 @@ The four upstream implementations use Apache-2.0. Pin the selected versions, ret
 
 For O-A and O-B, require the build team to record before/after bytes for matched, stripped release artifacts, packaged dependencies, incremental idle/peak RSS and first-request latency. Compare API-only, local SDK and exporter-enabled variants with identical pins and flags. Report each platform and flag any budget overrun before accepting the dependency.
 
+### 1.1 Local counters beside benchmark results
+
+**0.9.13 requirement (#5568).** The profiler already reads engine
+`/metrics` and `/spec_stats` (`ragon-rs/profile/src/run.rs:172–178`).
+The model gate currently passes the engine's `/metrics` through its public
+port and adds the node id header
+(`dreamference/vllm_server/model_gate_service.py:275–291,3562–3563`,
+`dreamference/vllm_server/model_gate_auth.py:69–74`).
+SWE-bench keeps a run manifest
+(`dreamference/swe_bench/swe_bench_run_store.py:95–97`).
+
+**Owner default for migration.** Add a top-level `ragon_node_status`
+object to `GET /v1/models` on each serving node. Keep the existing model
+list intact. The status has exactly these nullable fields:
+
+| Field | Units and source |
+| --- | --- |
+| `kv_pool_tokens` | Total KV capacity in tokens. Read engine loopback `/metrics`: `sglang:max_total_num_tokens` or `num_gpu_blocks` × `block_size` from `vllm:cache_config_info`. |
+| `running_requests` | Current request count from engine loopback `/metrics`: `sglang:num_running_reqs` or `vllm:num_requests_running`. |
+| `queued_requests` | Current request count from engine loopback `/metrics`: `sglang:num_queue_reqs` or `vllm:num_requests_waiting`. |
+| `idle_seconds` | Whole seconds since the engine last had admitted work, including brief requests between probes. Zero while work is running or queued. After restart, start the idle clock at engine readiness. This gauge replaces remote comparisons of cumulative prompt tokens. |
+
+Move the launcher compaction reader (`ragon-rs/src/compaction.rs:151–173`),
+peer lane sizing (`dreamference/node/node_lanes.py:199–211`) and network
+load checks (`dreamference/night_shift/night_shift_runner.py:408–424,758–765`
+and `ragon-code-rs/src/index/probe.rs:50–66`) to those fields before
+restricting `/metrics`. Preserve the compaction calculation and explicit
+user override. Remote idle checks require zero running and queued requests
+and an idle age at least as long as their configured quiet window. Local
+diagnostic readers use loopback. Missing status leaves the launcher on
+its configured or catalog limit. Lane sizing skips a peer with unknown KV
+capacity and scheduling treats unknown load as unavailable.
+Older clients continue using `/metrics` during migration. After cutover
+they receive HTTP 403 remotely and keep their current missing-metrics
+behavior. Launchers keep the configured or catalog limit and unattended
+load checks may hold work until the client is upgraded.
+
+Bind benchmark counter reads to loopback on the machine that owns each
+source. Open no listener solely for a remote scraper. The public model
+listener, FrontDoor and peer forwarding routes reject benchmark endpoints
+with HTTP 403 regardless of credentials. Accept only actual loopback
+ingress to a local destination, never a forwarded header. Keep the raw
+engine listeners local as well. Use existing service-account protections
+where applicable. The standard telemetry controls remain in §2.
+
+**Owner default for kits and fields.** Apply the snapshot contract to
+`ragon-admin profile`, SWE-bench Verified and the extra coding set (§10 of
+INFERENCE), and the FrontDoor, model-sync and engine-link release kits
+(§5.1 of FRONTDOOR). The #5296 gate checks completeness. Each participating
+node collects these fields through loopback:
+
+| Endpoint | Required fields per process generation |
+| --- | --- |
+| Service JSON `GET /ragon/benchmark-counters` (new) | `requests_started_total`, `requests_succeeded_total`, `requests_failed_total` in requests. Increment start at service admission and one terminal outcome at completion, treating cancellation as failure. For sync require `model_sync_verified_bytes_total` on the receiving service. For stage links require `stage_link_received_bytes_total` on each receiver, counting validated payload bytes once. |
+| Engine `GET /metrics` | The three KV/running/queued gauges above from the same raw names. Also collect `sglang:prompt_tokens_total` or `vllm:prompt_tokens_total`, `sglang:generation_tokens_total` or `vllm:generation_tokens_total`, in tokens. For a speculative recipe require `ragon:spec_drafted_tokens_total` and `ragon:spec_accepted_tokens_total`, or vLLM's `vllm:spec_decode_num_draft_tokens_total` and `vllm:spec_decode_num_accepted_tokens_total`. For penalty drafting require `ragon:spec_penalty_fallback_total` in steps, with reason limited to `candidate_support`, `normalization` or `unsupported_row`. |
+
+Read only the fields applicable to the pinned recipe. Sum request or token
+series within the selected engine family and drop labels except the
+bounded fallback reasons. A required series must be present even at zero.
+
+At the start and end of each measured arm, the kit stores one validated
+snapshot from each of the service and engine beside the local result.
+On a multi-node run, each participating node captures and keeps its own
+snapshots with the same run and arm IDs. Keep raw counters on their node.
+Report completeness through the existing result status, with no counter
+values or labels in a published or transferred summary. Use an allowlist
+of aggregate fields with fixed labels and units. Each local manifest names
+the source, build, phase, schema and process generation; use relative
+paths and hashes to bind the samples to the result. Take snapshots outside
+the timed workload and avoid a background scrape. Default to two snapshots
+per source and arm, with a five-second timeout and a one MiB response cap per
+snapshot. Distinguish an observed zero from an unavailable counter.
+
+A missing, invalid, oversized or wrong-build snapshot, an intervening
+source restart, or a decreasing monotonic counter invalidates the arm.
+Retain the local partial artifacts and say what failed. The kit and release
+gate refuse the result, with a rerun required to obtain a valid pair.
+Successful output identifies the local artifact directory.
+
+**Tests to write first.**
+
+1. Run a small real inference workload. Check that the local service
+   admission and success counts and engine prompt and output token totals
+   increase. For sync or stage-link fixtures check the receiving service's
+   verified byte delta. Assert the samples bind to the build and arm and
+   all reads fall outside the timed interval.
+2. Remove each snapshot in turn, corrupt it, swap it with a different
+   arm, and restart a source mid-run. Assert no valid benchmark result
+   is emitted or admitted to the gate. A valid zero-valued field passes.
+3. Before cutover, exercise new readers against a node with both interfaces.
+   At cutover deny remote `/metrics`, `/spec_stats` and service counter reads
+   on supported address families, including through FrontDoor and peers,
+   with valid credentials and spoofed forwarding headers. Assert loopback
+   reads succeed, the new readers still apply the pool budget and load
+   checks, and an older launcher still starts with its existing fallback.
+   Missing status must skip the peer for lane sizing and hold unattended
+   admission, while an observed zero queue is accepted as zero.
+4. Run two nodes with distinguishable fixture counters. Verify both local
+   sets are required and neither node sends its samples to the other, the
+   release summary or any external endpoint.
+
 ## 2. Request and signal requirements
 
 1. **O1 — Local by default.** Emit OpenTelemetry logs, metrics and traces to user-owned local storage. A clean or upgraded install sends nothing. Ship no vendor endpoint, third-party destination, remote discovery or background reporting. The standard OpenTelemetry SDK may sit behind Ragon's thin typed writer. Preserve the existing readable `key=value` log projection. This supersedes the older LOGGING tracing-library restriction for this use.
