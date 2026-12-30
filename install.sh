@@ -879,7 +879,7 @@ mac_note_state() {
     for tls in "$MAC_STATE/.local/share/dreamference/cluster-tls" "$node/.local/share/dreamference/cluster-tls"; do
         for name in $MAC_NODE_TLS; do data+=("$tls/$name"); done
     done
-    mac_note_new dir "$MAC_STATE" "$node" "$node/logs" \
+    mac_note_new dir "$MAC_STATE" "$node" "$node/logs" "$MAC_STATE/jobs" \
         && mac_note_dirs "$MAC_STATE" "$MAC_STATE/.config/dreamference" \
         && mac_note_dirs "$MAC_STATE" "$MAC_STATE/.local/share/dreamference/cluster-tls" \
         && mac_note_dirs "$node" "$node/.config/dreamference" \
@@ -1032,6 +1032,16 @@ case "$do" in
         && curl -fL --retry 3 -C - -o "$path.part" "$5" ;;
     keep) [ ! -d "$path" ] && mv -f "$path.part" "$path" ;;
 esac'
+# Root creates the private queue only below its own state root. On reinstall the
+# role checks the existing directory before root touches it, including Mac ACLs.
+mac_jobs_folder() {
+    local jobs="$MAC_STATE/jobs"
+    if ! mac_absent "$jobs"; then
+        mac_role sh -c "$MAC_SOUND" sh "$jobs" >> "$LOG" 2>&1 || return 1
+    fi
+    mac_root install -d -m 0700 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$jobs"
+}
+
 # mac_file <node or .config> <what> <path in it> [<text or address>]: as the role account, through no link.
 mac_file() {
     local mask=027
@@ -2719,6 +2729,7 @@ if [ "$MAC_NODE" = 1 ]; then
         && mac_note_state \
         && mac_folder "$MAC_STATE" \
         && mac_root install -d -m 0750 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/node" \
+        && mac_jobs_folder \
         && mac_file node folder logs/x && mac_adopt; then
         step done "account $MAC_ROLE_USER (hidden, no password, no shell) and $MAC_STATE"
     else
@@ -2770,7 +2781,7 @@ if [ "$MAC_NODE" = 1 ]; then
     if [ -n "$MAC_BROKEN" ]; then
         step failed "node daemon: not installed, a step before it failed ($MAC_BROKEN); run this again"
     elif mac_note daemon "$MAC_LABEL" "$MAC_STATE/node" \
-        && mac_root env $(mac_mode_env) "$MAC_PREFIX/bin/ragon" server install; then
+        && mac_root env $(mac_mode_env) "$MAC_PREFIX/bin/ragon" server install --jobs-dir "$MAC_STATE/jobs"; then
         step done "node daemon $MAC_LABEL (ragon server install, mode $MAC_MODE), started at every boot as $MAC_ROLE_USER"
     else
         step failed "node daemon: \`ragon server install\` failed (this release's ragon may not have it), see $LOG"
