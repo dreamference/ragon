@@ -231,3 +231,20 @@ diff --git a/codex-rs/tui/src/bottom_pane/approval_overlay.rs b/codex-rs/tui/src
 -                "No, and tell Codex what to do differently".to_string(),
 +                "No, and tell Ragon what to do differently".to_string(),
              ]
+diff --git a/codex-rs/cloud-tasks/src/lib.rs b/codex-rs/cloud-tasks/src/lib.rs
+--- a/codex-rs/cloud-tasks/src/lib.rs
++++ b/codex-rs/cloud-tasks/src/lib.rs
+@@ -94,5 +94,5 @@
+         None => {
+             eprintln!(
+-                "Not signed in. Please run 'codex login' to sign in with ChatGPT, then re-run 'codex cloud'."
++                "Cloud tasks require a Ragon account. Run 'ragon login --primary <address>'."
+             );
+             std::process::exit(1);
+@@ -106,5 +106,5 @@
+     if !auth.uses_codex_backend() {
+         eprintln!(
+-            "Not signed in. Please run 'codex login' to sign in with ChatGPT, then re-run 'codex cloud'."
++            "Cloud tasks require a Ragon account. Run 'ragon login --primary <address>'."
+         );
+         std::process::exit(1);

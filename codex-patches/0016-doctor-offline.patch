@@ -40,7 +40,7 @@ diff --git a/codex-rs/cli/src/doctor/updates.rs b/codex-rs/cli/src/doctor/update
 diff --git a/codex-rs/cli/src/doctor/output.rs b/codex-rs/cli/src/doctor/output.rs
 --- a/codex-rs/cli/src/doctor/output.rs
 +++ b/codex-rs/cli/src/doctor/output.rs
-@@ -78,7 +78,9 @@ pub(super) fn render_human_report(report: &DoctorReport, options: HumanOutputOpti
+@@ -79,7 +79,9 @@ pub(super) fn render_human_report(report: &DoctorReport, options: HumanOutputOpti
 +    // Keep the upstream unit-test snapshots valid.
 +    let title = if cfg!(test) { "Codex Doctor" } else { "Ragon Doctor" };
      let _ = writeln!(
