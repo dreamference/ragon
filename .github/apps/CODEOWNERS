@@ -2552,8 +2552,6 @@
 /runs/5907.sh                                   @dreamference/quality
 /runs/5611.sh                                   @dreamference/quality
 /runs/5495.sh                                   @dreamference/quality
-/runs/6060.sh @dreamference/web
-/runs/6261.sh @dreamference/desktop
 /runs/6111.sh @dreamference/agent
 /runs/6450.sh                                      @dreamference/release
 /runs/6074.sh                                      @dreamference/night-shift
@@ -2594,7 +2592,6 @@
 /runs/6278.sh @dreamference/nodes
 /runs/6293.sh @dreamference/nodes
 /runs/6287.sh @dreamference/nodes
-/runs/6290.sh @dreamference/nodes
 /runs/6296.sh @dreamference/nodes
 /tests/test_model_gate_key_usage.py               @dreamference/models @dreamference/nodes
 /runs/6052.sh                                      @dreamference/nodes

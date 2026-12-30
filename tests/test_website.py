@@ -127,7 +127,7 @@ def test_legacy_english_hardware_uses_current_mac_node_eligibility() -> None:
     for paragraph in (overview[1], faq[1]):
         assert "M2 or later with 48 GB or more" in paragraph
         assert "M5 from 32 GB by hand" in paragraph
-        assert "M2, M3 and M4 are untested" in paragraph
+        assert "untested" not in paragraph  # M2, M3 and M4 are supported (#5073)
         assert "macOS 27.2 or later" in paragraph
 
 
