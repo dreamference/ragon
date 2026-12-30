@@ -9,5 +9,5 @@ cd "$fixture/source/desktop/ui"
 install_js 2>&1 | tee "$RUN_EVIDENCE/npm.log"
 npm test -- src/reviewActions.test.tsx -t '#5879' \
     --reporter=json --outputFile="$RUN_EVIDENCE/review-undo.json"
-expect_vitest_passes "$RUN_EVIDENCE/review-undo.json" 5 '#5879'
+expect_vitest_passes "$RUN_EVIDENCE/review-undo.json" 14 '#5879'
 finish_run
