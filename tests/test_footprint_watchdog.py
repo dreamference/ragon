@@ -1,10 +1,17 @@
 """A Mac sidecar past its memory cap is stopped: the daemons are told the cap and watch it."""
 
+import contextlib
 import plistlib
+import sys
 
 import pytest
 
-from dreamference.chat import footprint_watchdog, mac_sidecars, speech_native
+from dreamference.chat import (
+    footprint_watchdog,
+    mac_sidecars,
+    siglip_onnx_server,
+    speech_native,
+)
 
 
 def test_the_speech_daemon_is_told_its_cap_and_watches_it(monkeypatch, tmp_path):
@@ -33,6 +40,50 @@ def test_the_watchdog_ends_the_daemon_only_past_its_cap():
     readings, left = iter([None, 100, 101]), []
     footprint_watchdog.watch(100, read=lambda: next(readings), leave=left.append, pause=lambda _: None)
     assert left == [1] and next(readings, "done") == "done"
+
+
+def test_the_daemon_ends_when_its_warning_cannot_be_written(monkeypatch):
+    class Full:
+        def write(self, _text):
+            raise OSError(28, "No space left on device")
+
+    left = []
+    monkeypatch.setattr(footprint_watchdog.sys, "stderr", Full())
+    with contextlib.suppress(OSError):
+        footprint_watchdog.watch(100, read=lambda: 101, leave=left.append, pause=lambda _: None)
+    assert left == [1]
+
+
+def test_the_image_daemon_watches_its_cap_before_it_loads_the_model(monkeypatch, tmp_path):
+    steps = []
+
+    class Stopped:
+        def serve_forever(self):
+            steps.append("serve")
+
+        def server_close(self):
+            pass
+
+    for names in siglip_onnx_server.MODEL_FILE_NAMES:
+        (tmp_path / names[0]).write_bytes(b"")
+    monkeypatch.setattr(footprint_watchdog, "start", lambda cap: steps.append(cap))
+    monkeypatch.setattr(
+        siglip_onnx_server.OnnxSiglipBackend, "load", lambda *_a: steps.append("load")
+    )
+    monkeypatch.setattr(siglip_onnx_server, "serve", lambda *_a: Stopped())
+    arguments = plistlib.loads(mac_sidecars.images_plist("/p", str(tmp_path), "/l", 678))
+    # What launchd runs after `python -I -m <module>`, without the second port.
+    given = arguments["ProgramArguments"][4:]
+    options = dict(zip(given[::2], given[1::2], strict=True))
+    options.pop(siglip_onnx_server.IMAGE_SEARCH_OPTION, None)
+    assert siglip_onnx_server.main([word for pair in options.items() for word in pair]) == 0
+    assert steps[:2] == [678, "load"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="`proc_pid_rusage` is a Mac's")
+def test_a_mac_reads_its_own_footprint():
+    used = footprint_watchdog.footprint()
+    assert used is not None and 2**20 < used < 2**40
 
 
 @pytest.mark.parametrize("platform, started", [("darwin", 1), ("linux", 0)])
