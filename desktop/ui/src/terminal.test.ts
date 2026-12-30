@@ -126,7 +126,7 @@ describe("a terminal's text for the thread", () => {
 });
 
 describe("a tab's output as text", () => {
-  it.fails("plain_tail_keeps_text_between_st_terminated_osc_sequences (bug #5902)", () => {
+  it("plain_tail_keeps_text_between_st_terminated_osc_sequences (bug #5902)", () => {
     const output = "\x1b]0;title\x1b\\hello\r\n\x1b]0;next\x1b\\world\r\nprogress 1\rprogress 2";
     expect(plainTail(output)).toBe("hello\nworld\nprogress 2");
     expect(plainTail(output, 2)).toBe("world\nprogress 2");

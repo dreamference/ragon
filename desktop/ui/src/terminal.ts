@@ -49,10 +49,15 @@ const PENDING_KEPT = 1024 * 1024;
 
 /** A tab's last `lines` lines of output as plain text, without the terminal's control sequences. */
 export function plainTail(text: string, lines = 80): string {
-  const plain = text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\x1b\][^\x07]*(\x07|\x1b\\)/g, "")
+  const plain = text.replace(/\x1b\](?:[^\x07\x1b]|\x1b(?!\\))*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
     // Then every other escape (a character set `ESC ( B`, keypad modes `ESC =`, cursor saves `ESC 7`).
-    .replace(/\x1b[ -\/]*[0-~]/g, "").replace(/\r\n/g, "\n").replace(/\r/g, "");
-  return plain.split("\n").slice(-lines).join("\n").trim();
+    .replace(/\x1b[ -\/]*[0-~]/g, "").replace(/\r\n/g, "\n");
+  return plain.split("\n").slice(-lines).map((line) => {
+    // A bare CR starts a rewrite. A trailing CR alone has not rewritten anything.
+    const written = line.replace(/\r+$/, "");
+    return written.slice(written.lastIndexOf("\r") + 1);
+  }).join("\n").trim();
 }
 
 export class TerminalHub {
