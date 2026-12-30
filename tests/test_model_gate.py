@@ -802,6 +802,55 @@ def test_starting_the_gate_copies_the_service_beside_its_state(monkeypatch):
     assert asked == ["http://127.0.0.1:8000"]  # started is not enough: it must answer
 
 
+
+@pytest.mark.xfail(strict=True, reason="bug #5740: Admin restarts a nonexistent systemd unit")
+@pytest.mark.parametrize("which_action", ["update", "services"])
+@pytest.mark.parametrize("has_gate", [True, False])
+def test_model_server_restart_uses_installed_server_lifecycle(monkeypatch, which_action, has_gate):
+    from dreamference.admin.update_power_actions import AdminUpdatePowerActions
+    from dreamference.node.node_identity import NodeIdentity
+
+    name = "dreamference-gate-8215"
+    calls = []
+
+    def run(command, **_kwargs):
+        calls.append(command)
+        if command[:2] == ["docker", "ps"]:
+            return subprocess.CompletedProcess(command, 0, f"{name}\n" if has_gate else "", "")
+        if command[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(command, 0, "sha256:gate-image\n", "")
+        if command[0] == "systemctl":
+            return subprocess.CompletedProcess(command, 1, "", "Unit not found")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(
+        ModelGate,
+        "probe",
+        classmethod(lambda cls, host, timeout: {"gate": "ragon"} if host.endswith(":8215") else None),
+    )
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: "node"))
+    if which_action == "update":
+        result = AdminUpdatePowerActions.update_restart({"which": "server"})
+    else:
+        result = AdminUpdatePowerActions.services_restart({"node": "node", "service": "model-server"})
+
+    assert result["ok"] is has_gate, result["summary"]
+    assert result["fields"]["changed"] is has_gate
+    if has_gate:
+        assert calls[0][:2] == ["docker", "ps"]
+        assert calls[1][:2] == ["docker", "inspect"]
+        assert calls[2] == ["docker", "rm", "-f", name]
+        (replacement,) = calls[3:]
+        assert replacement[:3] == ["docker", "run", "-d"]
+        assert replacement[replacement.index("--name") + 1] == name
+        assert "sha256:gate-image" in replacement
+    else:
+        assert "ragon-admin server start" in result["summary"]
+        assert len(calls) == 1
+        assert calls[0][:2] == ["docker", "ps"]
+
+
 def started_gate_command(monkeypatch):
     """The `docker run` of `ModelGate.start`, with Docker and the running gate stood in for."""
     calls = []
