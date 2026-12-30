@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
-import { defineConfig, type Plugin } from "vite";
+import { build, defineConfig, type Plugin } from "vite";
 import { safariCompatibility, safariTarget } from "./safari-compat";
 import { workspaceStyles } from "./workspace-styles";
 
@@ -24,9 +24,27 @@ function pdfWorker(): Plugin {
       workerId = worker.id;
       return workerUrl;
     },
-    load(id) {
+    async load(id) {
       if (id !== workerUrl) return;
-      const worker = this.emitFile({ type: "chunk", id: workerId, preserveSignature: "strict" });
+      // Safari 15.4 applies child-src to imports made by a module worker. Bundle the
+      // worker separately so its lowering helpers stay inside it. Library mode keeps
+      // WorkerMessageHandler exported for PDF.js's main-thread fallback.
+      this.addWatchFile(workerId);
+      const result = await build({
+        configFile: false,
+        publicDir: false,
+        build: {
+          lib: { entry: workerId, formats: ["es"] },
+          target: safariTarget,
+          minify: "oxc",
+          write: false,
+          rolldownOptions: { output: { codeSplitting: false } },
+        },
+      });
+      const output = Array.isArray(result) ? result[0] : result;
+      if (!("output" in output)) this.error("Expected the bundled PDF.js worker");
+      const chunk = output.output[0];
+      const worker = this.emitFile({ type: "asset", name: "pdf.worker.min.js", source: chunk.code });
       return `export default import.meta.ROLLUP_FILE_URL_${worker}`;
     },
   };
