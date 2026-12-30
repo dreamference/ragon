@@ -3533,11 +3533,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     openTerminal(action.name, action.script);
   };
 
+  const terminalPlace = () => bridge.git.available() ? prefsRef.current.terminalPlace : "tabs";
+
   /**
    * A new terminal tab for the shown thread, in the folder it works in, under the composer's permissions. In the app every window is
    * told of it, and of its exit, which the server answers to this window alone.
    */
-  const openTerminal = (title = "Terminal", script: string | null = null, place: Prefs["terminalPlace"] = prefsRef.current.terminalPlace) => {
+  const openTerminal = (title = "Terminal", script: string | null = null, place: Prefs["terminalPlace"] = terminalPlace()) => {
     if (IN_EDITOR) return notice("Use the editor's own terminal.");
     const cwd = workFolder ?? (view === "work" ? newCwd || null : null);
     if (!cwd) return notice("Open a chat in a project, or name a project folder, to open a terminal there.");
@@ -4168,7 +4170,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     } else if (matches(event, keyAction("recentModels"))) {
       event.preventDefault();
       setPicker("recent");
-    } else if (matches(event, keyAction("terminal")) && view === "work" && prefsRef.current.terminalPlace === "tabs") {
+    } else if (matches(event, keyAction("terminal")) && view === "work" && terminalPlace() === "tabs") {
       // Terminals in the tab area (DESKTOP §16 B28): the latest one in front, or a new one.
       event.preventDefault();
       const tabbed = tabs.filter((tab) => tab.kind === "terminal");

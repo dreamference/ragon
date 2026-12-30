@@ -127,7 +127,6 @@ test("uses a visible Web terminal for a saved Bottom panel preference (#6402)", 
   await page.keyboard.press("Escape");
   await expect(location).toBeHidden();
 
-  test.fail(true, "bug #6402: Web starts a bottom-panel terminal with no visible panel");
   await page.keyboard.press("ControlOrMeta+Backquote");
   await expect(page.locator("html")).toHaveAttribute("data-terminal-started", "true");
   await expect(page.getByRole("tab", { name: /Terminal/ })).toBeVisible();
