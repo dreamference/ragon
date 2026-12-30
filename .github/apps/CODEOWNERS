@@ -2167,3 +2167,12 @@
 
 /runs/5592.sh @dreamference/agent
 /runs/5591.sh @dreamference/agent
+/scripts/check_windows_crt.py @dreamference/release
+
+/tests/test_windows_crt.py @dreamference/release
+
+/tests/fixtures/windows-crt-imports.pe @dreamference/release
+
+/ragon-web-rs/.cargo/config.toml @dreamference/web
+/ragon-code-rs/.cargo/config.toml @dreamference/code-index
+/runs/5001.ps1 @dreamference/release

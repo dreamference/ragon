@@ -305,7 +305,11 @@ jobs:
           ./release/sign-windows.ps1 -Directory (Split-Path -Parent $launcher)
       - name: Package
         id: package
-        run: python .github/scripts/package_ragon.py dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .github/scripts/package_ragon.py dist
+          python scripts/check_windows_crt.py dist --client-target "${{ matrix.target }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         with:
@@ -1463,6 +1467,8 @@ jobs:
           }
           & $makensis /V2 @finalize "/DVERSION=$env:RAGON_VERSION" "/DNUMERIC_VERSION=$numeric" "/DARCH=${{ matrix.arch }}" "/DSOURCE=$source" "/DOUTFILE=$out" desktop\electron\windows\installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
+          python scripts/check_windows_crt.py $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./release/sign-windows.ps1 -FilePath $out
           # What the set-up of update rollback compares the installed app with (tracker #1979).
           ./release/windows-app-files.ps1 -Folder $source -List "dist-desktop/ragon-desktop-$env:RAGON_VERSION-windows-${{ matrix.arch }}.files"
@@ -1476,7 +1482,10 @@ jobs:
           $setup = Get-ChildItem dist-desktop\Ragon-Setup-*.exe | Select-Object -First 1
           $process = Start-Process -FilePath $setup.FullName -ArgumentList "/S" -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw "the installer exited with $($process.ExitCode)" }
-          $installed = Join-Path $env:LOCALAPPDATA "Programs\Ragon\App"
+          $installRoot = Join-Path $env:LOCALAPPDATA "Programs\Ragon"
+          python scripts/check_windows_crt.py $installRoot
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installed = Join-Path $installRoot "App"
           $app = Join-Path $installed "Ragon.exe"
           if (-not (Test-Path $app)) { throw "no Ragon.exe in $installed" }
           foreach ($name in "ragon", "codex-code-mode-host", "codex-windows-sandbox-setup", "codex-command-runner") {

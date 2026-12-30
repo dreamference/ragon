@@ -192,6 +192,7 @@ jobs:
           python scripts/windows_sidecars.py fetch image-search --out siglip
           python scripts/windows_sidecars.py fetch notices --out licences
           python scripts/windows_sidecars.py assemble --voice parts/windows-sidecars-part-voice --forge parts/windows-sidecars-part-forge --programs parts/windows-sidecars-part-programs/ship --siglip siglip --notices licences --out assembly
+          python scripts/check_windows_crt.py assembly/bin
           New-Item -ItemType Directory dist | Out-Null
           $name = "ragon-sidecars-$version-windows-x86_64.zip"
           & parts/windows-sidecars-part-programs/tools/ragon-node-package.exe pack --version $version --target windows-x86_64 --bin assembly/bin --models assembly/models --notices assembly/notices --out "dist/$name"
