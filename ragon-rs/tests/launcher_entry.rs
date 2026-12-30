@@ -110,6 +110,84 @@ fn ended(child: std::process::Child) -> Run {
     Run { code: end.status.code(), out, err: String::from_utf8_lossy(&end.stderr).into_owned(), pid }
 }
 
+#[core::prelude::v1::test]
+fn checkout_uninstall_child() {
+    if std::env::var_os("RAGON_CHECKOUT_UNINSTALL_CHILD").is_some() {
+        std::process::exit(ragon_launcher::uninstall::run_cli(&["--yes".to_string()]));
+    }
+}
+
+#[core::prelude::v1::test]
+#[should_panic(expected = "bug #5685: uninstall refused the matching checkout bundle")]
+fn checkout_bundle_with_matching_install_record_can_uninstall() {
+    use ragon_launcher::install_record::{HEADER, NAME, sha256};
+
+    assert!(ragon_launcher::update::RAGON_VERSION.is_none(), "this case needs an unstamped launcher");
+    assert!(
+        !ragon_update_rollback::Folders::here().is_ok_and(|folders| folders.state.exists()),
+        "this case needs a build host without a system rollback install"
+    );
+    assert!(
+        ragon_launcher::remote_join::system_store().as_ref().and_then(ragon_launcher::remote_join::untrust_lines).is_none(),
+        "this case needs a build host without a primary CA in the system store"
+    );
+    let home = tempfile::tempdir().unwrap();
+    let prefix = home.path().join("client");
+    let binary = prefix.join("bin/ragon");
+    let link = home.path().join(".local/bin/ragon");
+    let codex_home = home.path().join(".ragon");
+    let session = codex_home.join("session");
+    let version = prefix.join("VERSION");
+    let record = prefix.join(NAME);
+    for dir in [binary.parent().unwrap(), link.parent().unwrap(), &codex_home] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let test_binary = std::env::current_exe().unwrap();
+    if std::fs::hard_link(&test_binary, &binary).is_err() {
+        std::fs::copy(test_binary, &binary).unwrap();
+    }
+    std::os::unix::fs::symlink(&binary, &link).unwrap();
+    std::fs::write(&session, "keep this session").unwrap();
+    std::fs::write(&version, "this-fixture\n").unwrap();
+    let version_checksum = sha256(&version).unwrap();
+    let uninstall = || {
+        std::process::Command::new(&link)
+            .env_clear()
+            .env("HOME", home.path())
+            .env("CODEX_HOME", &codex_home)
+            .env("PATH", home.path())
+            .env("RAGON_CHECKOUT_UNINSTALL_CHILD", "1")
+            .args(["--exact", "checkout_uninstall_child", "--nocapture"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let wrong = "0".repeat(64);
+    let checksum = sha256(&binary).unwrap();
+    let malformed = "invalid install record\n".to_string();
+    let changed_launcher = format!("{HEADER}\nfile\t{wrong}\tbin/ragon\nfile\t{version_checksum}\tVERSION\n");
+    let changed_version = format!("{HEADER}\nfile\t{checksum}\tbin/ragon\nfile\t{wrong}\tVERSION\n");
+    for invalid in [None, Some(malformed), Some(changed_launcher), Some(changed_version)] {
+        if let Some(invalid) = invalid {
+            std::fs::write(&record, invalid).unwrap();
+        }
+        let result = uninstall();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("built from source"), "{result:?}");
+        assert!(binary.is_file() && link.is_symlink() && session.is_file());
+    }
+    std::fs::write(&record, format!("{HEADER}\nfile\t{checksum}\tbin/ragon\nfile\t{version_checksum}\tVERSION\n")).unwrap();
+    let result = uninstall();
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "bug #5685: uninstall refused the matching checkout bundle: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(!binary.exists() && !link.is_symlink() && !record.exists() && !version.exists());
+    assert_eq!(std::fs::read_to_string(session).unwrap(), "keep this session");
+}
+
 /// A model server on loopback: it lists one model and knows nothing else.
 fn model_server() -> (String, Arc<AtomicUsize>) {
     let requests = Arc::new(AtomicUsize::new(0));
