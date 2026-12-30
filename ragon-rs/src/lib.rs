@@ -2649,8 +2649,6 @@ fn lift_legacy_forced_remote_plugin(existing: &str) -> String {
     existing.to_string()
 }
 
-/// Replaces a file by writing a sibling and renaming it over the original.
-///
 /// Treat a missing config as a first start, preserving any file that cannot be read.
 pub(crate) fn read_config_or_empty(path: &Path) -> anyhow::Result<String> {
     match std::fs::read_to_string(path) {
@@ -2663,6 +2661,8 @@ pub(crate) fn read_config_or_empty(path: &Path) -> anyhow::Result<String> {
     }
 }
 
+/// Replaces a file by writing a sibling and renaming it over the original.
+///
 /// Every launch rewrites the catalog and may rewrite `config.toml`, and a second `ragon` starting
 /// at the same moment reads them. `std::fs::write` truncates first, so that reader could see an
 /// empty or half-written file and refuse to start; a rename is atomic, so it sees one version or
