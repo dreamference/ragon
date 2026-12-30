@@ -75,6 +75,35 @@ describe("environments", () => {
 });
 
 describe("writeEnvironment", () => {
+  it.fails("bug #5940: saving a name keeps the other platform's scripts", async () => {
+    const root = project();
+    const local = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux";
+    const other = process.platform === "win32" ? "linux" : "windows";
+    const otherPlatform = other === "windows" ? "win32" : "linux";
+    put(root, WRITE_FILE, `[setup_script]
+${local} = "local setup"
+${other} = { script = "other setup" }
+
+[[actions]]
+name = "Build"
+${local} = "local build"
+${other} = { script = "other build" }
+
+[[actions]]
+name = "Other only"
+${other} = "other tests"
+`);
+    const [initial] = (await environments(root)).found;
+    expect(initial.actions.map((action) => action.script)).toEqual(["local build"]);
+    await writeEnvironment(root, { ...initial, name: "Renamed" });
+    const [saved] = (await environments(root, otherPlatform)).found;
+    expect(saved).toMatchObject({
+      name: "Renamed",
+      setup: "other setup",
+      actions: [{ name: "Build", script: "other build" }, { name: "Other only", script: "other tests" }],
+    });
+  });
+
   it("saves edits to the displayed Ragon environment (#5941)", async () => {
     const root = project();
     for (const file of [".ragon/environment.toml", ".ragon/environments/app.toml"]) {
