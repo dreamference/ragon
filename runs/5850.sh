@@ -21,7 +21,7 @@ serde = { version = "1", features = ["rc"] }
 serde_json = "1"
 MANIFEST
     mkdir "$fixture/tools"
-    if cp -R ragon-rs/tools/Cargo.toml ragon-rs/tools/src "$fixture/tools/" &&
+    if cp -R ragon-rs/tools/Cargo.toml ragon-rs/tools/src ragon-rs/tools/fixtures "$fixture/tools/" &&
         cargo test --manifest-path "$fixture/Cargo.toml" -p ragon-tools; then
         result=PASS
         status=0
