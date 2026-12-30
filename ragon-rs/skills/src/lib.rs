@@ -290,19 +290,23 @@ pub fn enable(machine: &Machine, wanted: &str) -> Result<Vec<String>, String> {
             lines.push(format!("Note: the model will now see two skills named {} (the other is {by}).", entry.skill.name));
             settings.enabled.insert(key);
         }
-        Status::OverBudget => {
-            return Err(format!(
-                "{} is left out to fit the catalogue budget; ragon skill disable another skill to make room",
-                entry.skill.name
-            ));
-        }
+        Status::OverBudget => return Err(over_budget(&entry.skill.name)),
         Status::Unavailable(_) | Status::ManualOnly => {
             settings.enabled.insert(key);
         }
     }
+    // The budget counts a skill only once it is offered: plan again with the decision made.
+    let decided = catalog::plan(machine, &settings);
+    if decided.find(&dir).is_some_and(|entry| entry.status == Status::OverBudget) {
+        return Err(over_budget(&entry.skill.name));
+    }
     settings.save(&machine.codex_home).map_err(|error| error.to_string())?;
     lines.insert(0, format!("{} will be offered from the next ragon start.", entry.skill.name));
     Ok(lines)
+}
+
+fn over_budget(name: &str) -> String {
+    format!("{name} is left out to fit the catalogue budget; ragon skill disable another skill to make room")
 }
 
 /// `ragon skill disable <name>`: never offer a skill.
@@ -714,7 +718,6 @@ mod tests {
 
     /// #6240: a manual-only linked skill that the budget would drop is refused, and nothing is saved.
     #[test]
-    #[ignore = "bug #6240"]
     fn enabling_manual_only_skill_that_cannot_fit_reports_budget_failure() {
         let fixture = Fixture::new("enable-over-budget");
         fixture.skill(".claude/skills/deploy", "deploy", "disable-model-invocation: true\n");
