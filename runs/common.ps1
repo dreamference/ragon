@@ -17,6 +17,16 @@ function Get-MissingRunTools([string]$ScriptPath) {
         if ($tool -ceq 'disposable-windows-vm') {
             # No program: the caller says that this Windows VM is thrown away after the run.
             if ($env:RUN_DISPOSABLE_WINDOWS -cne '1') { $tool }
+        } elseif ($tool -ceq 'lan-ipv6') {
+            # No program: an active network card has a preferred IPv6 address other than loopback.
+            $up = @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object Status -eq Up |
+                ForEach-Object { $_.ifIndex })
+            $addresses = @(Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore ActiveStore `
+                -ErrorAction SilentlyContinue | Where-Object { $up -contains $_.InterfaceIndex -and $_.IPAddress -cne '::1' })
+            if (!$addresses.Count) { $tool }
+        } elseif ($tool -ceq 'non-utc-timezone') {
+            # No program: local time differs from UTC at the fixed moment the #6334 test uses.
+            if ([DateTimeOffset]::FromUnixTimeSeconds(1781527496).ToLocalTime().Offset -eq [TimeSpan]::Zero) { $tool }
         } elseif ($tool -cin @('pytest', 'python3.11')) {
             if (!(Get-Command -Name $python -CommandType Application -ErrorAction SilentlyContinue)) {
                 $tool
