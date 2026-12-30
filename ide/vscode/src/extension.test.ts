@@ -2751,7 +2751,7 @@ describe("native IDE diffs and undo", () => {
   });
 
   // bug #5631: the session drops turns when the workspace root uses a directory alias.
-  test.fails("workspace_alias_keeps_native_diff_and_undo", async () => {
+  test("workspace_alias_keeps_native_diff_and_undo", async () => {
     const fixture = withSurface(enabled, undefined, undefined, undefined, true);
     try {
       const file = path.join(fixture.root, "file.txt");
