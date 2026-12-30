@@ -69,9 +69,9 @@ P1 to P6 were questions Q101 to Q106 of the 0.9.11 owner questions. The owner's 
 
 | Date | Ruling | Where it binds |
 |---|---|---|
-| 2026-12-27 / 2026-12-28 | **Owner's law — benchmarks decide:** the advisor is judged by its effect on the **benchmarks** (SWE-bench Verified and the Ask set, advisor on, same build and box class, before against after), never by whether answers are identical token for token. A speed-up, parallel reduction or compact weight representation that leaves the benchmarks unaffected within normal run-to-run spread passes; one that lowers them does not ship, however close its intermediate tensors look. Token-equality checks (such as the 120-answer split gate when weights and arithmetic are unchanged) verify stage plumbing and act as quick pre-screens only; they gate nothing by themselves on answer-changing optimizations. Applied to 0.9.13 advisor speed and mode work (#248/#75, #5117) by the 2026-12-28 ruling, and standing law for all advisor changes from 0.9.14 on. | §13, §15, §18, §20 |
+| 2026-12-27 / 2026-12-28 | **Owner's law — benchmarks decide:** the advisor is judged by its effect on the **benchmarks** (SWE-bench Verified and the Ask set, advisor on, same build and box class, before against after), never by whether answers are identical token for token. A speed-up, parallel reduction or compact weight representation that leaves the benchmarks unaffected within normal run-to-run spread passes; one that lowers them does not ship, however close its intermediate tensors look. Token-equality checks (such as the 120-answer split gate when weights and arithmetic are unchanged) verify stage plumbing and act as quick pre-screens only; they gate nothing by themselves on answer-changing optimizations. Applied to 0.9.13 advisor speed and mode work (#248/#75, #5117) by the 2026-12-28 ruling, and standing law for all advisor changes from 0.9.14 on. | §13, §20 |
 | 2026-12-21 / 2026-12-29 / 2026-12-30 | **Three Macs (3 × 64 GB) and two Windows AMD PCs (2 × 128 GB) ship as experimental in 0.9.13:** off by default, turned on and off by one explicit command whose output says `"experimental"`, no speed claim on the site, release never waits if the three-part floor is missed. Three-Mac stages run under the unprivileged service account without any root relay (`specs/DREAMFERENCE_RAGON_SERVICE.md` §13.1–§13.6, #5437). | §14, §15, §16, §17 |
-| 2026-12-22 | **Compact Windows weight pack stays opt-in until proven:** storing converted Windows weights in a compact mixed pack becomes the default only after the exact pinned pack digest passes both the 120-answer split gate and the paired quality night against the 600-question 16-bit Spark reference (#209). | §17, §18 |
+| 2026-12-22 | **Compact Windows weight pack stays opt-in until proven:** storing converted Windows weights in a compact mixed pack becomes the default only after `scripts/advisor_quality/RULE.md` (#209) says PASS for the pinned pack and program. | §17, §18 |
 | 2026-12-28 | **Advisor host memory reclaim order:** try resizing/reclaiming the headless display carveout on DGX Spark first before kernel page-size or outside-the-kernel (`mem=`) changes; never install third-party OS images; any lower host-safety reserve needs explicit owner approval and one-command undo (#5124). | §19 |
 | 2026-12-28 / 2026-12-29 / 2026-12-30 | **Two-box parallel Spark advisor over direct-cable RDMA:** build the RDMA engine link now (`specs/DREAMFERENCE_RAGON_SERVICE.md` §13.8, #5453) and add automatic two-box parallel mode on cabled DGX Sparks (#5117), keeping sequential mode for uncabled/slow links, forced-sequential config and other platforms. Follower nodes accept only their primary, with one exception: the data link between advisor stages paired and keyed by the primary. | §20 |
 
@@ -337,7 +337,7 @@ Requirement:
 
 ### 7.1 Three Macs
 
-`[features] advisor_mac_chain` (off by default) spreads one model over three paired Macs, one stage each. The rules of the pair hold for it: the keys of the pairing, one answer at a time, a healthy advisor only while every stage is. A session that gets no answer goes on and says so in one sentence. Speed and memory are measured later; the switch stays off until 120 recorded answers come back the same. For 0.9.13's experimental opt-in command and floor (#5371), 3 × 64 GB hardware/layer placement (#92), and the 2 × 128 GB Windows AMD experimental pair (#5372, #94, #209), see §14–§18 below and `specs/DREAMFERENCE_RAGON_SERVICE.md` §13.
+`[features] advisor_mac_chain` (off by default) spreads one model over three paired Macs, one stage each. The rules of the pair hold for it: the keys of the pairing, one answer at a time, a healthy advisor only while every stage is. A session that gets no answer goes on and says so in one sentence. Speed and memory are measured later; the switch is off by default. For 0.9.13's experimental opt-in command and floor (#5371), 3 × 64 GB hardware/layer placement (#92), and the 2 × 128 GB Windows AMD experimental pair (#5372, #94, #209), see §14–§18 below and `specs/DREAMFERENCE_RAGON_SERVICE.md` §13.
 
 ## 8. Fleet and install
 
@@ -417,426 +417,421 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
 
 ## 13. Short-context packet, question-effort rule and streaming comparisons on a Spark pair (#248, with #75)
 
-**Scope:** Tracker `#248` (*Advisor on a Spark pair: finish the short-context and effort-rule comparisons*) and `#75` (*Advisor effort: decide whether the existing question rule should become the default*, merged into `#248`).
+**Goal:** finish the two comparisons that the night of 2026-12-27 left open, and decide the two defaults on evidence. SERVICE in §13 to §21 means `specs/DREAMFERENCE_RAGON_SERVICE.md` in the draft `3c4f0080ef`.
 
 ### 13.1 What exists today
 
-- **Opt-in switches in `ragon-rs/advise/`:**
-  - `[features] advisor_short_context` (`ragon-rs/advise/src/hook.rs:92,130,137-142`, `ragon-rs/advise/src/packet.rs:9-13`, `ragon-rs/advise/src/stream.rs:242`): sends `SHORT_SYSTEM_PROMPT` with only the current task, recent steps and question inside `SHORT_CAP_BYTES = 4096` bytes (`packet.rs:13`), refusing without cutting when the question itself exceeds the cap.
-  - `[features] advisor_effort_rule` (`ragon-rs/advise/src/hook.rs:93,131,144-149,474`, `ragon-rs/advise/src/gate.rs:5-7`, `ragon-rs/advise/tests/hooks.rs:637-665`): when `true`, `gate::reasoning_effort` sends `"low"` for short single-lookup questions and `"high"` for reviews, diagnosis and multi-part questions; when `false` (the default), every call sends `"high"` (`ragon-rs/advise/src/client.rs:260,264`).
-  - `[features] advisor_stream` (`ragon-rs/advise/src/hook.rs:132,367`, `ragon-rs/advise/src/stream.rs:14,98,193,235`): streams the first-line summary and JSON verdict with `max_tokens: 700` (`hook.rs:389`, `ragon-rs/advise/src/schema.rs:4,50`) and aborts both stages on `Alt+S`.
-- **Quality harness and 2026-12-27 partial receipt (`scripts/advisor_quality/`):** `kit.json`, `run.py`, `spark.py`, `verdict.py` and `RULE.md` run paired comparisons on a two-box DGX Spark pair. The 2026-12-27 night (`kit` `aabe0257...`) completed `136` hard pairs for short vs full context (`129` vs `79` right; `49` of `136` full-context answers truncated at 700 tokens vs `2` short-context; median wait `10.6 s` vs `57.2 s`) and `64` easy pairs for effort-rule vs always-high (`64` vs `62` right; median wait `20.8 s` vs `28.1 s`), plus `5 + 5` streaming timing runs (median first word `1.0 s` before end) and a `PASS` on stop-cancellation with `advisor_stream = true` (`0.01 s` front exit, both GPUs idle `3–13 s`; the switch-off stop sample was `VOID` because pre-stop telemetry did not capture both GPUs busy). The current sealed kit holds only `160` hard and `80` easy prompts, short of the `200`-pair rule per comparison.
+- **Switches,** all off (`ragon-rs/advise/src/hook.rs:130-132`):
+  - `[features] advisor_short_context`: only the task, the last steps and the question, in at most 4,096 bytes (`ragon-rs/advise/src/packet.rs:13`).
+  - `[features] advisor_effort_rule`: short single lookups at `low`, everything else at `high` (`ragon-rs/advise/src/gate.rs:7-21`). Off: every question at `high`.
+  - `[features] advisor_stream`: words as they come; a skip stops both boxes.
+- **The accepted Spark kit** has 63 files and the seal `aabe025764728b456737e1dcb06942426d099ce94955097ce7a5dccbf4c997a8`. Its `RULE.md` holds the verdict rule and its `score.py` applies it. It is not in the repository and it is **not** `scripts/advisor_quality/`: that is the kit of #209 (§18).
+- **The night of 2026-12-27 with that kit:** short context OPEN with 136 hard pairs, effort rule OPEN with 64 easy pairs, stop with streaming on PASS, stop with streaming off VOID. The kit holds 160 hard and 80 easy questions, too few to close either comparison.
 
 ### 13.2 What is built
 
-1. **Extended sealed prompt sets (`scripts/advisor_quality/`):** Add distinct, non-overlapping hard and easy prompts so the sealed kit supports at least `200` paired hard questions (adding `>= 64` fresh hard pairs beyond the `136` recorded) and `200` paired easy questions (adding `>= 136` fresh easy pairs beyond the `64` recorded), hashed in `kit.json` before any box booking.
-2. **Paired completion run on the same DGX Spark pair:** Run the remaining `64` hard pairs (`advisor_short_context` vs full packet) and `136` easy pairs (`advisor_effort_rule` vs always-`high`) under the identical paired protocol, checkpoint, engine digest and 700-token answer cap, recording per-pair right/wrong score, prompt tokens, time to first word, total wait and 700-token truncation count.
-3. **Receipts and default decision (`#248`, `#75`, `#74`, `#73`):**
-   - Preserve the 2026-12-27 streaming first-word table and `advisor_stream = true` stop-cancellation `PASS` while keeping the switch-off stop sample explicitly marked `VOID` in the summary linked to `#73`.
-   - Compute the 200-pair verdicts for short context (`#74`) and effort rule (`#75`). Keep easy-question short-context rows (`0` of `64` right because the file-naming diff is omitted by design) reported separately and excluded from the hard-question short-context verdict.
-   - Apply the owner's benchmark law (§0.4) to the `#75` default decision (**OQ1**, §21): no second Rust implementation is built; `advisor_effort_rule` and `advisor_short_context` remain `false` by default until the 200-pair run shows no quality loss **and** an advisor-on benchmark slice (or explicit owner decision on the 200-pair + truncation receipt) confirms SWE-bench Verified and Ask scores do not drop.
+1. **The first kit stays as it is.** It enters the repository unchanged, under `scripts/advisor_spark/first/`, with its seal checked by a test. Programs and weights that are too large to commit are named by their hash.
+2. **An extension kit with a seal of its own,** `scripts/advisor_spark/more/`: at least 64 new hard and 136 new easy questions, none of them in the first kit. Its rule file is the first kit's, with one addition: which pairs of the first night count. The first kit's scorer leaves out every line of another kit, so this has to be written and reviewed by another model family before the pair is booked.
+   - *Default:* a pair of the first night counts when its record passes the first kit's own checks and names the same checkpoint, pair program, answer limit and arm settings as the extension. Each record is checked against the seal of **its own** kit; the questions of the two kits differ by design.
+3. **One booking, on a Spark pair,** for the missing pairs of both comparisons. The kit's rule file alone decides the two verdicts; the engine lead reads them. Easy questions with short context are reported and not judged, as the rule says.
+4. **One report on #248,** made by the scorer: both verdicts; for #74 the time to the first word and the total time of both arms; for #75 the right answers and the median wait of both settings; answers cut at the limit, by arm; for #73 the streaming table, the PASS and the VOID, with a link to it.
 
-### 13.3 What a user sees, defaults and limits
+### 13.3 The defaults
 
-- **User-visible behaviour:** Unchanged while defaults stay `false` (every consult sends the full packet at `"high"` effort). Users opting into `advisor_effort_rule = true` under `[features]` in `~/.config/dreamference/config.toml` send short single-lookup questions at `"low"` effort and all other consults at `"high"`. If `advisor_effort_rule` is promoted to `true` after passing §13.2, short lookups speed up automatically and setting `advisor_effort_rule = false` restores always-`"high"`.
-- **Defaults:** `advisor_short_context = false`, `advisor_effort_rule = false`, `advisor_stream = false` (`ragon-rs/advise/src/hook.rs:130-132`).
-- **Limits:** `200` distinct completed pairs required per judged verdict; `SHORT_CAP_BYTES = 4096` bytes (`packet.rs:13`); `max_tokens = 700` (`hook.rs:389`), with cut answers scored wrong.
+- Both switches stay off until two things exist: the kit's verdict without a loss, **and** the benchmarks of §0.4 before and after the change, on the same build and boxes, not lower beyond the normal spread. Nothing else moves a default (owner, 2026-12-28). The result and the decision go on #75.
+- A user who sets a switch keeps that choice, whatever the default becomes.
 
 ### 13.4 What happens when a part fails
 
 | Failure | Behaviour |
 |---|---|
-| Sealed kit has duplicate prompt IDs/texts or < 200 distinct items per class | `prepare.py` / `verdict.py` refuses before booking or scoring; exit non-zero |
-| Run stopped by window clock before 200 pairs complete | Completed pairs are scored; verdict stays `OPEN`; defaults stay `false` |
-| Checkpoint, engine binary or protocol differs between baseline and extension | `verdict.py` refuses to pool the segments and names the mismatch |
-| Displaced coding model server fails health or memory-guard check on restore | `lease.py` / `spark_box.py` keeps work artifacts intact, logs the unrecovered box and exits non-zero |
+| A question is in both kits, or a file differs from its seal | the kit refuses before the booking |
+| The night ends early | what is whole is scored; the verdict stays OPEN |
+| Checkpoint, program, limit or arm settings differ between the two nights | the scorer does not count the first night's pairs and names the difference |
+| A stop without the readings that the rule asks for | VOID in the report, never left out |
 
 ### 13.5 Numbered tests to write first
 
-- **ADV13.1.** Kit-sealing test (`scripts/advisor_quality/`) verifies the extended manifest contains `>= 200` distinct hard and `>= 200` distinct easy prompts with zero ID or normalized-prompt overlap between initial and extension files, and fails on any tampered SHA-256.
-- **ADV13.2.** Segment-pooling test (`scripts/advisor_quality/verdict.py`) verifies baseline (`136` hard, `64` easy) and extension receipts merge only when checkpoint, engine digest, token limit and prompt hashes match, and return `OPEN` at `199` pairs and a closed verdict at `200`.
-- **ADV13.3.** Truncation and stratification test verifies answers cut at `700` tokens count as wrong, reports median first-word time, median total wait and truncation counts per arm, and keeps easy-question short-context rows out of the hard-question verdict.
-- **ADV13.4.** Stop-sample reporting test verifies the summary outputs `PASS` for `advisor_stream = true` cancellation and `VOID` (never `PASS` or omitted) when pre-stop readings lack dual-GPU busy samples.
-- **ADV13.5.** Hook effort-routing test (`ragon-rs/advise/tests/hooks.rs`) verifies `advisor_effort_rule = false` sends `"high"` for every prompt and `advisor_effort_rule = true` sends `"low"` for short single lookups and `"high"` for multi-part or review prompts.
-- **ADV13.6.** Default-stability test asserts `Env::new` (`ragon-rs/advise/src/hook.rs:130-132`) keeps `short_context == false` and `effort_rule == false` unless updated together with a committed 200-pair + benchmark receipt and matching docs.
+`tests/test_advisor_spark_kits.py`, unless another file is named.
+
+- **ADV13.1.** The first kit matches its seal; the extension has the counts of §13.2 and shares no question id and no normalized question text with the first. One changed byte, one repeated question: refused.
+- **ADV13.2.** Two receipts, each valid under its own seal, are pooled. Refused with the difference named: another checkpoint, another program, another limit, other arm settings, a record whose prompt hash is not in its own kit. With 199 pairs the verdict is OPEN; with 200, one fixture without a loss and one with a loss give the rule's two verdicts.
+- **ADV13.3.** The report made from fixed rows has every field of §13.2 point 4. An answer cut at the limit counts as the rule says, also when a verdict stands before the cut; moving an easy short-context row into the judged set turns the test red.
+- **ADV13.4.** Stop telemetry of both boxes, once with and once without the busy readings, gives PASS and VOID in the report. A report without the VOID row is red.
+- **ADV13.5.** `ragon-rs/advise/tests/hooks.rs`: with the rule off every question is sent at `high`; with it on, short single lookups at `low` and all others at `high`, read from the request that the stub server received.
+- **ADV13.6.** Same file: a hook that starts with no settings file, and one with a file that names neither switch, send the full packet at `high`. The test reads the request, not the fields of `Env`.
+
+**Open points:** the benchmark slice and the size of the normal spread. The engine lead measures them from repeat runs and brings the cost to the owner. They block the defaults and nothing else.
 
 ---
 
 ## 14. Experimental three-Mac advisor opt-in command, off-by-default isolation and release floor (#5371)
 
-**Scope:** Tracker `#5371` (*advisor: three Macs ship as experimental in 0.9.13: one command turns it on, off by default*). Stage service execution, hidden `_ragon` account, 8-digit pairing code and link selection are specified in `specs/DREAMFERENCE_RAGON_SERVICE.md` (`r13/spec-ragon-service` at `d7cd7628c2`, §13.1–§13.6, `#5437`) and linked here without repetition.
+**Goal:** one command turns the experimental advisor on three Macs on, one turns it off, and who does neither notices nothing. The stage itself is SERVICE §13.1 to §13.6 (#5437).
 
 ### 14.1 What exists today
 
-- `AdvisorCommand.chain_enabled` (`dreamference/cli/advisor_command.py:80-82`) reads `[features] advisor_mac_chain` (default `False`, `dreamference/advisor/env.py:38`). While `False`, `ragon-admin advisor setup` rejects `--machines` (`dreamference/cli/advisor_command.py:185-203`), the launcher registers no chain hooks (`ragon-rs/advise/src/hook.rs:172-176`), and `status` contacts no peer (`dreamference/cli/advisor_command.py:90-102`).
-- No landed CLI command toggles `advisor_mac_chain`: users must edit `~/.config/dreamference/config.toml` by hand (`docs/terminal/advisor-three-macs.md:13-18`), and that page still uses the `(preview)` heading (`docs/terminal/advisor-three-macs.md:1`) without naming an opt-in command. (Branch `r12/advisor-experimental` at `174be24025` drafted `ragon-admin advisor experimental {on,off}`.)
+- The switch `[features] advisor_mac_chain`, off (`dreamference/cli/advisor_command.py:80-82`). While it is off, `setup` does not know `--machines` and answers with the usage line and exit 2 (`:186-203`, `:233-238`), and a recorded chain is ignored by the launcher (`ragon-rs/src/advise.rs:159-165`).
+- A user has to edit the settings file by hand (`docs/terminal/advisor-three-macs.md:13-18`). A command is written on a branch at `174be24025` and not landed.
 
 ### 14.2 What is built
 
-1. **Single explicit command (`ragon-admin advisor experimental {on,off}`):**
-   - Shared subcommand across macOS (`#5371`) and Windows (`#5372`, §16). On macOS (`sys.platform == "darwin"`), `on` sets `advisor_mac_chain = true` under `[features]` in the user's `~/.config/dreamference/config.toml`, and `off` sets `advisor_mac_chain = false`.
-   - Updates the user settings file atomically under a file lock (so two simultaneous invocations never drop a write) while preserving existing TOML sections, comments and file mode, and **never** writes into a repository's `dreamference.toml` or `dreamference.json`.
-   - Refuses `off` while an advisor stage is installed on the Mac, printing the `ragon-admin advisor remove` command and changing nothing.
-2. **Documentation and site wording:** `docs/terminal/advisor-three-macs.md` and `docs/terminal/advisor.md` call the three-Mac advisor **experimental**, show `ragon-admin advisor experimental on` and `ragon-admin advisor experimental off`, and make **no speed claim** on the docs site or marketing pages.
-3. **Three-part release floor (all three required, or `#5371` stays out without delaying 0.9.13):**
-   - Clean install and `ragon-admin advisor remove [--purge]` using the non-root system-service stage (`specs/DREAMFERENCE_RAGON_SERVICE.md` §13.1–§13.4, `#5437`); the root relay never lands.
-   - Installed-package off-state isolation: a user who never runs `experimental on` is completely untouched (no hook registered, no route or port opened, no service plist or state file written, no existing command output altered).
-   - At least one installed run with the real weights answers on three real Macs (§15, `#92`).
+1. **`ragon-admin advisor experimental {on,off}`,** one command for the Macs and for Windows (§16). On a Mac it writes `advisor_mac_chain`.
+   - It writes the user's own settings file (`ConfigPathResolver.user_path`) and no other. Comments, other keys and the file's mode stay. `off` gives the file back as it was before `on`.
+   - It holds a lock from reading to replacing, so two commands at once both take effect.
+   - *Default:* when another file is in force here (`--config`, `DREAMFERENCE_CONFIG_PATH`, or a `dreamference.toml` or `.json` of the folder; `ConfigPathResolver.resolve_path`), it changes nothing, names that file and ends with 1, because the switch would have no effect.
+2. **Words:** the command and both docs pages say "experimental" and name `on` and `off`. No page and no message claims a speed.
+3. **The floor.** All three, or #5371 stays out and the release goes on:
+   - an installed package sets the stage up and removes it as SERVICE E2 and E3 demand, without a relay;
+   - ADV14.5 is green on the installed package;
+   - one installed run with the real weights answers on three Macs (§15).
 
-### 14.3 What a user sees, defaults and limits
+### 14.3 What a user sees
 
-- **`ragon-admin advisor experimental on` on macOS:** prints one warning naming `~/.config/dreamference/config.toml`, containing the word **`experimental`** (*"It is experimental: it is still being tested, and it can fail or change. Turn it on on each of the machines, then set it up. To turn it off: ragon-admin advisor experimental off"*), and exits `0`.
-- **`ragon-admin advisor experimental off` on macOS:** prints `"The experimental Advisor on three Macs is off now, in ~/.config/dreamference/config.toml."` (or `"is already off. Nothing was changed."`) and exits `0`.
-- **Defaults and limits:** `advisor_mac_chain = false` by default; `sev3`; writes user config only; zero speed claims.
+- `on`: one warning with the word "experimental", the settings file and the command that turns it off; exit 0. A second `on` or `off` says that nothing was changed; exit 0.
 
 ### 14.4 What happens when a part fails
 
-| Failure | Behaviour |
+| Case | Behaviour; in each nothing is changed and the exit code is 1 |
 |---|---|
-| Run on Linux (no experimental advisor switch) | Prints that experimental advisors exist only for three Macs and two Windows PCs; changes nothing; exits `1` |
-| Run in a folder where a repository `dreamference.toml` / `dreamference.json` applies | Refuses to write into a project folder; changes nothing; exits `1` |
-| `experimental off` while a stage is still set up on this Mac | Refuses; names `ragon-admin advisor remove`; leaves switch `true`; exits `1` |
-| Malformed user `config.toml` or interrupted write | Refuses / aborts temp replacement; original file and permissions remain intact; exits `1` |
+| Linux | says that the experimental advisors are for three Macs and for two Windows PCs |
+| `off` while a stage is set up here | names `ragon-admin advisor remove` |
+| The settings file is there and is no valid TOML, or cannot be read | names the file and the fault. A file that is **missing** is no fault: `on` makes it |
+| The write is cut off | the old file is whole; a leftover copy is swept by the next command |
 
 ### 14.5 Numbered tests to write first
 
-- **ADV14.1.** Default-off test verifies `AdvisorCommand.chain_enabled()` is `False` with no config file, and `ragon-admin advisor setup --machines mac-1 mac-2 mac-3` exits `1` without creating files or network traffic.
-- **ADV14.2.** Toggle test on macOS verifies `ragon-admin advisor experimental on` writes `[features] advisor_mac_chain = true`, prints `"experimental"` and the `off` command, exits `0`, and `experimental off` restores `false` while preserving sibling TOML keys, comments and file mode.
-- **ADV14.3.** Guardrail refusal test verifies `experimental` exits `1` and writes nothing on Linux, when a repository config file is active in `cwd`, on invalid TOML, and on `off` while `AdvisorService.has_setup()` is true.
-- **ADV14.4.** Atomic/concurrent write test verifies two concurrent `FeatureSwitchFile.turn` calls serialize without losing updates and create temp files with the target settings file's exact permissions.
-- **ADV14.5.** Installed-package inertness test fails if, with `advisor_mac_chain` off, starting a session or running node/status commands registers a hook in `~/.ragon/hooks.json`, binds port `7611` or `8730`, writes a launchd plist or advisor state file, or changes any command's output.
-- **ADV14.6.** Docs and run-script check verifies `docs/terminal/advisor-three-macs.md` states `"experimental"`, names `ragon-admin advisor experimental on` and `off`, makes no speed claim, and `runs/5371.sh` declares `est_minutes=<n>` in its header and exits `0` with `RUN-RESULT issue=5371 result=PASS platform=macos head=<sha> needs=model`.
+- **ADV14.1.** `tests/test_advisor_command.py`: without a settings file, `advisor setup --machines a b c` prints the usage and ends with 2, makes no file and asks no machine.
+- **ADV14.2.** Same file: `on` then `off` through the command line gives the first bytes and the first mode back, with comments and sibling keys in the file; `on` prints "experimental" and the `off` command.
+- **ADV14.3.** Same file: each row of §14.4 and the case of another file in force: exit 1, and the bytes of every settings file are the same. A missing file is made by `on`.
+- **ADV14.4.** `tests/test_feature_switch_file.py`: two processes turn two different switches of one file at the same moment, and both are on afterwards. A fault put in before the replacement leaves the old bytes and no copy after the next command.
+- **ADV14.5.** The off state, on the installed package. A home holds the record of a set-up chain and the switch is off. After a session start, `ragon advise --status` and the node's start: no advisor hook in `config.toml` or `hooks.json` of `$CODEX_HOME`; no listener on 7611 or 8730, or on the ports that SERVICE step E10 puts in their place; each request of `ragon-rs/vectors/advisor/node-requests.json` refused; no launchd job and no new file. In a second home without any record, the output and exit code of `ragon-admin advisor status`, `ragon-admin node status` and `ragon advise --status` equal the texts recorded in the repository. **Control:** with the switch on, the first home registers the hook; so a broken guard turns the test red.
+- **ADV14.6.** The docs page says "experimental", names `on` and `off` and has no speed. `runs/5371.sh` is run against stand-ins and has to end with 1 and `result=FAIL` when the stage program is not the installed and pinned one, when the stage's manifest is not the pinned one, when no answer comes, and when `remove` leaves a job, key, listener or file (SERVICE E3).
 
 ---
 
 ## 15. Three-Mac advisor preview hardware, 48-layer Flash-Next split, memory admission and 120-answer gate (#92)
 
-**Scope:** Tracker `#92` (*advisor engine: preview running across three Mac minis (3 x 64 GB)*). Builds on `specs/DREAMFERENCE_RAGON_SERVICE.md` §13.1–§13.7 (`#5437`: hidden `_ragon` launchd/supervisor service without a relay, 8-digit short-code pairing without SSH, measured link selection and FlatBuffers engine frames) and §14 (`#5371`).
+**Goal:** the installed advisor answers on three 64 GB Macs with the real weights. **Switch:** `advisor_mac_chain` (§14), off; the off state is tested by ADV14.1 and ADV14.5.
 
 ### 15.1 What exists today
 
-- `MAC_CHAIN` in `dreamference/advisor/stage_layout.py:75-84` pins `program="ragon-mac-stage"`, `model="qwen3.8-flash-next-advisor"`, `layers=("0-15", "16-31", "32-47")`, `repo="local-inference-lab/Qwen3.8-Flash-Next-NVFP4"`, `revision="c7905098299b9db92f4fa6814759be6e609632f7"`, `manifest="d0569835fab6199c8011627bab50d10c86f54b020bab2272d5974646fb2573ae"`, `text_only=False`, `drafts=0`, `weights=""`.
-- CLI orchestration lives in `dreamference/advisor/service.py:208-233,423-447,644-667`, stage flags/exit codes in `tests/data/mac_stage_options.json`, and the 120-answer gate in `scripts/advisor_answer_gate.py:1-35`, `scripts/advisor_stage_answers.py`, `scripts/advisor_answer_record.py` and `scripts/advisor_gate_prompts.py`.
-- `.github/release-engine-macos.json:1-10` currently packages only `ragon-serve` (`7014eb5d68c2`), without `ragon-mac-stage`, and no installed three-Mac run has completed an end-to-end answer yet.
+- `MAC_CHAIN` (`dreamference/advisor/stage_layout.py:75-84`): program `ragon-mac-stage`, layers `0-15`, `16-31`, `32-47`, `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` at revision `c7905098299b9db92f4fa6814759be6e609632f7` with its manifest digest.
+- The gate `scripts/advisor_answer_gate.py`, and one reference of 120 answers, made by one 128 GB Mac that ran all three stages. On 2026-12-28 three 64 GB Macs over 2.5 Gbit Ethernet gave the same 120 answers. That run used the engine's programs directly. **No installed setup has answered yet.**
+- `.github/release-engine-macos.json` names `ragon-serve` only.
 
 ### 15.2 What is built
 
-1. **Hardware target and Thunderbolt topology (owner ruling 2026-12-21 evening, 2026-12-29):**
-   - Three Apple Silicon Macs with **64 GB** unified memory each (`192 GB` combined; reference gate hardware: three M5 Pro 64 GB Mac minis, while a fourth Mac mini remains an untouched single-box Mac node; **OQ2**, §21).
-   - Connected by default as a **two-cable Thunderbolt chain** (`stage 0 <-> stage 1 <-> stage 2`) using standard TCP/TLS over macOS's Thunderbolt IP bridge first (measured at setup and start per `specs/DREAMFERENCE_RAGON_SERVICE.md` §13.5, `MIN_MBIT_S = 300`, before any custom transport is considered). Terminal tokens and control replies travel back `2 -> 1 -> 0` over the two authenticated hop connections, needing neither a third cable nor host IP routing.
-2. **Exact 48-layer placement (`Qwen3.8-Flash-Next-NVFP4`):**
-   - Every layer (`0–47`) carries four width-`2,560` BF16 gated residual streams (`4 × 2,560 × 2 B = 20,480 B` per token row per forward hop; `10 MiB` per hop for a `512`-token prefill chunk) and uses MoE (top-`10`-of-`512` NVFP4 routed experts + shared expert), with `12` Gated DeltaNet layers and `4` Qwen Sparse Attention layers in each 16-layer stage:
+1. **Hardware (owner, 2026-12-21):** three 64 GB M5 Pro minis; the fourth stays a plain node. Two Thunderbolt cables in a chain, once they are there. This is the cabling, not the choice of the way: setup and every start measure all ways and take the fastest that passes (SERVICE S13.30 to S13.35), so Ethernet serves too. Answers and control go back 2, 1, 0; no connection joins the first and the last Mac.
+2. **Placement:**
 
-| Stage | Machine role | Model components held | Design peak cap | Host reserve floor |
-|---|---|---|---:|---:|
-| Stage 0 | First Mac (`127.0.0.1:8730` + cluster port) | Token embeddings, `26.8 GiB` NVFP4 n-gram lookup table (unwired local NVMe file with `<= 2 GiB` mapped gather windows, **OQ3**), layers `0–15` (including layer-1 table injection) | `39 GiB` | `>= 16 GiB` free |
-| Stage 1 | Middle Mac (`0 -> 1 -> 2` and `2 -> 1 -> 0`) | Layers `16–31` | `37 GiB` | `>= 16 GiB` free |
-| Stage 2 | Last Mac | Layers `32–47`, final `hyper_connection_mixer`, RMS norm, output head | `37 GiB` | `>= 16 GiB` free |
+| Stage | Holds |
+|---|---|
+| 0 | embeddings, the n-gram table read from its file on the local disk, layers 0 to 15 with the table's injection at layer 1 |
+| 1 | layers 16 to 31 |
+| 2 | layers 32 to 47, `hyper_connection_mixer`, norm, head |
 
-3. **Metal memory admission and Darwin pressure guard:**
-   - All three stages clamp to `1` session, context `<= 65,536` tokens, prefill chunk `<= 512` tokens, target-only (`drafts = 0`).
-   - Each Metal buffer stays `< 38.88 GiB`, and total stage peak must fit inside Metal's recommended max working set, macOS's `48 GiB` wired limit, and live available memory minus `16 GiB`. Before and during load/execution (`specs/DREAMFERENCE_RAGON_SERVICE.md` S13.19), `ragon-mac-stage` checks Darwin `kern.memorystatus_level` and defers/exits `75` on memory pressure.
-4. **Signed kit and preview gate:**
-   - Ship signed `ragon-mac-stage` in `.github/release-engine-macos.json` with pinned SHA-256.
-   - Verify per-stage numerical parity (`0–15`, `16–31`, `32–47` + logits) against the single-machine reference, then pass the **120-answer gate** (`scripts/advisor_answer_gate.py`: `60` prompts × low/high effort = `120` answers matching a single-Mac loopback 3-stage reference over identical shard SHA-256 records and `generation_config.json` stop token `248046`). Because weights and precision are identical across one machine and three, `120/120` equality proves the distributed split; measured load, prefill and decode speeds and peak memory are published as **experimental / preview** figures with **no speed floor** in 0.9.13 (§0.4).
+3. **Admission:** one session, at most 65,536 tokens of context, pieces of at most 512 tokens, no drafts. A stage starts only when its planned peak fits the device's reported working set, the wired limit and the available memory less 16 GiB. It reads `kern.memorystatus_level` before and during the load and while it answers. A pressure reading or no reading: exit 75 (`tests/data/mac_stage_options.json`).
+4. **The package** carries `ragon-mac-stage`, signed, with its hash in the release file.
+5. **The proof of the split.** Weights and arithmetic are the same on one Mac and on three, so the gate of `scripts/advisor_answer_gate.py` applies as it is. It runs after the installed setup; the engine lead reads it. Speed and memory peaks are reported, without a floor. This proves the split, not the quality of the answers.
 
-### 15.3 What a user sees, defaults and limits
+### 15.3 The pin and the reference
 
-- **Setup and status:** After `ragon-admin advisor experimental on` (§14), `ragon-admin advisor setup --machines A B C` runs on C, then B, then A with an 8-digit on-screen pairing code (`specs/DREAMFERENCE_RAGON_SERVICE.md` §13.4). `ragon-admin advisor status` lists all three stages and link ways (`§13.6`).
-- **Defaults and limits:** Off by default; 3 × 64 GB Apple Silicon Macs; `1` concurrent consult; `65,536` max context; `advisor_drafts` and `advisor_8bit_weights` unsupported on macOS (`dreamference/advisor/env.py:43,56`); desktop stays running (`text_only = False`).
+- **The pin is the revision in `MAC_CHAIN`.** The feasibility note read the shapes of another revision, `6c01ac378d22`. Its memory plan (39, 37 and 37 GiB, table windows of 2 GiB) is a design estimate and no proven fit of the pin.
+- A reference counts only when the shard hashes in its `.record.json` are those of the pinned revision. One that does not match is made again on one Mac with 128 GB; a 64 GB Mac cannot hold the three stages.
 
 ### 15.4 What happens when a part fails
 
 | Failure | Behaviour |
 |---|---|
-| Mac has < 64 GB RAM, < 16 GiB free headroom, or `kern.memorystatus_level` pressure | Stage exits `75` before wiring weights; setup rolls back and names the memory shortfall |
-| Missing `generation_config.json` stop token (`248046`), altered shard hash, or template mismatch | `ragon-mac-stage` (`exit 5`) / `advisor_answer_gate.py` refuses before running questions |
-| Any of the three Macs drops, lags past `MIN_MBIT_S = 300` without fallback, or mismatches version/split | Chain reports unhealthy; active session fails open in one sentence (`"The advisor did not answer, so this session goes on without advice."`); live stages keep weights and rejoin when peer returns |
+| Too little memory, or pressure | exit 75, no weights loaded; setup puts the Mac back (SERVICE S13.23) and names what is missing |
+| `generation_config.json` missing, or a shard with another hash | setup or the gate refuses and names the file |
+| A stage or link is lost | the running answer fails and the session goes on without advice; the other stages keep their weights and join again (SERVICE S13.13, S13.15) |
 
 ### 15.5 Numbered tests to write first
 
-- **ADV15.1.** `MAC_CHAIN` layout & manifest test verifies `layers == ("0-15", "16-31", "32-47")`, stage-local shard mapping (embeddings + n-gram table on stage 0, mixer/norm/head on stage 2), `drafts == 0`, `weights == ""`, `text_only is False`, and a non-null pinned manifest digest.
-- **ADV15.2.** Metal admission & pressure test verifies stage 0 (`<= 39 GiB` with unwired NVMe table windows) and stages 1–2 (`<= 37 GiB`) enforce `< 38.88 GiB` per buffer, `>= 16 GiB` headroom, `1` session and `<= 65,536` context, and exit `75` when `kern.memorystatus_level` reports pressure.
-- **ADV15.3.** Three-range Metal kernel parity test checks four-stream (`4 × 2,560` BF16) prefill and decode outputs for layers `0–15` (with layer-1 table injection), `16–31` (12 DeltaNet + 4 Qwen Sparse Attention + top-10-of-512 NVFP4 MoE), and `32–47` + final `hyper_connection_mixer` + logits against the pinned reference.
-- **ADV15.4.** Relayed chain & middle-stage drop test (`tests/test_mac_stage_options.py`, `ragon-rs/advise/tests/chain.rs`) verifies `0 -> 1 -> 2 -> 1 -> 0` streaming without a `2 -> 0` socket, clean one-sentence session fail-open when stage 1 or stage 2 disconnects, and automatic reconnect.
-- **ADV15.5.** `advisor_answer_gate.py` provenance test (`tests/test_advisor_answer_gate.py`) verifies `exit 0` on 120 identical answers, `exit 1` on any token/gap/digest mismatch, refusal on missing `.record.json` or stop token `248046`, and `--minutes` resume with shard re-hashing.
-- **ADV15.6.** macOS engine manifest test asserts `.github/release-engine-macos.json` pins `ragon-mac-stage` SHA-256 alongside `ragon-serve`.
-- **ADV15.7.** Native three-Mac run (`runs/92.sh`) installs the kit on three 64 GB Macs, passes the 120-answer gate, records load/prefill/decode timings and memory peaks, and verifies clean `advisor remove` (`RUN-RESULT issue=92`).
+- **ADV15.1.** `tests/test_advisor_pair.py`: from the pinned file list, each stage gets exactly the shards that hold its tensors, `generation_config.json` goes to all three, and a list of another revision is refused by its digest.
+- **ADV15.2.** Engine, with stand-in device readings: the largest plan that fits is admitted and one byte more is refused, for each of the three limits; so are a second session, 65,537 tokens and a piece of 513. Pressure that comes during the load and pressure during an answer both end in 75. The allocator's own count, table windows included, never passes the plan.
+- **ADV15.3.** Engine: stage by stage, prefill and decode against recorded fixtures: four **different** residual streams, the table's injection with its token history, sparse attention above its selection limit, mixer and logits. The fixtures name their revision. The limits of the comparison are open, see below; until then the test checks shapes, order and that decode equals prefill.
+- **ADV15.4.** `tests/test_ragon_service_mac_stage.py`: the connections seen during an answer are 0-1 and 1-2 only, no process runs as root, and after the loss of stage 1, and then of stage 2, the running question fails and the next one is answered.
+- **ADV15.5.** `tests/test_advisor_answer_gate.py`: 120 equal answers pass; one changed token, gap or digest fails; no record, another prompt, another stop set or shards of another revision than the pin are refused; a cut run goes on.
+- **ADV15.6.** The release check takes the program out of the package and compares its hash with the release file. A package without it, or with another one, is red.
+- **ADV15.7.** `runs/92.sh`, three Macs: installs, sets up with SERVICE E2's three commands, restarts the Macs with nobody signed in, gets an answer through an installed client, runs the gate, removes, and finds nothing left (SERVICE E3).
+
+**Open points**
+
+| Point | Who | What it blocks |
+|---|---|---|
+| Peak of each stage on the pinned revision, table windows included | engine lead, on one 64 GB Mac per stage | the caps in ADV15.2, the installed run |
+| Whether the layer fixtures of `6c01ac378d22` hold for the pin; the comparison limits, written down before the reading | engine lead | the numeric part of ADV15.3 |
 
 ---
 
 ## 16. Experimental Windows advisor pair opt-in, peer discovery, link probe, uninstall cleanup and release floor (#5372)
 
-**Scope:** Tracker `#5372` (*advisor: the Windows pair ships as experimental in 0.9.13: one command turns it on, off by default*).
+**Goal:** the installed pair of Windows PCs is turned on by one command, finds its peer, answers and leaves nothing behind.
 
 ### 16.1 What exists today
 
-- `[features] advisor_windows_pair` defaults to `false` (`dreamference/cli/advisor_command.py:85-87,107`, `dreamference/advisor/env.py:35`). Behind it sit `AdvisorService._windows_setup` (`dreamference/advisor/service.py:770-895`), `WindowsServiceManager` (`dreamference/advisor/windows_service_manager.py:50-400`), `ragon.exe node advisor-stage` (`ragon-rs/supervisor/src/advisor_stage.rs`), and `WindowsPairSource` (`dreamference/advisor/windows_pair_source.py:29`).
-- Six product faults prevented an installed Windows pair from answering on 2026-12-29:
-  1. No landed `experimental {on,off}` CLI command, and `docs/terminal/advisor.md:14` plus disabled CLI text still say Windows has no advisor.
-  2. `NodeBrowser` (`dreamference/node/node_browser.py:189,217`) runs `avahi-browse` only (absent on Windows), and `AdvisorPair.address` (`dreamference/advisor/pair.py:47-50,65-67`) lacks a dual-stack (IPv4 + IPv6) retry across the ~`9 s` Windows name-lookup wakeup pause.
-  3. `SshLinkProbe._stream` (`dreamference/advisor/ssh_link_probe.py:51-56`) starts its timer before spawning `ssh`, charging Windows OpenSSH login latency against the `64 MiB` transfer (`239–251 Mbit/s` measured on `1 Gbit/s` wired Ethernet vs `MIN_MBIT_S = 300`).
-  4. `ragon node pair` (`ragon-rs/src/node.rs:2304`) lacks a hard non-interactive timeout and hung for 10 minutes when SSH had no console.
-  5. `install.ps1 -Uninstall` (`install.ps1:1639-1705`) leaves pair records, lock files (`~/.ssh/.ragon-advisor.lock`, `link.lock`), known-hosts tags, stage folders/ACLs and service artefacts when `advisor remove` was not run first (`#5402`), and reinstall over kept data fails if the node was never healthy (`#5004`).
-  6. `.github/release-engine-windows.json:1-24` still pins `0.9.11` (`7014eb5d68c2`) without `ragon-advisor-packed.exe`, `#4914` or `#5313`.
+- `[features] advisor_windows_pair`, off (`dreamference/cli/advisor_command.py:85-87`), with setup, stage service, status and removal behind it. The installed pair has not answered yet.
+- What stood in the way:
+  1. The command of §14 is not landed.
+  2. `dreamference/node/node_browser.py:183-222` finds nodes only with `avahi-browse`, which Windows does not have. The shared resolver above it already repeats a miss for one minute (`dreamference/node/node_pairing.py:437-490`); it repeats a browse that can never succeed there.
+  3. `dreamference/advisor/ssh_link_probe.py:51-56` counts the login as transfer, so a 1 Gbit/s link measures below the limit of 300 Mbit/s.
+  4. `ragon node pair` sets `BatchMode` and `ConnectTimeout` (`dreamference/node/node_pairing.py:363-371`) and still has no limit for the whole command.
+  5. `install.ps1:1639-1705` removes the service, its firewall rule and its folder only when the service is still registered and starts Ragon's program. After a half-made setup the pair's records, locks, known hosts, folder rights and service profile stay (#5402). A reinstall over kept data fails when the node was never healthy (#5004).
+  6. `.github/release-engine-windows.json` at this head names an engine without `ragon-advisor-packed.exe`; the release line has a later engine, still without #4914 and #5313.
 
 ### 16.2 What is built
 
-1. **One-command opt-in/out (`ragon-admin advisor experimental {on,off}`):** Same command and locked atomic user-config writer as §14. On Windows (`sys.platform == "win32"`), toggles `[features] advisor_windows_pair` in the user's `config.toml`, prints `"experimental"` and the `off` command, refuses `off` while a stage or offer is set up, and updates `docs/terminal/advisor.md`, `docs/dev/advisor.md` and disabled CLI output to say **experimental** and name the command (no speed claim on the site).
-2. **Windows peer discovery and dual-stack wakeup retry:** Resolve paired Windows peers without `avahi-browse` across **both IPv4 and IPv6** (preserving IPv6-only overlay names as well as LAN mDNS/DNS names), retrying transient name-resolution misses across a `15 s` window (`3–5` attempts with short backoff) and reporting `"is not on the network"` only after retry exhaustion while keeping distinct messages for authentication or command refusal.
-3. **Transfer-only link measurement:** `SshLinkProbe._stream` starts the throughput clock on the **first payload byte** returned by `advisor-probe` (excluding SSH process spawn and login handshake) while keeping total wall time bounded by `TIMEOUT_S = 120` (until service step E10 switches Windows to the direct TLS probe of `specs/DREAMFERENCE_RAGON_SERVICE.md` §13.5 / §13.7).
-4. **Bounded `ragon node pair`:** Enforce non-interactive SSH options (`BatchMode=yes`, `ConnectTimeout=10`) and an overall `60 s` step deadline in `ragon node pair` so missing-console or unreachable peers fail cleanly within `60 s`.
-5. **Complete `-Uninstall` and reinstall over unhealthy data (`#5402`, `#5004`):** `install.ps1 -Uninstall` stops and deletes `RagonAdvisor` (if present), revokes setup's two model-folder ACL lines (`0x120081`, `0x1200a8`), removes firewall rule `Ragon-Advisor-Link`, `%SystemRoot%\RagonAdvisor`, `~/.ssh/.ragon-advisor.lock`, advisor state/link locks and pairing tags even when `advisor remove` was never run, and allows clean reinstall over kept data when the prior node never reached healthy status.
-6. **Pinned Windows engine and three-part floor:** Update `.github/release-engine-windows.json` to pin `ragon-advisor-packed.exe` with `#4914` and `#5313`. Enforce the same three-part floor as §14 (clean install/remove/uninstall, installed off-state inertness test, and one installed run with real weights answering on two Windows AMD PCs via self-contained `runs/5372.ps1`).
+1. **The command of §14** writes `advisor_windows_pair` on Windows, with the same rules. `off` is refused while a stage or an offer is there.
+2. **Finding the peer:** on Windows the browse asks the system's own resolver, for IPv4 and IPv6, so that an overlay name with an IPv6 address alone works. The one-minute retry of the shared resolver stays as it is, with its rule never to use a remembered address. "Not on the network" is said only after it; a refusal keeps its own words.
+3. **The link probe** starts its clock at the first byte of the payload. The limit of 120 s for the whole probe stays. SERVICE §13.7 replaces the probe when it replaces ssh.
+4. **`ragon node pair` ends after 60 s** when no person can answer it (*default*), ends its child and takes back the key line it had staged.
+5. **Uninstall** goes by what is there, not by whether the service is registered: service, firewall rule, `%SystemRoot%\RagonAdvisor`, the service account's profile, the two access lines on the model folders, pair records, `~/.ssh/.ragon-advisor.lock`, `link.lock`, `stage.lock` and the pair's known-hosts lines. A service of that name that runs another program is left alone. Reinstall takes over kept data of a node that was never healthy.
+6. **The release file** names `ragon-advisor-packed.exe` from an engine with #4914 and #5313.
+7. **The floor** is that of §14.2 point 3, on two Windows PCs, and #4967 has reviewed what the switch turns on.
 
-### 16.3 What a user sees, defaults and limits
+### 16.3 The off state
 
-- **When off (default):** Any `ragon-admin advisor` command on Windows (except `stop`, `status`, `remove` cleaning up an old setup, and `experimental on`) states that the two-PC Windows advisor is experimental and off by default, names `ragon-admin advisor experimental on`, and writes nothing.
-- **When on:** `ragon-admin advisor experimental on` prints `"experimental"` and the `off` command; administrator PowerShell setup (`--half 0 --peer SECOND`, `--half 1 --peer FIRST`, `--half 0 --peer SECOND`) pairs, probes at `>= 300 Mbit/s`, registers `RagonAdvisor`, and serves stage 0 on `127.0.0.1:8730`.
-- **Defaults and limits:** `advisor_windows_pair = false` by default; `sev3` (release never waits if floor missed); `MIN_MBIT_S = 300`; `60 s` `ragon node pair` deadline; `15 s` lookup retry window; `15 min` stage load deadline.
+- An `advisor` command says that the advisor on two Windows PCs is experimental and off, names `ragon-admin advisor experimental on`, and changes nothing. This text replaces "comes in 0.9.13"; no other command's output changes. `status`, `stop` and `remove` still work on an older setup.
 
 ### 16.4 What happens when a part fails
 
 | Failure | Behaviour |
 |---|---|
-| First-byte transfer rate `< 300 Mbit/s` | Setup refuses before download or service registration and prints measured Mbit/s and RTT |
-| Peer name unreachable after `15 s` dual-stack retry | Setup reports peer `"is not on the network"`; authentication/command refusals report their exact refusal instead |
-| `ragon node pair` hangs on console prompt or silent host | Terminates at `60 s`, rolls back any staged key line, exits non-zero |
-| `install.ps1 -Uninstall` after partial/failed advisor setup | Deletes service, firewall rule, `%SystemRoot%\RagonAdvisor`, locks and pair tags without requiring prior `advisor remove` |
+| Link below 300 Mbit/s | setup refuses before the download and prints what it measured |
+| The peer is not found within the minute | "is not on the network"; nothing is changed |
+| `ragon node pair` gets no answer | ends within its limit, exit not 0, no key left |
+| The two PCs have other builds or packs | setup refuses and names both |
 
 ### 16.5 Numbered tests to write first
 
-- **ADV16.1.** Windows toggle test verifies `ragon-admin advisor experimental on|off` updates `[features] advisor_windows_pair` in the user config only, prints `"experimental"` and the undo command, and refuses `off` while a Windows stage or offer exists.
-- **ADV16.2.** Windows installed-package inertness test fails if the off state creates `%SystemRoot%\RagonAdvisor`, `RagonAdvisor` service, `Ragon-Advisor-Link`, `~/.ssh/.ragon-advisor.lock`, or `~/.ragon/hooks.json` entries, or answers `advisor-*` node requests (`ragon-rs/vectors/advisor/node-requests.json`).
-- **ADV16.3.** Dual-stack peer lookup & retry test (`dreamference/advisor/pair.py`, `dreamference/node/node_browser.py`) verifies resolution of IPv4 LAN and IPv6-only overlay peers without `avahi-browse`, retry recovery across a `9 s` pause, and distinct messages for network absence vs refusal.
-- **ADV16.4.** `SshLinkProbe` first-byte timing test (`dreamference/advisor/ssh_link_probe.py`) verifies a `2 s` SSH login delay followed by a `1 Gbit/s` `64 MiB` payload reports `>= 800 Mbit/s` (passing `300 Mbit/s`) while respecting `TIMEOUT_S = 120`.
-- **ADV16.5.** `ragon node pair` deadline test (`ragon-rs/src/node.rs`) verifies a stalled or prompt-blocking SSH peer fails cleanly within `60 s` with zero leftover staged keys.
-- **ADV16.6.** Windows `-Uninstall` & unhealthy-reinstall test verifies uninstall after an unfinished setup removes `%SystemRoot%\RagonAdvisor`, locks, ACL markers, firewall rule and known-hosts tags (`#5402`), and reinstall over kept data from a never-healthy node succeeds (`#5004`).
-- **ADV16.7.** Windows release-pin test verifies `.github/release-engine-windows.json` lists `ragon-advisor-packed.exe` with SHA-256 from an engine commit containing `#4914` and `#5313`.
-- **ADV16.8.** Self-contained native proof script `runs/5372.ps1` (carrying `est_minutes=<n>` in its header) verifies installed binary digest against `HEAD`, turns `experimental on`, sets up the two-PC pair itself without relying on pre-existing setup state, requires local stage 0 (`127.0.0.1:8730`) to answer a known prompt with real weights matched on exact token boundaries (never loose substring matching), removes cleanly, and emits `RUN-RESULT issue=5372 result=PASS platform=windows head=<sha> needs=two-nodes`.
+- **ADV16.1.** `tests/test_advisor_command.py`: ADV14.2 and ADV14.3 on Windows, and `off` refused once with a stage and once with an offer.
+- **ADV16.2.** The off state on the installed package: as ADV14.5, with a recorded pair. No service, firewall rule, folder in `%SystemRoot%`, lock, hook or listener; each request of `node-requests.json` refused; ordinary commands print the recorded texts. **Control:** the switch on registers the hook.
+- **ADV16.3.** `tests/test_advisor_windows_pair.py`, through `advisor setup`: a peer with only an IPv6 address is found; one that is missed for 9 s is found; one that never comes is "not on the network"; one that refuses is reported with its refusal. `avahi-browse` is not started.
+- **ADV16.4.** The probe with a stand-in `ssh`: 2 s of silence and then a payload at 1 Gbit/s pass the limit; a slow payload fails it; a part of the payload, none, and one that passes 120 s are errors.
+- **ADV16.5.** `ragon-rs/src/node.rs`: `ragon node pair` against a child that never answers ends within the limit, the child is gone, and the staged key line too.
+- **ADV16.6.** `install.ps1` tests: from a setup cut after each step, once with the service registered and once without, `-Uninstall` leaves none of the things of §16.2 point 5; another program's `RagonAdvisor` stays; reinstall over kept data of a never-healthy node works.
+- **ADV16.7.** The release check takes `ragon-advisor-packed.exe` out of the package, compares its hash, and starts it on Windows as far as its version line. A package without the sidecar archive with `ragon-admin` is red.
+- **ADV16.8.** `runs/5372.ps1`: ties the installed program to the head, turns the switch on, sets up the pair itself, requires stage 0 on this PC, asks "What is 17 times 23?" and accepts `391` only as a whole number, removes, and looks for leftovers. Against stand-ins it fails for another build, for no local stage 0, for `1391`, and for one leftover.
 
 ---
 
 ## 17. Windows two-by-128 GB HIP advisor engine, mixed NVFP4/I8 weight pack and memory admission (#94)
 
-**Scope:** Tracker `#94` (*advisor engine: preview running across two Windows AMD machines (2 x 128 GB)*). Shares the cross-platform engine link of `specs/DREAMFERENCE_RAGON_SERVICE.md` (`r13/spec-ragon-service` at `d7cd7628c2`, §13.7), uses the experimental switch and installer lifecycle of §16 (`#5372`), and gates default weight-pack promotion on §18 (`#209`).
+**Goal:** the engine of the Windows pair runs both halves of the packed model within its memory plan. **Switch:** `advisor_windows_pair` (§16), off; the off state is ADV16.2. Order: #205, #5372, then this issue; in the engine #206 and #207 before #208. Windows goes before the Macs when writers are short.
 
 ### 17.1 What exists today
 
-- `WindowsPairPlan` (`dreamference/advisor/windows_pair_plan.py:96-237`), `WindowsPairStorage` (`dreamference/advisor/windows_pair_storage.py:35-130`), `WindowsPairPacker` (`dreamference/advisor/windows_pair_packer.py:28-200`), `WindowsPairSource` (`dreamference/advisor/windows_pair_source.py:29-144`), `WindowsPairPins` (`dreamference/advisor/windows_pair_pins.py:33-61`), `WindowsPairLoader` (`dreamference/advisor/windows_pair_loader.py:27-78`), `WindowsPairBox` (`dreamference/advisor/windows_pair_box.py:25-115`), and `dreamference/advisor/data/windows_pair_manifest.json` define the on-box `ragon-advisor-nvfp4-i8-v2` pack for `nvidia/GLM-5.3-Flash-NVFP4` (`1d00738646...`), split `0–23` (half 0, `88.7 GB` packed) and `24–44` (half 1, `88.2 GB` packed, omitting vision and draft layer 45).
-- `ragon.exe node advisor-stage` (`ragon-rs/supervisor/src/advisor_stage.rs`) runs `ragon-advisor-packed.exe` under `NT SERVICE\RagonAdvisor` and refreshes `state.json` every `2 s`.
-- On 2026-12-29 (branches `#4914`, `#3152`, `#5313`), two Ryzen AI Max+ 395 128 GB Windows 11 machines loaded both halves and answered over the encrypted wired-switch link at `0.86 s/tok` (down from `7.7 s/tok`); landing the pinned HIP binary, confirming W4A4 layer-0 rounding tolerances (`#205`), and completing the full chain and quality nights (`#4945`, `#209`) remain.
+- Plan, storage form, packer, download, pins and admission: `dreamference/advisor/windows_pair_{plan,storage,packer,source,pins,box}.py`. The stage service: `ragon-rs/supervisor/src/advisor_stage.rs`.
+- On 2026-12-29 the two PCs loaded one half each and answered over the encrypted link, from branches that have not landed (#4914, #5313). The programs were not an installed package. This shows that the engine works, not the product.
+- **Not passed:** the layer comparison with the reference (#205).
 
 ### 17.2 What is built
 
-1. **Two-machine HIP split and memory budget (2 × 128 GB Ryzen AI Max+ 395, Windows 11):**
-   - Each machine exposes a **96 GiB** dedicated GPU carve-out via DXGI (`84 GiB` usable ceiling after a mandatory **12 GiB** dedicated GPU reserve) plus `~32 GiB` host OS RAM (preserving `>= 10 GiB` free host RAM and `>= 10 GiB` Windows commit headroom).
-   - Pure I8 conversion of all rank-2 BF16 matrices (`84.83 GiB` front / `84.14 GiB` back) overflows `84 GiB`. Therefore (**OQ4**, §21, matching `WindowsPairStorage.four_bit` in `windows_pair_storage.py:39`), routed experts keep checkpoint NVFP4, rank-2 BF16 `self_attn.*.weight` and `mlp.shared_experts.*.weight` tensors pack to block-scaled 4-bit (NVFP4 nibbles + E4M3 per-16 scale + F32 tensor scale, saving `1.65 GB` front / `1.47 GB` back), remaining rank-2 BF16 matrices pack to I8 + F32 row scale, and norms/convs/biases stay exact:
+1. **Placement and form,** as pinned today: layers 0 to 23 with the embeddings, and 24 to 44 with norm and head. Routed experts stay in the checkpoint's NVFP4; the matrices that `WindowsPairStorage.four_bit` names are held in 4 bits, the other converted matrices in 8 bits with a scale per row. Vision and draft layers are left out.
+2. **Admission,** by `WindowsPairBox.refusal` and again by the engine. All of these, with what other programs hold counted: the dedicated GPU memory leaves 12 GiB and the 64 MiB driver margin beside the plan; host memory leaves 10 GiB, 256 MiB and the rows of a check; the system's **and** the process's commit each leave 10 GiB.
+3. **Download and packing,** one checkpoint file at a time: hash, pack this PC's half, compare with the manifest, delete the source. A packed file that was verified stays for the next try and is hashed again before it is used.
+4. **Upload and kernels:** the pinned upload window stays inside its declared limit (#4477, #4914); nothing spills into shared GPU memory; the kernels of #5313.
+5. **Link:** the wired switch first; it does not limit the pair as measured in #207. Runs on PCs that are shared are at night.
+6. **Quality:** §18. It decides about the pack, not about whether the experimental pair may ship; that is the floor of §16.
 
-| Half | Components | Packed disk | Projected GPU peak | Required ceilings & reserves |
-|---|---|---:|---:|---|
-| Half 0 (PC 1) | Embeddings + layers `0–23` (`127.0.0.1:8730` + cluster port) | `88.7 GB` | `83.67 GiB` | `>= 96 GiB` DXGI dedicated, `>= 12 GiB` dedicated reserve, `>= 10 GiB` free host RAM, `>= 10 GiB` commit headroom |
-| Half 1 (PC 2) | Layers `24–44` + final RMS norm + output head (port `7611` until step E10) | `88.2 GB` | `83.15 GiB` | Same on PC 2; `1` session, `<= 65,536` context, `<= 512` chunk, `drafts = 0` |
+### 17.3 Limits
 
-2. **Streaming shard download and deterministic local packing (`WindowsPairSource`):** Each PC downloads the `33` checkpoint files (`204.5 GB`) one file at a time (`<= 8.95 GB` largest shard), checks its pinned SHA-256, packs this PC's half with PyTorch (`<= 5 GB` host RAM), verifies each output file against `windows_pair_manifest.json`, and deletes the upstream shard before fetching the next (`< 100 GB` free disk required).
-3. **Bounded HIP staging upload and fused kernels (`#205`, `#4477`, `#4914`, `#5313`):**
-   - Size and recycle the pinned host-to-GPU upload staging window strictly inside its declared cap (eliminating `#4477`'s `~6.3 MiB` overrun above `64 MiB`), with zero spill into shared system GPU memory and zero resident BF16 expansion.
-   - Dispatch row-scaled I8 GEMV/GEMM and block-scaled NVFP4 HIP kernels (`#5313`), validating half-0 (`0–23`) and half-1 (`24–44`) outputs against same-pack reference fixtures within declared W4A4 activation-rounding tolerances (`#205`, `#206`).
-4. **Wired-switch link and preview bar:** Use the existing wired Ethernet switch (`32,864` application B/token, `16 MiB` per 512-token chunk, verified non-limiting in `#207`; no USB4 cable required unless later stage speeds make 1 GbE a bottleneck). Pass the 120-answer gate and paired quality night (§18, `#209`), and publish measured speed and memory peaks under the **experimental / preview** label with **no minimum speed bar**.
-
-### 17.3 What a user sees, defaults and limits
-
-- **User-visible behaviour:** Behind `ragon-admin advisor experimental on` (§16). `ragon-admin advisor status` reports `Windows service: running`, per-stage readiness, and `"Sessions can continue without advice"` when degraded; disconnected consults print `"The advisor did not answer. Continuing without advice."` and continue without blocking.
-- **Defaults and limits:** Off by default; 2 × 128 GB Windows 11 AMD PCs with `96 GiB` BIOS UMA carve-out; `~100 GB` free disk; `1` session; `65,536` context; no drafts (`advisor_drafts` ignored with a notice).
+One session, 65,536 tokens of context, pieces of 512, no drafts; 96 GiB of dedicated GPU memory set in the firmware; about 100 GB of free disk. Speed and peaks are reported without a floor.
 
 ### 17.4 What happens when a part fails
 
 | Failure | Behaviour |
 |---|---|
-| DXGI dedicated `< 96 GiB` (e.g., 64 GiB BIOS carve-out), dedicated reserve `< 12 GiB`, host RAM `< 10 GiB`, or commit shortfall | `WindowsPairBox.refusal` / engine exits `75` before GPU load and prints exact MiB shortfall plus BIOS or pagefile guidance |
-| Checkpoint or packed shard SHA-256 mismatch, or missing PyTorch before download | `WindowsPairSource` stops before starting the service; completed verified packed shards stay for resume |
-| Stage 1 unreachable for `60 s` during half-0 setup, or stage fails to load within `15 min` | Setup stops `RagonAdvisor`, keeps registration for retry, reports the exact table reason (`WindowsStageLoad`), exits `1` |
-| Link drops mid-answer | Active consult fails open at once; stage 0 reconnects automatically when stage 1 returns |
+| Any limit of §17.2 point 2 | exit 75 before the load, with what is short and what to do |
+| A file with another hash | the setup stops, no service starts, verified files stay |
+| The other PC is away for 60 s in setup, or the load takes over 15 min | setup stops the service, keeps the registration and gives the reason (`dreamference/advisor/windows_stage_load.py:10-11`) |
+| The link is lost in an answer | the session goes on without advice; the stages join again by themselves |
 
 ### 17.5 Numbered tests to write first
 
-- **ADV17.1.** Plan & budget test (`dreamference/advisor/windows_pair_plan.py`, `windows_pair_storage.py`) verifies half-0 (`<= 83.67 GiB`) and half-1 (`<= 83.15 GiB`) peaks leave positive margin under `84 GiB` at `65,536` context and `512` chunk, while pure-I8 without 4-bit `self_attn`/shared-expert matrices fails admission.
-- **ADV17.2.** Deterministic packer & resume test (`windows_pair_packer.py`, `windows_pair_source.py`) verifies packed shards match `windows_pair_manifest.json` hashes, reject malformed scales or reserved names, bound scratch disk to one upstream shard (`<= 8.95 GB`), and resume after mid-pack interruption.
-- **ADV17.3.** DXGI / host / commit pre-flight test (`windows_pair_box.py`) verifies refusal on `< 96 GiB` dedicated VRAM, `< 12 GiB` free dedicated VRAM, `< 10 GiB` free host RAM, and commit-limit shortfall (including `_page_file_advice` output).
-- **ADV17.4.** HIP upload-cap & half-parity test verifies pinned upload staging never exceeds its declared window across all shard shapes (`#4477`, `#4914`), performs no resident BF16 expansion, and matches same-pack half-0 (`0–23`) and half-1 (`24–44`) reference outputs within declared W4A4 tolerances (`#205`, `#206`, `#5313`).
-- **ADV17.5.** `state.json` instance-binding test (`windows_pair_files.py`, `windows_stage_load.py`) verifies setup and `status` reject stale (`> 10 s` by `GetTickCount64`), partial, or recycled-PID `state.json` reports.
-- **ADV17.6.** Link-loss & auto-reconnect test (`ragon-rs/supervisor/tests/advisor_stage_windows.rs`) verifies dropping stage 1 mid-answer fails open cleanly without wedging stage 0 and recovers on the next question once stage 1 listens again.
-- **ADV17.7.** Native two-PC proof (`runs/94.ps1`) verifies DXGI admission, full packed-half load on two 128 GB Windows AMD machines, encrypted wired-switch answers, and recorded peak VRAM/RAM and tok/s (`RUN-RESULT issue=94`).
+- **ADV17.1.** `tests/test_advisor_windows_pair.py`: both halves at the limits of §17.3 are admitted on an empty 96 GiB PC; with every converted matrix in 8 bits the front half is refused.
+- **ADV17.2.** `tests/test_advisor_windows_pair_source.py`: packing twice gives the bytes of the manifest; bad scales and reserved names are refused; after a cut only what is missing is done again; a verified file that was damaged since is found and packed again.
+- **ADV17.3.** For each limit of §17.2 point 2, one reading that just fits and one that is 1 MiB short, with memory held by another program, with system commit and process commit apart, and with a reading that is missing.
+- **ADV17.4.** Engine: over all shard shapes the upload window stays inside its limit and no matrix is held in 16 bits. Each half against the fixtures of the pinned reference: projection, dense and sparse attention (below and above the selection limit), experts, the 23/24 boundary, final logits and pick. The bar for the layers is open, see below; the parts that have one today keep it (`runs/4914.ps1 -Step half` of the engine).
+- **ADV17.5.** `status` and setup do not call a stage ready from a report that is half written, older than its limit, of another start with the same process number, or of another build, pack or split. A whole and fresh report of this start is ready.
+- **ADV17.6.** `ragon-rs/supervisor/tests/advisor_stage_windows.rs`: the link is cut in an answer: the question ends, stage 0 lives, and after stage 1 is back the next question is answered.
+- **ADV17.7.** `runs/94.ps1`: installs and sets up through §16, records peaks and speed of both halves with real weights, and requires the receipt of §18's gate for the same pack and program.
+
+**Open point:** the bar of the layer comparison. The first reading missed it on both halves. #205 closes it: either the layers meet the bar, or a recorded decision changes it **before** the next reading. It blocks the numeric layer part of ADV17.4, and #206, #208 and §18 after it.
 
 ---
 
 ## 18. Windows compact weight pack quality night, 120-answer gate and default-pack promotion (#209)
 
-**Scope:** Tracker `#209` (*advisor Windows pair 94-G: paired quality night for 8-bit weights and the 120-answer gate*).
+**Goal:** the packed weights of the Windows pair become the default pack only after the accepted rule says PASS.
 
-### 18.1 What exists today
+### 18.1 The rule, and what exists
 
-- `WindowsPairPins.release()` (`dreamference/advisor/windows_pair_pins.py:43-61`) pins `dreamference/advisor/data/windows_pair_manifest.json` (`ragon-advisor-nvfp4-i8-v2`), while `[features] advisor_windows_pair` is `false` by default (`dreamference/advisor/env.py:35`) and `[features] advisor_8bit_weights` (`env.py:17,42,56`) is `False` (`FAST_PAIR = False`).
-- All `600` 16-bit Spark reference answers (`program 8765b6d5...`, checkpoint `306f8e018eae07cb`, plus `10` determinism repeats) are recorded and sealed (`MANIFEST` `d8699950...`, 25 entries). While pure 8-bit weights on Spark passed a `385`-pair night (`344` vs `348` right, one-sided McNemar `p = 0.2706`, net loss `1.0 % < 3 %`), the Windows mixed NVFP4/I8 pack (§17, **OQ4**) has not yet run either the Windows 120-answer split gate or the 600-question paired quality night.
+- **The rule is `scripts/advisor_quality/RULE.md`, and `scripts/advisor_quality/verdict.py` applies it.** It has two sets, the gate and the night. This document adds nothing to it and changes nothing in it.
+- The kit is accepted and in the repository; its sealed folder has the 600 recorded Spark answers (`MANIFEST` `d8699950d49e4ed1dd7f308502040e96ca37cb9dd03a4892686973b38956a86c`). The Windows runs have not started.
+- `scripts/advisor_answer_gate.py` is another gate, for a split with unchanged weights (§15). It is not used here.
 
-### 18.2 What is built
+### 18.2 When it runs and who reads it
 
-1. **Opt-in until both gates pass (owner ruling 2026-12-22 13:52Z & benchmark law §0.4):** The compact Windows weight pack (`ragon-advisor-nvfp4-i8-v2`) remains opt-in (behind experimental `advisor_windows_pair`, §16) and never becomes a non-experimental default until the exact pinned digest (`WindowsPairPins.release().manifest_sha256`) passes **Gate 1** and **Gate 2** on the Windows AMD pair:
-   - **Gate 1 — Same-pack 120-answer split gate (`scripts/advisor_answer_gate.py`):** `120` recorded answers (`60` prompts × low/high effort) from the two-PC Windows pair over the encrypted link must match `120` of `120` against the reference computed from the **exact same mixed pack digest**, proving the two-box HIP split and network hand-over introduce zero divergence.
-   - **Gate 2 — 600-question paired quality night against the 16-bit Spark reference (`scripts/advisor_quality/`):** On the sealed `600`-question set (`MANIFEST` `d8699950...`, code + MMLU-Pro + 10k–40k long-context prompts), the Windows mixed pack must show **no quality loss** against the 16-bit Spark reference under the pre-registered paired McNemar test (one-sided `p >= 0.05` and net loss `< 3.0 %`, with truncated or unparseable answers scored wrong). Under §0.4, token-for-token identity against 16-bit Spark is not required because the pack re-quantizes weights; benchmark/quality parity decides (and leaving experimental/preview for default-on general availability in a later release requires an advisor-on benchmark check showing no benchmark regression).
-2. **Strict stage ordering and digest invalidation:** The runner (`prepare -> trial -> gate -> night -> collect`) refuses `night` unless `gate` exited `0` on the identical `manifest_sha256` and engine binary digest. Any later change to `WindowsPairStorage`, `WindowsPairPacker`, `windows_pair_manifest.json` or output-affecting HIP rounding/dequantization kernels invalidates the receipt and requires repeating both gates before promotion.
-3. **Measured docs publication:** Upon `PASS`, record cold/warm load peaks (DXGI dedicated MiB, host RAM MiB, commit MiB) and measured prefill/decode speeds on the Windows preview docs page and `docs/dev/advisor.md` (no speed floor required).
+1. **After** #4914 and #5313 are in the pinned engine, #206 has both halves at their bar and #4945 has the chain. **On** the Windows pair, at night.
+2. **By `runs/209.sh`,** in the repository before the first run, with the steps `prepare`, `trial`, `gate`, `night`, `collect`, `est_minutes` in its head and the `RUN-RESULT` line at the end. It refuses the night until the gate has passed with the same pack and program. Only PASS of both sets is `result=PASS`; every other word of the rule, OPEN too, is `result=FAIL` with that word in the line before.
+3. **The engine lead reads the verdict** and puts it on #209 with the load peaks and the measured speed.
+4. A repair that changes the pack or the program needs a new seal and both sets again.
 
-### 18.3 What a user sees, defaults and limits
+### 18.3 What PASS changes in the product
 
-- **Before `#209` passes:** Windows pair is opt-in experimental (`ragon-admin advisor experimental on`), and docs state that quality/speed measurements are pending.
-- **After `#209` passes:** The verified `ragon-advisor-nvfp4-i8-v2` pack is the default weight format of the Windows advisor setup (no extra weight-format switch needed), and docs display the measured Preview speeds and memory peaks.
-- **Defaults and limits:** Non-default until Gate 1 (`120/120` same-pack) and Gate 2 (`600` pairs, one-sided McNemar `p >= 0.05`, net loss `< 3.0 %`) pass on the exact `manifest_sha256`.
+- **Experimental availability and default pack are two things.** The switch of §16 makes the pair available and stays off by default, before and after PASS. The pinned pack is the only one there is, so whoever turns the switch on gets it, before PASS too.
+- **Before PASS,** setup and `status` say "packed weights, quality not proven yet", and so does the docs page.
+- **After PASS,** that line goes and the docs name the pack as the default, with the measured speed and peaks. The word "experimental" stays until the owner takes it off.
+- **How the product knows** (*default*): `dreamference/advisor/data/windows_pair_quality.json` holds the verdict, the SHA-256 of the pack's manifest and that of the program. It counts only when both equal what this build pins. A change in the packer's source changes neither by itself; ADV17.2 finds a packer that no longer makes the pinned files.
 
 ### 18.4 What happens when a part fails
 
 | Failure | Behaviour |
 |---|---|
-| Sealed 600-answer reference `MANIFEST` damaged, < 600 rows, or fewer than 10 repeat checks | `prepare` refuses before booking or loading the Windows pair; exits non-zero |
-| Gate 1 (`120` answers) differs on any answer (`exit 1`) or is incomplete (`exit 2`) | Harness stops before `night`; pack stays opt-in; divergence goes back to `#205`/`#206` |
-| Gate 2 (`600` pairs) shows net loss `>= 3.0 %` or one-sided McNemar `p < 0.05` | Verdict `LOSS`; pack does not become default; escalates to `#203` pack revision or owner |
-| Pack manifest SHA-256 changes after a prior `PASS` | Promotion check fails closed until Gate 1 and Gate 2 pass again on the new digest |
+| The seal, a reference or a program does not match | the kit refuses, as its rule says |
+| Any verdict but PASS | the pack does not become the default; the result goes to #209 and the engine lead |
+| The receipt names another pack or program | the product treats it as no receipt |
 
 ### 18.5 Numbered tests to write first
 
-- **ADV18.1.** Sealed 600-reference integrity test verifies the 25-entry `MANIFEST` (`600` Spark 16-bit answers + `10` repeats) passes validation and rejects a mutated answer hash, mismatched program digest, or missing repeat row.
-- **ADV18.2.** Gate-before-night enforcement test verifies the `#209` runner refuses `night` when `gate` is missing, exited `1` or `2`, or ran on a different `WindowsPairPins.release().manifest_sha256` or engine SHA-256.
-- **ADV18.3.** Digest-invalidation test verifies altering any quantization rule in `WindowsPairStorage` changes `WindowsPairPins.release().manifest_sha256` and invalidates any recorded `#209` `PASS` receipt.
-- **ADV18.4.** Paired McNemar & margin scorer test (`scripts/advisor_quality/verdict.py`) verifies exact `p`-value, `3.0 %` net-loss boundary and truncation-as-wrong scoring on deterministic `600`-pair passing and failing fixtures.
-- **ADV18.5.** Opt-in guard test verifies the compact Windows pack stays opt-in behind `[features] advisor_windows_pair` whenever no committed `#209` `PASS` receipt matches the current `manifest_sha256`.
-- **ADV18.6.** Docs receipt test verifies published Windows load peaks and tok/s figures match a committed `#209` receipt and retain the Preview/Experimental label without unmeasured claims.
+- **ADV18.1.** `tests/test_advisor_quality_run.py`: the sealed set passes the kit's own reader; one changed answer, another program and a missing repeat are refused.
+- **ADV18.2.** `tests/test_run_209.py`, with the kit's stand-in pair: the night is refused with no gate, a failed gate, an open gate, and a gate of another pack or program. The script has its head and its last line; an OPEN set gives FAIL there.
+- **ADV18.3.** The receipt counts for the pinned manifest and program; one changed byte in the pinned manifest, or another program hash, and it does not.
+- **ADV18.4.** `tests/test_advisor_quality_run.py`, on `verdict.py` itself: 60 wins and 78 losses in a whole night: `PASS`. 80 and 99: `NOT CLEAR`. 0 and 18: `FAIL`. One pair short of a whole night: `OPEN`. Answers whose source does not check out: no PASS.
+- **ADV18.5.** Through `advisor setup`: switch off, no setup, with and without a receipt; switch on and no receipt, the line "quality not proven yet"; switch on and a matching receipt, no such line; a receipt of another pack, the line again.
+- **ADV18.6.** The speeds and peaks on the docs page equal those of the committed receipt; without a receipt the page has none.
 
 ---
 
 ## 19. Advisor host memory reclaim, display carveout order, consent, rollback and host-safety limits (#5124)
 
-**Scope:** Tracker `#5124` (*advisor boxes: reclaim memory for the model (64K pages, display carveout, weights outside the kernel)*).
+**Goal:** find out whether an advisor box can give the model more memory safely. **Nothing is offered to users yet.** The offer depends on a result that shows it works and on a proven way back.
 
 ### 19.1 What exists today
 
-- **Unprivileged per-start reclaim (`StartMemory.give_back`, `dreamference/advisor/start_memory.py:46-90`):** Runs automatically before every Linux stage load without root or persistent sysctl writes—collapsing leftover fragmented-memory low-watermark raises above `512 MiB` (`RAISE_LIMIT`, `lines 31,68-76`), reading `/proc/sys/vm/lowmem_reserve_ratio` up to twice to clear stale fixed reserves (`lines 27,40,77-85`), and dropping the stopped coding model's files from page cache (`lines 86-88`, ~`20 GB`).
-- **Reversible headless boot target (`dreamference/advisor/service.py:288-297,542-586`, `system.py:5-6`, `systemd_host.py:8-30`):** Asks once at a terminal before switching `graphical.target` to `multi-user.target` (~`100 MB` measured gain per box) and restores it on `ragon-admin advisor text-only off` or `advisor remove`.
-- **Node host-safety sysctls (`dreamference/vllm_server/host_safety_setup.py:1-55,225-275`, `host_setup_sysctl.py:19-120`, `vllm_server_manager.py:218-223,1763-1772`):** Standard nodes enforce `vm.min_free_kbytes = 1,048,576` (`1 GiB`) and `vm.watermark_scale_factor = 200` (holding `3.4–5.9 GiB` free on a `128 GiB` DGX Spark where `MemTotal` is `121.69 GiB` and `~6.3 GiB` sits in firmware, display carveout, kernel image and `2.00 GiB` of 4K `struct page` records).
-- **What the 2026-12-28 DGX Spark trials established:**
-  - *Kernel watermark reserve trial:* `vm.min_free_kbytes = 262,144` + `vm.watermark_scale_factor = 10` (with `earlyoom` and PSI watchdog kept active) immediately raised `MemAvailable` by **`~6.05 GiB`** (`110.9 -> 117.0 GiB`), letting `16-bit + 3 drafts` load and answer `10k` and `40k` prompts (`<= 1.44 %` 10 s PSI, zero kills), but narrows a host-safety reserve and was reverted pending owner approval and multi-hour soak.
-  - *64K pages:* `CONFIG_ARM64_4K_PAGES=y` is compile-time fixed on `7.0.0-1028-nvidia` (no boot switch, no `OPTIMIZE_VMEMMAP`); Ubuntu's `linux-image-nvidia-64k` exists only on `6.8`.
-  - *Outside-the-kernel `mem=40G`:* Hid `87.45 GiB` and freed `1.36 GiB` of `struct page` records while visible-RAM CUDA worked, **but** NVIDIA's driver does not map hidden RAM in the IOMMU—CUDA access would require turning GPU DMA isolation off.
+- Before a stage loads, its start gives back what an earlier load left behind (`dreamference/advisor/start_memory.py:54-91`; called at `dreamference/advisor/process_engine.py:338` and `:368`, `dreamference/advisor/stage_generator.py:70`), without root. The gain depends on the state of the box; there is no fixed figure.
+- Setup turns the desktop off with the person's consent (`dreamference/advisor/service.py:288-297`). `advisor text-only off` lets it load again at the next restart, and `remove` does so only when the advisor had turned it off.
+- The node's reserve: `vm.min_free_kbytes` up to 1 GiB and `vm.watermark_scale_factor` 200 (`dreamference/vllm_server/vllm_server_manager.py:218-223`).
+- Measured on 2026-12-28: a smaller kernel reserve gave about 6 GiB a box in a trial of nine minutes, and was put back. With `mem=40G` the page records shrank by 1.36 GiB; that CUDA can use the hidden memory is not shown.
 
-### 19.2 What is built
+### 19.2 The order of the work
 
-1. **Ordered memory-reclaim ladder and token accounting (owner ruling 2026-12-28):**
-   - **First — Headless display carveout resize/reclaim:** Before any kernel build or `mem=` change, implement and measure our own clean-room, reversible display-carveout reduction on a headless DGX Spark (never installing third-party OS images such as `spark-os`), recording exact MiB added to `MemTotal` / `MemAvailable`, licence cleanliness, and safe headless behaviour when an HDMI/DP monitor is plugged in (no local graphical output while active; SSH, LAN and serial/recovery boot unaffected).
-   - **Second — Optional advisor watermark profile (owner-gated, OQ5):** Soak-test an advisor-only sysctl profile (`vm.min_free_kbytes = 262,144`, `vm.watermark_scale_factor = 50`) under 4 hours of load + page-cache churn with `earlyoom` and the PSI watchdog untouched; expose it in `ragon-admin host setup` **only after explicit owner approval** (**OQ5** default: keep stock `1,048,576` / `200` until the owner approves the smaller reserve).
-   - **Third — 64K-page kernel comparison and outside-kernel `mem=` boundary (OQ6):** Document measured MiB vs maintenance/driver trade-off between `6.8-nvidia-64k` and a `7.0` 64K kernel build with tested rollback, and keep GPU DMA / IOMMU isolation **on** in all shipped configurations (**OQ6** default: no shipped feature disables GPU IOMMU/DMA isolation; a one-hour single-box trial boot runs only on explicit owner re-confirmation if earlier steps fall short).
-   - **Token translation:** Express every reclaimed GiB in concrete advisor capacity—additional KV context tokens, larger resident/prefill buffers (`#5113`, `#5117`), or unlocked `16-bit + 3 drafts` margin.
-2. **Consent and one-command rollback in `ragon-admin host setup`:**
-   - Offer advisor host reclaim explicitly on DGX Spark advisor boxes (`ragon-admin host setup --advisor-memory` and `--undo-advisor-memory`; plain `ragon-admin host setup [--yes]` on a normal coding node **never** applies advisor-only reclaim).
-   - Print every file, boot parameter or sysctl to be changed, the MiB/token gain, and any trade-off (such as headless-only display), require explicit confirmation, record exact prior state in `HostSetupStore` (`dreamference/vllm_server/host_setup_store.py`), and restore byte-for-byte on `--undo-advisor-memory` (and offer/restore on `ragon-admin advisor remove`).
-3. **Hard host-safety limits:** `check_host_safety()`, `earlyoom` (`EARLYOOM_ARGS`) and `MemoryPressureWatchdog` (or the supervisor's pressure watch under `specs/DREAMFERENCE_RAGON_SERVICE.md` S11.10–S11.13) remain active and unmodified at all times.
+1. **The display carveout first** (owner, 2026-12-28): how it can be made smaller or lent, under which licence, with our own small change. No foreign system image is installed.
+2. **Then** the 64K-page kernel: the older line or a build of our own, on one box.
+3. **Then** weights outside the kernel's memory. It needs the GPU's DMA isolation off. The owner allowed that for **one** trial boot on one box; the booked hour of 2026-12-28 passed unused. This says nothing about a product: Ragon ships with the isolation on.
 
-### 19.3 What a user sees, defaults and limits
+The smaller kernel reserve is apart from this order: it lowers a margin of host safety and waits for the owner's word.
 
-- **Normal coding node:** `ragon-admin host check` and `ragon-admin host setup` are completely unchanged (`1 GiB` `min_free_kbytes`, `watermark_scale_factor = 200`, display carveout untouched).
-- **DGX Spark advisor box:** `ragon-admin host check` lists optional advisor memory-reclaim status and MiB/token gain; `ragon-admin host setup --advisor-memory` asks once before applying and prints `To undo: ragon-admin host setup --undo-advisor-memory`.
-- **Defaults and limits:** Off by default; zero third-party OS images; IOMMU/DMA isolation always **on** in shipped builds; `earlyoom` and PSI watchdog never weakened; `min_free_kbytes` never below `262,144` even when owner-approved (**OQ5** default keeps `1,048,576` until owner sign-off).
+### 19.3 The switch and the off state
 
-### 19.4 What happens when a part fails
+- There is **no** option for it in `ragon-admin host setup` until a method has its feasibility result, its way back has been shown on a box, and the owner has agreed to what is offered. `host check`, `host setup` and `advisor setup` stay as they are.
+- When a method is chosen, this section gets its command, its consent text and its recovery steps before any code (law 1.23). Bound already: it asks before it changes anything, records the state before, undoes with one command, changes no coding node, and leaves `check_host_safety()`, earlyoom and the pressure watchdog as they are.
 
-| Failure | Behaviour |
-|---|---|
-| User answers `no` or shell is non-interactive without explicit `--advisor-memory --yes` | Prints `"Nothing was changed."`; advisor runs with standard host settings |
-| Existing `/etc/sysctl.d/` drop-in or boot config was written by another tool/admin | Refuses (`"existing drop-in is managed independently"`); overwrites nothing |
-| SSH/pipe drops mid-apply or mid-undo | `SIGHUP`/broken-pipe protection in `HostSafetySetup` finishes or rolls back atomically; `--undo-advisor-memory` is idempotent |
-| Monitor attached while headless display-carveout reclaim is active | Box boots and serves normally over LAN/SSH with local HDMI output off; `--undo-advisor-memory` + reboot restores display |
+### 19.4 What a result has to show
+
+For each method, on one box, before it may be offered: available memory before and after, and the same in tokens of context; a load and a long answer under the pressure readings of today; the way back after a normal end, after a cut in the middle and after a restart; for the display, what a screen shows that is plugged in before and after the boot, and how a person gets in without one.
 
 ### 19.5 Numbered tests to write first
 
-- **ADV19.1.** Coding-node isolation test verifies `ragon-admin host check` and `ragon-admin host setup [--yes]` on a non-advisor machine never propose or write advisor-only carveout or reduced-watermark targets and preserve `min_free_kbytes = 1,048,576` and `watermark_scale_factor = 200`.
-- **ADV19.2.** Consent & independent-config test verifies `--advisor-memory` prints exact paths, MiB/token gain, trade-offs and the undo command, writes nothing on `no` or non-interactive stdin without `--yes`, and refuses when an external drop-in/boot setting is already present.
-- **ADV19.3.** Byte-exact undo test (`HostSetupStore`, `HostSetupSysctl`) verifies applying `--advisor-memory` and running `--undo-advisor-memory` restores exact prior kernel/boot values, deletes only Ragon's own drop-in/config entry, and succeeds idempotently on repeat runs.
-- **ADV19.4.** Safety-invariant test verifies no `host setup` profile can disable `earlyoom`, loosen PSI watchdog thresholds, disable GPU IOMMU/DMA isolation, or set `min_free_kbytes` below the permitted constant.
-- **ADV19.5.** `advisor remove` lifecycle test verifies `ragon-admin advisor remove` on a box with recorded advisor memory reclaim restores standard node host settings (or prints the exact undo command when root is unavailable) before restarting the coding model server.
-- **ADV19.6.** Trial & token-accounting docs test verifies `docs/dev/advisor.md` states measured MiB reclaimed, equivalent KV/chunk tokens, clean-room provenance, and rollback proof for each tested reclaim mechanism.
+- **ADV19.1.** `tests/test_host_setup_transaction.py`: on a coding node and on an advisor box, `host check` and `host setup --yes` plan exactly the steps of today and write none of the settings of §19.2.
+- **ADV19.2.** Through the command line: `host setup` with an unknown option for this is a usage error and writes nothing.
+- **ADV19.3.** `tests/test_advisor_command.py`: `advisor remove` lets the desktop load again at the next restart when the advisor turned it off, leaves it off when it was off before, and says so when it cannot.
+- **ADV19.4.** With the advisor set up, a load on a box below the safety check is refused, and pressure during a load ends it. Both are observed at the start of the engine, not in a list of settings.
+- **ADV19.5.** When putting the desktop back fails, `remove` still ends the stage and starts the model server again, and names the command that is left to do.
+- **ADV19.6.** Each result under §19.4 is a receipt with all its fields; a receipt without the way back is refused.
+
+The tests for the apply and undo of a method are written with that method: cut in the middle, a restart in between, a value that somebody else changed meanwhile, and an undo that fails.
+
+**Open points**
+
+| Point | Who | What it blocks |
+|---|---|---|
+| Whether the carveout can be reclaimed, its licence, the risk with a screen, the way back | research job of #5124 | every offer to users |
+| 64K pages: which kernel line; memory before and after | the same, on one box | the second step |
+| A new hour for the DMA trial | the owner is asked for the window | the third step |
+| Whether an advisor box may keep a smaller kernel reserve, with which values and after how long a trial | the owner, after a measured long run | that setting only |
 
 ---
 
 ## 20. Automatic two-box parallel advisor mode on cabled DGX Sparks (#5117, beyond SERVICE §13.8)
 
-**Scope:** Tracker `#5117` (*Spark advisor: add automatic two-box parallel mode over the direct RDMA link*), **only for what `specs/DREAMFERENCE_RAGON_SERVICE.md` (`r13/spec-ragon-service` at `d7cd7628c2`, §13.8, `#5453`, step E11) does not already specify.**
-
-**Already specified in `specs/DREAMFERENCE_RAGON_SERVICE.md` §13.8 (`S13.60`–`S13.65`) and not repeated here:** negotiating RDMA (UCX on GB10 once confirmed) over the paired-key TLS control link with no extra listening socket (`S13.60`); direct-cable-only enforcement without a switch (`S13.61`); the setup/status disclosure `"Direct cable: fast, not encrypted."` (`S13.62`); per-epoch host-memory link-buffer registration without GPUDirect (`S13.63`); non-root service access to RDMA devices with bounded locked memory (`S13.64`); and mid-answer failure plus automatic fallback over TLS to the sequential advisor with the reason in `status` when the cable is missing, slow or pulled (`S13.65`). `#5117` consumes `#5453`'s transport and builds no second RDMA layer.
+**Goal:** two DGX Sparks with a direct cable work on every layer together, and fall back to the sequential advisor by themselves. The transport is SERVICE §13.8 (S13.60 to S13.65, #5453, step E11) and is not repeated here; ports are those of its step in force (before or from E10). Order: after #5113 and #5453.
 
 ### 20.1 What exists today
 
-- `PAIR` (`dreamference/advisor/stage_layout.py:64-73`, `ragon-glm53-pair`) runs two DGX Sparks in **sequential (pipeline) mode only**: half 0 computes layers `0–23` (`127.0.0.1:8730` and cluster port `18930`) and hands activations over TCP ports `7611–7614` (`dreamference/advisor/pair_settings.py:1-80`) to half 1 (`24–44`, plus draft layer `45` when `advisor_drafts` is on).
-- Neither `AdvisorEnv` (`dreamference/advisor/env.py:21-56`) nor `AdvisorState` (`dreamference/advisor/state.py`) has a parallel-vs-sequential compute-mode setting, start-time capability bar for choosing parallel compute over sequential compute, coordinated two-box layout transition on fallback, or privileged host-setup consent prompt for RDMA device/memlock grants.
+`PAIR` (`dreamference/advisor/stage_layout.py:64-73`) is sequential: layers 0 to 23 on one box, 24 to 44 on the other. Neither `AdvisorEnv` nor `AdvisorState` knows a mode.
 
-### 20.2 What is built (above `SERVICE` §13.8)
+### 20.2 What is built
 
-1. **Two-box parallel execution in `ragon-glm53-pair` (DGX Spark only, 2 boxes):**
-   - Both paired DGX Sparks execute every layer (`0–44`, and draft layer `45` when drafts are on) concurrently—sharding layer compute/experts across the two boxes and exchanging per-layer collective reductions over `#5453`'s direct-cable RDMA link (`specs/DREAMFERENCE_RAGON_SERVICE.md` §13.8).
-   - Box 0 remains the sole HTTP/cluster entry (`127.0.0.1:8730` and `18930` / primary `/ragon/v1/advisor/v1/...`), so session hooks (`ragon advise`), queue priority and primary pooling (`advisor_pool.py`) are unchanged.
-   - Clean-room evaluation of MIT-licensed ideas from `kindlingai/tessera` is documented in two separate columns—applicable to sequential mode (`#5113`) vs parallel mode (`#5117`)—implemented in our own engine with licence notices per `specs/DREAMFERENCE_RAGON_OPEN_SOURCE.md`.
-2. **Parallel-vs-sequential mode selection and forced-sequential switch (`[advisor] spark_mode`):**
-   - Having an RDMA link up does **not** by itself dictate compute mode: add `[advisor] spark_mode = "auto" | "sequential"` in `~/.config/dreamference/config.toml` and `--mode {auto,sequential}` on `ragon-admin advisor setup` (persisted in `state.json`; default `"auto"`, **OQ7**, §21).
-   - When `spark_mode = "sequential"`, both boxes load and run the 0.9.12 sequential split (`0–23` / `24–44`), even when a healthy direct QSFP cable is connected (providing an immediate operator override and an exact same-hardware A/B baseline).
-   - When `spark_mode = "auto"` (default), **setup and every stage start** run a bounded (`<= 10 s`, never during an active answer, `SERVICE` S13.34) capability measurement over the verified direct-cable RDMA link before choosing weight layout:
+1. **The parallel mode,** in our own engine, for exactly two DGX Sparks. The first box stays the only one that takes questions.
+2. **Who may talk to whom (owner, 2026-12-30):** stages that the primary has paired and keyed exchange model data directly, over the cable too. Everything else reaches a node only through its primary. A pair in no cluster pairs as today.
+3. **The switch:** `[advisor] spark_mode = "auto" | "sequential"` and `advisor setup --mode`. The default is `sequential` until the benchmarks of §20.3 are there, then `auto`. The settings file is read at every start and wins over what setup recorded. When one box says `sequential`, both are.
+4. **The choice.** At setup and at every start, never during an answer, the pair measures the direct link and takes parallel only when all hold: two DGX Sparks; RDMA on a direct cable (S13.61); the measured link reaches the limits below; both boxes admit their parallel part with the locked buffers (S13.63, S13.64); both have both layouts on disk. Otherwise sequential, with the reason in `status`.
+   - The measurement (*default*): a fixed 256 MiB payload in each direction, the slower one counts; then 1,000 round trips of 4 KiB, the median counts; all within 10 s, and no result in that time counts as slow.
+5. **Both layouts are there before parallel is taken.** Setup fetches and checks each box's sequential half first, by today's pinned manifest, then the parallel part, by a pinned manifest of its own. The disk check counts both. Nothing removes the sequential files while the pair is set up. Without the parallel part, or without room for it, the pair is sequential.
+6. **The fall-back.** The cable is lost: the running question fails and the session goes on without advice. The first box stops taking questions, both unload, and both load the sequential half. **The pair takes a question again only when both report the same layout, build, manifest and start of that layout.** Until then hooks get "loading" and go on without advice. It tries parallel again at the next start, not in between.
+   - Only a fault of the link or of the parallel mode leads here. Another build or other weights on one box is refused in both modes.
+7. **Consent.** Access to the card is one root step at setup (S13.64). Setup shows the commands and the line of S13.62 and asks. A no, or no terminal, gives the sequential advisor and a successful setup. *Default:* no option of the command line counts as this yes. `remove` takes the access back.
+8. **Ideas from `kindlingai/tessera`** (MIT) are listed in two columns, for the sequential advisor (#5113) and for the parallel one, and written anew in our engine with the licence note.
 
-| Condition checked at setup and every start | Result when all pass | Result when any fails |
-|---|---|---|
-| Platform is a 2-box DGX Spark (GB10) pair with matching engine build, manifest, drafts and weight precision; direct-cable RDMA (`SERVICE` S13.60–S13.61) meets `>= MIN_PARALLEL_GBIT_S` (`25 Gbit/s` provisional, **OQ8**) and small-message RTT `<= MAX_PARALLEL_RTT_US` (`50 us` provisional, **OQ8**); both boxes pass memory admission including bounded RDMA pinned buffers (`SERVICE` S13.63–S13.64) | Both boxes agree over the TLS control link and load **`parallel`** weight layout | Both boxes agree over the TLS control link, load **`sequential`** (`0–23` / `24–44`) layout over TLS, and record the exact reason in `status` |
+### 20.3 How it is accepted
 
-3. **Privileged setup consent (and graceful fallback on decline):**
-   - Granting the non-root service/advisor account access to RoCE/RDMA character devices (`/dev/infiniband/*`), bounded `LimitMEMLOCK`, and direct QSFP link configuration (`SERVICE` S13.64) modifies host configuration outside `$HOME`.
-   - Before running any `sudo` command for RDMA access, `ragon-admin advisor setup` prints the exact commands/files and `"Direct cable: fast, not encrypted."` (`SERVICE` S13.62) and **asks once for administrator consent** (unless `--yes` was explicitly given). If the user declines (or non-interactive `sudo -n` is unavailable), setup **does not fail**: it skips privileged RDMA configuration, completes setup in **`sequential`** mode over encrypted TLS, and states `"Mode: sequential (direct-cable permissions not enabled)"` in `status`. `ragon-admin advisor remove` removes the RDMA grant cleanly.
-4. **Coordinated layout fallback and benchmark-law acceptance:**
-   - When a cable pull or RDMA fault occurs mid-answer (`SERVICE` S13.65), the running consult fails open, and **both** boxes coordinate over the TLS control channel to transition from the two-box parallel shard layout to the sequential `0–23` / `24–44` layout over TLS so subsequent consults succeed without manual re-setup.
-   - Under §0.4 (owner rulings 2026-12-27 / 2026-12-28), non-identical floating-point reduction order in parallel mode is allowed: measure RDMA bandwidth/RTT, compare prefill (reading) and decode (writing) speeds across prompt sizes against `spark_mode = "sequential"` on the same cabled pair, run the **advisor-on benchmarks** (SWE-bench Verified and Ask set), and present the speed table to the owner (no pre-set tok/s gate before first measurements, **OQ8**). Document supported QSFP/ConnectX ports, direct cable rules, setup and `status` verification in `docs/terminal/advisor.md` and `docs/dev/advisor.md`.
-
-### 20.3 What a user sees, defaults and limits
-
-- **`ragon-admin advisor status` on a Spark pair:** shows `Mode: parallel (direct cable, <Gbit/s>, <us> RTT)` plus `"Direct cable: fast, not encrypted."`, or `Mode: sequential (forced by spark_mode=sequential)` / `Mode: sequential (fallback: <reason>)`.
-- **Defaults and limits:** `spark_mode = "auto"` on a 2-box DGX Spark pair; sequential-only on macOS, Windows, single-node setups and >2 machines (`> 2` boxes out of scope in 0.9.13); start-time capability probe `<= 10 s`; zero root execution for the running stage.
+- Reading and writing speed of parallel against `spark_mode = "sequential"` on the same pair, build and day, as a table for the owner. There is no speed bar until the owner has seen it.
+- Answers may differ. The benchmarks of §0.4 decide, sequential before and parallel after. They are run with `auto` set by hand.
 
 ### 20.4 What happens when a part fails
 
 | Failure | Behaviour |
 |---|---|
-| Administrator declines privileged RDMA setup prompt | Setup changes no privileged RDMA file, finishes in `sequential` mode over TLS, and records reason in `status` |
-| Direct cable absent, routed via switch, or fails `MIN_PARALLEL_GBIT_S` / `MAX_PARALLEL_RTT_US` at start | Pair coordinates over TLS, loads `sequential` mode, and reports measured speed/RTT vs threshold in `status` |
-| Cable pulled or RDMA error mid-consult | Active consult fails open; both boxes coordinate teardown and reload in `sequential` mode over TLS with `"fallback: direct cable lost"` in `status` |
-| One box configured `spark_mode = "sequential"` and peer `"auto"` | Control handshake selects `sequential` for both boxes (lowest common mode) and states which box forced sequential in `status` |
+| No cable, a switch between the boxes, or a slow link | sequential, with what was measured in `status` |
+| The cable is pulled in an answer | §20.2 point 6; `status` says "sequential: the direct cable was lost" |
+| One box does not come back with the sequential half | the pair is not healthy, names that box and takes no question |
+| A Mac, a Windows PC, or more than two boxes | sequential; `--mode` is refused there |
 
 ### 20.5 Numbered tests to write first
 
-*(Complementing `specs/DREAMFERENCE_RAGON_SERVICE.md` §13.8 tests `S13.60`–`S13.65`.)*
+`tests/test_advisor_spark_mode.py`, with stand-in stages, unless said otherwise.
 
-- **ADV20.1.** Automatic mode-selection test verifies `spark_mode = "auto"` selects `parallel` only when both peers are GB10 Sparks and the direct-cable RDMA probe passes goodput, RTT and pinned-buffer memory checks, and selects `sequential` with a named reason when any check fails.
-- **ADV20.2.** Forced-sequential override test verifies `spark_mode = "sequential"` (and `setup --mode sequential`, or a mixed `auto`/`sequential` pair) runs sequential `0–23` / `24–44` execution even when a passing direct RDMA cable is present, reporting `"forced"` in `status`.
-- **ADV20.3.** Start-time capability re-probe test verifies every stage start re-measures RDMA goodput and RTT before loading parallel shards, falls back to `sequential` when link quality regresses below floor, and never runs a probe while an answer is in flight.
-- **ADV20.4.** Privileged-consent & decline test verifies `advisor setup` displays the exact privileged RDMA device/memlock steps and `"Direct cable: fast, not encrypted."` before asking, executes no privileged command on `no`, and completes setup in `sequential` mode over TLS.
-- **ADV20.5.** Coordinated layout-fallback test (extending `SERVICE` S13.65) verifies a simulated cable pull during a `parallel` answer fails the in-flight consult cleanly and transitions **both** halves together into sequential `0–23` / `24–44` serving over TLS so the next consult succeeds automatically.
-- **ADV20.6.** Platform-scope guard test verifies macOS, Windows and 3-stage layouts keep sequential execution and report that parallel RDMA mode is DGX Spark pair only.
-- **ADV20.7.** Cabled Spark pair run & benchmark comparison (`runs/5117.sh`) proves parallel consults end-to-end through `ragon advise`, records RDMA bandwidth/RTT and reading/writing speed tables against `spark_mode = "sequential"` on the same pair, proves live cable-pull recovery, and records the advisor-on benchmark result (`RUN-RESULT issue=5117`).
+- **ADV20.1.** `auto` takes parallel when every condition of §20.2 point 4 holds, with the link exactly at the limits; each condition broken alone, on both boxes and on one only, gives sequential and its own reason.
+- **ADV20.2.** `sequential` in the settings, by `--mode`, and on one box only, each with a good cable: both boxes run the sequential halves, also after a restart and after setup has run again.
+- **ADV20.3.** Every start measures again; a link that has become slow gives sequential; a measurement without an end counts as slow after 10 s; none is begun while a question is answered.
+- **ADV20.4.** Setup shows commands and line before it asks. After a no, and without a terminal, no root command ran and the pair answers over TLS.
+- **ADV20.5.** The cable is lost in an answer: that question fails, the next is answered by the sequential halves. While one box is still loading, and when it fails to load, no question reaches either box. With another build, other weights or a damaged sequential file on one box, the pair refuses and does not fall back.
+- **ADV20.6.** On a Mac, on Windows and with three stages, the real choice gives sequential and `--mode` is refused.
+- **ADV20.7.** `runs/5117.sh`, on the cabled pair: before the pull, both stages report the parallel layout and the RDMA byte counters of both cards have grown during the answer; then the cable is pulled by a person or its port is taken down, and the next question is answered sequentially. It writes link figures and the speed table. Prompt sizes and repeats stand in the script before its first run.
+
+**Open points**
+
+| Point | Who | What it blocks |
+|---|---|---|
+| The two limits of the link. Provisional: 25 Gbit/s and 50 µs | engine lead, from parallel against sequential on the cabled pair | the constants, not the tests: these read them |
+| Form and size of the parallel part on disk; memory with locked buffers | engine lead | setup's download and the admission |
+| Benchmark slice and normal spread (as in §13) | engine lead; the cost goes to the owner | `auto` as the released default |
+| The speed bar | the owner, after the table | nothing before that |
 
 ---
 
 ## 21. Open owner questions for 0.9.13 (written with defaults above)
 
-Each section above is written so engineering and testing can proceed immediately with the stated default; the owner may confirm or override any row.
+Work goes on with the defaults; the owner may change any of them. Points that need a measurement and no word of the owner stand in the sections.
 
-| ID | Issue & section | Question for the owner | Default written into this spec |
+| ID | Section | Question | Default |
 |---|---|---|---|
-| **OQ1** | `#248`, `#75` (§13.2) | Once the 200-pair Spark run finishes, is passing the 200-pair easy-question comparison enough by itself to flip `[features] advisor_effort_rule = true` by default in 0.9.13, or must an advisor-on benchmark slice also confirm no benchmark drop under §0.4? | **Keep `advisor_effort_rule = false` and `advisor_short_context = false` by default** until the 200-pair comparison shows no loss **and** an advisor-on benchmark check (or explicit owner ruling on the 200-pair + truncation report) confirms benchmarks are unaffected. |
-| **OQ2** | `#92` (§15.2) | Which three of the four 64 GB M5 Pro Mac minis are assigned to the three-Mac advisor runs, and should cabling stay a 2-cable Thunderbolt chain or add a 3rd cable for a ring? | **Three designated 64 GB Mac minis in a 2-cable Thunderbolt chain** (`stage 0 <-> stage 1 <-> stage 2`, relayed reply `2 -> 1 -> 0` over macOS's standard TCP/TLS bridge, night runs while shared), leaving the fourth Mac mini in the regular Mac node lanes. |
-| **OQ3** | `#92` (§15.2) | On stage 0 of the 64 GB Mac chain, keep the `26.8 GiB` NVFP4 n-gram table in an unwired local NVMe file read through bounded (`<= 2 GiB`) mapped windows (`39 GiB` peak), or require a smaller/resident table variant? | **Unwired local NVMe file with `<= 2 GiB` bounded mapped gather windows** on stage 0, keeping stage 0 under `39 GiB` peak with `>= 16 GiB` free host memory below macOS's `48 GiB` wired limit. |
-| **OQ4** | `#94`, `#209` (§17.2, §18.2) | Because pure I8 conversion (`84.83 GiB` front) exceeds the `84 GiB` usable GPU ceiling on 128 GB Windows AMD (`96 GiB` dedicated minus `12 GiB` reserve), confirm block-scaled 4-bit (NVFP4) storage for `self_attn.*.weight` and `mlp.shared_experts.*.weight` alongside I8 for the other converted matrices (`83.67 / 83.15 GiB`), gated by `#209`? | **Permitted in `ragon-advisor-nvfp4-i8-v2`** (matching `WindowsPairStorage` today), kept **opt-in** until the exact pack digest passes both the 120-answer gate and the 600-question paired quality night (`#209`). |
-| **OQ5** | `#5124` (§19.2) | May `ragon-admin host setup --advisor-memory` offer lowering a dedicated Spark advisor box's kernel reserve (`vm.min_free_kbytes` `1,048,576 -> 262,144`, `vm.watermark_scale_factor` `200 -> 50`, freeing `~4–6 GiB` while keeping `earlyoom` and PSI watchdog on)? | **Not offered in `host setup` until the owner explicitly approves the smaller host-safety margin** after headless display-carveout reclaim is tried first and a 4-hour soak receipt is presented. |
-| **OQ6** | `#5124` (§19.2) | May GPU DMA / IOMMU isolation be switched off on one fleet DGX Spark for a 1-hour trial boot of `mem=40G` outside-the-kernel weights, and is DMA-isolation-off acceptable for a shipped product feature? | **Never disable GPU DMA / IOMMU isolation in the shipped product**; run the 1-hour single-box trial boot only if the owner re-confirms a window after display-carveout and watermark findings are read. |
-| **OQ7** | `#5117` (§20.2) | Confirm `[advisor] spark_mode = "auto" | "sequential"` (and `ragon-admin advisor setup --mode {auto,sequential}`) as the setting that selects automatic parallel-on-RDMA vs forced sequential on a DGX Spark pair? | **`[advisor] spark_mode` (`"auto"` default, `"sequential"` override)** plus `ragon-admin advisor setup --mode {auto,sequential}`, persisted in `state.json`. |
-| **OQ8** | `#5117` (§20.2) | What RDMA capability floor makes `spark_mode = "auto"` pick `parallel` over `sequential`, and what end-to-end speed gain bar applies to `#5117`? | **No pre-set end-to-end speed bar** (owner sets the speed bar after reading the parallel-vs-sequential reading/writing table and advisor-on benchmarks); provisional auto-selection floors `MIN_PARALLEL_GBIT_S = 25` and `MAX_PARALLEL_RTT_US = 50`, calibrated in step E11 / `#5117` so `auto` picks `parallel` only when collective latency beats sequential hand-over. |
+| **OQ1** | §13 | none left: the ruling of 2026-12-28 answers it | both switches off until the kit's verdict and the benchmarks before and after are there |
+| **OQ2** | §15 | Which three of the four minis, and two cables or three? | the three that ran on 2026-12-28; two cables; nights while they are shared |
+| **OQ3** | §15 | May the n-gram table stay in a file on the disk of the first Mac? | yes, with small mapped windows; the peak is measured on the pinned revision |
+| **OQ4** | §17, §18 | May some matrices be held in 4 bits? | yes, as pinned today. It becomes the default pack only by the rule of #209 and stays experimental after it |
+| **OQ5** | §19 | May an advisor box keep a smaller kernel reserve? | no, until the owner has read a long run |
+| **OQ6** | §19 | When is the one allowed trial boot with DMA isolation off? | only in an hour that the owner is told of and agrees to; never in the product |
+| **OQ7** | §20 | Names: `[advisor] spark_mode` and `advisor setup --mode` | as written |
+| **OQ8** | §20 | The speed bar of the parallel advisor | none until the first table |
+| **OQ9** | §14 | `experimental on` where another settings file is in force | refuse and name that file |
+| **OQ10** | §16 | How long may `ragon node pair` wait with nobody there? | 60 s |
+| **OQ11** | §18 | How the product knows that the pack has passed | a receipt in the package, bound to pack and program |
+| **OQ12** | §20 | Does an option such as `--yes` count as consent to the root step? | no; setup asks a person, or stays sequential |
+| **OQ13** | §20 | Is parallel the released default before its benchmarks are there? | no: `sequential` is, and `auto` can be chosen |
+| **OQ14** | §13 | May the pairs of the first night count beside those of the extension? | yes, as the extension's own reviewed rule says |
