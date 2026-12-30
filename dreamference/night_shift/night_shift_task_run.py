@@ -309,26 +309,26 @@ class NightShiftTaskRun:
         outcome = self._exec(prompt, resume=bool(self.session))
         if outcome == INTERRUPTED:
             return self._interrupted()
-        if outcome == ERRORED and not self._has_changes():
-            return self._cleanup_and_finish(
-                "failed",
-                last_message=self._last_message() or "ragon exec exited with an error; see the log",
-            )
-
         while (
-            not self._has_changes()
+            outcome != ERRORED
+            and not self._has_changes()
             and self.nudges_used < self.settings.nudges
             and self.announces_work(self._last_message())
         ):
             if self._cancelled():
                 return self._cleanup_and_finish("cancelled")
             self.nudges_used += 1
-            if self._exec(NUDGE, resume=True) == INTERRUPTED:
+            outcome = self._exec(NUDGE, resume=True)
+            if outcome == INTERRUPTED:
                 return self._interrupted()
 
         if self._cancelled():
             return self._cleanup_and_finish("cancelled")
         if not self._has_changes():
+            if outcome == ERRORED:
+                return self._cleanup_and_finish(
+                    "failed", last_message="ragon exec exited with an error; see the log"
+                )
             status = "stalled" if self.announces_work(self._last_message()) else "no-change"
             return self._cleanup_and_finish(status, last_message=self._last_message())
 
@@ -346,7 +346,17 @@ class NightShiftTaskRun:
             return self._cleanup_and_finish("cancelled")
         if test_result and test_result.get("timed_out") == WINDOW_CLOSED:
             return self._interrupted()
+        if outcome == ERRORED:
+            result = self._result(test_command, test_source, test_result)
+            return self._exec_failed(result)
         return self._commit(test_command, test_source, test_result)
+
+    def _exec_failed(self, result: dict[str, Any]) -> str:
+        """Keep partial edits for inspection without admitting the run as a candidate."""
+        result.update(branch=self.branch, worktree=str(self.worktree), log=str(self.log_path))
+        if self.attempt is not None:
+            result.update(self._staged_change())
+        return self._finish("failed", note="ragon exec exited with an error; see the log", result=result)
 
     # -- steps -------------------------------------------------------------------------------
 

@@ -1469,7 +1469,6 @@ def test_an_exec_error_with_no_change_is_failed(setup, monkeypatch):
     assert record["result"]["last_message"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6077: an errored exec is reported as done")
 @pytest.mark.parametrize("test", [None, "test -f hello.txt"])
 def test_exec_error_after_writing_keeps_edits_without_reporting_done(setup, monkeypatch, test):
     status, record, run = run_task(setup, monkeypatch, "change_then_error", test=test)
@@ -1479,7 +1478,6 @@ def test_exec_error_after_writing_keeps_edits_without_reporting_done(setup, monk
     assert (run.worktree / "hello.txt").read_text() == "hi\n"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6077: an errored exec is ranked as a candidate")
 def test_best_of_preserves_failed_exec_edits_without_ranking_them(setup, monkeypatch):
     from dreamference.night_shift.night_shift_best_of_n import NightShiftBestOfN
 
