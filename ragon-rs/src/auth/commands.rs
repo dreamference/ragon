@@ -1170,6 +1170,12 @@ async fn logout_all(primary: &Primary, io: &mut Io<'_>) -> anyhow::Result<i32> {
     Ok(0)
 }
 
+/// A logout ends the sign-in it found; one that another program made meanwhile stays.
+fn signed_in_meanwhile(io: &mut Io<'_>) -> anyhow::Result<Outcome> {
+    writeln!(io.out, "Another sign-in was made meanwhile and is still there. To end it too, run ragon logout again.")?;
+    Ok(Outcome::done(1))
+}
+
 /// Runs a whole `login`/`logout`/`sessions` command: parse, connect, run.
 ///
 /// `which` is `"login"`, `"logout"` or `"sessions"`; `args` follow it.
@@ -1190,17 +1196,22 @@ pub async fn run(which: &str, args: &[String], gate: &str, codex_home: &Path, io
         if let Some(record) = store::primary(codex_home)? {
             // The primary ends the session too when it answers; signing out here never waits on it.
             let session = login::session_to_end(gate, codex_home, &record).await;
-            store::sign_out(codex_home, &record)?;
+            let removed = store::sign_out(codex_home, &record)?;
             let ended = match session {
                 Some(request) => request.send().await.is_ok_and(|answer| answer.status().is_success()),
                 None => record.kind != Some(store::Kind::Account),
             };
+            if !removed && store::primary(codex_home)?.is_some() {
+                return signed_in_meanwhile(io);
+            }
             writeln!(io.out, "Signed out.")?;
             if !ended {
                 writeln!(io.out, "{}", strings::fmt(Key::FormerSessionStays, &[&record.primary_name]))?;
             }
         } else {
-            store::sign_out_unbound(codex_home)?;
+            if !store::sign_out_unbound(codex_home)? && store::primary(codex_home)?.is_some() {
+                return signed_in_meanwhile(io);
+            }
             writeln!(io.out, "Signed out.")?;
         }
         return Ok(Outcome::done(0));

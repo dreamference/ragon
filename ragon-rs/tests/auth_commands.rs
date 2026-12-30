@@ -1346,7 +1346,6 @@ async fn a_sign_out_ends_the_session_at_its_primary_or_says_that_it_stays() {
 }
 
 #[test]
-#[ignore = "bug #5495"]
 async fn logout_reports_a_concurrent_sign_in_instead_of_success() {
     let (stub, home) = (stub(&[]), tempdir("logout-meanwhile"));
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
