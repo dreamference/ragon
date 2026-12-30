@@ -16,7 +16,7 @@ import { applyTask, reportBlock, taskNote } from "./night";
 const REPO = path.resolve(__dirname, "..", "..", "..");
 const PYTHON = process.env.RAGON_REAL_PYTHON?.trim() || "python3";
 
-it.runIf(process.platform === "linux").fails("Run now reports the runner lock refusal (bug #5634)", async () => {
+it.runIf(process.platform === "linux")("Run now reports the runner lock refusal (bug #5634)", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-startup-"));
   const night = path.join(home, ".ragon", "night");
   const runner = [
