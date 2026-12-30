@@ -3058,6 +3058,100 @@ fn a_failed_attempt_is_followed_by_the_next_until_one_succeeds() {
     assert_eq!(fx.store.load_run(&auto.id, "run-1").unwrap().attempts, 2);
 }
 
+/// Observes the store when the owned transport is torn down.
+struct ObserveClose {
+    transport: ChannelTransport,
+    store: AutomationStore,
+    automation_id: String,
+    states: Arc<Mutex<Vec<RunState>>>,
+}
+
+impl Transport for ObserveClose {
+    fn send(&mut self, msg: &Value) -> std::io::Result<()> {
+        self.transport.send(msg)
+    }
+
+    fn recv(&mut self, timeout: Duration) -> Recv {
+        self.transport.recv(timeout)
+    }
+}
+
+impl Drop for ObserveClose {
+    fn drop(&mut self) {
+        let state = self.store.load_run(&self.automation_id, "run-1").unwrap().state;
+        self.states.lock().unwrap().push(state);
+    }
+}
+
+fn observed_attempts(fx: &Fixture, auto: &LoadedAutomation, stubs: Vec<Stub>) -> (RunState, Vec<RunState>) {
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let input = RunInput {
+        store: &fx.store,
+        automation: auto,
+        run_id: "run-1".to_owned(),
+        scheduled_at_ms: 1_799_999_000_000,
+        project: fx.project.clone(),
+        machine: None,
+        limits: Limits::new(None, None),
+        deadline_override: None,
+    };
+    let mut stubs = stubs.into_iter();
+    let host = FakeHost { airgapped: false, desk_work: false, no_browser: false };
+    let result = run_attempts(&input, &host, |_, _, _| {
+        let stub = stubs.next().unwrap();
+        Ok(Client::new(ObserveClose {
+            transport: spawn_stub(stub).0,
+            store: fx.store.clone(),
+            automation_id: auto.id.clone(),
+            states: states.clone(),
+        }))
+    });
+    let observed = states.lock().unwrap().clone();
+    assert_eq!(fx.store.load_run(&auto.id, "run-1").unwrap().state, result.state);
+    (result.state, observed)
+}
+
+#[test]
+fn setup_skip_closes_owned_transport_before_terminal_record() {
+    let fx = fixture();
+    let auto = with_best_of(&fx, None);
+    let mut stub = Stub::new(Turn::Fail);
+    stub.requirements = json!({"featureRequirements": {"in_app_local_automation": false}});
+    assert_eq!(observed_attempts(&fx, &auto, vec![stub]), (RunState::Skipped, vec![RunState::Starting]));
+    fx.store.remove_to_trash(&auto.id, 1_800_000_000_001).unwrap();
+}
+
+#[test]
+fn failed_attempt_keeps_record_active_until_next_attempt() {
+    struct ObserveStart<'a> {
+        fixture: &'a Fixture,
+        id: &'a str,
+        states: Mutex<Vec<RunState>>,
+    }
+
+    impl Host for ObserveStart<'_> {
+        fn airgapped_on(&self, _: &Path) -> bool { false }
+        fn airgapped_in_thread(&self, _: &str, _: &Path) -> bool { false }
+        fn desk_work_enabled(&self, _: &Path) -> bool { false }
+        fn now_ms(&self) -> i64 {
+            if let Ok(record) = self.fixture.store.load_run(self.id, "run-1") {
+                self.states.lock().unwrap().push(record.state);
+            }
+            1_800_000_000_000
+        }
+    }
+
+    let fx = fixture();
+    let auto = with_best_of(&fx, Some(2));
+    let host = ObserveStart { fixture: &fx, id: &auto.id, states: Mutex::new(Vec::new()) };
+    let turns = vec![Turn::Fail, Turn::Complete { text: "done", touch: false }];
+    let (rec, connects) = go_attempts_with_host(&fx, &auto, turns, &host, None);
+    assert_eq!((rec.state, connects), (RunState::Done, 2));
+    let observed = host.states.into_inner().unwrap();
+    assert!(observed.contains(&RunState::Running), "{observed:?}");
+    assert!(!observed.contains(&RunState::Failed), "{observed:?}");
+}
+
 /// A disk that takes no result at the end of the first attempt and is well again at the next one.
 struct FullForOneResult {
     block: BlockRecord,

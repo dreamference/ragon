@@ -3139,9 +3139,14 @@ fn deletion_before_admission_prevents_launch() {
         rig.store.clone(), "box-a", Arc::new(Control::default()), Arc::new(|| {}), Arc::new(|| false),
     );
     rig.machine.before_admission = Some(Box::new(move || assert_eq!(delete_watch(&api), 200)));
+    create(&rig.store, "sibling", AutomationKind::Cron, HOURLY, T0, None);
     rig.control.request_run("watch", "losing-run");
-    let _ = rig.scheduler.tick(&mut rig.machine, &rig.control, T0 + MIN);
-    assert_eq!(rig.machine.asked, ["losing-run"]);
-    assert!(rig.machine.started.is_empty());
+    rig.control.request_run("sibling", "sibling-run");
+    let report = rig.scheduler.tick(&mut rig.machine, &rig.control, T0 + MIN).unwrap();
+    assert_eq!(rig.machine.asked, ["losing-run", "sibling-run"]);
+    assert_eq!(rig.machine.left, ["losing-run"]);
+    assert_eq!(rig.machine.started, ["sibling-run"]);
+    assert_eq!(report.started, ["sibling-run"]);
+    assert_eq!(rig.store.load_scheduler_state().unwrap().last_tick_ms, Some(T0 + MIN));
     assert!(!rig.store.sidecar_dir("watch").exists());
 }

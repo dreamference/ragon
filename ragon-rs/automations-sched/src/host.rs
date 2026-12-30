@@ -2271,6 +2271,50 @@ mod tests {
 
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn dead_non_night_runner_allows_deletion() {
+        use ragon_automations::{AutomationCreate, AutomationKind, AutomationStatus};
+
+        let temp = tempfile::tempdir().unwrap();
+        let store = AutomationStore::new(temp.path());
+        let mut machine = HostMachine::new(temp.path(), temp.path());
+        for (index, state) in [RunState::Starting, RunState::Running, RunState::NeedsApproval].into_iter().enumerate() {
+            let id = format!("fixture-{index}");
+            let file = AutomationFile::new(AutomationCreate {
+                id: Some(id.clone()),
+                kind: AutomationKind::Cron,
+                name: id.clone(),
+                prompt: "Fixture".into(),
+                status: AutomationStatus::Active,
+                rrule: "RRULE:FREQ=HOURLY;INTERVAL=1".into(),
+                cwds: vec![temp.path().display().to_string()],
+                target_thread_id: None,
+                model: None,
+                reasoning_effort: None,
+                destination: None,
+                extra: Default::default(),
+            }, 1).unwrap();
+            store.create(&file, None).unwrap();
+            let mut record = RunRecord::starting("run-1", &id, 1, 1, None);
+            record.state = state;
+            store.save_run(&record).unwrap();
+            let mut child = std::process::Command::new("sh").args(["-c", "exit 1"]).spawn().unwrap();
+            child.wait().unwrap();
+            machine.children.push(Child_ {
+                run_id: record.run_id,
+                automation_id: id.clone(),
+                thread_id: None,
+                night: false,
+                child: child.into(),
+            });
+            machine.reap();
+            assert!(machine.children.is_empty());
+            assert_eq!(store.load_run(&id, "run-1").unwrap().state, RunState::Failed);
+            store.remove_to_trash(&id, 2).unwrap();
+        }
+    }
+
     /// A home that holds the plain sign-in of `acct-alice` at `primary-one` and the record that binds it.
     fn signed_in_home(home: &Path) {
         let binding = serde_json::json!({
