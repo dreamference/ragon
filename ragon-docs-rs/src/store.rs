@@ -325,8 +325,9 @@ pub fn replace_chunks(
 /// Marks for reading again the documents of each kind whose extractor's recorded version differs
 /// from `current` (`extract::extractor_versions`), failed ones included, then records `current`.
 /// A database with no record, or no entry for a kind, takes the current versions as its own: an
-/// older ragon-docs wrote it, and its text is not read again for that (§7.5). Returns how many
-/// documents were marked.
+/// older ragon-docs wrote it, and its text is not read again for that (§7.5). In each of these cases
+/// the kind's files that were skipped as binary lose their recorded time, so that the next scan
+/// sniffs them again: a newer version may read them (#5834). Returns how many documents were marked.
 pub fn mark_stale_extractors(
     conn: &Connection,
     current: &std::collections::BTreeMap<String, String>,
@@ -334,9 +335,11 @@ pub fn mark_stale_extractors(
     let recorded: Option<std::collections::BTreeMap<String, String>> =
         get_meta(conn, "extractors")?.and_then(|v| serde_json::from_str(&v).ok());
     let mut marked = 0;
-    if let Some(recorded) = recorded {
-        for (kind, version) in current {
-            if recorded.get(kind).is_some_and(|old| old != version) {
+    for (kind, version) in current {
+        let old = recorded.as_ref().and_then(|recorded| recorded.get(kind));
+        if old != Some(version) {
+            conn.execute("UPDATE documents SET mtime_ns = -1 WHERE kind = ? AND status LIKE 'skipped: binary%'", [kind])?;
+            if old.is_some() {
                 marked += conn.execute("UPDATE documents SET status = 'pending' WHERE kind = ? AND (status = 'ok' OR status LIKE 'failed%')", [kind])?;
             }
         }
