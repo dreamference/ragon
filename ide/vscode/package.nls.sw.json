@@ -7,5 +7,7 @@
   "ragon.openNativeDiff": "Ragon: Fungua diff ya kihariri",
   "ragon.undoTurnChanges": "Ragon: Tendua mabadiliko ya zamu",
   "ragon.acceptDiff": "Kubali",
-  "ragon.declineDiff": "Kataa"
+  "ragon.declineDiff": "Kataa",
+  "ragon.addFileToThread": "Ongeza faili kwenye mazungumzo",
+  "ragon.addSelection": "Ongeza sehemu iliyochaguliwa"
 }

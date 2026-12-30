@@ -7,5 +7,7 @@
   "ragon.openNativeDiff": "Ragon: ネイティブ差分を開く",
   "ragon.undoTurnChanges": "Ragon: このやり取りの変更を元に戻す",
   "ragon.acceptDiff": "承諾",
-  "ragon.declineDiff": "拒否"
+  "ragon.declineDiff": "拒否",
+  "ragon.addFileToThread": "スレッドにファイルを追加",
+  "ragon.addSelection": "選択範囲を追加"
 }

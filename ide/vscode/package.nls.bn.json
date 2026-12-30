@@ -7,5 +7,7 @@
   "ragon.openNativeDiff": "Ragon: নেটিভ ডিফ খুলুন",
   "ragon.undoTurnChanges": "Ragon: পর্বের পরিবর্তন ফিরিয়ে নিন",
   "ragon.acceptDiff": "গ্রহণ করুন",
-  "ragon.declineDiff": "প্রত্যাখ্যান করুন"
+  "ragon.declineDiff": "প্রত্যাখ্যান করুন",
+  "ragon.addFileToThread": "থ্রেডে ফাইল যোগ করুন",
+  "ragon.addSelection": "নির্বাচিত অংশ যোগ করুন"
 }

@@ -88,7 +88,8 @@ test("the manifest declares the view and the command that activation registers",
   const views = Object.values(manifest.contributes.views).flat() as { id: string; type: string }[];
   expect(views).toEqual([expect.objectContaining({ id: VIEW_ID, type: "webview" })]);
   expect(manifest.contributes.commands.map((c: { command: string }) => c.command)).toEqual([
-    OPEN_TAB_COMMAND, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND, ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND,
+    OPEN_TAB_COMMAND, "ragon.addFileToThread", "ragon.addSelection",
+    OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND, ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND,
   ]);
   expect(manifest.contributes.menus.commandPalette).toEqual([
     { command: OPEN_DIFF_COMMAND, when: "ragon.nativeDiffs" },
@@ -108,8 +109,8 @@ test("the manifest declares the view and the command that activation registers",
 test("activation registers the panel view and the editor-tab command", () => {
   activate(context, { env: {} });
   expect(registered.views.map((v) => v.id)).toEqual([VIEW_ID]);
-  expect([...registered.commands.keys()]).toEqual([OPEN_TAB_COMMAND]);
-  expect(subscriptions).toHaveLength(2);
+  expect([...registered.commands.keys()]).toEqual(["ragon.addFileToThread", "ragon.addSelection", OPEN_TAB_COMMAND]);
+  expect(subscriptions).toHaveLength(4);
   expect(() => deactivate()).not.toThrow();
 });
 
@@ -392,8 +393,7 @@ function openSidebarView(): FakeWebviewView {
   return view;
 }
 
-// bug #5553: the panel currently drops editor context and has no commands for explicit attachments.
-test.fails("the panel shows and attaches only selected editor context", async () => {
+test("the panel shows and attaches only selected editor context", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-editor-context-"));
   const file = Uri.file(path.join(root, "example.txt"));
   const selection = { start: { line: 0, character: 0 }, end: { line: 0, character: 7 } };
@@ -413,7 +413,7 @@ test.fails("the panel shows and attaches only selected editor context", async ()
   };
 
   const { bridge } = connectPreload(openSidebarView().webview);
-  const request = (extra = {}) => bridge.sendMessageFromView({ type: "work/editor-context", ...extra });
+  const request = (extra = {}) => bridge.sendMessageFromView({ type: "work/editor-context", cwd: root, ...extra });
   expect(await request()).toMatchObject({ activeFile: "example.txt", selectionLines: 1, openTabs: 0 });
   for (const command of ["ragon.addFileToThread", "ragon.addSelection"]) {
     expect(manifest.contributes.commands).toContainEqual(expect.objectContaining({ command }));

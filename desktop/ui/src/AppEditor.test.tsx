@@ -173,8 +173,7 @@ esac
 });
 
 
-// bug #5553: the real composer has no toggle and always sends plain text.
-it.fails("the editor composer includes the visible context until it is turned off", async () => {
+it("the editor composer includes the visible context until it is turned off", async () => {
   contextFixture = true;
   await act(async () => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://editor-context" } })));
   const chip = () => host.querySelector<HTMLButtonElement>('.composer button[aria-label="Editor context"]');

@@ -502,6 +502,9 @@
   "work/browser-status": {
    "ide": "none"
   },
+  "work/editor-context": {
+   "ide": "real"
+  },
   "work/send": {
    "ide": "real"
   },

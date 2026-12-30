@@ -60,6 +60,16 @@
         "title": "%ragon.openInTab%"
       },
       {
+        "command": "ragon.addFileToThread",
+        "title": "%ragon.addFileToThread%",
+        "category": "Ragon"
+      },
+      {
+        "command": "ragon.addSelection",
+        "title": "%ragon.addSelection%",
+        "category": "Ragon"
+      },
+      {
         "command": "ragon.openNativeDiff",
         "title": "%ragon.openNativeDiff%"
       },

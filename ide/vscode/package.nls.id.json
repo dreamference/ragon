@@ -7,5 +7,7 @@
   "ragon.openNativeDiff": "Ragon: Buka diff bawaan",
   "ragon.undoTurnChanges": "Ragon: Batalkan perubahan giliran",
   "ragon.acceptDiff": "Terima",
-  "ragon.declineDiff": "Tolak"
+  "ragon.declineDiff": "Tolak",
+  "ragon.addFileToThread": "Tambahkan file ke utas",
+  "ragon.addSelection": "Tambahkan pilihan"
 }

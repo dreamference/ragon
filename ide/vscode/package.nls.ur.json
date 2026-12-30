@@ -7,5 +7,7 @@
   "ragon.openNativeDiff": "Ragon: نیٹو موازنہ کھولیں",
   "ragon.undoTurnChanges": "Ragon: اس باری کی تبدیلیاں واپس لیں",
   "ragon.acceptDiff": "قبول کریں",
-  "ragon.declineDiff": "مسترد کریں"
+  "ragon.declineDiff": "مسترد کریں",
+  "ragon.addFileToThread": "تھریڈ میں فائل شامل کریں",
+  "ragon.addSelection": "منتخب حصہ شامل کریں"
 }

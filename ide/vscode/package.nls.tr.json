@@ -7,5 +7,7 @@
   "ragon.openNativeDiff": "Ragon: Yerleşik diff'i aç",
   "ragon.undoTurnChanges": "Ragon: Turun değişikliklerini geri al",
   "ragon.acceptDiff": "Kabul et",
-  "ragon.declineDiff": "Reddet"
+  "ragon.declineDiff": "Reddet",
+  "ragon.addFileToThread": "Sohbete dosya ekle",
+  "ragon.addSelection": "Seçimi ekle"
 }

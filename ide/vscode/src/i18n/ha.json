@@ -53,5 +53,7 @@
   "dirtyLanded": "Ragon ya canza {files} a faifai. Gyare-gyarenka da ba a ajiye ba suna nan a edita; idan ka ajiye su, za su maye gurbin wannan canjin.",
   "dirtyCompare": "Kwatanta",
   "dirtyCompareTitle": "{file} (a faifai ↔ gyare-gyarenka da ba a ajiye ba)",
-  "requirementsUnread": "Ragon bai iya karanta {file} ba, don haka abin da zai iya taƙaitawa a kashe yake: {why}"
+  "requirementsUnread": "Ragon bai iya karanta {file} ba, don haka abin da zai iya taƙaitawa a kashe yake: {why}",
+  "addFileToThreadTitle": "Ƙara fayil zuwa tattaunawa",
+  "addSelectionTitle": "Ƙara zaɓaɓɓen rubutu"
 }
