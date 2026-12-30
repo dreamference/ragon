@@ -3,6 +3,7 @@
 import base64
 import http.client
 import json
+import socket
 import struct
 import threading
 
@@ -166,6 +167,73 @@ def test_the_work_ends_when_the_caller_has_hung_up(served):
     served.embedder.hold.set()
     assert ask(served, {"input": "b b"})[0] == 200
     assert len(served.embedder.asked) < 50
+
+
+def test_embedding_caller_check_accepts_high_descriptor():
+    fcntl = pytest.importorskip("fcntl")
+    resource = pytest.importorskip("resource")
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard <= 1024:
+        pytest.skip("the hard descriptor limit does not permit a socket above 1023")
+    raise_soft_limit = soft != resource.RLIM_INFINITY and soft <= 1024
+    if raise_soft_limit:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (1025, hard))
+    try:
+        service = EmbeddingService(Words())
+        caller, peer = socket.socketpair()
+        with caller, peer:
+            descriptor = fcntl.fcntl(caller, fcntl.F_DUPFD, 1024)
+            with socket.socket(fileno=descriptor) as high:
+                assert service.answer({"input": "live"}, high)["usage"]["total_tokens"] == 1
+                peer.close()
+                assert service.gone(high)
+    finally:
+        if raise_soft_limit:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+def test_cancelled_embedding_waiter_leaves_slot_for_live_request(served, monkeypatch):
+    from dreamference.chat.embedding.embedding_handler import EmbeddingHandler
+
+    entered = threading.Event()
+    departed = threading.Event()
+    parsed = threading.Event()
+    post = EmbeddingHandler.do_POST
+    body = EmbeddingHandler.asked
+
+    def observe_post(handler):
+        if handler.headers.get("X-Test-Waiter") is None:
+            return post(handler)
+        entered.set()
+        try:
+            return post(handler)
+        finally:
+            departed.set()
+
+    def observe_body(handler):
+        if handler.headers.get("X-Test-Waiter") is not None:
+            parsed.set()
+        return body(handler)
+
+    monkeypatch.setattr(EmbeddingHandler, "do_POST", observe_post)
+    monkeypatch.setattr(EmbeddingHandler, "asked", observe_body)
+    monkeypatch.setattr(module, "WAIT_SECONDS", 10)
+    for _ in range(module.MAX_REQUESTS):
+        assert served.places.acquire(blocking=False)
+    try:
+        with socket.create_connection(("127.0.0.1", served.port), timeout=5) as caller:
+            caller.sendall(
+                b"POST /v1/embeddings HTTP/1.1\r\n"
+                b"Host: localhost\r\nContent-Length: 16\r\nX-Test-Waiter: closed\r\n\r\n"
+            )
+            if not entered.wait(5):
+                pytest.fail("the request did not reach the handler", pytrace=False)
+        assert departed.wait(2), "the disconnected caller is still waiting for a worker slot"
+    finally:
+        for _ in range(module.MAX_REQUESTS):
+            served.places.release()
+    assert not parsed.is_set()
+    assert ask(served, {"input": "live"})[0] == 200
 
 
 def test_health_says_that_the_model_is_loaded(served):

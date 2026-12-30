@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from http.server import BaseHTTPRequestHandler
 from typing import TYPE_CHECKING, Any
 
@@ -50,10 +51,11 @@ class EmbeddingHandler(BaseHTTPRequestHandler):
         if self.path != limits.ROUTE:
             self.refuse(limits.NOT_FOUND, "There is no such route here.")
             return
-        if not self.service.places.acquire(timeout=limits.WAIT_SECONDS):
-            self.refuse(limits.BUSY, "The embedding service is busy. Try again shortly.")
+        if not self.wait_for_place():
             return
         try:
+            if self.service.gone(self.connection):
+                raise CallerGoneError
             self.say(limits.OK, self.service.answer(self.asked(), self.connection))
         except RequestError as error:
             self.refuse(error.status, str(error))
@@ -64,6 +66,21 @@ class EmbeddingHandler(BaseHTTPRequestHandler):
             self.refuse(limits.FAILED, "The embedding model failed on this request.")
         finally:
             self.service.places.release()
+
+    def wait_for_place(self) -> bool:
+        """Wait for a slot up to the request deadline while the caller remains connected."""
+        deadline = time.monotonic() + limits.WAIT_SECONDS
+        while not self.service.gone(self.connection):
+            remaining = max(0.0, deadline - time.monotonic())
+            if self.service.places.acquire(timeout=min(remaining, 0.1)):
+                return True
+            if time.monotonic() >= deadline:
+                if self.service.gone(self.connection):
+                    break
+                self.refuse(limits.BUSY, "The embedding service is busy. Try again shortly.")
+                return False
+        self.close_connection = True
+        return False
 
     def asked(self) -> object:
         """The decoded body."""

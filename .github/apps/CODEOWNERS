@@ -2440,3 +2440,6 @@
 /desktop/ui/src/ime.ts                              @dreamference/desktop
 /runs/5748.sh                                      @dreamference/desktop
 /runs/5766.sh                                      @dreamference/desktop
+/runs/5768.sh @dreamference/nodes
+/runs/5772.sh @dreamference/nodes
+/runs/5773.sh @dreamference/nodes
