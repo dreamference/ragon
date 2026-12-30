@@ -245,6 +245,62 @@ mod tests {
     /// is the process's.
     static BIN_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #5630"]
+    fn custom_release_install_finds_index_siblings() {
+        use std::{fs, os::unix::fs::symlink, process::Command};
+
+        if let Some(expected) = std::env::var_os("RAGON_TEST_INDEX_LOCATION") {
+            let expected = PathBuf::from(expected);
+            assert_eq!(binary(), Some(expected.join("ragon-code")));
+            if cfg!(target_os = "linux") {
+                assert_eq!(crate::docs_index::binary(), Some(expected.join("ragon-docs")));
+            }
+            return;
+        }
+
+        let exe = std::env::current_exe().unwrap();
+        let fixture = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        // The re-executed test must stay under the isolated case's home.
+        let child_home = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
+        let home = child_home.path();
+        let fallback = home.join(".local/share/dreamference/ragon/bin");
+        let install = root.join("custom");
+        let links = root.join("links");
+        let overrides = root.join("overrides");
+        for dir in [&fallback, &install, &links, &overrides] {
+            fs::create_dir_all(dir).unwrap();
+            for binary in ["ragon-code", "ragon-docs"] {
+                fs::write(dir.join(binary), "").unwrap();
+            }
+        }
+        fs::hard_link(&exe, install.join("ragon")).unwrap();
+        symlink(install.join("ragon"), links.join("ragon")).unwrap();
+
+        let check = |expected: &std::path::Path, explicit: bool| {
+            let mut child = Command::new(links.join("ragon"));
+            child.args(["--exact", "code_index::tests::custom_release_install_finds_index_siblings", "--include-ignored"])
+                .env("HOME", home)
+                .env("RAGON_TEST_INDEX_LOCATION", expected)
+                .env_remove("RAGON_CODE_BIN")
+                .env_remove("RAGON_DOCS_BIN");
+            if explicit {
+                child.env("RAGON_CODE_BIN", overrides.join("ragon-code"));
+                child.env("RAGON_DOCS_BIN", overrides.join("ragon-docs"));
+            }
+            let out = child.output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        };
+        check(&install, false);
+        check(&overrides, true);
+        for binary in ["ragon-code", "ragon-docs"] {
+            fs::remove_file(install.join(binary)).unwrap();
+        }
+        check(&fallback, false);
+    }
+
     #[test]
     fn without_ragon_code_nothing_starts_and_no_block_is_added() {
         let _turn = BIN_ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
