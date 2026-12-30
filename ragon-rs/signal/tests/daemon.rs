@@ -194,8 +194,10 @@ async fn fake_ragon_web_keeping(
                 }
                 // `asking`: every turn stops at a command approval and stays open.
                 let asking = airgap == "asking";
+                // `refuse-stop`: the turn runs on and `turn/interrupt` is refused.
+                let refuse_stop = airgap == "refuse-stop";
                 let airgap = match airgap {
-                    "strangers" | "desk" | "asking" => "off",
+                    "strangers" | "desk" | "asking" | "refuse-stop" => "off",
                     "strangers sealed" => "sealed",
                     level => level,
                 };
@@ -275,6 +277,9 @@ async fn fake_ragon_web_keeping(
                             ] {
                                 socket.send(event(payload)).await.unwrap();
                             }
+                            if refuse_stop {
+                                continue;
+                            }
                             let pause = pause_turn.take();
                             if let Some(gate) = &pause { gate.notified().await; }
                             for payload in [
@@ -289,6 +294,7 @@ async fn fake_ragon_web_keeping(
                                 socket.send(event(json!({"id":992,"method":"item/commandExecution/requestApproval","params":{"threadId":own_thread}}))).await.unwrap();
                             }
                         }
+                        Some("turn/interrupt") if refuse_stop => socket.send(event(json!({ "id": id, "error": { "message": "refused" } }))).await.unwrap(),
                         _ => {}
                     }
                 }
@@ -296,6 +302,29 @@ async fn fake_ragon_web_keeping(
         }
     });
     port
+}
+
+#[tokio::test]
+#[ignore = "bug #6217: Stopped is said before turn/interrupt is answered and its refusal is dropped"]
+async fn a_refused_stop_says_so_and_never_says_stopped() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-refused-stop-{:032x}", rand::random::<u128>())));
+    let (state, log) = (dir.0.join("state"), dir.0.join("signal-cli.log"));
+    std::fs::create_dir_all(&state).unwrap();
+    let (seen_tx, _seen) = tokio::sync::mpsc::unbounded_channel();
+    let port = fake_ragon_web(seen_tx, "refuse-stop").await;
+    let owner = |text: &str, at: u64| json!({"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"me","sourceDevice":1,"timestamp":at,"syncMessage":{"sentMessage":{"destinationUuid":"me","timestamp":at,"message":text}}}}});
+    let now = now_ms();
+    let messages = [owner("what is 2+2?", now), json!({ "pauseMs": 3000 }), owner("/stop", now + 1)];
+    linked_config(port, &log, &messages).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    let daemon = start_group_daemon(&state);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !sent_texts(&log).iter().any(|text| text.contains("Could not stop it: refused")) {
+        assert!(tokio::time::Instant::now() < deadline, "the refusal is not said: {:?}", sent_texts(&log));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(!sent_texts(&log).iter().any(|text| text.contains("Stopped")), "{:?}", sent_texts(&log));
+    daemon.abort();
 }
 
 /// §11: a thread at `/airgapped on` gets nothing from the phone. The new thread's level is asked
