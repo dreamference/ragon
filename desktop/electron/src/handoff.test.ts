@@ -914,3 +914,17 @@ describe("a cut-off handoff notice that cannot be read", () => {
     expect(await interrupted(source.home)).toEqual([]);
   });
 });
+
+describe("a checkout with no Git identity (#5918)", () => {
+  it.fails("hands off the pending changes", async () => {
+    const { root, a, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    // An empty name of the repository's own wins over the global one.
+    run(a, "config", "user.name", "");
+    write(subA, "code.txt", "incoming\n");
+    await send(source.home, source.request, source.id(), subA, file);
+    await receive(destination.home, destination.request, subB, file);
+    expect(fs.readFileSync(path.join(subB, "code.txt"), "utf8").replace(/\r/g, "")).toBe("incoming\n");
+  });
+});

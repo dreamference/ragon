@@ -1207,3 +1207,14 @@ describe("bottom-panel tasks", () => {
     expect(events.filter((event) => event.kind === "output").map((event) => event.data).join("")).toBe("café\n");
   });
 });
+
+describe("a checkout with no Git identity (#5918)", () => {
+  it.fails("dirty_snapshot_has_internal_identity", async () => {
+    const { source } = repo();
+    // An empty name of the repository's own wins over the global one.
+    run(source, "config", "user.name", "");
+    fs.writeFileSync(path.join(source, "src", "main.py"), "print('changed')\n");
+    const commit = await worktree.snapshot(source, "no-identity");
+    expect(run(source, "show", `${commit}:src/main.py`)).toBe("print('changed')");
+  });
+});
