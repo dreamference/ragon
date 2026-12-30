@@ -40,4 +40,6 @@ if [[ ! -x "$python_bin" ]]; then python_bin="$(command -v python3)"; fi
     tests/test_cli_spec.py::test_profile_forwards_its_arguments_to_the_ragon_profile_binary \
     tests/test_cli_spec.py::test_profile_resolves_the_windows_release_install \
     tests/test_cli_spec.py::test_profile_resolves_a_custom_unix_install \
-    tests/test_shipped_programs.py
+    tests/test_shipped_programs.py \
+    tests/test_amd_linux_ci.py \
+    tests/test_node_monitor_crate.py

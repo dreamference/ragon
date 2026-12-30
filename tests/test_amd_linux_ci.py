@@ -41,6 +41,7 @@ NODE_BINARIES = {
     "ragon-rescue",
     "ragon-primary-watchdog",
     "ragon-name",
+    "ragon-profile",
 }
 
 
