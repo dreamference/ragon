@@ -330,7 +330,7 @@ impl MemoryCap {
 /// does not bind it (bu2.md, P0.2). Besides the snap's own paths, this catches what only leads
 /// to it: a symlink into the snap tree, and the wrapper script Ubuntu's `chromium-browser`
 /// package installs, which `exec`s `/snap/bin/chromium`.
-fn is_snap_launcher(executable: &Path) -> bool {
+pub(crate) fn is_snap_launcher(executable: &Path) -> bool {
     use std::io::Read;
     // The launchers are `/snap/bin/*` and snapd's own files; `/snap/<name>/<rev>/...` is the
     // browser itself, which a scope of ours does bind.
