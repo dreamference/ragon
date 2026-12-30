@@ -36,7 +36,19 @@ PASSWORD = "Aa1!0123456789abcdef0123456789abcdef"
 SID = "S-1-5-21-1111-2222-3333-1001"
 ACCOUNT = "rgalice4711-0"
 PROFILE = rf"C:\Users\{USER}\AppData\Local\Temp\ragon-two-accounts-good-4711\p\alice"
-SECRETS = (USER, "Users", PASSWORD, "Aa1!", SID, "S-1-5", ACCOUNT, "rgalice", "4711", "alice", "CodexSandbox")
+SECRETS = (
+    USER,
+    "Users",
+    PASSWORD,
+    "Aa1!",
+    SID,
+    "S-1-5",
+    ACCOUNT,
+    "rgalice",
+    "4711",
+    "alice",
+    "CodexSandbox",
+)
 
 
 def step(name: str) -> str:
@@ -137,7 +149,9 @@ def test_the_two_account_step_is_green_for_exactly_its_four_tests():
 
 def test_the_script_knows_the_sources_tests_and_texts():
     source = (SHARE / "two_accounts.rs").read_text(encoding="utf-8")
-    assert sorted(re.findall(r'#\[test\]\n#\[ignore = "[^"]+"\]\nfn (\w+)\(', source)) == sorted(TESTS)
+    assert sorted(re.findall(r'#\[test\]\n#\[ignore = "[^"]+"\]\nfn (\w+)\(', source)) == sorted(
+        TESTS
+    )
     assert source.count("#[test]") == len(TESTS)
     texts = source + (SHARE / "rights.rs").read_text(encoding="utf-8")
     texts += SHARE.with_suffix(".rs").read_text(encoding="utf-8")
@@ -167,7 +181,9 @@ def test_the_named_tests_are_in_the_sources(name):
             modules.pop()  # `tests`, inside the module's own file
         source = base.joinpath(*modules).with_suffix(".rs").read_text(encoding="utf-8")
         assert re.search(rf"#\[test\]\s+(?:#\[[^\n]+\]\s+)*fn {function}\(", source), test
-    assert run.index(f"| Tee-Object -Variable {variable}") < run.index(f"if (${variable} -notcontains")
+    assert run.index(f"| Tee-Object -Variable {variable}") < run.index(
+        f"if (${variable} -notcontains"
+    )
 
 
 @needs_pwsh
@@ -186,7 +202,9 @@ def test_a_step_whose_named_tests_did_not_run_is_red(name, tmp_path):
     for program in programs.iterdir():
         program.chmod(0o755)
     script, said = tmp_path / "step.ps1", tmp_path / "said"
-    script.write_text(f"$ErrorActionPreference = 'stop'\n{run}\nexit $LASTEXITCODE\n", encoding="utf-8")
+    script.write_text(
+        f"$ErrorActionPreference = 'stop'\n{run}\nexit $LASTEXITCODE\n", encoding="utf-8"
+    )
     env = os.environ | {
         "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}",
         "SAID": str(said),
@@ -261,7 +279,11 @@ def test_the_receipt_asks_for_every_repair():
     """A release that took one repair back, but kept the steps, is no evidence for #6501."""
     text = (ROOT / "runs" / "6501.sh").read_text(encoding="utf-8")
     source = text[text.index("    --source") :]
-    asked = re.findall(r"""^ +(?:--source )?(['"])([^'"|#]+)(?:#[^|]+)?\|(.+)\1 (?:\\|\|\| exit 1)$""", source, re.M)
+    asked = re.findall(
+        r"""^ +(?:--source )?(['"])([^'"|#]+)(?:#[^|]+)?\|(.+)\1 (?:\\|\|\| exit 1)$""",
+        source,
+        re.M,
+    )
     found: dict[str, int] = {}
     for quote, path, literal in asked:
         if path.startswith("$"):
