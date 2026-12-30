@@ -364,7 +364,7 @@ case " $* " in
             cat "$HOME/apt-simulation-error" >&2
             exit 100
         fi
-        cat "$HOME/upgrades" 2>/dev/null;;
+        if [ -f "$HOME/upgrades" ]; then cat "$HOME/upgrades"; fi;;
     *" -y full-upgrade "*) [ -f "$HOME/apt-fail" ] && exit 100;;
     *" install "*python3-venv*) touch "$HOME/venv-installed";;
 esac
@@ -679,9 +679,10 @@ def logged(home, name):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the update state mount uses Linux namespaces")
+@pytest.mark.parametrize("unfinished", [False, True], ids=["held-lock", "unfinished-record"])
 @pytest.mark.xfail(strict=True, reason="bug #4758: installer ignores the shared update lock")
 def test_install_stops_before_a_download_when_the_shared_update_lock_is_held(
-    tmp_path, release_server
+    tmp_path, release_server, unfinished
 ):
     """Run the real installer with the system update directory mapped to a disposable directory."""
     import fcntl
@@ -717,8 +718,11 @@ def test_install_stops_before_a_download_when_the_shared_update_lock_is_held(
         encoding="utf-8",
     )
     server = release_server(node_release())
+    if unfinished:
+        (state / "record.json").write_text('{"state":"updating"}', encoding="utf-8")
     with (state / "update.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not unfinished:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         result = run_install(
             tmp_path,
             server,
@@ -735,7 +739,8 @@ def test_install_stops_before_a_download_when_the_shared_update_lock_is_held(
     output = result.stdout + result.stderr
     assert server.requests == [], output
     assert result.returncode != 0, output
-    assert "another update or rollback is running" in output.lower(), output
+    expected = "ragon-rescue --resume" if unfinished else "another update or rollback is running"
+    assert expected in output.lower(), output
 
 
 def test_the_client_is_installed_from_the_release_checked_and_linked(tmp_path, release_server):

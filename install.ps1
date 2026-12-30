@@ -1956,6 +1956,42 @@ function Lock-File([string]$Path) {
     [void]$Held.Add([IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read))
 }
 
+# ragon update and ragon-rescue lock the same file with an exclusive Windows byte-range lock.
+function Lock-UpdateState {
+    $ProgramData = if ($env:RAGON_NODE_PROGRAM_DATA) { $env:RAGON_NODE_PROGRAM_DATA } else { $env:ProgramData }
+    if (-not $ProgramData) { return }
+    $State = Join-Path $ProgramData "Ragon-Update"
+    if (-not (Test-Path -LiteralPath $State -PathType Container)) { return }
+    $Record = Join-Path $State "record.json"
+    $Path = Join-Path $State "update.lock"
+    $Existing = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($Existing -and ($Existing.PSIsContainer -or ($Existing.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+        Fail "cannot lock ${Path}: it is not a plain file. Nothing was downloaded or installed."
+    }
+    $File = $null
+    try {
+        $Share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        try { $File = [IO.File]::Open($Path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write, $Share) }
+        catch [UnauthorizedAccessException] {
+            # As with ragon update, a user who may not open the lock checks for a record below.
+        }
+        if ($File) {
+            try { $File.Lock(0, 1) }
+            catch [IO.IOException] { Fail "cannot lock ${Path}: another update or rollback may be running. Nothing was downloaded or installed." }
+        }
+        if (Get-Item -LiteralPath $Record -Force -ErrorAction SilentlyContinue) {
+            Fail "an update record exists at $Record. If an update or rollback is unfinished, run ragon-rescue --resume; otherwise use ragon update. Nothing was downloaded or installed."
+        }
+        $HeldUpdateLock = $File
+        $File = $null
+        return $HeldUpdateLock
+    } finally {
+        if ($File) { $File.Dispose() }
+    }
+}
+
+$UpdateLock = if (-not ($Uninstall -or $UndoSsh)) { Lock-UpdateState }
+try {
 try {
     if (-not ($Uninstall -or $UndoSsh)) {
         # -- which release ---------------------------------------------------------------------------
@@ -2870,4 +2906,7 @@ if ($Role -eq "node") {
     $SetupExit = Invoke-NodeSetup $NodeTools ([bool]$HostSetup) ([bool](& $NodeHooks.SshControl.CanAsk))
     # 4: something is missing that Ragon cannot set, and the report has named it. The node works without it.
     if ($HostSetup -and $SetupExit -notin 0, 4) { Fail "The node is installed, but not every setting of this PC was changed." }
+}
+} finally {
+    if ($UpdateLock) { $UpdateLock.Dispose() }
 }

@@ -666,7 +666,7 @@ mac_node_checks() {
         refuse_mac "memory: the size is unknown (sysctl hw.memsize gave no number)"
     elif [ "$MAC_SLOWER" = 1 ] && [ "$gb" -lt "$MAC_SLOWER_MIN_GB" ]; then
         refuse_mac "memory: $gb GB is not enough for this chip: older Apple silicon needs at least $MAC_SLOWER_MIN_GB GB for the full context ($MAC_SUPPORT_NOTE)"
-    elif [ "$gb" -lt "$MAC_SMALL_BELOW_GB" ]; then
+    elif [ "$full_speed" = 1 ] && [ "$gb" -lt "$MAC_SMALL_BELOW_GB" ]; then
         say "  ⚠️  memory: $gb GB. $MAC_SMALL_WARNING"
     elif [ "$gb" -eq "$MAC_TIGHT_GB" ] && [ "$too_old" = 0 ]; then
         say "  ⚠️  memory: $gb GB. $MAC_TIGHT_WARNING"
@@ -1361,6 +1361,35 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         || fail "cannot put the node's virtualenv in $VENV_DIR: $refusal. Nothing was downloaded or installed; set RAGON_VENV to a new or empty folder, and run this again."
 fi
 
+# Use the same state and lock as ragon update and ragon-rescue, before reading a release.
+# An install through the old paths cannot change a machine that has an update record.
+case "$os" in
+    apple-darwin) UPDATE_STATE="/Library/Application Support/Ragon Update" ;;
+    *) UPDATE_STATE=/var/lib/ragon-update ;;
+esac
+UPDATE_LOCK_HELD=0
+
+lock_update_state() {
+    local lock="$UPDATE_STATE/update.lock" record="$UPDATE_STATE/record.json" status=0
+    [ -d "$UPDATE_STATE" ] || return 0
+    if [ -L "$lock" ] || { [ -e "$lock" ] && [ ! -f "$lock" ]; }; then
+        fail "cannot lock $lock: it is not a plain file. Nothing was downloaded or installed."
+    fi
+    if { exec 5<> "$lock"; } 2>"$WORK/update-lock.log"; then
+        take_lock 5 0 || status=$?
+        case "$status" in
+            0) UPDATE_LOCK_HELD=1 ;;
+            1) fail "another update or rollback is running. Nothing was downloaded or installed." ;;
+            *) fail "cannot lock $lock. Nothing was downloaded or installed." ;;
+        esac
+    elif [ -w "$lock" ] || { [ ! -e "$lock" ] && [ -w "$UPDATE_STATE" ]; }; then
+        fail "cannot open $lock: $(<"$WORK/update-lock.log")"
+    fi
+    if [ -e "$record" ] || [ -L "$record" ]; then
+        fail "an update record exists at $record. If an update or rollback is unfinished, run ragon-rescue --resume; otherwise use ragon update. Nothing was downloaded or installed."
+    fi
+}
+
 WORK="$(mktemp -d)"
 KEEPALIVE=""
 MOUNTED=""
@@ -1369,8 +1398,17 @@ cleanup() {
     if [ -n "$MOUNTED" ]; then hdiutil detach "$MOUNTED" -force -quiet 2>/dev/null || true; fi
     rm -rf "$WORK"
     if [ -n "$KEEPALIVE" ]; then kill "$KEEPALIVE" 2>/dev/null || true; fi
+    if [ "$UPDATE_LOCK_HELD" = 1 ]; then
+        # A daemon may have inherited the descriptor. Release the lock explicitly.
+        if command -v flock > /dev/null 2>&1; then flock -u 5 || true
+        elif command -v perl > /dev/null 2>&1; then
+            perl -e 'open(my $file, "<&=", 5) and flock($file, 8)' || true
+        fi
+        exec 5>&-
+    fi
 }
 trap cleanup EXIT
+lock_update_state
 
 # -- the release -----------------------------------------------------------------------------
 
@@ -1766,13 +1804,21 @@ UPGRADES=""          # every package
 NVIDIA_UPGRADES=""   # NVIDIA's (DGX, CUDA, the driver, the kernels built for it)
 FIRMWARE=""          # one "device: from -> to" per line
 INSTALL_UPDATES=0
+APT_CHECK_FAILED=0
 if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
     say "🔎 Checking for system updates (apt, firmware) ..."
     $SUDO apt-get -o DPkg::Lock::Timeout=300 -qq update > "$WORK/apt-update.log" 2>&1 \
         || say "⚠️  apt-get update failed (see below); the list of updates may be out of date. $(tail -n 1 "$WORK/apt-update.log")"
-    apt-get -s -o Debug::NoLocking=1 full-upgrade 2>/dev/null < /dev/null | awk '/^Inst / {print}' > "$WORK/upgrades" || true
-    UPGRADES="$(awk '{print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
-    NVIDIA_UPGRADES="$(awk 'tolower($0) ~ /nvidia|dgx|cuda/ {print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
+    if apt-get -s -o Debug::NoLocking=1 full-upgrade < /dev/null > "$WORK/apt-simulation" 2> "$WORK/apt-simulation.log"; then
+        awk '/^Inst / {print}' "$WORK/apt-simulation" > "$WORK/upgrades"
+        UPGRADES="$(awk '{print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
+        NVIDIA_UPGRADES="$(awk 'tolower($0) ~ /nvidia|dgx|cuda/ {print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
+    else
+        APT_CHECK_FAILED=1
+        say "⚠️  Could not determine package updates (apt-get -s full-upgrade failed)."
+        cat "$WORK/apt-simulation.log" >&2
+        step failed "package update check: run \`apt-get -s full-upgrade\` for the diagnostic"
+    fi
     if command -v fwupdmgr >/dev/null 2>&1; then
         $SUDO fwupdmgr refresh --force > /dev/null 2>&1 < /dev/null || true
         # fwupdmgr prints its JSON pretty, one key a line: a device's keys at depth 3, a release's
@@ -1791,7 +1837,11 @@ if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
     COUNT="$(printf '%s' "$UPGRADES" | wc -w | tr -d ' ')"
     FW_COUNT="$(printf '%s' "$FIRMWARE" | grep -c . || true)"
     if [ "$COUNT" -gt 0 ] || [ "$FW_COUNT" -gt 0 ]; then
-        say "📦 System updates available: $COUNT package(s), $FW_COUNT firmware update(s)."
+        if [ "$APT_CHECK_FAILED" = 1 ]; then
+            say "📦 System updates available: $FW_COUNT firmware update(s); package updates unknown."
+        else
+            say "📦 System updates available: $COUNT package(s), $FW_COUNT firmware update(s)."
+        fi
         if [ -n "$NVIDIA_UPGRADES" ]; then say "   NVIDIA (DGX, CUDA, driver): $NVIDIA_UPGRADES"; fi
         if [ "$FW_COUNT" -gt 0 ]; then printf '%s\n' "$FIRMWARE" | sed 's/^/   firmware: /'; fi
         if [ -f /dev/stdout ]; then
@@ -1802,7 +1852,7 @@ if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
             if [ -t 0 ]; then read -r answer || true; else read -r answer < /dev/tty || true; fi
             case "$answer" in y|Y|yes|Yes|YES) INSTALL_UPDATES=1 ;; esac
         fi
-    else
+    elif [ "$APT_CHECK_FAILED" = 0 ]; then
         say "✅ No system updates."
     fi
 fi
