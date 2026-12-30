@@ -53,7 +53,7 @@
   "hero-demo.input": "Stellen Sie eine Frage zu diesem Projekt",
   "hero-demo.send": "Senden",
   "hero-demo.sample": "Diese Demo beantwortet die drei vorgeschlagenen Fragen. Öffnen Sie Ragon auf Ihrem Rechner, um eigene zu stellen.",
-  "hero-demo.approval_hint": "Prüfen Sie den Patch im Diff oder wählen Sie unten eine Aktion.",
+  "hero-demo.approval_hint": "Prüfen Sie den Patch unter Änderungen oder wählen Sie unten eine Aktion.",
   "hero-demo.address": "localhost/ragon",
   "hero-demo.brand": "Ragon",
   "hero-demo.path": "parser-kit / main",

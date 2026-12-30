@@ -647,6 +647,27 @@ def test_a_commands_output_replaces_the_last_unless_appended(setup):
     assert out.read_text(encoding="utf-8") == "two\nthree\n"
 
 
+def _cap_after_pid_is_written(setup, monkeypatch):
+    """Expire the command's deadline once the real child publishes its PID."""
+    import dreamference.night_shift.night_shift_task_run as task_run_module
+
+    record = queue(setup["night"], setup["repo"])
+    deadline = time.time() + 60
+    run = NightShiftTaskRun(
+        setup["night"], record, NightShiftSettings({}), setup["ragon"], deadline
+    )
+    pid_file = setup["night"] / "pid"
+    startup_limit = time.monotonic() + 60
+
+    def clock():
+        if pid_file.exists() and pid_file.stat().st_size:
+            return deadline
+        return deadline if time.monotonic() >= startup_limit else deadline - 1
+
+    monkeypatch.setattr(task_run_module, "time", SimpleNamespace(time=clock))
+    return run, pid_file
+
+
 def test_a_command_that_ignores_the_stop_is_killed(setup, monkeypatch):
     import contextlib
     import signal
@@ -654,11 +675,7 @@ def test_a_command_that_ignores_the_stop_is_killed(setup, monkeypatch):
     import dreamference.night_shift.night_shift_task_run as task_run_module
 
     monkeypatch.setattr(task_run_module, "KILL_GRACE_S", 1)
-    record = queue(setup["night"], setup["repo"])
-    run = NightShiftTaskRun(
-        setup["night"], record, NightShiftSettings({}), setup["ragon"], time.time() - 1
-    )
-    pid_file = setup["night"] / "pid"
+    run, pid_file = _cap_after_pid_is_written(setup, monkeypatch)
     command = ["sh", "-c", f"trap '' TERM; echo $$ > {pid_file}; while :; do sleep 1; done"]
     assert run._run_capped(command, setup["repo"], setup["night"] / "out.log", None) == "timeout"
     pid = int(pid_file.read_text(encoding="utf-8"))
@@ -670,25 +687,16 @@ def test_a_command_that_ignores_the_stop_is_killed(setup, monkeypatch):
             os.kill(pid, signal.SIGKILL)
 
 
-def test_stopping_a_command_stops_the_processes_it_started(setup):
+def test_stopping_a_command_stops_the_processes_it_started(setup, monkeypatch):
     import contextlib
     import signal
 
-    record = queue(setup["night"], setup["repo"])
-    run = NightShiftTaskRun(
-        setup["night"], record, NightShiftSettings({}), setup["ragon"], time.time() - 1
-    )
-    pid_file = setup["night"] / "pid"
-    command = ["sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"]
+    run, pid_file = _cap_after_pid_is_written(setup, monkeypatch)
+    # Let the shell reap the child when both receive TERM, independent of the host's init.
+    command = ["sh", "-c", f"trap 'wait; exit' TERM; sleep 120 & echo $! > {pid_file}; wait"]
     assert run._run_capped(command, setup["repo"], setup["night"] / "out.log", None) == "timeout"
     pid = int(pid_file.read_text(encoding="utf-8"))
     try:
-        for _ in range(50):  # the child is reaped by whoever adopted it
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.1)
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
     finally:

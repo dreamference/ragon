@@ -59,7 +59,7 @@ A Mac node has nothing in front of the model: no sign-in, no API key, no HTTPS a
 - **Fast serving on the Mac's GPU** (`ragon-serve`, Metal), with no container or virtual machine. Coding answers use speculative decoding.
 - **4-bit projections by default.** Set `RAGON_METAL_PROJ=fp8` for the full format.
 - **The Neural Engine** helps read long prompts. Set `RAGON_METAL_ANE=0` to use the GPU only.
-- **The same tools**: `ragon`, `ragon web`, the desktop app, `ragon server start|stop|status` and node discovery. Other computers [connect](connect.md) as to any node.
+- **The same tools**: `ragon`, the desktop app, `ragon server start|stop|status` and node discovery. Other computers can [connect](connect.md) to a standalone Mac node on a trusted network. After pairing, they connect through the primary.
 - **Sessions sized to your memory.** A 64 GB Mac (64 GB entry-tier) runs two conversations of 131K tokens; a 128 GB Mac runs four. When memory runs short the server answers `503` and asks the client to retry, and recovers when the pressure is gone.
 - Structured output is off by default on the Mac. Speed is the same with it on.
 
@@ -70,6 +70,7 @@ How fast it is: [Mac node speed](mac-speed.md).
 - **Images.** A request with an image gets an HTTP 400 error. Send text and code, or use a DGX Spark node.
 - **Network audit.** The audit (`ragon-admin audit egress` on Linux, `ragon audit egress` on Windows) runs on those two systems only, so a Mac node has no machine-checked proof that it opens no outside connection.
 - **Sign-in.** See [On your local network](#on-your-local-network).
+- **`ragon web` on a Mac by itself.** The web UI asks for a Ragon account, and a Mac node keeps no accounts, so nobody can sign in there. On the Mac use `ragon` in a terminal. If the Mac belongs to a [primary](accounts.md), open the web UI of the primary.
 - **Other node services.** Model sync, Night Shift and the private Git server do not run on a Mac node. Web search, image search and speech-to-text do ([sidecars](mac-sidecars.md)).
 
 ## Untested chips: M2, M3 and M4 {#untested-chips}

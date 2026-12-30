@@ -110,7 +110,7 @@
   "companies.page_q_seats": "Kaç düğüm dahildir?",
   "companies.page_a_seats": "İş planı [[companies_nodes]] düğüme kadar kapsar. Düğüm, yedek de dahil, modeli sunan makinedir.",
   "companies.page_q_extra": "[[companies_nodes]] düğümden fazlasına ihtiyacımız olursa?",
-  "companies.page_a_extra": "Bizimle görüşün: bu Enterprise'dır.",
+  "companies.page_a_extra": "Bizimle görüşün: bu Kurumsal plandır.",
   "companies.page_q_users": "Kullanıcılar sayılır mı?",
   "companies.page_a_users": "Hayır. Kullanıcılar ve istemci bilgisayarlar sayılmaz ve sınırsızdır.",
   "companies.page_q_billing": "Nasıl faturalandırılır?",

@@ -12,7 +12,7 @@
   "platforms.type2": "AMD Ryzen AI Max पर Windows 11 (Strix Halo, 64 GB या 128 GB)",
   "platforms.type3": "AMD Ryzen AI Max पर Linux (Strix Halo, 64 GB या 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark और संगत मशीनें",
-  "platforms.hardware_note": "ये मशीनें DGX Spark का डिज़ाइन साझा करती हैं: वही चिप और 128 GB यूनिफ़ाइड मेमोरी।",
+  "platforms.hardware_note": "ये मशीनें DGX Spark का डिज़ाइन साझा करती हैं: वही चिप और 128 GB एकीकृत मेमोरी।",
   "platforms.node0": "NVIDIA DGX Spark",
   "platforms.node1": "Acer Veriton GN100",
   "platforms.node2": "ASUS Ascent GX10",

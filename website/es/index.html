@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ragon — Iguala a Anthropic y OpenAI en tu propio hardware</title>
+<title>Ragon — Iguale a Anthropic y OpenAI en hardware que usted posee</title>
 <meta name="description" content="Un motor de IA local, listo para usar. Totalmente compatible con Claude y Codex. Iguale a Anthropic y OpenAI en hardware que usted posee. Se ejecuta íntegramente en su DGX Spark, su Mac con Apple silicon o su PC con AMD Ryzen AI Max.">
 <link rel="canonical" href="https://ragon.dreamference.ai/es/">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og/main.png">
@@ -92,7 +92,7 @@
 <p class="fit-intro">Estos comandos solo comprueban su equipo y no instalan nada. Para instalar, use el comando de la página de instalación: <a href="/docs/get-started/installation/">Instalar</a></p>
 <div class="fit-scroll">
 <table class="fit-table" aria-label="¿Funcionará en mi equipo?">
-<thead><tr><th scope="col">Chip y memoria</th><th scope="col">Nivel</th><th scope="col">Lectura</th><th scope="col">Escritura</th><th scope="col">Conversaciones</th><th scope="col">Fecha de medición</th></tr></thead>
+<thead><tr><th scope="col">Chip y memoria</th><th scope="col">Nivel</th><th scope="col">Prueba de ajuste: lectura</th><th scope="col">Prueba de ajuste: escritura</th><th scope="col">Conversaciones a la vez</th><th scope="col">Fecha de la fuente</th></tr></thead>
 <tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Nodo completo</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">10</span> <span class="fit-kind">medido</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">Con proyecciones Q4 activas por defecto, la escritura de respuestas cortas alcanza 103.1 tok/s (medido el 6 de diciembre de 2026). Aún sin entrada de imagen.</p></th><td class="fit-tier">Nodo completo</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">Nodo de entrada</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">Lee y escribe entre 1.6 y 2.0 veces más rápido que un ejecutor local general en el mismo equipo; carga en caliente en 5.63 s y memoria en reposo a 32K de 24.74 GiB (medido el 6 de diciembre de 2026).</p></th><td class="fit-tier">Nodo completo</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-na">aún no medido</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Nodo completo</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">medido</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">Nodo de entrada</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">estimado</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">estimado</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">estimado</span></td><td class="fit-source">2026-11-30</td></tr></tbody>
 </table>
 </div>
@@ -111,7 +111,7 @@
 <div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
 <div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
 </div>
-<p class="bench-note">89.1 tok/s en 4 flujos simultáneos, KV paginada hasta 10 sesiones, retorno en reposo a 100K en 0.24 s y bifurcación óctuple 8 a 10K en 0.483 s (medido el 6 de diciembre de 2026). Decodificación en caliente de un flujo: 54.6 frente a 44.1 tok/s (2026-11-17). <a href="/docs/reference/benchmarks/">Método</a></p>
+<p class="bench-note">89.1 tok/s en 4 flujos simultáneos, KV paginada hasta 10 sesiones, retorno en reposo a 100K en 0.24 s y bifurcación de 8 vías a 10K en 0.483 s (medido el 6 de diciembre de 2026). Decodificación en caliente de un flujo: 54.6 frente a 44.1 tok/s (2026-11-17). <a href="/docs/reference/benchmarks/">Método</a></p>
 </td>
 <td data-p="Tareas de programación resueltas">
 <div class="bbs">
@@ -227,7 +227,7 @@ FAILED test_blank_line</pre>
           <small>Aprobaciones</small><p data-verdict></p>
         </div>
         <div class="demo-decision" data-decision hidden>
-          <strong>¿Aplicar los cambios propuestos?</strong><span>Revise el parche en Diff o elija una acción abajo.</span>
+          <strong>¿Aplicar los cambios propuestos?</strong><span>Revise el parche en Cambios o elija una acción abajo.</span>
           <div><button type="button" data-choice="approve">Aprobar</button><button type="button" data-choice="reject">Rechazar</button></div>
         </div>
         <div class="demo-paper" data-view="ask" hidden>
@@ -348,7 +348,7 @@ Consultas de ruta (conexión UDP sin envío): ninguno</pre>
 <div id="fetch-1" class="live-detail"><pre dir="ltr">$ ragon-fetch https://ragon.dreamference.ai/docs/night-shift/</pre><p>Ponga tareas en cola antes de dormir. Revise cada rama por la mañana; las automatizaciones programadas también ejecutan tareas periódicas en ramas separadas.</p></div></div>
 <div data-hit="Ragon Night Shift terminal agent"><button type="button" aria-expanded="false" aria-controls="fetch-2" data-disclose>Agente de terminal</button>
 <div id="fetch-2" class="live-detail" hidden><pre dir="ltr">$ ragon-fetch https://ragon.dreamference.ai/docs/ragon/</pre><p>ragon lee su código, ejecuta comandos y pruebas, y hace cambios en su repositorio, pidiendo permiso antes de cualquier cosa arriesgada. Su modelo se ejecuta en su equipo.</p></div></div>
-</div><div data-net-on hidden><pre dir="ltr">ragon-search · ragon-fetch</pre><p>El acceso web está desactivado en esta sesión (/airgapped on). Solo usted puede cambiarlo con /airgapped.</p></div>
+</div><div data-net-on hidden><pre dir="ltr">ragon-search · ragon-fetch</pre><p>El acceso web está desactivado en esta sesión (/airgapped on). Solo el usuario puede cambiarlo con /airgapped.</p></div>
 </div>
 </div>
 </article>
@@ -393,7 +393,7 @@ Consultas de ruta (conexión UDP sin envío): ninguno</pre>
 </div>
 </section>
 <section id="desktop-app" class="desktop-app">
-<header class="section-intro"><h2>Hilos, diferencias lado a lado y confirmaciones en una sola ventana</h2><p>Mantén los proyectos y las conversaciones a la izquierda, comenta líneas y prepara o revierte bloques o archivos a la derecha, y confirma o envía cambios desde la misma pantalla. <a href="/docs/apps/desktop/use/">Documentación: escritorio</a></p></header>
+<header class="section-intro"><h2>Hilos, diferencias lado a lado y confirmaciones en una sola ventana</h2><p>Mantenga los proyectos y las conversaciones a la izquierda, comente líneas y prepare o revierta bloques o archivos a la derecha, y confirme o envíe cambios desde la misma pantalla. <a href="/docs/apps/desktop/use/">Documentación: escritorio</a></p></header>
 <!-- A real picture of the packaged app: docs/assets/desktop/review.png in 64 colours. -->
 <img src="/assets/desktop/review.webp" alt="Una ventana de escritorio con una lista de sesiones y una diferencia" width="1280" height="800" loading="lazy">
 </section>
@@ -685,7 +685,7 @@ ragon</code></pre>
 <p class="companies-when">Disponible a partir de la versión 0.9.13</p>
 </div>
 </div>
-<p class="companies-contact"><a class="companies-mail" href="mailto:enterprise@dreamference.ai">Envíanos un correo</a> <span class="companies-address" dir="ltr">enterprise@dreamference.ai</span></p>
+<p class="companies-contact"><a class="companies-mail" href="mailto:enterprise@dreamference.ai">Envíenos un correo</a> <span class="companies-address" dir="ltr">enterprise@dreamference.ai</span></p>
 <p class="companies-more"><a href="/es/companies/">Todos los planes, funciones y tiempos de respuesta</a></p>
 <ul class="companies-papers">
 <li><a href="https://dreamference.ai/legal/support-terms/" hreflang="en">Condiciones de soporte</a></li>

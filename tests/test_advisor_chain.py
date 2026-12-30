@@ -17,7 +17,7 @@ import pytest
 from advisor_box import AdvisorBox
 from advisor_stage_peer import public_line, read_key, write_key
 from test_advisor_command import FakeKeys, FakeProbe, FakeSource, FakeSystem, pinned
-from test_advisor_real import _chat, _free_port, _running, fake_get, needs_proc
+from test_advisor_real import _chat, _running, fake_get, needs_proc
 
 from dreamference.advisor import (
     AdvisorEnv,
@@ -106,14 +106,21 @@ def minis(tmp_path: Path) -> Iterator[list[ChainBox]]:
         key.parent.mkdir(parents=True)
         own = write_key(key)
         key.with_name(f"{key.name}.pub").write_text(f"{public_line(own)} me@box\n")
-    ports = {"link": _free_port(), "front": _free_port()}
-    boxes = [ChainBox(homes, stage, ports) for stage in range(len(NAMES))]
-    for box in boxes:
-        box.write()
-        box.switch(ON)
-    yield boxes
-    for box in boxes:
-        box.run("remove")
+    with socket.socket() as link, socket.socket() as front:
+        # Keep the link port on all loopback addresses used by the stages. The
+        # stand-ins set SO_REUSEADDR, so they can listen on the held ports.
+        link.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        link.bind(("", 0))
+        front.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        front.bind(("127.0.0.1", 0))
+        ports = {"link": link.getsockname()[1], "front": front.getsockname()[1]}
+        boxes = [ChainBox(homes, stage, ports) for stage in range(len(NAMES))]
+        for box in boxes:
+            box.write()
+            box.switch(ON)
+        yield boxes
+        for box in boxes:
+            box.run("remove")
 
 
 def _set_up(minis: list[ChainBox]) -> None:

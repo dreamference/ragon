@@ -246,12 +246,12 @@ Outside `/v1`, so no upstream client collides with it (owner 2026-11-19). Bodies
 
 | Variable | Read by | Meaning |
 |---|---|---|
-| `RAGON_API_KEY`, `OPENAI_API_KEY` | the launcher | an `sk-ragon-` key; the launcher passes it to Codex as `CODEX_API_KEY` (`login/src/auth/manager.rs:954`), which overrides the stored entry. `RAGON_API_KEY` wins when both are set |
-| `RAGON_BASE_URL`, `OPENAI_BASE_URL` | the launcher | a node URL in place of the resolved node. `RAGON_BASE_URL` wins |
-| `RAGON_HOME` | the launcher | the home in place of `~/.ragon`, as `CODEX_HOME` is for Codex; `CODEX_HOME` is never honoured (patch `0014` stands) |
+| `RAGON_API_KEY`, `OPENAI_API_KEY` | the launcher | an `sk-ragon-` key; the launcher passes it to Codex as `CODEX_API_KEY` (`login/src/auth/manager.rs:954`), which overrides the stored entry. `RAGON_API_KEY` wins when both are set; with neither, an inherited `CODEX_API_KEY` stays. Its other readers: [RAGON_CODEX §8.1](./DREAMFERENCE_RAGON_CODEX.md#81-user-facing-ragon_-aliases-and-ragon_home-precedence) |
+| `RAGON_BASE_URL`, `OPENAI_BASE_URL` | the launcher | a node URL in place of the resolved node. `RAGON_BASE_URL` wins (planned: today's code reads no `RAGON_BASE_URL`) |
+| `RAGON_HOME` | the terminal agent and standalone tools | from 0.9.13, the home in place of `~/.ragon`; it wins over `CODEX_HOME`, which stays honoured ([RAGON_CODEX §8.1](./DREAMFERENCE_RAGON_CODEX.md#81-user-facing-ragon_-aliases-and-ragon_home-precedence)) |
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | upstream SDK clients | the key and `https://<node>.local:8000/v1` |
 
-The product-wide rename of `DREAMFERENCE_*` variables to `RAGON_*` is a separate plan (`plan-ragon-env`); this spec names only `RAGON_API_KEY`, `RAGON_BASE_URL` and `RAGON_HOME`.
+The product-wide rename of `DREAMFERENCE_*` variables to `RAGON_*` is [RAGON_CODEX §8.2](./DREAMFERENCE_RAGON_CODEX.md#82-dreamference_-environment-migration).
 
 ### 5.8 The app-server
 

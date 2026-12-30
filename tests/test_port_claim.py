@@ -35,6 +35,7 @@ from dreamference.vllm_server import (
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+from tests.port_claims import CLAIMABLE, claim_port, mark_if_free
 from tests.test_advisor_link_server import (  # noqa: F401 - fixtures
     OTHER,
     Generator,
@@ -50,56 +51,9 @@ from tests.test_model_gate import _quiet_start
 from tests.test_service_port_conflicts import DEADLINE, LOCAL, accepting, certificate
 
 MODEL = "qwen3.8-27b-nvfp4-dflash2"
-# Below every system's range for free ports, and so are these ports with either offset added.
-CLAIMABLE = range(20000, 22000)
 needs_proc = pytest.mark.skipif(
     not Path("/proc/net/tcp").exists(), reason="reads which process holds a port from /proc"
 )
-
-
-def unused(port):
-    """A plain bind: a port that an earlier connection still lingers on is not free for one."""
-    with socket.socket() as probe:
-        try:
-            probe.bind(("", port))
-        except OSError:
-            return False
-    return True
-
-
-def mark_if_free(port, marks):
-    """Whether the port and both ports that go with it are free; `marks` then keeps all three ours.
-
-    All three are marked: the engine port of one base is the link port of the base 200 below it.
-    """
-    with contextlib.ExitStack() as trial:
-        for offset in (0, ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET):
-            mark = trial.enter_context(socket.socket(type=socket.SOCK_DGRAM))
-            try:
-                mark.bind((LOCAL, port + offset))
-            except OSError:
-                return False
-            if not unused(port + offset):
-                return False
-        marks.push(trial.pop_all())
-    return True
-
-
-@pytest.fixture
-def claim():
-    """Picks ports that the system gives to nobody, so one stays free until it is used.
-
-    UDP sockets on the numbers keep other claims off them; what is tested speaks TCP.
-    """
-    with contextlib.ExitStack() as marks:
-
-        def pick():
-            for port in random.sample(CLAIMABLE, len(CLAIMABLE)):
-                if mark_if_free(port, marks):
-                    return port
-            pytest.fail("no free port to claim")
-
-        yield pick
 
 
 def served(port, process=None):
@@ -146,10 +100,17 @@ def test_a_live_claim_refuses_a_claim_that_shares_a_derived_port():
         assert not mark_if_free(port + step, marks)
 
 
+def test_a_single_claim_leaves_tcp_for_its_service():
+    with claim_port() as port, contextlib.ExitStack() as other:
+        assert not mark_if_free(port, other, derived=False)
+        with socket.create_server((LOCAL, port)):
+            assert accepting(port)
+
+
 @pytest.mark.parametrize("name", ["advisor-link", "gate-link"])
 def test_a_second_service_on_the_same_ports_ends_and_the_first_serves_on(tmp_path, claim, name):
     certificate(tmp_path)
-    front = claim()
+    front = claim(derived=True)
     link = front + NODE_LINK_PORT_OFFSET
     with service(tmp_path, name, link, front) as first:
         served(link, first)
@@ -166,7 +127,7 @@ def test_a_second_advisor_setup_that_fails_leaves_the_running_one(box, claim, he
     one = box()
     if held == "front":
         certificate(Path.home())
-    front = claim()
+    front = claim(derived=True)
     ports = front, front + NODE_LINK_PORT_OFFSET
     one.engine.port = ports[0]
     one.engine.start_wait_s = DEADLINE
@@ -179,7 +140,7 @@ def test_a_second_advisor_setup_that_fails_leaves_the_running_one(box, claim, he
 
     with socket.socket() as stranger:
         stranger.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        stranger.bind((LOCAL, ports[1] if held == "link" else claim()))
+        stranger.bind((LOCAL, ports[1] if held == "link" else claim(derived=True)))
         stranger.listen()
         taken = stranger.getsockname()[1]
         if held == "link":  # this machine joined a cluster after the port was gone
@@ -205,7 +166,7 @@ def gate_box(monkeypatch, claim):
     _weights_are_here(monkeypatch)
     _, events = _quiet_start(monkeypatch, manager, gate_starts=True)
     certificate(Path.home())
-    port = claim()
+    port = claim(derived=True)
     link = port + NODE_LINK_PORT_OFFSET
     code = (
         "import socket,sys,time\n"
@@ -296,7 +257,7 @@ def test_a_front_that_serves_goes_on_when_its_new_link_port_is_taken(
     later = SimpleNamespace(folder=tmp_path / "joins-later")
     certificates_of(monkeypatch, later)
     front = AdvisorHttpServer(Generator(), lambda: True, 0)
-    port = claim()
+    port = claim(derived=True)
     with socket.create_server(("127.0.0.1", port)):
         AdvisorLinkServer.follow(front.httpd, tmp_path, port)
         later.folder = certified[OTHER].folder
@@ -321,7 +282,7 @@ def test_a_gate_that_serves_goes_on_when_a_new_docker_network_is_taken(monkeypat
         return await asyncio.start_server(handle, *address)
 
     async def follow():
-        port = claim()
+        port = claim(derived=True)
         with socket.create_server((LOCAL, port)):
             task = asyncio.create_task(
                 ModelGateDoor.follow_docker(bridges, port, handler, opener, said.append)
@@ -413,7 +374,7 @@ def test_an_engine_of_another_user_is_replaced_when_its_container_shows_the_sock
 def test_an_advisor_setup_sees_a_stranger_beside_its_own_front(box, claim, monkeypatch):  # noqa: F811
     certificate(Path.home())
     engine = box().engine
-    engine.port = claim()
+    engine.port = claim(derived=True)
     port = engine.port + NODE_LINK_PORT_OFFSET
     monkeypatch.setattr(engine, "_pid", os.getpid)
     with socket.create_server((LOCAL, port)):
@@ -471,7 +432,7 @@ def test_a_diffusion_start_says_what_became_of_its_service(
     removed, children = [], []
     with contextlib.ExitStack() as held:
         stranger = held.enter_context(socket.socket())
-        port = claim()
+        port = claim(derived=True)
         stranger.bind((LOCAL if late else OTHER_LOCAL, port))
         (stranger.close if late else stranger.listen)()
 

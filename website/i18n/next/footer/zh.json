@@ -38,7 +38,7 @@
   "footer.messengers": "手机即时通讯",
   "footer.remote": "离家在外",
   "footer.monitoring": "节点监控",
-  "footer.airgap": "物理隔离会话",
+  "footer.airgap": "网络隔离会话",
   "footer.collections": "文档集合",
   "footer.changes": "版本发布",
   "footer.source": "源代码树",

@@ -13,11 +13,14 @@ import time
 import types
 import urllib.error
 import urllib.request
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from test_model_gate import stop_gate
+from test_night_shift_judge_through_gate import gate as judge_gate  # noqa: F401
 
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.node.node_settings import NodeSettings
@@ -125,12 +128,49 @@ def live(tmp_path, monkeypatch, request):
         "lines": lines,
     }
     Engine.release.set()
-    loop.call_soon_threadsafe(service.server.close)
-    loop.call_soon_threadsafe(loop.stop)
-    thread.join(10)
+    stop_gate(loop, thread, service)
     for server in (accounts, engine):
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("fixture", ["live", "judge_gate", "smoke_node"])
+def test_gate_teardown_drains_an_unfinished_request(fixture, request, monkeypatch, tmp_path):
+    started = threading.Event()
+    handlers = []
+    handle = ModelGateService.handle
+
+    async def record_handler(service, reader, writer):
+        handlers.append(asyncio.current_task())
+        started.set()
+        await handle(service, reader, writer)
+
+    monkeypatch.setattr(ModelGateService, "handle", record_handler)
+
+    def check_teardown():
+        if started.is_set():
+            (handler,) = handlers
+            assert handler.done(), "gate teardown left a request pending"
+            assert handler.get_loop().is_closed(), "gate teardown left its event loop open"
+
+    # Keep the client connected until after the fixture and the teardown check.
+    clients = ExitStack()
+    request.addfinalizer(clients.close)
+    request.addfinalizer(check_teardown)
+    if fixture == "smoke_node":
+        monkeypatch.syspath_prepend(str(Path(__file__).parent / "fixtures"))
+        from smoke_node import Node
+
+        node = Node(tmp_path, [], {})
+        request.addfinalizer(node.stop)
+        port = node.service.server.sockets[0].getsockname()[1]
+    else:
+        gate = request.getfixturevalue(fixture)
+        port = gate["service"].server.sockets[0].getsockname()[1]
+
+    client = clients.enter_context(socket.create_connection(("127.0.0.1", port), timeout=10))
+    client.sendall(b"GET /healthz HTTP/1.1\r\n")
+    assert started.wait(10), "the gate did not start a handler for the partial request"
 
 
 def sign_in(live, username="t-alice"):

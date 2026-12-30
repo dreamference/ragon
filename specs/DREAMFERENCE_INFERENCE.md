@@ -16,6 +16,8 @@
 - [6. Base Configuration & Module Defaults](#6-base-configuration--module-defaults)
 - [7. Host Safety](#7-host-safety)
 - [8. Readiness Polling & Live Streaming](#8-readiness-polling--live-streaming)
+- [9. Speculative decoding with sampling penalties](#9-speculative-decoding-with-sampling-penalties)
+- [10. A second coding set beside SWE-bench Verified](#10-a-second-coding-set-beside-swe-bench-verified)
 
 ---
 
@@ -238,6 +240,111 @@ The diffusion sidecar has no watchdog: its fixed `--memory=8g` limit (swap equal
 - Ctrl+C during the wait prints `⏹️  Shutting down server...` and terminates the monitored `docker run` process: `terminate`, then `kill` after 5 s. Follow it with `ragon-admin server stop` to be certain the container is gone.
 
 ---
+
+## 9. Speculative decoding with sampling penalties
+
+**0.9.13 requirement (#5336).** On the measured engine, non-neutral
+`presence_penalty` or `repetition_penalty` disables the drafter in both
+`ragon-engine:src/core/speculate.cpp:594` and
+`ragon-engine:src/core/engine_fanout.cpp:29` (engine revision `c9592f2f`).
+The request succeeds with one token per target pass and zero drafted tokens.
+The non-thinking arm already supplies a presence penalty
+(`dreamference/vllm_server/model_gate_guard.py:42–50`).
+
+Keep the existing API, parameter validation and neutral defaults. When a
+drafter is available, both single-session and fanout paths may draft with
+either or both penalties, provided verification preserves the target
+sampler's law for every row. Use exactly the history and order of penalty
+application, masking and sampling transformations of the target-only
+path. A row includes the committed history and its applicable tentative
+prefix. An acceptance implementation must account for candidates outside
+any truncated list and for the normalisation used in sampling. When it
+cannot prove equivalence, verify against the full target distribution or
+fall back to the existing penalised target-only step from the same
+committed prefix. Apply that rule for either sign of the presence penalty
+and for any supported repetition factor. Greedy output must match
+target-only token for token. A sampled request must preserve the target
+distribution and schema constraints.
+
+Clients keep the normal response shape. Document that a request can run
+at target-only speed and expose aggregate local fallback counts by bounded
+reason, with no request content (OBSERVABILITY §1.1). Keep the existing
+memory and request limits. If no accelerated path meets the equivalence
+bar, keep the target-only fallback and document the limitation. This is
+a release limitation, not completion of the drafting requirement.
+
+**Owner default for the sampling test.** Compare row probabilities with
+absolute error at most `1e-6` per token. For the end-to-end check, use
+seed 5336, 100,000 independent draws per path and fixtures with at most four
+possible next tokens. Require the empirical distribution in each path to
+be within 0.02 total variation of the known target distribution.
+
+**Tests to write first.**
+
+1. Pair greedy target-only and draft-enabled requests with presence 1.5,
+   non-neutral repetition, and both together, including one and two
+   active sessions. Assert token equality and positive drafting on
+   eligible rows. Exercise neutral controls for both parameters.
+2. Use small known distributions where a penalised token drops below a
+   candidate outside the shortlist, and where a supported penalty raises a
+   token. Compare all row probabilities against the target sampler and
+   run the fixed-seed test on the draft-enabled and target-only paths with
+   the bounds above. Reject any emitted token outside the target support.
+3. Exercise schema masking, a mid-block rejection and forced fallback.
+   Assert valid output, no duplicated or lost prefix, the same history on
+   the next step, and accurate local draft and fallback counters.
+4. Pin the same production model and sparse drafter for a paired
+   single-stream and concurrent run. Record tokens per second and draft,
+   accept and fallback counts. The eligible penalty requests must draft
+   and run faster than their target-only controls with repeat-run spread
+   reported. Keep the sampling defaults unchanged.
+
+## 10. A second coding set beside SWE-bench Verified
+
+**0.9.13 requirement (#5570).** SWE-bench Verified stays the first coding
+yardstick with its 357 tasks. The repository already has a Verified task
+list (`docs/dev/swe-bench/verified357-all.txt`), extra-set validators
+(`scripts/swe_bench_extra_bench.py:371,462`) and a paired coding verdict
+(`scripts/swe_bench_verdict.py:108–155`). The broader review of benchmark
+coverage stays with #4908.
+
+The engine lead proposes one fresher set, its pinned edition and task list,
+estimated box-hours for a full pair, and repeat-run spread measured with
+the same release and settings. Default candidate for that proposal is the
+existing validated DeepSWE subset with its pinned images and grader. The
+owner still decides the second set and approves its run budget and hold bar
+before a counted result. Until then report it as a trial. Keep benchmark
+inputs isolated from training and use the same validated task identities,
+images, grader, retry policy and resource budgets for both releases.
+Record exclusions in the pinned manifest before either arm runs. A new
+revision requires a new baseline. Run candidate and previous release in
+paired blocks on the same class of hardware and follow #5296 for any
+additional release comparison.
+
+Publish a separate row next to Verified with the set and build identifiers,
+both denominators and pass counts, per-task transitions, paired delta and
+spread. Never pool the sets into one score. Keep task outcomes, recipe pins
+and local counter artifacts with each run. After approval, an arm with
+missing, duplicate, mismatched or failed-to-grade rows has no valid
+comparison. Compare the two releases by
+the paired Verified method, with the margin and confidence level fixed
+before the first run. The owner ruled on 2026-12-15 that DeepSWE is for
+information only, one run per release, never a gate. If DeepSWE is the
+chosen set, its paired row is reported and holds no release unless the
+owner lifts that ruling. For another set the default is also report only
+until the owner approves its hold bar.
+An incomplete trial remains visible as incomplete.
+
+**Tests to write first.**
+
+1. Load a pinned set alongside the unchanged Verified 357 manifest. Prove
+   each claims its own run and reports its own score.
+2. Pair deliberately reordered rows by task ID. Assert pass counts,
+   gains and losses and the verdict from known outcomes, including a
+   result that fails the declared bar.
+3. Reject a duplicate, a missing task, a missing grade, a changed grader or
+   task-list hash, and an arm from the wrong release. Confirm a fresh
+   edition cannot reuse an old baseline.
 
 ## See Also
 

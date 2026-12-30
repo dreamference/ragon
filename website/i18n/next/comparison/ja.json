@@ -5,7 +5,7 @@
   "comparison.row.phone_home": "外部への通信（phone-home）",
   "comparison.ragon.licence": "AGPL-3.0-or-later",
   "comparison.ragon.where": "お使いのマシン上",
-  "comparison.ragon.phone_home": "0、egress 監査で検証",
+  "comparison.ragon.phone_home": "0（audit egress で検証）",
   "comparison.ollama.licence": "MIT",
   "comparison.ollama.where": "ローカルまたはクラウド",
   "comparison.ollama.phone_home": "記載なし",

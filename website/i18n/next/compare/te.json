@@ -20,7 +20,7 @@
   "compare.claude.leaves": "అన్ని ప్రాంప్ట్‌లు మరియు మోడల్ అవుట్‌పుట్‌లు, TLS ద్వారా; వినియోగ మెట్రిక్‌లు మరియు ఎర్రర్ నివేదికలు మూలంలో వివరించబడ్డాయి.",
   "compare.claude.account": "Pro, Max, Ultra, Team, Enterprise లేదా Console ఖాతా.",
   "compare.claude.cost": "API టోకెన్ వినియోగం ఆధారంగా రుసుము; సబ్‌స్క్రిప్షన్ ప్లాన్‌లు మూలంలో జాబితా చేయబడ్డాయి.",
-  "compare.claude.offline": "కాదు: ఇంటర్నెట్ కనెక్షన్ అవసరం.",
+  "compare.claude.offline": "లేదు: ఇంటర్నెట్ కనెక్షన్ అవసరం.",
   "compare.claude.open": "మూలం చూడండి.",
   "compare.claude.platforms": "macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+.",
   "compare.codex.where": "CLI మీ కంప్యూటర్‌లో స్థానికంగా నడుస్తుంది; మోడల్ కోసం మూలం చూడండి.",

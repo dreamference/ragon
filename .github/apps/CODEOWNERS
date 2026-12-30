@@ -58,6 +58,7 @@
 /specs/                                         @dreamference/docs
 /specs/DREAMFERENCE_ENTERPRISE_AUTH.md          @dreamference/docs
 /specs/DREAMFERENCE_OBSERVABILITY.md @dreamference/docs
+/specs/DREAMFERENCE_SUPPORT_DESK.md @dreamference/docs
 /specs/DREAMFERENCE_NODE_HEALTH.md @dreamference/docs
 /specs/DREAMFERENCE_PRIMARY_WATCHDOG.md @dreamference/docs
 /specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md @dreamference/docs

@@ -38,7 +38,7 @@ BY_DEFAULT = {
     "ja": "既定",
     "mr": "डीफॉल्ट",
     "pcm": "by default",
-    "pt": "por predefinição",
+    "pt": "por padrão",
     "ru": "по умолчанию",
     "sw": "chaguo-msingi",
     "te": "డిఫాల్ట్",
@@ -228,7 +228,7 @@ TELEMETRY = {
     "te": "టెలిమెట్రీ",
     "tr": "telemetri",
     "ur": "ٹیلی میٹری",
-    "vi": "telemetry",
+    "vi": "dữ liệu đo từ xa",
     "zh": "遥测",
 }
 

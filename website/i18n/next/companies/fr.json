@@ -110,7 +110,7 @@
   "companies.page_q_seats": "Combien de nœuds sont inclus ?",
   "companies.page_a_seats": "L'offre Professionnel couvre jusqu'à [[companies_nodes]] nœuds. Un nœud est une machine qui sert le modèle, le nœud de secours compris.",
   "companies.page_q_extra": "Et s'il nous faut plus de [[companies_nodes]] nœuds ?",
-  "companies.page_a_extra": "Parlez-nous-en : c'est l'offre Entreprise.",
+  "companies.page_a_extra": "Parlez-nous-en : c'est l'offre Grande entreprise.",
   "companies.page_q_users": "Les utilisateurs sont-ils comptés ?",
   "companies.page_a_users": "Non. Les utilisateurs et les postes clients ne sont pas comptés et sont illimités.",
   "companies.page_q_billing": "Comment se fait la facturation ?",

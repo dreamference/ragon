@@ -4,7 +4,7 @@
   "proof.stat1.value": "0",
   "proof.stat1.label": "ana sunucuya bağlantı",
   "proof.stat2.value": "262K",
-  "proof.stat2.label": "bağlam belirteci",
+  "proof.stat2.label": "en fazla bağlam token'ı",
   "proof.stat3.value": "$0",
-  "proof.stat3.label": "belirteç başına"
+  "proof.stat3.label": "token başına"
 }

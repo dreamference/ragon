@@ -230,6 +230,8 @@ See [Terminal agent](../terminal/overview.md) for what it can do.
 
 ## 5. Optional: the web UI and desktop app
 
+For browser sign-in, use a node that serves accounts. On a [standalone Mac node](../nodes/mac.md#mac-node-limitations), use `ragon` in a terminal. If the Mac is paired, open the primary's web UI.
+
 ```bash
 ragon web start               # Ask and Work in a browser
 ragon web open                # open the page in this machine's browser, where you sign in

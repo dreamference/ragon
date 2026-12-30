@@ -92,7 +92,7 @@
 <p class="fit-intro">हे कमांड फक्त तुमचे मशीन तपासतात, काहीही इन्स्टॉल करत नाहीत. इन्स्टॉल करण्यासाठी इन्स्टॉल पानावरील कमांड वापरा: <a href="/docs/get-started/installation/">इंस्टॉल करा</a></p>
 <div class="fit-scroll">
 <table class="fit-table" aria-label="हे माझ्या मशीनवर चालेल का?">
-<thead><tr><th scope="col">चिप आणि मेमरी</th><th scope="col">स्तर</th><th scope="col">वाचन</th><th scope="col">लेखन</th><th scope="col">संभाषणे</th><th scope="col">मोजमाप दिनांक</th></tr></thead>
+<thead><tr><th scope="col">चिप आणि मेमरी</th><th scope="col">स्तर</th><th scope="col">योग्यता तपासणी: वाचन</th><th scope="col">योग्यता तपासणी: लेखन</th><th scope="col">एकाच वेळी संभाषणे</th><th scope="col">स्रोत दिनांक</th></tr></thead>
 <tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">पूर्ण नोड</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">मोजलेले</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">मोजलेले</span></td><td><span class="fit-val">10</span> <span class="fit-kind">मोजलेले</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">डिफॉल्ट Q4 प्रोजेक्शनसह लहान उत्तरांचे लेखन 103.1 tok/s पर्यंत पोहोचते (मोजमाप 6 डिसेंबर 2026). अद्याप चित्र इनपुट नाही.</p></th><td class="fit-tier">पूर्ण नोड</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">मोजलेले</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">मोजलेले</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">अंदाजित</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">एंट्री नोड</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">मोजलेले</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">मोजलेले</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">अंदाजित</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">त्याच मशीनवरील सामान्य लोकल रनरपेक्षा 1.6 ते 2.0 पट वेगाने वाचते व लिहिते; वॉर्म लोड 5.63 s आणि 32K निष्क्रिय मेमरी 24.74 GiB आहे (मोजमाप 6 डिसेंबर 2026).</p></th><td class="fit-tier">पूर्ण नोड</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">मोजलेले</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">मोजलेले</span></td><td><span class="fit-na">अजून मोजलेले नाही</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">पूर्ण नोड</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">मोजलेले</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">मोजलेले</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">अंदाजित</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">एंट्री नोड</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">अंदाजित</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">अंदाजित</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">अंदाजित</span></td><td class="fit-source">2026-11-30</td></tr></tbody>
 </table>
 </div>
@@ -514,7 +514,7 @@ Answering: yes
 Air gap: off</pre></div>
 </div>
 </div>
-<div class="surface-text"><h3>फोन मेसेंजर</h3><p>प्रती-खाते जोडलेल्या मेसेंजरद्वारे फोनवरून प्रश्न पाठवा; Admin ब्रिज आणि नोड सूचना दाखवतो. तुम्ही सुरू करेपर्यंत प्रत्येक मेसेंजर बंद राहतो.</p></div>
+<div class="surface-text"><h3>फोन मेसेंजर</h3><p>तुम्ही स्वतः सुरू केलेल्या आणि प्रति-खाते जोडलेल्या मेसेंजरद्वारे तुमच्या फोनवरून प्रश्न पाठवा; Admin ब्रिज आणि नोड सूचना दाखवतो. तुम्ही सेट करेपर्यंत प्रत्येक मेसेंजर बंद राहतो.</p></div>
 </div>
 <div class="surface-row" data-side="left">
 <div class="demo-window live-window" data-product-view="remote">
@@ -585,7 +585,7 @@ ragon</code></pre>
 </div>
 <section id="proof" class="proof">
 <h2 class="proof-headline">तुमचा कोड तुमच्या टेबलावर राहतो.</h2>
-<p class="proof-summary">egress तपासणी, egress ऑडिट, नोडच्या बाहेर जाणारी कनेक्शन्स मोजते, आणि मोजणी शून्य आहे.</p>
+<p class="proof-summary">बाहेर जाणाऱ्या जोडण्यांची तपासणी, audit egress, नोडच्या बाहेर जाणारी कनेक्शन्स मोजते, आणि मोजणी शून्य आहे.</p>
 <ul class="proof-strip">
 <li class="proof-cell"><span class="proof-value">0</span><span class="proof-label">फोन-होम कनेक्शन</span></li>
 <li class="proof-cell"><span class="proof-value">262K</span><span class="proof-label">संदर्भ टोकन</span></li>
@@ -612,7 +612,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>वारंवार विचारले जाणारे प्रश्न</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>मला DGX Spark लागतो का?</summary><p>DGX Spark मॉडेल चालवतो. Ragon AMD Ryzen AI Max सह Linux (64 GB किंवा 128 GB) वरही मॉडेल चालवतो; 32 GB मशीन GiB संदेशासह नाकारली जातात. Apple silicon Mac (M2 किंवा नवीन, 48 GB किंवा अधिक; M5 वर 32 GB पासून हाताने; M5 वर पूर्ण वेग; M2, M3 आणि M4 ची चाचणी झालेली नाही) आणि AMD Ryzen AI Max सह Windows 11 (Strix Halo, 64 GB किंवा 128 GB) हेही मॉडेल चालवू शकतात. कोणताही Linux, macOS किंवा Windows 11 संगणक क्लायंट म्हणून जोडू शकतो (Windows <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">PowerShell इन्स्टॉल स्क्रिप्ट</a> वापरतो).</p></details>
+<details class="faq-item"><summary>मला DGX Spark लागतो का?</summary><p>DGX Spark मॉडेल चालवतो. Ragon AMD Ryzen AI Max सह Linux (64 GB किंवा 128 GB) वरही मॉडेल चालवतो; प्रत्यक्ष 32 GB मशीन GiB संदेशासह नाकारली जातात. Apple silicon Mac (M2 किंवा नवीन, 48 GB किंवा अधिक; M5 वर 32 GB पासून हाताने; M5 वर पूर्ण वेग; M2, M3 आणि M4 ची चाचणी झालेली नाही) आणि AMD Ryzen AI Max सह Windows 11 (Strix Halo, 64 GB किंवा 128 GB) हेही मॉडेल चालवू शकतात. कोणताही Linux, macOS किंवा Windows 11 संगणक क्लायंट म्हणून जोडू शकतो (Windows <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">PowerShell इन्स्टॉल स्क्रिप्ट</a> वापरतो).</p></details>
 <details class="faq-item"><summary>खरोखर काहीच खर्च होत नाही का?</summary><p>प्रोग्रामसाठी किंवा मॉडेलसाठी काहीच नाही. Ragon AGPL अंतर्गत खुल्या स्रोताचा आहे (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">GitHub वर LICENSE वाचा</a>), आणि मॉडेलची वजने वापरण्यास मोफत आहेत. तुम्ही मशीन आणि तिची वापरलेली वीज यासाठी पैसे देता.</p></details>
 <details class="faq-item"><summary>मशीनशिवाय मला आणखी काय लागेल?</summary><p>DGX Spark वर: DGX OS 7 किंवा Ubuntu 24.04, NVIDIA Container Toolkit सह Docker, Python 3 आणि Git. AMD Ryzen AI Max असलेल्या Linux वर फर्मवेअर GPU मेमरी कार्व्ह-आउटसह Ubuntu 24.04 व Docker. Apple silicon Mac वर macOS 27.2 किंवा पुढील; AMD Ryzen AI Max असलेल्या Windows 11 वर PowerShell (Docker गरजेचा नाही). <code>ragon-admin host check</code> काय कमी आहे ते सांगते.</p></details>
 <details class="faq-item"><summary>काहीही इंटरनेटवर जाते का?</summary><p>फक्त तेच जे तुम्ही किंवा सहाय्यक मागतात: तुमच्या मशीनवर चालणाऱ्या खाजगी शोध सेवेद्वारे वेब शोध, आणि पहिल्या वापरावरील डाउनलोड. <code>/airgapped on</code> सह, सँडबॉक्समध्ये चालणाऱ्या एजंटच्या कमांडना नेटवर्क मिळत नाही आणि वेब शोध व पेज आणणे बंद असते. यामुळे सर्व काही बंद होत नाही: <a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">एअर गॅप कशावर लागू होत नाही ते पाहा</a>.</p></details>
@@ -643,7 +643,7 @@ ragon</code></pre>
 <tbody>
 <tr><th scope="row">परवाना</th><td>AGPL-3.0-or-later</td><td>MIT</td><td>नमूद नाही (अॅपचा परवाना निश्चित नाही)</td><td>MIT</td></tr>
 <tr><th scope="row">कुठे चालते</th><td>तुमच्या मशीनवर</td><td>स्थानिक किंवा क्लाउडमध्ये</td><td>मूळतः स्थानिक</td><td>स्थानिक आणि क्लाउडमध्ये</td></tr>
-<tr><th scope="row">फोन-होम कनेक्शन</th><td>0, egress ऑडिटने पडताळलेले</td><td>नमूद नाही</td><td>नमूद नाही</td><td>नमूद नाही</td></tr>
+<tr><th scope="row">फोन-होम कनेक्शन</th><td>0, audit egress ने पडताळलेले</td><td>नमूद नाही</td><td>नमूद नाही</td><td>नमूद नाही</td></tr>
 </tbody>
 </table>
 </div>

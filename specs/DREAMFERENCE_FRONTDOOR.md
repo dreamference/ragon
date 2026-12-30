@@ -75,6 +75,42 @@ Every requirement has a number and can be tested. "Must" is meant literally.
 - **R7.** In the MVP a cluster's primary runs on Linux (DGX Spark). [A45] Nodes may be any supported node platform that serves the same model. [A46] One-box installs on Mac and Windows are OP25.
 - **R8.** The MVP must be proven with a primary and one node. [A4]
 
+#### 2.1.1 Recommendation for the first machine
+
+**R2 extension for 0.9.13 (#5572).** The first-machine choice is already
+in `install.sh:1596,1630–1674` and `install.ps1:548–605`.
+`dreamference/node/cluster_role.py:100–155` records the primary role.
+The Ragon service draft §8.1 defines the service setup entry point.
+
+At first-node setup on a machine eligible to be primary under R7, show
+“The first node is the primary until an
+administrator moves it. Choose a machine connected by cable that stays
+on.” Show this before an interactive role confirmation or as a status
+line on an unattended first-node setup. If the active network is Wi-Fi,
+the machine is on battery, or both, add one sentence covering the
+observed conditions. Use the actual active route and power state, rather
+than the mere presence of adapters or a battery. Use only a bounded local
+probe. If it is unsupported, times out or returns an unknown state,
+show the general recommendation and proceed. Never add a confirmation,
+change the role choice, or prevent setup on account of this advice.
+Join, client-only and already configured installs omit the first-node
+recommendation. The Mac and Windows work-alone paths omit this advice.
+
+**Owner defaults.** Limit the advice to primary-capable installs and use
+the wording above. Add “This machine is on Wi-Fi.”, “This machine is on
+battery.” or “This machine is on Wi-Fi and on battery.” as applicable.
+
+**Tests to write first.**
+
+1. With an active wired route and AC, assert the recommendation appears
+   before first-node confirmation and setup records the primary role.
+2. With Wi-Fi on AC and with a wired route on battery, assert the matching
+   sentence and successful setup. With both, assert one combined sentence.
+3. Simulate an unknown route or probe timeout and assert successful
+   unattended setup with the general status line. Assert omission on both
+   Mac and Windows work-alone paths, and on join, client-only and repeated
+   setup.
+
 ### 2.2 The door
 
 - **R9.** The primary has one name and one port for everything. [A15] The port is 443. The name comes from discovery, for example `ragon.local`. The installer arranges the permission for the port. [A92]
@@ -351,6 +387,58 @@ The spec is meant to carry over into a paper. [A79] No number below has been mea
 | M8 | Shares are fair | R25 | one user with many requests against one with few; waiting time of each |
 
 Report for every run: machines and tiers, `C(n)`, `K`, `W_home`, the model build, the version, the mix of sessions, the number of runs and the spread.
+
+### 5.1 Fixed release network benchmarks and hold rule
+
+**0.9.13 requirement (#5569).** M2 and M3 already define the FrontDoor
+budgets. The gate forwards model requests
+(`dreamference/vllm_server/model_gate_service.py:291,4281`).
+Model sync uses `dreamference/node/node_model_sync.py:63` and
+`ragon-rs/model-transfer/src/lib.rs:126`. Today the stage link exchanges a
+hello in `dreamference/advisor/stage_hello.py:51`. Follow the Ragon service
+draft §§5.8 and 13.5–13.8 for future sync and link transports.
+
+| Fixed case | Measure through the normal product path | Hold on |
+| --- | --- | --- |
+| FrontDoor on one serving node, paired against direct on that node | Time to first emitted token and steady output tokens/s. Measure the same streamed requests in both arms. | M2 or M3 misses its budget. Apply M3 to median and p99. Also hold on a degradation against the paired release as defined below. |
+| Model sync between two nodes | Wall time from sync start to verified bytes ready on the target, and effective MiB/s. Use a fixed model, a clean destination and verify the snapshot manifest after every copy. | A failed or invalid copy, or a degradation against the paired release. |
+| Engine link between two machines | Elapsed time and useful bytes/s for the declared fixed stage-frame workload between paired stages. Record the negotiated transport and verify all frames. | Incomplete or wrong frames, or a degradation against the paired release. |
+
+Register the rows, payloads, network class, warm-up, sample counts, timeout,
+statistics and hold rule in the #5296 gate manifest before the first
+counted run. Use the same pair of machines, link and direction, and
+matched serving configuration for the candidate and last release. Alternate
+arms. Default to 200 timed requests per FrontDoor arm after warm-up, and
+five complete copies or link workloads per arm. Record the median and
+spread for all rows, with p99 for first-token latency. Record build and
+model pins, transport, workload hash and independent run IDs. Capture
+counters as in [OBSERVABILITY §1.1](DREAMFERENCE_OBSERVABILITY.md#11-local-counters-beside-benchmark-results).
+
+**Owner decision pending:** approve the tolerance for release-to-release
+changes. Until changed before a run, hold if either FrontDoor overhead
+statistic rises beyond the preceding release by more than the baseline's
+own repeat-run spread, or if median sync/link elapsed time increases or
+throughput decreases by more than the corresponding baseline spread.
+Measure the spread as the range across three matched baseline blocks of
+the declared statistic, pinned before looking at the candidate. Keep
+the absolute M2/M3 budgets even when the baseline already misses them.
+An absent comparable baseline, invalid arm, changed workload, premature
+timeout or changed build pin leaves the gate held with a specific reason.
+When an earlier release lacks a comparable row, record that fact and take
+the baseline question through #5296's recorded owner decision. Publish the
+paired release rows and hold reason with the other release verdicts.
+
+**Tests to write first.**
+
+1. Run each declared row with small fixed fixtures. Assert units, both
+   release build pins, warm-up exclusion, paired result fields and
+   successful sync and link integrity checks.
+2. Feed paired results on both sides of each absolute and relative hold
+   threshold. Check that the release gate reports the specific row and
+   refuses to proceed when any row holds.
+3. Omit a row or baseline, change its build or workload, interrupt a copy,
+   and inject a frame error. Assert each result is refused. Complete
+   matched results inside all budgets pass.
 
 ## 6. Open points
 

@@ -78,7 +78,7 @@
 </div>
 <div class="surface-strip">
 <a href="#surface-terminal">🖥️ <code>ragon</code>, l'agent de terminal</a>
-<a href="#surface-desktop">🪟 Application de bureau <span class="tag">preview</span></a>
+<a href="#surface-desktop">🪟 Application de bureau <span class="tag">aperçu</span></a>
 <a href="#surface-web">💬 Ask, dans un navigateur</a>
 <a href="#surface-editor">🧩 JetBrains et VS Code (MCP)</a>
 <a href="#surface-phone">📱 Signal, Telegram et Matrix</a>
@@ -119,8 +119,8 @@
 </div>
 </div>
 <div class="numbers">
-<div><b>0</b><span>connexions sortantes, vérifiées par l'audit de sortie</span></div>
-<div><b>$0</b><span>par token, pour toujours</span></div>
+<div><b>0</b><span>connexions vers le fournisseur, vérifiées par l'audit de sortie</span></div>
+<div><b>$0</b><span>par token, tant que vous l'utilisez</span></div>
 </div>
 </div>
 </div>
@@ -146,7 +146,7 @@
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>Application de bureau macOS, Linux et Windows, et Night Shift best-of-N</h3>
-<p>Ask et Work partagent une même fenêtre avec volet de revue, worktrees et onglets de terminal ; <code>/night add --best-of N</code> lance une tâche N fois et garde le meilleur essai.</p>
+<p>Ask and Work partagent une même fenêtre avec volet de revue, worktrees et onglets de terminal ; <code>/night add --best-of N</code> lance une tâche N fois et garde le meilleur essai.</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 </div>
@@ -167,14 +167,14 @@
 <p>Vos autres ordinateurs utilisent le modèle du DGX Spark via le réseau local. Sur un Mac ou une autre machine Linux, la même commande ci-dessus installe le client <code>ragon</code>, qui trouve le DGX Spark tout seul.</p>
 </div>
 <div class="client">
-<h3>Client Windows <span class="tag">preview</span></h3>
+<h3>Client Windows <span class="tag">aperçu</span></h3>
 <div class="cmd has-copy"><button class="copy" data-done="Copié" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex">Copier</button>
 <pre><span class="p">&gt; </span>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</pre></div>
 <p>Dans PowerShell. L'installation se fait sans droits d'administrateur, puis Windows demande une fois de configurer le bac à sable de l'agent. Pas encore signé : Smart App Control doit être désactivé. <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">Lisez le script</a>.</p>
 </div>
 </div>
 <details class="other"><summary>Autres façons d'installer</summary>
-<p>La page de la version propose aussi le dmg pour Mac (<code>Ragon-&lt;version&gt;-arm64-preview.dmg</code>, ou <code>x64</code> pour Intel) et l'installeur Windows (<code>Ragon-Setup-&lt;version&gt;-x64.exe</code>, ou <code>arm64</code>). Ce sont des previews non signées : téléchargées dans un navigateur, elles sont bloquées la première fois. Vérifiez d'abord chacune avec le fichier <code>SHA256SUMS</code> signé de la version.</p>
+<p>La page de la version propose aussi le dmg pour Mac (<code>Ragon-&lt;version&gt;-arm64-preview.dmg</code>, ou <code>x64</code> pour Intel) et l'installeur Windows (<code>Ragon-Setup-&lt;version&gt;-x64.exe</code>, ou <code>arm64</code>). Ce sont des versions d'aperçu non signées : téléchargées dans un navigateur, elles sont bloquées la première fois. Vérifiez d'abord chacune avec le fichier <code>SHA256SUMS</code> signé de la version.</p>
 <ul>
 <li>macOS 15 et plus récent : faites glisser Ragon dans Applications et ouvrez-la une fois, puis Réglages Système › Confidentialité et sécurité › <b>Ouvrir quand même</b>. Sous macOS 14 et antérieur, Control-clic sur l'application › Ouvrir.</li>
 <li>Windows : SmartScreen › <b>Informations complémentaires</b> › <b>Exécuter quand même</b>. Smart App Control doit être désactivé.</li>
@@ -220,7 +220,7 @@
 </div>
 <div class="pillar">
 <h3>🔎 Recherche web et récupération de pages</h3>
-<p>Via un SearXNG privé sur votre propre machine : pas de compte de recherche, pas de clé d'API.</p>
+<p>La recherche passe par un SearXNG privé sur votre propre machine : il n'y a donc ni compte de recherche ni clé à obtenir. Les questions sortent tout de même sur le Web pour obtenir une réponse.</p>
 </div>
 <div class="pillar">
 <h3>🌙 Night Shift</h3>
@@ -232,7 +232,7 @@
 <section id="surfaces">
 <div class="wrap">
 <h2>Ce que vous obtenez</h2>
-<p class="sub">L'application de bureau de Ragon réunit Ask et Work dans une seule fenêtre. Work est un véritable établi pour les sessions d'agent : un compositeur avec fichiers, skills et commandes, un volet de revue pour indexer, annuler et valider, des worktrees, des onglets de terminal, ainsi qu'une arborescence et des onglets de fichiers à côté de la conversation. Sur vos autres ordinateurs, c'est un client de votre DGX Spark, qu'elle trouve sur le réseau local.</p>
+<p class="sub">L'application de bureau réunit les deux façons d'utiliser Ragon dans une seule fenêtre : Ask, où vous posez vos questions, et Work, où l'assistant modifie votre code. Work dispose d'une zone pour saisir vos tâches (vous pouvez y joindre fichiers, skills et commandes), d'un volet pour relire les changements avant de les garder ou de les annuler, de copies de travail séparées de votre code (worktrees), d'onglets de terminal et d'une arborescence de fichiers à côté de la conversation. Sur vos autres ordinateurs, l'application communique avec votre DGX Spark, qu'elle trouve sur votre réseau.</p>
 <div class="surface-rows">
 <div class="surface-row" id="surface-terminal">
 <div class="surf-copy">
@@ -253,25 +253,25 @@
 <div class="surf-copy">
 <span id="surface-web"></span>
 <div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
-<h3>🪟 Application de bureau <span class="tag">preview</span></h3>
-<p>Ask et Work dans une seule fenêtre, sur le DGX Spark, un Mac, Linux ou Windows : sessions d'agent avec approbations, volet de revue, worktrees et annulation.</p>
+<h3>🪟 Application de bureau <span class="tag">aperçu</span></h3>
+<p>Ask and Work dans une seule fenêtre, sur le DGX Spark, un Mac, Linux ou Windows : sessions d'agent avec approbations, volet de revue, worktrees et annulation.</p>
 <p>Des questions avec recherche web, recherche d'images et dictée, et vos sessions d'agent, depuis cette machine ou un téléphone connecté à votre compte, sur le même modèle local.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/apps/desktop/install/#install-and-run">Documentation →</a></div>
 </div>
 <div class="surf-media">
 <div class="pillars os-cards">
 <div class="pillar">
-<h3>macOS <span class="tag">preview</span></h3>
+<h3>macOS <span class="tag">aperçu</span></h3>
 <p><a href="#install">La commande d'installation</a> place Ragon dans Applications à côté de <code>ragon</code>, et elle s'ouvre comme n'importe quelle autre application. Apple silicon et Intel, macOS 12 ou plus récent. <code>ragon update</code> la met à jour.</p>
 </div>
 <div class="pillar">
 <h3>Linux</h3>
-<p>Sur le DGX Spark, <code>ragon_&lt;version&gt;_arm64.deb</code> installe l'application, son entrée de lanceur et la commande <code>ragon-app</code>, avec le profil de bac à sable dont elle a besoin :</p>
+<p>Sur le DGX Spark, le fichier <code>ragon_&lt;version&gt;_arm64.deb</code> installe l'application, son entrée de menu et la commande <code>ragon-app</code>, avec le profil de bac à sable dont elle a besoin. (Un bac à sable est un espace clos où s'exécutent les commandes, pour qu'elles ne puissent pas toucher au reste de la machine.)</p>
 <div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
 <p>Ouvrez-la ensuite depuis le menu des applications, ou avec <code>ragon app</code>. <a href="/docs/apps/desktop/install/#install-and-run">En savoir plus</a>.</p>
 </div>
 <div class="pillar">
-<h3>Windows 11 <span class="tag">preview</span></h3>
+<h3>Windows 11 <span class="tag">aperçu</span></h3>
 <p><a href="#install">La ligne PowerShell</a> installe aussi l'application, pour vous seul et sans droits d'administrateur, avec une entrée dans le menu Démarrer ; Paramètres → Applications la supprime ; <code>ragon update</code> la met à jour. Smart App Control doit être désactivé.</p>
 </div>
 </div>
@@ -282,14 +282,14 @@
 <span id="surface-phone"></span>
 <div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
 <h3>JetBrains, VS Code et votre téléphone</h3>
-<p>Connectez JetBrains ou VS Code via stdio MCP (<code>ragon-admin mcp</code>), ou écrivez à votre DGX Spark depuis Signal (Note à soi-même), Telegram (avec l'atelier de dépôts Mini App) et Matrix sur Tailscale. Chaque pont téléphonique reste éteint tant que vous ne l'activez pas.</p>
+<p>Vous pouvez connecter JetBrains ou VS Code via stdio MCP (<code>ragon-admin mcp</code>). Vous pouvez aussi envoyer des messages à votre DGX Spark depuis Signal (à vous-même, dans Note à soi-même), depuis Telegram (avec la Mini App pour travailler sur vos dépôts) et depuis Matrix via Tailscale. Chaque liaison téléphonique reste désactivée tant que vous ne l'activez pas. Signal est chiffré de bout en bout, et Matrix tourne sur votre propre serveur. Les messages Telegram passent par les serveurs de Telegram sans chiffrement : ne l'utilisez donc que pour ce que cela ne vous dérange pas de partager ainsi.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">Documentation →</a></div>
 </div>
 <div class="surf-media">
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin mcp            <span class="c"># stdio MCP for JetBrains and VS Code</span>
 <span class="p">$ </span>ragon signal setup         <span class="c"># Note to Self only, off until linked</span>
 <span class="p">$ </span>ragon chat telegram setup  <span class="c"># topics and the Mini App</span></pre></div>
-<div class="feature single-feature"><h3>📬 Gmail, Drive, Calendar <span class="tag">preview</span></h3><p>En lecture seule, via une connexion qui reste sur votre machine. Entièrement désactivé avec <code>/airgapped on</code>.</p></div>
+<div class="feature single-feature"><h3>📬 Gmail, Drive, Calendar <span class="tag">aperçu</span></h3><p>En lecture seule, via une connexion qui reste sur votre machine. Entièrement désactivé avec <code>/airgapped on</code>.</p></div>
 </div>
 </div>
 </div>
@@ -301,7 +301,7 @@
 <p class="sub">Les agents de programmation dans le cloud envoient votre code source sur les serveurs d'un tiers. Ragon ne l'envoie nulle part : le modèle tourne sur votre DGX Spark, et rien dans Ragon ne contacte l'extérieur. Pas de statistiques d'usage, pas de métriques, pas de connexion, pas de rapports de plantage « anonymes ». Il devient ainsi utilisable pour du code que vous n'avez pas le droit d'envoyer : travail pour des clients, données réglementées, produits non sortis.</p>
 <div class="proof">
 <div>
-<p>Une commande lance une vraie session Ragon sous <code>strace</code> et liste chaque connexion réseau qu'elle a établie :</p>
+<p>Une commande lance une vraie session Ragon sous <code>strace</code>, un outil qui observe chaque appel effectué par un programme, puis liste chaque connexion réseau ouverte par la session :</p>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin audit egress
 <span class="ok">✔ Egress audit: pass</span>
 Network destinations:
@@ -309,13 +309,13 @@ Network destinations:
    127.0.0.1:8767      1x  Gmail search service
 DNS queries: none
 Networked git commands: none</pre></div>
-<p>Tout est resté sur <code>127.0.0.1</code>. Pas une seule requête DNS.</p>
+<p>Tout est resté sur <code>127.0.0.1</code>, c'est-à-dire la machine qui se parle à elle-même. Il n'y a pas eu une seule requête DNS (une requête DNS consiste à demander à Internet l'adresse d'un nom).</p>
 </div>
 <div>
 <h3>Besoin d'une garantie ferme ?</h3>
 <p>Tapez <code>/airgapped on</code> et chaque commande que l'agent exécute reçoit du noyau Linux un espace de noms réseau vide. Ce n'est pas une demande polie faite au modèle : il n'y a tout simplement aucun réseau à atteindre. Full Access, qui contournerait le bac à sable, est refusé en même temps.</p>
 <h3>Ce qui peut sortir, et quand</h3>
-<p>Seulement ce que vous ou l'agent demandez : une recherche web (via un SearXNG privé sur votre propre machine), le téléchargement d'une page, une requête en lecture seule vers un compte Google que vous avez connecté, ou une vérification de mise à jour. Avec <code>/airgapped on</code>, rien de tout cela.</p>
+<p>Seulement ce que vous ou l'assistant demandez : une recherche web (via un SearXNG privé qui tourne sur votre propre machine, même si la recherche elle-même sort bien sur le Web), le téléchargement d'une page web, une requête en lecture seule vers un compte Google que vous avez connecté, ou une vérification de mise à jour. Avec <code>/airgapped on</code>, rien de tout cela ne se produit.</p>
 </div>
 </div>
 </div>
@@ -343,7 +343,7 @@ Networked git commands: none</pre></div>
 <h3>✨ Rien à configurer</h3>
 <ul>
 <li><b>Aucun réglage :</b> le modèle, le contexte, les kernels et le décodage spéculatif sont choisis pour le DGX Spark.</li>
-<li><b>Il ne gèlera pas votre machine :</b> l'hôte est vérifié et la pression mémoire surveillée pendant le chargement.</li>
+<li><b>Il ne devrait pas geler votre machine :</b> il vérifie la machine avant de charger le modèle et surveille la mémoire pendant le chargement.</li>
 <li><b>Vos autres machines le trouvent</b> sur le réseau local.</li>
 <li><b>Les mises à jour tiennent en une commande :</b> <code>ragon update</code>.</li>
 </ul>
@@ -358,8 +358,8 @@ Networked git commands: none</pre></div>
 <tr><td>Compte requis</td><td>Oui</td><td class="yes">Non</td></tr>
 <tr><td>Coût par token</td><td>Facturé à l'usage</td><td class="yes">Zéro</td></tr>
 <tr><td>Limites de débit</td><td>Oui</td><td class="yes">Non</td></tr>
-<tr><td>Fonctionne réseau débranché</td><td>Non</td><td class="yes">Oui</td></tr>
-<tr><td>Vous pouvez vérifier ce qui sort</td><td>Non</td><td class="yes"><code>ragon-admin audit egress</code></td></tr>
+<tr><td>Fonctionne câble réseau débranché (après le premier téléchargement)</td><td>Non</td><td class="yes">Oui</td></tr>
+<tr><td>Vous pouvez vérifier ce qui sort</td><td>Pas de votre côté</td><td class="yes"><code>ragon-admin audit egress</code></td></tr>
 </table>
 </div>
 </div>
@@ -371,7 +371,7 @@ Networked git commands: none</pre></div>
 <details><summary>Ai-je besoin d'un DGX Spark ?</summary>
 <p>Un DGX Spark exécute le modèle. Ragon exécute aussi le modèle avec prise en charge complète sous Linux avec AMD Ryzen AI Max (64 GB ou 128 GB) ; Mac Apple silicon (M5 Max et M5 Pro, 64 GB ou 128 GB) et Windows 11 avec AMD Ryzen AI Max sont pris en charge. Tout ordinateur Linux, macOS ou Windows 11 peut se connecter comme client (Windows utilise <a href="#install">la ligne PowerShell</a>).</p></details>
 <details><summary>Est-ce vraiment gratuit ?</summary>
-<p>Oui. Ragon est open source sous licence AGPL, et les poids du modèle sont libres. Votre seul coût de fonctionnement est l'électricité.</p></details>
+<p>Rien pour le programme ni pour le modèle. Ragon est open source sous licence AGPL, et les poids du modèle sont libres d'utilisation. Vous payez la machine et l'électricité qu'elle consomme.</p></details>
 <details><summary>De quoi ai-je besoin en plus de la machine ?</summary>
 <p>Sur DGX Spark : DGX OS 7 ou Ubuntu 24.04, Docker avec NVIDIA Container Toolkit, Python 3 et Git. Sous Linux avec AMD Ryzen AI Max, Ubuntu 24.04 avec réservation mémoire GPU firmware et Docker ; sur Mac Apple silicon, macOS 27.2 ou ultérieur ; sous Windows 11 avec AMD Ryzen AI Max, PowerShell. <code>ragon-admin host check</code> indique ce qu'il manque.</p></details>
 <details><summary>Quelque chose atteint-il jamais internet ?</summary>
@@ -436,7 +436,7 @@ Networked git commands: none</pre></div>
 <p>Open source sous licence GNU AGPL-3.0-or-later. NVIDIA, DGX et DGX Spark sont des marques de NVIDIA Corporation ; les autres noms sont des marques de leurs propriétaires. Ragon et Dreamference ne sont pas affiliées à ces sociétés.</p>
 </div>
 <div>
-<p><a href="https://github.com/dreamference/ragon">GitHub</a> · <a href="https://github.com/dreamference/ragon/issues">Issues</a> · <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Licence</a></p>
+<p><a href="https://github.com/dreamference/ragon">GitHub</a> · <a href="https://github.com/dreamference/ragon/issues">Tickets</a> · <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Licence</a></p>
 </div>
 </div>
 </div>

@@ -1,6 +1,6 @@
 {
   "proof.headline": "コードはお手元に残ります。",
-  "proof.summary": "egress チェックである egress 監査は、ノードの外へ出る接続を数えており、その数はゼロです。",
+  "proof.summary": "外向き通信の検査である audit egress は、ノードから外へ出る接続を数えており、その数はゼロです。",
   "proof.stat1.value": "0",
   "proof.stat1.label": "外部への通信（phone-home）",
   "proof.stat2.value": "262K",

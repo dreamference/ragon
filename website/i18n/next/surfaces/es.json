@@ -15,7 +15,7 @@
   "surfaces.phone.status": "Ejecutando las pruebas de su repositorio",
   "surfaces.remote.title": "Otro equipo",
   "surfaces.remote.body": "Sus otros ordenadores con Linux, macOS y Windows 11 pueden usar el modelo de su nodo DGX Spark, AMD Ryzen AI Max (Linux o Windows 11) o Mac con Apple silicon en su red local.",
-  "surfaces.remote.alt": "Un portátil unido a la DGX Spark mediante una línea",
+  "surfaces.remote.alt": "Un portátil unido al DGX Spark mediante una línea",
   "surfaces.remote.client": "Portátil",
   "surfaces.remote.server": "DGX Spark",
   "surfaces.tabs_label": "Flujos de trabajo en la terminal",

@@ -121,8 +121,8 @@ def test_a_good_forge_passes_every_case_and_is_stopped(tmp_path):
 
 
 @posix_only
-def test_the_forge_is_booted_on_the_ports_the_caller_names(tmp_path):
-    http, ssh = driver.free_ports(2)
+def test_the_forge_is_booted_on_the_ports_the_caller_names(tmp_path, claim):
+    http, ssh = claim(), claim()
     result, _ = _run(tmp_path, "", options=("--http", str(http), "--ssh", str(ssh)))
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
     assert f"live tests passed on ports {http} and {ssh}" in result.stdout

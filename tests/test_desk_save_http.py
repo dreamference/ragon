@@ -2,24 +2,26 @@
 
 import email
 import json
+import queue
 import socket
 import threading
-import time
 import urllib.parse
+from http.server import ThreadingHTTPServer
 
 import pytest
 
+from dreamference.chat import gmail_search_service
 from dreamference.chat.gmail_search_service import GmailSearchService
 
 SECRET = "test-secret"
 NAME = "Übersicht 漢字 100%.pdf"
+# Reached only when the service's thread never runs or its bind fails: the wait ends as soon as the
+# service listens.
+START_TIMEOUT_S = 30.0
 
 
 @pytest.fixture
 def service(monkeypatch):
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
     answers = {}
     monkeypatch.setattr(
         GmailSearchService, "workspace", classmethod(lambda cls, path, query: answers["drive"])
@@ -27,16 +29,33 @@ def service(monkeypatch):
     monkeypatch.setattr(
         GmailSearchService, "message", classmethod(lambda cls, ident, number=None: answers["mail"])
     )
-    threading.Thread(
-        target=GmailSearchService.serve, kwargs={"port": port, "secret": SECRET}, daemon=True
-    ).start()
-    for _ in range(100):
+    # The service binds port 0 itself, so the port is held from the moment the kernel chooses it
+    # for as long as the service runs. A port chosen here and released was anyone's to take while
+    # the service's thread was still starting: the bind then failed inside that thread, and the
+    # test only saw a refused connection.
+    made = queue.Queue()
+
+    class Held(ThreadingHTTPServer):
+        """The service's server, put on ``made`` as soon as it listens."""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            made.put(self)
+
+    def serve():
         try:
-            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
-            break
-        except OSError:
-            time.sleep(0.05)
-    return port, answers
+            GmailSearchService.serve(port=0, secret=SECRET)
+        except OSError as error:
+            made.put(error)
+
+    monkeypatch.setattr(gmail_search_service, "ThreadingHTTPServer", Held)
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        outcome = made.get(timeout=START_TIMEOUT_S)
+    except queue.Empty:
+        pytest.fail(f"the Google service did not listen within {START_TIMEOUT_S} s")
+    assert isinstance(outcome, ThreadingHTTPServer), f"the service could not listen: {outcome}"
+    return outcome.server_address[1], answers
 
 
 def raw_get(port, path):

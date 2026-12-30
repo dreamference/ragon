@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lookPrimary, primaryMessage, takePrimary } from "./primary";
 import { nodeScript } from "./test-ragon";
 
@@ -11,6 +11,9 @@ const certificate = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20
 const LOOK = { name: "studio", id: "node-2", certificate, fingerprint: "BA78-16BF-8F01-CFEA-4141", accounts: true, passwordLogin: true, setup: false, current: { name: "office", id: "n1" }, error: null };
 /** Without a language of its own, as an app from the desktop starts. */
 const plain: NodeJS.ProcessEnv = { ...process.env, LC_ALL: "", LC_MESSAGES: "", LANG: "" };
+// The build of the Mac app names its own launcher in RAGON_BIN; "no ragon here" is the test's to say.
+beforeEach(() => void vi.stubEnv("RAGON_BIN", undefined));
+afterEach(() => void vi.unstubAllEnvs());
 const homes: string[] = [];
 afterEach(() => { for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true }); });
 

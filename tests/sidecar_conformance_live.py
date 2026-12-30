@@ -25,7 +25,11 @@ from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_settings import CONTAINER_HTTP_PORT, CONTAINER_SSH_PORT, ROLE_RECORD
 from dreamference.hardware import model_disk_check
 from dreamference.hardware.model_downloader import ModelDownloader
-from dreamference.hardware.model_matrix_registry import QWEN38_RAGON_SESSIONS, ModelMatrixRegistry
+from dreamference.hardware.model_matrix_registry import (
+    QWEN38_RAGON_GB10_LAUNCH,
+    ModelMatrixRegistry,
+)
+from dreamference.vllm_server.ragon_serve_launch_builder import RagonServeLaunchBuilder
 from dreamference.vllm_server.vllm_server_manager import (
     RAGON_SERVE_HOST_RESERVE_GB,
     HostMountSources,
@@ -45,6 +49,8 @@ FORGE_LINE: Final = "the forge, ragon-forge"
 # cap, so giving one up always makes room for it.
 WEIGHTS_GB: Final = 30.0
 SESSION_GB: Final = 1.0
+# What a DGX Spark's default start asks for; the recipe's own ten sessions are its paged layout.
+DEFAULT_SESSIONS: Final[int] = QWEN38_RAGON_GB10_LAUNCH["flat_sessions"]
 TRANSIENT_GB: Final = 5.0
 GIT_CASE: Final = {
     "name": "git through web",
@@ -420,7 +426,8 @@ def ragon_serve_start(node: Node, sessions_that_fit: int) -> tuple[int | None, s
 
     def plan(_image: str, _model: str, recipe: dict[str, Any]) -> dict[str, int]:
         # The engine needs a GPU to answer --plan-only. Its answer here costs SESSION_GB a session.
-        sessions = recipe["sessions"]
+        # Like the engine it counts the sessions of the layout the launch asks for.
+        sessions = RagonServeLaunchBuilder.sessions_and_batch(recipe)[0]
         planned = (WEIGHTS_GB + SESSION_GB * sessions) * 1e9
         return {
             "sessions": sessions,
@@ -432,7 +439,7 @@ def ragon_serve_start(node: Node, sessions_that_fit: int) -> tuple[int | None, s
     started: list[int] = []
 
     def stop_before_launch(*, ragon_sessions: int | None, **_launch: object) -> None:
-        started.append(ragon_sessions or QWEN38_RAGON_SESSIONS)
+        started.append(ragon_sessions or DEFAULT_SESSIONS)
         raise PastMemoryGateError
 
     available_gb = (
@@ -460,14 +467,14 @@ def ragon_serve_start(node: Node, sessions_that_fit: int) -> tuple[int | None, s
 
 
 def check_ragon_serve_allowance(node: Node, *, forge_running: bool) -> None:
-    every, _ = ragon_serve_start(node, QWEN38_RAGON_SESSIONS)
+    every, _ = ragon_serve_start(node, DEFAULT_SESSIONS)
     one, output = ragon_serve_start(node, 1)
     if not forge_running:
-        assert (every, one) == (QWEN38_RAGON_SESSIONS, 1), (
+        assert (every, one) == (DEFAULT_SESSIONS, 1), (
             f"C3: ragon-serve started {every} and {one} sessions without a Forge"
         )
         return
-    assert every == QWEN38_RAGON_SESSIONS - 1, (
+    assert every == DEFAULT_SESSIONS - 1, (
         f"C3: the default ragon-serve plan ignored the live Forge cap: {every} sessions"
     )
     assert one is None, f"C3: the session fit ignored the live Forge cap: {one} sessions"

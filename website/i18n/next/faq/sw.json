@@ -17,7 +17,7 @@
   "faq.q8": "Ask and Work zinatofautianaje?",
   "faq.a8": "Tumia Ask kuuliza maswali. Tumia Work kuendesha wakala kwenye mradi, kukagua mabadiliko na kuidhinisha maombi (Work inaongeza ujuzi wa hati na viambatisho, na Admin husimamia nodi, modeli, akaunti na nakala rudufu).",
   "faq.q9": "Nini hutokea kwa mabadiliko ya usiku?",
-  "faq.a9": "Night Shift hufanya kazi kwenye tawi tofauti; fungua <code>/night report</code> asubuhi, kagua matokeo na uchague kuyatumia. Uendeshaji otomatiki uliopangwa (<code>ragon automations</code>) pia huendesha kazi za mara kwa mara kwenye matawi yake bila kuunganisha wala kusukuma.",
+  "faq.a9": "Night Shift hufanya kazi kwenye tawi tofauti; fungua <code>/night report</code> asubuhi, kagua matokeo na uchague kama utayatumia. Uendeshaji otomatiki uliopangwa (<code>ragon automations</code>) pia huendesha kazi za mara kwa mara kwenye matawi yake bila kuunganisha wala kusukuma.",
   "faq.q10": "Je, naweza kuweka kipindi nje ya mtandao?",
   "faq.a10": "Washa <code>/airgapped on</code> (au swichi ya kizuizi cha mtandao ndani ya Admin) ili kuzuia mtandao kwa amri za kisanduku na kuzima zana za wavuti zilizojengwa ndani.",
   "faq.q11": "Naweza kukagua msimbo chanzo wapi?",

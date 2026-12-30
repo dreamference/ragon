@@ -8,7 +8,6 @@ import http.client
 import imaplib
 import io
 import json
-import socket
 import threading
 import time
 import urllib.error
@@ -24,6 +23,10 @@ from dreamference.chat.gmail_search_service import (
     GmailSearchService,
 )
 
+# How long the fixture waits for the service's thread to bind: only a thread that never runs or
+# died without a word (one that died says so first) uses it.
+SERVICE_START_S = 30
+
 
 class _Response(io.BytesIO):
     def __enter__(self):
@@ -33,25 +36,39 @@ class _Response(io.BytesIO):
         return False
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 @pytest.fixture
-def service_port():
-    port = _free_port()
-    threading.Thread(
-        target=GmailSearchService.serve, kwargs={"port": port, "secret": "s3cret"}, daemon=True
-    ).start()
-    for _ in range(50):
+def service_port(monkeypatch):
+    """The port of a service that bound it itself, so no one could take it in between.
+
+    The service binds to port 0 (`GmailSearchService.serve(port=0)`), which the kernel assigns
+    and holds in one step, and the server it made is what names the port here. A port chosen
+    for it beforehand and released would be anyone's until its thread binds it.
+    """
+    started = threading.Event()
+    made: list[object] = []  # the server, or the error that killed the thread
+
+    class Server(svc_mod.ThreadingHTTPServer):
+        """The service's server class; it hands the server it made to the fixture."""
+
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)  # bound and listening: from here the port is held
+            made.append(self)
+            started.set()
+
+    def serve() -> None:
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                return port
-        except OSError:
-            time.sleep(0.05)
-    pytest.fail("the service did not start")
+            GmailSearchService.serve(port=0, secret="s3cret")
+        except OSError as error:  # a thread that dies must reach the test, not leave it waiting
+            made.append(error)
+            started.set()
+
+    monkeypatch.setattr(svc_mod, "ThreadingHTTPServer", Server)
+    threading.Thread(target=serve, daemon=True).start()
+    if not started.wait(SERVICE_START_S):
+        pytest.fail("the service did not start")
+    if isinstance(made[0], OSError):
+        pytest.fail(f"the service did not start: {made[0]!r}")
+    return made[0].server_address[1]
 
 
 @pytest.fixture
