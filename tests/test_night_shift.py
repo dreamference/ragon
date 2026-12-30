@@ -3230,6 +3230,42 @@ def test_a_lane_still_in_use_gets_no_task_while_the_idle_one_takes_them(
     assert [task["result"].get("model_node") for task in tasks] == [takes_them, takes_them]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5464: lane probes can outlast the window")
+def test_slow_standby_probe_does_not_start_a_task_after_window_close(setup, fake_host, monkeypatch):
+    task = queue(setup["night"], setup["repo"])
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(night_shift_runner.time, "time", lambda: clock["now"])
+    monkeypatch.setattr(
+        NightShiftRunner,
+        "sleep",
+        staticmethod(lambda seconds: clock.update(now=clock["now"] + seconds)),
+    )
+    samples = iter((1000.0, 1002.0))
+
+    def metrics(cls, host, timeout=3.0):
+        clock["now"] = next(samples)
+        return {"running": 0.0, "served": 1.0, "kv_pool": 144870.0}
+
+    monkeypatch.setattr(FakeHost, "metrics", classmethod(metrics))
+    notes = []
+    NightShiftRunner.schedule(
+        setup["night"],
+        [task],
+        NightShiftSettings({}),
+        setup["ragon"],
+        "http://x",
+        datetime.fromtimestamp(1001.0, tz=UTC),
+        1,
+        notes,
+        lanes=[dict(REPLICA)],
+        waiting={REPLICA["host"]: NightShiftIdleWindow(0)},
+    )
+
+    (record,) = NightShiftQueue.tasks(setup["night"])
+    assert (record["status"], record["attempts"]) == ("queued", 0)
+    assert "The window closed with 1 task(s) not started; they stay queued." in notes
+
+
 def test_a_replica_counts_only_its_own_tasks_and_never_a_session_here(fake_host, monkeypatch):
     class Running:
         in_model = True
