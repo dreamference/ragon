@@ -328,7 +328,9 @@ time.sleep(240)
     kit.script(
         tmp_path / "bin/sampler",
         "#!{python}\nimport os, time\nfrom pathlib import Path\n"
-        f"Path({str(pid_file)!r}).write_text(str(os.getpid()))\ntime.sleep(240)\n",
+        # In one step: the owner may end the sampler between opening the file and writing the number.
+        f"part = Path({str(pid_file) + '.part'!r})\npart.write_text(str(os.getpid()))\n"
+        f"part.replace({str(pid_file)!r})\ntime.sleep(240)\n",
     )
     dump(home / "gate.jsonl", [{"id": "large", "tokens": [12000] * 30000, "max_new": 4}])
     token = "1" * 32
