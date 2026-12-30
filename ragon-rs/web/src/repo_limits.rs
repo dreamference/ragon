@@ -272,11 +272,21 @@ impl Budget {
     /// adding the increase since the last cumulative total seen for `thread`. The first usage
     /// notification seen for `thread` after start-up sets its baseline and charges nothing.
     pub fn add(&mut self, chat: &str, thread: &str, cumulative_total: u64, now: u64) -> u64 {
+        self.add_with_first_delta(chat, thread, cumulative_total, now, 0)
+    }
+
+    /// Like `add`, but charges a known live call when establishing a thread's baseline.
+    pub fn add_with_first_delta(
+        &mut self,
+        chat: &str,
+        thread: &str,
+        cumulative_total: u64,
+        now: u64,
+        first_delta: u64,
+    ) -> u64 {
         let next_reset = self.resets_at(now);
-        let Some(prev) = self.thread_totals.insert(thread.to_string(), cumulative_total) else {
-            let entry = self.entry_mut(chat, now, next_reset);
-            return entry.used;
-        };
+        let prev = self.thread_totals.insert(thread.to_string(), cumulative_total)
+            .unwrap_or_else(|| cumulative_total.saturating_sub(first_delta));
         let delta = if cumulative_total >= prev {
             cumulative_total - prev
         } else {

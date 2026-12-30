@@ -1302,6 +1302,7 @@ impl ChatRepos {
         thread_id: &str,
         tokens_per_day: u64,
         cumulative: u64,
+        first_delta: u64,
     ) -> Option<(String, String, String)> {
         {
             let watches = self.watches.lock().unwrap_or_else(|p| p.into_inner());
@@ -1311,7 +1312,7 @@ impl ChatRepos {
                 return None;
             }
         }
-        let exhausted = self.add_token_usage_for_thread(record, thread_id, tokens_per_day, cumulative);
+        let exhausted = self.add_token_usage_for_thread_from_live_call(record, thread_id, tokens_per_day, cumulative, first_delta);
         if !exhausted {
             return None;
         }
@@ -1438,6 +1439,17 @@ impl ChatRepos {
         tokens_per_day: u64,
         cumulative_total: u64,
     ) -> bool {
+        self.add_token_usage_for_thread_from_live_call(record, thread_id, tokens_per_day, cumulative_total, 0)
+    }
+
+    fn add_token_usage_for_thread_from_live_call(
+        &self,
+        record: &CheckoutRecord,
+        thread_id: &str,
+        tokens_per_day: u64,
+        cumulative_total: u64,
+        first_delta: u64,
+    ) -> bool {
         let probe = self.probe();
         let now = probe.now_secs();
         let chat = record.chat_key();
@@ -1446,7 +1458,7 @@ impl ChatRepos {
             let mut budget = self.budget.lock().unwrap_or_else(|p| p.into_inner());
             budget.set_tokens_per_day(tokens_per_day);
             budget.set_utc_offset(probe.utc_offset_seconds());
-            budget.add(&chat, thread, cumulative_total, now);
+            budget.add_with_first_delta(&chat, thread, cumulative_total, now, first_delta);
             (budget.crossed_80(&chat), budget.exhausted(&chat, now))
         };
         if crossed_80 {
@@ -11244,7 +11256,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #6337: the first live model call is treated as history"]
     async fn first_live_repo_call_counts_without_charging_inherited_tokens() {
         let s = scratch("first-live-repo-call");
         let (server, probe) = test_server(&s.dir, None, true);

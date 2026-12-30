@@ -1388,6 +1388,13 @@ pub fn handle_notification_repo_limits(
                     .or_else(|| params.pointer("/total/totalTokens"))
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
+                // Restored history after a resume or fork also has a last-call count.
+                // Charge it only when the notification belongs to a live turn.
+                let first_delta = params.get("turnId").and_then(Value::as_str)
+                    .filter(|turn| shared.running_turns.lock().unwrap_or_else(|p| p.into_inner())
+                        .get(thread_id).is_some_and(|running| running == turn))
+                    .and_then(|_| params.pointer("/tokenUsage/last/totalTokens").and_then(Value::as_u64))
+                    .unwrap_or(0);
                 let settings = ChatReposSettings::load_from(server.config.user_config.as_deref());
                 if let Some((t_id, turn_id, text)) = server.chat_repos.on_token_usage_for_tab(
                     shared.tab_id,
@@ -1395,6 +1402,7 @@ pub fn handle_notification_repo_limits(
                     thread_id,
                     settings.tokens_per_day,
                     cumulative,
+                    first_delta,
                 ) {
                     send_steer(shared, upstream_tx, &t_id, &turn_id, &text);
                 }
