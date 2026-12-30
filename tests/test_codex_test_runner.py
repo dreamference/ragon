@@ -441,26 +441,7 @@ def test_the_overlay_replaces_an_existing_windows_long_path_snapshot(tmp_path, m
     monkeypatch.setattr(runner_module, "TEST_PATCHES_DIR", str(tmp_path / "no-patches"))
 
     assert len(str(target)) > 260
-    extended = builder_module.WINDOWS_LONG_PATH_PREFIX + str(target)
-    native_stat = pathlib.Path.stat
-    native_copyfile = shutil.copyfile
-
-    def windows_target(path):
-        # Reproduce Win32 without long-path opt-in, while using real fixture files on any host.
-        if str(path) == str(target):
-            raise FileNotFoundError(errno.ENOENT, "path exceeds MAX_PATH", str(path))
-        return native_target if str(path) == extended else path
-
-    def windows_stat(path, **kwargs):
-        return native_stat(windows_target(path), **kwargs)
-
-    def windows_copyfile(source, destination):
-        return native_copyfile(source, windows_target(destination))
-
-    with monkeypatch.context() as win32:
-        win32.setattr(builder_module, "os", SimpleNamespace(name="nt"))
-        win32.setattr(pathlib.Path, "stat", windows_stat)
-        win32.setattr(shutil, "copyfile", windows_copyfile)
+    with windows_without_long_paths(monkeypatch):
         assert CodexTestRunner.apply_test_overlay(str(export))
 
     assert native_target.read_text(encoding="utf-8") == "overlay"
