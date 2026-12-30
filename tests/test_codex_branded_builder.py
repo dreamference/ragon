@@ -2460,6 +2460,30 @@ def _codex_build(tmp_path, monkeypatch, **steps):
     return calls, linked
 
 
+@pytest.mark.xfail(strict=True, reason="bug #4869: codex build omits ragon-profile")
+def test_codex_build_includes_ragon_profile():
+    command: list[str] = []
+    installed: list[tuple[str, str]] = []
+    CodexBrandedBuilder._add_extra_binaries(command, installed, {})
+    assert ("ragon-profile", "ragon-profile") in installed
+    assert ["-p", "ragon-profile", "--bin", "ragon-profile"] in [
+        command[index : index + 4] for index in range(len(command) - 3)
+    ]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4869: the exported workspace omits ragon-profile")
+def test_codex_export_includes_ragon_profile(tmp_path):
+    workspace = tmp_path / "codex-rs" / "Cargo.toml"
+    profile = workspace.parent / "ragon" / "profile" / "Cargo.toml"
+    profile.parent.mkdir(parents=True)
+    profile.touch()
+    workspace.write_text("[workspace]\nmembers = [\n]\n", encoding="utf-8")
+
+    CodexBrandedBuilder._include_exported_leaf_members(str(tmp_path))
+
+    assert "ragon/profile" in tomllib.loads(workspace.read_text())["workspace"]["members"]
+
+
 def test_a_codex_build_installs_every_binary_under_its_name_and_stamps_the_key(
     tmp_path, monkeypatch
 ):

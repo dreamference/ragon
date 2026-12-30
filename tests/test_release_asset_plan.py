@@ -121,6 +121,13 @@ def _run(root: Path, *more: str) -> int:
     return plan.main(["--version", VERSION, "--root", str(root), *more])
 
 
+@pytest.mark.xfail(strict=True, reason="bug #4869: releases omit ragon-profile")
+@pytest.mark.parametrize("machine", ["aarch64", "x86_64"])
+@pytest.mark.parametrize("system", [GNU, MAC, WIN])
+def test_the_release_plan_ships_the_profiler(machine, system):
+    assert f"ragon-profile-{machine}-{system}.gz" in plan.planned_assets(ROOT, VERSION, INPUTS)
+
+
 def test_the_plan_names_every_file_the_last_release_published():
     assert _published_0_9_11() - plan.planned_assets(ROOT, VERSION, INPUTS) == set()
 
