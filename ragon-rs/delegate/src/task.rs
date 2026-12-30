@@ -1843,6 +1843,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6124: interrupted tasks leave occupied slots"]
+    fn take_slot_reclaims_dead_pid_and_stale_empty_slot_files() {
+        let (wt, mut env) = setup("stale-slots");
+        env.max_parallel = 2;
+        let state = State::at(&env.state_dir(), &wt, None, &|_| None).unwrap();
+        let running = state.path.join("running");
+        std::fs::create_dir(&running).unwrap();
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--list", "take_slot_reclaims_dead_pid"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(child.wait().unwrap().success());
+        put(&running, "dead.pid", &pid.to_string());
+        std::fs::File::create(running.join("empty.pid"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400))
+            .unwrap();
+        put(&running, "live.pid", &std::process::id().to_string());
+
+        let slot = take_slot(&env, &state, "new").expect("interrupted tasks must release their slots");
+        assert!(!running.join("dead.pid").exists());
+        assert!(!running.join("empty.pid").exists());
+        assert!(running.join("live.pid").exists());
+        assert!(take_slot(&env, &state, "another").is_err());
+        drop(slot);
+        assert!(take_slot(&env, &state, "another").is_ok());
+    }
+
+    #[test]
     fn a_git_failure_after_the_model_ran_is_still_logged() {
         struct Broken(World);
         impl Runner for Broken {
