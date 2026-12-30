@@ -115,6 +115,38 @@ const press = async (button: HTMLButtonElement | undefined, reloads = true) => {
 };
 
 describe("Undo one file, one hunk, or all unstaged changes", { timeout: 60_000 }, () => {
+  // Vitest's it.fails is strict: the test commit must fail at the worktree assertion.
+  it.fails.each([
+    { action: "Undo", file: "a.txt", staged: false },
+    { action: "Undo all", file: "b.txt", staged: false },
+    { action: "Undo all", file: "new.bin", staged: false },
+    { action: "Revert hunk", file: "a.txt", staged: false },
+    { action: "Revert hunk", file: "a.txt", staged: true },
+  ])("bug #5879: $action preserves edits written after Review loaded ($file, staged=$staged)", async ({ action, file, staged }) => {
+    const dir = scratch(repo());
+    const { two } = edit(dir);
+    const binary = file === "new.bin";
+    if (binary) fs.writeFileSync(path.join(dir, file), Buffer.from([0, 1, 2]));
+    if (staged) run(dir, "add", "a.txt");
+    const notice = vi.fn();
+    await show(dir, notice);
+    if (staged) await press(buttons("Staged")[0]);
+
+    const previous = fs.readFileSync(path.join(dir, file));
+    const later = Buffer.concat([previous, binary ? Buffer.from([0, 3]) : Buffer.from("edit made after Review loaded\n")]);
+    fs.writeFileSync(path.join(dir, file), later);
+    if (staged) run(dir, "add", file);
+
+    confirming(true);
+    await press(buttons(action)[0]);
+
+    expect(fs.existsSync(path.join(dir, file)), "the newer edit survives").toBe(true);
+    expect(fs.readFileSync(path.join(dir, file)), "the newer edit survives").toEqual(later);
+    if (file !== "a.txt") expect(read(dir, "a.txt")).toBe(two);
+    expect(notice).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/changed.*review/i) }));
+    if (!binary) expect(host.textContent).toContain("edit made after Review loaded");
+  });
+
   it("Undo puts only that file back to HEAD after the confirm, and Cancel changes nothing (#3371)", async () => {
     const dir = scratch(repo());
     const { two } = edit(dir);
