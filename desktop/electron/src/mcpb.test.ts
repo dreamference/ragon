@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { BUNDLE_NAME, bundleName, bundleServer, entryPath, fetchingCommand, installBundle, listBundles, readArchive, readBundle, removeBundle, settingValues, substitute, ENTRY_LIMIT } from "./mcpb";
 import { makeZip, manifestText, type FixtureEntry } from "./test-zip";
@@ -185,7 +185,7 @@ describe("installBundle, listBundles, removeBundle", () => {
     expect(fs.existsSync(path.join(codexHome, "mcpb", "notes-search", "left.txt"))).toBe(false);
     expect(fs.readdirSync(path.join(codexHome, "mcpb"))).toEqual(["notes-search"]);
   });
-  test.fails("bug #5826: a failed replacement keeps the working bundle", async () => {
+  it("a failed replacement keeps the working bundle", async () => {
     const options = { expected: "notes-search", values: { root: "/n" }, replace: false, platform: "linux" as const };
     const installed = await installBundle(bundle(good()), codexHome, places, options);
     const config = path.join(codexHome, "config.toml");

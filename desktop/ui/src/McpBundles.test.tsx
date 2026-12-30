@@ -97,14 +97,13 @@ describe("McpBundles", () => {
     expect(host.textContent).toContain("Not signed.");
   });
 
-  it("installs a picked bundle, writes the config and reports the change", async () => {
+  it("installs a picked bundle and reports the change", async () => {
     pickWith(summary);
     const install = vi.spyOn(bridge.mcpBundles, "install").mockResolvedValue({ name: "demo", dir: "/tmp/demo", server: { command: "node", args: [], cwd: "/tmp/demo" } });
     await mount();
     await click("Install from a file");
     await click("Install");
     expect(install).toHaveBeenCalledWith("t1", {}, false);
-    expect(request).toHaveBeenCalledWith("config/batchWrite", expect.anything());
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 

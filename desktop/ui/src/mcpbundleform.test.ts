@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { BundleSetting } from "./bridge";
-import { bundleRemoval, bundleWrite, commandLine, configuredServer, formValues, initialForm, missingSettings, sizeText } from "./mcpbundleform";
+import { bundleRemoval, commandLine, configuredServer, formValues, initialForm, missingSettings, sizeText } from "./mcpbundleform";
 
 const setting = (key: string, type: BundleSetting["type"], extra: Partial<BundleSetting> = {}): BundleSetting => ({
   key, type, title: key.toUpperCase(), description: "", required: false, sensitive: false, multiple: false, default: null, min: null, max: null, ...extra,
@@ -15,10 +15,7 @@ const settings = [
 ];
 
 describe("MCP bundles in the window", () => {
-  it("adds the bundle's server to config.toml in one write, replacing an entry of that name, and takes it out with null", () => {
-    expect(bundleWrite("notes", { command: "node", args: ["/b/index.js"], cwd: "/b" })).toEqual({
-      edits: [{ keyPath: "mcp_servers.notes", value: { command: "node", args: ["/b/index.js"], cwd: "/b" }, mergeStrategy: "replace" }], filePath: null, expectedVersion: null, reloadUserConfig: true,
-    });
+  it("removes the bundle server entry with null", () => {
     expect(bundleRemoval("notes").edits).toEqual([{ keyPath: "mcp_servers.notes", value: null, mergeStrategy: "replace" }]);
   });
   it("opens the form on the defaults and sends typed values, an empty field left out", () => {

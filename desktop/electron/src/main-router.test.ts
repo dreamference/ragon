@@ -596,6 +596,7 @@ async function pickBundle(f: Fixture) {
 
 async function seedInstalledBundle(f: Fixture) {
   const token = await pickBundle(f);
+  vi.spyOn(f.server, "request").mockResolvedValueOnce({ result: {} });
   await f.handle({ type: "mcpb/install", token, values: {}, replace: false }, f.own);
 }
 
@@ -1147,8 +1148,13 @@ const cases = {
   "mcpb/install": async (f) => {
     const token = await pickBundle(f);
     const dir = path.join(f.agent, "mcpb", bundleName);
+    const save = vi.spyOn(f.server, "request").mockResolvedValueOnce({ result: {} });
     return [{ token, values: {}, replace: false }, value(expect.objectContaining({ name: bundleName, dir }), () => {
       expect(fs.readFileSync(path.join(dir, "server", "index.js"), "utf8")).toBe("// fixture server\n");
+      expect(save).toHaveBeenCalledWith("config/batchWrite", {
+        edits: [{ keyPath: `mcp_servers.${bundleName}`, value: expect.objectContaining({ command: "node", cwd: dir }), mergeStrategy: "replace" }],
+        filePath: null, expectedVersion: null, reloadUserConfig: true,
+      });
       expect(desktop.execFile).not.toHaveBeenCalled();
     })];
   },
