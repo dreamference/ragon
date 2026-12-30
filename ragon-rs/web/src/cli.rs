@@ -374,8 +374,43 @@ pub fn lan_ipv6_names() -> Vec<String> {
             libc::freeifaddrs(list);
         }
     }
+    #[cfg(windows)]
+    names.extend(windows_lan_ipv6_names());
     names.sort();
     names.dedup();
+    names
+}
+
+/// Reads preferred unicast IPv6 addresses on up interfaces, including link-local addresses.
+#[cfg(windows)]
+fn windows_lan_ipv6_names() -> Vec<String> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetIfEntry2, GetUnicastIpAddressTable, MIB_IF_ROW2, MIB_UNICASTIPADDRESS_ROW,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET6, IpDadStatePreferred};
+
+    let mut table = std::ptr::null_mut();
+    // The API owns the allocation until FreeMibTable and initializes every reported row.
+    if unsafe { GetUnicastIpAddressTable(AF_INET6, &mut table) } != 0 || table.is_null() {
+        return Vec::new();
+    }
+    let names = unsafe {
+        let entries = std::ptr::addr_of!((*table).Table).cast::<MIB_UNICASTIPADDRESS_ROW>();
+        std::slice::from_raw_parts(entries, (*table).NumEntries as usize)
+            .iter()
+            .filter(|row| row.DadState == IpDadStatePreferred && row.Address.si_family == AF_INET6)
+            .filter_map(|row| {
+                let mut interface: MIB_IF_ROW2 = std::mem::zeroed();
+                interface.InterfaceLuid = row.InterfaceLuid;
+                if GetIfEntry2(&mut interface) != 0 || interface.OperStatus != IfOperStatusUp {
+                    return None;
+                }
+                lan_ipv6(std::net::Ipv6Addr::from(row.Address.Ipv6.sin6_addr.u.Byte))
+            })
+            .collect()
+    };
+    unsafe { FreeMibTable(table.cast()); }
     names
 }
 
@@ -2218,7 +2253,6 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    #[ignore = "bug #6238: the Windows listener omits the node's IPv6 addresses"]
     fn windows_lan_ipv6_names_include_only_eligible_local_addresses() {
         let script = r#"
 $ErrorActionPreference = 'Stop'
