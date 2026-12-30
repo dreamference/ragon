@@ -769,7 +769,9 @@ class SweBenchRunner:
         vllm_host = DreamferenceConfig().vllm_host
 
         store = SweBenchRunStore(name or cls.default_name())
-        refusal = cls.resume_problem(store.manifest(), wanted_shard)
+        refusal = cls.resume_problem(store.manifest(), wanted_shard) or cls.follower_problem(
+            store, vllm_host
+        )
         if refusal:
             _say(f"❌ Run {store.name}: {refusal}")
             return 1
@@ -2000,6 +2002,30 @@ class SweBenchRunner:
                 f"it was started with {had}; a resumed run keeps its instances. Use a new --name."
             )
         return None
+
+    @classmethod
+    def follower_problem(cls, store: SweBenchRunStore, vllm_host: str) -> str | None:
+        """Why no task of this run could start at the configured model server's node.
+
+        Every task's `ragon` would refuse that node, so it is asked once, before the run writes
+        anything. A run with nothing left to do starts no task and is not refused.
+
+        Args:
+            store: The run.
+            vllm_host: The configured model server's base URL, this machine's or another's.
+
+        Returns:
+            str | None: The reason, or None.
+        """
+        manifest = store.manifest()
+        if manifest is not None and set(manifest["instances"]) <= set(store.finished()):
+            return None
+        if not cls.host.signs_in_elsewhere(vllm_host):
+            return None
+        return (
+            "the configured model server's machine follows another primary, so no task could sign in "
+            "there; start the run on that primary."
+        )
 
     @classmethod
     def default_name(cls) -> str:

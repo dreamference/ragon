@@ -8,6 +8,7 @@ default) or vLLM, so each metric is read under both engines' names.
 """
 
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -223,6 +224,33 @@ class NightShiftHost:
             return cls.listed_model(host, timeout)
         except (OSError, ValueError, TypeError):
             return None
+
+    @classmethod
+    def signs_in_elsewhere(cls, host: str, timeout: float = 3.0) -> bool:
+        """Whether the model server's node has accounts and follows another primary.
+
+        `ragon` refuses to sign in at such a node (ragon-rs/src/auth/prove.rs). With accounts off it
+        never asks who the primary is and works there.
+
+        Args:
+            host: The server's base URL.
+            timeout: Seconds to wait.
+
+        Returns:
+            bool: True only when the node says so itself. No answer in time, an error status, a server
+            without a gate and an answer that cannot be read say nothing about a primary.
+        """
+        from dreamference.vllm_server.model_gate_service import INFO_PATH
+
+        try:
+            with cls.urlopen(f"{host.rstrip('/')}{INFO_PATH}", timeout=timeout) as response:
+                info = json.load(response)
+        except (OSError, ValueError, http.client.HTTPException):
+            return False
+        if not isinstance(info, dict) or info.get("accounts") is not True:
+            return False
+        follows = info.get("follows")
+        return isinstance(follows, str) and bool(follows)
 
     @classmethod
     def metrics(cls, host: str, timeout: float = 3.0) -> dict[str, float] | None:
