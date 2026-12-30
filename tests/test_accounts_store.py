@@ -245,11 +245,6 @@ def test_accounts_store_usage_and_export_import(store, tmp_path):
         other.import_json("nope")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=sqlite3.IntegrityError,
-    reason="bug #5808: the import stops at a user ID that the store has already",
-)
 @pytest.mark.parametrize("change", ["renamed", "removed"])
 def test_import_skips_renamed_or_removed_stable_id_and_continues(store, tmp_path, change):
     first = store.create_user("ann", "pw-ann")

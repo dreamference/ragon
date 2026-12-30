@@ -1281,6 +1281,8 @@ class AccountsStore:
     def import_json(self, text: str) -> int:
         """Imports an export; users that already exist (any case) are skipped.
 
+        So is an account that this store has by its ID: renamed or removed since, it stays so.
+
         Returns:
             int: The number of users added.
 
@@ -1296,8 +1298,8 @@ class AccountsStore:
         for entry in users:
             self.check_username(entry["username"])
             if self.db.execute(
-                "SELECT 1 FROM users WHERE username_lower = ? AND removed IS NULL",
-                (entry["username"].lower(),),
+                "SELECT 1 FROM users WHERE user_id = ? OR (username_lower = ? AND removed IS NULL)",
+                (entry["user_id"], entry["username"].lower()),
             ).fetchone():
                 continue
             self.db.execute(
