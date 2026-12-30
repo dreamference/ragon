@@ -452,31 +452,39 @@ export interface DiffAnswer {
   against: string | null;
 }
 
-async function unstagedDiff(root: string) {
-  const tracked = patchText(await gitPatch(root, ["diff", ...UNSTAGED_DIFF_FLAGS]));
-  const untracked = new Set((await status(root)).files.filter((file) => file.unstaged === "?").map((file) => file.path));
-  const unshown = new Set<string>();
-  const added: string[] = [];
-  for (const file of [...untracked].slice(0, 200)) {
-    const stat = await userFs.statOrNull(path.join(root, file));
-    const reason = !stat || !stat.isFile() ? "not a regular file" : stat.size > 1024 * 1024 ? "larger than 1 MB" : null;
-    if (reason) {
-      unshown.add(file);
-      added.push(notShown(file, reason));
-    } else {
-      const patch = await diffNoIndex(root, file);
-      if (patch === null) unshown.add(file);
-      else added.push(patch);
-    }
+/** Capture the bytes Review will compare, including the identity of a file too large to display. */
+async function untrackedPatch(root: string, file: string): Promise<string | null> {
+  const place = path.join(root, file);
+  const stat = await userFs.lstatOrNull(place);
+  if (stat?.isSymbolicLink()) {
+    // Read the link itself. Its destination may be a directory, missing, or outside the worktree.
+    const target = await userFs.linkTarget(place);
+    return notShown(file, `symbolic link to ${JSON.stringify(patchText(target))}`);
   }
-  return { diff: tracked + added.join(""), untracked, unshown };
+  if (!stat?.isFile()) return null;
+  if (stat.size > 1024 * 1024) {
+    const hash = await git(root, ["hash-object", "--no-filters", "--", file]);
+    return notShown(file, `larger than 1 MB, ${stat.size} bytes, blob ${hash.trim()}`);
+  }
+  return diffNoIndex(root, file);
+}
+
+async function unstagedDiff(root: string): Promise<string> {
+  const added: string[] = [];
+  const untracked = (await status(root)).files.filter((file) => file.unstaged === "?");
+  for (const { path: file } of untracked.slice(0, 200)) {
+    const patch = await untrackedPatch(root, file).catch(() => null);
+    if (patch) added.push(patch);
+  }
+  const tracked = patchText(await gitPatch(root, ["diff", ...UNSTAGED_DIFF_FLAGS]));
+  return tracked + added.join("");
 }
 
 /** The diff of one scope (Last turn is the server's, `turn/diff/updated`). */
 export async function diff(root: string, scope: Scope, commit?: string | null): Promise<DiffAnswer> {
   switch (scope) {
     case "unstaged":
-      return { scope, diff: (await unstagedDiff(root)).diff, against: "the index" };
+      return { scope, diff: await unstagedDiff(root), against: "the index" };
     case "staged":
       return { scope, diff: patchText(await gitPatch(root, ["diff", "--cached", ...DIFF_FLAGS])), against: "HEAD" };
     case "commit": {
@@ -524,18 +532,51 @@ function checkReviewDiff(expected: unknown, current: string): void {
   }
 }
 
+/** Group whole Git patches by their raw header, including both halves of a type change. */
+function reviewPatches(text: string): Map<string, string> {
+  const patches = new Map<string, string>();
+  for (const patch of text.split(/(?=^diff --git )/m)) {
+    if (!patch) continue;
+    const header = patch.slice(0, patch.indexOf("\n"));
+    patches.set(header, (patches.get(header) ?? "") + patch);
+  }
+  return patches;
+}
+
+async function checkUnstaged(root: string, list: string[], expectedDiff: unknown) {
+  const changed = () => new GitError("The diff changed since Review loaded. Check the refreshed diff and try again.");
+  if (typeof expectedDiff !== "string" || !list.length) throw changed();
+  const shown = reviewPatches(expectedDiff);
+  const state = new Map((await status(root)).files.map((file) => [file.path, file.unstaged]));
+  const tracked: string[] = [];
+  const gone: string[] = [];
+  for (const file of new Set(list.map((name) => name.split(path.sep).join("/")))) {
+    const kind = state.get(file);
+    if (!kind || kind === ".") throw changed();
+    if (kind === "?") gone.push(file);
+    else tracked.push(file);
+  }
+
+  // Re-read only the selected untracked files, then take one final tracked diff before any write.
+  for (const file of gone) {
+    const patch = await untrackedPatch(root, file);
+    if (!patch || shown.get(patch.slice(0, patch.indexOf("\n"))) !== patch) throw changed();
+  }
+  if (tracked.length) {
+    const bytes = await git(root, ["diff", ...UNSTAGED_DIFF_FLAGS, "--", ...tracked], undefined, undefined, LITERAL, "latin1");
+    const current = reviewPatches(patchText(Buffer.from(bytes, "latin1")));
+    if (current.size !== tracked.length) throw changed();
+    for (const [header, patch] of current) {
+      if (shown.get(header) !== patch) throw changed();
+    }
+  }
+  return { tracked, gone };
+}
+
 /** Throws away the unstaged changes shown in Review; an untracked file is deleted. */
 export async function discard(root: string, files: unknown, expectedDiff: unknown): Promise<void> {
-  const list = paths(root, files);
-  const current = await unstagedDiff(root);
-  checkReviewDiff(expectedDiff, current.diff);
-  if (list.some((file) => current.unshown.has(file))) {
-    throw new GitError("Review could not show the contents of a selected file. Undo was cancelled.");
-  }
-  const { untracked } = current;
-  const tracked = list.filter((file) => !untracked.has(file));
+  const { tracked, gone } = await checkUnstaged(root, paths(root, files), expectedDiff);
   if (tracked.length) await git(root, ["restore", "--worktree", "--", ...tracked], undefined, undefined, LITERAL);
-  const gone = list.filter((file) => untracked.has(file));
   if (gone.length) await git(root, ["clean", "-f", "-q", "--", ...gone], undefined, undefined, LITERAL);
 }
 
@@ -562,7 +603,8 @@ export async function apply(root: string, patch: unknown, options: { cached?: bo
   // An edit in the review pane whose change starts or ends at its hunk's edge (desktop/ui/src/diff.ts `zeroContext`).
   if (options.zeroContext) args.push("--unidiff-zero");
   if (options.expectedDiff !== undefined) {
-    checkReviewDiff(options.expectedDiff, (await diff(root, options.index ? "staged" : "unstaged")).diff);
+    if (options.index) checkReviewDiff(options.expectedDiff, (await diff(root, "staged")).diff);
+    else await checkUnstaged(root, patchPaths(patch), options.expectedDiff);
   }
   await git(root, [...args, "-"], patchBytes(patch));
 }
