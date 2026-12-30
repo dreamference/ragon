@@ -76,3 +76,13 @@ def test_the_requirements_page_names_the_mac_that_is_a_node_below_64_gb() -> Non
     """The fit check calls a 48 GB Mac an entry node (#3012)."""
     text = (REPO / "docs" / "get-started" / "system-requirements.md").read_text(encoding="utf-8")
     assert "below 64 GB on every platform, except a 48 GB Mac with an M2 or later chip" in text
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5690: use separate Windows PowerShell first-launch commands")
+def test_windows_client_first_launch_parses_in_powershell_51() -> None:
+    page = (REPO / "docs" / "get-started" / "installation.md").read_text(encoding="utf-8")
+    windows = page.split("{#install-windows}", 1)[1].split("{#install-coming}", 1)[0]
+    launch = windows.split("2. Then run", 1)[1]
+    # Windows PowerShell 5.1 has no pipeline-chain operators.
+    assert "&&" not in launch and "||" not in launch
+    assert re.search(r"```powershell\n[ \t]*(?:Set-Location|cd) [^\n]+\n[ \t]*ragon\n[ \t]*```", launch)
