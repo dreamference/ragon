@@ -525,3 +525,39 @@ fn the_primary_signed_in_to_judges_and_gets_its_own_bearer() {
     assert_eq!(judge("issue", "a", "b"), None);
     assert_eq!(runtime.block_on(server.received_requests()).unwrap().len(), asked);
 }
+
+/// The `[night]` timeouts read as `NightShiftSettings.parse_duration` reads them. `apply_config`
+/// reads the config file the environment names, so it runs in a child process of its own.
+#[test]
+#[ignore = "bug #6206"]
+fn apply_config_matches_python_duration_rules() {
+    const CHILD: &str = "RAGON_TEST_NIGHT_DURATIONS";
+    if let Ok(expected) = std::env::var(CHILD) {
+        let mut options = Options::new(PathBuf::from("ragon"));
+        apply_config(&mut options);
+        assert_eq!(format!("{} {}", options.task_timeout.as_secs(), options.test_timeout.as_secs()), expected);
+        return;
+    }
+    let dir = tempfile::tempdir().expect("scratch");
+    let config = dir.path().join("config.toml");
+    let name = concat!(module_path!(), "::apply_config_matches_python_duration_rules");
+    let name = name.split_once("::").map_or(name, |(_, name)| name);
+    let defaults = format!("{} {}", DEFAULT_TASK_TIMEOUT.as_secs(), DEFAULT_TEST_TIMEOUT.as_secs());
+    for (table, expected) in [
+        ("task_timeout = 30\ntest_timeout = \"1.5h\"", "1800 5400"),
+        ("task_timeout = \"30\"\ntest_timeout = 10.5", "1800 630"),
+        ("task_timeout = \" 45 s\"\ntest_timeout = \"2m\"", "45 120"),
+        ("task_timeout = -1\ntest_timeout = nan", defaults.as_str()),
+        ("task_timeout = \"soon\"\ntest_timeout = inf", defaults.as_str()),
+    ] {
+        std::fs::write(&config, format!("[night]\n{table}\n")).expect("config");
+        let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", name, "--include-ignored", "--test-threads=1"])
+            .env("DREAMFERENCE_CONFIG_PATH", &config)
+            .env(CHILD, expected)
+            .output()
+            .expect("the child test");
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && log.contains("1 passed"), "{table}: {log}");
+    }
+}
