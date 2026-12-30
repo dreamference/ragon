@@ -57,7 +57,7 @@ describe("the agent message board", () => {
     }
   });
 
-  it.fails("keeps a quiet channel visible after a busy board fills the window (bug #5782)", () => {
+  it("keeps a quiet channel visible after a busy board fills the window (bug #5782)", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "board-"));
     const file = boardFile(dir, null, {});
     try {
