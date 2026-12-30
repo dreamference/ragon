@@ -519,6 +519,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6016: weekly limit events expire before their reset"]
+    fn a_weekly_limit_outlives_event_pruning_and_reports_its_reset() {
+        let hit = ts("2015-10-25T05:00:00Z");
+        let reset = hit + 7 * 24 * 3600;
+        let mut table = Table::default();
+        table.events.push(Event {
+            ts: hit,
+            agent: "s".into(),
+            kind: EventKind::Limit(Limit {
+                kind: "weekly".into(),
+                reset: Some(reset),
+                reset_text: "Nov 1, 5am".into(),
+                reset_of: None,
+                seen_day: String::new(),
+            }),
+        });
+        let config = Config::defaults(Path::new("/unused"));
+        for (now, expected) in [
+            (reset - 60, vec!["usage-limit"]),
+            (reset + 60, vec!["limit-lifted"]),
+            (reset + 3600, vec![]),
+        ] {
+            table.settle(now);
+            let kinds: Vec<_> = run(&table, &config, now, &env())
+                .into_iter().filter(|finding| finding.check == "C3").map(|finding| finding.kind).collect();
+            assert_eq!(kinds, expected, "at {now}");
+        }
+        assert!(table.events.is_empty());
+    }
+
+    #[test]
     fn a_limit_every_stopped_agent_has_worked_past_is_not_open() {
         let now = ts("2015-10-28T13:00:00Z");
         let mut table = Table::default();
