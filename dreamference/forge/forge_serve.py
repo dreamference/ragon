@@ -1,93 +1,26 @@
-"""The forge's operations on a paired node's forced command (specs/DREAMFERENCE_RAGON_FORGEJO.md §2.1, §6).
-
-`ragon-admin node serve-job` hands every `forge-*` request here. No password crosses: the mirror plan
-carries the record's read-only mirror token, and a backup set's secrets go only to the owner's
-paired nodes.
-"""
+"""Receive a nightly forge backup over the existing paired-node command channel."""
 
 import sys
 from typing import Final
 
 from dreamference.forge.forge_backup import ForgeBackup
-from dreamference.forge.forge_mirrors import ForgeMirrors
-from dreamference.forge.forge_move import ForgeMove
 
-REFUSED: Final[int] = 2
-REFUSAL: Final[str] = (
-    "ragon-admin node serve-job: forge operations are forge-mirror-plan, forge-mirror-apply, "
-    "forge-backup-receive <set>, forge-restore <set> [<node id>], forge-promote, forge-hand-over, "
-    "forge-unfreeze and forge-become-mirror <node id> <name>."
-)
-PLAN: Final[str] = "forge-mirror-plan"
-APPLY: Final[str] = "forge-mirror-apply"
 RECEIVE: Final[str] = "forge-backup-receive"
-RESTORE: Final[str] = "forge-restore"
-PROMOTE: Final[str] = "forge-promote"
-HAND_OVER: Final[str] = "forge-hand-over"
-UNFREEZE: Final[str] = "forge-unfreeze"
-BECOME_MIRROR: Final[str] = "forge-become-mirror"
-BECOME_MIRROR_ARGUMENTS: Final[int] = 2
-RESTORE_ARGUMENTS: Final[tuple[int, ...]] = (1, 2)
+REFUSED: Final[int] = 2
 
 
 class ForgeServe:
-    """Carries out one forge operation for a paired key."""
+    """Store backup sets on a paired node without starting a forge there."""
 
     @classmethod
     def serve(cls, operation: str, arguments: list[str]) -> int:
-        """Run one operation, refusing anything else.
+        """Accept only a backup stream and its set name."""
+        from dreamference.advisor.serve_only import NO_FORGE, AdvisorServeOnly
 
-        Args:
-            operation: The operation's name.
-            arguments: Its arguments.
-
-        Returns:
-            int: The exit code; 2 when refused.
-        """
-        from dreamference.advisor.serve_only import AdvisorServeOnly
-
-        if operation in (APPLY, RECEIVE) and AdvisorServeOnly.on():
-            return cls._off_here(operation)
-        if operation == PLAN and not arguments:
-            return ForgeMirrors.serve_plan()
-        if operation == APPLY and not arguments:
-            return ForgeMirrors.serve_apply(sys.stdin.read())
-        if operation == RECEIVE and len(arguments) == 1:
-            return ForgeBackup.receive(arguments[0], sys.stdin.buffer)
-        if operation == RESTORE and len(arguments) in RESTORE_ARGUMENTS:
-            return ForgeMove.serve_restore(
-                arguments[0], arguments[1] if len(arguments) > 1 else None
-            )
-        return cls.serve_move(operation, arguments)
-
-    @staticmethod
-    def _off_here(operation: str) -> int:
-        """An advisor machine's answer: the record then sends its backup to another node."""
-        from dreamference.advisor.serve_only import NO_FORGE
-
-        applied = operation == APPLY
-        (sys.stdout if applied else sys.stderr).write(f"{NO_FORGE}\n")
-        return 0 if applied else REFUSED
-
-    @classmethod
-    def serve_move(cls, operation: str, arguments: list[str]) -> int:
-        """Run one of the operations that move the role.
-
-        Args:
-            operation: The operation's name.
-            arguments: Its arguments.
-
-        Returns:
-            int: The exit code; 2 when refused.
-        """
-        if operation == PROMOTE and not arguments:
-            return ForgeMove.serve_promote()
-        if operation == HAND_OVER and not arguments:
-            return ForgeMove.serve_hand_over()
-        if operation == UNFREEZE and not arguments:
-            ForgeMove.freeze(False)
-            return 0
-        if operation == BECOME_MIRROR and len(arguments) == BECOME_MIRROR_ARGUMENTS:
-            return ForgeMove.serve_become_mirror(arguments[0], arguments[1])
-        sys.stderr.write(REFUSAL + "\n")
-        return REFUSED
+        if operation != RECEIVE or len(arguments) != 1:
+            sys.stderr.write("refused: the paired forge command only receives backups.\n")
+            return REFUSED
+        if AdvisorServeOnly.on():
+            sys.stderr.write(f"{NO_FORGE}\n")
+            return REFUSED
+        return ForgeBackup.receive(arguments[0], sys.stdin.buffer)

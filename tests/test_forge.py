@@ -359,21 +359,18 @@ def test_secrets_are_private_and_the_role_is_kept():
     assert "record_node" not in ForgeSettings.state()
 
 
-def test_the_first_node_is_the_record_and_one_beside_a_record_waits_to_be_told(monkeypatch):
-    def announced(value):
-        monkeypatch.setattr(ForgeService, "record_announced", classmethod(lambda cls: value))
-        monkeypatch.setattr(ForgeService, "asked_record", classmethod(lambda cls: (value, None)))
-
-    announced(False)
+def test_a_first_node_is_the_record_and_a_stored_mirror_stays_one():
     assert ForgeService.decide_role() == "record"
-    ForgeSettings.state_path().unlink()
-    announced(True)
-    assert ForgeService.decide_role() is None and ForgeSettings.role() is None
-    announced(False)
-    assert ForgeService.decide_role() is None, "a browse that misses the record never promotes"
-    ForgeSettings.update_state(told_record={"node": "n-1", "name": "gx10-1a2b"})
-    assert ForgeService.decide_role() == "mirror"
-    assert ForgeService.decide_role() == "mirror", "a browse that misses the record never promotes"
+    ForgeSettings.update_state(role="mirror")
+    assert ForgeService.decide_role() == "mirror", "nothing takes over by itself"
+
+
+@pytest.mark.parametrize("told", ["another-node", "unknown"])
+def test_a_first_node_told_of_another_record_waits(told):
+    """An earlier provisioning may have stored such a word; it is no reason to hold a second forge (#4079)."""
+    ForgeSettings.update_state(told_record={"node": told, "name": ""})
+    assert ForgeService.decide_role() is None
+    assert ForgeSettings.role() is None
 
 
 def test_the_memory_allowance_is_the_cap_while_the_forge_runs(monkeypatch):
@@ -975,9 +972,14 @@ def test_the_retention_removes_old_sets_keeps_bundles_in_the_newest_and_leaves_o
 
 
 def test_the_latest_set_is_the_newest_received_or_own():
-    (ForgeBackup.received_dir() / "forge-20151028-063000").mkdir(parents=True)
-    (ForgeBackup.local_dir() / "forge-20151029-063000").mkdir(parents=True)
-    assert ForgeBackup.latest().name == "forge-20151029-063000"
+    received = ForgeBackup.received_dir() / "forge-20151028-063000"
+    own = ForgeBackup.local_dir() / "forge-20151029-063000"
+    for folder in (received, own):
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_text('{"refs": {}}', encoding="utf-8")
+    assert ForgeBackup.latest() == own
+    (ForgeBackup.local_dir() / "forge-20151030-063000").mkdir()
+    assert ForgeBackup.latest() == own, "a set that broke off, so without its manifest, is no set"
 
 
 def make_set(folder: Path, repositories: Path) -> dict:
@@ -1634,6 +1636,7 @@ def test_the_ten_minute_tick_keeps_the_phone_account_in_line_and_reports_a_failu
     monkeypatch.setattr(
         ForgePhone, "ensure", classmethod(lambda cls: pytest.fail("phone on mirror"))
     )
+    monkeypatch.setattr(ForgeService, "stop_units", classmethod(lambda cls: None))
     assert ForgeService.tick() == 0
 
 
@@ -2000,19 +2003,6 @@ def test_the_record_hands_its_plan_to_every_other_node_and_a_silent_one_fails(mo
     assert "a: o/r: mirrored" in out and "m-2: no answer" in out
 
 
-def test_the_forced_command_takes_only_the_forges_operations(monkeypatch):
-    from dreamference.forge.forge_serve import ForgeServe
-
-    seen = []
-    monkeypatch.setattr(
-        ForgeMirrors, "serve_plan", classmethod(lambda cls: seen.append("plan") or 0)
-    )
-    assert ForgeServe.serve("forge-mirror-plan", []) == 0 and seen == ["plan"]
-    assert ForgeServe.serve("forge-mirror-plan", ["x"]) == 2
-    assert ForgeServe.serve("forge-shell", []) == 2
-    assert ForgeServe.serve("forge-backup-receive", ["a", "b"]) == 2
-
-
 # -- the egress audit ------------------------------------------------------------------------------
 
 
@@ -2067,23 +2057,6 @@ def test_the_password_is_never_printed_off_the_nodes_terminal(monkeypatch, capsy
 
     assert ForgeCommand.dispatch(argparse.Namespace(forge_command="password", show=True)) == 1
     assert "q" * 24 not in capsys.readouterr().out
-
-
-def test_the_role_moves_only_through_its_own_operations(monkeypatch):
-    from dreamference.forge.forge_move import ForgeMove
-    from dreamference.forge.forge_serve import ForgeServe
-
-    assert ForgeServe.serve("forge-become-mirror", ["n-1"]) == 2
-    assert ForgeServe.serve("forge-become-mirror", ["n-1", "a;b"]) == 2
-    ForgeSettings.update_state(role="record")
-    assert ForgeServe.serve("forge-become-mirror", ["n-1", "gx10-1a2b"]) == 2, (
-        "only a frozen record"
-    )
-    assert ForgeServe.serve("forge-hand-over", ["x"]) == 2
-    ForgeMove.freeze(True)
-    assert ForgeServe.serve("forge-unfreeze", []) == 0 and not ForgeMove.frozen_flag().exists()
-    ForgeSettings.update_state(role="mirror")
-    assert ForgeMove.serve_hand_over() == 1, "a mirror hands nothing over"
 
 
 def test_a_moved_forge_keeps_the_denylist(tmp_path, repositories):
@@ -2225,17 +2198,8 @@ def test_status_names_the_role_the_last_backup_the_mirror_and_the_storage(monkey
     assert "p" * 24 not in "\n".join(lines) and "password --show" in lines[-1]
     ForgeSettings.update_state(role="mirror", record_name="gx10-77c0")
     lines = ForgeCommand.status_lines()
-    assert "Forge of record: gx10-77c0" in lines and not any(
-        "Last backup" in line for line in lines
-    )
-    # The record's advertisement is gone once it is off, and the mirror says so (§2.5).
-    assert any("forge of record is off" in line for line in lines)
-    monkeypatch.setattr(
-        ForgeService,
-        "find_record",
-        classmethod(lambda cls: {"node": "n-1", "name": "gx10-77c0", "role": "record"}),
-    )
-    assert not any("is off" in line for line in ForgeCommand.status_lines())
+    assert any("runs only on the primary" in line for line in lines)
+    assert not any("Last backup" in line for line in lines)
 
 
 def test_the_node_list_shows_each_nodes_forge_role(monkeypatch):
@@ -2296,55 +2260,16 @@ def test_the_forge_is_published_again_when_the_advertised_addresses_change(monke
     monkeypatch.setattr(
         ForgeBind, "lan_addresses", classmethod(lambda cls, *a, **k: list(addresses))
     )
-    ForgeSettings.update_state(role="mirror", record_node="n-1")
-    ForgeService.tick()
+    ForgeSettings.update_state(role="record")
+    ForgeService.rebind()
     assert restarts == [], "started before the addresses were kept: nothing to compare"
     argv = ForgeService.run_arguments()
     assert f"{LAN}.50.10:3200:3000" in argv
-    ForgeService.tick()
+    ForgeService.rebind()
     assert restarts == []
     addresses[0] = f"{LAN}.1.20"
-    ForgeService.tick()
+    ForgeService.rebind()
     assert restarts == [1] and "addresses changed" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize(
-    ("role", "certificate", "reachable"),
-    [("mirror", True, False), ("mirror", False, True), ("record", True, True)],
-)
-def test_a_paired_nodes_mirror_leaves_the_network_at_the_next_tick(
-    monkeypatch, tmp_path, capsys, role, certificate, reachable
-):
-    from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls
-    from dreamference.node.node_settings import NodeSettings
-
-    address = f"{LAN}.50.10"
-    folder = tmp_path / "cluster-tls"
-    folder.mkdir()
-    primary = [None]
-    monkeypatch.setattr(ClusterTls, "directory", classmethod(lambda cls: folder))
-    monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda cls: primary[0]))
-    monkeypatch.setattr(NodeSettings, "advertised", classmethod(lambda cls: True))
-    monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: "gx10-1a2b"))
-    monkeypatch.setattr(ForgeService, "record_address", classmethod(lambda cls: None))
-    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
-    monkeypatch.setattr(ForgeBind, "lan_addresses", classmethod(lambda cls, *a, **k: [address]))
-    restarts = []
-    monkeypatch.setattr(
-        ForgeService, "restart", classmethod(lambda cls: restarts.append(1) or True)
-    )
-    ForgeSettings.update_state(role=role, record_node="n-1")
-    assert f"{address}:3200:3000" in ForgeService.run_arguments()
-
-    primary[0] = "n-1"
-    if certificate:
-        (folder / NODE_FILE).write_text("certificate")
-        (folder / TRUST_FILE).write_text("roots")
-    assert ForgeService.rebind() is not reachable
-    assert bool(restarts) is not reachable
-    assert ("loopback only" in capsys.readouterr().out) is not reachable
-    published = [part for part in ForgeService.run_arguments() if part.endswith(":3200:3000")]
-    assert published == ["127.0.0.1:3200:3000"] + ([f"{address}:3200:3000"] if reachable else [])
 
 
 @pytest.mark.parametrize("flip", [False, True])

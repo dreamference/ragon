@@ -73,7 +73,6 @@ ARTEFACT_DAYS_MIRROR: Final[int] = 14
 # Backups kept on the receiving nodes (§6).
 DAILY_KEPT: Final[int] = 7
 WEEKLY_KEPT: Final[int] = 4
-BACKUP_COPIES: Final[int] = 2
 
 
 class ForgeSettings:
@@ -372,7 +371,7 @@ class ForgeSettings:
                 f"{cls.state_path()} keeps no role, but {cls.repositories_dir()} is not empty or "
                 "cannot be read, so this node may hold the forge of record; nothing was changed. "
                 "If it held the record, run `ragon-admin forge on --record here` on it; if it was a "
-                f"mirror, move {cls.data_dir()} aside and provision it again"
+                f"mirror, move {cls.data_dir()} aside: the forge runs on one node only"
             )
         return state
 

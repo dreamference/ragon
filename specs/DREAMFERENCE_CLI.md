@@ -567,16 +567,15 @@ Installs and manages LoRA adapters for the served base model on a node (`cli/ada
 
 ```bash
 ragon-admin forge status | on | off
-ragon-admin forge move [NODE] [--back] | promote [NODE]
+ragon-admin forge promote [--yes]
 ragon-admin forge backup | restore --check
 ragon-admin forge key add FILE | password --show
 ragon-admin forge github-mirror (--all-branches | --off) [--account ACCOUNT]
 ragon-admin forge import SOURCE NAME [--anonymity full|denylist|off] [--exempt PATH]... [--mirror]
 ragon-admin forge archive NAME BUNDLES...
-ragon-admin forge mirrors sync
 ```
 
-Manages the node's Forgejo instance (`forge/forge_command.py`, `DREAMFERENCE_RAGON_FORGEJO.md` §7): the first node is the forge of record and paired nodes are read-only mirrors. `run` and `tick` are run by the forge's systemd user unit and timer.
+Manages the node's Forgejo instance (`forge/forge_command.py`, `DREAMFERENCE_RAGON_FORGEJO.md` §7): the first node runs the forge, one other node or a chosen folder receives its nightly backup, and `promote` restores that backup on the node that holds it. `run` and `tick` are run by the forge's systemd user unit and timer.
 
 ### 4.31. `ragon-admin remote`
 

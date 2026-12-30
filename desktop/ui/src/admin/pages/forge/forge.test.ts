@@ -79,6 +79,30 @@ describe("A52 Forge link and structured result validation", () => {
     }
   });
 
+  it("shows a same-disk warning before the first backup", () => {
+    const status = parseForgeStatus({
+      enabled: true,
+      role: "record",
+      running: true,
+      backup: { recorded: false, destinationWarning: "same_disk" },
+    });
+    const markup = render(h(ForgeCardView, { node: "node-a", status, storage: null }));
+    expect(markup).toContain("The backup folder is on the same disk as the forge.");
+    expect(markup).toContain("does not protect against a disk failure");
+  });
+
+  it("says that a backup without a destination does not protect against a disk failure", () => {
+    const status = parseForgeStatus({
+      enabled: true,
+      role: "record",
+      running: true,
+      backup: { recorded: false, destinationWarning: "missing" },
+    });
+    const markup = render(h(ForgeCardView, { node: "node-a", status, storage: null }));
+    expect(markup).toContain("No backup destination is configured.");
+    expect(markup).toContain("does not protect against a disk failure");
+  });
+
   it("drops planted credentials and arbitrary strings from status, storage and rendered card markup", () => {
     const status = parseForgeStatus({
       enabled: true,
@@ -134,7 +158,7 @@ describe("A52 Forge link and structured result validation", () => {
     const html = render(h(ForgeCardView, { node: "Primary", status, storage }));
     expect(html).not.toContain("Forge · Primary");
     expect(html).toContain("Forge admin pages are unavailable on this node.");
-    expect(html).toContain("Backup did not reach two paired nodes.");
+    expect(html).toContain("Backup did not reach its destination.");
     for (const secret of [
       "planted-pass",
       "planted-repo-tok",
@@ -291,6 +315,8 @@ describe("the real AdminRunner forge answers through ragon web (shared contract 
         sentTo: ["node-b"],
         errorCode: null,
         latestHeld: null,
+        destinationWarning: "missing",
+        savedToFolder: false,
       });
       expect(snap.status?.githubMirror).toEqual({
         enabled: true,

@@ -68,7 +68,6 @@ from dreamference.node.node_advertiser import NodeAdvertiser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_provisioner import NodeProvisioner
-from dreamference.node.node_role_provisioner import NodeRoleProvisioner
 from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.vllm_server import psi_watchdog
@@ -347,14 +346,15 @@ def test_a_setup_that_fails_starts_the_services_again(box, monkeypatch):
     monkeypatch.setattr(box.engine, "load", broken)
     assert box.setup() == 1
     assert set(seen.values()) == {"exited"}
-    assert set(box.states().values()) == {"running"} and box.units.on
+    assert set(box.states().values()) == {"running"}
+    assert box.units.on is False, "an old copy of the forge stays off"
 
 
 def test_the_forge_of_record_is_moved_before_the_machine_becomes_an_advisor(box, capsys):
     ForgeSettings.update_state(role=ROLE_RECORD)
     assert box.setup() == 1
     out = capsys.readouterr().out
-    assert "forge of record" in out and "ragon-admin forge move" in out
+    assert "forge of record" in out and "ragon-admin forge promote" in out
     assert box.units.on and set(box.states().values()) == {"running"}
     assert box.env.source.served == [] and not AdvisorState.read(box.root).installed
 
@@ -396,7 +396,7 @@ def test_server_start_stops_even_the_forge_of_record_and_says_how_to_get_it_back
     advisor.server_start()
     said = capsys.readouterr().out
     assert not advisor.units.on
-    assert "forge of record" in said and "ragon-admin forge move" in said
+    assert "forge of record" in said and "ragon-admin forge promote" in said
     assert ForgeSettings.enabled() and ForgeSettings.role() == ROLE_RECORD
     assert run(advisor.env, "remove") == 0
     assert advisor.units.on
@@ -1317,7 +1317,8 @@ def test_a_setup_whose_session_is_gone_is_undone_without_its_output(box, monkeyp
     monkeypatch.setattr(box.engine, "load", dropped)
     assert box.setup() == 1
     assert box.started_servers() == [SERVER_START]
-    assert box.states()[SEARCH] == "running" and box.units.on
+    assert box.states()[SEARCH] == "running"
+    assert box.units.on is False, "an old copy of the forge stays off"
     assert not AdvisorServeOnly.on()
 
 
@@ -1398,8 +1399,9 @@ def test_remove_starts_again_exactly_what_ran(box, capsys):
     assert set(box.states().values()) == {"exited"}
     assert run(box.env, "remove") == 0
     assert box.states() == {SEARCH: "running", IMAGES: "running", STT: "exited", MAIL: "running"}
-    assert box.units.on
-    assert "Started again" in capsys.readouterr().out
+    assert box.units.on is False, "an old copy of the forge stays off"
+    said = capsys.readouterr().out
+    assert "Started again" in said and "code forge" not in said.split("Started again")[1]
 
 
 def test_remove_starts_no_forge_that_did_not_run(box):
@@ -1414,13 +1416,13 @@ def test_a_second_setup_and_a_server_start_forget_nothing(advisor):
     advisor.server_start()
     assert set(advisor.states().values()) == {"exited"}
     assert run(advisor.env, "remove") == 0
-    assert set(advisor.states().values()) == {"running"} and advisor.units.on
+    assert set(advisor.states().values()) == {"running"} and advisor.units.on is False
 
 
 def test_the_end_of_the_pairing_starts_them_again(advisor):
     with LinkAuthorization.interval(advisor.root, "node-b", lambda stage: {"node-b"}, end=True):
         pass
-    assert set(advisor.states().values()) == {"running"} and advisor.units.on
+    assert set(advisor.states().values()) == {"running"} and advisor.units.on is False
 
 
 @pytest.mark.parametrize("wipe", [False, True])
@@ -1514,7 +1516,7 @@ def test_node_enable_starts_no_forge_and_remove_does(advisor, monkeypatch, capsy
     monkeypatch.setattr(ForgeContainer, "ensure_image", classmethod(lambda cls: pytest.fail()))
     assert ForgeService.setup() is True
     assert advisor.units.on is False
-    assert ONE_LINE in capsys.readouterr().out
+    assert "The forge runs only on the first node now" in capsys.readouterr().out
 
 
 def test_node_enable_without_forge_units_calls_no_disable_and_returns_true(
@@ -1563,7 +1565,6 @@ def test_a_node_update_neither_needs_search_nor_the_forge_there(monkeypatch):
         monkeypatch.setattr(provisioner, step, Mock(return_value=True))
     session = Mock()
     assert provisioner._step_models("box", session) is True
-    assert NodeRoleProvisioner(provisioner, "night").forge_mirror("box", session) is True
     session.run_admin.assert_not_called()
 
 
@@ -1583,15 +1584,13 @@ def test_an_advisor_machine_takes_no_copy_and_keeps_those_it_has(
     monkeypatch.setattr("sys.stdin", SimpleNamespace(buffer=io.BytesIO(), read=lambda: ""))
     monkeypatch.setattr(ForgeBackup, "install_data", classmethod(lambda cls, f: pytest.fail()))
     assert ForgeServe.serve(operation, arguments) != 0
-    assert "never runs the code forge" in "".join(capsys.readouterr())
+    reason = (
+        "never runs the code forge"
+        if operation == "forge-backup-receive"
+        else "only receives backups"
+    )
+    assert reason in capsys.readouterr().err
     assert (held / "manifest.json").read_text() == "{}"
-
-
-def test_the_records_hourly_plan_is_no_fault_on_an_advisor_machine(advisor, monkeypatch, capsys):
-    monkeypatch.setattr(ForgeContainer, "api", classmethod(lambda cls, *a, **k: pytest.fail()))
-    monkeypatch.setattr("sys.stdin", io.StringIO('{"record_node": "n", "repositories": ["a/b"]}'))
-    assert ForgeServe.serve("forge-mirror-apply", []) == 0
-    assert "never runs the code forge" in capsys.readouterr().out
 
 
 def test_the_role_is_not_pulled_to_an_advisor_machine(advisor, monkeypatch, capsys):
@@ -1648,7 +1647,7 @@ def test_status_names_a_service_that_runs_all_the_same(advisor, monkeypatch):
 
 
 def test_status_of_a_normal_node_has_no_new_row(box, monkeypatch):
-    assert not {"Machine Role", "Off Here", "Still Running", "Code Forge Copies"} & set(
+    assert not {"Machine Role", "Off Here", "Still Running", "Code Forge Backup"} & set(
         status_rows(monkeypatch)
     )
 
@@ -1661,20 +1660,10 @@ def test_only_half_of_a_pair_is_an_advisor_machine(box):
     assert set(box.states().values()) == {"running"} and box.units.on
 
 
-def test_status_says_that_the_only_copy_is_the_records_own(box, monkeypatch):
+def test_status_warns_even_before_the_first_backup(box, monkeypatch):
     ForgeSettings.update_state(role=ROLE_RECORD)
-    ForgeBackup.write_status({"ok": False, "sent_to": [], "error": "reached 0 of 2 nodes"})
-    row = status_rows(monkeypatch)["Code Forge Copies"]
-    assert "only this machine's" in row and "advisor machine" in row
-
-
-def test_status_says_that_too_few_other_nodes_hold_a_copy(box, monkeypatch):
-    ForgeSettings.update_state(role=ROLE_RECORD)
-    ForgeBackup.write_status({"ok": False, "sent_to": ["a"], "error": "reached 1 of 2 nodes"})
-    row = status_rows(monkeypatch)["Code Forge Copies"]
-    assert "1 of 2" in row and "advisor machine" in row
-    ForgeBackup.write_status({"ok": True, "sent_to": ["a", "b"], "error": ""})
-    assert "Code Forge Copies" not in status_rows(monkeypatch)
+    row = status_rows(monkeypatch)["Code Forge Backup"]
+    assert "No backup destination is configured" in row
 
 
 @pytest.mark.parametrize("value", ["search", [1], {"a": 1}, None])
@@ -1761,6 +1750,7 @@ def test_a_late_refusal_leaves_the_server_that_a_removal_brought_back(box, monke
 
 
 def test_a_late_refusal_leaves_the_forge_that_a_removal_brought_back(advisor):
+    ForgeSettings.update_state(role=ROLE_RECORD)
     assert run(advisor.env, "remove") == 0 and advisor.units.on
     AdvisorServeOnly().note_forge()
     assert advisor.units.on and AdvisorState.read(advisor.root).services_off == []

@@ -220,7 +220,13 @@ COMMANDS: list[tuple[str, str, dict[str, Any], dict[str, Any], list[str]]] = [
         ["forge", "move", "node-b"],
     ),
     ("forge:move", "forge.move", {"back": True}, NODES, ["forge", "move", "--back"]),
-    ("forge:promote", "forge.promote", {"node": "node-c"}, NODES, ["forge", "promote", "node-c"]),
+    (
+        "forge:promote",
+        "forge.promote",
+        {"node": "node-c"},
+        NODES,
+        ["forge", "promote", "--yes", "node-c"],
+    ),
     # Adapters
     (
         "adapters:verify",

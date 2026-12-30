@@ -399,11 +399,10 @@ class NodeForgeRecord:
         return self.provisioner.results[host].get("paired_record")
 
     def _hand_over(self, host: str, plan: dict[str, Any]) -> subprocess.CompletedProcess:
-        from dreamference.forge.forge_serve import APPLY
         from dreamference.node.node_pairing import NodePairing
 
         paired = self.provisioner.results[host]["paired_record"]
-        return NodePairing.run(paired, APPLY, input_text=json.dumps(plan))
+        return NodePairing.run(paired, "forge-mirror-apply", input_text=json.dumps(plan))
 
     @staticmethod
     def _reason(answer: subprocess.CompletedProcess) -> str:

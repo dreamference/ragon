@@ -18,9 +18,9 @@ describe("forgeText static strings", () => {
 
 describe("forgeText formatters", () => {
   it("names the record when mirroring and omits it otherwise", () => {
-    expect(forgeText.roleMirror("node-a")).toBe("Read-only mirror of node-a");
-    expect(forgeText.roleMirror(null)).toBe("Read-only mirror");
-    expect(forgeText.roleMirror("")).toBe("Read-only mirror");
+    expect(forgeText.roleMirror("node-a")).toBe("Legacy mirror of node-a");
+    expect(forgeText.roleMirror(null)).toBe("Legacy mirror");
+    expect(forgeText.roleMirror("")).toBe("Legacy mirror");
   });
 
   it("interpolates counts, nodes and tags", () => {

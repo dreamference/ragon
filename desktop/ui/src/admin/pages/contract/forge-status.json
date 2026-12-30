@@ -1,10 +1,12 @@
 {
   "backup": {
     "at": 1764890000,
+    "destinationWarning": "missing",
     "errorCode": null,
     "latestHeld": null,
     "ok": true,
     "recorded": true,
+    "savedToFolder": false,
     "sentTo": [
       "node-b",
       "node-c"

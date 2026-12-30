@@ -1,5 +1,6 @@
 """`ragon-admin node provision` never leaves a second forge of record behind (#4079).
 
+The forge runs on one node only (#4463): provisioning gives a machine no forge and no copy of one.
 The plain provisioning run drives a new machine whose `ragon-admin` is the real one, in a home of
 its own: what is asserted is the role that machine keeps and advertises. Only docker, systemd, ssh
 and the network browse are stand-ins.
@@ -26,8 +27,8 @@ from dreamference.forge.forge_mirrors import ForgeMirrors
 from dreamference.forge.forge_move import ForgeMove
 from dreamference.forge.forge_repositories import ForgeRepositories
 from dreamference.forge.forge_serve import ForgeServe
-from dreamference.forge.forge_service import ForgeService
-from dreamference.forge.forge_settings import ForgeSettings
+from dreamference.forge.forge_service import PRIMARY_ONLY, ForgeService
+from dreamference.forge.forge_settings import SETTLED_RECORD, ForgeSettings
 from dreamference.node import NodeAdvertiser, node_provisioner
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
@@ -324,6 +325,13 @@ def make_record(lan, name):
         return NodeIdentity.read()
 
 
+def old_copy_of(main, name=MAIN):
+    """Give this machine the role an earlier version stored for a live copy of `main`."""
+    ForgeSettings.update_state(
+        role="mirror", record_node=main, record_name=name, **{SETTLED_RECORD: main}
+    )
+
+
 @pytest.fixture(scope="session")
 def released_tree(tmp_path_factory):
     """The released package itself: from this checkout's tag, or from the archive that is named."""
@@ -356,48 +364,31 @@ def repository(name="app.git"):
     return ForgeSettings.data_dir() / "git" / "repositories" / "owner" / name
 
 
-def test_a_new_machine_is_no_second_record_when_the_record_is_not_announced(lan):
-    main = make_record(lan, MAIN)
-    assert provision(lan) == 0
-    assert lan.advertised == {MAIN: "record", NEW: "mirror"}
-    assert (lan.role(NEW), lan.record_of(NEW)) == ("mirror", main)
+@pytest.mark.parametrize("known", [True, False], ids=["a-record", "no-record"])
+def test_a_provisioned_machine_gets_no_forge(lan, known):
+    if known:
+        make_record(lan, MAIN)
+    # The second run finds a machine that is set up already.
+    for _ in range(2):
+        assert provision(lan) == 0
+        assert lan.advertised == ({MAIN: "record"} if known else {})
+        assert lan.role(NEW) is None and NEW not in lan.running
 
 
-def test_a_new_machine_elects_nothing_while_nobody_holds_the_record(lan, capsys):
-    assert provision(lan) == 0
-    assert lan.role(NEW) is None and NEW not in lan.advertised and NEW not in lan.running
-    assert "its forge waits" in capsys.readouterr().out
-
-
-def test_a_second_provision_brings_the_record_to_a_machine_that_waits(lan):
-    assert provision(lan) == 0
-    assert lan.role(NEW) is None
-    main = make_record(lan, MAIN)
-    assert FakeSession.machines[NEW].state["advertised"] == "1"
-    assert provision(lan) == 0
-    assert (lan.role(NEW), lan.record_of(NEW)) == ("mirror", main)
-    assert lan.advertised[NEW] == "mirror" and NEW in lan.running
-
-
-def test_provisioning_again_turns_a_running_empty_second_record_into_a_mirror(lan):
-    main = make_record(lan, MAIN)
-    make_record(lan, NEW)
-    FakeSession.machines[NEW].state["advertised"] = "1"
-    assert NEW in lan.running
-    assert provision(lan) == 0
-    assert (lan.role(NEW), lan.record_of(NEW)) == ("mirror", main)
-    assert lan.advertised[NEW] == "mirror" and NEW in lan.running
-
-
-def test_provisioning_again_leaves_a_second_record_with_a_repository_alone(lan, capsys):
+@pytest.mark.parametrize("holds", [False, True], ids=["empty", "with-a-repository"])
+def test_provisioning_again_leaves_a_second_record_alone(lan, holds):
     make_record(lan, MAIN)
     make_record(lan, NEW)
     FakeSession.machines[NEW].state["advertised"] = "1"
-    with lan.on(NEW):
-        repository().mkdir(parents=True)
-    assert provision(lan) == 1
+    if holds:
+        with lan.on(NEW):
+            repository().mkdir(parents=True)
+    lan.asked.clear()
+    assert provision(lan) == 0
+    assert lan.asked == []
     assert lan.role(NEW) == lan.advertised[NEW] == "record" and NEW in lan.running
-    assert "forge move" in capsys.readouterr().out
+    with lan.on(NEW):
+        assert repository().is_dir() == holds
 
 
 def test_provisioning_again_leaves_a_forge_that_is_off_off(lan):
@@ -486,9 +477,8 @@ def test_a_repository_being_created_is_waited_for_and_keeps_the_role(lan, monkey
 
 def test_a_mirror_creates_no_repository(lan, monkeypatch, capsys):
     main = make_record(lan, MAIN)
-    make_record(lan, NEW)
     lan.at(NEW)
-    assert lan.admin("forge", "on", "--record", main).returncode == 0
+    old_copy_of(main)
     calls = []
     monkeypatch.setattr(
         ForgeContainer, "api", classmethod(lambda cls, *a, **k: calls.append(a) or (404, {}))
@@ -525,7 +515,7 @@ def test_a_damaged_state_is_never_a_first_setup(lan, damage, monkeypatch):
     lan.advertised.pop(NEW)
     lan.announced = [{"node": main, "name": MAIN, "role": "record"}]
     FakeSession.machines[NEW].state["advertised"] = "1"
-    assert provision(lan) == 1
+    assert provision(lan) == 0
     lan.at(NEW)
     for command in (["on"], ["on", "--record", main], ["on", "--record", "here"]):
         assert lan.admin("forge", *command).returncode != 0
@@ -541,25 +531,15 @@ def test_a_damaged_state_is_never_a_first_setup(lan, damage, monkeypatch):
     assert NEW not in lan.advertised
 
 
-def test_a_released_bundle_gets_only_commands_it_knows_and_becomes_a_mirror(lan):
+@pytest.mark.parametrize("known", [True, False], ids=["a-record", "no-record"])
+def test_a_released_bundle_gets_only_commands_it_knows_and_no_forge(lan, known):
     lan.released = True
-    main = make_record(lan, MAIN)
+    if known:
+        make_record(lan, MAIN)
     assert provision(lan) == 0
-    assert all("--help" in line for line in lan.refused), lan.refused
-    assert (lan.role(NEW), lan.record_of(NEW)) == ("mirror", main)
-    assert lan.advertised[NEW] == "mirror" and NEW in lan.running
-
-
-def test_a_released_bundle_is_never_left_to_elect_itself(lan, monkeypatch):
-    lan.released = True
-    assert provision(lan) == 0
-    make_record(lan, MAIN)
-    # The record gives no plan: the machine goes on waiting.
-    monkeypatch.setattr(ForgeMirrors, "plan", classmethod(lambda cls: None))
-    assert provision(lan) == 1
     assert all("--help" in line for line in lan.refused), lan.refused
     assert ["forge", "on"] not in lan.asked
-    assert lan.role(NEW) is None and NEW not in lan.advertised
+    assert lan.role(NEW) is None and NEW not in lan.advertised and NEW not in lan.running
 
 
 def test_the_released_commands_are_those_of_the_tag(released_tree):
@@ -578,123 +558,62 @@ def test_the_released_commands_are_those_of_the_tag(released_tree):
 
 
 def test_a_set_up_that_did_not_start_is_an_error_and_a_plain_retry_finishes_it(lan):
-    main = make_record(lan, MAIN)
-    lan.failing_starts = 2
-    assert provision(lan) == 1
-    assert lan.role(NEW) == "mirror" and NEW not in lan.running and NEW not in lan.advertised
-    lan.failing_starts = 0
-    assert provision(lan) == 0
-    assert (lan.role(NEW), lan.record_of(NEW)) == ("mirror", main)
-    assert lan.advertised[NEW] == "mirror" and NEW in lan.running
+    lan.at(NEW)
+    lan.failing_starts = 1
+    assert lan.admin("forge", "on").returncode != 0
+    assert lan.role(NEW) == "record" and NEW not in lan.running and NEW not in lan.advertised
+    assert lan.admin("forge", "on").returncode == 0
+    assert lan.role(NEW) == lan.advertised[NEW] == "record" and NEW in lan.running
 
 
-@pytest.mark.parametrize("role", ["mirror", "record"])
 @pytest.mark.parametrize("missing", ["started", "announced"])
-def test_a_role_that_is_only_stored_is_not_a_forge_that_runs(lan, role, missing):
-    if role == "mirror":
-        make_record(lan, MAIN)
-        assert provision(lan) == 0
-    else:
-        make_record(lan, NEW)
-        FakeSession.machines[NEW].state["advertised"] = "1"
+def test_a_role_that_is_only_stored_is_not_a_forge_that_runs(lan, missing):
+    make_record(lan, NEW)
+    lan.at(NEW)
     if missing == "started":
         lan.running.discard(NEW)
     else:
         lan.advertised.pop(NEW)
-    assert provision(lan) == 0
-    assert NEW in lan.running and lan.advertised[NEW] == lan.role(NEW) == role
-
-
-def test_a_forge_that_is_off_is_not_said_to_mirror(lan, capsys):
-    main = make_record(lan, MAIN)
-    with lan.on(NEW):
-        ForgeSettings.set_enabled(False)
-    assert provision(lan) == 0
-    out = capsys.readouterr().out
-    assert "stays off" in out and "its forge mirrors" not in out
-    with lan.on(NEW):
-        assert ForgeService.on() == 0
-    assert (lan.role(NEW), lan.record_of(NEW)) == ("mirror", main), "the record's name was kept"
-
-
-def test_a_running_mirror_that_lacks_repositories_gets_the_plan_again(lan):
-    make_record(lan, MAIN)
-    assert provision(lan) == 0
-    lan.repositories = [{"full_name": "owner/app", "private": False}]
-    lan.failing_migrations = 1
-    assert provision(lan) == 1
-    assert lan.half_made == [], "the refused copy is left for `forge status` to list"
-    assert provision(lan) == 0
-    assert lan.mirrored == ["owner/app"]
-
-
-def test_a_half_made_copy_on_a_running_mirror_is_no_finished_forge(lan):
-    make_record(lan, MAIN)
-    assert provision(lan) == 0
-    lan.repositories = [{"full_name": "owner/app", "private": False}]
-    # What an older Ragon's refused first copy left on the machine.
-    lan.half_made = ["owner/app"]
-    assert provision(lan) == 1, "a half-made copy is no finished forge"
-    assert lan.half_made == [] and lan.mirrored == []
-    assert provision(lan) == 0
-    assert lan.mirrored == ["owner/app"]
-
-
-def test_a_running_mirror_is_not_done_while_the_record_gives_no_plan(lan, monkeypatch, capsys):
-    make_record(lan, MAIN)
-    assert provision(lan) == 0
-    monkeypatch.setattr(ForgeMirrors, "plan", classmethod(lambda cls: None))
-    assert provision(lan) == 1
-    assert "forge status" in capsys.readouterr().out
-    assert NEW in lan.running and lan.advertised[NEW] == "mirror"
+    assert lan.admin("forge", "on").returncode == 0
+    assert NEW in lan.running and lan.advertised[NEW] == lan.role(NEW) == "record"
 
 
 def test_follow_says_how_it_ended(lan):
     main = make_record(lan, MAIN)
-    lan.at(NEW)
+    mine = lan.at(NEW)
     assert lan.admin("forge", "follow", "unknown").returncode == 3
-    ForgeSettings.set_enabled(False)
-    assert lan.admin("forge", "follow", main).returncode == 4
-    ForgeSettings.set_enabled(True)
-    assert lan.admin("forge", "follow", main).returncode == 0
+    assert lan.admin("forge", "follow", main).returncode == 1
     assert lan.admin("forge", "follow", "no-node").returncode == 1
+    ForgeSettings.set_enabled(False)
+    assert lan.admin("forge", "follow", "unknown").returncode == 4
+    ForgeSettings.set_enabled(True)
+    assert lan.role(NEW) is None and NEW not in lan.running
+    assert lan.admin("forge", "follow", mine).returncode == 0
+    assert lan.role(NEW) == lan.advertised[NEW] == "record"
 
 
-# -- a refusal that comes late -------------------------------------------------------------------
+# -- what `node enable` says of the forge --------------------------------------------------------
 
 
-def test_node_enable_fails_when_the_role_is_refused_after_the_first_look(lan):
+def test_node_enable_with_another_record_is_refused_and_stops_nothing(lan):
     main = make_record(lan, MAIN)
     make_record(lan, NEW)
     lan.at(NEW)
-    lan.on_stop = lambda: repository().mkdir(parents=True)
+    lan.on_stop = lambda: pytest.fail("the forge was stopped")
     answer = lan.admin("node", "enable", "--forge-record", main)
-    assert answer.returncode != 0 and "forge move" in answer.stdout
+    assert answer.returncode != 0 and PRIMARY_ONLY in answer.stdout
     assert ForgeSettings.role() == lan.advertised[NEW] == "record" and NEW in lan.running
-    assert repository().is_dir()
 
 
 def test_node_enable_that_waits_or_cannot_start_the_forge_still_enables_the_node(lan):
-    main = make_record(lan, MAIN)
-    lan.at(NEW)
+    mine = lan.at(NEW)
     assert lan.admin("node", "enable", "--forge-record", "unknown").returncode == 0
     lan.failing_starts = 1
-    assert lan.admin("node", "enable", "--forge-record", main).returncode == 0
+    assert lan.admin("node", "enable", "--forge-record", mine).returncode == 0
     assert NEW not in lan.running and NEW not in lan.advertised
 
 
 # -- what is not known is not safe ---------------------------------------------------------------
-
-
-def test_a_container_docker_does_not_answer_for_is_not_a_stopped_one(lan):
-    """No unit is loaded and docker does not answer: the writer may still run."""
-    main = make_record(lan, MAIN)
-    make_record(lan, NEW)
-    lan.at(NEW)
-    lan.docker_error = NO_DOCKER
-    answer = lan.admin("forge", "on", "--record", main)
-    assert answer.returncode != 0 and "docker" in answer.stdout
-    assert ForgeSettings.role() == lan.advertised[NEW] == "record" and NEW in lan.running
 
 
 @pytest.mark.parametrize("state", [None, "{}", '{"mirrors_synced_at": 1}'])
@@ -706,11 +625,16 @@ def test_repositories_without_a_role_are_left_alone_until_a_person_decides(lan, 
         ForgeSettings.secrets_dir().mkdir(parents=True, exist_ok=True)
         ForgeSettings.state_path().write_text(state)
     FakeSession.machines[NEW].state["advertised"] = "1"
-    assert provision(lan) == 1
+    assert provision(lan) == 0
     lan.at(NEW)
-    for command in (["on"], ["on", "--record", main], ["on", "--record", "unknown"]):
+    here = "forge on --record here"
+    for command, says in (
+        (["on"], here),
+        (["on", "--record", main], PRIMARY_ONLY),
+        (["on", "--record", "unknown"], here),
+    ):
         answer = lan.admin("forge", *command)
-        assert answer.returncode != 0 and "forge on --record here" in answer.stdout
+        assert answer.returncode != 0 and says in answer.stdout
     plan = {"record_node": main, "record_name": MAIN, "token": "t", "repositories": []}
     assert ForgeMirrors.apply(plan)[0].startswith("refused: ")
     started = []
@@ -749,15 +673,13 @@ def test_a_set_up_never_announces_a_role_that_changed_meanwhile(lan, monkeypatch
     lan.at(NEW)
 
     def ensure(cls):
-        assert ForgeService.note_record(main, MAIN) == ""
+        old_copy_of(main)
         return True, None
 
     with monkeypatch.context() as patch:
         patch.setattr(ForgeAccounts, "ensure", classmethod(ensure))
         assert lan.admin("forge", "on").returncode != 0
-    assert ForgeSettings.role() == "mirror" and lan.advertised[NEW] is None
-    assert lan.admin("forge", "on").returncode == 0
-    assert lan.advertised[NEW] == "mirror"
+    assert ForgeSettings.role() == "mirror" and lan.advertised[NEW] == "record"
 
 
 def test_a_set_up_does_not_start_the_forge_in_a_role_that_is_gone(lan):
@@ -767,11 +689,12 @@ def test_a_set_up_does_not_start_the_forge_in_a_role_that_is_gone(lan):
 
     def follow():
         lan.on_install = lambda: None
-        assert ForgeService.note_record(main, MAIN) == ""
+        lan.running.discard(NEW)
+        old_copy_of(main)
 
     lan.on_install = follow
     assert lan.admin("forge", "on").returncode != 0
-    assert NEW not in lan.running and lan.advertised[NEW] is None
+    assert NEW not in lan.running and lan.role(NEW) == "mirror"
 
 
 def test_a_forge_switched_off_during_its_set_up_is_not_announced(lan, monkeypatch):
@@ -812,75 +735,25 @@ def test_a_move_touches_no_data_while_docker_does_not_answer(lan, monkeypatch, s
 # -- the released Ragon, with its own handlers ---------------------------------------------------
 
 
-def finished(lan, main):
-    assert (lan.role(NEW), lan.record_of(NEW)) == ("mirror", main)
-    assert lan.advertised[NEW] == "mirror" and NEW in lan.running
-    assert lan.mirrored == ["owner/app"]
+@pytest.mark.parametrize("known", [True, False], ids=["a-record", "no-record"])
+def test_the_release_itself_is_set_up_without_a_forge(released, known):
+    if known:
+        make_record(released, MAIN)
+    for _ in range(2):
+        assert provision(released) == 0
+        assert released.role(NEW) is None and NEW not in released.running
+        assert NEW not in released.advertised and released.mirrored == []
 
 
-def test_the_release_itself_becomes_a_mirror_and_nothing_is_started_twice(released):
-    main = make_record(released, MAIN)
-    assert provision(released) == 0
-    finished(released, main)
-    released.asked.clear()
-    assert provision(released) == 0
-    assert released.asked == []
-
-
-def test_the_release_itself_waits_while_nobody_holds_the_record(released):
-    assert provision(released) == 0
-    assert released.role(NEW) is None and NEW not in released.running
-    main = make_record(released, MAIN)
-    assert provision(released) == 0
-    finished(released, main)
-
-
-def test_a_release_whose_forge_did_not_start_is_finished_by_a_plain_retry(released):
-    main = make_record(released, MAIN)
-    released.failing_starts = 1
-    assert provision(released) == 1
-    assert released.role(NEW) == "mirror" and NEW not in released.running
-    assert provision(released) == 0
-    finished(released, main)
-
-
-def test_a_release_cut_off_after_the_plan_is_finished_by_a_plain_retry(released):
+def test_a_release_cut_off_after_the_plan_is_not_finished_as_a_copy(released):
     main = make_record(released, MAIN)
     with released.on(NEW):
         plan = {"record_node": main, "record_name": MAIN, "token": "t", "repositories": []}
         released.released_command("serve", "forge-mirror-apply", input_text=json.dumps(plan))
     assert released.role(NEW) == "mirror" and NEW not in released.running
     assert provision(released) == 0
-    finished(released, main)
-
-
-def test_a_release_that_did_not_take_the_last_plan_is_an_error_until_it_does(released):
-    main = make_record(released, MAIN)
-    # The first plan finds no forge and asks nothing of it; the last one is refused once.
-    released.failing_migrations = 1
-    assert provision(released) == 1
-    assert released.role(NEW) == "mirror" and released.mirrored == []
-    assert provision(released) == 0
-    finished(released, main)
-
-
-def test_released_mirror_retry_needs_the_records_plan(released, fleet):  # noqa: F811
-    record = make_record(released, "record")
-    peer = {"node": record, "name": "record"}
-    fleet["paired"][record] = peer
-    assert ForgeService.on(record=(record, "record")) == 0
-    released.failing_migrations = 1
-    assert provision(released) == 1
-    assert released.role(NEW) == "mirror" and NEW in released.running
-    assert released.mirrored == []
-
-    del fleet["paired"][record]
-    assert provision(released) == 1
-    assert released.mirrored == [] and released.advertised[NEW] == "mirror"
-
-    fleet["paired"][record] = peer
-    assert provision(released) == 0
-    finished(released, record)
+    assert released.role(NEW) == "mirror" and NEW not in released.running
+    assert NEW not in released.advertised
 
 
 def test_a_release_whose_forge_is_off_is_not_turned_on(released):
@@ -902,7 +775,7 @@ def test_a_release_that_lost_its_role_keeps_its_repositories(released, state):
         if state is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(state)
-    assert provision(released) == 1
+    assert provision(released) == 0
     with released.on(NEW):
         assert (path.read_text() if path.exists() else None) == state
         assert repository().is_dir()
@@ -947,13 +820,12 @@ def plan_of(node):
     [None, "", "no plan", "[]", plan_of("b" * 32)],
     ids=["not-paired", "silent", "garbled", "list", "for-another"],
 )
-def test_an_inherited_record_is_not_passed_on_until_it_answers(released, capsys, answers):
+def test_an_inherited_record_is_not_passed_on_until_it_answers(released, answers):
     inherited(released, answers=answers)
     assert ForgeService.record_arguments() == ["--record", "unknown"]
     provision(released)
     assert released.role(NEW) is None and NEW not in released.running
     assert not any(OLD_ID in argument for command in released.asked for argument in command)
-    assert f"forge on --record {OLD_ID}" in capsys.readouterr().out
     # What this machine itself does is left as it was.
     assert (released.role(MAIN), released.record_of(MAIN)) == ("mirror", OLD_ID)
 
@@ -964,8 +836,6 @@ def test_an_inherited_record_is_passed_on_once_it_answered(released):
     assert ForgeService.record_arguments()[:2] == wanted
     assert ForgeService.record_arguments()[:2] == wanted
     assert asked == ["forge-mirror-plan"], "the answer is kept"
-    assert provision(released) == 0
-    assert (released.role(NEW), released.record_of(NEW)) == ("mirror", OLD_ID)
 
 
 def test_a_failed_question_is_asked_again(released):
@@ -983,26 +853,22 @@ def test_a_failed_question_is_asked_again(released):
     assert ForgeService.record_arguments()[:2] == ["--record", OLD_ID]
 
 
-@pytest.mark.parametrize("word", ["person", "plan"])
-def test_a_person_or_the_records_own_plan_settles_an_inherited_record(released, word):
+def test_the_records_own_plan_settles_an_inherited_record(released):
     inherited(released)
-    if word == "person":
-        assert ForgeService.on(record=(OLD_ID, "said")) == 0
-    else:
-        assert ForgeMirrors.took(ForgeMirrors.apply(json.loads(plan_of(OLD_ID))))
+    assert ForgeMirrors.took(ForgeMirrors.apply(json.loads(plan_of(OLD_ID))))
     assert ForgeService.record_arguments()[:2] == ["--record", OLD_ID]
 
 
 def test_a_later_change_by_an_older_ragon_is_not_settled(released):
     inherited(released)
-    assert ForgeService.on(record=(OLD_ID, "said")) == 0
+    old_copy_of(OLD_ID, "said")
     ForgeSettings.update_state(record_node="b" * 32)
     assert ForgeService.record_arguments() == ["--record", "unknown"]
 
 
 def test_a_settled_decision_reads_one_role_snapshot(lan, monkeypatch):
     record = make_record(lan, "record")
-    assert ForgeService.on(record=(record, "record")) == 0
+    old_copy_of(record, "record")
     state_file = ForgeSettings.state_path()
     reads = []
     read_text = Path.read_text

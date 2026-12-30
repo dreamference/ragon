@@ -1,0 +1,258 @@
+"""One command restores the forge on any node that holds its nightly backup.
+
+A role an earlier version stored, a lost primary and another machine's advertisement do not block a
+restore the operator asked for. Nothing takes over by itself, and an old first node that still
+answers stops the restore. systemd, docker and the network are stand-ins; the backup set, its
+restore and the stored state are real.
+"""
+
+import json
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+from test_forge import make_set, repositories  # noqa: F401  (a fixture)
+from test_forge_service import finished_setup  # noqa: F401  (a fixture)
+
+from dreamference.forge import ForgeBackup, ForgeContainer, ForgeRepositories, ForgeSettings
+from dreamference.forge.forge_move import ForgeMove
+from dreamference.forge.forge_service import ForgeService
+from dreamference.node.node_browser import NodeBrowser
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_primary_only import NodePrimaryOnly
+
+NAME = "forge-20151027-063000"
+OLD = "old-first-node"
+
+
+@pytest.fixture
+def machine(monkeypatch):
+    """A node whose systemd and container obey, with nobody else on the network."""
+    seen = {"systemctl": [], "advertised": []}
+    NodeIdentity.ensure()
+
+    def systemctl(cls, *arguments):
+        seen["systemctl"].append(arguments)
+        return subprocess.CompletedProcess(arguments, 0, "", "")
+
+    def nobody(address, timeout=None, **_):
+        raise TimeoutError("no route")
+
+    monkeypatch.setattr(ForgeService, "systemctl", classmethod(systemctl))
+    monkeypatch.setattr(ForgeService, "install_units", classmethod(lambda cls: None))
+    monkeypatch.setattr(
+        ForgeService, "advertise", classmethod(lambda cls, role: seen["advertised"].append(role))
+    )
+    monkeypatch.setattr(ForgeContainer, "wait_until_answering", classmethod(lambda cls, s=0: True))
+    monkeypatch.setattr(ForgeContainer, "stopped", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
+    monkeypatch.setattr(
+        ForgeContainer,
+        "forgejo",
+        classmethod(lambda cls, argv, timeout=300: subprocess.CompletedProcess(argv, 0, "", "")),
+    )
+    monkeypatch.setattr(ForgeRepositories, "install_hooks", classmethod(lambda cls, **k: None))
+    monkeypatch.setattr("socket.create_connection", nobody)
+    return seen
+
+
+@pytest.fixture
+def person(monkeypatch, capsys):
+    """Somebody at a terminal who answers yes; the questions are kept."""
+    asked = []
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "y")
+    return asked
+
+
+def hold_a_set(repositories, node=OLD):  # noqa: F811
+    folder = ForgeBackup.received_dir() / NAME
+    manifest = make_set(folder, repositories)
+    (folder / "manifest.json").write_text(json.dumps({**manifest, "node": node}), encoding="utf-8")
+
+
+def paired_with(monkeypatch, primary):
+    monkeypatch.setattr(NodePrimaryOnly, "primary", classmethod(lambda cls: primary))
+
+
+def test_a_former_mirror_restores_and_starts_again_on_request(
+    machine,
+    person,
+    repositories,  # noqa: F811
+    capsys,
+):
+    hold_a_set(repositories)
+    ForgeSettings.update_state(role="mirror", record_node=OLD)
+    assert ForgeMove.promote(None) == 0, capsys.readouterr().out
+    assert ForgeSettings.role() == "record" and "record_node" not in ForgeSettings.state()
+    assert machine["advertised"] == ["record"]
+    assert ForgeService.primary_refusal() is None
+
+
+def test_turning_the_forge_on_by_hand_starts_a_former_mirror(finished_setup, monkeypatch, capsys):  # noqa: F811
+    monkeypatch.setattr(ForgeContainer, "fetch_refusal", classmethod(lambda cls: None))
+    ForgeSettings.update_state(role="mirror", record_node=OLD, record_name="first")
+    ForgeService.start_units()
+    assert ForgeSettings.role() == "mirror" and finished_setup["hooks"] == [], "never by itself"
+    assert ForgeService.on(show_password=False) == 0, capsys.readouterr().out
+    assert ForgeSettings.role() == "record" and "record_node" not in ForgeSettings.state()
+    assert finished_setup["advertised"][-1] == "record"
+
+
+def test_turning_the_forge_on_is_refused_while_the_old_first_node_answers(
+    finished_setup,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    monkeypatch.setattr(ForgeContainer, "fetch_refusal", classmethod(lambda cls: None))
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse_service",
+        classmethod(
+            lambda cls, kind, timeout=6: [{"node": OLD, "role": "record", "address": "192.0.2.7"}]
+        ),
+    )
+    monkeypatch.setattr("socket.create_connection", lambda *a, **k: SimpleNamespace(close=int))
+    ForgeSettings.update_state(role="mirror", record_node=OLD, record_name="first")
+    assert ForgeService.on(show_password=False) == 1
+    assert "first" in capsys.readouterr().out and ForgeSettings.role() == "mirror"
+    assert finished_setup["hooks"] == []
+
+
+def test_the_paired_node_that_holds_the_backup_restores_and_stays_the_forge(
+    machine,
+    person,
+    repositories,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    hold_a_set(repositories)
+    paired_with(monkeypatch, OLD)
+    assert ForgeMove.promote(None) == 0, capsys.readouterr().out
+    assert len(person) == 1 and OLD in person[0], "asked once, naming the old first node"
+    assert ForgeSettings.role() == "record" and ForgeSettings.enabled()
+    assert ForgeSettings.state()["previous_record"] == OLD
+    machine["systemctl"].clear()
+    ForgeService.rebind()
+    ForgeService.start_units()
+    assert not any("disable" in call for call in machine["systemctl"]), "it is not retired again"
+    paired_with(monkeypatch, "")
+    assert ForgeService.primary_refusal() is None, "a damaged key does not stop the only forge"
+    paired_with(monkeypatch, "another-primary")
+    assert ForgeService.primary_refusal(), "a new pairing makes it a plain paired node"
+
+
+def test_a_restore_is_refused_while_the_old_first_node_answers(
+    machine,
+    person,
+    repositories,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    hold_a_set(repositories)
+    found = [{"node": OLD, "name": "workshop", "role": "record", "address": "192.0.2.7"}]
+    monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: found))
+    for alive in (lambda *a, **k: SimpleNamespace(close=int), refuses_the_port):
+        monkeypatch.setattr("socket.create_connection", alive)
+        assert ForgeMove.promote(None) == 1
+        said = capsys.readouterr().out
+        assert "workshop" in said and "still answers" in said
+    assert person == [] and ForgeSettings.role() is None and machine["systemctl"] == []
+
+
+def refuses_the_port(*_, **__):
+    raise ConnectionRefusedError("the machine is up, the port is closed")
+
+
+def test_a_stale_advertisement_and_another_fleet_do_not_stop_a_restore(
+    machine,
+    person,
+    repositories,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    hold_a_set(repositories)
+    stale = {"node": OLD, "name": "workshop", "role": "record", "address": "192.0.2.7"}
+    other = {"node": "stranger", "name": "x", "role": "record", "address": "192.0.2.8"}
+    monkeypatch.setattr(
+        NodeBrowser, "browse_service", classmethod(lambda cls, kind, timeout=6: [other, stale])
+    )
+
+    def connect(address, timeout=None, **_):
+        if address[0] == "192.0.2.8":
+            return SimpleNamespace(close=int)
+        raise TimeoutError("no route")
+
+    monkeypatch.setattr("socket.create_connection", connect)
+    assert ForgeMove.promote(None) == 0, capsys.readouterr().out
+    assert len(person) == 1 and "workshop" in person[0]
+
+
+def test_a_restore_needs_a_yes_and_an_unattended_one_needs_the_flag(
+    machine,
+    person,
+    repositories,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    import argparse
+
+    from dreamference.forge.forge_command import ForgeCommand
+
+    hold_a_set(repositories)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "")
+    assert ForgeMove.promote(None) == 1 and ForgeSettings.role() is None
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail("it must not block"))
+    capsys.readouterr()
+    assert ForgeMove.promote(None) == 1 and ForgeSettings.role() is None
+    assert "--yes" in capsys.readouterr().out and machine["systemctl"] == []
+    parser = argparse.ArgumentParser()
+    ForgeCommand.add_parser(parser.add_subparsers())
+    assert ForgeCommand.dispatch(parser.parse_args(["forge", "promote", "--yes"])) == 0
+    assert ForgeSettings.role() == "record"
+
+
+def test_a_paired_node_without_a_backup_points_to_the_node_that_holds_one(
+    machine,
+    person,
+    monkeypatch,
+    capsys,
+):
+    paired_with(monkeypatch, OLD)
+    assert ForgeMove.promote(None) == 1
+    said = capsys.readouterr().out
+    assert "holds no backup set" in said and "ragon-admin forge promote" in said
+    assert person == [] and machine["systemctl"] == []
+
+
+def test_the_admin_page_restores_without_a_second_question():
+    from dreamference.admin.runner import ALWAYS_ON
+
+    assert ALWAYS_ON["forge.promote"] == ("yes",)
+
+
+def test_a_primary_that_sees_another_forge_sets_its_own_up(finished_setup, monkeypatch):  # noqa: F811
+    seen = [{"node": "secondary", "name": "b", "role": "record", "address": "192.0.2.9"}]
+    monkeypatch.setattr(
+        NodeBrowser, "browse_service", classmethod(lambda cls, kind, timeout=6: seen)
+    )
+    assert not NodePrimaryOnly.on()
+    assert ForgeService.setup(show_password=False) is True
+    assert ForgeSettings.role() == "record" and finished_setup["advertised"] == ["record"]
+
+
+def test_an_update_tells_once_that_the_copy_stopped_and_stays(machine, monkeypatch, capsys):
+    data = ForgeSettings.data_dir() / "git"
+    data.mkdir(parents=True)
+    ForgeSettings.update_state(role="mirror", record_node=OLD)
+    paired_with(monkeypatch, OLD)
+    assert ForgeService.tick() == 0
+    assert "stopped" not in capsys.readouterr().out, "the timer's output reaches nobody"
+    ForgeService.rebind()
+    said = capsys.readouterr().out
+    assert "stopped" in said and "Nothing was deleted" in said and data.is_dir()
+    ForgeService.rebind()
+    assert "Nothing was deleted" not in capsys.readouterr().out

@@ -1337,7 +1337,7 @@ Settle what this machine is after an update, or take a node into the cluster.
 
 ### `ragon-admin forge`
 
-The node's Forgejo forge: status, on/off, move, promote, backups, keys, the GitHub mirror.
+The node's Forgejo forge: status, on/off, restore on another node, backups, keys, the GitHub mirror.
 
 #### `ragon-admin forge status`
 
@@ -1345,12 +1345,14 @@ Role, repositories, mirror freshness, last backup, GitHub mirror, storage.
 
 #### `ragon-admin forge on`
 
-Turn the forge on (and set it up).
+Set up the forge on the primary.
 
 | Option | Description |
 |---|---|
 | `--record` | The node id of the forge of record, `here` for this node, or `unknown` (provisioning passes it) |
 | `--record-name` | The forge of record's host name. |
+| `--backup-dir` | Existing dedicated backup folder. |
+| `--backup-node` | One paired node to receive the nightly backup. |
 
 #### `ragon-admin forge follow`
 
@@ -1367,7 +1369,7 @@ Stop the forge and its advertisement; the data is kept.
 
 #### `ragon-admin forge move`
 
-Hand the forge of record to another (paired) node.
+Disabled in primary-only mode.
 
 | Option | Description |
 |---|---|
@@ -1376,15 +1378,16 @@ Hand the forge of record to another (paired) node.
 
 #### `ragon-admin forge promote`
 
-Make a node the forge of record from its newest backup (when the record is lost).
+Restore the newest backup on this node and make it the forge's only node.
 
 | Option | Description |
 |---|---|
-| `node` | A paired node, or none for this one. |
+| `--yes` | Restore without the question (unattended use) |
+| `node` | This node only. |
 
 #### `ragon-admin forge backup`
 
-Take a backup now and send it to two other nodes.
+Take a backup now and save it to one destination.
 
 #### `ragon-admin forge restore`
 
@@ -1447,11 +1450,11 @@ Import git bundles into a private, archived repository that is never mirrored.
 
 #### `ragon-admin forge mirrors`
 
-Mirror nodes.
+Live mirrors are disabled.
 
 | Option | Description |
 |---|---|
-| `mirrors_command` | sync: hand the record's plan to every paired node. One of: `sync`. |
+| `mirrors_command` | Disabled in primary-only mode. One of: `sync`. |
 
 #### `ragon-admin forge run`
 
@@ -1459,7 +1462,7 @@ Mirror nodes.
 
 #### `ragon-admin forge tick`
 
-(The forge's timer) storage budget, hooks, GitHub and node mirrors.
+(The forge's timer) storage budget, hooks and GitHub mirrors.
 
 ### `ragon-admin profile`
 

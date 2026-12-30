@@ -256,6 +256,7 @@ ALWAYS_ON: Final[dict[str, tuple[str, ...]]] = {
     AUDIT_EGRESS: ("json",),
     "node.remove": ("yes",),
     "matrix.remove": ("yes",),
+    "forge.promote": ("yes",),
 }
 AUDIT_SURFACE_FIELD: Final[str] = "surface"
 COMPAT_FIELD: Final[str] = "compat"
@@ -3216,13 +3217,14 @@ class AdminRunner:
     @classmethod
     def _forge_backup_fields(cls, role: str | None) -> dict[str, Any]:
         """Projects sanitized Forge backup status without arbitrary on-disk error strings."""
-        from dreamference.forge.forge_backup import SET_NAME, ForgeBackup
+        from dreamference.forge.forge_backup import NOT_CONFIRMED, SET_NAME, ForgeBackup
         from dreamference.forge.forge_settings import ROLE_RECORD
 
         latest = ForgeBackup.latest() if role != ROLE_RECORD else None
         latest_held = (
             latest.name if latest is not None and SET_NAME.fullmatch(latest.name) else None
         )
+        warning = ForgeBackup.destination_warning()[0] if role == ROLE_RECORD else None
         raw = ForgeBackup.status()
         if not isinstance(raw, Mapping):
             return {
@@ -3233,6 +3235,8 @@ class AdminRunner:
                 "sentTo": [],
                 "errorCode": None,
                 "latestHeld": latest_held,
+                "destinationWarning": warning,
+                "savedToFolder": False,
             }
         ok = raw.get("ok") if isinstance(raw.get("ok"), bool) else None
         raw_at = raw.get("at")
@@ -3260,7 +3264,7 @@ class AdminRunner:
         if ok is not True and raw_error:
             if raw_error == _FORGE_DUMP_FAILED:
                 error_code = "dump_failed"
-            elif _FORGE_INCOMPLETE_COPIES.fullmatch(raw_error):
+            elif raw_error == NOT_CONFIRMED or _FORGE_INCOMPLETE_COPIES.fullmatch(raw_error):
                 error_code = "incomplete_copies"
             else:
                 error_code = "failed"
@@ -3274,6 +3278,8 @@ class AdminRunner:
             "sentTo": sent_to,
             "errorCode": error_code,
             "latestHeld": latest_held,
+            "destinationWarning": warning,
+            "savedToFolder": raw.get("saved_to_folder") is True,
         }
 
     @classmethod

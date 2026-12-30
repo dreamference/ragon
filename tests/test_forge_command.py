@@ -15,7 +15,6 @@ from dreamference.forge.forge_accounts import ForgeAccounts
 from dreamference.forge.forge_backup import ForgeBackup
 from dreamference.forge.forge_command import USAGE_EXIT, ForgeCommand
 from dreamference.forge.forge_github_mirror import ForgeGithubMirror
-from dreamference.forge.forge_mirrors import ForgeMirrors
 from dreamference.forge.forge_move import ForgeMove
 from dreamference.forge.forge_repositories import ForgeRepositories
 from dreamference.forge.forge_service import ForgeService
@@ -33,10 +32,9 @@ def never(*_, **__):
         ("off", ForgeService, "off", {}, ()),
         ("run", ForgeService, "run", {}, ()),
         ("tick", ForgeService, "tick", {}, ()),
-        ("promote", ForgeMove, "promote", {"node": "n-2"}, ("n-2",)),
+        ("promote", ForgeMove, "promote", {"node": None, "yes": True}, (None, True)),
         ("backup", ForgeBackup, "run", {}, ()),
         ("restore", ForgeBackup, "check", {}, ()),
-        ("mirrors", ForgeMirrors, "sync", {}, ()),
     ],
 )
 def test_each_subcommand_returns_the_exit_code_of_the_operation_it_runs(
@@ -44,8 +42,8 @@ def test_each_subcommand_returns_the_exit_code_of_the_operation_it_runs(
 ):
     seen = []
 
-    def operation(cls, *args):
-        seen.append(args)
+    def operation(cls, *args, **options):
+        seen.append((*args, *options.values()))
         return 3
 
     monkeypatch.setattr(owner, method, classmethod(operation))
@@ -71,22 +69,12 @@ def test_an_import_or_archive_fails_exactly_when_it_imported_nothing(monkeypatch
     assert bundles == [[Path("~/r.bundle").expanduser()]]
 
 
-@pytest.mark.parametrize(("node", "back"), [(None, False), ("n-2", True)])
-def test_a_move_needs_exactly_one_of_a_node_or_back(monkeypatch, capsys, node, back):
+@pytest.mark.parametrize(("node", "back"), [("n-2", False), (None, True)])
+def test_a_forge_move_does_not_run_on_any_node(monkeypatch, capsys, node, back):
     monkeypatch.setattr(ForgeMove, "move", classmethod(never))
     args = argparse.Namespace(forge_command="move", node=node, back=back)
     assert ForgeCommand.dispatch(args) == USAGE_EXIT
-    assert "usage: ragon-admin forge move" in capsys.readouterr().out
-
-
-def test_a_move_to_a_node_or_back_is_handed_on(monkeypatch):
-    moves = []
-    monkeypatch.setattr(
-        ForgeMove, "move", classmethod(lambda cls, node, back: moves.append((node, back)) or 0)
-    )
-    ForgeCommand.dispatch(argparse.Namespace(forge_command="move", node="n-2", back=False))
-    ForgeCommand.dispatch(argparse.Namespace(forge_command="move", node=None, back=True))
-    assert moves == [("n-2", False), (None, True)]
+    assert "Forge moves are disabled" in capsys.readouterr().out
 
 
 # Keys, the GitHub mirror and the password
@@ -205,24 +193,13 @@ def test_the_status_lists_repositories_only_while_running_and_a_backup_held_off_
     assert "forge password --show" in lines[3] and "q" * 24 not in lines[3]
 
 
-def test_a_mirror_names_its_record_by_name_node_or_unknown_and_a_frozen_forge_says_so(
-    monkeypatch, tmp_path
-):
+def test_a_legacy_mirror_status_says_the_forge_runs_on_the_primary(monkeypatch, tmp_path):
     flag = tmp_path / "frozen"
-    monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: "node-a"))
-    monkeypatch.setattr(ForgeService, "find_record", classmethod(lambda cls: {"node": "n-1"}))
     monkeypatch.setattr(ForgeMove, "frozen_flag", classmethod(lambda cls: flag))
-
-    def header(state):
-        return ForgeCommand.header_lines(state, "mirror", True)[1:]
-
-    assert header({"record_node": "n-1"}) == ["Forge of record: n-1"]
-    assert header({}) == ["Forge of record: unknown"]
+    ForgeSettings.update_state(role="mirror")
+    assert "runs only on the primary" in ForgeCommand.header_lines({}, "mirror", False)[1]
     flag.write_text("", encoding="utf-8")
-    assert header({"record_name": "rec"}) == [
-        "Forge of record: rec",
-        "⚠️  Frozen: pushes are refused while the role moves.",
-    ]
+    assert "Frozen" in ForgeCommand.header_lines({}, "mirror", False)[-1]
 
 
 def test_each_repository_line_names_its_kind_archive_anonymity_destination_and_pull(monkeypatch):
@@ -270,9 +247,7 @@ def test_a_half_made_mirror_is_named_and_not_shown_as_pulled(monkeypatch):
         "settings",
         classmethod(lambda cls, name: {"scope": "off", "github": None}),
     )
-    assert ForgeCommand.repository_lines() == [
-        "  o/r: shared, anonymity off, not a working mirror (`forge mirrors sync` on the record)"
-    ]
+    assert ForgeCommand.repository_lines() == ["  o/r: shared, anonymity off, not a working mirror"]
 
 
 def test_repositories_that_cannot_be_listed_are_reported_as_unreadable(monkeypatch):
@@ -292,7 +267,7 @@ def test_repositories_that_cannot_be_listed_are_reported_as_unreadable(monkeypat
         (
             {"set": "s-1", "at": None, "error": "disk full"},
             False,
-            ["Last backup: s-1 never, sent to no node ⚠️ disk full", "GitHub mirror: off"],
+            ["Last backup: s-1 never, sent to no destination ⚠️ disk full", "GitHub mirror: off"],
         ),
         (
             {"set": "s-1", "at": None, "sent_to": ["n-2"]},
@@ -303,6 +278,7 @@ def test_repositories_that_cannot_be_listed_are_reported_as_unreadable(monkeypat
 )
 def test_the_record_reports_its_last_backup_and_github_mirror(monkeypatch, backup, enabled, lines):
     monkeypatch.setattr(ForgeBackup, "status", classmethod(lambda cls: backup))
+    monkeypatch.setattr(ForgeBackup, "destination_warning", classmethod(lambda cls: (None, "")))
     monkeypatch.setattr(
         ForgeGithubMirror, "settings", classmethod(lambda cls: {"enabled": enabled})
     )

@@ -6,8 +6,8 @@ A backup set is a folder `forge-<UTC time>` holding Forgejo's own dump (`forgejo
 database as SQL, the data folder, the repositories), a manifest of every repository's refs, the
 forge's secrets (0600: the accounts' passwords and tokens, the repository settings) and a
 `git bundle --all` of each repository. The forge of record keeps only the latest set; it sends
-each set over the pairing (SSH, the forced command's `forge-backup-receive`) to two other nodes,
-which keep seven daily and four weekly sets, bundles in the latest only. Private repositories are
+each set to one paired node or a local backup folder. The destination keeps seven daily
+and four weekly sets, bundles in the latest only. Private repositories are
 in the dump: that is the only way they leave the forge of record, and only to the owner's nodes.
 
 A restore rebuilds the SQLite database from the dump's SQL, puts the data folder and the
@@ -25,15 +25,18 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from platform import system
 from typing import IO, Any, Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.forge.forge_anonymity import DENYLIST, ForgeAnonymity
 from dreamference.forge.forge_app_ini import APP_INI_RELATIVE, DATABASE_RELATIVE, ForgeAppIni
 from dreamference.forge.forge_container import ForgeContainer
+from dreamference.forge.forge_disk import ForgeDisk
 from dreamference.forge.forge_settings import (
-    BACKUP_COPIES,
     DAILY_KEPT,
     ROLE_RECORD,
     WEEKLY_KEPT,
@@ -55,6 +58,37 @@ SECRET_FILES: Final[tuple] = (
     "repositories.json",
     "github-mirror.json",
 )
+FOLDER_DESTINATION: Final[str] = "folder"
+NODE_DESTINATION: Final[str] = "node"
+BACKUP_DESTINATION: Final[str] = "backup-destination"
+NO_DESTINATION: Final[str] = (
+    "No backup destination is configured: the backup stays on the forge's own disk and does not "
+    "protect against a disk failure. Pair a node, or set a folder on another disk with "
+    "`ragon-admin forge on --backup-dir PATH`."
+)
+SAME_DISK: Final[str] = (
+    "The backup folder is on the same disk as the forge, or no other disk could be made out. It does "
+    "not protect against a disk failure; set a folder on another disk with "
+    "`ragon-admin forge on --backup-dir PATH`."
+)
+NODE_UNPAIRED: Final[str] = "The chosen forge backup node is no longer paired."
+# The admin page knows this one by its text (`AdminRunner._forge_backup_fields`).
+NOT_CONFIRMED: Final[str] = "the chosen backup node did not confirm the copy"
+ONLY_ADVISORS: Final[str] = (
+    "every paired node is an advisor machine, which holds no copy of the forge; the backup stays on "
+    "the forge's own disk and does not protect against a disk failure"
+)
+DUMP_FAILED: Final[str] = "the dump failed"
+MANIFEST: Final[str] = "manifest.json"
+# What can break a backup off: a full disk, a busy database, a command that hangs, no node id.
+TAKE_FAULTS: Final = (
+    OSError,
+    RuntimeError,
+    ValueError,
+    subprocess.SubprocessError,
+    sqlite3.Error,
+    tarfile.TarError,
+)
 STATUS_NAME: Final[str] = "backup-status.json"
 DENYLIST_KEY: Final[str] = "anonymity-denylist"
 BUNDLE_LIMIT_BYTES: Final[int] = 200 * 1000**2
@@ -69,6 +103,9 @@ REF_SEPARATOR: Final[str] = " "
 
 class ForgeBackup:
     """Takes, sends, keeps, restores and checks backup sets."""
+
+    # Whether the last `send` was refused because the node is an advisor machine.
+    refused_as_advisor: bool = False
 
     @classmethod
     def local_dir(cls) -> Path:
@@ -162,7 +199,6 @@ class ForgeBackup:
         shutil.move(str(produced), folder / "dump.tar.gz")
         cls.snapshot_database(data / DATABASE_RELATIVE, folder / "forgejo.db")
         manifest = {"set": name, "node": cls.node_id(), "taken": int(time.time()), "refs": refs}
-        (folder / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True))
         secrets = {key: ForgeSettings.read_secret(key) for key in SECRET_FILES}
         # The push hook's denylist goes with the role, so a moved forge checks what this one did.
         secrets[DENYLIST_KEY] = ForgeAnonymity.read_denylist()
@@ -192,10 +228,26 @@ class ForgeBackup:
                     capture_output=True,
                     check=False,
                 )
+        # Last and in one step: a set with a manifest is a whole set (`is_complete`).
+        written = folder / f"{MANIFEST}.new"
+        written.write_text(json.dumps(manifest, indent=1, sort_keys=True))
+        written.replace(folder / MANIFEST)
         for older in cls.local_dir().iterdir():
             if older.is_dir() and older.name != name and SET_NAME.fullmatch(older.name):
                 shutil.rmtree(older, ignore_errors=True)
         return folder
+
+    @staticmethod
+    def is_complete(folder: Path) -> bool:
+        """Tell a whole set from one whose backup broke off or still runs.
+
+        Args:
+            folder: A set's folder.
+
+        Returns:
+            bool: Whether its manifest, the last thing written, is there.
+        """
+        return (folder / MANIFEST).is_file()
 
     @classmethod
     def node_id(cls) -> str:
@@ -233,8 +285,10 @@ class ForgeBackup:
         Returns:
             bool: Whether the node stored it.
         """
+        from dreamference.advisor.serve_only import NO_FORGE
         from dreamference.node.node_pairing import NodePairing
 
+        cls.refused_as_advisor = False
         try:
             command = NodePairing.ssh_command(record, f"forge-backup-receive {folder.name}")
         except LookupError as error:
@@ -261,56 +315,212 @@ class ForgeBackup:
                 packer.stdout.close()
             packer.wait()
         if result.returncode != 0:
+            cls.refused_as_advisor = NO_FORGE in (result.stderr or "")
             print(
                 f"⚠️  {record.get('name')} did not store the backup: {(result.stderr or '').strip()[-300:]}"
             )
         return result.returncode == 0 and packer.returncode == 0
 
+    @staticmethod
+    @contextmanager
+    def _backup_lock() -> Iterator[None]:
+        """Serialize manual backups, the timer and destination changes on the primary."""
+        directory = ForgeSettings.secrets_dir()
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (directory / "backup.lock").open("a+b") as handle:
+            FileLock.lock(handle, wait=False)
+            yield
+
+    @classmethod
+    def configure(cls, *, folder: Path | None = None, node: str | None = None) -> None:
+        """Save the operator's choice of a dedicated folder or a paired node."""
+        from dreamference.node.node_pairing import NodePairing
+
+        if folder is not None:
+            folder = folder.expanduser().resolve(strict=True)
+            cls.check_folder(folder)
+            with cls._backup_lock():
+                ForgeSettings.write_secret(BACKUP_DESTINATION, f"{FOLDER_DESTINATION}:{folder}")
+        elif node is not None:
+            record = NodePairing.find(node, browse=False)
+            if record is None:
+                raise ValueError("Choose a paired node for the forge backup.")
+            with cls._backup_lock():
+                ForgeSettings.write_secret(
+                    BACKUP_DESTINATION, f"{NODE_DESTINATION}:{record['node']}"
+                )
+
+    @classmethod
+    def check_folder(cls, folder: Path) -> None:
+        """Refuse an absent folder or a destination inside the live forge store."""
+        if (
+            not folder.is_absolute()
+            or not folder.is_dir()
+            or folder.resolve().is_relative_to(ForgeSettings.share_dir().resolve())
+        ):
+            raise ValueError("Choose an existing backup folder outside the forge store.")
+
+    @staticmethod
+    def configured_destination() -> tuple[str, str]:
+        """Read the selected kind and its path or paired node id."""
+        kind, _, value = (ForgeSettings.read_secret(BACKUP_DESTINATION) or "").partition(":")
+        return kind, value
+
+    @classmethod
+    def destination(cls) -> tuple[Path | None, dict[str, Any] | None]:
+        """Resolve the configured destination, or the first confirmed pairing before selection."""
+        from dreamference.node.node_pairing import NodePairing
+
+        kind, value = cls.configured_destination()
+        if kind == FOLDER_DESTINATION:
+            return Path(value), None
+        return None, next(
+            (record for record in NodePairing.paired() if not value or record["node"] == value),
+            None,
+        )
+
+    @classmethod
+    def destination_warning(cls) -> tuple[str | None, str]:
+        """Return a stable warning code and its operator-facing text."""
+        folder, record = cls.destination()
+        if folder is None:
+            if record is not None:
+                return None, ""
+            if cls.configured_destination()[0] == NODE_DESTINATION:
+                return "unavailable", NODE_UNPAIRED
+            return "missing", NO_DESTINATION
+        try:
+            cls.check_folder(folder)
+            if not ForgeDisk.apart(folder, ForgeSettings.data_dir()):
+                return "same_disk", SAME_DISK
+        except (OSError, RuntimeError, ValueError):
+            return "unavailable", "The forge backup folder is unavailable."
+        return None, ""
+
+    @classmethod
+    def copy_to_folder(cls, source: Path, folder: Path) -> None:
+        """Publish a complete private backup in the chosen folder before applying retention."""
+        cls.check_folder(folder)
+        with tempfile.TemporaryDirectory(prefix=".forge-backup-", dir=folder) as temporary:
+            staged = Path(temporary) / source.name
+            shutil.copytree(source, staged)
+            staged.chmod(0o700)
+            staged.rename(folder / source.name)
+        cls.keep(folder)
+
     @classmethod
     def run(cls) -> int:
-        """Run the nightly backup: take a set and send it to two other nodes.
+        """Take the nightly set on the primary and send it to exactly one destination."""
+        from dreamference.forge.forge_service import ForgeService
+
+        if ForgeSettings.role() != ROLE_RECORD or ForgeService.primary_refusal():
+            return 0
+        try:
+            with cls._backup_lock():
+                return cls._run_locked()
+        except BlockingIOError:
+            print("⚠️  Another forge backup or destination change is in progress.")
+            return 1
+
+    @classmethod
+    def _send_to_one_node(cls, folder: Path) -> tuple[list[str], str]:
+        """Send a set to the chosen node, or choose the first paired node that stores it.
+
+        A chosen node stays chosen while it is down. It is replaced only when it can never store a
+        set again: it left the fleet, or it became an advisor machine.
+
+        Args:
+            folder: The set.
 
         Returns:
-            int: 0 when the set reached two nodes, 1 otherwise.
+            tuple[list[str], str]: The name of the node that stored it, and what went wrong.
         """
         from dreamference.node.node_pairing import NodePairing
 
-        if ForgeSettings.role() != ROLE_RECORD:
-            print("💡 Only the forge of record takes backups; this node's forge is a mirror.")
-            return 0
-        folder = cls.take()
-        if folder is None:
-            cls.write_status({"ok": False, "error": "the dump failed"})
-            return 1
-        sent: list[str] = []
-        for record in NodePairing.paired():
-            if len(sent) >= BACKUP_COPIES:
-                break
+        paired = NodePairing.paired()
+        _, chosen = cls.configured_destination()
+        if chosen:
+            record = next((item for item in paired if item["node"] == chosen), None)
+            if record is not None:
+                name = record.get("name") or chosen
+                if cls.send(folder, record):
+                    return [name], ""
+                if not cls.refused_as_advisor:
+                    return [], NOT_CONFIRMED
+                print(f"⚠️  {name} is an advisor machine now; the backup goes to another node.")
+            ForgeSettings.secret_path(BACKUP_DESTINATION).unlink(missing_ok=True)
+        advisors_only = True
+        for record in paired:
+            if record["node"] == chosen:
+                continue
             if cls.send(folder, record):
-                sent.append(record.get("name") or record["node"])
-        ok = len(sent) >= BACKUP_COPIES
+                ForgeSettings.write_secret(
+                    BACKUP_DESTINATION, f"{NODE_DESTINATION}:{record['node']}"
+                )
+                return [record.get("name") or record["node"]], ""
+            advisors_only = advisors_only and cls.refused_as_advisor
+        return [], ONLY_ADVISORS if advisors_only else NOT_CONFIRMED
+
+    @classmethod
+    def _run_locked(cls) -> int:
+        from dreamference.node.node_pairing import NodePairing
+
+        try:
+            folder = cls.take()
+        except TAKE_FAULTS as fault:
+            print(f"❌ The forge backup broke off: {fault}")
+            folder = None
+        if folder is None:
+            cls.write_status({"ok": False, "error": DUMP_FAILED})
+            return 1
+        target, _ = cls.destination()
+        _, warning = cls.destination_warning()
+        if warning:
+            print(f"⚠️  {warning}")
+        sent: list[str] = []
+        error = ""
+        try:
+            if target is not None:
+                cls.copy_to_folder(folder, target)
+            elif NodePairing.paired():
+                sent, error = cls._send_to_one_node(folder)
+            else:
+                error = warning or NO_DESTINATION
+        except (OSError, RuntimeError, ValueError) as fault:
+            error = str(fault)
+        ok = not error
         cls.write_status(
             {
                 "ok": ok,
                 "set": folder.name,
                 "sent_to": sent,
-                "error": "" if ok else f"reached {len(sent)} of {BACKUP_COPIES} nodes",
+                "saved_to_folder": ok and target is not None,
+                "error": error,
             }
         )
-        print(
-            f"{'✅' if ok else '⚠️ '} Backup {folder.name} kept here and sent to {', '.join(sent) or 'no node'}"
-            f"{'' if ok else f' (wanted {BACKUP_COPIES})'}."
-        )
+        where = "the backup folder" if target is not None else ", ".join(sent)
+        if ok:
+            print(f"✅ Backup {folder.name} saved to {where}.")
+        else:
+            print(f"⚠️  Backup {folder.name} kept here: {error}")
         return 0 if ok else 1
 
     @classmethod
     def write_status(cls, status: dict[str, Any]) -> None:
         """Record the last backup's outcome, with the time, in the secrets folder.
 
+        An outcome that cannot be written takes the one before it away: no news is better than
+        the success of another night.
+
         Args:
             status: The last backup's outcome.
         """
-        ForgeSettings.write_secret(STATUS_NAME, json.dumps({"at": int(time.time()), **status}))
+        try:
+            ForgeSettings.write_secret(STATUS_NAME, json.dumps({"at": int(time.time()), **status}))
+        except OSError as fault:
+            print(f"⚠️  The backup's outcome could not be recorded: {fault}")
+            with suppress(OSError):
+                ForgeSettings.secret_path(STATUS_NAME).unlink(missing_ok=True)
 
     @classmethod
     def status(cls) -> dict[str, Any] | None:
@@ -427,12 +637,25 @@ class ForgeBackup:
         Returns:
             Path | None: The newest set this node holds, received or its own.
         """
+        roots = [cls.received_dir(), cls.local_dir()]
+        kind, external = cls.configured_destination()
+        if kind == FOLDER_DESTINATION:
+            path = Path(external)
+            try:
+                cls.check_folder(path)
+            except (OSError, RuntimeError, ValueError):
+                pass
+            else:
+                roots.insert(0, path)
+        mac_backups = cls._mac_backup_dir()
+        if mac_backups is not None:
+            roots.append(mac_backups)
         sets = [
             item
-            for root in (cls.received_dir(), cls.local_dir(), cls._mac_backup_dir())
-            if root is not None and root.is_dir()
+            for root in roots
+            if root.is_dir()
             for item in root.iterdir()
-            if item.is_dir() and SET_NAME.fullmatch(item.name)
+            if item.is_dir() and SET_NAME.fullmatch(item.name) and cls.is_complete(item)
         ]
         return max(sets, key=lambda item: item.name) if sets else None
 
@@ -660,6 +883,8 @@ class ForgeBackup:
         building = data.with_name(f"data.restoring-{int(time.time())}")
         try:
             manifest = cls.unpack(folder, building)
+            if cls.compare(manifest, building / "git" / "repositories"):
+                raise RuntimeError("the restored repositories differ from the backup manifest")
         except (RuntimeError, OSError, ValueError, tarfile.TarError) as error:
             print(f"❌ {folder.name} does not restore: {error}")
             shutil.rmtree(building, ignore_errors=True)

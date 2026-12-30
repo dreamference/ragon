@@ -235,7 +235,7 @@ def test_promoting_this_node_restores_its_newest_set(monkeypatch, capsys):
         ),
     )
     monkeypatch.setattr(ForgeMirrors, "sync", classmethod(lambda cls, **k: None))
-    assert ForgeMove.promote(None) == 0
+    assert ForgeMove.promote(None, yes=True) == 0
     assert restored == [(NAME, None)]
     assert "pushed again" in capsys.readouterr().out
     requests = []
@@ -247,7 +247,7 @@ def test_promoting_this_node_restores_its_newest_set(monkeypatch, capsys):
             lambda cls, record, request, **k: requests.append(request) or answered('{"ok": true}\n')
         ),
     )
-    assert ForgeMove.promote("node-b") == 0 and requests == ["forge-promote"]
+    assert ForgeMove.promote("node-b") == 1 and requests == []
 
 
 def test_a_node_picked_by_its_own_id_promotes_itself(monkeypatch, capsys):
@@ -264,10 +264,10 @@ def test_a_node_picked_by_its_own_id_promotes_itself(monkeypatch, capsys):
         classmethod(lambda cls, folder, previous: restored.append(folder.name) or {"ok": True}),
     )
     monkeypatch.setattr(ForgeMirrors, "sync", classmethod(lambda cls, **k: None))
-    assert ForgeMove.promote("node-a-0f0f") == 0, capsys.readouterr().out
+    assert ForgeMove.promote("node-a-0f0f", yes=True) == 0, capsys.readouterr().out
     assert restored == [NAME]
-    assert ForgeMove.promote("node-z-9e9e") == 1
-    assert "node-z-9e9e is not a paired node" in capsys.readouterr().out
+    assert ForgeMove.promote("node-z-9e9e", yes=True) == 1
+    assert "on that node itself" in capsys.readouterr().out
     assert restored == [NAME]
 
 
@@ -288,8 +288,8 @@ def test_a_machine_without_an_id_takes_no_name_for_itself(monkeypatch, capsys):
 
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: None))
     monkeypatch.setattr(ForgeMove, "restore_here", classmethod(lambda cls, *a: pytest.fail("here")))
-    assert ForgeMove.promote("node-a-0f0f") == 1
-    assert "is not a paired node" in capsys.readouterr().out
+    assert ForgeMove.promote("node-a-0f0f", yes=True) == 1
+    assert "on that node itself" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -511,7 +511,7 @@ def restorable(monkeypatch):
     """A set that installs, with every later step stubbed; tests change one step."""
     from dreamference.forge import ForgeContainer, ForgeMirrors, ForgeRepositories
 
-    ForgeSettings.update_state(role=ROLE_MIRROR)
+    ForgeSettings.update_state(role=ROLE_RECORD)
     monkeypatch.setattr(
         ForgeBackup, "install_data", classmethod(lambda cls, f: ({"refs": 1}, None))
     )

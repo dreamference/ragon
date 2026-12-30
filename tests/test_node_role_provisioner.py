@@ -244,7 +244,6 @@ def test_a_role_run_provisions_a_fresh_machine_in_order(role_fleet, capsys):
         f'-m 0755 "$f" {HELPER_PATH}',
         "visudo -cf",
         "node enable",
-        "forge on",
         "key login",
         "sshd -t",
         "swe-bench setup",
@@ -259,15 +258,7 @@ def test_a_role_run_provisions_a_fresh_machine_in_order(role_fleet, capsys):
     script = sudoers.split("sh -c ", 1)[1]
     assert script.index("visudo -cf") < script.index("install -o root")
     assert any("dreamference-vllm-" in c and "systemctl restart docker" in c for c in commands)
-    assert role_fleet["synced"] == [True]
-    # Both set-ups name the record, so the new machine never elects itself (#4079).
-    mine = NodeIdentity.read()
-    assert any(
-        f"node enable --no-web --forge-record {mine}" in c
-        or f"node enable --forge-record {mine}" in c
-        for c in commands
-    )
-    assert any(f"forge on --record {mine}" in c for c in commands)
+    assert role_fleet["synced"] == [] and not any("forge on" in c for c in commands)
     # The password went to sudo's standard input only: never into a command line.
     assert not any(SECRET in c for c in commands)
     assert ("sudo", "new-node", SECRET) in FakeSession.order
@@ -292,22 +283,21 @@ def test_a_second_run_changes_nothing(role_fleet):
     assert not [c for c in again if any(change in c for change in changes)]
 
 
-def test_no_forge_is_started_while_nobody_knows_the_record(role_fleet, capsys, monkeypatch):
+def test_no_forge_is_started_while_nobody_knows_the_record(role_fleet, monkeypatch):
     ForgeSettings.update_state(role=None)
     monkeypatch.setattr(NodeBrowser, "browse_service", classmethod(lambda cls, kind: []))
     machine = FakeSession.machines["new-node"] = StandIn()
     assert provision() == 0
-    assert any("--forge-record unknown" in c for c in machine.commands)
-    assert not any("forge on" in c for c in machine.commands)
-    assert "its forge waits" in capsys.readouterr().out
+    assert any("--no-forge" in c for c in machine.commands)
+    assert not any("forge on" in c or "forge follow" in c for c in machine.commands)
 
 
-def test_a_running_second_record_is_told_of_this_one(role_fleet):
+def test_a_running_second_record_is_left_alone(role_fleet):
     machine = FakeSession.machines["new-node"] = StandIn()
     machine.files = {"forge": True}
     machine.state.update(advertised="1", forge_state="1", forge_role="record")
     assert provision() == 0
-    assert any(f"forge follow {NodeIdentity.read()} --name" in c for c in machine.commands)
+    assert not any("forge on" in c or "forge follow" in c for c in machine.commands)
 
 
 def test_a_dry_run_changes_nothing(role_fleet, capsys):

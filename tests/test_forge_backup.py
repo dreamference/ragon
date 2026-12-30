@@ -12,6 +12,7 @@ import subprocess
 import tarfile
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import THROWAWAY_FORGE_ID
@@ -25,7 +26,7 @@ from dreamference.forge import (
     ForgeRepositories,
     ForgeSettings,
 )
-from dreamference.forge.forge_settings import BACKUP_COPIES, OWNER, ROLE_MIRROR, ROLE_RECORD
+from dreamference.forge.forge_settings import OWNER, ROLE_MIRROR, ROLE_RECORD
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 
@@ -256,29 +257,85 @@ def test_a_failed_dump_is_recorded(monkeypatch):
     assert ForgeBackup.status()["error"] == "the dump failed"
 
 
-def test_the_nightly_backup_stops_after_enough_nodes_and_fails_below_that(tmp_path, monkeypatch):
+def test_nightly_backup_reaches_one_node_and_restores_there(tmp_path, monkeypatch):
+    from dreamference.forge.forge_serve import ForgeServe
+
+    primary, receiver, other = (tmp_path / name for name in ("primary", "receiver", "other"))
+    monkeypatch.setenv("HOME", str(primary))
+    NodeIdentity.ensure()
     ForgeSettings.update_state(role=ROLE_RECORD)
-    folder = tmp_path / NAME
-    monkeypatch.setattr(ForgeBackup, "take", classmethod(lambda cls: folder))
-    nodes = [{"node": f"n{i}", "name": f"node-{i}"} for i in range(BACKUP_COPIES + 2)]
+    repos_root, sha = _build_repositories(tmp_path)
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, True))
+    nodes = [{"node": name, "name": name} for name in ("receiver", "other")]
     monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: nodes))
-    tried = []
     monkeypatch.setattr(
-        ForgeBackup, "send", classmethod(lambda cls, f, record: tried.append(record) or True)
+        NodePairing,
+        "ssh_command",
+        classmethod(lambda cls, record, operation: ["test-transport", record["node"], operation]),
     )
+
+    actual_run = subprocess.run
+    attempts = []
+
+    def transport(command, *args, **kwargs):
+        if command[0] != "test-transport":
+            return actual_run(command, *args, **kwargs)
+        _, target, operation = command
+        attempts.append(target)
+        verb, name = operation.split()
+        with monkeypatch.context() as remote:
+            remote.setenv("HOME", str(tmp_path / target))
+            remote.setattr("sys.stdin", SimpleNamespace(buffer=kwargs["stdin"]))
+            code = ForgeServe.serve(verb, [name])
+        return subprocess.CompletedProcess(command, code, "", "")
+
+    monkeypatch.setattr(subprocess, "run", transport)
     assert ForgeBackup.run() == 0
-    assert len(tried) == BACKUP_COPIES and ForgeBackup.status()["ok"] is True
-    tried.clear()
-    monkeypatch.setattr(
-        ForgeBackup,
-        "send",
-        classmethod(lambda cls, f, record: tried.append(record) or record["node"] == "n0"),
-    )
-    assert ForgeBackup.run() == 1
-    status = ForgeBackup.status()
-    assert status["ok"] is False and status["sent_to"] == ["node-0"]
-    assert status["error"] == f"reached 1 of {BACKUP_COPIES} nodes"
-    assert json.dumps(status)
+    assert attempts == ["receiver"]
+    assert ForgeBackup.status()["sent_to"] == ["receiver"]
+    assert not other.exists()
+
+    monkeypatch.setenv("HOME", str(receiver))
+    assert ForgeSettings.role() is None
+    assert ForgeBackup.check() == 0
+    restored = tmp_path / "restored"
+    ForgeBackup.unpack(ForgeBackup.latest(), restored)
+    heads = ForgeBackup.repository_refs(restored / "git" / "repositories")
+    assert heads is not None and heads["owner/demo"]["refs/heads/main"] == sha
+
+    monkeypatch.setenv("HOME", str(primary))
+    nodes.pop(0)
+    assert ForgeBackup.run() == 0
+    assert attempts == ["receiver", "other"], "a node that left the fleet is replaced"
+    assert ForgeBackup.status()["sent_to"] == ["other"]
+
+
+def test_single_node_folder_backup_warns_about_the_same_disk(tmp_path, monkeypatch, capsys):
+    import argparse
+
+    from dreamference.admin.runner import AdminRunner
+    from dreamference.forge.forge_command import ForgeCommand
+    from dreamference.forge.forge_service import ForgeService
+
+    ForgeSettings.update_state(role=ROLE_RECORD)
+    NodeIdentity.ensure()
+    repos_root, _ = _build_repositories(tmp_path)
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, True))
+    backup_dir = tmp_path / "external"
+    backup_dir.mkdir()
+    assert any("no backup destination" in line.lower() for line in ForgeCommand.record_lines())
+    assert AdminRunner._forge_backup_fields(ROLE_RECORD)["destinationWarning"] == "missing"
+    parser = argparse.ArgumentParser()
+    ForgeCommand.add_parser(parser.add_subparsers())
+    args = parser.parse_args(["forge", "on", "--backup-dir", str(backup_dir)])
+    monkeypatch.setattr(ForgeService, "on", classmethod(lambda cls: 0))
+    assert ForgeCommand.dispatch(args) == 0
+    assert ForgeBackup.run() == 0
+    assert len(list(backup_dir.glob("forge-*"))) == 1
+    assert "same disk" in capsys.readouterr().out.lower()
+    assert any("same disk" in line.lower() for line in ForgeCommand.record_lines())
+    fields = AdminRunner._forge_backup_fields(ROLE_RECORD)
+    assert fields["destinationWarning"] == "same_disk" and fields["savedToFolder"] is True
 
 
 @pytest.mark.parametrize("secrets", [None, "not json"])

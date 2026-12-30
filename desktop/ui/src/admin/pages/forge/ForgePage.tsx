@@ -51,18 +51,25 @@ function backupErrorText(code: ForgeBackupState["errorCode"]): string {
 
 function BackupSection({ backup }: { backup: ForgeBackupState | null }) {
   if (!backup) return <p>{text.unavailable}</p>;
+  const warning = backup.destinationWarning && text.backupDestinationWarnings[backup.destinationWarning];
   if (!backup.recorded) {
-    return <p>{backup.latestHeld ? text.backupHeld(backup.latestHeld) : text.backupNever}</p>;
+    return <>
+      <p>{backup.latestHeld ? text.backupHeld(backup.latestHeld) : text.backupNever}</p>
+      {warning && <p role="status">{warning}</p>}
+    </>;
   }
   const outcome = backup.ok === true ? text.backupOk : text.backupFailed;
   const when = formatEpochUtc(backup.at);
   const setPart = backup.set ? ` · ${backup.set}` : "";
   const timePart = when ? ` (${when})` : "";
-  const sentPart = backup.sentTo.length > 0 ? text.backupSentTo(backup.sentTo.join(", ")) : text.backupNoNodes;
+  const sentPart = backup.savedToFolder
+    ? text.backupSavedToFolder
+    : backup.sentTo.length > 0 ? text.backupSentTo(backup.sentTo.join(", ")) : text.backupNoDestination;
   const problem = backupErrorText(backup.errorCode);
   return <>
     <p>{outcome}{setPart}{timePart} · {sentPart}</p>
     {problem && <p role="status">{problem}</p>}
+    {warning && <p role="status">{warning}</p>}
   </>;
 }
 

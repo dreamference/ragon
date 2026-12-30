@@ -478,7 +478,13 @@ class ForgeGithubMirror:
             int: 0 when everything was mirrored, 1 when a repository failed, 2 when the run was
             stopped (a visibility it could not read, an anonymity finding, `/airgapped on`).
         """
-        if ForgeSettings.role() != ROLE_RECORD or not cls.settings()["enabled"]:
+        from dreamference.forge.forge_service import ForgeService
+
+        if (
+            ForgeSettings.role() != ROLE_RECORD
+            or ForgeService.primary_refusal()
+            or not cls.settings()["enabled"]
+        ):
             return 0
         lock_path = ForgeSettings.share_dir() / "github-work" / ".lock"
         lock_path.parent.mkdir(parents=True, exist_ok=True)

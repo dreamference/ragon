@@ -3,10 +3,12 @@
     "adminUrl": "http://127.0.0.1:3100/forge/",
     "backup": {
       "at": 1764890000,
+      "destinationWarning": "missing",
       "errorCode": null,
       "latestHeld": null,
       "ok": true,
       "recorded": true,
+      "savedToFolder": false,
       "sentTo": [
         "node-b"
       ],
@@ -50,10 +52,12 @@
   "forge.storage": {
     "backup": {
       "at": 1764890000,
+      "destinationWarning": "missing",
       "errorCode": null,
       "latestHeld": null,
       "ok": true,
       "recorded": true,
+      "savedToFolder": false,
       "sentTo": [
         "node-b"
       ],
@@ -263,10 +267,12 @@
           "adminUrl": "http://127.0.0.1:3100/forge/",
           "backup": {
             "at": 1764890000,
+            "destinationWarning": "missing",
             "errorCode": null,
             "latestHeld": null,
             "ok": true,
             "recorded": true,
+            "savedToFolder": false,
             "sentTo": [
               "node-b"
             ],
@@ -320,10 +326,12 @@
         "fields": {
           "backup": {
             "at": 1764890000,
+            "destinationWarning": "missing",
             "errorCode": null,
             "latestHeld": null,
             "ok": true,
             "recorded": true,
+            "savedToFolder": false,
             "sentTo": [
               "node-b"
             ],

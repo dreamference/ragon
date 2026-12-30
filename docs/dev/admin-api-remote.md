@@ -6,7 +6,7 @@ How `ragon-admin` commands aimed at another node, and every node-to-node call, m
 
 - **Local commands stay local.** A command that acts on this node runs as before, with the web service stopped or not.
 - **Remote** means the command reaches another node. Every such call goes through the pairing: `NodePairing.run` / `NodePairing.ssh_command` in Python, `Command::new("ssh")` in `node_pairing.rs` and `node_model_transfer.rs`, and for the Admin pages `ragon-admin node admin-hop`, which gives the web server the SSH command for a member. These are the only places the routing changes.
-- **A command orchestrated here with several targets** (`node provision`, `forge move`) stays orchestrated here; each step on a target is one remote call.
+- **A command orchestrated here with several targets** (`node provision`) stays orchestrated here; each step on a target is one remote call.
 
 ## Four kinds of operation
 

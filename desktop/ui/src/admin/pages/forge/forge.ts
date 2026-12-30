@@ -37,6 +37,8 @@ export interface ForgeBackupState {
   sentTo: string[];
   errorCode: "dump_failed" | "incomplete_copies" | "failed" | null;
   latestHeld: string | null;
+  destinationWarning: "missing" | "same_disk" | "unavailable" | null;
+  savedToFolder: boolean;
 }
 
 export interface ForgeMirrorState {
@@ -142,10 +144,15 @@ export function parseForgeBackup(raw: unknown): ForgeBackupState {
       sentTo: [],
       errorCode: null,
       latestHeld: null,
+      destinationWarning: null,
+      savedToFolder: false,
     };
   }
   const latestHeld =
     typeof obj.latestHeld === "string" && BACKUP_SET.test(obj.latestHeld) ? obj.latestHeld : null;
+  const warning = obj.destinationWarning;
+  const destinationWarning =
+    warning === "missing" || warning === "same_disk" || warning === "unavailable" ? warning : null;
   if (obj.recorded !== true) {
     return {
       recorded: false,
@@ -155,6 +162,8 @@ export function parseForgeBackup(raw: unknown): ForgeBackupState {
       sentTo: [],
       errorCode: null,
       latestHeld,
+      destinationWarning,
+      savedToFolder: false,
     };
   }
   const ok = typeof obj.ok === "boolean" ? obj.ok : null;
@@ -176,6 +185,8 @@ export function parseForgeBackup(raw: unknown): ForgeBackupState {
     sentTo,
     errorCode,
     latestHeld,
+    destinationWarning,
+    savedToFolder: obj.savedToFolder === true,
   };
 }
 
