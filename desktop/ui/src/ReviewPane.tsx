@@ -110,6 +110,7 @@ export function ReviewPane(props: ReviewPaneProps) {
   const [turnRepo, setTurnRepo] = useState<string | null>(null);
   const [repoLines, setRepoLines] = useState<Record<string, Lines>>({});
   const [linesTick, setLinesTick] = useState(0);
+  const [discoveryTick, setDiscoveryTick] = useState(0);
   /** The folder and repository the diff and status on screen were read for. */
   const [shown, setShown] = useState<{ cwd: string | null; root: string | null } | null>(null);
   const { notice } = props;
@@ -173,7 +174,7 @@ export function ReviewPane(props: ReviewPaneProps) {
     return () => {
       current = false;
     };
-  }, [props.cwd, windowGit, currentHost, notice]);
+  }, [props.cwd, windowGit, currentHost, notice, discoveryTick]);
 
   // A browser moving from an ordinary thread to a checkout opens on its uncommitted changes.
   useEffect(() => {
@@ -554,7 +555,8 @@ export function ReviewPane(props: ReviewPaneProps) {
         <button className="icon" title={props.layout === "split" ? "Show the diff in one column" : "Show the old and the new side by side"} aria-label="Switch the view" onClick={() => props.setLayout(props.layout === "split" ? "unified" : "split")}>{props.layout === "split" ? "One column" : "Side by side"}</button>
         <button className="icon" title="Read the repository again" aria-label="Refresh" onClick={() => {
           setLinesTick((tick) => tick + 1);
-          void load();
+          if (windowGit && !root && props.cwd) setDiscoveryTick((tick) => tick + 1);
+          else void load();
         }}><Icon name="undo" size={14} /></button>
       </header>
       <nav className="review-scopes" aria-label="Scope">

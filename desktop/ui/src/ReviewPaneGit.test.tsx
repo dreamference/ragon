@@ -141,7 +141,7 @@ async function comment(line: string, text: string) {
 }
 
 describe("Review over real repository discovery", () => {
-  it.fails("discovers Git initialized after opening Review when Refresh is clicked (#5988)", async () => {
+  it("discovers Git initialized after opening Review when Refresh is clicked (#5988)", async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-discovery-"));
     try {
       installMain(null);
