@@ -15,7 +15,9 @@ import { browserStatusIn } from "./ask";
 import { realRagon, withCleanHome } from "./real-ragon";
 import { AppServer } from "./server";
 
-const ragon = realRagon();
+const windowsRelease = process.platform === "win32" && process.env.RAGON_RELEASE_GATE === "1";
+const ragon = realRagon({ allowRagonBin: windowsRelease });
+if (windowsRelease && !ragon) throw new Error("The Windows release tests require the bundled launcher.");
 // Where no browser can be driven nothing is offered (#2857).
 const DRIVES = process.platform !== "win32";
 const CLIENT = { clientInfo: { name: "browser-servers-test", title: null, version: "0" }, capabilities: { experimentalApi: true, requestAttestation: false } };
