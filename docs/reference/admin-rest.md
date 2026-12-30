@@ -28,7 +28,7 @@ Admin keys can have `read`, `operate` or `admin` scope. The key must also allow 
 
 ## Run and follow a backup
 
-Use a scoped key that permits `backup.now` and a node with a backup destination set up. Download the [Python client](admin-client.py) to your working folder. Set `NODE_ID` to the literal node ID for the Python example. Save the request ID before sending the backup request.
+Backups require a Linux node in this version. Use a scoped key that permits `backup.now` and a node with a backup destination set up. Download the [Python client](admin-client.py) to your working folder. Set `NODE_ID` to the literal node ID for the Python example. Save the request ID before sending the backup request.
 
 ```sh
 REQUEST_ID=$(python3 -c 'import uuid; print(uuid.uuid4())')
