@@ -14,7 +14,7 @@ Teach the agent your own procedures, give it your documents and connect it to yo
 Start with a skill when you keep typing the same instructions. A skill is a text file, so it needs no
 server and no code, and the model reads it only when your request matches its description.
 
-Add a folder of documents when the answer is already written down: contracts, manuals, meeting notes.
+On Linux, add a folder of documents when the answer is already written down: contracts, manuals, meeting notes.
 Ragon indexes the folder on the machine that holds it, and answers name the file they came from.
 
 Connect an MCP server when the agent has to act in another program, such as an issue tracker or a
@@ -29,7 +29,7 @@ These commands only read:
 
 ```bash
 ragon skill list      # skills the model is offered, and why others are not
-ragon docs list       # your indexed folders
+ragon docs list       # your indexed folders (Linux only)
 ragon mcp list        # connected MCP servers
 ```
 
@@ -39,7 +39,7 @@ servers and plugins under **Customize**.
 ## What each one can reach
 
 Skills are instructions: what the agent does with them stays inside the sandbox and permission settings
-of the session. Your documents are searched on your machine, also at `/airgapped on`. MCP servers and
+of the session. The local document index searches your files on Linux, also at `/airgapped on`. MCP servers and
 hooks are programs that run as you, outside the command sandbox, so add only those you trust.
 
 To change the model the agent talks to, see [Model server](../models/overview.md).

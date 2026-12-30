@@ -77,7 +77,12 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 What happens next:
 
 1. The installer installs the client and the desktop app in your user folder, then sets up the command sandbox, node-discovery firewall rules and egress audit. It asks once for Administrator rights in an interactive session that needs elevation. `-NoSandbox` skips the setup step, and `-NoApp` leaves the desktop app out.
-2. Then run this in a project: `cd ~/project && ragon`
+2. Then run these commands in PowerShell, replacing `~/project` with your project folder:
+
+    ```powershell
+    Set-Location ~/project
+    ragon
+    ```
 
 ### Mac, Windows and AMD nodes {#install-coming}
 

@@ -194,3 +194,12 @@ def test_the_windows_commands_say_where_the_script_comes_from() -> None:
     row = next(line for line in connect.splitlines() if "-UndoSsh" in line)
     assert "in the folder that holds `install.ps1`" in row
     assert "(windows.md#ssh-for-pairing)" in row.rsplit("|", 2)[1]
+
+
+def test_windows_client_first_launch_parses_in_powershell_51() -> None:
+    page = (REPO / "docs" / "get-started" / "installation.md").read_text(encoding="utf-8")
+    windows = page.split("{#install-windows}", 1)[1].split("{#install-coming}", 1)[0]
+    launch = windows.split("2. Then run", 1)[1]
+    # Windows PowerShell 5.1 has no pipeline-chain operators.
+    assert "&&" not in launch and "||" not in launch
+    assert re.search(r"```powershell\n[ \t]*(?:Set-Location|cd) [^\n]+\n[ \t]*ragon\n[ \t]*```", launch)

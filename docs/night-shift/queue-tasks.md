@@ -27,6 +27,8 @@ Without `--test`, Night Shift uses `[night] test` from `dreamference.toml` or yo
 
 ## Repeat a task
 
+Recurring Night Shift tasks are available on Linux nodes only.
+
 ```bash
 ragon-admin night every --daily -- Run the slow tests and fix what is flaky
 ragon-admin night every --weekly mon --test "pytest -q" -- Update the changelog
@@ -38,7 +40,7 @@ Choose `--daily`, `--weekly <day>`, `--days mon,thu`, `--every <N>` (nights) or 
 
 ## Let it find its own work
 
-This is off unless you turn it on. Add to `dreamference.toml`:
+Autofill is available on Linux nodes only and is off unless you turn it on. Add to `dreamference.toml`:
 
 ```toml
 [night]

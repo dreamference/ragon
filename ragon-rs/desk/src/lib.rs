@@ -77,6 +77,10 @@ fn run_check(args: &[String], codex_home: Option<&Path>, verifier: Option<SumsVe
     let [file] = args else {
         return usage();
     };
+    if matches!(file.as_str(), "--help" | "-h") {
+        println!("Usage: ragon desk check <file>");
+        return 0;
+    }
     let env = match process_env(codex_home, verifier) {
         Ok(env) => env,
         Err(code) => return code,
@@ -210,6 +214,13 @@ mod tests {
         assert_eq!(run(&["check".into(), "file.pdf".into()], None), 2);
         assert_eq!(run(&["check".into(), "file.pdf".into()], Some(Path::new(""))), 2);
         assert_eq!(run(&["snapshot".into(), "--extra".into()], None), 2);
+    }
+
+    #[test]
+    fn check_help_does_not_initialize_desk() {
+        for flag in ["--help", "-h"] {
+            assert_eq!(run(&["check".into(), flag.into()], None), 0, "{flag} should work without a desk home");
+        }
     }
 
     #[test]

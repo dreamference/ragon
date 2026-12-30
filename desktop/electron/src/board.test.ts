@@ -95,6 +95,12 @@ describe("the agent message board", () => {
   });
 });
 
+function expectSchema(source: string, fixture: string): void {
+  const found = /const SCHEMA: &str = "\n([\s\S]*?)";/.exec(source.replaceAll("\r\n", "\n"));
+  expect(found, "SCHEMA constant not found in local.rs").not.toBeNull();
+  expect((found as RegExpExecArray)[1]).toBe(fixture.replaceAll("\r\n", "\n"));
+}
+
 // The SQL fixture is a copy of the extension's `SCHEMA` constant. Where the patched Codex source is
 // at hand (RAGON_CODEX_SRC, else the repository's sibling `codex/` checkout) it is compared with the
 // copy, so a column the extension adds or renames fails here; with
@@ -108,8 +114,17 @@ describe("the board's schema copy", () => {
       if (requireReal()) throw new Error("RAGON_REQUIRE_REAL=1 but the Codex source (RAGON_CODEX_SRC) has no ext/agent-message-board");
       return context.skip();
     }
-    const found = /const SCHEMA: &str = "\n([\s\S]*?)";/.exec(fs.readFileSync(file, "utf8"));
-    expect(found, "SCHEMA constant not found in local.rs").not.toBeNull();
-    expect((found as RegExpExecArray)[1]).toBe(SCHEMA);
+    expectSchema(fs.readFileSync(file, "utf8"), SCHEMA);
+  });
+
+  it("compares the schema copy with LF or CRLF in either file", () => {
+    const sql = SCHEMA.replaceAll("\r\n", "\n");
+    const source = `const SCHEMA: &str = "\n${sql}";\n`;
+    const crlfSource = source.replaceAll("\n", "\r\n");
+    const crlfSql = sql.replaceAll("\n", "\r\n");
+    expectSchema(source, sql);
+    expectSchema(crlfSource, crlfSql);
+    expectSchema(source, crlfSql);
+    expectSchema(crlfSource, sql);
   });
 });

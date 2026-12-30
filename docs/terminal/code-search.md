@@ -2,13 +2,15 @@
 
 Use Ragon's code index to find definitions, callers and references before you change a project.
 
+Ragon only builds indexes on Linux. On macOS and Windows, queries can use an existing index. If the repository has no index, use file search instead.
+
 Open the repository and ask Ragon a question about it:
 
 ```bash
 ragon "Find the program's entry point and explain which functions it calls during startup."
 ```
 
-Ragon can use the index when it is available. If this is the first time you have opened the repository, give indexing time to finish. Use `ragon-code status` in the repository to check what is ready.
+Ragon can use the index when it is available. If you have just opened the repository for the first time on Linux, give indexing time to finish. Use `ragon-code status` in the repository to check what is ready.
 
 ## Look up a symbol yourself
 

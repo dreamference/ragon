@@ -1,6 +1,6 @@
 # Manage Night Shift
 
-Keep old runs out of the way and find out why a night did not do what you expected.
+These management commands work on Linux nodes only. For scheduled tasks on a Mac, see [On a Mac](scheduled-tasks.md#on-a-mac).
 
 ## Start a run now
 
