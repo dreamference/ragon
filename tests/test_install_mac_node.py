@@ -446,9 +446,9 @@ def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mo
     "mode, line",
     [
         ("standard", "bin/ragon server install"),
-        ("older", "env RAGON_MAC_MODE=older {ragon} server install"),
-        ("slower", "env RAGON_MAC_MODE=slower {ragon} server install"),
-        ("slower-fp8", "env RAGON_MAC_MODE=slower RAGON_METAL_PROJ=fp8 {ragon} server install"),
+        ("older", "RAGON_MAC_MODE=older {ragon} server install"),
+        ("slower", "RAGON_MAC_MODE=slower {ragon} server install"),
+        ("slower-fp8", "RAGON_MAC_MODE=slower RAGON_METAL_PROJ=fp8 {ragon} server install"),
     ],
 )
 def test_the_mode_reaches_the_service_through_sudo(tmp_path, release_server, mode, line):
