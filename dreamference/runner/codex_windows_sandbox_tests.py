@@ -60,23 +60,22 @@ class CodexWindowsSandboxTests:
             path (str): The TOML file to read.
 
         Returns:
-            dict: `test` and `ignored` entries, each with its filter and reason.
+            dict: `test`, `unsorted` and `ignored` entries, each with its filter and reason.
 
         Raises:
             ValueError: If an entry lacks its filter or reason, or a test names no ability.
         """
         with pathlib.Path(path).open("rb") as handle:
             data = tomllib.load(handle)
-        for kind, keys in (
-            ("test", ("needs", "filter", "reason")),
-            ("ignored", ("filter", "reason")),
-        ):
+        kinds: dict[str, tuple[str, ...]] = {TEST_KIND: ("needs", "filter", "reason")}
+        kinds |= dict.fromkeys(("unsorted", "ignored"), ("filter", "reason"))
+        for kind, keys in kinds.items():
             for entry in data.get(kind, []):
                 if not all(str(entry.get(key, "")).strip() for key in keys):
                     raise ValueError(f"{path}: a [[{kind}]] entry lacks one of {keys}: {entry}")
                 if kind == TEST_KIND and entry["needs"] not in ABILITIES:
                     raise ValueError(f"{path}: unknown needs {entry['needs']!r}")
-        return {"test": data.get("test", []), "ignored": data.get("ignored", [])}
+        return {kind: data.get(kind, []) for kind in kinds}
 
     @classmethod
     def commands(
@@ -108,8 +107,8 @@ class CodexWindowsSandboxTests:
             nextest += ["--test-threads", narrowing[THREADS]]
         left_out = [
             f"({' '.join(entry['filter'].split())})"
-            for entry in filters["test"]
-            if entry["needs"] not in have
+            for entry in [*filters["unsorted"], *filters["test"]]
+            if entry.get("needs") not in have
         ]
         parts = [f"({user_filter})"] if user_filter else []
         if left_out:
@@ -145,6 +144,8 @@ class CodexWindowsSandboxTests:
         """
         filters = cls.load_filters()
         have = cls.abilities(dict(os.environ))
+        for entry in filters["unsorted"]:
+            sys.stdout.write(f"⚠️ Not run: {entry['reason']}\n")
         for entry in filters["test"]:
             if entry["needs"] not in have:
                 sys.stdout.write(f"⚠️ Not run (needs {entry['needs']}): {entry['reason']}\n")

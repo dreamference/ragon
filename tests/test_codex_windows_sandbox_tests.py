@@ -19,10 +19,12 @@ def commands(have):
     )
 
 
-def test_a_disposable_administrator_at_a_desktop_leaves_nothing_out_and_runs_the_ignored():
+def test_a_disposable_administrator_at_a_desktop_leaves_out_only_the_unsorted():
     build, tests, ignored = commands(ABILITIES)
     assert build[-3:] == ["-p", "codex-windows-sandbox", "--bins"]
-    assert "-E" not in tests
+    filterset = tests[tests.index("-E") + 1]
+    assert LEGACY in filterset
+    assert not any(name in filterset for name in (ELEVATED, LUA))
     assert ignored[ignored.index("--run-ignored") + 1] == "only"
     assert LOOPBACK in ignored[-1]
 
@@ -32,7 +34,7 @@ def test_a_disposable_administrator_at_a_desktop_leaves_nothing_out_and_runs_the
     [
         (("desktop",), (LEGACY, ELEVATED, LUA), ()),
         (("administrator",), (LEGACY, ELEVATED), (LUA,)),
-        (("administrator", "desktop"), (ELEVATED,), (LEGACY, LUA)),
+        (("administrator", "desktop"), (LEGACY, ELEVATED), (LUA,)),
     ],
 )
 def test_a_session_leaves_out_only_what_it_cannot_do(have, out, kept):
