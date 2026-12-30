@@ -3,9 +3,12 @@
 // field for a secret. The logic is questions.ts.
 import { useState } from "react";
 
+import { useDesktopText } from "./i18n/desktop";
+
 import { answerOf, complete, OTHER_LABEL, type QuestionDraft, readQuestions, wantsText } from "./questions";
 
 export function QuestionCard(props: { params: unknown; onAnswer: (result: unknown) => void }) {
+  const { text, line } = useDesktopText();
   const questions = readQuestions(props.params);
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
   const set = (id: string, change: Partial<QuestionDraft>) => setDrafts((all) => ({ ...all, [id]: { ...{ choice: null, text: "" }, ...all[id], ...change } }));
@@ -14,14 +17,17 @@ export function QuestionCard(props: { params: unknown; onAnswer: (result: unknow
       {questions.map((question) => {
         const draft = drafts[question.id];
         const name = `question-${question.id}`;
-        const choices = question.options ? [...question.options, ...(question.isOther ? [{ label: OTHER_LABEL, description: "Answer in your own words." }] : [])] : [];
+        const choices = (question.options ?? []).map((option) => ({ ...option, value: option.label }));
+        if (question.options && question.isOther) {
+          choices.push({ value: OTHER_LABEL, label: text("questionOther"), description: text("questionOtherHint") });
+        }
         return (
           <fieldset key={question.id} className="question">
             <legend>{question.header ? <strong>{question.header}</strong> : null} {question.question}</legend>
             {question.optionsUnreadable ? <p className="warn">The choices of this question could not be read; answer in your own words.</p> : null}
             {choices.map((option) => (
-              <label key={option.label} className="question-option">
-                <input type="radio" name={name} checked={draft?.choice === option.label} onChange={() => set(question.id, { choice: option.label })} />
+              <label key={option.value} className="question-option">
+                <input type="radio" name={name} checked={draft?.choice === option.value} onChange={() => set(question.id, { choice: option.value })} />
                 <span>
                   <span className="question-label">{option.label}</span>
                   {option.description ? <span className="question-description">{option.description}</span> : null}
@@ -30,7 +36,7 @@ export function QuestionCard(props: { params: unknown; onAnswer: (result: unknow
             ))}
             {wantsText(question, draft) ? (
               <input
-                aria-label={question.options ? `Your answer to ${question.header || question.question}` : question.header || question.question}
+                aria-label={question.options ? line("questionAnswerLabel", { question: question.header || question.question }) : question.header || question.question}
                 type={question.isSecret ? "password" : "text"}
                 autoComplete="off"
                 spellCheck={!question.isSecret}
@@ -43,8 +49,8 @@ export function QuestionCard(props: { params: unknown; onAnswer: (result: unknow
         );
       })}
       <div className="buttons">
-        <button className="primary" disabled={!complete(questions, drafts)} onClick={() => props.onAnswer(answerOf(questions, drafts))}>Answer</button>
-        <button title="Answer nothing: the agent goes on without it" onClick={() => props.onAnswer(answerOf(questions, {}))}>Skip</button>
+        <button className="primary" disabled={!complete(questions, drafts)} onClick={() => props.onAnswer(answerOf(questions, drafts))}>{text("questionSubmit")}</button>
+        <button title={text("questionSkipHint")} onClick={() => props.onAnswer(answerOf(questions, {}))}>{text("questionSkip")}</button>
       </div>
     </div>
   );

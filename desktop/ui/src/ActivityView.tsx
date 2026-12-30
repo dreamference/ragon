@@ -29,14 +29,15 @@ export interface NeedsYou {
 }
 
 export function ActivityView(props: { client: RpcClient; threads: Thread[]; projects: string[]; needs: NeedsYou; onOpen: (threadId: string) => void; onClose: () => void }) {
+  const { text } = useDesktopText();
   const [tab, setTab] = useState<"needs" | "timeline">("needs");
   return (
     <div className="dialog-backdrop" onClick={props.onClose}>
-      <section className="dialog activity" role="dialog" aria-label="Activity" onClick={(event) => event.stopPropagation()}>
-        <header><h2>Activity</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
-        <nav className="review-scopes" aria-label="Activity">
-          <button className={tab === "needs" ? "selected" : ""} aria-pressed={tab === "needs"} onClick={() => setTab("needs")}>Needs you{props.needs.entries.length + props.needs.scheduled ? ` (${props.needs.entries.length + props.needs.scheduled})` : ""}</button>
-          <button className={tab === "timeline" ? "selected" : ""} aria-pressed={tab === "timeline"} onClick={() => setTab("timeline")}>What the agent did</button>
+      <section className="dialog activity" role="dialog" aria-label={text("activity")} onClick={(event) => event.stopPropagation()}>
+        <header><h2>{text("activity")}</h2><button className="icon" aria-label={text("close")} onClick={props.onClose}><Icon name="x" size={16} /></button></header>
+        <nav className="review-scopes" aria-label={text("activity")}>
+          <button className={tab === "needs" ? "selected" : ""} aria-pressed={tab === "needs"} onClick={() => setTab("needs")}>{text("activityNeeds")}{props.needs.entries.length + props.needs.scheduled ? ` (${props.needs.entries.length + props.needs.scheduled})` : ""}</button>
+          <button className={tab === "timeline" ? "selected" : ""} aria-pressed={tab === "timeline"} onClick={() => setTab("timeline")}>{text("activityTimeline")}</button>
         </nav>
         {tab === "needs" ? <NeedsYouTab {...props} /> : <Timeline {...props} />}
       </section>
@@ -44,10 +45,11 @@ export function ActivityView(props: { client: RpcClient; threads: Thread[]; proj
   );
 }
 
-const FILTER_LABELS: Record<AttentionFilter, string> = { work: "Work", ask: "Ask", pinned: "Pinned" };
+const FILTER_LABELS: Record<"work" | "ask", string> = { work: "Work", ask: "Ask" };
 
 function NeedsYouTab(props: { needs: NeedsYou; onOpen: (threadId: string) => void; onClose: () => void }) {
   const { needs } = props;
+  const { text } = useDesktopText();
   const [filters, setFilters] = useState<Set<AttentionFilter | "scheduled">>(new Set());
   const threadFilters = new Set([...filters].filter((filter): filter is AttentionFilter => filter !== "scheduled"));
   // Scheduled alone shows only Night Shift's line; with other filters, both.
@@ -65,19 +67,19 @@ function NeedsYouTab(props: { needs: NeedsYou; onOpen: (threadId: string) => voi
       <div className="activity-filters">
         {(["work", "ask", "pinned", "scheduled"] as const).map((filter) => (
           <button key={filter} className={`chip-toggle${filters.has(filter) ? " on" : ""}`} aria-pressed={filters.has(filter)} onClick={() => toggle(filter)}>
-            {filter === "scheduled" ? "Scheduled" : FILTER_LABELS[filter]}
+            {filter === "scheduled" || filter === "pinned" ? text(filter) : FILTER_LABELS[filter]}
           </button>
         ))}
         <span className="spacer" />
-        <button className="link-button" disabled={!unread && needs.scheduled === 0} onClick={needs.onMarkAllRead}>Mark all as read</button>
+        <button className="link-button" disabled={!unread && needs.scheduled === 0} onClick={needs.onMarkAllRead}>{text("activityMarkRead")}</button>
       </div>
-      <div className="activity-list" role="list" aria-label="What needs you">
+      <div className="activity-list" role="list" aria-label={text("activityNeeds")}>
         {shown.length === 0 && !showScheduled ? <p className="empty small" title="No chat is waiting, working or unread">Nothing needs attention</p> : null}
         {showScheduled ? (
           <button role="listitem" className="activity-row attention-row" onClick={() => { props.onClose(); needs.onOpenScheduled(); }}>
             <Icon name="clock" size={14} />
             <span className="activity-summary">Night Shift finished {needs.scheduled} task{needs.scheduled === 1 ? "" : "s"} you have not seen</span>
-            <span className="attention-state unread">Scheduled</span>
+            <span className="attention-state unread">{text("scheduled")}</span>
           </button>
         ) : null}
         {shown.map((entry) => (
@@ -95,7 +97,7 @@ function NeedsYouTab(props: { needs: NeedsYou; onOpen: (threadId: string) => voi
 
 function Timeline(props: { client: RpcClient; threads: Thread[]; projects: string[]; onOpen: (threadId: string) => void; onClose: () => void }) {
   const { client } = props;
-  const { locale } = useDesktopText();
+  const { locale, text } = useDesktopText();
   const [lists, setLists] = useState<ActivityEntry[][] | null>(null);
   const [kinds, setKinds] = useState<Set<ActivityKind>>(new Set(Object.keys(KIND_LABELS) as ActivityKind[]));
   const [project, setProject] = useState<string | null>(null);
@@ -130,12 +132,12 @@ function Timeline(props: { client: RpcClient; threads: Thread[]; projects: strin
               <Icon name={ICONS[kind]} size={12} /> {KIND_LABELS[kind]}
             </button>
           ))}
-          <select aria-label="Project" value={project ?? ""} onChange={(event) => setProject(event.target.value || null)}>
+          <select aria-label={text("project")} value={project ?? ""} onChange={(event) => setProject(event.target.value || null)}>
             <option value="">Every project</option>
             {props.projects.map((folder) => <option key={folder} value={folder}>{folder.split(/[\\/]/).filter(Boolean).pop()}</option>)}
           </select>
         </div>
-        <div className="activity-list" role="list" aria-label="What the agent did">
+        <div className="activity-list" role="list" aria-label={text("activityTimeline")}>
           {lists === null ? <p className="empty small">Reading the chats…</p> : null}
           {lists !== null && shown.length === 0 ? <p className="empty small">Nothing to show for these filters.</p> : null}
           {shown.slice(0, 400).map((entry) => {

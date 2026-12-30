@@ -48,7 +48,7 @@ describe("desktop languages", () => {
 });
 
 
-it.fails("bug #5806: Activity and question controls follow the Desktop language", () => {
+it("bug #5806: Activity and question controls follow the Desktop language", () => {
   const noop = () => {};
   const markup = renderToStaticMarkup(createElement(DesktopLanguage.Provider, { value: "pt" },
     createElement(ActivityView, {
