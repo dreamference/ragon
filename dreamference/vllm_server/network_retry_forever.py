@@ -16,7 +16,7 @@ router outage longer than a few minutes then leaves a node off the LAN until som
   device goes need-auth, then failed (no-secrets), and autoconnect stays blocked, and a headless box
   has no secret agent. So the step also installs `ragon-net-watchdog`, a root systemd timer that
   every minute runs `nmcli device connect <device>` for a Wi-Fi device that is `disconnected`
-  while no Ethernet is connected, and logs it.
+  while no connected Ethernet has a gateway, and logs it.
 
 An earlier drop-in of the same purpose (`90-ragon-retry-forever.conf`) is removed. NetworkManager
 is never restarted and no other network setting is touched. Without NetworkManager
@@ -42,7 +42,10 @@ TIMER_PATH: Final[str] = "/etc/systemd/system/ragon-net-watchdog.timer"
 TIMER_NAME: Final[str] = "ragon-net-watchdog.timer"
 SCRIPT_TEXT: Final[str] = """#!/bin/sh
 # Installed by the node setup: reconnect Wi-Fi that NetworkManager gave up on.
-nmcli -t -f TYPE,STATE dev | grep -q "^ethernet:connected" && exit 0
+# A cable counts only when it has a gateway: a direct link between two machines leads nowhere else.
+for e in $(nmcli -t -f DEVICE,TYPE,STATE dev | awk -F: '$2=="ethernet" && $3 ~ /^connected/ {print $1}'); do
+  nmcli -g IP4.GATEWAY,IP6.GATEWAY device show "$e" | grep -q '[0-9a-fA-F]' && exit 0
+done
 for d in $(nmcli -t -f DEVICE,TYPE,STATE dev | awk -F: '$2=="wifi" && $3=="disconnected" {print $1}'); do
   logger -t ragon-net-watchdog "$d disconnected: asking NetworkManager to reconnect"
   nmcli device connect "$d" >/dev/null 2>&1 || true

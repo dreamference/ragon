@@ -128,7 +128,7 @@ def test_without_networkmanager_there_is_no_step(network):
 
 
 def test_the_watchdog_skips_a_cabled_host_and_only_connects_wifi_devices_that_are_disconnected():
-    assert 'grep -q "^ethernet:connected" && exit 0' in SCRIPT_TEXT
+    assert "IP4.GATEWAY,IP6.GATEWAY" in SCRIPT_TEXT
     assert '$2=="wifi" && $3=="disconnected"' in SCRIPT_TEXT
     assert 'nmcli device connect "$d"' in SCRIPT_TEXT
     assert "OnUnitActiveSec=1min" in TIMER_TEXT and "ExecStart=" + SCRIPT_PATH in SERVICE_TEXT
@@ -207,9 +207,6 @@ WIFI_DOWN = ("wlan0", "wifi", "disconnected")
 CABLE = ("eth0", "ethernet", "connected")
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6058: any cable stops the Wi-Fi recovery"
-)
 def test_a_direct_ethernet_link_does_not_skip_wifi_recovery(tmp_path):
     assert reconnects(tmp_path, [CABLE, WIFI_DOWN], {"eth0": ("", "")}) == ["wlan0"]
 
