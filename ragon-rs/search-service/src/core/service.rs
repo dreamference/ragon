@@ -452,6 +452,25 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "bug #5986: time-limited searches call engines without date filters"]
+    async fn a_time_limited_search_skips_engines_without_the_filter() {
+        let (engine, calls) = fake("fake");
+        let (base, client) = serve(vec![engine]).await;
+        let reply = client
+            .get(format!("{base}/search"))
+            .query(&[("q", "basalt"), ("time_range", "day"), ("format", "json")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(reply.json::<Value>().await.unwrap()["error"]
+            .as_str()
+            .unwrap()
+            .contains("time range"));
+    }
+
+    #[tokio::test]
     async fn search_returns_json_and_escaped_html_and_serves_repeats_from_the_cache() {
         let (engine, calls) = fake("fake");
         let (base, client) = serve(vec![engine]).await;
