@@ -43,6 +43,54 @@ async function showTable() {
 
 const cells = () => Array.from(host.querySelectorAll(".table-artifact td"), (cell) => cell.textContent);
 
+async function showEncodedTable(bytes: number[]) {
+  const server = new ScriptedServer({
+    "fs/readFile": () => ({ dataBase64: btoa(String.fromCharCode(...bytes)) }),
+    "fs/watch": () => ({}),
+    "fs/unwatch": () => ({}),
+  });
+  await act(async () => root.render(<ArtifactView path={PATH} line={null} root="/work/project" client={server.client} listen={server.listen}
+    editor={null} notice={() => {}} onMention={() => {}} onOpenFile={() => {}} />));
+}
+
+describe("a table's encoding", () => {
+  const text = "name,Amount\nKöln,12\nQuébec,31\n";
+  const utf16 = (littleEndian: boolean) => {
+    const bytes = new Uint8Array((text.length + 1) * 2);
+    const view = new DataView(bytes.buffer);
+    view.setUint16(0, 0xfeff, littleEndian);
+    for (let index = 0; index < text.length; index++) {
+      view.setUint16(2 * (index + 1), text.charCodeAt(index), littleEndian);
+    }
+    return [...bytes];
+  };
+  const expectedCells = ["Köln", "12", "Québec", "31"];
+
+  it.fails("renders UTF-16LE with a BOM (#6508)", async () => {
+    await showEncodedTable(utf16(true));
+    expect(cells()).toEqual(expectedCells);
+    expect(host.querySelectorAll("table tr")).toHaveLength(3);
+  });
+
+  it.fails("renders UTF-16BE with a BOM (#6508)", async () => {
+    await showEncodedTable(utf16(false));
+    expect(cells()).toEqual(expectedCells);
+    expect(host.querySelectorAll("table tr")).toHaveLength(3);
+  });
+
+  it("renders UTF-8 with a BOM (#6508)", async () => {
+    await showEncodedTable([0xef, 0xbb, 0xbf, ...new TextEncoder().encode(text)]);
+    expect(cells()).toEqual(expectedCells);
+    expect(host.querySelectorAll("table tr")).toHaveLength(3);
+  });
+
+  it.fails("reports an invalid table encoding instead of rendering replacement text (#6508)", async () => {
+    await showEncodedTable([0xff, 0xfe, 0x61]);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("table encoding");
+    expect(host.querySelector("table")).toBeNull();
+  });
+});
+
 describe("a file shown in the artifacts viewer", () => {
   it("Reload the file reads it from the server again and shows what is there now (#3616)", async () => {
     const { disk, reads } = await showTable();
