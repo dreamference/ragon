@@ -2132,6 +2132,20 @@ impl BrowserSession {
         let Some(method) = event.get("method").and_then(Value::as_str) else {
             return;
         };
+        if method == "Page.javascriptDialogOpening" {
+            // [`DevToolsPipe::receive`] has dismissed it. Its message is the page's text.
+            if !matches!(self.runtime, Some(BrowserRuntime::Pipe { attached: true, .. })) {
+                let kind = match event["params"]["type"].as_str() {
+                    Some("alert") => "an alert",
+                    Some("confirm") => "a confirm",
+                    Some("prompt") => "a prompt",
+                    Some("beforeunload") => "a leave-page",
+                    _ => "a",
+                };
+                self.note(format!("the page opened {kind} dialog; it was dismissed without accepting it"));
+            }
+            return;
+        }
         if method == "Target.detachedFromTarget" || method == "Target.targetDestroyed" {
             let detached_session = event["params"]["sessionId"].as_str();
             let destroyed_target = event["params"]["targetId"].as_str();
@@ -10703,7 +10717,6 @@ mod airgap_layers_tests {
     }
 
     #[test]
-    #[ignore = "bug #6139"]
     fn a_dismissed_dialog_is_reported_without_the_pages_words() {
         let bench = Bench::new();
         let mut session = bench.dispatcher.session().lock().unwrap();

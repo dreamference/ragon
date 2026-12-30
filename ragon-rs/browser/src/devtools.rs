@@ -270,7 +270,10 @@ impl DevToolsPipe {
         loop {
             let message = self.receive_frame(deadline)?;
             match self.scope.admit(&message) {
-                Verdict::Keep => return Ok(message),
+                Verdict::Keep => {
+                    self.dismiss_dialog(&message, deadline);
+                    return Ok(message);
+                }
                 Verdict::Drop => {}
                 Verdict::RefusePopup(target) => {
                     // The pop-up is the agent's own, opened by one of its tabs, and over the
@@ -283,6 +286,23 @@ impl DevToolsPipe {
                     );
                 }
             }
+        }
+    }
+
+    /// A page's dialog holds its tab until it is answered. In a browser the server owns it is
+    /// dismissed at once, never accepted; in the person's browser it is theirs to answer.
+    fn dismiss_dialog(&mut self, message: &Value, deadline: Instant) {
+        if self.scope.is_attached() || message["method"] != "Page.javascriptDialogOpening" {
+            return;
+        }
+        if let Some(session) = message["sessionId"].as_str() {
+            // A browser that cannot be written to fails the read that follows.
+            let _ = self.write_command(
+                "Page.handleJavaScriptDialog",
+                json!({"accept": false}),
+                Some(session),
+                deadline,
+            );
         }
     }
 
@@ -1174,7 +1194,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6139"]
     fn a_dialog_in_the_agents_own_browser_is_dismissed_and_never_confirmed() {
         use std::io::Read;
         for attached in [false, true] {
