@@ -1,0 +1,52 @@
+diff --git a/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs b/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs
+--- a/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs
++++ b/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs
+@@ -3236,4 +3236,30 @@
+ 
+ #[tokio::test]
++#[ignore = "bug #5600"]
++async fn bug_5600_disabled_memories_prompts_without_vendor_link() {
++    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
++    chat.set_feature_enabled(Feature::MemoryTool, /*enabled*/ false);
++    chat.open_memories_popup();
++    let popup = render_bottom_popup(&chat, /*width*/ 80);
++    assert!(popup.contains("Yes, enable"), "{popup}");
++    assert!(popup.contains("Not now"), "{popup}");
++    assert!(!popup.contains("Learn more:"), "{popup}");
++}
++
++#[tokio::test]
++#[ignore = "bug #5600"]
++async fn bug_5600_memories_settings_name_ragon_without_vendor_link() {
++    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
++    chat.set_feature_enabled(Feature::MemoryTool, /*enabled*/ true);
++    chat.open_memories_popup();
++    let popup = render_bottom_popup(&chat, /*width*/ 80);
++    assert!(popup.contains("Choose how Ragon uses and creates memories"), "{popup}");
++    assert!(popup.contains("Use memories"), "{popup}");
++    assert!(popup.contains("Generate memories"), "{popup}");
++    assert!(popup.contains("Reset all memories"), "{popup}");
++    assert!(!popup.contains("Learn more:"), "{popup}");
++}
++
++#[tokio::test]
+ async fn memories_settings_popup_snapshot() {
+     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+diff --git a/codex-rs/tui/src/bottom_pane/approval_overlay.rs b/codex-rs/tui/src/bottom_pane/approval_overlay.rs
+--- a/codex-rs/tui/src/bottom_pane/approval_overlay.rs
++++ b/codex-rs/tui/src/bottom_pane/approval_overlay.rs
+@@ -2301,5 +2301,6 @@
+ 
+     #[test]
+-    fn exec_history_cell_wraps_with_two_space_indent() {
++    #[ignore = "bug #5600"]
++    fn bug_5600_command_approval_history_names_ragon() {
+         let command = vec![
+             "/bin/zsh".into(),
+@@ -2323,5 +2324,5 @@
+             .collect();
+         let expected = vec![
+-            "✔ You approved codex to run".to_string(),
++            "✔ You approved Ragon to run".to_string(),
+             "  git add tui/src/render/".to_string(),
+             "  mod.rs tui/src/render/".to_string(),

@@ -2153,6 +2153,16 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5600"]
+    fn bug_5600_worktree_status_names_ragon() {
+        let home = tempfile::tempdir().unwrap();
+        let (lines, exit) = command(home.path(), home.path(), "status", true);
+        assert_eq!(exit, 0);
+        let status = lines.join("\n");
+        assert!(status.contains("Ragon's /worktree picker"), "{status}");
+    }
+
+    #[test]
     fn a_bare_command_is_status_and_apply_or_discard_in_place_fails() {
         let fixture = Fixture::new("in-place");
         let (home, repo) = (fixture.home(), fixture.repo());
