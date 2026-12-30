@@ -1,9 +1,15 @@
 """Release checks read the imports of the actual PE payloads."""
 
 import gzip
+import importlib.util
 import subprocess
 import sys
+import tarfile
+import zipfile
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from scripts.check_windows_crt import check, pe_imports
 
@@ -56,3 +62,82 @@ def test_malformed_pe_fails_the_check(tmp_path: Path, capsys) -> None:
     program.write_bytes(b"MZ")
     assert check(tmp_path) == 1
     assert "broken.exe: cannot read PE imports" in capsys.readouterr().err
+
+
+ADVISOR_UNUSED_PROGRAMS = (
+    "setuptools/cli.exe",
+    "setuptools/cli-32.exe",
+    "setuptools/cli-64.exe",
+    "setuptools/cli-arm64.exe",
+    "setuptools/gui.exe",
+    "setuptools/gui-32.exe",
+    "setuptools/gui-64.exe",
+    "setuptools/gui-arm64.exe",
+    "torch/bin/protoc.exe",
+)
+
+
+@pytest.fixture
+def advisor_build(tmp_path, monkeypatch):
+    # The release-only installer dependency supplies the console launcher and its license.
+    license_file = tmp_path / "licenses" / "LICENSE"
+    license_file.parent.mkdir()
+    license_file.touch()
+    pe = FIXTURE.read_bytes()
+    launcher = SimpleNamespace(generate=lambda *_: ("ragon-admin.exe", pe))
+    monkeypatch.setitem(sys.modules, "installer.scripts", SimpleNamespace(Script=lambda *_: launcher))
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    spec = importlib.util.spec_from_file_location(
+        "package_windows_advisor", ROOT / "scripts/package_windows_advisor.py"
+    )
+    advisor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(advisor)
+    distribution = SimpleNamespace(files=[license_file], locate_file=lambda path: path)
+    monkeypatch.setattr(
+        advisor, "importlib", SimpleNamespace(metadata=SimpleNamespace(distribution=lambda _: distribution))
+    )
+
+    python = tmp_path / "python"
+    (python / "Lib/site-packages").mkdir(parents=True)
+    (python / "python.exe").write_bytes(pe)
+    for name in ("vcruntime140.dll", "msvcp140_1.dll"):
+        (python / name).touch()
+
+    def fetch(assets, work):
+        with tarfile.open(work / assets[0]["name"], "w:gz") as archive:
+            archive.add(python, arcname="python")
+
+    def pip_run(command, *, check):
+        assert check
+        if "--target" in command:
+            packages = Path(command[command.index("--target") + 1])
+            for relative in ADVISOR_UNUSED_PROGRAMS:
+                program = packages / relative
+                program.parent.mkdir(parents=True, exist_ok=True)
+                program.write_bytes(pe)
+            (packages / "torch/bin/torch.dll").touch()
+        else:
+            assert "wheel" in command
+            work = Path(command[command.index("-w") + 1])
+            with zipfile.ZipFile(work / "dreamference-test.whl", "w") as wheel:
+                wheel.writestr(
+                    "dreamference-test.dist-info/entry_points.txt",
+                    "[console_scripts]\nragon-admin=dreamference.cli:main\n",
+                )
+
+    monkeypatch.setattr(advisor, "fetch", fetch)
+    monkeypatch.setattr(advisor, "subprocess", SimpleNamespace(run=pip_run))
+    return advisor.build
+
+
+def test_packed_advisor_passes_windows_crt_check(tmp_path, advisor_build) -> None:
+    out = tmp_path / "bin"
+    advisor_build(out)
+    # The stub launcher imports the same DLLs as the interpreter fixture.
+    for name in ("vcruntime140.dll", "msvcp140_1.dll"):
+        (out / name).touch()
+
+    assert check(out) == 0
+    packages = out / "advisor-runtime/Lib/site-packages"
+    assert all(not (packages / relative).exists() for relative in ADVISOR_UNUSED_PROGRAMS)
+    assert (packages / "torch/bin/torch.dll").is_file()
