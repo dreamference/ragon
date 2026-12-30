@@ -98,7 +98,7 @@ What follows later (§11):
 |---|---|
 | `ragon browser serve` | A stdio MCP server in the Rust launcher (`ragon-rs`), beside `ragon apps serve`. Per agent session it holds either one consented connection to the user's running browser and one window of its own in it, or one clean browser process it launched and speaks to over `--remote-debugging-pipe` (§5). It sends only DevTools methods on its allowlist (§5.2), builds snapshots, runs the gate (§7), and writes screenshots. It uses an open-licence DevTools client crate as a dependency, or a small own client, decided in Phase 1; no code is copied from other servers. |
 | The declaration | The launcher adds `-c mcp_servers.ragon_browser.command=<current_exe>`, `args=["browser","serve"]`, as `src/apps.rs` does for the app servers. It does so only when browser use is on (§4.5). |
-| Browser finding | `ragon browser status` (which browser, attachable or not, and why) and `ragon-admin browser install` for the clean browser (§5.1, §5.3). |
+| Browser finding | `ragon browser status` (which browser, attachable or not, and why) and the clean browser's install hint: `ragon-admin browser install` on a Linux node, `ragon browser install` on macOS, and the system's package manager on a Linux client (§5.1, §5.3). |
 | Policy | `[browser_use]` in `config.toml` (upstream keys, §4.6), Ragon's `$CODEX_HOME/browser/policy.toml` (the five gated categories and the `browser` choice, §7.4) and `$CODEX_HOME/browser/sites.toml`. The sites file holds the user's "Always" answers and is written only by the server, after an approval (§7.4). |
 | Surfaces | Terminal history cells, desktop tool cards with screenshots, and Settings › Browser › Agent permissions (§10.3). In the user's own browser the agent's window on the user's screen is the live view. |
 
@@ -180,6 +180,7 @@ Ragon's five gated categories are **not** keys under `[browser_use]`: upstream's
 | The user's browser cannot be attached: no consented attach in its version, a browser that is not Chromium-based, the consent switch off, or the user declined the prompt | the clean browser, on the same machine | one line in the thread and in `ragon browser status`: "the agent uses its own clean browser: `<reason>`; you are not signed in there". Never silent |
 | `browser = "clean"` in `policy.toml` (the setting) | the clean browser | none |
 | A session that runs on a node (SSH, a desktop-app session on the node); the node has no user browser | the node's clean browser, headless | the same line, reason "session on a node" |
+| A session on a client that has no screen (over SSH, or Linux with no display); the machine is not a node | the client's clean browser, headless | the same line, reason "no screen in this session"; `ragon browser status` says `mode: client`, never `node` (#5593) |
 | `/airgapped on` (D8) | the clean browser, air-gapped (§9.2) | the same line, reason "airgapped" |
 | Unattended runs (exec, Night Shift, automations, SWE-bench) | none in 0.9.11 (§4.5) | |
 
@@ -209,6 +210,16 @@ The choice is made at the first browser tool call of a session and shown on the 
 | Linux node (DGX Spark, arm64, no display) | An installed Chromium-family browser (the distribution's Chromium, deb or snap, or another Chromium-based browser). Otherwise `ragon-admin browser install` installs the distribution's Chromium package or a pinned build, asked once, never automatic | headless | yes; Phase 0 checks the arm64 sources and the snap's confinement with a profile under `$CODEX_HOME` |
 | Linux or macOS client | Found as above; on macOS, if none, the pinned build that `ragon browser install` downloads into `$CODEX_HOME/browser/bin` with a checksum, asked once | headed, so the user sees it | yes |
 | Windows client | | | not in 0.9.11 |
+
+**The install hint names a command this machine has (#5593).** When no clean browser is found, `ragon browser status` (the text line and `clean_browser.install` in `--json`) and the browser tools' "no Chromium-family browser found" error give the hint for this machine. Today all three name `ragon-admin browser install` everywhere (`ragon-rs/browser/src/status.rs:546,635`, `read_tools.rs:4663`), which only a Linux node has (NODE §3).
+
+| Machine | Hint |
+|---|---|
+| Linux node | `ragon-admin browser install` |
+| macOS, client or node | `ragon browser install`, the pinned build of the client row above; macOS has no `ragon-admin` (MAC_NODE MN1) |
+| Linux client | no Ragon command: "install Chromium or another Chromium-family browser with the system's package manager". `clean_browser.install` is `null` and `clean_browser.hint` holds the text |
+
+The machine kind is the locator's node flag, not the screen: a client without a screen is still a client here, as in §5.1.
 
 The clean browser is launched with the server's own `--user-data-dir` (D4), `$CODEX_HOME/browser/profile`, so it never sees the user's profiles. On a DGX Spark node the installed Chromium-family browser is version 152 (checked 2026-11-28).
 
@@ -510,7 +521,7 @@ Rows go to Ragon lanes first for the site, docs and test fixtures (owner rule). 
 | **P3 Network** | P3.1 background-off switches (clean); P3.2 airgapped layers, the reader and the switch to the clean browser; P3.3 `audit egress --browser` with its five sessions and the per-thread request log | 3 (2.5) |
 | **P4 Surfaces** | P4.1 terminal lines (which browser, why) and screenshot files; P4.2 Work cards and thumbnails; P4.5 Settings › Browser › Agent permissions with the browser choice and the consent guidance; P4.6 `@Browser`; P4.7 the first-run message per browser and OS. (P4.3 the live panel and the Ask cards move to 1.0; P4.4 Take over is the user's own window.) | 3 (4.5) |
 | **P5 Memory and host safety** | the clean browser's scope cap; the tab cap and idle close in both; the host-safety check before launch and before each agent tab | 1 (1) |
-| **P6 Finding and install** | `ragon browser status` (attachable or not, and why) on Linux and macOS; `ragon-admin browser install` for the clean browser on Linux and macOS; the sandbox step in `host setup` | 2 (1.5) |
+| **P6 Finding and install** | `ragon browser status` (attachable or not, and why) on Linux and macOS; `ragon-admin browser install` for the clean browser on a Linux node and `ragon browser install` on macOS; the per-machine install hint (§5.3); the sandbox step in `host setup` | 2 (1.5) |
 | **P7 Quality and injection** | P7.1 fixture sites on loopback (Ragon rows); P7.2 the 40-task set and harness; P7.3 the injection suite (§8.2) with the simulated user's browser, its seeded sessions and the DevTools message recorder; P7.4 the gate run and one fix round | 5.5 (4) |
 | **P8 Docs and release** | the user page, including what the user's own browser puts in reach (§7.5) and how to switch the consent on and off; `docs/dev/browser.md`; the release notes' limits (§7.3) (Ragon rows) | 1.5 (1) |
 | | **Total** | **about 32 agent-days** (was 26.5), plus review on the path |
@@ -604,7 +615,7 @@ The phases above, cut into rows of at most about one agent-day so that five lane
 | BU28 | P4.6 and P4.7: `@Browser` and the first-run message per browser and OS | `desktop/ui/`, `ragon-rs/src/` | BU10, BU13 | 0.5 | 2 | standard |
 | BU29 | P5: the clean browser's scope cap, the tab cap and idle close in both browsers, the host-safety check before launch and before each agent tab | `ragon-rs/browser/src/` | BU6, BU13 | 1 | 2 | standard |
 | BU30 | P6a: `ragon browser status` (attachable or not, and why) on Linux and macOS | `ragon-rs/browser/src/`, `ragon-rs/src/` | BU13 | 0.75 | 2 | standard |
-| BU31 | P6b: `ragon-admin browser install` for the clean browser on Linux and macOS and the sandbox step in `host setup` | `dreamference/` (cli, hardware or runner), `tests/` | BU2 | 1.25 | 2 | standard |
+| BU31 | P6b: `ragon-admin browser install` for the clean browser on a Linux node, `ragon browser install` on macOS (§5.3), and the sandbox step in `host setup` | `dreamference/` (cli, hardware or runner), `ragon-rs/src/` (the macOS command), `ragon-rs/browser/src/` (the hint), `tests/` | BU2 | 1.25 | 2 | standard |
 | BU32 | P7.1: the loopback fixtures for the quality set and the injection suite, served by the harness | `tests/browser_sites/` | - | 1 | local | cheapest |
 | BU33 | P7.2: the 40-task set and its harness on the fixture sites | `tests/browser_sites/`, `dreamference/swe_bench/` or a new harness module | BU8, BU9, BU32 | 1.25 | 2 | standard |
 | BU34 | P7.3a: the simulated user's browser, its seeded sessions and the DevTools message recorder | `tests/browser_sites/`, `ragon-rs/browser/tests/` | BU12, BU32 | 0.75 | 1 | Opus |
