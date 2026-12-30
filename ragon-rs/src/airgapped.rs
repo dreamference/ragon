@@ -1309,7 +1309,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #4886"]
+
     fn repeated_json_option_is_a_usage_error() {
         let args = ["--json".to_owned(), "--json".to_owned()];
         assert_eq!(run_cli(&args), 2);
