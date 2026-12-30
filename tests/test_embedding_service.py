@@ -181,9 +181,6 @@ def test_embedding_caller_check_accepts_high_descriptor():
             assert service.gone(high)
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #5773: cancelled waiter keeps waiting"
-)
 def test_cancelled_embedding_waiter_leaves_slot_for_live_request(served, monkeypatch):
     from dreamference.chat.embedding.embedding_handler import EmbeddingHandler
 
