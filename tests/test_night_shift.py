@@ -134,6 +134,12 @@ FAKE_RAGON = textwrap.dedent("""\
         with open(os.path.join(cwd, "dreamference.toml"), "w") as handle:
             handle.write('ragon_airgapped = "off"\\n')
         say("Loosened the level.")
+    if mode == "unstaged":
+        import subprocess
+        sub = os.path.join(cwd, "nested")
+        os.makedirs(sub)
+        subprocess.run(["git", "-C", sub, "init", "-q"], check=True)
+        mode = "change"
     acts = mode in ("change", "refine") or (mode == "stall_then_act" and prompt == {nudge!r}) \\
         or (mode == "act_on_resume" and resume)
     if acts:
@@ -1446,6 +1452,16 @@ def test_no_change_and_no_announcement_is_no_change(setup, monkeypatch):
     assert status == "no-change"
     assert len(calls(setup)) == 1
     assert git(setup["repo"], "branch", "--list", "night/*").stdout == ""
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6214: staging errors are discarded")
+def test_a_staging_error_fails_before_acceptance_and_keeps_edits(setup, monkeypatch):
+    status, record, run = run_task(setup, monkeypatch, "unstaged", test="test -f hello.txt")
+    assert status == "failed"
+    assert "git add" in record["result"]["last_message"]
+    assert "nested" in record["result"]["last_message"]
+    assert record["result"]["test_result"] == "untested"
+    assert (run.worktree / "hello.txt").read_text() == "hi\n"
 
 
 def test_an_exec_error_with_no_change_is_failed(setup, monkeypatch):

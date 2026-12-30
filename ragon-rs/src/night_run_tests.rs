@@ -56,6 +56,11 @@ echo "{\"type\":\"thread.started\",\"thread_id\":\"thread-$n\"}"
 case "$mode" in
   change) echo "call $n" > "$wt/hello.txt"; msg='Changed hello.txt.' ;;
   broken) echo "call $n" > "$wt/hello.txt"; touch "$wt/BROKEN"; msg='Changed hello.txt.' ;;
+  unstaged)
+    echo "call $n" > "$wt/hello.txt"
+    mkdir "$wt/nested" && git -C "$wt/nested" init -q || exit 1
+    msg='Changed hello.txt.'
+    ;;
   stall) msg="I'll make the change now." ;;
   *) msg='Nothing needed changing.' ;;
 esac
@@ -151,6 +156,26 @@ fn three_attempts_the_regression_filter_keeps_the_one_whose_tests_pass() {
     let calls = read(&dir.parent().unwrap_or(&dir).join("calls"));
     assert_eq!(calls.lines().filter(|l| l.starts_with("exec")).count(), 3);
     assert_eq!(calls.lines().filter(|l| l.starts_with("sandbox")).count(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #6214"]
+fn an_attempt_whose_staging_fails_is_not_a_candidate_and_names_the_error() {
+    let (repo, dir, fake) = setup("staging-fails", &["unstaged", "change"]);
+    let id = queue(&dir, &repo, Some("test -f hello.txt"), "Add hello.txt");
+    let mut options = options(&fake);
+    options.best_of = 2;
+    let outcome = run(&dir, &options);
+    let record = task(&dir, &id);
+    let best = &record["result"]["best_of"];
+    assert_eq!(best["attempts"][0]["status"], "failed", "{best}");
+    let hint = best["attempts"][0]["hint"].as_str().unwrap_or_default();
+    assert!(hint.contains("git add") && hint.contains("nested"), "{hint}");
+    assert_eq!(outcome.lines[0], format!("{id}: done"));
+    assert_eq!(best["chosen"], 2);
+    let shown = git(&repo, &["show", &format!("night/{id}:hello.txt")]).unwrap_or_default();
+    assert_eq!(shown, "call 2");
 }
 
 #[cfg(unix)]
