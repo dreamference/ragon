@@ -3949,6 +3949,42 @@ mod tests {
         assert!(server.through_proxy(&named));
     }
 
+    async fn assert_long_attachment_uploads_keep_the_extension(stem: String) {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        let root = server.ask_root();
+        let folder = ask::new_folder_for(&root, "ask").unwrap();
+        ask::link_thread(&root, "t1", &folder).unwrap();
+        let name = format!("{stem}.md");
+        for (index, content) in ["first", "second"].into_iter().enumerate() {
+            let query = HashMap::from([("thread".into(), "t1".into()), ("name".into(), name.clone())]);
+            let request = Request::new(axum::body::Body::from(content));
+            let response = upload(State(server.clone()), Query(query), request).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            let answer: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let path = Path::new(answer["path"].as_str().unwrap());
+            assert_eq!(path.parent(), Some(folder.as_path()));
+            let saved = path.file_name().unwrap().to_str().unwrap();
+            assert!(saved.ends_with(if index == 0 { ".md" } else { "-1.md" }), "{saved:?}");
+            assert!(saved.len() <= 255);
+            assert_eq!(std::fs::read_to_string(path).unwrap(), content);
+        }
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
+    #[ignore = "bug #5832: the duplicate suffix can exceed the filesystem component limit"]
+    async fn uploads_keep_extension_on_duplicate_long_unicode_names() {
+        assert_long_attachment_uploads_keep_the_extension("界".repeat(84)).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "bug #5832: truncation can discard the extension"]
+    async fn uploads_keep_extension_on_long_ascii_names() {
+        assert_long_attachment_uploads_keep_the_extension("a".repeat(180)).await;
+    }
+
     #[test]
     fn upload_paths_number_the_name_before_the_extension() {
         let folder = Path::new("/tmp/x");
