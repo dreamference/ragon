@@ -230,7 +230,7 @@ The hook then parses the result with `help::parse` (`help.rs`), not `MultitoolCl
 | `notice.rs` | every interactive launch | What the launcher says at start (the air-gap level at `on`, skipped or quarantined skills, what a night run finished, a non-default prompt), also shown inside the TUI. |
 | `audit.rs` | `ragon audit egress` on Windows | One real `ragon exec` traced over ETW and judged as the node's strace audit is ([RAGON_WINDOWS_ARM §14](./DREAMFERENCE_RAGON_WINDOWS_ARM.md)); nothing has run on Windows here. |
 
-`CODEX_HOME` is `~/.ragon` (`home.rs`, patch `0014`), unless already set. On first run the launcher copies an allow-list from `~/.codex` — sessions, history, `config.toml`, rules, skills, prompts, plugins and the session-state databases — so existing sessions carry over, while `auth.json` and debug logs stay behind. `ragon-admin logs mcp` reads `~/.ragon/logs_2.sqlite` (`CodexInstaller.home_dir()`).
+`CODEX_HOME` is `~/.ragon` (`home.rs`, patch `0014`), unless already set. On first run the launcher copies an allow-list from `~/.codex` — sessions, history, `config.toml`, rules, skills, prompts, plugins and the session-state databases — so existing sessions carry over, while `auth.json` and debug logs stay behind. Imported sessions use their verified local rollout. For an earlier import, Ragon recovers later turns when the local history is an exact prefix of the old history. If the copies differ or cannot be verified, Ragon leaves both and the session pointer alone and names the session and the old folder to keep. `ragon-admin logs mcp` reads `~/.ragon/logs_2.sqlite` (`CodexInstaller.home_dir()`).
 
 The crate's unit tests cover:
 - argument injection and the no-model commands;

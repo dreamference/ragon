@@ -13123,6 +13123,7 @@ dependencies = [
  "codex-models-manager",
  "codex-prompts",
  "codex-protocol",
+ "codex-rollout",
  "codex-sandboxing",
  "codex-state",
  "codex-uds",
@@ -13175,6 +13176,7 @@ dependencies = [
  "rcgen",
  "regex-lite",
  "reqwest 0.12.28",
+ "rusqlite",
  "rustls",
  "semver",
  "serde",
@@ -13195,6 +13197,7 @@ dependencies = [
  "winreg 0.55.0",
  "wiremock",
  "zip",
+ "zstd",
 ]
 
 [[package]]

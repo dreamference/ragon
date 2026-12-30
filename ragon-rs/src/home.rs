@@ -28,6 +28,9 @@ pub const RAGON_HOME_DIR: &str = ".ragon";
 /// Written into `~/.ragon` after the first-run copy, listing what was carried over.
 pub const MIGRATION_MARKER: &str = ".migrated-from-codex";
 
+#[path = "migrated_rollouts.rs"]
+mod migrated_rollouts;
+
 /// Entries carried over from `~/.codex` on first run. An allow-list, so that `auth.json`, and
 /// anything a later Codex adds, is left behind unless named here.
 const CARRY_OVER: &[&str] = &[
@@ -95,20 +98,28 @@ fn set_codex_home() {
     let Some(ragon_home) = resolve(raw_codex_home.as_deref(), &home) else {
         return;
     };
-    if !ragon_home.exists() && create_private_dir(&ragon_home).is_ok() {
-        let upstream = home.join(".codex");
-        if upstream.is_dir()
-            && let Ok(carried) = migrate(&upstream, &ragon_home)
-            && carried > 0
-        {
-            eprintln!(
-                "ragon: copied your session history from {} to {} ({carried} items). \
-                 No cloud sign-in was copied: Ragon signs in to your node instead.",
-                upstream.display(),
-                ragon_home.display()
-            );
+    let upstream = home.join(".codex");
+    if !ragon_home.exists() {
+        if upstream.is_dir() {
+            // Publish a whole first-run copy. A stopped copy must not look like a migrated home.
+            if let Ok(staging) = tempfile::Builder::new().prefix(".ragon-import-").tempdir_in(&home)
+                && create_private_dir(&staging.path().join("home")).is_ok()
+                && let Ok(carried) = migrate(&upstream, &staging.path().join("home"))
+                && std::fs::rename(staging.path().join("home"), &ragon_home).is_ok()
+                && carried > 0
+            {
+                eprintln!(
+                    "ragon: copied your session history from {} to {} ({carried} items). \
+                     No cloud sign-in was copied: Ragon signs in to your node instead.",
+                    upstream.display(),
+                    ragon_home.display()
+                );
+            }
+        } else {
+            let _ = create_private_dir(&ragon_home);
         }
     }
+    migrated_rollouts::repair(&upstream, &ragon_home);
     if let Some(old) = ragon_airgapped::old_home_dir() {
         tell_of_old_home(&old, &ragon_home, std::io::stderr().is_terminal(), &mut std::io::stderr());
     }

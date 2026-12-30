@@ -1,0 +1,294 @@
+//! Repair only the session databases named in the original carry-over receipt.
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use codex_protocol::ThreadId;
+use codex_rollout::WriterLockCoordinator;
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+
+const DONE: &str = ".migrated-rollout-paths-v1";
+
+pub(super) fn repair(old: &Path, home: &Path) {
+    if home.join(DONE).exists() || !home.join(super::MIGRATION_MARKER).is_file() {
+        return;
+    }
+    if let Err(err) = repair_databases(old, home) {
+        eprintln!(
+            "ragon: session path repair will retry; keep {}. {err}",
+            old.display()
+        );
+    }
+}
+
+fn repair_databases(old: &Path, home: &Path) -> Result<()> {
+    check_directory(home)?;
+    let receipt = home.join(super::MIGRATION_MARKER);
+    check_file(&receipt)?;
+    let mut lock = OpenOptions::new().read(true).write(true).open(receipt)?;
+    lock.lock()?;
+    if home.join(DONE).exists() {
+        return Ok(());
+    }
+    let mut text = String::new();
+    lock.read_to_string(&mut text)?;
+    let mut lines = text.lines();
+    ensure!(
+        lines.next() == Some(format!("from {}", old.display()).as_str()),
+        "unknown source"
+    );
+    let writers = Arc::new(WriterLockCoordinator::new(home));
+    for name in lines.filter(|s| s.starts_with("state_") && s.ends_with(".sqlite")) {
+        ensure!(
+            Path::new(name).file_name() == Some(name.as_ref()),
+            "invalid database name"
+        );
+        let path = home.join(name);
+        check_file(&path)?;
+        for suffix in ["-wal", "-shm", "-journal"] {
+            check_if_present(&home.join(format!("{name}{suffix}")))?;
+        }
+        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.busy_timeout(Duration::from_millis(250))?;
+        let named: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name='name')",
+            [],
+            |r| r.get(0),
+        )?;
+        let query = if named {
+            "SELECT id, rollout_path, coalesce(nullif(name,''),title) FROM threads"
+        } else {
+            "SELECT id, rollout_path, title FROM threads"
+        };
+        let skipped: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='rollout_migration_skipped_rollouts')",
+            [], |r| r.get(0),
+        )?;
+        let entries = db
+            .prepare(query)?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, stored, title) in entries {
+            let Ok(relative) = Path::new(&stored).strip_prefix(old) else {
+                continue;
+            };
+            if !matches!(relative.components().next(), Some(Component::Normal(root))
+                if root == "sessions" || root == "archived_sessions")
+            {
+                continue;
+            }
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND rollout_path=?2)",
+                params![id, stored],
+                |r| r.get(0),
+            )?;
+            if !current {
+                continue;
+            }
+            let copied = home.join(relative);
+            match reconcile(old, home, relative, &id, &writers) {
+                Ok(_ownership) => {
+                    tx.execute(
+                        "UPDATE threads SET rollout_path=?1 WHERE id=?2 AND rollout_path=?3",
+                        params![
+                            copied.to_str().context("non-Unicode rollout path")?,
+                            id,
+                            stored
+                        ],
+                    )?;
+                    if skipped {
+                        // Relative entries already resolve against the active home.
+                        tx.execute(
+                            "DELETE FROM rollout_migration_skipped_rollouts WHERE rollout_path=?1",
+                            [&stored],
+                        )?;
+                    }
+                    tx.commit()?;
+                }
+                Err(reason) => {
+                    if let Some(io) = reason.downcast_ref::<io::Error>()
+                        && matches!(
+                            io.kind(),
+                            io::ErrorKind::StorageFull
+                                | io::ErrorKind::FileTooLarge
+                                | io::ErrorKind::Interrupted
+                                | io::ErrorKind::WouldBlock
+                        )
+                    {
+                        return Err(reason);
+                    }
+                    eprintln!(
+                        "ragon: session {title:?} ({id}) still uses {}; keep that folder. {reason}",
+                        old.display()
+                    );
+                }
+            }
+        }
+    }
+    let _done = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(home.join(DONE))?;
+    Ok(())
+}
+
+fn check_directory(path: &Path) -> Result<()> {
+    ensure!(
+        fs::symlink_metadata(path)?.is_dir(),
+        "expected directory {}",
+        path.display()
+    );
+    Ok(())
+}
+
+fn check_file(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    ensure!(meta.is_file(), "expected regular file {}", path.display());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(meta.nlink() == 1, "shared file {}", path.display());
+    }
+    Ok(())
+}
+
+fn check_if_present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            check_file(path)?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// A plain path in the database may refer to a rollout compressed since it was indexed.
+fn representation(root: &Path, relative: &Path) -> Result<PathBuf> {
+    check_directory(root)?;
+    let mut path = root.to_owned();
+    for component in relative
+        .parent()
+        .context("missing rollout directory")?
+        .components()
+    {
+        let Component::Normal(name) = component else {
+            anyhow::bail!("invalid rollout directory")
+        };
+        path.push(name);
+        check_directory(&path)?;
+    }
+    path.push(relative.file_name().context("missing rollout filename")?);
+    if path.extension().is_some_and(|ext| ext == "zst") {
+        path.set_extension("");
+    }
+    ensure!(
+        path.extension().is_some_and(|ext| ext == "jsonl"),
+        "unknown rollout format"
+    );
+    if check_if_present(&path)? {
+        return Ok(path);
+    }
+    path.set_extension("jsonl.zst");
+    check_file(&path)?;
+    Ok(path)
+}
+
+fn reader(path: &Path) -> Result<Box<dyn BufRead>> {
+    let file = File::open(path)?;
+    if path.extension().is_some_and(|ext| ext == "zst") {
+        Ok(Box::new(BufReader::new(zstd::Decoder::new(file)?)))
+    } else {
+        Ok(Box::new(BufReader::new(file)))
+    }
+}
+
+fn verify_id(path: &Path, id: &str) -> Result<()> {
+    let mut line = Vec::new();
+    reader(path)?.take(16 << 20).read_until(b'\n', &mut line)?;
+    let meta: serde_json::Value = serde_json::from_slice(&line)?;
+    ensure!(
+        meta["type"] == "session_meta" && meta["payload"]["id"].as_str() == Some(id),
+        "rollout does not identify this session"
+    );
+    Ok(())
+}
+
+/// Returns true for equality. On a strict prefix, the old reader still has the remaining bytes.
+fn compare(old: &mut dyn BufRead, local: &mut dyn BufRead) -> Result<bool> {
+    loop {
+        let left = old.fill_buf()?;
+        let right = local.fill_buf()?;
+        if right.is_empty() {
+            return Ok(left.is_empty());
+        }
+        let n = left.len().min(right.len());
+        ensure!(n > 0 && left[..n] == right[..n], "the two histories differ");
+        old.consume(n);
+        local.consume(n);
+    }
+}
+
+fn stamp(path: &Path) -> io::Result<(u64, std::time::SystemTime)> {
+    let meta = fs::metadata(path)?;
+    Ok((meta.len(), meta.modified()?))
+}
+
+fn reconcile(
+    old: &Path,
+    home: &Path,
+    relative: &Path,
+    id: &str,
+    writers: &Arc<WriterLockCoordinator>,
+) -> Result<codex_rollout::WriterLockGuard> {
+    let thread = ThreadId::from_string(id)?;
+    let source = representation(old, relative)?;
+    let dest = representation(home, relative)?;
+    let lock_dir = home.join("thread-writer-locks");
+    if lock_dir.try_exists()? {
+        check_directory(&lock_dir)?;
+        check_if_present(&lock_dir.join(".coordination.lock"))?;
+        check_if_present(&lock_dir.join(format!("{thread}.lock")))?;
+    }
+    let guard = writers.acquire(thread)?;
+    let before = (stamp(&source)?, stamp(&dest)?);
+    verify_id(&dest, id)?;
+    verify_id(&source, id)?;
+    let equal = compare(reader(&source)?.as_mut(), reader(&dest)?.as_mut())?;
+    if !equal {
+        let mut temporary = tempfile::NamedTempFile::new_in(dest.parent().context("no parent")?)?;
+        let mut input = reader(&source)?;
+        if dest.extension().is_some_and(|ext| ext == "zst") {
+            let mut encoder = zstd::Encoder::new(temporary.as_file_mut(), 3)?;
+            io::copy(&mut input, &mut encoder)?;
+            encoder.finish()?;
+        } else {
+            io::copy(&mut input, temporary.as_file_mut())?;
+        }
+        temporary.flush()?;
+        temporary.as_file().sync_all()?;
+        ensure!(
+            before == (stamp(&source)?, stamp(&dest)?),
+            "history changed during repair"
+        );
+        temporary.persist(&dest)?;
+        #[cfg(unix)]
+        File::open(dest.parent().context("no parent")?)?.sync_all()?;
+    } else {
+        ensure!(
+            before == (stamp(&source)?, stamp(&dest)?),
+            "history changed during repair"
+        );
+    }
+    Ok(guard)
+}
