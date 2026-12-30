@@ -266,7 +266,6 @@ def test_keyword_search_answers_nothing_for_punctuation_or_a_broken_database(
     assert storage.search_fts(["alpha"], 5) == {}
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6225: rebuild clears FTS early")
 @pytest.mark.usefixtures("keyword_only")
 def test_an_interrupted_rebuild_keeps_the_previous_full_text_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

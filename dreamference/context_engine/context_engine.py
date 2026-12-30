@@ -7,6 +7,7 @@ SQLite/FTS5 persistence, and TF-IDF vector search for zero-egress local code ret
 import json
 import os
 import subprocess
+import tempfile
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
@@ -234,20 +235,21 @@ class ContextEngine:
         doc_tokens: dict[str, list[str]] = {}
         all_tokens_set: set[str] = set()
 
-        # Step 2: Initialize SQLite schema
-        conn = self.sqlite_storage.init_db()
-        with conn:
-            conn.execute("DELETE FROM files;")
-            conn.execute("DELETE FROM symbols;")
-            with contextlib.suppress(Exception):
-                conn.execute("DELETE FROM fts_context;")
-
         # Step 3: Parallel multi-process file parsing across CPU cores (bypasses GIL)
         # Sized to the work: each worker is a fork of a parent that has imported torch, so 32 of
         # them for a couple of hundred files cost memory a resident vLLM cannot spare.
         max_workers = max(1, min(8, os.cpu_count() or 4, len(files_to_index) // 32 + 1))
         file_to_content: dict[str, str] = {}
-        with ProcessPoolExecutor(max_workers=max_workers) as executor, conn:
+        with (
+            contextlib.closing(self.sqlite_storage.init_db()) as conn,
+            ProcessPoolExecutor(max_workers=max_workers) as executor,
+            conn,
+        ):
+            conn.execute("DELETE FROM files;")
+            conn.execute("DELETE FROM symbols;")
+            with contextlib.suppress(Exception):
+                conn.execute("DELETE FROM fts_context;")
+
             # Step 4: Populate database records and in-memory indexes. Consumed inside the `with`,
             # so results stream rather than all being buffered by the pool's shutdown first.
             # `results` is a one-shot iterator, so contents are kept here for the embedding step:
@@ -286,8 +288,6 @@ class ContextEngine:
                         "INSERT INTO fts_context (rel_path, content) VALUES (?, ?);",
                         (rel_path, content),
                     )
-
-        conn.close()
 
         # Step 5: Calculate TF-IDF matrix (kept for backward compat) + semantic embeddings
         self.idf_table, self.tf_idf_index = TFIDFCalculator.compute_matrix(
@@ -372,8 +372,17 @@ class ContextEngine:
             "idf_table": self.idf_table,
             TF_IDF_KEY: self.tf_idf_index,
         }
-        with Path(self.index_file).open("w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        staging = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.index_file.parent, delete=False
+            ) as f:
+                staging = Path(f.name)
+                json.dump(data, f, indent=2)
+            staging.replace(self.index_file)
+        finally:
+            if staging is not None:
+                staging.unlink(missing_ok=True)
 
     def load_index(self) -> bool:
         """Loads cached index from disk if available."""
