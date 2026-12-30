@@ -1,0 +1,40 @@
+diff --git a/codex-rs/core/src/tools/handlers/apply_patch_tests.rs b/codex-rs/core/src/tools/handlers/apply_patch_tests.rs
+--- a/codex-rs/core/src/tools/handlers/apply_patch_tests.rs
++++ b/codex-rs/core/src/tools/handlers/apply_patch_tests.rs
+@@ -73,6 +73,36 @@
+     assert_eq!(
+         apply_patch_file_update_mode(&turn),
+         codex_apply_patch::ApplyPatchFileUpdateMode::PreserveLineEndings
++    );
++}
++
++#[tokio::test]
++#[ignore = "bug #5625: default tool patch introduces a bare LF"]
++async fn default_update_preserves_crlf() {
++    let (_, turn) = make_session_and_context().await;
++    let tmp = TempDir::new().expect("tmp");
++    let file = tmp.path().join("smoke.txt");
++    std::fs::write(&file, b"first\r\nbefore\r\nlast\r\n").expect("write fixture");
++    let cwd = PathUri::from_abs_path(&tmp.path().abs());
++    let patch = "*** Begin Patch\n*** Update File: smoke.txt\n@@\n-before\n+after\n*** End Patch";
++    let options = codex_apply_patch::ApplyPatchOptions {
++        update_file_mode: apply_patch_file_update_mode(&turn),
++        ..Default::default()
++    };
++    codex_apply_patch::apply_patch_with_options(
++        patch,
++        options,
++        &cwd,
++        &mut Vec::new(),
++        &mut Vec::new(),
++        LOCAL_FS.as_ref(),
++        None,
++    )
++    .await
++    .expect("apply the middle-line edit");
++    assert_eq!(
++        std::fs::read(file).expect("read patched file"),
++        b"first\r\nafter\r\nlast\r\n".to_vec()
+     );
+ }
+ 
