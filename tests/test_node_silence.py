@@ -256,6 +256,63 @@ def test_a_slow_first_answer_inside_the_limit_is_waited_for(tmp_path):
     assert "The turn was stopped" not in text and node.turns == 1, text
 
 
+class QueuedNode(Node):
+    """FrontDoor status and a generation request held without response headers."""
+
+    def __init__(self, *, answer: bool):
+        super().__init__("slow", delay=9)
+        self.answer = answer
+        self.queued_at: float | None = None
+
+    async def _serve(self, reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        if head.startswith(b"GET /ragon/v1/queue "):
+            waiting = self.queued_at is not None and time.monotonic() - self.queued_at < self.delay
+            body = b'{"position":1}' if waiting else b'{"position":null}'
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                b"Connection: close\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+            )
+            await writer.drain()
+            writer.close()
+            return
+        if head.startswith(b"POST /v1/responses "):
+            self.queued_at = time.monotonic()
+            if not self.answer:
+                self.how = "never answers"
+        replay = asyncio.StreamReader()
+        replay.feed_data(head)
+
+        async def copy_body():
+            while chunk := await reader.read(65536):
+                replay.feed_data(chunk)
+            replay.feed_eof()
+
+        copying = asyncio.create_task(copy_body())
+        try:
+            await super()._serve(replay, writer)
+        finally:
+            copying.cancel()
+            await asyncio.gather(copying, return_exceptions=True)
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #5775: confirmed queue wait trips node silence"
+)
+def test_confirmed_door_queue_does_not_trigger_silence(tmp_path):
+    node = QueuedNode(answer=True)
+    code, text, _ = _exec(tmp_path, node, idle=6, network=300, deadline=25)
+    assert node.turns == 1, text
+    assert code == 0 and "pong" in text, text
+
+    silent_home = tmp_path / "silent"
+    silent_home.mkdir()
+    silent = QueuedNode(answer=False)
+    code, text, seconds = _exec(silent_home, silent, idle=6, network=300, deadline=30)
+    _assert_ended(code, text, "sent nothing for")
+    assert seconds >= silent.delay, text
+
+
 class App:
     """`ragon app-server`, which the web page and the desktop app talk to, over its standard streams."""
 
