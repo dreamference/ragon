@@ -311,16 +311,18 @@ def test_a_gate_that_serves_goes_on_when_a_new_docker_network_is_taken(monkeypat
             opened.set()
             return server
 
+        async def looked_again():
+            seen = len(looks)
+            while len(looks) < seen + 3:  # refused again, and not said again
+                await asyncio.sleep(0.01)
+
         with socket.create_server((LOCAL, port)):
             task = asyncio.create_task(
                 ModelGateDoor.follow_docker(bridges, port, handler, opener, report)
             )
             try:
                 await asyncio.wait_for(reported.wait(), 10)
-                seen = len(looks)
-                async with asyncio.timeout(10):
-                    while len(looks) < seen + 3:  # refused again, and not said again
-                        await asyncio.sleep(0.01)
+                await asyncio.wait_for(looked_again(), 10)
                 assert not bridges and not task.done()
             except BaseException:
                 task.cancel()
