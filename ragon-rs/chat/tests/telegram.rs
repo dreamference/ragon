@@ -2998,8 +2998,9 @@ async fn a_named_member_is_answered_in_the_group_and_may_stop_it_a_stranger_may_
     assert_eq!(stand.bodies("sendChatAction")[0]["message_thread_id"], 41);
     assert!(stand.bodies("sendMessageDraft").is_empty(), "a group has no live drafts");
 
-    // `/stop`: the stranger's does nothing, the member's interrupts, with or without the bot's name.
-    for (user, text, stops) in [(999, "/stop@my_ragon_bot", 0), (222, "/stop@my_ragon_bot", 1), (222, "/stop", 2)] {
+    // `/stop`: the stranger's does nothing, the member's interrupts, with or without the bot's name;
+    // a turn that is already stopping is not interrupted again (#5655).
+    for (user, text, stops) in [(999, "/stop@my_ragon_bot", 0), (222, "/stop@my_ragon_bot", 1), (222, "/stop", 1)] {
         poller.handle(&update(group_message(user, text, Some(("bot_command", text))))).await;
         hub.on_inbound(inbound.try_recv().unwrap()).await;
         assert_eq!(count("turn/interrupt"), stops, "{user} {text}");
