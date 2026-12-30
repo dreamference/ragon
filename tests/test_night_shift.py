@@ -4808,3 +4808,21 @@ def test_overlapping_runs_preserve_both_morning_reports(tmp_path, monkeypatch, e
     assert [path.read_bytes() for path in paths] == [note.encode("utf-8") for note in notes]
     if existing:
         assert first.read_text(encoding="utf-8") == "earlier report"
+
+@pytest.mark.xfail(strict=True, reason="bug #5919: a shallow clone reads as an unreachable node")
+def test_a_shallow_clone_is_explained_when_the_node_refuses_it(two_nodes):
+    from dreamference.night_shift import NightShiftRemote
+
+    repo = two_nodes["repo"]
+    git(repo, "commit", "-q", "--allow-empty", "-m", "two")
+    head = git(repo, "rev-parse", "HEAD").stdout.strip()
+    # What a depth-one clone records: history stops at this commit.
+    (repo / ".git" / "shallow").write_text(head + "\n", encoding="utf-8")
+    task = queue(two_nodes["night"], repo)
+    path = two_nodes["night"] / "tasks" / f"{task['id']}.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), on="spark-2")), encoding="utf-8")
+    notes: list[str] = []
+    pending = [NightShiftQueue.read(two_nodes["night"], task["id"])]
+    assert NightShiftRemote.hand_off(two_nodes["night"], pending, notes) == []
+    assert "git fetch --unshallow" in " ".join(notes), notes
+    assert not any(request.startswith("night-submit") for request in two_nodes["requests"])

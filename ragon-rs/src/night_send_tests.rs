@@ -828,3 +828,43 @@ fn an_older_pairing_that_goes_or_changes_while_it_is_asked_is_sent_nothing() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #5919"]
+fn shallow_repo_is_explained_before_upload() {
+    let (dir, repo) = queue("shallow", "queued", "Fix the flaky test", json!({}));
+    let git = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().expect("git");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "one"], &["commit", "-q", "--allow-empty", "-m", "two"]] {
+        git(args);
+    }
+    let head = git(&["rev-parse", "HEAD"]);
+    // What a depth-one clone records: history stops at this commit.
+    std::fs::write(repo.join(".git").join("shallow"), format!("{head}\n")).expect("shallow");
+    let empty = repo.with_file_name("node.git");
+    Command::new("git").args(["init", "-q", "--bare"]).arg(&empty).output().expect("git");
+    queue_base(&dir, &head);
+    let (from, to) = (repo.clone(), empty.clone());
+    let transport = Fake::new(|_, _| ok(json!({"status": "queued"}))).git_says(move |args| {
+        if args[0] != "push" {
+            return Reply::default();
+        }
+        // The real push, to a repository on this disk in the node's place.
+        let out = Command::new("git").arg("-C").arg(&from).args(["push", "--quiet"]).arg(&to).arg(&args[3]).output().expect("git");
+        Reply { code: out.status.code().unwrap_or(1), stdout: String::new(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() }
+    });
+    let lines = hand_off(&dir, &transport, &tasks_of(&dir));
+    assert!(lines.iter().any(|line| line.contains("shallow clone") && line.contains("git fetch --unshallow")), "{lines:?}");
+    assert_eq!(task(&dir)["status"], "queued");
+    assert!(!transport.calls().iter().any(|call| call.starts_with("node ")), "nothing is submitted");
+}
+
+#[cfg(unix)]
+fn queue_base(dir: &Path, base: &str) {
+    let mut record = task(dir);
+    record["base"] = json!(base);
+    std::fs::write(dir.join("tasks").join(format!("{ID}.json")), record.to_string()).expect("task");
+}
