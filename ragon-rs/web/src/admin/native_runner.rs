@@ -1020,12 +1020,8 @@ fn disk_problem(free: u64, total: u64) -> Option<Value> {
     })
 }
 
-fn host_memory_gb() -> (f64, f64) {
-    host_memory_reading().unwrap_or((0.0, 64.0))
-}
-
 /// `(used, installed)` in GB; None when this machine cannot be measured.
-fn host_memory_reading() -> Option<(f64, f64)> {
+fn host_memory_gb() -> Option<(f64, f64)> {
     #[cfg(target_os = "linux")]
     {
         if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
@@ -1163,7 +1159,7 @@ fn action_dashboard_summary(home: &Path) -> Value {
 }
 
 fn dashboard_summary(home: &Path, chip: Option<&str>) -> Value {
-    dashboard_summary_of(home, chip, host_memory_reading())
+    dashboard_summary_of(home, chip, host_memory_gb())
 }
 
 fn dashboard_summary_of(home: &Path, chip: Option<&str>, memory: Option<(f64, f64)>) -> Value {
@@ -1171,7 +1167,8 @@ fn dashboard_summary_of(home: &Path, chip: Option<&str>, memory: Option<(f64, f6
     let port = model_port(home);
     let server_up = model_port_online(port);
     let (free_bytes, total_bytes) = host_disk_bytes(home);
-    let (used_gb, total_gb) = memory.unwrap_or((0.0, 64.0));
+    // Zero installed memory is the dashboard's "not measured", as the Python runner answers it.
+    let (used_gb, total_gb) = memory.unwrap_or((0.0, 0.0));
     let level = node_airgap_level(home);
     let has_src = has_source_tree(home);
     let fleet_tags = read_fleet_tags(home).unwrap_or_default();
@@ -1207,14 +1204,14 @@ fn dashboard_summary_of(home: &Path, chip: Option<&str>, memory: Option<(f64, f6
 }
 
 fn action_server_status(home: &Path) -> Value {
-    server_status_of(home, host_memory_reading())
+    server_status_of(home, host_memory_gb())
 }
 
 fn server_status_of(home: &Path, memory: Option<(f64, f64)>) -> Value {
     let port = model_port(home);
     let online = model_port_online(port);
-    let (free_mem_gb, total_mem_gb) = memory.unwrap_or((0.0, 64.0));
-    let avail_bytes = ((total_mem_gb - free_mem_gb).max(0.0) * 1_000_000_000.0) as u64;
+    // Unknown is null, never a figure someone could take for enough.
+    let avail_bytes = memory.map(|(used, total)| ((total - used).max(0.0) * 1_000_000_000.0) as u64);
     ok_answer(
         if online {
             "Model server readings"
@@ -2987,7 +2984,7 @@ mod tests {
     fn a_mac_reports_its_own_memory_and_what_is_in_use() {
         let asked = std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output().unwrap();
         let installed: f64 = String::from_utf8_lossy(&asked.stdout).trim().parse::<f64>().unwrap() / 1e9;
-        let (used, total) = super::host_memory_gb();
+        let (used, total) = super::host_memory_gb().expect("a Mac can be measured");
         assert!((total - installed).abs() <= 0.1, "total {total} GB, installed {installed} GB");
         assert!(used > 1.0 && used <= total, "used {used} GB of {total} GB");
     }

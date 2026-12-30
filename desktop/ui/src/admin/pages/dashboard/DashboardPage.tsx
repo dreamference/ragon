@@ -89,7 +89,7 @@ function nodeFieldStrings(card: NodeCardData) {
     statusText,
     model: offline && card.model === null ? t.unavailableValue : (card.model ?? t.noModel),
     sessions: offline || card.sessionCapacity === null ? sessions : t.sessionsWithCapacity(sessions, card.sessionCapacity),
-    memory: offline && card.memory.totalGb === 0 ? t.unavailableValue : t.memoryValue(card.memory.usedGb, card.memory.totalGb),
+    memory: card.memory.totalGb === 0 ? t.unavailableValue : t.memoryValue(card.memory.usedGb, card.memory.totalGb),
     gpu: offline && card.gpu.name === null ? t.unavailableValue : gpuText(card.gpu),
     temperature: offline && card.temperatureC === null ? t.unavailableValue : t.temperatureValue(card.temperatureC),
     version: offline && card.version === "—" ? t.unavailableValue : isolated(card.version),
@@ -210,8 +210,8 @@ const dashboardComparators: Record<
     ),
   memory: (a, b, dir) =>
     compareNullableNumber(
-      (a.status === "offline" || !a.up) && a.memory.totalGb === 0 ? null : a.memory.usedGb,
-      (b.status === "offline" || !b.up) && b.memory.totalGb === 0 ? null : b.memory.usedGb,
+      a.memory.totalGb === 0 ? null : a.memory.usedGb,
+      b.memory.totalGb === 0 ? null : b.memory.usedGb,
       dir,
     ),
   temperature: (a, b, dir) => compareNullableNumber(a.temperatureC, b.temperatureC, dir),
