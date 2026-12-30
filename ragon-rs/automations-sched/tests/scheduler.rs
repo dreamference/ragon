@@ -530,7 +530,6 @@ fn a_paused_automation_is_not_scheduled_and_resuming_does_not_catch_up() {
 }
 
 #[test]
-#[ignore = "bug #6394"]
 fn resume_excludes_occurrence_between_last_paused_tick_and_resume() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + 10 * MIN);

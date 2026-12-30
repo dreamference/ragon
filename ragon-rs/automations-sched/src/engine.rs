@@ -647,6 +647,7 @@ impl Scheduler {
                 continue;
             }
             let after = self.armed.get(&automation.id).copied().unwrap_or_else(|| prev_tick.max(file.created_at));
+            let after = file.resumed_at.map_or(after, |resumed_at| after.max(resumed_at));
             let floor = (file.kind == AutomationKind::Heartbeat).then(|| {
                 self.settings
                     .heartbeat_floor_minutes

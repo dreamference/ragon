@@ -185,6 +185,9 @@ pub struct AutomationFile {
     pub destination: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// The last transition from paused to active, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_at: Option<i64>,
     #[serde(default)]
     pub extra: BTreeMap<String, toml::Value>,
     #[serde(skip)]
@@ -207,6 +210,7 @@ impl PartialEq for AutomationFile {
             && self.destination == other.destination
             && self.created_at == other.created_at
             && self.updated_at == other.updated_at
+            && self.resumed_at == other.resumed_at
             && self.extra == other.extra
     }
 }

@@ -36,6 +36,7 @@ const KNOWN_FILE_KEYS: &[&str] = &[
     "destination",
     "created_at",
     "updated_at",
+    "resumed_at",
 ];
 
 pub(crate) fn validate_automation_id(id: &str) -> Result<()> {
@@ -208,6 +209,7 @@ pub(crate) fn file_new(input: AutomationCreate, now_ms: i64) -> Result<Automatio
         destination: input.destination,
         created_at: now_ms,
         updated_at: now_ms,
+        resumed_at: None,
         extra: input.extra,
         raw_toml: None,
     };
@@ -282,6 +284,15 @@ pub(crate) fn file_parse(raw: &str, strict: bool) -> Result<AutomationFile> {
         None => created_at,
     };
 
+    let resumed_at = table
+        .get("resumed_at")
+        .map(|v| {
+            v.as_integer().ok_or_else(|| {
+                AutomationError::TomlParse("resumed_at must be an integer".to_owned())
+            })
+        })
+        .transpose()?;
+
     let mut extra = BTreeMap::new();
     for (k, v) in table {
         if !KNOWN_FILE_KEYS.contains(&k.as_str()) {
@@ -304,6 +315,7 @@ pub(crate) fn file_parse(raw: &str, strict: bool) -> Result<AutomationFile> {
         destination,
         created_at,
         updated_at,
+        resumed_at,
         extra,
         raw_toml: Some(raw.to_owned()),
     };
@@ -440,6 +452,10 @@ pub(crate) fn file_apply_patch(
     if let Some(status) = patch.status {
         next.status = status;
         set_value_preserving_decor(&mut doc, "status", TomlEditValue::from(status.as_str()));
+        if file.status == AutomationStatus::Paused && status == AutomationStatus::Active {
+            next.resumed_at = Some(now_ms);
+            set_value_preserving_decor(&mut doc, "resumed_at", TomlEditValue::from(now_ms));
+        }
     }
     if let Some(rrule) = &patch.rrule {
         let adjusted = preserve_rrule_prefix(&file.rrule, rrule);
@@ -563,6 +579,9 @@ fn render_fresh_doc(file: &AutomationFile) -> Result<String> {
     }
     doc.insert("created_at", toml_edit::value(file.created_at));
     doc.insert("updated_at", toml_edit::value(file.updated_at));
+    if let Some(resumed_at) = file.resumed_at {
+        doc.insert("resumed_at", toml_edit::value(resumed_at));
+    }
     for (k, v) in &file.extra {
         if !KNOWN_FILE_KEYS.contains(&k.as_str()) {
             doc.insert(k, toml_value_to_edit_item(v)?);
@@ -648,6 +667,13 @@ pub(crate) fn file_to_toml_string(file: &AutomationFile) -> Result<String> {
     }
     if file.updated_at != orig.updated_at {
         set_value_preserving_decor(&mut doc, "updated_at", TomlEditValue::from(file.updated_at));
+    }
+    if file.resumed_at != orig.resumed_at {
+        if let Some(resumed_at) = file.resumed_at {
+            set_value_preserving_decor(&mut doc, "resumed_at", TomlEditValue::from(resumed_at));
+        } else {
+            doc.remove("resumed_at");
+        }
     }
     for k in orig.extra.keys() {
         if !KNOWN_FILE_KEYS.contains(&k.as_str()) && !file.extra.contains_key(k) {
@@ -2120,15 +2146,26 @@ pub(crate) fn store_create(
 pub(crate) fn store_save_file(store: &AutomationStore, file: &AutomationFile) -> Result<()> {
     file.validate()?;
     let _lock = store.acquire_lock()?;
+    let path = store.automation_toml_path(&file.id);
     // Not written back after the automation was removed (moved to the trash) meanwhile.
-    if !store.automation_toml_path(&file.id).is_file() {
+    if !path.is_file() {
         return Err(AutomationError::NotFound(format!(
             "automation '{}'",
             file.id
         )));
     }
+    let mut file = file.clone();
+    if let Ok(previous) = AutomationFile::parse_lenient(&fs::read_to_string(&path)?) {
+        file.resumed_at = if previous.status == AutomationStatus::Paused
+            && file.status == AutomationStatus::Active
+        {
+            Some(file.updated_at)
+        } else {
+            previous.resumed_at
+        };
+    }
     let rendered = file.to_toml_string()?;
-    atomic_write(&store.automation_toml_path(&file.id), rendered.as_bytes())
+    atomic_write(&path, rendered.as_bytes())
 }
 
 pub(crate) fn store_update(
