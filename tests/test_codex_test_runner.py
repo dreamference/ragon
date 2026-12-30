@@ -1,6 +1,9 @@
 """Codex's own tests run on Ragon's patched export, never the submodule, minus a reasoned skip list."""
 
+import builtins
+import contextlib
 import errno
+import io
 import os
 import pathlib
 import re
@@ -461,6 +464,124 @@ def test_the_overlay_replaces_an_existing_windows_long_path_snapshot(tmp_path, m
         assert CodexTestRunner.apply_test_overlay(str(export))
 
     assert native_target.read_text(encoding="utf-8") == "overlay"
+
+
+MAX_PATH = 260
+NAME_ONLY = "---\nsource: tui\n---\nOpenAI Codex\n"
+
+
+@contextlib.contextmanager
+def windows_without_long_paths(monkeypatch):
+    """Files as Win32 opens them without the long-path opt-in: a path of MAX_PATH needs the prefix.
+
+    The files are real on any host; only the prefix is taken off where the host does not know it.
+    """
+    prefix = builder_module.WINDOWS_LONG_PATH_PREFIX
+
+    def opened(path):
+        if not isinstance(path, (str, os.PathLike)):
+            return path
+        text = os.fspath(path)
+        if text.startswith(prefix):
+            return text if sys.platform == "win32" else text[len(prefix) :]
+        if len(text) >= MAX_PATH:
+            raise FileNotFoundError(errno.ENOENT, "path exceeds MAX_PATH", text)
+        return path
+
+    def through(native):
+        return lambda path, *args, **kwargs: native(opened(path), *args, **kwargs)
+
+    with monkeypatch.context() as win32:
+        win32.setattr(builder_module, "os", SimpleNamespace(name="nt"))
+        for module, name in (
+            (os, "stat"),
+            (os, "scandir"),
+            (os, "mkdir"),
+            (io, "open"),
+            (builtins, "open"),
+        ):
+            win32.setattr(module, name, through(getattr(module, name)))
+        yield
+
+
+def _long(path: pathlib.Path) -> pathlib.Path:
+    """The path as the test itself reaches it on any host."""
+    return pathlib.Path(builder_module.CodexBrandedBuilder._long_path(str(path)))
+
+
+def _long_snapshot(folder: pathlib.Path, text: str, *, name: str = "expected") -> pathlib.PurePath:
+    relative = pathlib.PurePath("tui", "snapshots", f"{name}-{'x' * 70}.snap")
+    file = _long(folder / relative)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+    assert len(str(folder / relative)) >= MAX_PATH
+    return relative
+
+
+def test_the_overlay_copies_a_snapshot_whose_source_path_is_long_on_windows(tmp_path, monkeypatch):
+    tmp_path = tmp_path.resolve()
+    export, overlay = tmp_path / ("export-" + "x" * 170), tmp_path / ("overlay-" + "x" * 170)
+    relative = _long_snapshot(export / "codex-rs", "upstream")
+    _long_snapshot(overlay, "overlay")
+    monkeypatch.setattr(runner_module, "SNAPSHOT_OVERLAY_DIR", str(overlay))
+    monkeypatch.setattr(runner_module, "TEST_PATCHES_DIR", str(tmp_path / "no-patches"))
+
+    with windows_without_long_paths(monkeypatch):
+        assert CodexTestRunner.apply_test_overlay(str(export))
+
+    assert _long(export / "codex-rs" / relative).read_text(encoding="utf-8") == "overlay"
+
+
+def test_an_overlay_folder_that_is_long_on_windows_is_not_taken_for_empty(
+    tmp_path, monkeypatch, capsys
+):
+    tmp_path = tmp_path.resolve()
+    export, overlay = tmp_path / "export", tmp_path / ("o" * 200) / ("o" * 100)
+    relative = _long_snapshot(overlay, "overlay")
+    monkeypatch.setattr(runner_module, "SNAPSHOT_OVERLAY_DIR", str(overlay))
+    monkeypatch.setattr(runner_module, "TEST_PATCHES_DIR", str(tmp_path / "no-patches"))
+
+    with windows_without_long_paths(monkeypatch):
+        assert not CodexTestRunner.apply_test_overlay(str(export))
+
+    # The message names the file inside the overlay, without the prefix.
+    assert f"codex-tests/snapshots/{relative} replaces no upstream" in capsys.readouterr().out
+
+
+def test_snapshots_with_long_windows_paths_are_hashed_and_accepted(tmp_path, monkeypatch, capsys):
+    tmp_path = tmp_path.resolve()
+    export, overlay = tmp_path / ("export-" + "x" * 170), tmp_path / ("overlay-" + "x" * 170)
+    relative = _long_snapshot(export / "codex-rs", NAME_ONLY)
+    monkeypatch.setattr(runner_module, "TEST_SOURCE_DIR", str(export))
+    monkeypatch.setattr(runner_module, "SNAPSHOT_OVERLAY_DIR", str(overlay))
+    monkeypatch.setattr(
+        runner_module.CodexBrandedBuilder, "source_commit", classmethod(lambda cls: "deadbeef")
+    )
+    shown = []
+
+    def show(argv, **_kwargs):
+        shown.append(argv[-1])
+        return subprocess.CompletedProcess(argv, 0, NAME_ONLY, "")
+
+    monkeypatch.setattr(runner_module.subprocess, "run", show)
+
+    with windows_without_long_paths(monkeypatch):
+        before = CodexTestRunner.snapshot_hashes(str(export / "codex-rs"))
+    # The names stay relative to the workspace and without the prefix.
+    assert list(before) == [relative.as_posix()]
+
+    _long_snapshot(export / "codex-rs", NAME_ONLY.replace("OpenAI Codex", "Ragon"))
+    with windows_without_long_paths(monkeypatch):
+        assert CodexTestRunner.accept_snapshots(before) == 0
+    assert shown == [f"deadbeef:codex-rs/{relative.as_posix()}"]
+    assert _long(overlay / relative).read_text(encoding="utf-8").endswith("Ragon\n")
+
+    pending = _long(export / "codex-rs" / relative).with_suffix(".pending-snap")
+    pending.write_text("pending", encoding="utf-8")
+    with windows_without_long_paths(monkeypatch):
+        assert CodexTestRunner.accept_snapshots(before) == 1
+    said = capsys.readouterr().out
+    assert f"codex-tests/patches/: {relative.with_suffix('.pending-snap')}" in said
 
 
 def test_an_overlay_snapshot_with_no_upstream_original_stops_the_run(tmp_path, monkeypatch):
