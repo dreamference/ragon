@@ -1746,7 +1746,6 @@ async fn reviewer_5615_crash_before_recorded_time_keeps_late_turn_and_holds_fami
 }
 
 #[tokio::test]
-#[ignore = "bug #5976"]
 async fn a_rebuilt_hub_gets_the_new_turns_of_a_synced_thread() {
     let scratch = scratch("rebuilt");
     let first = hub(&scratch.dir, true).await;

@@ -659,6 +659,12 @@ impl Store {
                 return Err(Refusal::Owned { fork: fork_id(rollout, &caller.device), thread: fork_id(&record.thread, &caller.device) });
             }
             Some(record) => record,
+            // A device that goes on from an offset knows a rollout this store has never held: the
+            // store was rebuilt. "I hold none of it" has the device send it from the start. A
+            // tombstoned rollout is not answered so: that would publish a withdrawn thread again.
+            None if upload.offset > 0 && !inner.tombstones.contains_key(rollout) => {
+                return Err(Refusal::Mismatch { length: 0, hash: Chain::new().digest() });
+            }
             None => self.new_record(&inner, rollout, caller, upload)?,
         };
         if upload.offset != record.length || upload.prefix != record.hash {
