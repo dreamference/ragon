@@ -184,16 +184,13 @@ impl Probe for SystemProbe {
 
 /// Runs the notify command with the message as its one argument; gives up after 30 seconds.
 fn notify(command: &str, text: &str) -> bool {
-    let Ok(mut child) = ragon_safegit::programs::given(command)
-        .and_then(|mut command| {
-            command
-                .arg(text)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-        })
-    else {
+    let Ok(mut child) = ragon_safegit::programs::spawn_given(command, |command| {
+        command
+            .arg(text)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+    }) else {
         return false;
     };
     let started = Instant::now();

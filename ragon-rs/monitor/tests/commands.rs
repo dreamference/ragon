@@ -151,7 +151,6 @@ fn notify_test_runs_the_configured_command_and_reports_its_failure() {
 }
 
 #[test]
-#[ignore = "bug #4416: notifier stops after the first executable has a missing interpreter"]
 fn notify_continues_after_an_unavailable_interpreter() {
     let home = Home::new("notify-interpreter");
     let missing = home.0.join("missing-interpreter");

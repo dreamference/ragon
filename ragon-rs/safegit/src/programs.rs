@@ -100,12 +100,14 @@ pub fn find_in(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     if !is_name(OsStr::new(name)) {
         return None;
     }
-    first_of(folders(path), name)
+    runnable_in(folders(path), name).next()
 }
 
-fn first_of(folders: impl IntoIterator<Item = PathBuf>, name: &str) -> Option<PathBuf> {
+fn runnable_in(folders: impl IntoIterator<Item = PathBuf>, name: &str) -> impl Iterator<Item = PathBuf> {
     let files = file_names(name);
-    folders.into_iter().flat_map(|folder| files.iter().map(move |file| folder.join(file)).collect::<Vec<_>>()).find(|file| runnable(file) && way_on(cfg!(windows), file).is_some())
+    folders.into_iter()
+        .flat_map(move |folder| files.iter().map(|file| folder.join(file)).collect::<Vec<_>>())
+        .filter(|file| runnable(file) && way_on(cfg!(windows), file).is_some())
 }
 
 /// How a file is started so that no other file can start in its place.
@@ -148,17 +150,23 @@ pub fn find(name: &str) -> io::Result<PathBuf> {
 
 /// [`find`] with the search path that the program itself gets, where that is not this process's.
 pub fn find_with(name: &str, path: Option<&OsStr>) -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    if is_name(OsStr::new(name)) {
-        let own = std::env::current_exe().ok().and_then(|own| own.parent().map(Path::to_path_buf));
-        let root = system_root();
-        if let Some(file) = first_of(own.into_iter().chain([root.join("System32"), root]), name) {
-            return Ok(file);
-        }
+    if !is_name(OsStr::new(name)) {
+        return Err(missing(name));
     }
+    runnable_in(search_folders(path), name).next().ok_or_else(|| missing(name))
+}
+
+fn search_folders(path: Option<&OsStr>) -> Vec<PathBuf> {
     // Without a search path Unix has one of its own.
     let path = path.or_else(|| cfg!(unix).then(|| OsStr::new("/bin:/usr/bin")));
-    find_in(name, path).ok_or_else(|| missing(name))
+    let search = folders(path);
+    #[cfg(windows)]
+    let search = {
+        let own = std::env::current_exe().ok().and_then(|own| own.parent().map(Path::to_path_buf));
+        let root = system_root();
+        own.into_iter().chain([root.join("System32"), root]).chain(search).collect()
+    };
+    search
 }
 
 fn missing(name: &str) -> io::Error {
@@ -495,6 +503,27 @@ fn add_word(line: &mut String, word: &str) {
 /// A command that starts `program`, a name or a path as in [`chosen`]; an error where there is none.
 pub fn given(program: impl AsRef<OsStr>) -> io::Result<Given> {
     given_with(program, std::env::var_os("PATH").as_deref())
+}
+
+/// Starts the user's chosen program. For a bare name, continue the same full-path search if
+/// starting a candidate reports it missing, for example when its interpreter is unavailable.
+pub fn spawn_given(program: &str, configure: impl Fn(&mut Given)) -> io::Result<Started> {
+    let spawn = |mut command: Given| {
+        configure(&mut command);
+        command.spawn()
+    };
+    if !is_name(OsStr::new(program)) {
+        return given(program).and_then(spawn);
+    }
+
+    let path = std::env::var_os("PATH");
+    for file in runnable_in(search_folders(path.as_deref()), program) {
+        match Given::new(file).and_then(&spawn) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            result => return result,
+        }
+    }
+    Err(missing(program))
 }
 
 /// [`given`] with the search path that the program itself gets.
