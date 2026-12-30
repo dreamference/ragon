@@ -1117,3 +1117,33 @@ def test_status_json_reports_timer_on_and_off_and_cli_emits_it(monkeypatch, caps
 
     monkeypatch.setattr(sys, "platform", "darwin")
     assert NightShiftScheduler.status_json()["timer"] == "unsupported"
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6538: calls systemd off Linux")
+@pytest.mark.parametrize("target_platform", ["win32", "darwin"])
+@pytest.mark.parametrize("action", ["enable", "status", "disable"])
+def test_night_timer_is_unsupported_off_linux(
+    target_platform, action, tmp_path, monkeypatch, capsys
+):
+    unit_dir = tmp_path / "units"
+    monkeypatch.setattr(NightShiftScheduler, "unit_dir", classmethod(lambda cls: unit_dir))
+    monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
+    monkeypatch.setattr(sys, "platform", target_platform)
+    calls = _systemctl(monkeypatch)
+    if action != "enable":
+        unit_dir.mkdir()
+        for suffix in ("timer", "service"):
+            (unit_dir / f"ragon-night.{suffix}").write_text("", encoding="utf-8")
+
+    if action == "enable":
+        assert not NightShiftScheduler.enable("01:00-07:00")
+        assert "no timer on this system" in capsys.readouterr().out
+        assert not unit_dir.exists()
+    elif action == "status":
+        status = NightShiftScheduler.status()
+        assert "no timer on this system" in status
+        assert "ragon-admin night enable" not in status
+    else:
+        assert NightShiftScheduler.disable()
+        assert not list(unit_dir.iterdir())
+    assert calls == []
