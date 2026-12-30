@@ -14,6 +14,14 @@ Ragon's own browser use is on Linux and macOS only. On Windows you can still [op
 
 Browser tools are unavailable in air-gapped sessions. Your workspace's policy can also disable the tools.
 
+Run `ragon browser status` to see which browser Work will use. If the clean browser is missing:
+
+- On macOS, install a supported Chromium-family browser such as Google Chrome in `/Applications`, then rerun `ragon browser status`.
+- On a Linux node, run `ragon-admin browser install`.
+- On a Linux client, install Chromium or another Chromium-family browser with your system's package manager.
+
+A client session without a screen, such as an SSH session, uses the clean browser in headless mode.
+
 ### Card fields on a page
 
 Ragon does not type into password, one-time-code or card fields, and it does not show their values. It finds a card
