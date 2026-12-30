@@ -9,12 +9,44 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { nightTimerChip } from "../../ui/src/nighttimer";
-import { addRepeating, addTask, dropTask, listRepeating, nightStatus, nodeName, readReport, readReports, readTasks } from "./night";
+import { addRepeating, addTask, dropTask, listRepeating, nightStatus, nodeName, readReport, readReports, readTasks, runNow } from "./night";
 import { taskDetails, transcriptOf } from "./night";
 import { applyTask, reportBlock, taskNote } from "./night";
 
 const REPO = path.resolve(__dirname, "..", "..", "..");
 const PYTHON = process.env.RAGON_REAL_PYTHON?.trim() || "python3";
+
+it.runIf(process.platform === "linux").fails("Run now reports the runner lock refusal (bug #5634)", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-startup-"));
+  const night = path.join(home, ".ragon", "night");
+  const runner = [
+    "import contextlib, pathlib, sys",
+    "sys.path.insert(0, sys.argv[1])",
+    "from dreamference.night_shift import NightShiftQueue, NightShiftRunner, NightShiftSettings",
+    "night = pathlib.Path(sys.argv[2])",
+    "lock = NightShiftQueue.runner_lock(night) if sys.argv[3] == 'locked' else contextlib.nullcontext(True)",
+    "with lock as held:",
+    "    assert held",
+    "    sys.exit(NightShiftRunner.run(night_dir=night, ragon_bin=sys.executable, vllm_host='unused', settings=NightShiftSettings({})))",
+  ].join("\n");
+  const admin = (mode: string) => nodeScript(home, mode, `
+    const { spawnSync } = require("node:child_process");
+    const run = spawnSync(${JSON.stringify(PYTHON)}, ["-I", "-c", ${JSON.stringify(runner)}, ${JSON.stringify(REPO)}, ${JSON.stringify(night)}, ${JSON.stringify(mode)}], {
+      cwd: ${JSON.stringify(home)}, stdio: "inherit",
+      env: { ...process.env, HOME: ${JSON.stringify(home)}, CODEX_HOME: ${JSON.stringify(path.dirname(night))},
+        XDG_CONFIG_HOME: ${JSON.stringify(path.join(home, ".config"))}, DREAMFERENCE_CONFIG_PATH: "", RAGON_AUTOMATION_RUN_ID: "" },
+    });
+    if (run.error) throw run.error;
+    process.exit(run.status ?? 1);
+  `);
+  try {
+    await expect(runNow(admin("locked"))).rejects.toThrow("Another night run holds the runner lock.");
+    await expect(runNow(admin("admitted"))).resolves.toBeUndefined();
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 
 function writeRealAdmin(dir: string): string {
   const admin = path.join(dir, "ragon-admin");
