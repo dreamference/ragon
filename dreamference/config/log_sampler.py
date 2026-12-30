@@ -71,20 +71,23 @@ class LogSampler:
         self.total = self.closing = self.dropped = 0
         return notes
 
-    def admit(self, level: int, message: str, ms: float | None = None) -> bool:
+    def admit(
+        self, level: int, message: str, ms: float | None = None, *, failed: bool = False
+    ) -> bool:
         """Return whether this record is written; count it otherwise.
 
         Args:
             level: 0 error .. 4 trace.
             message: The literal message.
             ms: A closing line's duration, for the summary.
+            failed: Whether a typed finish field records an error.
         """
         if message in CLOSING_MESSAGES:
             if self.closing < CLOSING_BUDGET:
                 self.closing += 1
                 return True
             self.pending_requests += 1
-            self.pending_errors += 1 if message == "request refused" else 0
+            self.pending_errors += int(failed or message == "request refused")
             if ms is not None:
                 self.pending_ms.append(ms)
             return False

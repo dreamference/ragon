@@ -4,10 +4,12 @@ try:  # POSIX only; the tests that lock a file are skipped on Windows (tests/con
     import fcntl
 except ImportError:
     fcntl = None
+import errno
 import gzip
 import io
 import json
 import os
+import queue
 import re
 import threading
 import types
@@ -355,6 +357,32 @@ def test_request_closing_lines_have_their_own_budget_and_a_summary():
     assert any("requests summary count=100 errors=0 p50_ms=40 p95_ms=40" in ln for ln in sink.lines)
 
 
+@pytest.mark.parametrize("event", ["completion", "rate", "queue"])
+def test_failed_completion_summary_and_drop_reason_fields(event, monkeypatch):
+    writer, sink = _writer("info")
+    if event == "completion":
+        for _ in range(200):
+            writer.process((EPOCH, 2, "request done", ()))
+        writer.process((EPOCH, 2, "request done", LogField.enum(("error",), finish="error")))
+        writer.process((EPOCH, 2, "request done", LogField.enum(("stop",), finish="stop")))
+        writer.process((EPOCH, 2, "request refused", ()))
+        expected = "requests summary count=3 errors=2"
+    elif event == "rate":
+        for index in range(51):
+            writer.process((EPOCH, 2, f"site {index}", ()))
+        expected = "log lines dropped count=1 reason=rate"
+    else:
+        writer.queue = queue.Queue(maxsize=1)
+        # Drive admission and flush synchronously, with one slot so the second emit overflows.
+        monkeypatch.setattr(writer, "_start", lambda: None)
+        writer.info("queued")
+        writer.info("overflow")
+        writer.flush()
+        expected = "log lines dropped count=1 reason=queue_full"
+    writer.tick(EPOCH + 1)
+    assert any(line.endswith(expected) for line in sink.lines), sink.lines[-3:]
+
+
 def test_debug_lines_are_dropped_below_their_level():
     writer, sink = _writer("warn")
     writer.info("hidden")
@@ -484,6 +512,30 @@ def test_log_file_rotate_shifts_compressed_files_and_deletes_the_oldest(tmp_path
     sink.write("c" * 100)  # third rotation: .2.log.gz shifts to .3.log.gz
     assert (tmp_path / "rotate.3.log.gz").exists() and (tmp_path / "rotate.2.log.gz").exists()
     assert sink.path.exists() and sink.path.stat().st_size == 0
+
+
+def test_rotation_write_failure_preserves_retained_archives(tmp_path, monkeypatch):
+    sink = LogFileSink(tmp_path, "rotate", max_bytes=1, clock=lambda: EPOCH)
+    originals = {
+        "rotate.log": b"current\n",
+        "rotate.1.log": b"previous\n",
+        **{f"rotate.{number}.log.gz": gzip.compress(bytes([number])) for number in range(2, 5)},
+    }
+    for name, data in originals.items():
+        (tmp_path / name).write_bytes(data)
+
+    def disk_full(_archive, _chunk):
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr(gzip.GzipFile, "write", disk_full)
+    for _ in range(2):
+        with pytest.raises(OSError) as exc:
+            sink.rotate()
+        assert exc.value.errno == errno.ENOSPC
+        actual = {
+            path.name: path.read_bytes() for path in tmp_path.iterdir() if path.suffix != ".lock"
+        }
+        assert actual == originals
 
 
 def test_log_file_rotate_reopens_when_the_lock_is_held_elsewhere(tmp_path, monkeypatch):

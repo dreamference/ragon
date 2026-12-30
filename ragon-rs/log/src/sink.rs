@@ -69,13 +69,47 @@ impl Default for Rotation {
 }
 
 #[cfg(unix)]
-fn file_id(m: &fs::Metadata) -> (u64, u64) {
+fn file_id(m: &fs::Metadata) -> (u64, u128) {
     use std::os::unix::fs::MetadataExt;
-    (m.dev(), m.ino())
+    (m.dev(), u128::from(m.ino()))
 }
-#[cfg(not(unix))]
-fn file_id(_m: &fs::Metadata) -> (u64, u64) {
+#[cfg(not(any(unix, windows)))]
+fn file_id(_m: &fs::Metadata) -> (u64, u128) {
     (0, 0)
+}
+#[cfg(windows)]
+fn file_id(file: &File) -> io::Result<(u64, u128)> {
+    use std::mem::{MaybeUninit, size_of};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx,
+    };
+
+    let handle = file.as_raw_handle() as isize;
+    let mut extended = MaybeUninit::<FILE_ID_INFO>::uninit();
+    let mut legacy = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: the File owns a live handle. Both output buffers match their API and are only
+    // read when the call succeeds.
+    unsafe {
+        if GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            extended.as_mut_ptr().cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        ) != 0
+        {
+            let info = extended.assume_init();
+            return Ok((info.VolumeSerialNumber, u128::from_le_bytes(info.FileId.Identifier)));
+        }
+        // Some filesystems only support the older 64-bit index.
+        if GetFileInformationByHandle(handle, legacy.as_mut_ptr()) != 0 {
+            let info = legacy.assume_init();
+            let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+            return Ok((u64::from(info.dwVolumeSerialNumber), u128::from(index)));
+        }
+    }
+    Err(io::Error::last_os_error())
 }
 
 /// `<dir>/<component>.log`, appended to with `O_APPEND`, rotated by the writing process.
@@ -83,7 +117,8 @@ pub struct FileSink {
     dir: PathBuf,
     component: String,
     rotation: Rotation,
-    file: Option<(File, (u64, u64))>,
+    file: Option<(File, (u64, u128))>,
+    rotation_delayed: bool,
     last_check_ms: u64,
     retry_at_ms: u64,
     dropped: u64,
@@ -97,6 +132,7 @@ impl FileSink {
             component: component.to_string(),
             rotation,
             file: None,
+            rotation_delayed: false,
             last_check_ms: 0,
             retry_at_ms: 0,
             dropped: 0,
@@ -118,25 +154,37 @@ impl FileSink {
             options.mode(0o600);
         }
         let file = options.open(self.path())?;
+        #[cfg(not(windows))]
         let id = file_id(&file.metadata()?);
+        #[cfg(windows)]
+        let id = file_id(&file)?;
         self.file = Some((file, id));
         Ok(())
     }
 
     /// Once a second: reopen when the path names another file, and rotate past the size.
     fn check(&mut self) -> io::Result<()> {
-        let on_disk = fs::metadata(self.path()).ok();
-        let stale = match (&self.file, &on_disk) {
-            (Some((_, id)), Some(m)) => file_id(m) != *id,
+        #[cfg(not(windows))]
+        let on_disk = fs::metadata(self.path()).ok().as_ref().map(file_id);
+        #[cfg(windows)]
+        let on_disk = {
+            use std::os::windows::fs::OpenOptionsExt;
+            OpenOptions::new().access_mode(0).open(self.path()).and_then(|file| file_id(&file)).ok()
+        };
+        let stale = match (&self.file, on_disk) {
+            (Some((_, id)), Some(current_id)) => current_id != *id,
             _ => true,
         };
         if stale {
             self.open()?;
         }
         let len = self.file.as_ref().map(|(f, _)| f.metadata().map(|m| m.len())).transpose()?.unwrap_or(0);
+        self.rotation_delayed = false;
         if len >= self.rotation.max_bytes {
-            self.rotate()?;
-            self.open()?;
+            self.rotation_delayed = !self.rotate()?;
+            if !self.rotation_delayed {
+                self.open()?;
+            }
         }
         Ok(())
     }
@@ -147,30 +195,53 @@ impl FileSink {
 
     /// Shifts the files under the advisory lock; a process that lost the race finds a small file and
     /// does nothing. `.1.log` stays plain until the next rotation compresses it to `.2.log.gz`.
-    fn rotate(&mut self) -> io::Result<()> {
+    /// Returns false when a Windows handle delays rotation and the current handle can still append.
+    fn rotate(&mut self) -> io::Result<bool> {
         let lock = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .open(self.dir.join(format!("{}.lock", self.component)))?;
         lock.lock()?;
+        let staged = self.dir.join(format!("{}.rotation.tmp", self.component));
         let result = (|| {
             let current = self.path();
             if fs::metadata(&current).map_or(true, |m| m.len() < self.rotation.max_bytes) {
-                return Ok(());
+                return Ok(true);
+            }
+            let plain = self.numbered(1, false);
+            let has_plain = plain.try_exists()?;
+            if has_plain {
+                compress(&plain, &staged)?;
+            }
+            // Leave all retained slots in place until the replacement archive is complete.
+            if let Err(error) = fs::rename(&current, &plain) {
+                #[cfg(windows)]
+                {
+                    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+                    if matches!(
+                        error.raw_os_error().map(|code| code as u32),
+                        Some(ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED)
+                    ) {
+                        return Ok(false);
+                    }
+                }
+                return Err(error);
             }
             let last = self.rotation.keep - 1;
             let _ = fs::remove_file(self.numbered(last, true));
             for n in (2..last).rev() {
                 let _ = fs::rename(self.numbered(n, true), self.numbered(n + 1, true));
             }
-            if self.numbered(1, false).exists() {
-                compress(&self.numbered(1, false), &self.numbered(2, true))?;
+            if has_plain {
+                fs::rename(&staged, self.numbered(2, true))?;
             }
-            fs::rename(&current, self.numbered(1, false))?;
             self.delete_old();
-            Ok(())
+            Ok(true)
         })();
+        if !matches!(result, Ok(true)) {
+            let _ = fs::remove_file(staged);
+        }
         let _ = lock.unlock();
         result
     }
@@ -208,8 +279,7 @@ fn compress(from: &Path, to: &Path) -> io::Result<()> {
     let mut input = File::open(from)?;
     let mut out = flate2::write::GzEncoder::new(File::create(to)?, flate2::Compression::default());
     io::copy(&mut input, &mut out)?;
-    out.finish()?;
-    fs::remove_file(from)
+    out.finish().map(|_| ())
 }
 
 impl Sink for FileSink {
@@ -219,7 +289,7 @@ impl Sink for FileSink {
             return false;
         }
         let attempt = (|| {
-            if self.file.is_none() || now_ms >= self.last_check_ms + 1000 {
+            if self.file.is_none() || self.rotation_delayed || now_ms >= self.last_check_ms + 1000 {
                 self.last_check_ms = now_ms;
                 self.check()?;
             }
