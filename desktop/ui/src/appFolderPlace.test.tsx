@@ -84,7 +84,7 @@ const thread = (id: string, cwd: string, turns: unknown[] = []) => ({ id, previe
 type Chat = ReturnType<typeof thread>;
 
 /** The window with these chats; `main` answers a message before the real code does. */
-async function open({ chats, target = null, desktop = {}, main = () => undefined }: { chats: Chat[]; target?: Chat | null; desktop?: Record<string, unknown>; main?: Main }) {
+async function open({ chats, target = null, desktop = {}, main = () => undefined, kind }: { chats: Chat[]; target?: Chat | null; desktop?: Record<string, unknown>; main?: Main; kind?: "ide" }) {
   const answers = (method: string, params: Record<string, unknown>): unknown => {
     switch (method) {
       case "thread/list": return { data: chats, nextCursor: null };
@@ -123,6 +123,7 @@ async function open({ chats, target = null, desktop = {}, main = () => undefined
     }
     return null;
   }, main);
+  if (kind) window.ragonWindowType = kind;
   window.location.hash = "#work";
   vi.resetModules();
   const { App } = await import("./App");
@@ -398,5 +399,53 @@ describe("the view saved for a Windows folder (#2803, #2808)", { timeout: 60_000
 
   it("is this folder's when it is named with the verbatim prefix", async () => {
     expect(await shown("\\\\?\\C:\\w\\App", "C:\\w\\App", false)).toBe(true);
+  });
+});
+
+describe("The editor panel's new chat, in the folder of the active file (#6076)", { timeout: 60_000 }, () => {
+  /** A panel opened while the active file is in `alpha`; `move` focuses a file of another folder. */
+  async function panel() {
+    const alpha = path.join(dir, "alpha");
+    const beta = path.join(dir, "beta");
+    fs.mkdirSync(alpha);
+    fs.mkdirSync(beta);
+    let active = alpha;
+    await open({ chats: [thread("thread-1", alpha)], kind: "ide", main: (message) => message.type === "work/target" ? { cwd: active, thread: null } : undefined });
+    return { alpha, beta, move: (folder: string) => { active = folder; } };
+  }
+  async function send(text: string) {
+    const area = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const before = started.length;
+    await click(host.querySelector('.composer button[aria-label="Send"]'), "Send");
+    await until(() => started.length > before, "a thread is started");
+    return started[before];
+  }
+
+  it("starts there after New chat in the panel that is already open", async () => {
+    const { alpha, beta, move } = await panel();
+    await click(host.querySelector(".new-thread-button"), "New chat");
+    expect(await send("first")).toBe(alpha);
+    move(beta);
+    await click(host.querySelector(".new-thread-button"), "New chat");
+    expect(await send("second")).toBe(beta);
+  });
+
+  it("starts there when the file is focused after New chat", async () => {
+    const { beta, move } = await panel();
+    await click(host.querySelector(".new-thread-button"), "New chat");
+    move(beta);
+    expect(await send("first")).toBe(beta);
+  });
+
+  it("keeps a folder that was chosen by hand", async () => {
+    const { alpha, beta, move } = await panel();
+    await until(() => titled(".project h2", alpha), "the folder is listed");
+    await click(titled(".project h2", alpha), "the folder");
+    move(beta);
+    expect(await send("first")).toBe(alpha);
   });
 });
