@@ -67,6 +67,7 @@
   "patchAddedFileModified": "an canza fayil bayan ƙara shi",
   "patchDeletedFileRecreated": "an sake ƙirƙirar fayil bayan an goge shi",
   "patchUpdatedFileMissing": "fayil ɗin da aka sabunta ba ya kan faifai",
+  "stopTurn": "Tsaya",
   "send": "Aika",
   "editorContext": "Mahallin edita",
   "contextUnreadable": "Ba a iya karanta mahallin edita ba; saƙon zai tafi ba tare da shi ba.",

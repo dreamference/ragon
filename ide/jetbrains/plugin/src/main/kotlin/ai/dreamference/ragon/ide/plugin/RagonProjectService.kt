@@ -1,5 +1,7 @@
 package ai.dreamference.ragon.ide.plugin
 
+import ai.dreamference.ragon.ide.Json
+import ai.dreamference.ragon.ide.FAILED
 import ai.dreamference.ragon.ide.AppServerSession
 import ai.dreamference.ragon.ide.ApprovalText
 import ai.dreamference.ragon.ide.Messages as M
@@ -40,6 +42,7 @@ class RagonProjectService(private val project: Project) : Disposable {
         /** More text at the end of the conversation; must not wait for the UI thread. */
         fun logText(text: String)
         fun approvalsChanged(event: ApprovalEvent) {}
+        fun turnChanged() {}
     }
 
     private val observers = CopyOnWriteArrayList<Observer>()
@@ -80,8 +83,10 @@ class RagonProjectService(private val project: Project) : Disposable {
         onLog = ::log,
     ).also { c ->
         c.onMessage = { source, generation, message ->
-            currentIx4c()?.takeIf { it.session === source && it.generation == generation }
-                ?.approvals?.handleServerMessage(message)
+            currentIx4c()?.takeIf { it.session === source && it.generation == generation }?.let {
+                if (it.conversation.acceptTurnEvent(message)) observers.forEach { observer -> observer.turnChanged() }
+                it.approvals.handleServerMessage(message)
+            }
             show { message(message) }
         }
         c.addObserver(object : ProjectController.Observer {
@@ -157,6 +162,15 @@ class RagonProjectService(private val project: Project) : Disposable {
     fun submit(text: String, context: IdeContext?): Map<String, Any?>? {
         val ix4c = currentIx4c() ?: return refusal(M.text("notReady"))
         return ix4c.conversation.submit(text, context)
+    }
+
+    val runningTurnId: String? get() = currentIx4c()?.conversation?.runningTurnId
+
+    fun interruptTurn(turnId: String) {
+        currentIx4c()?.conversation?.interruptTurn(turnId)?.whenComplete { reply, error ->
+            val detail = (reply?.get(FAILED) as? String) ?: Json.asObject(reply?.get("error"))?.get("message") as? String
+            if (detail != null) log(detail) else if (error != null) log(M.text("noAnswer"))
+        }
     }
 
     val state: RagonState get() = controller.state

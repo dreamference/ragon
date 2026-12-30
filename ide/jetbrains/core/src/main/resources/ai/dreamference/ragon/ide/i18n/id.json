@@ -67,6 +67,7 @@
   "patchAddedFileModified": "berkas telah diubah sejak ditambahkan",
   "patchDeletedFileRecreated": "berkas dibuat ulang setelah dihapus",
   "patchUpdatedFileMissing": "berkas yang telah diperbarui tidak ditemukan di disk",
+  "stopTurn": "Hentikan",
   "send": "Kirim",
   "editorContext": "Konteks editor",
   "contextUnreadable": "Konteks editor tidak dapat dibaca; pesan dikirim tanpanya.",

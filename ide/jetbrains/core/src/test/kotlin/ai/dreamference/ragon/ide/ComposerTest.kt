@@ -8,7 +8,6 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
-import org.testng.annotations.Test as TestNg
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -73,23 +72,22 @@ class ComposerTest {
         assertEquals("second", text(second))
     }
 
-    @TestNg(expectedExceptions = [AssertionError::class], expectedExceptionsMessageRegExp = ".*bug #6473.*")
-    fun stopInterruptsOnlyTheRunningTurn() {
+    @Test fun stopInterruptsOnlyTheRunningTurn() {
         val s = open("composer")
         val conversation = Conversation(s, s.approvalGeneration!!)
+        assertNull(conversation.interruptTurn("turn-1"))
         assertNull(conversation.submit("first", null))
         awaitUntil("turn started") { seen("turn/started").isNotEmpty() }
 
-        // Expected failure, bug #6473: the running conversation has no Stop action.
-        val stop = assertNotNull(
-            conversation.javaClass.methods.singleOrNull { it.name == "interruptTurn" },
-            "the running conversation has no Stop action (bug #6473)",
-        )
-        val event = conversation.javaClass.getMethod("acceptTurnEvent", Map::class.java)
-        event.invoke(conversation, messages.single { it["method"] == "turn/started" })
-        stop.invoke(conversation, "turn-1")
-        awaitUntil("interrupt request") { seen("stand-in/interrupt").isNotEmpty() }
+        assertTrue(conversation.acceptTurnEvent(messages.single { it["method"] == "turn/started" }))
+        assertNull(conversation.interruptTurn("stale-turn"))
+        val reply = assertNotNull(conversation.interruptTurn("turn-1")).get(10, TimeUnit.SECONDS)
+        assertTrue(reply.containsKey("result"))
         assertEquals(mapOf("threadId" to "thread-1", "turnId" to "turn-1"), seen("stand-in/interrupt").single())
+
+        awaitUntil("turn completed") { seen("turn/completed").isNotEmpty() }
+        assertTrue(conversation.acceptTurnEvent(messages.single { it["method"] == "turn/completed" }))
+        assertNull(conversation.interruptTurn("turn-1"))
     }
 
     @Test fun aRefusedThreadSendsNoTurnAndTheRetryWorks() {

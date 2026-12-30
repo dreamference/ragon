@@ -67,6 +67,7 @@
   "patchAddedFileModified": "faili limebadilishwa tangu lilipoongezwa",
   "patchDeletedFileRecreated": "faili limeundwa upya baada ya kufutwa",
   "patchUpdatedFileMissing": "faili lililosasishwa halipo kwenye diski",
+  "stopTurn": "Simamisha",
   "send": "Tuma",
   "editorContext": "Muktadha wa kihariri",
   "contextUnreadable": "Muktadha wa kihariri haukuweza kusomwa; ujumbe unatumwa bila huo.",

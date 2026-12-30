@@ -67,6 +67,7 @@
   "patchAddedFileModified": "Datei wurde nach dem Hinzufügen geändert",
   "patchDeletedFileRecreated": "Datei wurde nach dem Löschen neu erstellt",
   "patchUpdatedFileMissing": "aktualisierte Datei fehlt auf dem Datenträger",
+  "stopTurn": "Anhalten",
   "send": "Senden",
   "editorContext": "Editor-Kontext",
   "contextUnreadable": "Der Editor-Kontext konnte nicht gelesen werden; die Nachricht geht ohne ihn raus.",

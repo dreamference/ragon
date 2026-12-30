@@ -58,6 +58,7 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     private val undo = JButton(M.text("undoTurn"))
     private val input = JBTextArea(3, 32).apply { lineWrap = true }
     private val send = JButton(M.text("send"))
+    private val stop = JButton(M.text("stopTurn"))
     /** The editor-context chip (spec §4.1): on by default; off sends the plain text and reads nothing from the editor. */
     private val contextSwitch = JBCheckBox(M.text("editorContext"), service.composer.enabled)
     private val chip = ContextChip.newLabel()
@@ -68,7 +69,7 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
         context.add(chip, BorderLayout.CENTER)
         add(context, BorderLayout.NORTH)
         add(JBScrollPane(input), BorderLayout.CENTER)
-        add(send, BorderLayout.EAST)
+        add(JPanel().apply { add(send); add(stop) }, BorderLayout.EAST)
     }
     private val approvalsPane = ApprovalsPane(JBScrollPane(log)) { JBScrollPane(it) }
 
@@ -95,6 +96,10 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
                     (result?.get(FAILED) as? String)?.let(service::log)
                 }
             }
+        }
+        stop.addActionListener {
+            val turnId = service.runningTurnId ?: return@addActionListener
+            ApplicationManager.getApplication().executeOnPooledThread { service.interruptTurn(turnId) }
         }
         contextSwitch.addActionListener {
             service.composer.enabled = contextSwitch.isSelected
@@ -135,6 +140,8 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     }
 
     override fun stateChanged(state: RagonState) = ui { render(service.state) }
+
+    override fun turnChanged() = ui { stop.isEnabled = service.runningTurnId != null }
 
     override fun logText(text: String) = ApplicationManager.getApplication().invokeLater { log.append(text) }
 
@@ -183,6 +190,7 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
         composer.isVisible = enabled
         if (!enabled) input.text = ""
         send.isEnabled = enabled
+        stop.isEnabled = service.runningTurnId != null
         refreshChip()
         renderApprovals()
         help.text = ""

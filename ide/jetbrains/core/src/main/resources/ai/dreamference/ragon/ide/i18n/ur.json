@@ -67,6 +67,7 @@
   "patchAddedFileModified": "فائل شامل کیے جانے کے بعد تبدیل ہوئی ہے",
   "patchDeletedFileRecreated": "فائل حذف ہونے کے بعد دوبارہ بنائی گئی ہے",
   "patchUpdatedFileMissing": "اپ ڈیٹ شدہ فائل ڈسک پر نہیں ملی",
+  "stopTurn": "روکیں",
   "send": "بھیجیں",
   "editorContext": "ایڈیٹر کا سیاق",
   "contextUnreadable": "ایڈیٹر کا سیاق پڑھا نہیں جا سکا؛ پیغام اس کے بغیر جائے گا۔",

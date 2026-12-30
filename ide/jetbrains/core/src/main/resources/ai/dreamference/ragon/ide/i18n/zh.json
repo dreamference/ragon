@@ -67,6 +67,7 @@
   "patchAddedFileModified": "文件在添加后已被修改",
   "patchDeletedFileRecreated": "文件在删除后已重新创建",
   "patchUpdatedFileMissing": "磁盘上找不到已更新的文件",
+  "stopTurn": "停止",
   "send": "发送",
   "editorContext": "编辑器上下文",
   "contextUnreadable": "无法读取编辑器上下文；消息将不带上下文发送。",

@@ -67,6 +67,7 @@
   "patchAddedFileModified": "যোগ করার পর ফাইলটি বদলানো হয়েছে",
   "patchDeletedFileRecreated": "মুছে ফেলার পর ফাইলটি আবার তৈরি করা হয়েছে",
   "patchUpdatedFileMissing": "আপডেট করা ফাইলটি ডিস্কে নেই",
+  "stopTurn": "থামান",
   "send": "পাঠান",
   "editorContext": "এডিটরের প্রসঙ্গ",
   "contextUnreadable": "এডিটরের প্রসঙ্গ পড়া যায়নি; বার্তাটি তা ছাড়াই যাবে।",

@@ -67,6 +67,7 @@
   "patchAddedFileModified": "عُدّل الملف بعد إضافته",
   "patchDeletedFileRecreated": "أُعيد إنشاء الملف بعد حذفه",
   "patchUpdatedFileMissing": "الملف المحدَّث مفقود من القرص",
+  "stopTurn": "إيقاف",
   "send": "إرسال",
   "editorContext": "سياق المحرر",
   "contextUnreadable": "تعذرت قراءة سياق المحرر؛ ستُرسل الرسالة من دونه.",
