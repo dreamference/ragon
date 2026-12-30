@@ -188,6 +188,29 @@ def test_a_box_that_does_not_answer_keeps_the_record_unless_it_is_gone(box, caps
     assert RemotePublicRecord.read() is None
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6305: a failed setup leaves no record to remove by")
+def test_remove_after_a_failed_setup_cleans_the_box(box, monkeypatch, capsys):
+    _remote()
+
+    def fails_on_the_box(argv, input_bytes=None, timeout=600):
+        done = box.run(argv, input_bytes, timeout)
+        if input_bytes is None or input_bytes[:2] == b"\x1f\x8b":
+            return done
+        return subprocess.CompletedProcess(argv, 1, "", "ufw: command failed")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(RemoteBox, "_run", staticmethod(fails_on_the_box))
+        assert RemotePublicSetup.setup(NAME, yes=True) == 1
+    assert box.scripts, "the box was changed"
+    assert RemotePublicRecord.read() is None, "no route was set up"
+    assert RemotePublicRecord.box_files(BOX, KEY, None) is None
+    assert RemotePublicSetup.remove(yes=True) == 0
+    assert RemotePublicRoute.remove_script() in box.scripts
+    capsys.readouterr()
+    assert RemotePublicSetup.remove(yes=True) == 0
+    assert "No public route is set up." in capsys.readouterr().out
+
+
 def test_remove_asks_first(box, monkeypatch):
     assert RemotePublicSetup.setup(NAME, box=BOX, yes=True) == 0
     monkeypatch.setattr("builtins.input", lambda prompt="": "n")
