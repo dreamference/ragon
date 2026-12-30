@@ -932,6 +932,28 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5617"]
+    fn record_write_failure_does_not_orphan_worktree() {
+        let fixture = Fixture::new("record-write");
+        // The real Git checkout and the session record would occupy the same path.
+        let repo = fixture.root.join(RECORD);
+        std::fs::rename(fixture.repo(), &repo).unwrap();
+        let worktrees_before = git_text(&repo, &["worktree", "list", "--porcelain"]).unwrap();
+        let branches_before = git_text(&repo, &["for-each-ref", "refs/heads/"]).unwrap();
+
+        assert!(create(&fixture.home(), &repo).is_err());
+
+        assert_eq!(
+            git_text(&repo, &["worktree", "list", "--porcelain"]).unwrap(),
+            worktrees_before,
+            "a failed registration left a Git worktree behind",
+        );
+        assert_eq!(git_text(&repo, &["for-each-ref", "refs/heads/"]).unwrap(), branches_before);
+        assert!(sessions(&fixture.home()).is_empty());
+        assert_eq!(std::fs::read_dir(fixture.home().join(DIR)).unwrap().count(), 0);
+    }
+
+    #[test]
     fn a_session_worktree_is_made_applied_and_discarded() {
         let fixture = Fixture::new("cycle");
         let (home, repo) = (fixture.home(), fixture.repo());
