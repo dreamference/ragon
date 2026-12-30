@@ -589,6 +589,21 @@ def test_a_broken_checkpoint_leaves_the_vllm_container_online(level, files, hub,
     assert "HF_HUB_OFFLINE=1" not in _vllm_command(monkeypatch)
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6019: an unrelated partial blob vetoes a complete pin")
+def test_complete_pinned_snapshot_ignores_unrelated_partial_blob(hub, monkeypatch):
+    repo, revision = _vllm_checkpoint()
+    first = "model-00001-of-00002.safetensors"
+    second = "model-00002-of-00002.safetensors"
+    files = _without("model.safetensors", files={first: "w", second: "w"})
+    folder = _cached(hub, repo, files, revision, ref=False)
+    (folder / "blobs" / "other-revision.incomplete").write_text("partial", encoding="utf-8")
+    assert "HF_HUB_OFFLINE=1" in _vllm_command(monkeypatch)
+    assert ModelDownloader.is_model_downloaded(VLLM_MODEL, revision)
+
+    (folder / "snapshots" / revision / second).unlink()
+    assert "HF_HUB_OFFLINE=1" not in _vllm_command(monkeypatch)
+
+
 def test_another_commit_or_a_half_blob_leaves_the_vllm_container_online(hub, monkeypatch):
     repo, revision = _vllm_checkpoint()
     folder = _cached(hub, repo, WHOLE, "another")
