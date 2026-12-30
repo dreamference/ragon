@@ -156,8 +156,10 @@ pub fn ensure_at(dirs: &RemoteDirs, hosts: &[&str], now: SystemTime) -> Result<(
     }
     let (key_pem, certificate_pem) = make_ca(hosts, now)?;
     write_private(&key, key_pem.as_bytes())?;
-    write_public(&certificate, certificate_pem.as_bytes())?;
-    Ok(())
+    // A key without its certificate would not issue: leave neither behind.
+    write_public(&certificate, certificate_pem.as_bytes()).inspect_err(|_| {
+        let _ = fs::remove_file(&key);
+    })
 }
 
 /// A new CA's key and certificate (PEM), constrained to `hosts`.
@@ -584,8 +586,19 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CaError> {
     file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|e| io_error("write", path, e))
 }
 
+/// Writes a certificate whole or not at all: synced beside its place, then renamed into it.
 fn write_public(path: &Path, bytes: &[u8]) -> Result<(), CaError> {
-    fs::write(path, bytes).map_err(|e| io_error("write", path, e))
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(".tmp");
+    let staging = PathBuf::from(staging);
+    let written = fs::File::create(&staging)
+        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
+        .map_err(|e| io_error("write", path, e))
+        .and_then(|()| replace(&staging, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    written
 }
 
 #[cfg(test)]

@@ -643,7 +643,6 @@ fn an_interrupted_rotation_never_leaves_a_key_without_its_certificate() {
 }
 
 #[test]
-#[ignore = "bug #6177: a failed first setup strands ca.key"]
 fn empty_ca_certificate_is_not_left_behind_or_recovers_on_setup() {
     let scratch = Scratch::new();
     let (certificate, key) = (ca_certificate(&scratch.dirs), ca_key(&scratch.dirs));
