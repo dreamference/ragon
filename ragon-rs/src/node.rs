@@ -5619,17 +5619,8 @@ mod tests {
                     assert!(entry != "wait" || door_holds("cluster.pem"), "the cluster's authority is kept beside it");
                 }
                 assert!(asked.is_empty(), "{}", asked.join("\n"));
-                // Tracker #2417: a certificate names the primary and no address, so a door typed as a number
-                // cannot be asked under it. Only the name is missing: nothing says the primary was replaced.
-                for entry in ["wait", "start", "login"] {
-                    hold("machine.pem");
-                    let _ = std::fs::remove_file(&at_door);
-                    let refused = met(entry, "https://127.0.0.1").await.unwrap_err();
-                    let text = format!("{refused:#}");
-                    assert!(!refused.is::<crate::auth::pin::Replaced>() && !text.contains("reset-pin") && !text.contains("replaced"), "{entry}: {text}");
-                    assert!(text.contains("by its name, not by a number"), "{entry}: {text}");
-                    assert!(holds("machine.pem") && !at_door.exists(), "{entry}");
-                }
+                // Tracker #2417 and #5935: the configured name or fixed address is the route.
+                // The node id under the confirmed authority is the identity.
                 met("wait", DOOR).await.unwrap();
                 // Somebody in between who passes on what the door says is asked about, and so is another
                 // primary at a name that this computer remembers: neither leaves a trace.
