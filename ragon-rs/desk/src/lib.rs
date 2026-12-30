@@ -213,6 +213,14 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5706: desk check help enters initialization"]
+    fn check_help_does_not_initialize_desk() {
+        for flag in ["--help", "-h"] {
+            assert_eq!(run(&["check".into(), flag.into()], None), 0, "{flag} should work without a desk home");
+        }
+    }
+
+    #[test]
     fn first_use_at_airgapped_on_names_the_bundle_command_and_never_touches_the_network() {
         let home = tempfile::tempdir().unwrap();
         let env = env::testing::env_without_network(home.path(), true);
