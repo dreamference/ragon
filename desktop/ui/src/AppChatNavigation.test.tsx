@@ -293,6 +293,44 @@ describe("chat actions (#3621)", () => {
     expect(server.of("turn/start")[0].params).toMatchObject({ threadId: "secret-1", input: [{ type: "text", text: "do not keep this" }] });
   }, 20_000);
 
+  it.fails("reuses Work project membership while an answer streams (bug #5781)", async () => {
+    const projects = Array.from({ length: 24 }, (_, position) => ({
+      id: `project-${position}`, name: `Group ${position}`, position, metadata: {}, roots: [{ path: FOLDER }],
+    }));
+    let reads = 0;
+    const quiet = question(21, { cwd: FOLDER });
+    Object.defineProperty(quiet, "projectId", {
+      enumerable: true,
+      get: () => { reads += 1; return "project-0"; },
+    });
+    const running = question(20, { cwd: FOLDER, projectId: "project-1", turns: [{
+      id: "turn", status: "inProgress", items: [{ type: "agentMessage", id: "reply", text: "Streaming" }],
+    }] });
+    const server = await start({ work: true, answers: {
+      "project/list": { data: projects },
+      "thread/list": { data: [running, quiet], nextCursor: null },
+    } });
+    server.threads.t20 = running;
+    await vi.waitFor(() => expect(host.querySelectorAll(".sidebar .server-project")).toHaveLength(projects.length));
+    const projectRows = (name: string) => host.querySelector(`button[aria-label="Project ${name}"]`)?.closest(".server-project");
+    expect(projectRows("Group 0")?.querySelector('[data-thread-id="t21"]')).toBeTruthy();
+    await open("t20");
+    await vi.waitFor(() => expect(host.querySelector(".item.agent")?.textContent).toContain("Streaming"));
+    const notify = async (method: string, params: Record<string, unknown>) => {
+      await act(async () => window.dispatchEvent(new MessageEvent("message", {
+        data: { channel: "work://message", payload: { method, params } },
+      })));
+    };
+    reads = 0;
+    await notify("item/agentMessage/delta", { threadId: "t20", turnId: "turn", itemId: "reply", delta: " reply" });
+    expect(host.querySelector(".item.agent")?.textContent).toContain("Streaming reply");
+    // The folder-only filter may inspect this row once; named projects must reuse their membership.
+    expect(reads).toBeLessThanOrEqual(2);
+    await notify("thread/project/updated", { threadId: "t21", projectId: "project-1" });
+    expect(projectRows("Group 0")?.querySelector('[data-thread-id="t21"]')).toBeNull();
+    expect(projectRows("Group 1")?.querySelector('[data-thread-id="t21"]')).toBeTruthy();
+  }, 20_000);
+
   it("starts Ctrl+Alt+O's chat in the home folder and no project, from a project's new chat (bug #3845)", async () => {
     const project = { id: "project-1", name: "Retry", position: 0, metadata: {}, sources: [{ type: "localDirectory", path: FOLDER }], roots: [{ path: FOLDER }] };
     const server = await start({ work: true, answers: { "project/list": { data: [project] }, ...answersFor(question(20, { cwd: HOME })) } });
