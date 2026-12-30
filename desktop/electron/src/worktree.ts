@@ -104,12 +104,29 @@ export async function copyInto(sourceRoot: string, checkout: string, files: stri
   return copied;
 }
 
+/** Refuse when a path's index entry is preserved by neither the base nor the prepared work tree. */
+async function checkStagedVersions(checkout: string, head: string, tree: string): Promise<void> {
+  const changedPaths = async (against: string) => {
+    const bytes = await gitPatch(checkout, ["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", against, "--"]);
+    // Keep path bytes distinct even for names outside UTF-8.
+    return bytes.toString("latin1").split("\0").filter(Boolean);
+  };
+  const staged = await changedPaths(head);
+  if (!staged.length) return;
+  const missing = new Set(await changedPaths(tree));
+  const lost = staged.filter((name) => missing.has(name));
+  if (lost.length) {
+    const names = lost.slice(0, 3).map((name) => JSON.stringify(Buffer.from(name, "latin1").toString())).join(", ");
+    throw new GitError(`Commit the staged changes before handing off. Only the index has the staged version of ${names}${lost.length > 3 ? " and more files" : ""}.`);
+  }
+}
+
 /**
  * A commit of everything in `checkout` that git does not ignore (tracked changes and untracked
  * files), on top of its HEAD, kept under refs/ragon/snapshots/<name>; HEAD, the index and the
  * work tree are left as they were. Null when there is nothing beyond HEAD.
  */
-export async function snapshot(checkout: string, name: string, preserveExisting = false): Promise<string | null> {
+export async function snapshot(checkout: string, name: string, preserveExisting = false, checkTree?: typeof checkStagedVersions): Promise<string | null> {
   const head = (await git(checkout, ["rev-parse", "HEAD"])).trim();
   const gitDir = (await git(checkout, ["rev-parse", "--absolute-git-dir"])).trim();
   const index = path.join(gitDir, `ragon-snapshot-${process.pid}-${Date.now()}.index`);
@@ -118,6 +135,7 @@ export async function snapshot(checkout: string, name: string, preserveExisting 
     await gitWith(checkout, env, ["read-tree", "HEAD"]);
     await gitWith(checkout, env, ["add", "-A"]);
     const tree = (await gitWith(checkout, env, ["write-tree"])).trim();
+    await checkTree?.(checkout, head, tree);
     const headTree = (await git(checkout, ["rev-parse", "HEAD^{tree}"])).trim();
     if (tree === headTree) return null;
     const commit = (await git(checkout, ["commit-tree", tree, "-p", head, "-m", `Ragon snapshot of ${checkout}`])).trim();
@@ -562,7 +580,7 @@ export async function handOff(direction: "toLocal" | "toWorktree", worktree: str
       ? "the local checkout has uncommitted changes: commit or stash them first"
       : "the worktree has uncommitted changes of its own");
   }
-  const saved = await snapshot(from, `${threadId}-${direction}-${Date.now()}`);
+  const saved = await snapshot(from, `${threadId}-${direction}-${Date.now()}`, false, checkStagedVersions);
   const fromHead = (await git(from, ["rev-parse", "HEAD"])).trim();
   const toHead = (await git(to, ["rev-parse", "HEAD"])).trim();
   const branch = await branchOf(from);
