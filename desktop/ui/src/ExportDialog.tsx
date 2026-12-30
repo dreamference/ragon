@@ -62,6 +62,12 @@ export function ExportDialog(props: { client: RpcClient; thread: Thread; title: 
       .catch((error) => { setTurns(null); setFailed(error instanceof Error ? error.message : String(error)); notice(error); });
   }, [client, thread.id, notice, attempt]);
 
+  const retry = () => {
+    first.current?.focus(); // "Try again" goes away now, and the focus must stay in the dialog
+    setFailed(null);
+    setAttempt((count) => count + 1);
+  };
+
   const source: ExportSource | null = turns ? { title: props.title, cwd: thread.cwd, home: props.home, turns } : null;
   const text = useMemo(() => (source ? (options.format === "html" ? threadHtml(source, options) : threadMarkdown(source, options)) : ""), [source, options]);
   const set = (change: Partial<ExportOptions>) => {
@@ -112,7 +118,7 @@ export function ExportDialog(props: { client: RpcClient; thread: Thread; title: 
         </div>
         {failed === null ? <pre className="export-preview" aria-label="What will be saved">{turns === null ? "Reading the chat…" : text}</pre> : (
           <p className="dialog-note warning" role="alert">
-            The chat could not be read: {failed} <button onClick={() => { setFailed(null); setAttempt((count) => count + 1); }}>Try again</button>
+            The chat could not be read: {failed} <button onClick={retry}>Try again</button>
           </p>
         )}
         <div className="buttons">

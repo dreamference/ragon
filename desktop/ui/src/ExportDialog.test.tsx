@@ -119,6 +119,19 @@ describe("ExportDialog", () => {
     expect(button("Save…").disabled).toBe(false);
   });
 
+  it("keeps the keyboard in the dialog while a retry is pending (#6431, #5800)", async () => {
+    let attempts = 0;
+    await mount(() => (attempts++ === 0 ? Promise.reject(new Error("no answer")) : new Promise(() => {})));
+    const retry = button("Try again");
+    retry.focus();
+    expect(document.activeElement).toBe(retry);
+    await act(async () => retry.click());
+    expect(preview()).toBe("Reading the chat…");
+    expect(document.activeElement).toBe(button("Close"));
+    act(() => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("renders the default options and switches the format", async () => {
     await mount();
     const boxes = [...host.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
