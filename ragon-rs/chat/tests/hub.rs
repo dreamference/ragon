@@ -3290,7 +3290,6 @@ async fn a_limit_interrupt_that_failed_is_sent_again() {
 
 /// The card stays on the screen across a restart; a reply to it then is not a new task for the model.
 #[tokio::test]
-#[ignore = "bug #6038"]
 async fn a_reply_to_a_card_from_before_the_restart_is_not_a_prompt() {
     let room = "matrix:!r:x";
     let mut before = rig("card-restart", default_script(), false, |_| {});

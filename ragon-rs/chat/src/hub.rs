@@ -1099,6 +1099,10 @@ pub struct Hub {
     /// The chats where a question closed without an answer from there: one may be on its way, and the
     /// next question has to be named until somebody answers there.
     late: HashSet<String>,
+    /// Chats whose card was open when an earlier bridge ended, until their next message; and what
+    /// `open-cards.json` holds: those and the chats with a card open now.
+    expired_cards: HashSet<String>,
+    saved_cards: HashSet<String>,
     /// The text and the choices of each open question, to ask it again.
     cards: HashMap<String, (String, Vec<String>)>,
     /// The order approvals were asked in, for a typed "yes" (the newest open one).
@@ -1319,6 +1323,25 @@ fn most(mut over: usize, fits: impl Fn(usize) -> bool) -> usize {
     under
 }
 
+/// The chats a card was open in, in the bridge's folder.
+const OPEN_CARDS: &str = "open-cards.json";
+
+fn saved_cards(dir: &std::path::Path) -> HashSet<String> {
+    std::fs::read_to_string(dir.join(OPEN_CARDS)).ok().and_then(|listed| serde_json::from_str(&listed).ok()).unwrap_or_default()
+}
+
+/// Whether a whole message reads as the reply to a card: yes, no or a choice's number, alone or
+/// with the code shown under the card. Such a reply names no task of its own.
+fn card_reply(text: &str) -> bool {
+    let words: Vec<&str> = text.trim_end_matches(['.', '!', '。', '！']).split_whitespace().collect();
+    let choice = |word: &str| text_choice(word, 9).or_else(|| text_choice(word, 2)).is_some() || matches!(word, "是" | "否");
+    match words.as_slice() {
+        [word] => choice(word),
+        [word, code] => choice(word) && (code.len() == 4 || code.len() >= 8) && code.bytes().all(|b| b.is_ascii_hexdigit()),
+        _ => false,
+    }
+}
+
 fn thread_name(text: &str) -> String {
     let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim();
     cut(line, 60)
@@ -1329,6 +1352,7 @@ impl Hub {
     pub fn new(config: HubConfig, agent: AgentHandle, airgap: Box<dyn Fn() -> bool + Send>) -> Hub {
         let threads = Threads::load(&config.dir);
         let airgapped = airgap();
+        let cards = saved_cards(&config.dir);
         let message_log = Arc::new(crate::msglog::Log::open(&config.dir));
         let mut hub = Hub {
             config,
@@ -1356,7 +1380,10 @@ impl Hub {
             silence_clock: Box::new(now_ms),
             approvals: HashMap::new(),
             by_name: HashSet::new(),
-            late: HashSet::new(),
+            // A plain answer may be meant for a card from before the restart: the next card asks for its code.
+            late: cards.clone(),
+            expired_cards: cards.clone(),
+            saved_cards: cards,
             cards: HashMap::new(),
             next_approval: 0,
             uploaded: HashMap::new(),
@@ -1832,6 +1859,13 @@ impl Hub {
         {
             self.send(Outbound::RepoTypedRefusal { chat, repo });
             return;
+        }
+        if self.expired_cards.remove(&chat) {
+            self.save_cards();
+            if card_reply(trimmed) {
+                self.notice(&chat, "That question expired when the bridge restarted, so your reply answered nothing. Ask again.");
+                return;
+            }
         }
         if self.answer_by_text(&chat, &text) {
             return;
@@ -4104,8 +4138,22 @@ impl Hub {
         }
         self.by_name.extend(others);
         self.cards.insert(id.clone(), (text.clone(), options.clone()));
+        self.expired_cards.remove(&pending.chat);
         self.approvals.insert(id.clone(), pending);
+        self.save_cards();
         self.send(Outbound::Approval { chat: to, id, text, options });
+    }
+
+    /// Writes down which chats show a card that takes a typed reply, when that changed.
+    fn save_cards(&mut self) {
+        let typed = |p: &&Pending| p.group.is_none() && !matches!(p.local, Some(Local::LaunchPair { .. }));
+        let chats: HashSet<String> = self.expired_cards.iter().cloned().chain(self.approvals.values().filter(typed).map(|p| p.chat.clone())).collect();
+        if chats != self.saved_cards {
+            let listed = serde_json::to_string(&chats).unwrap_or_default();
+            if crate::store::write_private(&self.config.dir.join(OPEN_CARDS), &listed).is_ok() {
+                self.saved_cards = chats;
+            }
+        }
     }
 
     /// Somebody answered a question here, so they are up to date: with one question left, a plain
@@ -4850,6 +4898,7 @@ impl Hub {
     }
 
     pub fn on_tick(&mut self) {
+        self.save_cards();
         let now = Instant::now();
         let at = (self.clock)();
         self.retention.tick(&self.config.dir, at);
