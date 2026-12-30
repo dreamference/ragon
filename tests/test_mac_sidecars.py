@@ -21,6 +21,7 @@ from dreamference.chat.mac_sidecars import (
     PlatformCaps,
 )
 from dreamference.chat.searxng_macos import LayoutError
+from dreamference.chat.searxng_settings import MANAGED_MARKER, SETTINGS_VERSION, SearxngSettings
 from tests.test_searxng_macos import FakeLaunchctl, make_bundle
 
 RUNNING_TEXT = "ai.dreamference.x = {\n\tstate = running\n\tpid = 412\n\tlast exit code = 0\n}\n"
@@ -323,6 +324,34 @@ def test_oversized_valid_config_is_refused_before_install(tmp_path, monkeypatch,
     assert run.calls == []
     assert not ld.exists()
     assert path.read_bytes() == oversized
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6148: existing Mac search settings are never upgraded")
+def test_prepare_search_upgrades_older_generated_settings_keeping_secret_and_preserves_custom_file(
+    tmp_path,
+):
+    path = tmp_path / "settings.yml"
+    previous_version = SETTINGS_VERSION - 1
+    generated = SearxngSettings.render("fixture-secret").replace(
+        f"{MANAGED_MARKER}{SETTINGS_VERSION}", f"{MANAGED_MARKER}{previous_version}", 1
+    )
+    assert SearxngSettings.version_of(generated) == previous_version
+    path.write_text(generated, encoding="utf-8")
+    path.chmod(0o600)
+
+    mac_sidecars._prepare_search(tmp_path)
+
+    updated = path.read_text(encoding="utf-8")
+    assert SearxngSettings.version_of(updated) == SETTINGS_VERSION
+    assert SearxngSettings.secret_key_of(updated) == "fixture-secret"
+    assert path.stat().st_mode & 0o777 == 0o644
+
+    custom = b"use_default_settings: true\n"
+    path.write_bytes(custom)
+    path.chmod(0o600)
+    mac_sidecars._prepare_search(tmp_path)
+    assert path.read_bytes() == custom
+    assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_search_settings_created_during_initialization_are_preserved(tmp_path, monkeypatch):
