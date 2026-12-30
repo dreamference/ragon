@@ -802,7 +802,7 @@ fn a_store_with_full_stdout_waits_for_ready_before_doing_disk_work() {
     );
     send(&mut peer, 1..2).unwrap();
 
-    // Keep the full pipe across a one-second batch period and check the filesystem throughout.
+    // Keep the full pipe across a batch period and check the socket and filesystem throughout.
     let held_until = Instant::now() + WATCHDOG_MAX;
     until(WAIT, "ready to remain held across a batch period", || {
         assert!(
@@ -821,6 +821,15 @@ fn a_store_with_full_stdout_waits_for_ready_before_doing_disk_work() {
         assert!(
             !dir.join("counters.json").exists(),
             "counters saved before ready could be written"
+        );
+        // A Unix stream charges the sender for the frame until the receiver consumes it.
+        let mut queued: libc::c_int = 0;
+        if unsafe { libc::ioctl(peer.as_raw_fd(), libc::TIOCOUTQ, &mut queued) } == -1 {
+            panic!("inspect peer send queue: {}", io::Error::last_os_error());
+        }
+        assert!(
+            queued > 0,
+            "peer frame consumed before ready could be written"
         );
         (Instant::now() >= held_until).then_some(())
     });
