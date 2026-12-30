@@ -1165,6 +1165,11 @@ pub fn execute(
             let why = $why;
             r.reverted = changes.iter().map(|c| c.path.clone()).collect();
             r.files.clear();
+            r.diff.clear();
+            r.changed_lines = 0;
+            r.diff_truncated = false;
+            r.acceptance = None;
+            r.gates.clear();
             let note = format!(
                 "the worktree is not as the task found it: {why}; no change was taken over"
             );
