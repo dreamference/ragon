@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, test } from "vitest";
 
 import { BUNDLE_NAME, bundleName, bundleServer, entryPath, fetchingCommand, installBundle, listBundles, readArchive, readBundle, removeBundle, settingValues, substitute, ENTRY_LIMIT } from "./mcpb";
 import { makeZip, manifestText, type FixtureEntry } from "./test-zip";
@@ -183,6 +183,32 @@ describe("installBundle, listBundles, removeBundle", () => {
     expect((await readBundle(file, codexHome, places)).summary.installed).toBe(true);
     await installBundle(file, codexHome, places, { ...options, replace: true });
     expect(fs.existsSync(path.join(codexHome, "mcpb", "notes-search", "left.txt"))).toBe(false);
+    expect(fs.readdirSync(path.join(codexHome, "mcpb"))).toEqual(["notes-search"]);
+  });
+  test.fails("bug #5826: a failed replacement keeps the working bundle", async () => {
+    const options = { expected: "notes-search", values: { root: "/n" }, replace: false, platform: "linux" as const };
+    const installed = await installBundle(bundle(good()), codexHome, places, options);
+    const config = path.join(codexHome, "config.toml");
+    const configured = `[mcp_servers.notes-search]\nargs = [${JSON.stringify(installed.server.args[0])}]\n`;
+    fs.writeFileSync(config, configured);
+
+    const replacement = bundle([
+      { name: "manifest.json", data: manifestText({
+        server: { type: "node", entry_point: "server/new.js", mcp_config: { command: "node", args: ["${__dirname}/server/new.js"] } },
+      }) },
+      { name: "server/new.js", data: "// replacement server\n" },
+    ], undefined, "replacement.mcpb");
+    const staging = path.join(codexHome, "config.toml.tmp");
+    fs.mkdirSync(staging);
+    const failing = {
+      ...options,
+      replace: true,
+      saveConfig: () => fs.promises.writeFile(staging, "[mcp_servers.notes-search]\nargs = []\n"),
+    };
+    await expect(installBundle(replacement, codexHome, places, failing)).rejects.toThrow();
+
+    expect(fs.readFileSync(config, "utf8")).toBe(configured);
+    expect(fs.readFileSync(installed.server.args[0]!, "utf8")).toBe("console.log('hi')\n");
     expect(fs.readdirSync(path.join(codexHome, "mcpb"))).toEqual(["notes-search"]);
   });
   it("leaves nothing behind when an entry fails its checksum", async () => {
