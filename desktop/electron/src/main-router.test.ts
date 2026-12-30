@@ -1110,7 +1110,16 @@ const cases = {
       expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(path.join(home, binName("code")), [home], expect.objectContaining({ cwd: home }));
     })];
   },
-  "open/folder": ({ home }) => [{ dir: home }, value(null, () => expect(desktop.openPath).toHaveBeenCalledExactlyOnceWith(home))],
+  "open/folder": ({ home }) => {
+    if (process.platform === "darwin") {
+      desktop.execFile.mockImplementationOnce((file: string, _args, _options, reply: ExecCallback) => {
+        expect(file).toBe("/usr/bin/osascript");
+        setImmediate(() => reply(null, "false\n", ""));
+        return fakeChild().child;
+      });
+    }
+    return [{ dir: home }, value(null, () => expect(desktop.openPath).toHaveBeenCalledExactlyOnceWith(home))];
+  },
   "open/reveal": ({ file }) => [{ path: file }, value(null, () => expect(desktop.reveal).toHaveBeenCalledWith(file))],
   "editors/list": ({ home }) => [{}, value(expect.arrayContaining([expect.objectContaining({ id: "code", command: path.join(home, binName("code")) })]))],
   "editor/open": (f) => {

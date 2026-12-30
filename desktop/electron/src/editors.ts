@@ -3,10 +3,10 @@
 // that opens a file at a line in each. The page names an editor by id and a file inside a
 // repository; the command and its arguments are this table's, never the page's. No Electron here.
 
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { runProgram } from "../../shared/server";
 import { programIn, programOnPath } from "./platform";
 
 export interface EditorKind {
@@ -137,7 +137,7 @@ export const DOCUMENT_TYPES: ReadonlySet<string> = new Set([
 function isMacPackage(target: string, real: string): Promise<boolean> {
   const script = 'ObjC.import("AppKit"); function run(paths) { return paths.some(path => $.NSWorkspace.sharedWorkspace.isFilePackageAtPath(path)); }';
   return new Promise((resolve) => {
-    execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", script, "--", target, real], { timeout: 3_000 }, (error, stdout) => {
+    runProgram("/usr/bin/osascript", ["-l", "JavaScript", "-e", script, "--", target, real], { timeout: 3_000, maxBuffer: 1024 }, (error, stdout) => {
       // If the classifier is unavailable, reveal the folder without asking the system to open it.
       resolve(error !== null || stdout.trim() !== "false");
     });
