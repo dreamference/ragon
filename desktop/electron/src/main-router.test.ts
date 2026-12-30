@@ -810,9 +810,22 @@ const cases = {
   "night/archive": () => [{ query: "fixture" }, value({ tasks: [], reports: [] })],
   "night/run": ({ home }) => {
     const admin = fixtureProgram(home, "RAGON_ADMIN");
-    spawnFixture();
+    const { child } = fakeChild();
+    desktop.spawn.mockImplementationOnce((_file, _args, options: { env: { RAGON_NIGHT_STARTUP_RESULT: string } }) => {
+      const result = options.env.RAGON_NIGHT_STARTUP_RESULT;
+      setImmediate(() => {
+        child.emit("spawn");
+        fs.writeFileSync(result + ".tmp", "accepted");
+        fs.renameSync(result + ".tmp", result);
+        child.emit("exit", 0);
+      });
+      return child;
+    });
     return [{}, value(null, () => {
-      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(admin, ["night", "run"], { detached: true, stdio: "ignore" });
+      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(admin, ["night", "run"], {
+        detached: true, stdio: "ignore",
+        env: expect.objectContaining({ RAGON_NIGHT_STARTUP_RESULT: expect.any(String) }),
+      });
     })];
   },
   "automations/request": async (f) => {
@@ -1097,7 +1110,16 @@ const cases = {
       expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(path.join(home, binName("code")), [home], expect.objectContaining({ cwd: home }));
     })];
   },
-  "open/folder": ({ home }) => [{ dir: home }, value(null, () => expect(desktop.openPath).toHaveBeenCalledExactlyOnceWith(home))],
+  "open/folder": ({ home }) => {
+    if (process.platform === "darwin") {
+      desktop.execFile.mockImplementationOnce((file: string, _args, _options, reply: ExecCallback) => {
+        expect(file).toBe("/usr/bin/osascript");
+        setImmediate(() => reply(null, "false\n", ""));
+        return fakeChild().child;
+      });
+    }
+    return [{ dir: home }, value(null, () => expect(desktop.openPath).toHaveBeenCalledExactlyOnceWith(home))];
+  },
   "open/reveal": ({ file }) => [{ path: file }, value(null, () => expect(desktop.reveal).toHaveBeenCalledWith(file))],
   "editors/list": ({ home }) => [{}, value(expect.arrayContaining([expect.objectContaining({ id: "code", command: path.join(home, binName("code")) })]))],
   "editor/open": (f) => {
@@ -1307,6 +1329,24 @@ it.each(Object.entries(cases))("routes %s", async (type, scenario) => {
   } else {
     await expect(result).resolves.toEqual(outcome.value);
     outcome.check?.();
+  }
+});
+
+it("reports an unconfirmed Night Shift start within 30 seconds (bug #5634)", async () => {
+  const f = fixture();
+  fixtureProgram(f.home, "RAGON_ADMIN");
+  const { child } = fakeChild();
+  desktop.spawn.mockReturnValueOnce(child);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const result = f.handle({ type: "night/run" }, f.own).catch((error: Error) => error.message);
+  try {
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await Promise.race([result, Promise.resolve("still waiting")])).toBe(
+      "Night Shift did not confirm startup within 30 seconds. It may still be waiting for the model to become idle.",
+    );
+  } finally {
+    child.emit("exit", 0);
+    await result;
   }
 });
 

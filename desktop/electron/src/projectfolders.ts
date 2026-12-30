@@ -22,12 +22,14 @@ export class Refusal extends Error {
   }
 }
 
-/** The folder name a name makes: lower case, letters and digits of any script, runs of anything else one `-` (as `safe_name` in Rust). */
-export function safeFolderName(name: string): string | null {
+const PROJECT_CHAR = /[\p{L}\p{N}_]/u;
+const LEGACY_WEB_CHAR = /[\p{Alphabetic}\p{N}_]/u;
+
+function folderSlug(lower: string, kept: RegExp): string | null {
   let out = "";
   let gap = false;
-  for (const char of name.toLowerCase()) {
-    if (/[\p{L}\p{N}_]/u.test(char)) {
+  for (const char of lower) {
+    if (kept.test(char)) {
       if (gap && out) out += "-";
       gap = false;
       out += char;
@@ -38,6 +40,16 @@ export function safeFolderName(name: string): string | null {
   out = Array.from(out).slice(0, MAX_NAME).join("").replace(/^[-_]+|[-_]+$/g, "");
   if (!out) return null;
   return RESERVED.has(out) ? `${out}-project` : out;
+}
+
+/** Existing account directory spelling. */
+export function safeFolderName(name: string): string | null {
+  return folderSlug(name.toLowerCase(), PROJECT_CHAR);
+}
+
+/** Project names follow Web: NFC first, then lowercase each Unicode scalar independently. */
+function scalarLower(name: string): string {
+  return Array.from(name, (char) => char.toLowerCase()).join("");
 }
 
 /** The account segment: the served account's user name made safe (`web/served-account.json` in `ragon`'s home), else `local`. */
@@ -64,17 +76,32 @@ async function realDir(place: string): Promise<string | null> {
 
 /** Makes the project's folder and answers its path; a name the account already has is refused. */
 export async function createFolder(codexHome: string, account: string, name: string): Promise<string> {
-  const folder = safeFolderName(name);
+  const normalized = name.normalize("NFC");
+  const folder = folderSlug(scalarLower(normalized), PROJECT_CHAR);
   if (!folder || name.length > 200) throw new Refusal("no-name", "Give the project a name with at least one letter or digit.");
   const dir = accountDir(codexHome, account);
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   const real = await realDir(dir);
   if (!real) throw new Refusal("not-own", "Files go into a project Ragon made for you, and that is not one.");
   const place = path.join(real, folder);
+  const taken = () => new Refusal("taken", `You already have a project called ${name.trim()}.`);
+  const legacy = new Set([name, normalized, name.normalize("NFD")].flatMap((spelling) => [
+    safeFolderName(spelling),
+    folderSlug(scalarLower(spelling), LEGACY_WEB_CHAR),
+  ]));
+  legacy.delete(folder);
+  for (const alias of legacy) {
+    if (alias === null) continue;
+    const exists = await fs.lstat(path.join(real, alias)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (exists) throw taken();
+  }
   try {
     await fs.mkdir(place);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Refusal("taken", `You already have a project called ${name.trim()}.`);
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw taken();
     throw error;
   }
   return place;
