@@ -461,3 +461,25 @@ def test_a_fleet_import_that_fails_after_its_checks_is_put_back(
     assert restored["ok"] is False
     assert wrote and wrote[0] != before  # something had been written when it failed
     assert on_disk() == before
+
+
+def test_putting_a_saved_file_back_on_a_full_disk_does_not_cut_it_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = tmp_path / "config.toml"
+    saved.write_bytes(b"before")
+    put_back = AdminClusterIndexActions._save_files([saved])
+    saved.write_bytes(b"imported")
+
+    def full(source: Path, target: Path) -> Path:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path, "replace", full)
+    with pytest.raises(OSError):
+        put_back()
+    assert saved.read_bytes() == b"imported"
+    assert list(tmp_path.iterdir()) == [saved]
+    monkeypatch.undo()
+    put_back()
+    assert saved.read_bytes() == b"before"
+

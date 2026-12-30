@@ -1021,9 +1021,24 @@ class AdminClusterIndexActions:
                 if data is None:
                     path.unlink(missing_ok=True)
                 elif not path.is_file() or path.read_bytes() != data:
-                    path.write_bytes(data)
+                    cls._replace_bytes(path, data)
 
         return put_back
+
+    @staticmethod
+    def _replace_bytes(path: Path, data: bytes) -> None:
+        """Writes beside the file and renames over it, so a full disk cannot leave it cut short."""
+        target = path.resolve()
+        fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
+        staged = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+            if target.is_file():
+                shutil.copymode(target, staged)
+            staged.replace(target)
+        finally:
+            staged.unlink(missing_ok=True)
 
     @classmethod
     def _save_nodes(cls) -> Callable[[], None]:
