@@ -522,7 +522,6 @@ def test_renewal_copies_a_new_leaf_for_the_listener_and_sends_nothing_to_the_box
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6301: renew compares only the certificate")
 def test_renew_repairs_a_certificate_left_without_its_key(world, monkeypatch):
     assert RemoteHooks.on() == 0
     key = RemoteSettings.folder() / "hooks_key.pem"

@@ -1253,6 +1253,24 @@ class RemoteHooks:
             name, account_id=HOOKS_ACCOUNT_ID
         ):
             return False
-        current = RemotePublicCertificate.fingerprint(RemotePublicCertificate.files(name)[0])
-        held = RemotePublicCertificate.fingerprint(Path(RemoteSettings.path(CERT_FILE)))
-        return current == held or cls.write_node_files(name)
+        return cls._node_files_current(name) or cls.write_node_files(name)
+
+    @classmethod
+    def _node_files_current(cls, name: str) -> bool:
+        """Whether the listener's certificate and key are both the ones lego holds.
+
+        The node's key must also be private: one that others can read counts as different, so it
+        is written anew with mode 0600.
+        """
+        certificate, key = RemotePublicCertificate.files(name)
+        try:
+            return all(
+                cls._read_file(source, limit)
+                == cls._read_file(RemoteSettings.path(copy), limit, private=private)
+                for source, copy, limit, private in (
+                    (certificate, CERT_FILE, 256 * 1024, False),
+                    (key, KEY_FILE, 64 * 1024, True),
+                )
+            )
+        except (OSError, UnicodeError):
+            return False
