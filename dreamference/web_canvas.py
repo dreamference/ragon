@@ -245,7 +245,9 @@ CANVAS_HTML = """<!DOCTYPE html>
   </main>
 
   <script>
-    mermaid.initialize({ startOnLoad: true, theme: 'dark' });
+    if (typeof mermaid !== 'undefined') {
+      mermaid.initialize({ startOnLoad: true, theme: 'dark' });
+    }
 
     async function fetchStatus() {
       try {

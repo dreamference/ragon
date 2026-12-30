@@ -37,7 +37,6 @@ def test_the_index_is_the_canvas_page():
         assert body.decode("utf-8") == web_canvas.CANVAS_HTML
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6242: missing Mermaid prevents status polling")
 def test_status_polling_does_not_depend_on_mermaid():
     node = shutil.which("node")
     if node is None:
