@@ -175,6 +175,7 @@
 /tests/ask_conformance_stage_a.py                @dreamference/quality
 /scripts/ask_conformance_admin.py              @dreamference/quality
 /scripts/advisor_stage_answers.py              @dreamference/quality
+/runs/4434.sh @dreamference/agent
 /runs/4472.sh @dreamference/release
 /runs/5290.sh @dreamference/quality
 /runs/4471.sh                                            @dreamference/quality

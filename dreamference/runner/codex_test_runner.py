@@ -268,7 +268,7 @@ class CodexTestRunner:
         for root, _, files in os.walk(SNAPSHOT_OVERLAY_DIR):
             for name in files:
                 relative = os.path.relpath(str(pathlib.Path(root, name)), SNAPSHOT_OVERLAY_DIR)
-                target = str(pathlib.Path(workspace_dir, relative))
+                target = CodexBrandedBuilder._long_path(str(pathlib.Path(workspace_dir, relative)))
                 if not pathlib.Path(target).is_file():
                     # The test it belonged to was renamed or removed upstream.
                     _say(f"❌ codex-tests/snapshots/{relative} replaces no upstream snapshot.")
