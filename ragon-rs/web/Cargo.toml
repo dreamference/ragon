@@ -80,6 +80,7 @@ rustix = { version = "1", features = ["fs"] }
 ragon-node-monitor = { path = "../node-monitor" }
 
 [target.'cfg(windows)'.dependencies]
+chrono = { version = "0.4.43", default-features = false, features = ["std", "clock"] }
 if-addrs = "0.15"
 # Who can open the public page's own files (src/windows_access.rs); the supervisor's version.
 windows-sys = { version = "0.52", features = [

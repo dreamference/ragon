@@ -216,7 +216,7 @@ impl Default for Budget {
 }
 
 impl Budget {
-    /// Creates a budget with `tokens_per_day` using the node's local midnight (`libc::localtime_r`).
+    /// Creates a budget with `tokens_per_day` using the node's local midnight.
     pub fn new(tokens_per_day: u64) -> Self {
         Self {
             tokens_per_day,
@@ -372,7 +372,7 @@ pub fn next_midnight_with_offset(now_secs: u64, utc_offset_seconds: i64) -> u64 
     next_utc.max(0) as u64
 }
 
-/// Computes the next local midnight Unix timestamp (seconds) on the node using `libc::localtime_r`.
+/// Computes the next local midnight Unix timestamp (seconds) on the node.
 pub fn next_local_midnight(now_secs: u64) -> u64 {
     #[cfg(unix)]
     {
@@ -393,10 +393,34 @@ pub fn next_local_midnight(now_secs: u64) -> u64 {
             now_secs + (86_400 - (now_secs % 86_400))
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        ((now_secs / 86_400) + 1) * 86_400
+        use chrono::TimeZone;
+        let next = windows_local_time(now_secs)
+            .and_then(|now| now.date_naive().succ_opt())
+            .and_then(|date| date.and_hms_opt(0, 0, 0))
+            .and_then(|midnight| {
+                // In some zones a transition skips midnight. Use the first valid local minute.
+                (0..2 * 24 * 60).find_map(|minutes| {
+                    let wall = midnight.checked_add_signed(chrono::TimeDelta::minutes(minutes))?;
+                    let resolved = chrono::Local.from_local_datetime(&wall);
+                    [resolved.earliest(), resolved.latest()].into_iter().flatten()
+                        .filter_map(|time| u64::try_from(time.timestamp()).ok())
+                        .find(|&time| time > now_secs)
+                })
+            });
+        next.unwrap_or_else(|| next_midnight_with_offset(now_secs, 0))
     }
+    #[cfg(not(any(unix, windows)))]
+    {
+        next_midnight_with_offset(now_secs, 0)
+    }
+}
+
+#[cfg(windows)]
+fn windows_local_time(ts_secs: u64) -> Option<chrono::DateTime<chrono::Local>> {
+    use chrono::TimeZone;
+    chrono::Local.timestamp_opt(i64::try_from(ts_secs).ok()?, 0).single()
 }
 
 /// Formats a Unix timestamp (seconds) as `HH:MM` in node local time (or `utc_offset_seconds`).
@@ -416,9 +440,13 @@ pub fn format_time_hm(ts_secs: u64, utc_offset_seconds: Option<i64>) -> String {
         }
         format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        "00:00".to_string()
+        windows_local_time(ts_secs).map_or_else(|| format_time_hm(ts_secs, Some(0)), |local| local.format("%H:%M").to_string())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        format_time_hm(ts_secs, Some(0))
     }
 }
 
@@ -428,7 +456,6 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    #[ignore = "bug #6334: Windows uses UTC instead of node local time"]
     fn windows_budget_uses_node_local_time() {
         let now = 1_781_527_496u64;
         let script = format!(
