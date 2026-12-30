@@ -1120,6 +1120,22 @@ mod tests {
         assert!(!root.join("alias.txt").exists());
     }
 
+    /// On Windows a part of the target such as `C:` names a drive once it is joined again: the link
+    /// would lead there, although the target as written stays below the skill's folder.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_with_a_drive_inside_its_target_is_refused() {
+        let root = scratch("link-drive-inside");
+        assert!(can_link(&root), "this test needs the right to create symbolic links");
+        for (index, target) in ["docs/C:/Windows/win.ini", "docs/C:win.ini"].into_iter().enumerate() {
+            let destination = root.join(index.to_string());
+            let bytes = crate::testing::tarball_links(&[("r-1/skill/SKILL.md", SKILL)], &[("r-1/skill/alias.md", target)]);
+            let installed = unpack(bytes.as_slice(), &["skill".into()], &destination);
+            let link = std::fs::read_link(destination.join("alias.md"));
+            assert!(installed.is_err() && link.is_err(), "{target}: {installed:?}, link to {link:?}");
+        }
+    }
+
     #[test]
     fn a_bundle_that_escapes_links_out_or_is_too_large_is_refused() {
         let root = scratch("unpack-refused");
