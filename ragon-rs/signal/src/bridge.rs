@@ -3036,6 +3036,22 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6217: a stop whose turn was dropped by the air gap is told with a later turn"]
+    fn a_stop_dropped_with_its_turn_is_not_told_with_the_next_one() {
+        let mut b = connected();
+        b.on_message(msg("go", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
+        b.on_message(msg("/stop", 2), 1);
+        b.sealed("t1".to_string(), true);
+        b.on_message(msg("next", 3), 2);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t2".to_string() }, 2);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t2".into(), turn: "u2".into() }, 2);
+        let done = notices(&b.on_agent(AgentEvent::TurnCompleted { thread: "t2".to_string(), error: None }, 3));
+        assert!(!done.iter().any(|n| n.contains("Stopped")), "{done:?}");
+    }
+
+    #[test]
     fn a_question_opening_its_thread_when_the_connection_drops_is_asked_again() {
         let mut b = connected();
         b.on_message(msg("q", 1), 0);
