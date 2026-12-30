@@ -465,11 +465,22 @@ def test_a_plain_cargo_test_of_the_cli_runs_without_the_launcher():
 def test_the_shipped_test_patches_touch_only_test_files():
     # Read by Codex's tests alone: the schema they compare, and nextest's own settings.
     test_data = ("codex-rs/core/config.schema.json", "codex-rs/.config/nextest.toml")
+    # Files whose tests sit in the same file, with the line their test module starts on.
+    inline_tests = {"codex-rs/tui/src/bottom_pane/chat_composer.rs": 5072}
     for name in (entry.name for entry in pathlib.Path(runner_module.TEST_PATCHES_DIR).iterdir()):
         with (pathlib.Path(runner_module.TEST_PATCHES_DIR) / name).open(encoding="utf-8") as handle:
-            paths = re.findall(r"^\+\+\+ b/(\S+)", handle.read(), flags=re.M)
+            text = handle.read()
+        paths = re.findall(r"^\+\+\+ b/(\S+)", text, flags=re.M)
         assert paths, name
         for path in paths:
+            if path in inline_tests:
+                # Whole tests put into the file's own test module, and nothing taken out.
+                assert paths == [path], name
+                assert not re.search(r"^-(?!-- )", text, flags=re.M), name
+                starts = [int(at) for at in re.findall(r"^@@ -(\d+)", text, flags=re.M)]
+                assert min(starts) > inline_tests[path], name
+                assert "+    #[test]" in text, name
+                continue
             assert "/tests/" in path or path.endswith("tests.rs") or path in test_data, path
 
 
