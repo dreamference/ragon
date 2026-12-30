@@ -259,6 +259,41 @@ fn a_task_is_pushed_then_submitted_and_becomes_sent() {
 }
 
 #[test]
+#[ignore = "bug #6282"]
+fn a_drop_during_the_hand_off_reaches_the_node() {
+    let (dir, _repo) = queue("drop-in-hand-off", "queued", "Fix the flaky test", json!({}));
+    let held = dir.clone();
+    let transport = Fake::new(move |request, _| {
+        if request.starts_with("night-submit ") {
+            // `/night drop` in another ragon while the node is answering.
+            transition(&held, ID, &["queued"], "cancelled", None, &[]);
+            return ok(json!({"status": "queued"}));
+        }
+        ok(json!({"status": "cancel-requested"}))
+    });
+    hand_off(&dir, &transport, &tasks_of(&dir));
+    let calls = transport.calls();
+    assert!(calls.contains(&format!("node night-cancel {ID}")), "{calls:?}");
+    // Held by the node until it answers that it stopped, so a later run asks again.
+    let held = task(&dir);
+    assert_eq!((held["status"].as_str(), held["sent_to"]["node"].as_str()), (Some("cancel-requested"), Some(record().node.as_str())));
+}
+
+#[test]
+fn a_hand_off_another_sender_already_recorded_is_not_cancelled() {
+    let (dir, _repo) = queue("sent-meanwhile", "queued", "Fix the flaky test", json!({}));
+    let held = dir.clone();
+    let transport = Fake::new(move |_, _| {
+        transition(&held, ID, &["queued"], "sent", None, &[]);
+        ok(json!({"status": "queued"}))
+    });
+    hand_off(&dir, &transport, &tasks_of(&dir));
+    let calls = transport.calls();
+    assert!(!calls.iter().any(|call| call.contains("night-cancel")), "{calls:?}");
+    assert_eq!(task(&dir)["status"], "sent");
+}
+
+#[test]
 fn a_node_that_does_not_answer_leaves_the_task_queued_with_a_note_once() {
     let (dir, _) = queue("silent", "queued", "Fix it", json!({}));
     let transport = Fake::new(|_, _| Reply::lost("connection timed out"));
