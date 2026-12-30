@@ -46,6 +46,7 @@ PASSED_FIELDS: Final[frozenset[str]] = frozenset(
 )
 # Tools of other types run on a hosted service and may hold its token; the engine drops them anyway.
 PASSED_TOOLS: Final[tuple[str, ...]] = ("function", "custom")
+REQUIRED_TOOL_CHOICE: Final[str] = "required"
 # Which drafter serves a request fastest: the one hint the engine reads from a client's metadata.
 WORKLOADS: Final[tuple[str, ...]] = ("work", "ask", "phone", "swe-bench", "night", "general")
 WORKLOAD_KEY: Final[str] = "ragon_workload"
@@ -56,6 +57,10 @@ ITEM_NOTES: Final[tuple[str, ...]] = (
     "metadata",
     "internal_chat_message_metadata_passthrough",
 )
+
+
+class FilteredToolChoiceError(Exception):
+    """The request explicitly selects a tool that cannot be sent to a node."""
 
 
 @dataclass(frozen=True)
@@ -145,15 +150,41 @@ class ForwardRequest:
             if isinstance(sent.get(name), list):
                 sent[name] = [cls._item(item) for item in sent[name]]
         if isinstance(sent.get("tools"), list):
-            sent["tools"] = [
+            offered = sent["tools"]
+            kept = [
                 tool
-                for tool in sent["tools"]
+                for tool in offered
                 if isinstance(tool, dict) and tool.get("type", "function") in PASSED_TOOLS
             ]
+            if len(kept) != len(offered):
+                cls._check_tool_choice(sent.get("tool_choice"), kept)
+            sent["tools"] = kept
         workload = cls._workload(record)
         if workload:
             sent["ragon"] = {"workload": workload}
         return sent
+
+    @classmethod
+    def _check_tool_choice(cls, choice: object, kept: list[dict[str, Any]]) -> None:
+        """Refuse a required selection that the filtered tool list cannot satisfy."""
+        message = "tool_choice selects a tool that FrontDoor cannot forward"
+        if choice == REQUIRED_TOOL_CHOICE and not kept:
+            raise FilteredToolChoiceError(message)
+        if isinstance(choice, dict):
+            kind, name = cls._tool_key(choice)
+            if (
+                kind not in PASSED_TOOLS
+                or not isinstance(name, str)
+                or not any(cls._tool_key(tool) == (kind, name) for tool in kept)
+            ):
+                raise FilteredToolChoiceError(message)
+
+    @staticmethod
+    def _tool_key(tool: dict[str, Any]) -> tuple[object, object]:
+        """Get the type and name from a Chat Completions or Responses tool."""
+        kind = tool.get("type", "function")
+        details = tool.get(kind) if isinstance(kind, str) else None
+        return kind, details.get("name") if isinstance(details, dict) else tool.get("name")
 
     @staticmethod
     def _item(item: object) -> object:

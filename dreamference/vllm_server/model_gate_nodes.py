@@ -396,7 +396,15 @@ class ModelGateNodes:
         if body is None or not self.takes(method, path, ("", len(body))):
             self.goes_direct(request, subject, address)
             return None
-        asked = self.asked(path, head, body, (subject, address))
+        try:
+            asked = self.asked(path, head, body, (subject, address))
+        except self.module("forward_request").FilteredToolChoiceError as error:
+            code = "invalid_request_error"
+            await self.gate.respond(
+                writer, BAD_REQUEST, "Bad Request", {"error": {"message": str(error), "type": code}}
+            )
+            result = self.module("forward_result")
+            return result.ForwardResult("", result.REFUSED, BAD_REQUEST, code=code)
         if asked is None:
             return None
         tap = self.gate.answer_tap(method, path, headers)

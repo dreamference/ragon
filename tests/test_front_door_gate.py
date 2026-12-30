@@ -621,7 +621,6 @@ def test_a_client_that_sends_functions_gets_a_function_call(machines, stream):
 
 
 @pytest.mark.parametrize("choice", [{"type": "web_search"}, "required"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5897: dangling tool choice")
 def test_hosted_tool_filter_never_forwards_a_dangling_choice(machines, choice):
     front, a, b = machines
     hosted = {"type": "web_search"}
