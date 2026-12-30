@@ -475,7 +475,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+        // Not 503: `ragon-search` reads that as an outage that passes within hours.
+        assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let body = reply.json::<Value>().await.unwrap();
         assert!(body["error"].as_str().unwrap().contains("time range"));
 

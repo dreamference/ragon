@@ -469,6 +469,40 @@ fn search_explains_a_searxng_without_the_json_format() {
 }
 
 #[test]
+fn a_time_range_no_engine_can_apply_is_said_and_is_not_an_outage() {
+    let refused = Server::start(|_| {
+        response(
+            "422 Unprocessable Entity",
+            "application/json",
+            br#"{"error":"No selected search engine can apply the requested time range"}"#,
+            "",
+        )
+    });
+    let env = [("DREAMFERENCE_SEARXNG_URL", refused.base.as_str())];
+    let output = search(&["q", "--time", "day"], &env);
+    assert_eq!(output.status.code(), Some(1));
+    let text = stdout(&output);
+    assert!(
+        text.contains("No selected search engine can apply the requested time range"),
+        "{text}"
+    );
+    assert!(text.contains("without a time range"), "{text}");
+    assert!(!text.contains("unavailable"), "{text}");
+
+    // Any other refusal is still an outage, a 422 without the service's words too.
+    for (status, body) in [
+        ("503 Service Unavailable", &br#"{"error":"Search busy"}"#[..]),
+        ("422 Unprocessable Entity", &b"<html>"[..]),
+    ] {
+        let down = Server::start(move |_| response(status, "application/json", body, ""));
+        let env = [("DREAMFERENCE_SEARXNG_URL", down.base.as_str())];
+        let output = search(&["q", "--time", "day"], &env);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stdout(&output).contains("Web search is unavailable"));
+    }
+}
+
+#[test]
 fn search_names_the_command_that_starts_an_unreachable_searxng() {
     let output = search(
         &["q"],
