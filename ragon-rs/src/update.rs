@@ -1099,7 +1099,6 @@ pub async fn run() -> anyhow::Result<()> {
     // the web servers that an updater without this step left behind.
     for line in web_update_messages(
         std::env::consts::OS,
-        || crate::mac_node_update::installed().is_some(),
         ragon_web_server::old_servers::restart_replaced,
     )
     .await
@@ -1127,10 +1126,9 @@ pub async fn run() -> anyhow::Result<()> {
 
 async fn web_update_messages(
     platform: &str,
-    mac_node_installed: impl FnOnce() -> bool,
     restart: impl FnOnce() -> Vec<String> + Send + 'static,
 ) -> Vec<String> {
-    if platform != "macos" || !mac_node_installed() {
+    if platform != "macos" {
         return Vec::new();
     }
     run_blocking("the web servers were not looked at", || Ok(restart()))
@@ -3877,17 +3875,11 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #6474: a Mac client update skips its web agent"]
     async fn mac_client_update_reconciles_a_replaced_web_agent() {
         let restart = || vec![String::from("replaced fixture agent restarted")];
-        for installed in [true, false] {
-            let lines = web_update_messages("macos", || installed, restart).await;
-            assert_eq!(lines, ["replaced fixture agent restarted"], "node installed: {installed}");
-        }
-        let lines = web_update_messages("linux", || panic!("unexpected Mac installation check"), || {
-            panic!("unexpected web restart")
-        })
-        .await;
+        let lines = web_update_messages("macos", restart).await;
+        assert_eq!(lines, ["replaced fixture agent restarted"]);
+        let lines = web_update_messages("linux", || panic!("unexpected web restart")).await;
         assert!(lines.is_empty());
     }
 
