@@ -53,7 +53,7 @@ impl Candidate {
             let host = super::node_label(gate);
             // A certificate names the primary and no address.
             anyhow::ensure!(host.parse::<std::net::IpAddr>().is_err(),
-                "Ragon cannot check the certificate at the address {host}. Reach your primary by its name, not by a number.");
+                "Ragon cannot check the certificate at the address {host}. Reach your primary by its name, not by a number: ragon login --primary https://<name>:8000");
             bail!("The primary could not prove its authority.");
         };
         anyhow::ensure!(verified.node_id == info.node_id && verified.primary_id == info.primary_id, "The primary's identity changed.");

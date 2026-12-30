@@ -2492,7 +2492,7 @@ pub fn pick(adverts: &[Advert], name: &str) -> Result<Node, String> {
     let looks_like_address = address.parse::<IpAddr>().is_ok() || address.contains('.');
     if address.is_empty() || !looks_like_address {
         return Err(format!(
-            "No node named {name} on this network.{}\nAn address works without discovery: ragon login --primary <address>",
+            "No node named {name} on this network.{}\nWithout discovery, give the whole address with the name in the primary's certificate: ragon login --primary https://<name>:8000",
             listing(&primaries(adverts), None)
         ));
     }
@@ -3550,7 +3550,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5611"]
     fn manual_primary_hint_uses_full_named_url() {
         let hint = pick(&[], "spark-9").unwrap_err();
         let command = hint.split_once("ragon login ").map(|(_, rest)| rest.replace("<name>", "spark-9.lan")).unwrap();
@@ -5780,6 +5779,7 @@ mod tests {
                     let text = format!("{refused:#}");
                     assert!(!refused.is::<crate::auth::pin::Replaced>() && !text.contains("reset-pin") && !text.contains("replaced"), "{entry}: {text}");
                     assert!(text.contains("by its name, not by a number"), "{entry}: {text}");
+                    assert!(text.contains("ragon login --primary https://<name>:8000"), "{entry}: {text}");
                     assert!(holds("machine.pem") && !at_door.exists(), "{entry}");
                 }
                 met("wait", DOOR).await.unwrap();
