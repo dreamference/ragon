@@ -234,10 +234,24 @@ fn apply_config(options: &mut Options) {
         options.nudges = n;
     }
     let text = |key: &str| table.get(key).and_then(toml::Value::as_str).map(str::to_string);
-    if let Some(timeout) = text("task_timeout").as_deref().and_then(duration) {
+    // Numbers are minutes, as `NightShiftSettings.parse_duration` reads them.
+    let timeout = |key: &str| {
+        let value = table.get(key)?;
+        let parsed = match value {
+            toml::Value::Integer(minutes) => whole_seconds(*minutes as f64 * 60.0),
+            toml::Value::Float(minutes) => whole_seconds(minutes * 60.0),
+            toml::Value::String(text) => duration(text),
+            _ => None,
+        };
+        if parsed.is_none() {
+            eprintln!("Night Shift: [night] {key} = {value} is not a duration (use e.g. 90m, 2h, 45s); the default stands.");
+        }
+        parsed
+    };
+    if let Some(timeout) = timeout("task_timeout") {
         options.task_timeout = timeout;
     }
-    if let Some(timeout) = text("test_timeout").as_deref().and_then(duration) {
+    if let Some(timeout) = timeout("test_timeout") {
         options.test_timeout = timeout;
     }
     if let Some(bytes) = text("task_memory").as_deref().and_then(bytes) {
@@ -245,18 +259,26 @@ fn apply_config(options: &mut Options) {
     }
 }
 
-/// `90m`, `2h`, `45s` or plain seconds.
+/// `90m`, `1.5h`, `45s` or a bare number of minutes.
 fn duration(text: &str) -> Option<Duration> {
     let text = text.trim();
-    let (number, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len()));
-    let n: u64 = number.parse().ok()?;
+    let (number, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(text.len()));
+    if number.starts_with('.') || number.ends_with('.') {
+        return None;
+    }
+    let amount: f64 = number.parse().ok()?;
     let seconds = match unit.trim() {
-        "" | "s" => n,
-        "m" => n * 60,
-        "h" => n * 3600,
+        "s" => 1.0,
+        "" | "m" => 60.0,
+        "h" => 3600.0,
         _ => return None,
     };
-    Some(Duration::from_secs(seconds))
+    whole_seconds(amount * seconds)
+}
+
+/// The whole seconds of a setting; None for a negative, infinite or not-a-number one.
+fn whole_seconds(seconds: f64) -> Option<Duration> {
+    Duration::try_from_secs_f64(seconds.trunc()).ok()
 }
 
 /// `8G`, `512M` or plain bytes.

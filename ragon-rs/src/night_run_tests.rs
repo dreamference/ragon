@@ -529,7 +529,6 @@ fn the_primary_signed_in_to_judges_and_gets_its_own_bearer() {
 /// The `[night]` timeouts read as `NightShiftSettings.parse_duration` reads them. `apply_config`
 /// reads the config file the environment names, so it runs in a child process of its own.
 #[test]
-#[ignore = "bug #6206"]
 fn apply_config_matches_python_duration_rules() {
     const CHILD: &str = "RAGON_TEST_NIGHT_DURATIONS";
     if let Ok(expected) = std::env::var(CHILD) {
