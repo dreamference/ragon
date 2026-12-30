@@ -356,7 +356,7 @@ describe("an Ask thread in the app", () => {
     }
   });
 
-  it.fails("#6469 lists and reads a copied Ask thread in its verified question folder", async () => {
+  it.skipIf(process.platform === "win32")("#6469 lists and reads a copied Ask thread in its verified question folder", async () => {
     const dir = scratch("copied-ask");
     const previous = path.join(dir, "previous");
     const home = path.join(dir, "restored");

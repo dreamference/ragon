@@ -18,7 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
-import { MessagePrompts, askRoot, browserStatusIn, browserSwitchableIn, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type ServerInstance, type Upload } from "./ask";
+import { MessagePrompts, askRoot, browserStatusIn, browserSwitchableIn, canonicalRoot, composePrompt, folderOf, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type ServerInstance, type Upload } from "./ask";
 import { deskShellPath, openerFolder } from "./desk-path";
 import { ApprovalPolicies } from "./approval-policies";
 import { BusyTracker, HeartbeatTurns, approvalReviewConfig, busyMarker, classify, codexHome, findRagon, noRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
@@ -401,7 +401,23 @@ export class AppServer {
     }
     // The observer's own answers stop here; everything else goes on to the windows as before.
     if (this.observer && this.observer(value, kind.kind) && kind.kind === "response") return;
+    if (kind.kind === "response") this.restoreAskFoldersForView(value);
     this.events.deliver({ channel: "work://message", payload: value });
+  }
+
+  /** A copied profile retains the relative thread links even when its recorded paths have moved. */
+  private restoreAskFoldersForView(value: unknown): void {
+    const { result } = value as { result?: { thread?: unknown; data?: unknown } };
+    const home = codexHome();
+    if (!result || !home) return;
+    const threads = Array.isArray(result.data) ? result.data : [result.thread];
+    for (const thread of threads) {
+      if (!thread || typeof thread.id !== "string" || typeof thread.cwd !== "string" || !path.isAbsolute(thread.cwd)) continue;
+      const name = path.basename(thread.cwd);
+      if (path.basename(path.dirname(thread.cwd)) !== "ask" || !/^(q|chat)-[0-9a-f]+$/.test(name)) continue;
+      const folder = folderOf(askRoot(home), thread.id);
+      if (folder && path.basename(folder) === name) thread.cwd = folder;
+    }
   }
 
   /** Follows every message from the server beside the windows (one observer: the sync host); null stops. */
