@@ -415,7 +415,7 @@ describe("Push and the Force box", { timeout: 60_000 }, () => {
 });
 
 
-it.fails("#5880 offers only file actions for an omitted large-file preview", async () => {
+it("#5880 offers only file actions for an omitted large-file preview", async () => {
   const dir = scratch(repo());
   const file = "large.txt";
   const original = "a real line\n".repeat(100_000);

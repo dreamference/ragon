@@ -456,7 +456,7 @@ export function ReviewPane(props: ReviewPaneProps) {
             })} />Viewed
           </label>
         </header>
-        {isCollapsed ? null : file.binary ? <p className="empty small">A binary file.</p> : file.hunks.map((hunk, index) => (
+        {isCollapsed ? null : file.omission ? <p className="empty small">Preview omitted: {file.omission}.</p> : file.binary ? <p className="empty small">A binary file.</p> : file.hunks.map((hunk, index) => (
           <div key={index} className="review-hunk">
             <div className="hunk-header"><code>{hunk.header}</code><span className="spacer" />{hunkActions(file, index)}</div>
             {editing && editing.path === file.path && editing.index === index && scope === "unstaged" && root ? (
