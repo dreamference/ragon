@@ -223,6 +223,9 @@ def test_a_crash_between_the_swap_and_the_state_is_repaired(jwt, clock, tmp_path
     (state / "signing-key-next.pem").replace(state / "signing-key.pem")  # promoted, state stale
     again = AccountsJwt(state / "signing-key.pem", ISSUER, "n", "box", clock)
     assert len(kids(again)) == 1 and again.keyset.status()["next"] is None
+    (state / RETIRING_FILE).write_bytes(b"cut")  # its copy did not reach the disk
+    again = AccountsJwt(state / "signing-key.pem", ISSUER, "n", "box", clock)
+    assert len(kids(again)) == 1 and again.keyset.status()["retiring"] is None
 
 
 @contextlib.contextmanager
@@ -237,7 +240,6 @@ def full_disk():
         resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5840: an interrupted key write is kept")
 @pytest.mark.parametrize("which", ["signing", "envelope"])
 def test_interrupted_first_key_write_can_be_retried(which, tmp_path, clock):
     current = tmp_path / "signing-key.pem"
@@ -263,7 +265,6 @@ def test_interrupted_first_key_write_can_be_retried(which, tmp_path, clock):
     assert {path.name for path in tmp_path.iterdir()} == {current.name, target.name}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5840: an interrupted key write is kept")
 def test_an_interrupted_timetable_write_keeps_the_retiring_key_listed(jwt, clock):
     old = token(jwt, clock)
     jwt.keyset.rotate_now()

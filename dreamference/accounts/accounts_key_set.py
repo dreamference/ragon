@@ -20,6 +20,7 @@ import contextlib
 import hashlib
 import json
 import os
+import secrets
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -146,11 +147,25 @@ class AccountsKeySet:
             serialization.NoEncryption(),
         )
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, KEY_MODE)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(pem)
+        cls.publish(path, pem)
         public = key.public_key()
         return SigningKey(cls.kid_of(public), key, public)
+
+    @staticmethod
+    def publish(path: Path, pem: bytes) -> None:
+        """Puts a whole key at `path`; a write that fails leaves nothing there.
+
+        Raises:
+            FileExistsError: Another process was first; its key stays.
+        """
+        made = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.new")
+        fd = os.open(made, os.O_CREAT | os.O_EXCL | os.O_WRONLY, KEY_MODE)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(pem)
+            os.link(made, path)  # a link never replaces
+        finally:
+            made.unlink()
 
     @classmethod
     def ensure_envelope(cls, current_path: Path) -> Path:
@@ -163,12 +178,8 @@ class AccountsKeySet:
         target = current_path.parent / ENVELOPE_FILE
         if target.exists() or not current_path.exists():
             return target
-        try:
-            fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, KEY_MODE)
-        except FileExistsError:
-            return target
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(current_path.read_bytes())
+        with contextlib.suppress(FileExistsError):
+            cls.publish(target, current_path.read_bytes())
         return target
 
     def adopt(self) -> None:
@@ -216,6 +227,11 @@ class AccountsKeySet:
         keys = {current.kid: current}
         nxt, retiring = state.get("next"), state.get("retiring")
         if nxt and nxt.get("kid") == current.kid:  # promoted, the state not yet written
+            # No copy, or one that cannot be read, stops no start.
+            with contextlib.suppress(FileNotFoundError, ValueError):
+                old = self.read_key(self.dir / RETIRING_FILE)
+                retiring = self.retiring_entry(old.kid, float(nxt["sign_at"]))
+                state.update({CURRENT_SINCE: float(nxt["sign_at"]), "retiring": retiring})
             nxt = state["next"] = None
         if nxt:
             path = self.dir / NEXT_FILE
@@ -308,6 +324,11 @@ class AccountsKeySet:
             self.keys.pop(entry["kid"], None)
             self.journal(f"signing_key event=retired kid={entry['kid']} reason={why}")
 
+    @staticmethod
+    def retiring_entry(kid: str, swapped_at: float) -> dict[str, Any]:
+        """The timetable's entry of the key that signed until `swapped_at`."""
+        return {"kid": kid, "delete_at": swapped_at + RETIRE_AFTER_S}
+
     def promote(self, now: float) -> None:
         """The next key becomes current; the current key becomes the retiring one. Locked."""
         entry = self.state["next"]
@@ -320,14 +341,9 @@ class AccountsKeySet:
         with os.fdopen(fd, "wb") as handle:
             handle.write(self.current_path.read_bytes())
         Path(self.dir / NEXT_FILE).replace(self.current_path)
-        self.state.update(
-            {
-                CURRENT_SINCE: now,
-                "next": None,
-                "retiring": {"kid": old_kid, "delete_at": now + RETIRE_AFTER_S},
-            }
-        )
-        self.save(self.state)
+        # `self.state` keeps the due step until the timetable is written: a failure is reconciled.
+        retiring = self.retiring_entry(old_kid, now)
+        self.save({**self.state, CURRENT_SINCE: now, "next": None, "retiring": retiring})
         self.load()
         self.journal(f"signing_key event=promoted kid={entry['kid']} retiring={old_kid}")
 
