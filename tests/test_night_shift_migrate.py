@@ -657,6 +657,21 @@ def _update_migrate() -> int:
     return result.value.code
 
 
+@pytest.mark.xfail(
+    not Path("/proc/locks").is_file(),
+    strict=True,
+    reason="bug #5819: simulated Linux scheduler ownership needs a lock table on macOS",
+)
+def test_an_enabled_service_with_a_live_lock_is_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mock_systemctl(monkeypatch)
+    with _live_scheduler_standin(tmp_path):
+        assert NightShiftMigrate.scheduler_ready(tmp_path)
+        assert NightShiftMigrate.scheduler_ready(tmp_path, require_service=True)
+    assert not NightShiftMigrate.scheduler_ready(tmp_path, require_service=True)
+
+
 def test_foreground_scheduler_alone_preserves_legacy_timer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
