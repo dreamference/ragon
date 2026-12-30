@@ -401,7 +401,6 @@ fn address_case(name: &str, bind: &str, case: &str) {
 }
 
 #[test]
-#[ignore = "bug #5935"]
 fn an_ipv4_address_accepts_the_confirmed_node() {
     address_case(
         "an_ipv4_address_accepts_the_confirmed_node",
@@ -411,7 +410,6 @@ fn an_ipv4_address_accepts_the_confirmed_node() {
 }
 
 #[test]
-#[ignore = "bug #5935"]
 fn an_ipv6_address_accepts_the_confirmed_node() {
     address_case(
         "an_ipv6_address_accepts_the_confirmed_node",
@@ -421,7 +419,6 @@ fn an_ipv6_address_accepts_the_confirmed_node() {
 }
 
 #[test]
-#[ignore = "bug #5935"]
 fn an_address_with_a_different_authority_receives_no_credentials() {
     address_case(
         "an_address_with_a_different_authority_receives_no_credentials",
@@ -431,7 +428,6 @@ fn an_address_with_a_different_authority_receives_no_credentials() {
 }
 
 #[test]
-#[ignore = "bug #5935"]
 fn an_address_with_the_right_authority_and_wrong_node_receives_no_credentials() {
     address_case(
         "an_address_with_the_right_authority_and_wrong_node_receives_no_credentials",
@@ -441,7 +437,6 @@ fn an_address_with_the_right_authority_and_wrong_node_receives_no_credentials() 
 }
 
 #[test]
-#[ignore = "bug #5935"]
 fn an_unattended_address_without_trust_explains_how_to_confirm() {
     address_case(
         "an_unattended_address_without_trust_explains_how_to_confirm",

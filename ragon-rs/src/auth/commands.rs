@@ -550,7 +550,7 @@ impl Primary {
                     let fp = candidate.fingerprint();
                     candidate.confirm(Some(&fp))?
                 }
-                Err(error) => return Err(error.context("Confirm the primary with ragon login --fingerprint or set RAGON_CLUSTER_FINGERPRINT.")),
+                Err(error) => return Err(error.context("To confirm the primary, use ragon login --fingerprint or set RAGON_CLUSTER_FINGERPRINT.")),
             };
             if !unattended { proof.bind(home, None, false)?; }
             proof
