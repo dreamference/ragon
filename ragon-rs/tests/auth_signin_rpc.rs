@@ -19,6 +19,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -77,6 +78,8 @@ struct Stub {
     gate: String,
     /// The account and the primary that the next grant names.
     grants: Arc<Mutex<(String, String)>>,
+    /// While set, nothing answers at the primary's address.
+    away: Arc<AtomicBool>,
 }
 
 fn field(body: &str, name: &str) -> String {
@@ -105,16 +108,20 @@ impl Stub {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let plain = format!("http://{}", listener.local_addr().unwrap());
         let grants = Arc::new(Mutex::new(("ann".to_string(), "p1".to_string())));
-        let next = grants.clone();
+        let away = Arc::new(AtomicBool::new(false));
+        let (next, silent) = (grants.clone(), away.clone());
         std::thread::spawn(move || {
             for (turn, stream) in listener.incoming().enumerate() {
                 let Ok(mut stream) = stream else { break };
+                if silent.load(Ordering::SeqCst) {
+                    continue;
+                }
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut request = String::new();
                 if reader.read_line(&mut request).unwrap_or(0) == 0 {
                     continue;
                 }
-                let mut length = 0usize;
+                let (mut length, mut bearer) = (0usize, String::new());
                 loop {
                     let mut line = String::new();
                     if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
@@ -122,6 +129,11 @@ impl Stub {
                     }
                     if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                         length = value.trim().parse().unwrap_or(0);
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("authorization")
+                    {
+                        bearer = value.trim().trim_start_matches("Bearer ").to_string();
                     }
                 }
                 let mut body = vec![0u8; length];
@@ -145,6 +157,13 @@ impl Stub {
                     "/oauth/token" if matches!(grant.as_str(), "authorization_code" | "password") => (200, tokens(&user, &org, turn)),
                     "/oauth/token" => (400, json!({"error": "unsupported_grant_type"})),
                     "/oauth/revoke" => (200, json!({})),
+                    // A key that says how it is answered, the one key that is known, and no other.
+                    "/ragon/v1/users/me" => match bearer.strip_prefix("sk-ragon-answers-") {
+                        Some(status) => (status.parse().unwrap(), json!({})),
+                        None if bearer == KEY => (200, json!({"username": "bot", "role": "user"})),
+                        None if bearer.starts_with("at.") => (200, json!({"username": user, "role": "user"})),
+                        None => (401, json!({"error": "invalid_token"})),
+                    },
                     // As model_gate_compat.py answers it: `account/read` looks its account up here.
                     "/backend-api/wham/accounts/check" => {
                         let entry = |user: &str| json!({"id": format!("uid-{user}"), "workspace_backend_origin": "NO_CONSTRAINT", "account_routing_override": "NO_CONSTRAINT"});
@@ -159,7 +178,7 @@ impl Stub {
         let front = tls_gate::TlsGate::before(&plain);
         // SAFETY: each test runs in a process of its own. The app-servers it starts inherit this.
         unsafe { std::env::set_var("RAGON_CLUSTER_FINGERPRINT", pin::fingerprint(&front.ca_pem)) };
-        Self { gate: front.gate, grants }
+        Self { gate: front.gate, grants, away }
     }
 
     fn grant(&self, user: &str, org: &str) {
@@ -471,4 +490,57 @@ fn a_key_that_is_no_ragon_key_and_a_run_with_its_own_key_store_nothing() {
     let refused = own.device_code().unwrap_err();
     assert!(refused.contains("RAGON_API_KEY"), "{refused}");
     assert_eq!(files(home.path()), before);
+}
+
+/// The launcher's `login --with-api-key` refuses the same keys, in the same words.
+#[test]
+async fn a_key_that_the_primary_does_not_accept_is_not_stored() {
+    let stub = Stub::start();
+    let home = home(&stub);
+    let mut app = App::open(&stub, home.path());
+    let before = files(home.path());
+    assert_eq!(before[1], None);
+    for status in ["401", "403", "404"] {
+        let answer = app.api_key(&format!("sk-ragon-answers-{status}"));
+        let refused = format!("main-box did not accept this key ({status}). Nothing was changed.");
+        assert!(answer.as_ref().is_err_and(|text| text.contains(&refused) && !text.contains('\n')), "{status}: {answer:?}");
+        assert_eq!(files(home.path()), before, "{status}");
+        assert_eq!(app.account(false), "", "{status}");
+    }
+
+    // Signed in elsewhere since: that sign-in stays, and the open app says the same.
+    stub.launcher(home.path(), "login", &["--device-auth"]).await;
+    let anns = files(home.path());
+    assert!(anns.iter().all(Option::is_some));
+    let mut signed_in = App::open(&stub, home.path());
+    for status in ["401", "403", "404"] {
+        let key = format!("sk-ragon-answers-{status}");
+        let answer = app.api_key(&key);
+        let refused = format!("main-box did not accept this key ({status}). Nothing was changed.");
+        assert!(answer.as_ref().is_err_and(|text| text.contains(&refused)), "{status}: {answer:?}");
+        assert!(signed_in.api_key(&key).is_err(), "{status}");
+        assert_eq!(files(home.path()), anns, "{status}");
+        assert_eq!(signed_in.account(false), "ann@example.com", "{status}");
+    }
+
+    // A key it knows is stored after a refused one.
+    stub.launcher(home.path(), "logout", &[]).await;
+    assert_eq!(app.api_key(KEY), Ok(()));
+    assert_eq!((app.account(false).as_str(), stored(home.path())["OPENAI_API_KEY"].as_str()), ("key", Some(KEY)));
+}
+
+#[test]
+fn a_key_is_not_stored_while_the_primary_does_not_answer() {
+    let stub = Stub::start();
+    let home = home(&stub);
+    let mut app = App::open(&stub, home.path());
+    let before = files(home.path());
+    stub.away.store(true, Ordering::SeqCst);
+    let answer = app.api_key(KEY);
+    assert!(answer.as_ref().is_err_and(|text| text.contains("The primary did not answer.") && !text.contains('\n')), "{answer:?}");
+    assert_eq!(files(home.path()), before);
+    stub.away.store(false, Ordering::SeqCst);
+    assert_eq!(app.account(false), "");
+    assert_eq!(app.api_key(KEY), Ok(()));
+    assert_eq!(app.account(false), "key");
 }
