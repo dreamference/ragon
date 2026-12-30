@@ -355,7 +355,10 @@ fn the_view_reads_all_segments_a_rotated_set_a_half_written_last_line_and_0912_f
         .output()
         .unwrap();
     assert!(instruments_out.status.success());
-    assert_eq!(String::from_utf8_lossy(&instruments_out.stdout).trim(), "{}");
+    assert_eq!(
+        String::from_utf8_lossy(&instruments_out.stdout).trim(),
+        "{}"
+    );
     assert!(!dir.join("otlp").exists());
 
     // 2. First 0.9.13 `telemetry-store` run: writes both `otlp/traces-*` and `otlp/logs-*`
@@ -423,13 +426,14 @@ fn the_view_reads_all_segments_a_rotated_set_a_half_written_last_line_and_0912_f
             .unwrap();
             line[..line.len() / 2].to_owned()
         } else {
-            let line = encode_batch(&[
-                Record::event(web_submit, Severity::Info, now_ms * 1_000_000)
-                    .in_span(&otlp_first)
-                    .duration_ns(999_000_000),
-            ])
-            .1
-            .unwrap();
+            let line =
+                encode_batch(&[
+                    Record::event(web_submit, Severity::Info, now_ms * 1_000_000)
+                        .in_span(&otlp_first)
+                        .duration_ns(999_000_000),
+                ])
+                .1
+                .unwrap();
             line[..line.len() / 2].to_owned()
         };
         fs::OpenOptions::new()
@@ -570,7 +574,12 @@ fn the_view_reads_all_segments_a_rotated_set_a_half_written_last_line_and_0912_f
             .duration_ns((step + 1) * 1_000_000);
         assert_eq!(
             writer
-                .write(&Batch { records: vec![span, ev] }, now_ms + step)
+                .write(
+                    &Batch {
+                        records: vec![span, ev]
+                    },
+                    now_ms + step
+                )
                 .len(),
             2
         );
@@ -591,7 +600,14 @@ fn the_view_reads_all_segments_a_rotated_set_a_half_written_last_line_and_0912_f
 
 fn s_line_len(op: &Operation) -> u64 {
     let ctx = TraceContext::root().unwrap();
-    let span = Record::span(*op, &ctx, None, 1_000_000_000_000_000_000, 10_000_000, Outcome::Ok);
+    let span = Record::span(
+        *op,
+        &ctx,
+        None,
+        1_000_000_000_000_000_000,
+        10_000_000,
+        Outcome::Ok,
+    );
     let ev = Record::event(*op, Severity::Info, 1_000_000_000_000_000_100)
         .in_span(&ctx)
         .duration_ns(9_000_000);
@@ -776,7 +792,15 @@ mod linux_sockets {
         let mut map = BTreeMap::new();
         for line in raw.lines().skip(1) {
             let mut parts = line.split_whitespace();
-            let (Some(_num), Some(_refc), Some(_proto), Some(flags), Some(kind), Some(st), Some(ino)) = (
+            let (
+                Some(_num),
+                Some(_refc),
+                Some(_proto),
+                Some(flags),
+                Some(kind),
+                Some(st),
+                Some(ino),
+            ) = (
                 parts.next(),
                 parts.next(),
                 parts.next(),
@@ -784,7 +808,8 @@ mod linux_sockets {
                 parts.next(),
                 parts.next(),
                 parts.next(),
-            ) else {
+            )
+            else {
                 continue;
             };
             let Ok(inode) = ino.parse::<u64>() else {
@@ -830,7 +855,12 @@ mod linux_sockets {
         let canonical = fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let allowed_paths: BTreeSet<String> = components()
             .into_iter()
-            .map(|c| canonical.join(format!("{c}.sock")).to_string_lossy().into_owned())
+            .map(|c| {
+                canonical
+                    .join(format!("{c}.sock"))
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .collect();
 
         // 1. Audit every sender process: must hold strictly its single local AF_UNIX stream socket.
