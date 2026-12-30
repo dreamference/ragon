@@ -2182,6 +2182,20 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6118: a multibyte first character panics the curl allowlist"]
+    fn curl_allowlist_rejects_multibyte_leading_char_without_panic() {
+        for command in [
+            "curl \u{2013}s http://127.0.0.1:8000/health",
+            "curl \u{201c}http://127.0.0.1:8000/health\u{201d}",
+        ] {
+            assert!(
+                matches!(parse_and_check_allowlisted_command(command), Err(WatchError::NotAllowed(_))),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
     fn read_only_curl_and_git_forms_are_allowed() {
         for allowed in ["curl -sSf http://127.0.0.1:8000/health", "curl --head http://localhost:3100/", "git -C . log -1", "git diff --stat"] {
             assert!(parse_and_check_allowlisted_command(allowed).is_ok(), "{allowed}");
