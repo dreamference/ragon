@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Final
 
 SPEC: Final[Path] = Path(__file__).resolve().parent.parent / "specs" / "DREAMFERENCE_RAGON_FLEET.md"
-ROW_START: Final[str] = "| Sizes a new node needs (default model) |"
+ROW_START: Final[str] = "| Sizes for the default model with its SGLang fallback |"
 
 
 def _row() -> str:
