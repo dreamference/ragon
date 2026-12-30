@@ -2482,3 +2482,4 @@
 /dreamference/runner/codex_windows_sandbox_tests.py @dreamference/quality
 /tests/test_codex_windows_sandbox_tests.py @dreamference/quality
 /runs/6267.sh @dreamference/messengers
+/runs/6062.sh @dreamference/desktop

@@ -291,6 +291,9 @@ class ApprovalCoordinator(
     private val pendingFiles = LinkedHashMap<String, PendingApproval>()
     private val pendingCommands = LinkedHashMap<String, PendingApproval>()
     private val items = LinkedHashMap<ItemKey, FileChangeRecord>()
+    private val runningTurns = HashMap<String, String>()
+    private val undoneTurns = HashSet<Pair<String, String>>()
+    private var applyingUndo: Pair<String, String>? = null
 
     /**
      * The command of an item, and its status as in [FileChangeRecord]. The revision moves whenever one of the two differs
@@ -720,6 +723,13 @@ class ApprovalCoordinator(
                         }
                     }
                     "turn/started", "turn/completed" -> {
+                        val thread = params["threadId"] as? String
+                        val turn = Json.asObject(params["turn"])?.get("id") as? String
+                        if (thread != null && turn != null) {
+                            if (method == "turn/completed") runningTurns.remove(thread, turn)
+                            else if (thread in runningTurns || runningTurns.size < 1024) runningTurns[thread] = turn
+                            else overloaded = true
+                        }
                         endedByTurn(method, params, waiting()).forEach { events.add(end(it, "server")) }
                         approved.values.removeAll(endedByTurn(method, params, approved.values).toSet())
                     }
@@ -944,6 +954,7 @@ class ApprovalCoordinator(
         val gone = synchronized(lock) {
             val all = pendingFiles.values + pendingCommands.values
             pendingFiles.clear(); pendingCommands.clear(); approved.clear(); items.clear(); threadCwd.clear()
+            runningTurns.clear(); undoneTurns.clear(); applyingUndo = null
             commands.clear(); commandTexts.clear(); commandChars = 0L; commandsLost = false
             kinds.clear(); kindsLost = false; askedFor.clear(); lastThread = null; overloaded = false; storedChars = 0L
             all.map { ApprovalEvent.Resolved(it.requestId, null, "reset") }
@@ -1024,7 +1035,11 @@ class ApprovalCoordinator(
     }
 
     fun lastCompletedTurnWithChanges(threadId: String): String? = synchronized(lock) {
-        items.values.lastOrNull { it.threadId == threadId && it.status == "completed" && it.changes.isNotEmpty() }?.turnId
+        if (threadId in runningTurns || applyingUndo != null) return@synchronized null
+        items.values.lastOrNull {
+            it.threadId == threadId && it.status == "completed" && it.changes.isNotEmpty() &&
+                (threadId to it.turnId) !in undoneTurns
+        }?.turnId
     }
 
     /**
@@ -1078,17 +1093,34 @@ class ApprovalCoordinator(
     fun undoTurn(applier: UndoApplier, threadId: String? = null, turnId: String? = null): UndoResult? {
         val t = threadId ?: currentThread() ?: return null
         val turn = turnId ?: lastCompletedTurnWithChanges(t) ?: return null
-        val plan = planUndo(t, turn)
-        val outcomes = if (plan.steps.isEmpty()) emptyList() else applier.apply(plan.steps)
-        // A step the applier did not report counts as not done: nothing is claimed that was not confirmed.
-        val applied = ArrayList<String>()
-        val skipped = ArrayList(plan.skipped)
-        for ((i, s) in plan.steps.withIndex()) {
-            val o = outcomes.getOrNull(i)?.takeIf { it.displayPath == s.displayPath }
-            if (o != null && o.done) applied.add(s.displayPath) else skipped.add(UndoSkipped(s.displayPath, o?.reason ?: Messages.text("undoNotApplied")))
+        val key = t to turn
+        synchronized(lock) {
+            if (t in runningTurns || key in undoneTurns || applyingUndo != null) return null
+            applyingUndo = key
         }
-        val note = if (skipped.isNotEmpty()) ApprovalText.undoSkippedNote(skipped) else null
-        return UndoResult(applied, skipped, note, applied.isNotEmpty() || outcomes.any { it.partial })
+        try {
+            val plan = planUndo(t, turn)
+            val canApply = synchronized(lock) { applyingUndo === key && t !in runningTurns && !overloaded }
+            if (!canApply && plan.steps.isNotEmpty()) return null
+            val outcomes = if (plan.steps.isEmpty()) emptyList() else applier.apply(plan.steps)
+            // A step the applier did not report counts as not done: nothing is claimed that was not confirmed.
+            val applied = ArrayList<String>()
+            val skipped = ArrayList(plan.skipped)
+            for ((i, s) in plan.steps.withIndex()) {
+                val o = outcomes.getOrNull(i)?.takeIf { it.displayPath == s.displayPath }
+                if (o != null && o.done) applied.add(s.displayPath) else skipped.add(UndoSkipped(s.displayPath, o?.reason ?: Messages.text("undoNotApplied")))
+            }
+            val note = if (skipped.isNotEmpty()) ApprovalText.undoSkippedNote(skipped) else null
+            val changed = applied.isNotEmpty() || outcomes.any { it.partial }
+            if (changed) synchronized(lock) {
+                if (applyingUndo === key) undoneTurns.add(key)
+            }
+            return UndoResult(applied, skipped, note, changed)
+        } finally {
+            synchronized(lock) {
+                if (applyingUndo === key) applyingUndo = null
+            }
+        }
     }
 
     private companion object {

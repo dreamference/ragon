@@ -2,7 +2,6 @@ package ai.dreamference.ragon.ide
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertFalse
@@ -290,8 +289,10 @@ class ApprovalsTest {
         assertEquals(listOf("f.txt"), r.c.undoTurn(applier, "th")?.applied)
         assertEquals("x\ny\n", r.disk.files["/work/p/f.txt"])
         val repeated = r.c.undoTurn(applier, "th", "t1")
-        // bug #6062: the already-applied reverse patch is eligible again.
-        assertFailsWith<AssertionError> { assertNull(repeated) }
+        assertNull(repeated)
+        assertEquals("x\ny\n", r.disk.files["/work/p/f.txt"])
+        assertEquals(listOf("older.txt"), r.c.undoTurn(applier, "th")?.applied)
+        assertNull(r.c.undoTurn(applier, "th"))
     }
 
     @Test fun undoWaitsForTheRunningTurnToComplete() {
@@ -303,8 +304,8 @@ class ApprovalsTest {
         val applier = Applier()
 
         val running = r.c.undoTurn(applier, "th")
-        // bug #6062: a completed item can be undone during the turn.
-        assertFailsWith<AssertionError> { assertNull(running) }
+        assertNull(running)
+        assertNull(applier.got)
         r.c.handleServerMessage(mapOf("method" to "turn/completed", "params" to turn))
         assertEquals(listOf("f.txt"), r.c.undoTurn(Applier(), "th")?.applied)
     }
@@ -562,10 +563,10 @@ class ApprovalsTest {
         val r = Rig(); r.disk.files["/work/p/f.txt"] = "a\nB\n"; r.disk.files["/work/p/d.txt"] = "a\nB\n"
         r.c.handleServerMessage(change("completed").let { it + ("method" to "item/completed") })
         r.c.handleServerMessage(change("completed", "d.txt", "i3").let { it + ("method" to "item/completed") })
+        val none = r.c.undoTurn(Applier(ok = false), "th")!!
+        assertTrue(none.applied.isEmpty()); assertTrue(!none.editApplied); assertEquals(2, none.skipped.size)
         val res = r.c.undoTurn(Applier(refuse = setOf("d.txt")), "th")!!
         assertEquals(listOf("f.txt"), res.applied); assertTrue(res.editApplied)
         assertEquals("refused", res.skipped.single { it.path == "d.txt" }.reason)
-        val none = r.c.undoTurn(Applier(ok = false), "th")!!
-        assertTrue(none.applied.isEmpty()); assertTrue(!none.editApplied); assertEquals(2, none.skipped.size)
     }
 }
