@@ -130,7 +130,7 @@ describe("SyncedView", () => {
   });
 
   for (const action of ["Start", "Send"]) {
-    it.fails(`keeps the message when the hub forgets a ${action} command (bug #6149)`, async () => {
+    it(`keeps the message when the hub forgets a ${action} command (bug #6149)`, async () => {
       vi.useFakeTimers();
       try {
         const answered = globalThis.fetch;

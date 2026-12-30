@@ -179,18 +179,20 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
   }, [thread.thread, show]);
 
   const owner = live?.owner_name || thread.owner_name || thread.owner;
-  const track = (command: SyncCommand, what: string) => {
+  const track = (command: SyncCommand, what: string, words?: string) => {
     void awaitCommand(api, command, () => {}, { signal: closed.current.signal }).then((final) => {
       if (final.state !== "failed" && final.state !== "expired") return;
-      setFailures((now) => [...now, { id: final.id, what, why: queuedLabel(final) }]);
+      const lost = final.missing ? words : undefined;
+      if (lost) setText((draft) => draft || lost);
+      setFailures((now) => [...now, { id: final.id, what: lost ? `“${lost}”` : what, why: queuedLabel(final) }]);
       if (final.kind === "approve") setAnswering((now) => now.filter((id) => id !== JSON.stringify(final.request)));
     });
   };
-  const ask = async (done: Promise<SyncCommand>, what: string): Promise<boolean> => {
+  const ask = async (done: Promise<SyncCommand>, what: string, words?: string): Promise<boolean> => {
     try {
       const command = await done;
       setRefusal(null);
-      track(command, what);
+      track(command, what, words);
       return true;
     } catch (error) {
       setRefusal(message(error));
@@ -201,7 +203,7 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
     const words = text.trim();
     if (!words || sending) return;
     setSending(true);
-    if (await ask(api.command(sendAsk(thread.thread, words, model)), `“${words.length > 60 ? `${words.slice(0, 60)}…` : words}”`)) setText("");
+    if (await ask(api.command(sendAsk(thread.thread, words, model)), `“${words.length > 60 ? `${words.slice(0, 60)}…` : words}”`, words)) setText("");
     setSending(false);
   };
   /** Whether the device is known to have sent all of a request: an older one does not say so. */

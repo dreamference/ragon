@@ -72,6 +72,7 @@ export interface SyncCommand {
   at: number;
   state: "queued" | "waiting" | "delivered" | "done" | "failed" | "expired";
   error?: string | null;
+  missing?: true;
 }
 
 /** A command as the page sends it (sync_live.rs `Ask`). */
@@ -256,7 +257,14 @@ export async function awaitCommand(api: Pick<Hub, "commandState">, first: SyncCo
       if (now.state !== command.state || now.error !== command.error) update(now);
       command = now;
     } catch (error) {
-      if (error instanceof HubRefusal && error.status === 404) return command;
+      if (error instanceof HubRefusal && error.status === 404) {
+        const missing: SyncCommand = {
+          ...command, state: "failed", missing: true,
+          error: "The hub no longer has this command. Check the chat before sending again.",
+        };
+        update(missing);
+        return missing;
+      }
     }
   }
   return command;
