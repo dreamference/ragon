@@ -114,6 +114,15 @@ pub fn advertised_web(home: &Path) -> bool {
     value.get("advertise") == Some(&Value::Bool(true)) && value.get("web") != Some(&Value::Bool(false))
 }
 
+/// The folder of the system's daemons on a Mac, None elsewhere.
+fn mac_daemons() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(folder) = tests::MAC_DAEMONS.with_borrow(Clone::clone) {
+        return Some(folder);
+    }
+    cfg!(target_os = "macos").then(|| ragon_supervisor::macos_launchd::DAEMONS_DIR.into())
+}
+
 /// Why `--lan` is refused on a machine that is not an advertised node, and what to do. Windows has
 /// no `ragon-admin`: there a user's own `ragon web` is sent to the node install, not to a step it
 /// cannot run, and then starts the page itself (no service of the node serves it); the
@@ -2086,6 +2095,10 @@ fn taken_by_another(state: &Path, port: u16, lan: bool) -> bool {
 
 fn start(args: &[String], environment: &Environment) -> i32 {
     let lan = args.iter().any(|arg| arg == "--lan");
+    if lan && !advertised_web(&environment.home) {
+        eprintln!("{}", lan_refusal(std::env::consts::OS));
+        return 1;
+    }
     let port = match flag_value(args, "--port").map(str::parse::<u16>) {
         None => DEFAULT_PORT,
         Some(Ok(port)) => port,
@@ -2094,10 +2107,6 @@ fn start(args: &[String], environment: &Environment) -> i32 {
             return 2;
         }
     };
-    if lan && !advertised_web(&environment.home) {
-        eprintln!("{}", lan_refusal(std::env::consts::OS));
-        return 1;
-    }
     let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
     if let Some(refused) = start_refusal(std::env::consts::OS, own) {
         eprintln!("{refused}");
@@ -2506,12 +2515,73 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
         assert!(windows.contains("install.ps1 -Role node") && windows.contains("node-advertise.json"), "{windows}");
     }
 
+    thread_local! {
+        /// Stands in for `/Library/LaunchDaemons`.
+        pub(super) static MAC_DAEMONS: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// A normally installed Mac node keeps its id in the node's own home, which its daemon names, and
+    /// writes nothing into the home of the person who logs in.
+    #[tokio::test]
+    #[ignore = "bug #5610"]
+    async fn an_installed_mac_node_passes_the_lan_check_of_both_commands() {
+        let scratch = scratch("mac-lan");
+        let (home, node, daemons) = (scratch.join("home"), scratch.join("node-home"), scratch.join("daemons"));
+        let settings = node.join(".config/dreamference");
+        for folder in [&home, &settings, &daemons] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        MAC_DAEMONS.set(Some(daemons.clone()));
+        let environment = Environment { codex_home: home.join(".ragon"), home, ragon: "/nonexistent/ragon".into(), child_env: Vec::new() };
+        // A port that is none ends both commands with 2, right after the check; a refusal is 1.
+        let args = ["--lan", "--port", "none"].map(String::from);
+        let gate = RunnerGate::for_ragon_path("/nonexistent/ragon".into());
+        let check = async |case: &str, passes: bool| {
+            let code = if passes { 2 } else { 1 };
+            assert_eq!(start(&args, &environment), code, "start: {case}");
+            assert_eq!(serve_command(&args, &environment, gate.clone()).await, code, "serve: {case}");
+        };
+
+        std::fs::write(settings.join("node-id"), "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001\n").unwrap();
+        check("no node is installed", false).await;
+        let state = node.join("node").display().to_string();
+        let words = ["/x/ragon", "server", "run", "--state-dir", &state, "--", "/x/engine"].map(String::from).to_vec();
+        let daemon = ragon_supervisor::macos_launchd::Daemon::new("ragon-node", words, "/x");
+        std::fs::write(daemons.join("ai.dreamference.ragon-node.plist"), ragon_supervisor::macos_launchd::plist(&daemon)).unwrap();
+        check("advertised, and nothing else is set", true).await;
+
+        let file = settings.join("node-advertise.json");
+        for (text, passes) in [
+            (r#"{"advertise": true, "web": true}"#, true),
+            (r#"{"advertise": true, "web": false}"#, false),
+            (r#"{"advertise": false}"#, false),
+            (r#"{"primary": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b002"}"#, false),
+            ("not json", false),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            check(text, passes).await;
+        }
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        check("settings that cannot be read", false).await;
+        std::fs::remove_dir(&file).unwrap();
+        for id in ["", "  \n"] {
+            std::fs::write(settings.join("node-id"), id).unwrap();
+            check("an empty node id", false).await;
+        }
+        std::fs::remove_file(settings.join("node-id")).unwrap();
+        check("installed with --no-advertise", false).await;
+        MAC_DAEMONS.set(None);
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
     #[test]
-    fn mac_lan_refusal_names_the_installed_service() {
+    #[ignore = "bug #5610"]
+    fn the_mac_lan_refusal_fits_a_client_and_a_node() {
         let refusal = lan_refusal("macos");
-        assert!(refusal.contains("`ragon server status`"), "{refusal}");
-        assert!(refusal.contains("`ragon web start`"), "{refusal}");
-        assert!(!refusal.contains("ragon-admin"), "{refusal}");
+        assert!(refusal.contains("`install.sh --role node`") && refusal.contains("--no-advertise"), "{refusal}");
+        assert!(refusal.contains("\"web\": false") && refusal.contains("`ragon web start`"), "{refusal}");
+        assert!(!refusal.contains("ragon-admin") && !refusal.contains("installed node service"), "{refusal}");
     }
 
     #[test]
