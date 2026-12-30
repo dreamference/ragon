@@ -924,6 +924,7 @@ impl BrowserSession {
         {
             self.note(format!("what was left of the browser could not be ended: {error}"));
         }
+        self.stuck_dialog = None;
         for tab in std::mem::take(&mut self.tabs) {
             self.snapshots.forget(&tab.session_id);
         }
@@ -2929,6 +2930,7 @@ impl BrowserSession {
     fn close_all_inner(&mut self) -> io::Result<()> {
         let tabs: Vec<AgentTab> = self.tabs.drain(..).collect();
         self.active_tab = None;
+        self.stuck_dialog = None;
         for tab in &tabs {
             self.snapshots.forget(&tab.session_id);
         }
@@ -9972,13 +9974,15 @@ mod tests {
                 "params": {"type": "alert", "dismissed": false}}));
         }
         for _ in 0..2 {
-            let next = Bu29::text(&rig.call("browser_snapshot", json!({})));
-            assert!(next.contains("could not be dismissed"), "{next}");
-            assert!(next.contains("browser_close"), "no way out was named: {next}");
+            rig.call("browser_snapshot", json!({}));
+            let notes = rig.dispatcher.session().lock().unwrap().take_notes().join("\n");
+            assert!(notes.contains("could not be dismissed"), "{notes}");
+            assert!(notes.contains("browser_close"), "no way out was named: {notes}");
         }
         rig.call("browser_close", json!({}));
-        let after = Bu29::text(&rig.open(false));
-        assert!(!after.contains("could not be dismissed"), "{after}");
+        rig.open(false);
+        let notes = rig.dispatcher.session().lock().unwrap().take_notes();
+        assert!(notes.is_empty(), "{notes:?}");
     }
 
     #[test]
