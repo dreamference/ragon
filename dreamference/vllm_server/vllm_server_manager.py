@@ -331,12 +331,13 @@ class VLLMServerManager:
         self._context_setting: int | None = None
 
     def startup_request_options(self) -> dict[str, Any]:
-        """Authenticate this launch's local HTTP probes without following redirects."""
+        """Authenticate this launch's local HTTP probes without proxies or redirects."""
         if self._startup_credential is None:
             return {}
         return {
             "headers": {"Authorization": f"Bearer {self._startup_credential}"},
             "allow_redirects": False,
+            "proxies": {"http": "", "https": "", "all": ""},
         }
 
     def check_health(self, timeout: float = 0.5) -> bool:
@@ -357,7 +358,8 @@ class VLLMServerManager:
         self._chat_timed_out = False
         try:
             url = f"{self.host}/v1/models"
-            resp = requests.get(url, timeout=timeout, **self.startup_request_options())
+            options = self.startup_request_options()
+            resp = requests.get(url, timeout=timeout, **options)
             if resp.status_code != HTTP_OK:
                 return False
 
@@ -375,15 +377,16 @@ class VLLMServerManager:
             req = urllib.request.Request(
                 chat_url, data=data, headers={"Content-Type": "application/json"}
             )
-            if self._startup_credential is not None:
-                req.add_unredirected_header("Authorization", f"Bearer {self._startup_credential}")
             try:
+                if options:
+                    answer = requests.post(chat_url, json=payload, timeout=timeout, **options)
+                    return answer.status_code == HTTP_OK
                 with urllib.request.urlopen(req, timeout=timeout) as chat_resp:
                     return chat_resp.status == HTTP_OK
             except OSError as error:
                 # A wait for the connection arrives wrapped, a wait for the answer as itself.
                 reason = getattr(error, "reason", error)
-                self._chat_timed_out = isinstance(reason, TimeoutError)
+                self._chat_timed_out = isinstance(reason, (TimeoutError, requests.Timeout))
                 return False
         except (OSError, ValueError, http.client.HTTPException):
             return False
@@ -3012,8 +3015,13 @@ class VLLMServerManager:
                 if background:
                     cmd.insert(2, "-d")
             if in_docker or not background:
-                options = {"stdout": subprocess.PIPE, "text": True} if background else {}
-                result = subprocess.run(cmd, check=True, env=env, **options)
+                result = subprocess.run(
+                    cmd,
+                    check=True,
+                    env=env,
+                    stdout=subprocess.PIPE if background else None,
+                    text=background,
+                )
                 self.launched_container_id = (
                     result.stdout.strip() if background and result.stdout else None
                 )

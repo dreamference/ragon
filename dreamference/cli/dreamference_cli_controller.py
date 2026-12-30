@@ -946,7 +946,7 @@ class DreamferenceCLIController:
         model_key = model_key_for_served_id(models[0], requested_model)
         options = vllm_mgr.startup_request_options()
         passed, line = ToolCallCanary.run(
-            vllm_mgr.host, models[0], model_key, engine=engine, **options
+            vllm_mgr.host, models[0], model_key, engine=engine, request_options=options
         )
         if passed:
             print(f"✅ Tool call well formed: {line}")

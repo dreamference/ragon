@@ -121,8 +121,6 @@ NVFP4 = ["server", "start", "--no-diffusion", "--model", "qwen3.8-27b-nvfp4-dfla
 
 @pytest.mark.parametrize("gated", [False, True])
 def test_authenticated_start_reports_ready(start, monkeypatch, capsys, gated):
-    from urllib.error import HTTPError
-
     from dreamference.node.node_settings import NodeSettings
     from dreamference.node.service_key import ServiceKey
     from dreamference.vllm_server.model_gate import ModelGate
@@ -139,28 +137,17 @@ def test_authenticated_start_reports_ready(start, monkeypatch, capsys, gated):
         def json(self):
             return {"data": [{"id": "served/model"}]}
 
-    class ChatAnswer:
-        status = 200
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return False
-
-    def get(url, headers=None, **_):
+    def get(url, headers=None, **options):
         assert url == "http://localhost:8000/v1/models"
+        assert options["proxies"] == {"http": "", "https": "", "all": ""}
+        assert options["allow_redirects"] is False
         return ModelList(200 if (headers or {}).get("Authorization") == expected else 401)
 
-    def complete(request, **_):
-        assert request.full_url == "http://localhost:8000/v1/chat/completions"
-        if request.get_header("Authorization") != expected:
-            raise HTTPError(request.full_url, 401, "Unauthorized", {}, None)
-        authenticated.append("readiness")
-        return ChatAnswer()
-
-    def post(url, headers=None, **_):
-        authenticated.append(url.rsplit("/", 1)[-1])
+    def post(url, json, headers=None, **options):
+        assert url.startswith("http://localhost:8000/v1/")
+        assert options["proxies"] == {"http": "", "https": "", "all": ""}
+        assert options["allow_redirects"] is False
+        authenticated.append((url.rsplit("/", 1)[-1], json["max_tokens"]))
         status = 200 if (headers or {}).get("Authorization") == expected else 401
         return Response(status, "Hello")
 
@@ -178,13 +165,12 @@ def test_authenticated_start_reports_ready(start, monkeypatch, capsys, gated):
     monkeypatch.setattr(VLLMServerManager, "warm_up", REAL_WARM_UP)
     monkeypatch.setattr("requests.get", get)
     monkeypatch.setattr("requests.post", post)
-    monkeypatch.setattr("urllib.request.urlopen", complete)
 
     args = NVFP4 if gated else [*NVFP4, "--engine", "sglang", "--no-gate", "--api-key", credential]
     DreamferenceCLIController.run_cli(args)
 
     assert start["node"][-1] == "on_server_ready"
-    assert authenticated == ["readiness", "completions", "completions"]
+    assert authenticated == [("completions", 1), ("completions", 128), ("completions", 10)]
     output = capsys.readouterr().out
     assert "Canary Passed" in output and "Warm-up done" in output
 
