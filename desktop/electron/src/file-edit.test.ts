@@ -80,6 +80,9 @@ it("edits a file on a local Windows drive without starting a program (bug #5641)
     const started = vi.spyOn(server, "runProgram").mockImplementation((_file, _args, _options, callback) => {
       callback(new Error("PowerShell is blocked here"), "", "");
     });
+    // Node reads its own path functions at the first recursive removal: have that before the spies.
+    await fs.mkdir(path.join(folder, "first"));
+    await fs.rm(path.join(folder, "first"), { recursive: true });
     windowsFiles(folder, (place) => place);
     const project = LOCAL;
     const file = project + String.raw`\notes.txt`;
