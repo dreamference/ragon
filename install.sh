@@ -2595,19 +2595,39 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     # Ragon does not read the switch from it.
     pairing_on() { admin node features 2>/dev/null | grep -q '"node_pairing_v2": true'; }
     turn_pairing_on() {
-        local config="$NODE_CONFIG/config.toml" had=0
+        local config="$NODE_CONFIG/config.toml" staged had=0
         pairing_on && return 0
-        mkdir -p "$NODE_CONFIG"
-        : > "$WORK/config.before"
-        if [ -e "$config" ]; then had=1; cat "$config" > "$WORK/config.before" || return 1; fi
-        if grep -q 'node_pairing_v2' "$WORK/config.before"; then return 1; fi
-        awk '
+        mkdir -p "$NODE_CONFIG" || return 1
+        if [ -L "$config" ]; then config="$(realpath -m "$config")" || return 1; fi
+        staged="$(mktemp -d "${config%/*}/.ragon-config.XXXXXX")" || return 1
+        if [ -e "$config" ]; then
+            had=1
+            if ! cp -p "$config" "$staged/before" || ! cp -p "$staged/before" "$staged/after"; then
+                rm -rf "$staged"
+                return 1
+            fi
+        else
+            : > "$staged/before"
+        fi
+        if grep -q 'node_pairing_v2' "$staged/before" || ! awk '
             { print }
             !done && /^[[:space:]]*\[[[:space:]]*features[[:space:]]*\][[:space:]]*(#.*)?$/ { print "node_pairing_v2 = true"; done = 1 }
             END { if (!done) print "\n[features]\nnode_pairing_v2 = true" }
-        ' "$WORK/config.before" > "$WORK/config.after" && cat "$WORK/config.after" > "$config" || return 1
-        pairing_on && return 0
-        if [ "$had" = 1 ]; then cat "$WORK/config.before" > "$config"; else rm -f "$config"; fi
+        ' "$staged/before" > "$WORK/config.after" || ! cat "$WORK/config.after" > "$staged/after" \
+                || ! mv -f "$staged/after" "$config"; then
+            rm -rf "$staged"
+            return 1
+        fi
+        if pairing_on; then
+            rm -rf "$staged"
+            return 0
+        fi
+        if [ "$had" = 1 ]; then
+            mv -f "$staged/before" "$config" || return 1
+        else
+            rm -f "$config"
+        fi
+        rm -rf "$staged"
         return 1
     }
 

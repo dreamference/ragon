@@ -2073,7 +2073,6 @@ def test_the_pairing_switch_keeps_the_rest_of_the_settings(tmp_path, release_ser
         assert "set `node_pairing_v2 = true` under [features]" in result.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5933: failed write truncates the live config")
 def test_a_failed_pairing_edit_preserves_the_original_config(tmp_path, release_server):
     config = tmp_path / ".config/dreamference/config.toml"
     config.parent.mkdir(parents=True)
