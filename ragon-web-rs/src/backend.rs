@@ -11,7 +11,9 @@ use serde_json::Value;
 
 use crate::agent;
 use crate::node_locator::Node;
-use crate::search::{JSON_FORMAT_HINT, SearchError, SearchOptions, UNAVAILABLE_HINT, start_hint};
+use crate::search::{
+    JSON_FORMAT_HINT, NETWORK_AUTH_HINT, SearchError, SearchOptions, UNAVAILABLE_HINT, start_hint,
+};
 
 /// The name SearXNG goes by in `[search] backends`.
 pub const SEARXNG: &str = "searxng";
@@ -82,7 +84,18 @@ impl SearchBackend for SearxngBackend<'_> {
         }
         let response = request.set("Accept", "application/json").call();
         let body = match response {
-            Ok(response) => response.into_string(),
+            Ok(response) => {
+                let destination = response.get_url().split(['?', '#']).next();
+                if destination != Some(endpoint.as_str())
+                    && response.content_type().eq_ignore_ascii_case("text/html")
+                {
+                    return Err(SearchError {
+                        error: format!("SearXNG at {base_url} redirected to an HTML page"),
+                        hint: Some(NETWORK_AUTH_HINT.to_string()),
+                    });
+                }
+                response.into_string()
+            }
             Err(ureq::Error::Status(status, response)) => {
                 return Err(SearchError {
                     error: format!(
@@ -91,6 +104,8 @@ impl SearchBackend for SearxngBackend<'_> {
                     ),
                     hint: if status == 403 {
                         Some(JSON_FORMAT_HINT.to_string())
+                    } else if matches!(status, 407 | 511) {
+                        Some(NETWORK_AUTH_HINT.to_string())
                     } else {
                         Some(UNAVAILABLE_HINT.to_string())
                     },
@@ -292,6 +307,55 @@ pub fn chosen<'a>(base_url: &'a str, node: Option<&'a Node>) -> Box<dyn SearchBa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn searxng_distinguishes_a_portal_from_a_json_redirect() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::{Ipv4Addr, TcpListener};
+        use std::time::Duration;
+
+        for (content_type, body) in [
+            ("text/html", "<html>Sign in</html>"),
+            ("application/json", "{}"),
+        ] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                for (status, headers, body) in [
+                    ("302 Found", "Location: /landing\r\n".to_string(), ""),
+                    ("200 OK", format!("Content-Type: {content_type}\r\n"), body),
+                ] {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    let mut request = BufReader::new(&stream);
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        if request.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                            break;
+                        }
+                    }
+                    write!(stream, "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                }
+            });
+            let result =
+                SearxngBackend::new(&base, None).fetch("fixture", &SearchOptions::default());
+            server.join().unwrap();
+            if content_type == "text/html" {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .hint
+                        .unwrap()
+                        .contains("network authentication")
+                );
+            } else {
+                assert_eq!(result.unwrap(), serde_json::json!({}));
+            }
+        }
+    }
 
     #[test]
     fn the_names_come_from_the_search_table_only() {

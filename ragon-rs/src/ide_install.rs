@@ -489,10 +489,7 @@ async fn download_vsix(dir: &Path) -> anyhow::Result<PathBuf> {
         .unwrap_or_else(|| RELEASE_REPO.to_string());
     let repo = validated_release_repo(&raw_repo)?;
     let token = crate::update::github_token(repo);
-    let client = reqwest::Client::builder()
-        .user_agent(format!("ragon/{}", RAGON_VERSION.unwrap_or("source")))
-        .connect_timeout(Duration::from_secs(15))
-        .build()?;
+    let client = crate::update::release_client(RAGON_VERSION.unwrap_or("source")).build()?;
     let authorized = |url: &str, request: reqwest::RequestBuilder| match &token {
         Some(token) if crate::update::sends_token(url) => request.bearer_auth(token),
         _ => request,
@@ -501,7 +498,12 @@ async fn download_vsix(dir: &Path) -> anyhow::Result<PathBuf> {
     if wanted_tag.is_none() {
         println!("ℹ️  This ragon was built from source; installing the latest release's extension");
     }
-    let response = authorized(&url, client.get(&url).header("Accept", "application/vnd.github+json"))
+    let response = authorized(
+        &url,
+        client.get(&url)
+            .timeout(crate::update::RELEASE_METADATA_TIMEOUT)
+            .header("Accept", "application/vnd.github+json"),
+    )
         .send()
         .await
         .context("could not reach GitHub; with no network, pass the .vsix with --vsix <file>")?;

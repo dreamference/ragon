@@ -2252,3 +2252,6 @@
 /runs/5878.sh @dreamference/desktop
 /runs/5876.sh @dreamference/desktop
 /runs/5874.sh @dreamference/desktop
+/runs/5784.sh                                     @dreamference/desktop
+/runs/5770.sh                                     @dreamference/web
+/runs/5765.sh                                     @dreamference/release

@@ -135,6 +135,12 @@ impl EngineCtx {
         );
         let mut res = self.client.execute(req).await.map_err(transport_error)?;
         let status = res.status();
+        if matches!(
+            status,
+            StatusCode::PROXY_AUTHENTICATION_REQUIRED | StatusCode::NETWORK_AUTHENTICATION_REQUIRED
+        ) {
+            return Err(EngineError::Http(status.as_u16()));
+        }
         let retry = res.headers().get(reqwest::header::RETRY_AFTER);
         // Fixed endpoints only. A redirect can lead to a sign-in or a challenge.
         if status.is_redirection()
@@ -143,9 +149,7 @@ impl EngineCtx {
                 StatusCode::TOO_MANY_REQUESTS
                     | StatusCode::FORBIDDEN
                     | StatusCode::UNAUTHORIZED
-                    | StatusCode::PROXY_AUTHENTICATION_REQUIRED
                     | StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS
-                    | StatusCode::NETWORK_AUTHENTICATION_REQUIRED
                     | StatusCode::PAYMENT_REQUIRED
             )
             || (status.is_server_error() && retry.is_some())
@@ -371,9 +375,18 @@ mod transport_tests {
             .route("/b", get(|| async { (Code::FORBIDDEN, "x") }))
             .route("/c", get(|| async { (Code::UNAUTHORIZED, "x") }))
             .route("/d", get(|| async { (Code::PAYMENT_REQUIRED, "x") }))
-            .route("/e", get(|| async { (Code::UNAVAILABLE_FOR_LEGAL_REASONS, "x") }))
-            .route("/f", get(|| async { (Code::PROXY_AUTHENTICATION_REQUIRED, "x") }))
-            .route("/g", get(|| async { (Code::NETWORK_AUTHENTICATION_REQUIRED, "x") }))
+            .route(
+                "/e",
+                get(|| async { (Code::UNAVAILABLE_FOR_LEGAL_REASONS, "x") }),
+            )
+            .route(
+                "/f",
+                get(|| async { (Code::PROXY_AUTHENTICATION_REQUIRED, "x") }),
+            )
+            .route(
+                "/g",
+                get(|| async { (Code::NETWORK_AUTHENTICATION_REQUIRED, "x") }),
+            )
             .route(
                 "/redirect",
                 get(|| async { (Code::FOUND, [("location", "/ok")], "") }),
@@ -382,13 +395,27 @@ mod transport_tests {
             .route("/404", get(|| async { (Code::NOT_FOUND, "x") }))
             .route("/500", get(|| async { (Code::INTERNAL_SERVER_ERROR, "x") }));
         let base = serve(app).await;
-        for path in ["/a", "/b", "/c", "/d", "/e", "/f", "/g", "/redirect"] {
+        for path in ["/a", "/b", "/c", "/d", "/e", "/redirect"] {
             let err = fetch(&base, path).await.unwrap_err();
             assert_eq!(refused(err), None, "{path}");
         }
-        assert!(matches!(fetch(&base, "/404").await, Err(EngineError::Http(404))));
+        assert!(matches!(
+            fetch(&base, "/f").await,
+            Err(EngineError::Http(407))
+        ));
+        assert!(matches!(
+            fetch(&base, "/g").await,
+            Err(EngineError::Http(511))
+        ));
+        assert!(matches!(
+            fetch(&base, "/404").await,
+            Err(EngineError::Http(404))
+        ));
         // A server error without Retry-After is a plain HTTP failure, not a refusal.
-        assert!(matches!(fetch(&base, "/500").await, Err(EngineError::Http(500))));
+        assert!(matches!(
+            fetch(&base, "/500").await,
+            Err(EngineError::Http(500))
+        ));
         assert_eq!(fetch(&base, "/ok").await.unwrap(), b"fine");
     }
 

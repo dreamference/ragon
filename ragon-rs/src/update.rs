@@ -1265,6 +1265,16 @@ fn installed_release_from(
     .with_context(|| format!("the release {version} could not be compared with what is installed"))
 }
 
+pub(crate) const RELEASE_METADATA_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Bound time without incoming data, while allowing large release assets to keep transferring.
+pub(crate) fn release_client(version: &str) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .user_agent(format!("ragon/{version}"))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(15))
+}
+
 async fn fetch_installed_release(
     source: &ReleaseSource,
     installed: &Installed,
@@ -1276,9 +1286,7 @@ async fn fetch_installed_release(
         .filter(|repo| !repo.is_empty())
         .unwrap_or_else(|| RELEASE_REPO.to_string());
     let token = if source.install_dir.is_none() { github_token(&repo) } else { None };
-    let mut client = reqwest::Client::builder()
-        .user_agent(format!("ragon/{version}"))
-        .connect_timeout(Duration::from_secs(15));
+    let mut client = release_client(version);
     if source.install_dir.is_some() {
         client = client.no_proxy().timeout(Duration::from_secs(15));
     }
@@ -1292,7 +1300,11 @@ async fn fetch_installed_release(
     };
     // By its tag: a release candidate is never the latest, and may be installed all the same.
     let url = format!("{}repos/{repo}/releases/tags/v{version}", source.api);
-    let response = get(&url, "application/vnd.github+json").send().await.context("could not reach GitHub")?;
+    let response = get(&url, "application/vnd.github+json")
+        .timeout(RELEASE_METADATA_TIMEOUT)
+        .send()
+        .await
+        .context("could not reach GitHub; check the connection and retry")?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         bail!("no published release v{version} found in {repo}");
     }
@@ -1520,9 +1532,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     } else {
         None
     };
-    let mut client = reqwest::Client::builder()
-        .user_agent(format!("ragon/{}", RAGON_VERSION.unwrap_or("source")))
-        .connect_timeout(Duration::from_secs(15));
+    let mut client = release_client(RAGON_VERSION.unwrap_or("source"));
     if source.install_dir.is_some() {
         client = client.no_proxy().timeout(Duration::from_secs(15));
     }
@@ -1537,6 +1547,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         &latest_url,
         client
             .get(&latest_url)
+            .timeout(RELEASE_METADATA_TIMEOUT)
             .header("Accept", "application/vnd.github+json"),
     )
     .send()
@@ -2792,10 +2803,7 @@ async fn fetch_and_install_missing_sibling(
         .filter(|repo| !repo.is_empty())
         .unwrap_or_else(|| RELEASE_REPO.to_string());
     let token = github_token(&repo);
-    let client = reqwest::Client::builder()
-        .user_agent(format!("ragon/{current_version}"))
-        .connect_timeout(Duration::from_secs(15))
-        .build()?;
+    let client = release_client(current_version).build()?;
     let authorized = |url: &str, request: reqwest::RequestBuilder| match &token {
         Some(token) if sends_token(url) => request.bearer_auth(token),
         _ => request,
@@ -2807,6 +2815,7 @@ async fn fetch_and_install_missing_sibling(
         &latest_url,
         client
             .get(&latest_url)
+            .timeout(RELEASE_METADATA_TIMEOUT)
             .header("Accept", "application/vnd.github+json"),
     )
     .send()
@@ -2823,6 +2832,7 @@ async fn fetch_and_install_missing_sibling(
                 &tag_url,
                 client
                     .get(&tag_url)
+                    .timeout(RELEASE_METADATA_TIMEOUT)
                     .header("Accept", "application/vnd.github+json"),
             )
             .send()
@@ -2838,6 +2848,7 @@ async fn fetch_and_install_missing_sibling(
             &tag_url,
             client
                 .get(&tag_url)
+                .timeout(RELEASE_METADATA_TIMEOUT)
                 .header("Accept", "application/vnd.github+json"),
         )
         .send()
@@ -3220,6 +3231,72 @@ pub fn sweep_old_in(dir: &Path) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[tokio::test]
+    async fn online_release_requests_time_out_on_stalled_headers_and_body() {
+        use super::{Installed, ReleaseSource, asset_names, fetch_installed_release, target};
+        use std::{net::Ipv4Addr, time::Duration};
+        use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+
+        async fn stall(asset_body: bool) {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let api = format!("http://{}/", listener.local_addr().unwrap());
+            let asset_url = format!("{api}asset");
+            let (stalled, waiting) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                assert!(socket.read(&mut request).await.unwrap() > 0);
+                if asset_body {
+                    let [_, _, sums] = asset_names(&target().unwrap());
+                    let metadata = serde_json::json!({
+                        "tag_name": "v0.9.13",
+                        "assets": [{ "name": sums, "url": asset_url, "browser_download_url": asset_url }]
+                    }).to_string();
+                    let headers = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", metadata.len());
+                    socket.write_all(headers.as_bytes()).await.unwrap();
+                    socket.write_all(metadata.as_bytes()).await.unwrap();
+                    drop(socket);
+                    (socket, _) = listener.accept().await.unwrap();
+                    assert!(socket.read(&mut request).await.unwrap() > 0);
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial").await.unwrap();
+                }
+                stalled.send(()).unwrap();
+                // Keep the accepted socket alive until the verifier has observed the timeout.
+                std::future::pending::<()>().await;
+                drop(socket);
+            });
+            let source = ReleaseSource {
+                api,
+                install_dir: None,
+                extra_keys: Vec::new(),
+                offer_prerelease: true,
+                running: None,
+                here: None,
+                generations: None,
+                app_running: || false,
+                spark_node: || false,
+                target: None,
+                mac_node: None,
+                windows_node: None,
+            };
+            let installed = Installed::default();
+            let (result, observed) = tokio::join!(
+                tokio::time::timeout(Duration::from_secs(22), fetch_installed_release(&source, &installed, "0.9.13")),
+                tokio::time::timeout(Duration::from_secs(5), waiting),
+            );
+            assert!(!server.is_finished(), "the fixture closed the connection");
+            server.abort();
+            observed.expect("the request did not reach the stall").unwrap();
+            let result = result.expect("the release client did not time out before the test deadline");
+            let Err(error) = result else { panic!("a stalled response succeeded"); };
+            assert!(error.chain().any(|cause| {
+                cause.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_timeout)
+            }), "expected a request timeout, got {error:#}");
+        }
+
+        tokio::join!(stall(false), stall(true));
+    }
+
     #[test]
     fn promoted_launcher_reports_the_stable_update_tag() {
         assert_eq!(super::parse_launcher_version_output("ragon 0.9.12+g012345abcdef"), Some("0.9.12".into()));
