@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import stat
@@ -12,10 +13,12 @@ from dreamference.accounts.accounts_jwt import AccountsJwt
 from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
 from dreamference.accounts.accounts_key_set import (
     DAY_S,
+    ENVELOPE_FILE,
     NEXT_FILE,
     NEXT_LEAD_S,
     RETIRE_AFTER_S,
     RETIRING_FILE,
+    STATE_FILE,
     AccountsKeySet,
 )
 from dreamference.accounts.accounts_key_set_error import KeySetError
@@ -220,6 +223,66 @@ def test_a_crash_between_the_swap_and_the_state_is_repaired(jwt, clock, tmp_path
     (state / "signing-key-next.pem").replace(state / "signing-key.pem")  # promoted, state stale
     again = AccountsJwt(state / "signing-key.pem", ISSUER, "n", "box", clock)
     assert len(kids(again)) == 1 and again.keyset.status()["next"] is None
+
+
+@contextlib.contextmanager
+def full_disk():
+    """The system itself stops every file at 100 bytes: a key's write ends in the middle."""
+    resource = pytest.importorskip("resource")
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (100, hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5840: an interrupted key write is kept")
+@pytest.mark.parametrize("which", ["signing", "envelope"])
+def test_interrupted_first_key_write_can_be_retried(which, tmp_path, clock):
+    current = tmp_path / "signing-key.pem"
+    if which == "envelope":
+        keyset_at(current, clock)
+    target = current if which == "signing" else tmp_path / ENVELOPE_FILE
+
+    def first():
+        if which == "signing":
+            keyset_at(current, clock)
+        else:
+            assert AccountsKeySet.ensure_envelope(current) == target
+
+    with full_disk(), pytest.raises(OSError, match="File too large"):
+        first()
+    first()
+    whole = target.read_bytes()
+    assert AccountsKeySet.read_key(target).kid and stat.S_IMODE(target.stat().st_mode) == 0o600
+    if which == "envelope":
+        assert whole == current.read_bytes()
+    first()
+    assert target.read_bytes() == whole, "a valid key stays as it is"
+    assert {path.name for path in tmp_path.iterdir()} == {current.name, target.name}
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5840: an interrupted key write is kept")
+def test_an_interrupted_timetable_write_keeps_the_retiring_key_listed(jwt, clock):
+    old = token(jwt, clock)
+    jwt.keyset.rotate_now()
+    clock.advance(NEXT_LEAD_S)
+    blocked = jwt.keyset.dir / f"{STATE_FILE}.tmp"
+    blocked.mkdir()  # the keys are swapped, then the timetable cannot be written
+    with pytest.raises(IsADirectoryError):
+        jwt.keyset.sync()
+    blocked.rmdir()
+    again = AccountsJwt(jwt.key_path, ISSUER, "n", "box", clock)
+    for reader in (jwt, again):  # the running service and one that starts now
+        assert reader.keyset.status()["retiring"]["kid"] == header_kid(old)
+        assert header_kid(token(reader, clock)) == again.kid != header_kid(old)
+        assert listed_verifies(reader, old)
+    clock.advance(RETIRE_AFTER_S - 1)
+    assert header_kid(old) in kids(again)
+    clock.advance(1)
+    assert kids(again) == kids(jwt) == [again.kid]
+    assert not (jwt.keyset.dir / RETIRING_FILE).exists()
 
 
 # ----- the fleet ---------------------------------------------------------------------------
