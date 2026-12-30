@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -96,6 +98,32 @@ def test_sweep_erases_only_the_expired(fx: Fixture) -> None:
     assert fx.life.sweep() == []
     fx.now += 21 * DAY
     assert fx.life.sweep() == ["ana"]
+
+
+@pytest.mark.xfail(
+    strict=True, raises=sqlite3.OperationalError, reason="bug #5108: the wipe holds the write lock"
+)
+def test_slow_erasure_allows_an_unrelated_account_write(fx: Fixture) -> None:
+    fx.life.remove("ana", "root")
+    fx.now += KEEP_SECONDS
+
+    with closing(AccountsStore(fx.store.path, "node", fx.lines.append).db) as connection:
+        connection.execute("PRAGMA busy_timeout = 1000")
+
+        def wipe(user_id: str, username: str) -> None:
+            # Write through a second connection before the managed-home wipe returns.
+            assert user_id == fx.uid
+            with connection:
+                connection.execute("UPDATE users SET must_change = 1 WHERE username = 'root'")
+            fx.wiped.append(username)
+
+        fx.life.wipe = wipe
+        assert fx.life.sweep() == ["ana"]
+
+    assert fx.wiped == ["ana"]
+    assert fx.store.db.execute("SELECT must_change FROM users WHERE username = 'root'").fetchone()[
+        0
+    ]
 
 
 def test_export_goes_to_the_person_once_and_the_admin_never_sees_it(fx: Fixture) -> None:
