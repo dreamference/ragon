@@ -359,6 +359,10 @@ pub enum AgentEvent {
     QueuePosition { thread: String, turn: String, position: Option<u64> },
     Delta { thread: String, text: String },
     TurnCompleted { thread: String, error: Option<String> },
+    /// The server took the `turn/interrupt` for this thread.
+    Interrupted { thread: String },
+    /// The server refused it: the turn runs on.
+    InterruptFailed { thread: String, error: String },
     Approval { id: Value, thread: String, turn: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, host: Option<String>, reason: Option<String>, item: String, files: Vec<FileChange> },
     /// The files the change `item` is about are others than before; its approval carries them.
     FilesProposed { thread: String, item: String },
@@ -727,6 +731,8 @@ pub struct Bridge {
     lost_answer: bool,
     /// The items of the commands the running turn started: what Stop and a bound end with it.
     commands: Vec<String>,
+    /// The owner said /stop to a running turn and has not been told how it went.
+    stop_unsaid: bool,
 }
 
 /// Appends a follow-up's text to a question's, a blank line between.
@@ -818,6 +824,7 @@ impl Bridge {
             down_notified: false,
             commands: Vec::new(),
             lost_answer: false,
+            stop_unsaid: false,
         }
     }
 
@@ -1268,7 +1275,8 @@ impl Bridge {
                 }
                 actions.push(Action::Typing(false));
                 self.close_status(&mut actions);
-                actions.push(Action::Notice("Stopped.".to_string()));
+                // "Stopped." waits for the server: it may refuse, or never hear of it.
+                self.stop_unsaid = true;
             }
             Phase::Opening { .. } => {
                 self.phase = Phase::Idle;
@@ -1364,6 +1372,9 @@ impl Bridge {
                 match std::mem::replace(&mut self.phase, Phase::Idle) {
                     // Not started yet: ask again once the server is back.
                     Phase::Opening { message, .. } => self.queue.push_front(message),
+                    Phase::Running { stopping: true, .. } if std::mem::take(&mut self.stop_unsaid) && !self.airgapped() => {
+                        actions.push(Action::Notice("Could not stop it: the connection to Ragon's web server was lost.".to_string()));
+                    }
                     Phase::Running { stopping: false, .. } => {
                         self.lost_answer = true;
                         // The notice that the server is down says so in the status line's place.
@@ -1450,8 +1461,26 @@ impl Bridge {
                     answer.push_str(&text);
                 }
             }
+            AgentEvent::Interrupted { thread } => {
+                if matches!(&self.phase, Phase::Running { thread: t, .. } if *t == thread) && std::mem::take(&mut self.stop_unsaid) {
+                    actions.push(Action::Notice("Stopped.".to_string()));
+                }
+            }
+            AgentEvent::InterruptFailed { thread, error } => {
+                if let Phase::Running { thread: running, stopping, .. } = &mut self.phase
+                    && *running == thread
+                    && std::mem::take(&mut self.stop_unsaid)
+                {
+                    *stopping = false;
+                    actions.push(Action::Notice(format!("Could not stop it: {error}")));
+                }
+            }
             AgentEvent::TurnCompleted { thread, error } => {
                 let running = matches!(&self.phase, Phase::Running { thread: t, .. } if *t == thread);
+                // The turn ended before the server answered the interrupt.
+                if running && std::mem::take(&mut self.stop_unsaid) && !self.airgapped() {
+                    actions.push(Action::Notice("Stopped.".to_string()));
+                }
                 if running && let Phase::Running { answer, stopping, watch, limit_reason, started_ms, asked, .. } = std::mem::replace(&mut self.phase, Phase::Idle) {
                     // The agent's requests end with its turn; the bridge's own offers stay.
                     self.withdrawn(|a| a.local.is_none());
@@ -2113,10 +2142,11 @@ mod tests {
         b.on_message(msg("queued", 2), 0);
         // Before the turn id is known, /stop is remembered and sent once it is.
         let stop = b.on_message(msg("/stop", 3), 0);
-        assert_eq!(notices(&stop), vec!["Stopped."]);
+        assert!(notices(&stop).is_empty());
         assert!(!stop.iter().any(|a| matches!(a, Action::Interrupt { .. })));
         let started = b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
         assert_eq!(started, vec![Action::Interrupt { thread: "t1".to_string(), turn: "u1".to_string() }]);
+        assert_eq!(notices(&b.on_agent(AgentEvent::Interrupted { thread: "t1".to_string() }, 0)), vec!["Stopped."]);
         b.on_agent(AgentEvent::Delta { thread: "t1".to_string(), text: "partial".to_string() }, 0);
         let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: Some("interrupted".to_string()) }, 0);
         // What was written is kept, marked (MOONSHOT D9); no error line.

@@ -76,6 +76,8 @@ pub struct GroupTurns {
 fn thread_of(event: &AgentEvent) -> Option<&str> {
     match event {
         AgentEvent::TurnStarted { thread, .. }
+        | AgentEvent::Interrupted { thread }
+        | AgentEvent::InterruptFailed { thread, .. }
         | AgentEvent::Activity { thread, .. }
         | AgentEvent::QueuePosition { thread, .. }
         | AgentEvent::Delta { thread, .. }

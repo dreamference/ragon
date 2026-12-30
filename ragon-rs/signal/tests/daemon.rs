@@ -305,7 +305,6 @@ async fn fake_ragon_web_keeping(
 }
 
 #[tokio::test]
-#[ignore = "bug #6217: Stopped is said before turn/interrupt is answered and its refusal is dropped"]
 async fn a_refused_stop_says_so_and_never_says_stopped() {
     let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-refused-stop-{:032x}", rand::random::<u128>())));
     let (state, log) = (dir.0.join("state"), dir.0.join("signal-cli.log"));
