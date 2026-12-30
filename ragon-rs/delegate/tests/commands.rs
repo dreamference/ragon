@@ -157,3 +157,153 @@ fn version_names_the_release_the_program_was_built_as() {
     let (code, out, err) = run(&std::env::temp_dir(), &["--version"]);
     assert_eq!((code, out), (Some(0), format!("ragon-delegate {release}\n")), "{err}");
 }
+
+#[cfg(unix)]
+mod stdio_task {
+    use serde_json::{Value, json};
+    use std::fs;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    struct Fixture(PathBuf);
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn send(input: &mut impl Write, msg: Value) {
+        writeln!(input, "{msg}").unwrap();
+        input.flush().unwrap();
+    }
+
+    fn cancellation(eof: bool) {
+        let parent = std::env::var_os("RUN_EVIDENCE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap());
+        let root = Fixture(parent.join(format!("delegate-stdio-{}-{eof}", std::process::id())));
+        fs::create_dir(&root.0).unwrap();
+        let repo = root.0.join("repo");
+        let source = root.0.join("source");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        fs::write(repo.join("message.txt"), "original\n").unwrap();
+        fs::write(repo.join("test_check.py"), "def test_check(): pass\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture"]);
+        git(&repo, &["worktree", "add", "--detach", source.to_str().unwrap(), "HEAD"]);
+        let launcher = root.0.join("fixture-ragon");
+        fs::write(&launcher, r#"#!/bin/sh
+set -eu
+[ "$1" != sandbox ] || exit 0
+[ "$1" = exec ]
+printf 'changed\n' > message.txt
+printf '%s\n' "$$" > "$FIXTURE/started"
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    if [ -f "$FIXTURE/release" ]; then
+        exit 0
+    fi
+    sleep 1
+done
+exit 1
+"#).unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut server = Command::new(env!("CARGO_BIN_EXE_ragon-delegate"))
+            .arg("mcp")
+            .env("HOME", &root.0)
+            .env("XDG_CONFIG_HOME", root.0.join("config"))
+            .env("CODEX_HOME", root.0.join("home"))
+            .env("FIXTURE", &root.0)
+            .env("DREAMFERENCE_DELEGATE_RAGON", &launcher)
+            .env("DREAMFERENCE_DELEGATE_ALLOW_CLASSES", "T1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = server.stdin.take().unwrap();
+        let (output, replies) = mpsc::channel();
+        let stdout = server.stdout.take().unwrap();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if output.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        send(&mut input, json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "task", "arguments": {
+                "class": "T1", "worktree": source, "allowed_files": ["message.txt"],
+                "steps": ["Change the fixture message"],
+                "acceptance": {"runner": "pytest", "target": "test_check.py::test_check"}
+            }}
+        }));
+        let started = root.0.join("started");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let pid = loop {
+            if let Some(pid) = fs::read_to_string(&started).ok().and_then(|s| s.trim().parse::<i32>().ok()) {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "fixture did not start: {:?}", replies.try_recv());
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let mut other_request_ok = true;
+        if !eof {
+            send(&mut input, json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}}));
+            send(&mut input, json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}));
+            other_request_ok = replies.recv_timeout(Duration::from_secs(3))
+                .ok()
+                .and_then(|line| serde_json::from_str::<Value>(&line).ok())
+                .is_some_and(|reply| reply["id"] == 2 && reply["result"] == json!({}));
+        }
+        let mut input = Some(input);
+        if eof {
+            input.take();
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        // SAFETY: this is a liveness query for the PID published by the fixture.
+        while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let stopped = unsafe { libc::kill(pid, 0) } != 0;
+        fs::write(root.0.join("release"), "").unwrap();
+        // Keep stdin open in the explicit-cancel case until the child's liveness has been checked.
+        drop(input);
+        assert!(server.wait().unwrap().success());
+        reader.join().unwrap();
+        assert!(other_request_ok, "the unrelated ping did not complete");
+        assert_eq!(
+            (stopped, fs::read_to_string(source.join("message.txt")).unwrap().as_str()),
+            (true, "original\n"),
+            "cancellation must end the fixture before release and leave the source clean"
+        );
+    }
+
+    #[test]
+    #[ignore = "bug #5652: MCP cancellation leaves the task running"]
+    fn cancelled_stdio_task_exits_without_writing_back() {
+        cancellation(false);
+    }
+
+    #[test]
+    #[ignore = "bug #5652: MCP EOF leaves the task running"]
+    fn eof_stops_stdio_task_without_writing_back() {
+        cancellation(true);
+    }
+}
