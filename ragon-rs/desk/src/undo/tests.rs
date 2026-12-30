@@ -185,6 +185,32 @@ fn three_changes_undo_the_second_then_undo_the_undo() {
     );
 }
 
+// bug #5936: a different task can take a snapshot after the window chose an ID.
+#[test]
+#[ignore = "bug #5936: numbered restore has no atomic task guard"]
+fn numbered_restore_refuses_a_snapshot_chosen_before_another_task() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let file = fx.folder.join("notes.txt");
+    fs::write(&file, b"task A start").unwrap();
+    let first = store.snapshot(Some("a")).unwrap().snapshot.id.to_string();
+    fs::write(&file, b"task A work").unwrap();
+    let recovery = store.undo(UndoTarget::Change(first.parse().unwrap()))
+        .unwrap().saved_present.id.to_string();
+    fs::write(&file, b"task B start").unwrap();
+    store.snapshot(Some("b")).unwrap();
+    fs::write(&file, b"task B work").unwrap();
+    let count = store.list().unwrap().len();
+
+    for id in [&first, &recovery] {
+        let (code, _, err) = fx.cli(&["--change", id, "--for-task", "a", "--json"]);
+        assert_eq!(code, 1, "{err}");
+        assert!(err.contains("Nothing to undo"), "{err}");
+        assert_eq!(fs::read(&file).unwrap(), b"task B work");
+        assert_eq!(store.list().unwrap().len(), count);
+    }
+}
+
 #[test]
 fn undo_task_restores_start_of_latest_task_without_losing_earlier_tasks() {
     let fx = Fixture::new();

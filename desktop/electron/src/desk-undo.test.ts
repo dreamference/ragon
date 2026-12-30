@@ -110,6 +110,18 @@ describe.skipIf(process.platform === "win32")("running ragon desk undo", () => {
     expect(await undo(fake.ragon, work, "t", "task", HOME, envOf(fake))).toEqual({ restored: 1, savedPresent: 4 });
     expect(fs.readFileSync(fake.log, "utf8")).toContain("--change\n1\n");
   });
+  it.fails.each(["task", "back"] as const)("asks the launcher to check task ownership for %s (#5936)", async (target) => {
+    const listed = target === "task"
+      ? '[{"id":1,"kind":"before_change","task_id":"t","task_start":true}]'
+      : '[{"id":1,"kind":"before_undo","task_id":"t","stepped_to":0}]';
+    const fake = fakeRagon('{"restored":{"id":1}}', 0, "", listed);
+    const work = path.join(fake.dir, "Work");
+    fs.mkdirSync(work);
+    seed(path.join(fake.dir, "ch"), work);
+
+    await undo(fake.ragon, work, "t", target, HOME, envOf(fake));
+    expect(fs.readFileSync(fake.log, "utf8")).toContain("--for-task\nt\n");
+  });
   it("undoes the last change of the active task", async () => {
     const fake = fakeRagon('{"restored":{"id":3},"saved_present":{"id":5}}', 0, "", '[{"id":3,"kind":"before_change","task_id":"t","created_at":5}]');
     const work = path.join(fake.dir, "Work");
