@@ -136,7 +136,7 @@ function mixesLineEndings(text: string): boolean {
   return text.includes("\r\n") && /(?:^|[^\r])\n/.test(text);
 }
 
-function relativeInside(on: DiffSystem, root: string, file: string): string | null {
+export function relativeInside(on: DiffSystem, root: string, file: string): string | null {
   const relative = on.path.relative(root, file);
   if (relative === ".." || relative.startsWith(`..${on.path.sep}`) || on.path.isAbsolute(relative)) return null;
   return relative;

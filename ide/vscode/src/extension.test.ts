@@ -114,7 +114,7 @@ test("activation registers the panel view and the editor-tab command", () => {
   expect(() => deactivate()).not.toThrow();
 });
 
-test.fails("new editor threads start in the active file's workspace folder (#6076)", async () => {
+test("new editor threads start in the active file's workspace folder (#6076)", async () => {
   const { options } = createHarness();
   const first = Uri.file("/workspace/first");
   const second = Uri.file("/workspace/second");
@@ -2565,7 +2565,7 @@ describe("native IDE diffs and undo", () => {
     }
   });
 
-  test.fails("a thread in the second folder has a native diff and undo (#6076)", async () => {
+  test("a thread in the second folder has a native diff and undo (#6076)", async () => {
     const fixture = withSurface(enabled);
     try {
       const second = path.join(fixture.temp, "second");
