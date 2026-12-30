@@ -23,15 +23,15 @@ Run started 01:00, finished 03:12.
 - Task: Fix the off-by-one in the pager              <- the task's first line
 - Branch: `night/t1`, not merged; `ragon night apply t1` brings it into your checkout
 - Changes: 2 files changed, 14 insertions(+), 3 deletions(-)
-- Tests: `pytest tests/test_pager.py -q` (task): passed
+- Tests: `pytest tests/test_pager.py -q` (--test): passed
 - Attempts: 3, nudges: 0, wall time: 14 min 5 s
-- Best of 3: 3 of 3 attempts ran; chose attempt 2 by judge   <- how the chooser decided
-  - Why: attempt 2 also fixed the second caller (deciding stage: the judge compared the attempts that passed the tests)
-  - Attempt 1: done, 2 files, tests failed, 12 min 0 s, diff `...`   <- dropped: its tests failed
-  - Attempt 2: done, 2 files, tests passed, 14 min 5 s, chosen: the branch
-  - Attempt 3: done, 3 files, tests passed, 15 min 2 s, diff `...`
-- Last message: the agent's closing note
-## Review                                             <- a git diff per branch
+- Best of 3: 3 of 3 attempts ran; chose attempt 2 by judge; points a2 0.44, a3 0.00   <- how the chooser decided
+  - Why: the judge compared the attempts the regression filter kept (2, 3) in pairs and gave attempt 2 the most points (deciding stage: the judge compared the attempts that passed the tests)
+  - Judge: 1 call(s); answers in `...`
+  - Attempt 1: candidate, 2 files changed, 10 insertions(+), 2 deletions(-), tests failed (exit 1), 12 min 0 s, diff `...`   <- dropped: its tests failed
+  - Attempt 2: candidate, 2 files changed, 14 insertions(+), 3 deletions(-), tests passed, 14 min 5 s, chosen: the branch
+  - Attempt 3: candidate, 3 files changed, 19 insertions(+), 4 deletions(-), tests passed, 15 min 2 s, diff `...`
+## Review                                             <- the git diff command per branch
 ## Notes                                              <- anything odd about the night
 ```
 
