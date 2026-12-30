@@ -301,7 +301,13 @@ pub fn forget(repo: &Repo) -> Result<()> {
         PathBuf::from(format!("{}-wal", graph.display())),
         PathBuf::from(format!("{}-journal", graph.display())),
     ] {
-        let _ = std::fs::remove_file(path);
+        match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error)
+                    .with_context(|| format!("removing graph file {}", path.display()));
+            }
+            _ => {}
+        }
     }
     let scip = repo.scip_dir();
     if scip.is_dir() {

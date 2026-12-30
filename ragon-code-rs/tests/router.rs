@@ -13,7 +13,6 @@ fn rows<'a>(out: &'a str, tag: &str) -> Vec<&'a str> {
 }
 
 #[test]
-#[ignore = "bug #6215: graph removal errors are discarded"]
 fn forget_reports_a_graph_removal_error() {
     let f = fixture();
     std::fs::remove_file(&f.graph_db).unwrap();
