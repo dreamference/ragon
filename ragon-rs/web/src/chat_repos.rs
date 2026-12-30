@@ -9939,6 +9939,61 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "bug #5456"]
+    async fn queued_main_switch_preserves_a_commit_made_on_main() {
+        let s = scratch("queued-main");
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        std::fs::write(server.config.user_config.as_ref().unwrap(), "[chat_repos]\nallow_main = [\"org/first\"]\n").unwrap();
+        let thread = first["thread"].as_str().unwrap();
+        let wt = PathBuf::from(first["cwd"].as_str().unwrap());
+        let first_nonce = get_nonce(&server, &cookie, thread, "main").await;
+        let second_nonce = get_nonce(&server, &cookie, thread, "main").await;
+        let lock = server.chat_repos.repo_mutex("org/first");
+        let guard = lock.lock().await;
+        let mut first_switch = Box::pin(post_json(
+            &server, &cookie, "/api/repos/main", json!({ "thread": thread, "confirm": first_nonce }),
+        ));
+        let mut second_switch = Box::pin(post_json(
+            &server, &cookie, "/api/repos/main", json!({ "thread": thread, "confirm": second_nonce }),
+        ));
+        let mut between_switches = Box::pin(lock.lock());
+
+        // Each switch clones the repository's Arc immediately before joining the mutex queue.
+        // Queue the test's commit between them while both still see the original index record.
+        let references = Arc::strong_count(&lock);
+        for (request, expected) in [(&mut first_switch, references + 1), (&mut second_switch, references + 2)] {
+            tokio::select! {
+                result = request => panic!("switch finished before taking the repository lock: {result:?}"),
+                result = tokio::time::timeout(Duration::from_secs(10), async {
+                    while Arc::strong_count(&lock) < expected {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }) => result.expect("switch did not join the repository's queue"),
+            }
+            if expected == references + 1 {
+                use std::future::Future as _;
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(between_switches.as_mut().poll(&mut cx).is_pending());
+            }
+        }
+
+        drop(guard);
+        let (status, _, body) = first_switch.await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let between_switches = between_switches.await;
+        assert_eq!(git_stdout(&wt, &["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+        std::fs::write(wt.join("unpushed.txt"), "committed between the switches\n").unwrap();
+        git_sync(&wt, &["add", "unpushed.txt"]);
+        git_sync(&wt, &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Unpushed work"]);
+        let committed = git_stdout(&wt, &["rev-parse", "refs/heads/main"]);
+        drop(between_switches);
+
+        let (status, _, body) = second_switch.await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(git_stdout(&wt, &["rev-parse", "refs/heads/main"]), committed, "the second switch dropped the commit made on main");
+    }
+
+    #[tokio::test]
     async fn repo_main_again_keeps_the_commits_not_yet_pushed() {
         let s = scratch("main-again");
         let bare = make_bare_repo(&s.dir, "org/mainrepo");
