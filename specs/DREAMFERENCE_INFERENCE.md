@@ -273,6 +273,12 @@ memory and request limits. If no accelerated path meets the equivalence
 bar, keep the target-only fallback and document the limitation. This is
 a release limitation, not completion of the drafting requirement.
 
+**Owner default for the sampling test.** Compare row probabilities with
+absolute error at most `1e-6` per token. For the end-to-end check, use
+seed 5336, 100,000 independent draws per path and fixtures with at most four
+possible next tokens. Require the empirical distribution in each path to
+be within 0.02 total variation of the known target distribution.
+
 **Tests to write first.**
 
 1. Pair greedy target-only and draft-enabled requests with presence 1.5,
@@ -281,8 +287,9 @@ a release limitation, not completion of the drafting requirement.
    eligible rows. Exercise neutral controls for both parameters.
 2. Use small known distributions where a penalised token drops below a
    candidate outside the shortlist, and where a supported penalty raises a
-   token. Verify exact row probabilities against the target sampler
-   and seed a repeatable end-to-end sampling check with a declared tolerance.
+   token. Compare all row probabilities against the target sampler and
+   run the fixed-seed test on the draft-enabled and target-only paths with
+   the bounds above. Reject any emitted token outside the target support.
 3. Exercise schema masking, a mid-block rejection and forced fallback.
    Assert valid output, no duplicated or lost prefix, the same history on
    the next step, and accurate local draft and fallback counters.
@@ -298,7 +305,7 @@ a release limitation, not completion of the drafting requirement.
 yardstick with its 357 tasks. The repository already has a Verified task
 list (`docs/dev/swe-bench/verified357-all.txt`), extra-set validators
 (`scripts/swe_bench_extra_bench.py:371,462`) and a paired coding verdict
-(`scripts/swe_bench_verdict.py:41–42`). The broader review of benchmark
+(`scripts/swe_bench_verdict.py:108–155`). The broader review of benchmark
 coverage stays with #4908.
 
 The engine lead proposes one fresher set, its pinned edition and task list,

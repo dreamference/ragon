@@ -78,11 +78,12 @@ Every requirement has a number and can be tested. "Must" is meant literally.
 #### 2.1.1 Recommendation for the first machine
 
 **R2 extension for 0.9.13 (#5572).** The first-machine choice is already
-in `install.sh:1589,1630–1674` and `install.ps1:548–605`.
+in `install.sh:1596,1630–1674` and `install.ps1:548–605`.
 `dreamference/node/cluster_role.py:100–155` records the primary role.
 The Ragon service draft §8.1 defines the service setup entry point.
 
-At first-node setup, show “The first node is the primary until an
+At first-node setup on a machine eligible to be primary under R7, show
+“The first node is the primary until an
 administrator moves it. Choose a machine connected by cable that stays
 on.” Show this before an interactive role confirmation or as a status
 line on an unattended first-node setup. If the active network is Wi-Fi,
@@ -93,7 +94,11 @@ probe. If it is unsupported, times out or returns an unknown state,
 show the general recommendation and proceed. Never add a confirmation,
 change the role choice, or prevent setup on account of this advice.
 Join, client-only and already configured installs omit the first-node
-recommendation.
+recommendation. The Mac and Windows work-alone paths omit this advice.
+
+**Owner defaults.** Limit the advice to primary-capable installs and use
+the wording above. Add “This machine is on Wi-Fi.”, “This machine is on
+battery.” or “This machine is on Wi-Fi and on battery.” as applicable.
 
 **Tests to write first.**
 
@@ -102,8 +107,9 @@ recommendation.
 2. With Wi-Fi on AC and with a wired route on battery, assert the matching
    sentence and successful setup. With both, assert one combined sentence.
 3. Simulate an unknown route or probe timeout and assert successful
-   unattended setup with the general status line. Join, client-only and
-   repeated setup must omit it.
+   unattended setup with the general status line. Assert omission on both
+   Mac and Windows work-alone paths, and on join, client-only and repeated
+   setup.
 
 ### 2.2 The door
 

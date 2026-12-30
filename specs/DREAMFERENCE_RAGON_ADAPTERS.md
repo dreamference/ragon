@@ -337,23 +337,33 @@ fixed action list. Generic training and routing are already available at
 `dreamference/vllm_server/model_gate_adapters.py:122–164`.
 
 Generate offline with a pinned strong model from synthetic Admin situations
-covering every action in the shipped Admin reference. Keep an example only
-if the production typed-reply parser and action/target checks accept it for
-the supplied fixture state. Pin the source fixtures, generator, reference,
+covering every action in the shipped Admin reference. The Python generator
+pipes JSON Lines with `id`, `fixture_id` and `raw_reply` to an offline Rust
+checker in the web crate. The checker takes the pinned fixture manifest as
+an argument and loads the fixture state and
+production reference and catalogue, then calls the same typed attempt used
+by Ask (`ragon-rs/web/src/admin/ask/typed.rs:539–597`). It returns one JSON
+line with `id` and boolean `accepted` per input. Accept only fault-free typed attempts with
+the fixture's expected action and target, or expected reply kind for
+non-action fixtures. Missing, duplicate or invalid results block training.
+Pin the source fixtures, generator, reference,
 schema and final data hash. Keep the existing floor, conformance and hidden
 twin fixtures on the evaluation side, including paraphrases and variations
 of those cases. Use no user conversations, logs or live node data. An
 uncovered action or a split collision blocks training.
 
-Train once on that full accepted set for the pinned base and sign the
-package under §§4–6. Record the command and data hash. The language-adapter
+Train once with `scripts/adapters/ask_pilot.py SNAPSHOT CORPUS train BASE
+REFERENCE OUTPUT` (lines 245–307). Write accepted examples as `messages`
+rows in `CORPUS/train.jsonl`, with synthetic held-out `messages` and
+`locale` and `kind` fields in `CORPUS/validation.jsonl`. Use the parity
+reference for the pinned base and sign the output under §§4–6. Record the
+command and data hash. The language-adapter
 evaluation in §7.3 has a separate bar. For Ask, compare the instructions-only
 and adapter arms on the same release build, base, serving platform and
 fixed floor rows, with matched inputs and serving settings. The adapter arm
 uses fewer instruction tokens per turn and must pass all required floors
-with at least the baseline pass count. On each eligible serving recipe it
-must keep at least 90% of baseline Ask reply throughput (output tokens per
-second). Record time to first token and total reply time as well. Verify
+with at least the baseline pass count. Apply the speed bar per eligible
+serving recipe. Record time to first token and total reply time as well. Verify
 that non-Ask outputs and decode throughput stay at the base result within
 the repeat-run spread for throughput.
 
@@ -367,12 +377,19 @@ in-flight requests drain. A batch review of the exact assembled head with
 the switch on must ACCEPT before any release enables the opt-in path. The
 package records the review and the proof from `runs/4985.sh`.
 
+**Owner defaults.** Use the offline Rust checker and corpus trainer above.
+Measure reply speed in output tokens per second. Require at least 90% of
+the baseline, using total output tokens divided by total reply duration
+across the matched floor rows for each recipe.
+
 **Tests to write first.**
 
-1. Generate a synthetic sample for each reference action. Feed fixtures
-   through the production checks and reject coverage gaps, invalid actions,
-   legacy reply fields, conformance/twin overlap and any user-data source.
-2. Build from the accepted-data manifest. Verify the signed package loads
+1. Run the Python generator with the Rust checker on one valid synthetic
+   sample per action. Inject wrong targets, invalid actions, legacy fields,
+   conformance/twin overlap and a user-data source. Assert none enters
+   `train.jsonl`. A missing action or missing verifier result blocks training.
+2. Train with the accepted-data manifest and check the recorded train hash
+   against `train.jsonl`. Verify the signed package loads
    for the pinned base, then unloads. A modified package, missing adapter,
    wrong base or absent typed-reply support uses the full instructions.
 3. Exercise Ask and non-Ask requests with the switch omitted, enabled and
