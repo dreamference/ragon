@@ -7,7 +7,7 @@
   "privacy.no_banner": "Hiçbir sayfada onay afişi gösterilmez.",
   "privacy.gpc": "Tarayıcı Global Privacy Control veya Do Not Track gönderdiğinde hiçbir çerez ayarlanmaz.",
   "privacy.optout": "Bu sayfadaki vazgeçme denetimi, siz silene kadar cihazınızda sitenin kendi depolama alanında hatırlanır. Herhangi bir çerez ayarlanmadan önce okunur.",
-  "privacy.consent_heading": "AB ve Birleşik Krallık",
+  "privacy.consent_heading": "AB ve Birleşik Krallık ziyaretçileri",
   "privacy.consent": "AB'de ve Birleşik Krallık'ta kurallar, bu çerezler ayarlanmadan önce onay ister. Site, bu sürümde bir onay istemi göstermez; onay bileşeni isteğe bağlı bir satır olarak vardır ve kapalıdır.",
   "privacy.entity_heading": "Bu web sitesinden sorumlu",
   "privacy.entity_label": "Sorumlu:",
