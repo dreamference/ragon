@@ -2321,3 +2321,6 @@
 /runs/5899.sh @dreamference/nodes
 /runs/5901.sh @dreamference/nodes
 /runs/5716.sh                                     @dreamference/agent
+/runs/5879.sh                                     @dreamference/desktop
+/runs/5887.sh @dreamference/desktop
+/runs/5880.sh @dreamference/desktop

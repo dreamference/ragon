@@ -1244,9 +1244,9 @@ export function createMessageHandler({
       case "git/unstage":
         return git.unstage(await git.checkRoot(message.root), message.paths);
       case "git/discard":
-        return git.discard(await git.checkRoot(message.root), message.paths);
+        return git.discard(await git.checkRoot(message.root), message.paths, message.expectedDiff);
       case "git/apply":
-        return git.apply(await git.checkRoot(message.root), message.patch, { cached: message.cached, reverse: message.reverse, index: message.index, zeroContext: message.zeroContext === true });
+        return git.apply(await git.checkRoot(message.root), message.patch, { cached: message.cached, reverse: message.reverse, index: message.index, zeroContext: message.zeroContext === true, expectedDiff: message.expectedDiff });
       case "git/commit":
         return git.commit(await git.checkRoot(message.root), message.message, Boolean(message.all));
       case "git/push": {

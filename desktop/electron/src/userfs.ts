@@ -100,6 +100,11 @@ export async function statOrNull(place: string): Promise<Stats | null> {
   }
 }
 
+/** Raw target bytes distinguish links even when their names contain invalid UTF-8. */
+export function linkTarget(place: string): Promise<Buffer> {
+  return bounded("readlink", place, () => fsp.readlink(place, { encoding: "buffer" }));
+}
+
 /** Like `statOrNull`, without following a final link. */
 export async function lstatOrNull(place: string): Promise<Stats | null> {
   try {

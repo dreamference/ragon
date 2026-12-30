@@ -296,7 +296,7 @@ describe("RpcClient and window/IPC bridge routes", () => {
     await git.changes("/repo");
     await git.stage("/repo", ["a.ts"]);
     await git.unstage("/repo", ["a.ts"]);
-    await git.discard("/repo", ["a.ts"]);
+    await git.discard("/repo", ["a.ts"], "displayed diff");
     await git.apply("/repo", "diff", { cached: true });
     await git.commit("/repo", "msg", true);
     await git.push("/repo", false, "t1");
