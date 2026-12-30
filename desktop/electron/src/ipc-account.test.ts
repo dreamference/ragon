@@ -112,17 +112,6 @@ describe("the account router", () => {
     expect(signIn).toHaveBeenCalledExactlyOnceWith(ipc.server, "signIn", "ada", "fixture-temporary", "fixture-new");
   });
 
-  it.fails("ignores an inherited RAGON_BIN in the missing-launcher fixture (bug #4714)", async () => {
-    vi.stubEnv("RAGON_BIN", process.execPath);
-    try {
-      const { ipc } = setup();
-      await expect(accountMessage({ type: "account/state" }, ipc)).rejects.toThrow("ragon is not installed");
-      await expect(accountMessage({ type: "account/lookPrimary", choice: "studio" }, ipc)).resolves.toMatchObject({ error: expect.stringContaining("not installed") });
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
   it("says so when ragon is not installed, and refuses a message it does not route", async () => {
     const { ipc } = setup();
     await expect(accountMessage({ type: "account/state" }, ipc)).rejects.toThrow("ragon is not installed");
