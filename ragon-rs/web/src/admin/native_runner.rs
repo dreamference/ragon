@@ -3955,6 +3955,36 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #4661"]
+    fn admin_setters_refuse_invalid_state_without_changing_its_bytes() {
+        let home = tempfile::tempdir().unwrap();
+        let node = "11111111-1111-4111-8111-111111111111";
+        std::fs::create_dir_all(config_dir(home.path())).unwrap();
+        std::fs::write(config_dir(home.path()).join("node-id"), node).unwrap();
+        let state = state_dir(home.path());
+        std::fs::create_dir_all(&state).unwrap();
+        let mut outcomes = Vec::new();
+        for (action, file, inputs) in [
+            ("fleet.tag.set", "fleet-tags.json", json!({ "node": node, "tag": "batch" })),
+            ("alerts.set", "admin-alerts.json", json!({ "quietFrom": "22:00", "quietTo": "07:00" })),
+            ("placement.set", "admin-placement.json", json!({ "node": node, "accepts": false })),
+        ] {
+            let path = state.join(file);
+            let reply = dispatch_native_action(home.path(), action, &inputs);
+            assert_eq!(reply["ok"], true, "{action} must accept a missing file: {reply}");
+            for original in [b"{broken".as_slice(), b"\xff", b"[]"] {
+                std::fs::write(&path, original).unwrap();
+                let reply = dispatch_native_action(home.path(), action, &inputs);
+                let preserved = std::fs::read(&path).unwrap() == original;
+                if reply["ok"] != false || !preserved {
+                    outcomes.push((action, original, reply["ok"].clone(), preserved));
+                }
+            }
+        }
+        assert!(outcomes.is_empty(), "expected each setter to refuse and preserve bytes: {outcomes:?}");
+    }
+
+    #[test]
     fn a_cancel_that_did_not_end_the_job_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let mut process = Running::start(true);
