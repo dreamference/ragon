@@ -77,7 +77,12 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 What happens next:
 
 1. The installer installs the client and the desktop app for you alone, with no administrator rights. (`-NoApp` leaves the desktop app out.)
-2. Then run this in a project: `cd ~/project && ragon`
+2. Then run these commands in PowerShell, replacing `~/project` with your project folder:
+
+    ```powershell
+    Set-Location ~/project
+    ragon
+    ```
 
 ### Mac, Windows and AMD nodes {#install-coming}
 
