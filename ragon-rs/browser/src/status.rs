@@ -23,7 +23,7 @@ pub const MINIMUM_MAJOR_VERSION: u32 = 144;
 const MAX_VERSION_FILE_BYTES: u64 = 256;
 const MAX_PLIST_BYTES: u64 = 1024 * 1024;
 const UNATTENDED_REASON: &str = "unattended run";
-const USAGE: &str = "usage: ragon browser status [--json] [--test-attach]";
+const USAGE: &str = "usage: ragon browser status [--json] [--test-attach]\nShows browser availability, attachability and installation guidance for this machine.";
 
 /// The operating system the report is for. Chosen by the caller so both can be tested anywhere.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,6 +47,24 @@ impl Os {
             Self::Linux => "linux",
             Self::Macos => "macos",
         }
+    }
+}
+
+/// The runnable install command (if any) and the human-readable guidance.
+pub(crate) fn clean_browser_guidance(os: Os, node: bool) -> (Option<&'static str>, &'static str) {
+    match (os, node) {
+        (Os::Macos, _) => (
+            None,
+            "install a supported Chromium-family browser such as Google Chrome in `/Applications`, then rerun `ragon browser status`",
+        ),
+        (Os::Linux, true) => (
+            Some("ragon-admin browser install"),
+            "run `ragon-admin browser install`",
+        ),
+        (Os::Linux, false) => (
+            None,
+            "install Chromium or another Chromium-family browser with the system's package manager",
+        ),
     }
 }
 
@@ -383,7 +401,7 @@ pub fn build(inputs: &Inputs) -> Report {
         .iter()
         .filter_map(|(name, relative)| probe(inputs, name, relative))
         .collect();
-    let mode = if inputs.node || !inputs.screen {
+    let mode = if inputs.node {
         "node"
     } else {
         "client"
@@ -425,8 +443,10 @@ pub fn build(inputs: &Inputs) -> Report {
         }
     } else if setting == BrowserSetting::Clean {
         clean_selection("browser = \"clean\" in policy.toml", false)
-    } else if mode == "node" {
+    } else if inputs.node {
         clean_selection("session on a node", true)
+    } else if !inputs.screen {
+        clean_selection("no screen in this session", true)
     } else if let Some(probe) = attached {
         own_selection(&probe.browser)
     } else if let Some(browser) = usable {
@@ -516,6 +536,7 @@ impl Report {
             Some(Ok(probe)) => json!({ "attached": true, "product": probe.product }),
             Some(Err(reason)) => json!({ "attached": false, "reason": reason }),
         };
+        let (install, hint) = clean_browser_guidance(self.os, self.mode == "node");
         json!({
             "schema": 1,
             "os": self.os.name(),
@@ -543,7 +564,8 @@ impl Report {
                 "available": self.clean_executable.is_some() && self.clean_refused.is_none(),
                 "path": self.clean_executable.as_ref().map(|path| path.display().to_string()),
                 "refused": self.clean_refused,
-                "install": "ragon-admin browser install",
+                "install": install,
+                "hint": self.clean_executable.is_none().then_some(hint),
             },
             "attach_test": attach_test,
         })
@@ -632,7 +654,10 @@ impl Report {
                 out.push_str(&format!("clean browser: cannot start: {reason}\n"));
             }
             Some(path) => out.push_str(&format!("clean browser: available ({})\n", path.display())),
-            None => out.push_str("clean browser: not installed; run `ragon-admin browser install`\n"),
+            None => {
+                let (_, hint) = clean_browser_guidance(self.os, self.mode == "node");
+                out.push_str(&format!("clean browser: not installed; {hint}\n"));
+            }
         }
         match &self.attach_test {
             None => {}
@@ -699,8 +724,11 @@ fn probe_attach(
     if inputs.user_setting == BrowserSetting::Clean || inputs.managed_setting == BrowserSetting::Clean {
         return Err("browser = \"clean\" in policy.toml".to_owned());
     }
-    if inputs.node || !inputs.screen {
+    if inputs.node {
         return Err("session on a node".to_owned());
+    }
+    if !inputs.screen {
+        return Err("no screen in this session".to_owned());
     }
     if !options.interactive {
         return Err("the invocation is unattended".to_owned());
@@ -720,6 +748,10 @@ pub fn run(args: &[String]) -> i32 {
     let mut test_attach = false;
     for argument in args {
         match argument.as_str() {
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return 0;
+            }
             "--json" => json_output = true,
             "--test-attach" => test_attach = true,
             _ => {
@@ -989,7 +1021,7 @@ mod tests {
         );
         let mut headless = fixture.inputs(Os::Linux);
         headless.screen = false;
-        assert_eq!(build(&headless).selection.reason.as_deref(), Some("session on a node"));
+        assert_eq!(build(&headless).selection.reason.as_deref(), Some("no screen in this session"));
     }
 
     #[test]
@@ -1238,7 +1270,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "bug #5593: macOS must show the manual browser install hint")]
     fn macos_missing_browser_uses_manual_install_guidance() {
         let fixture = Fixture::new();
         let mut inputs = fixture.inputs(Os::Macos);
@@ -1256,20 +1287,18 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "bug #5593: a screenless client must remain a client")]
     fn macos_ssh_uses_the_clean_browser_without_claiming_node_mode() {
         let fixture = Fixture::new();
         let mut inputs = fixture.inputs(Os::Macos);
         inputs.screen = false;
         let report = build(&inputs);
         assert!(
-            report.mode == "client" && report.selection.reason.as_deref() == Some("no local screen"),
+            report.mode == "client" && report.selection.reason.as_deref() == Some("no screen in this session"),
             "bug #5593: a screenless client must remain a client"
         );
     }
 
     #[test]
-    #[should_panic(expected = "bug #5593: only the Linux node can run the admin installer")]
     fn linux_missing_browser_guidance_distinguishes_nodes_and_clients() {
         let fixture = Fixture::new();
         let mut inputs = fixture.inputs(Os::Linux);
@@ -1310,7 +1339,7 @@ mod tests {
             assert!(brave.get(key).is_some(), "{key}");
         }
         assert_eq!(value["attach_test"], Value::Null);
-        assert!(build(&inputs).to_text().contains("clean browser: not installed; run `ragon-admin browser install`"));
+        assert!(build(&inputs).to_text().contains("clean browser: not installed; install Chromium"));
         let mut present = fixture.inputs(Os::Linux);
         present.clean_executable = Some(PathBuf::from("/opt/clean/chromium"));
         let value = build(&present).to_json();

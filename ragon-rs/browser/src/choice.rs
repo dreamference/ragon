@@ -28,6 +28,8 @@ pub struct Situation {
     pub attended: bool,
     /// A screen to show the browser and its consent dialog on. `false`: a node, SSH, headless.
     pub screen: bool,
+    /// A node installation always uses the clean browser.
+    pub node: bool,
     /// `/airgapped on`.
     pub airgapped: bool,
     /// The `browser` key of `policy.toml`.
@@ -55,6 +57,7 @@ impl Situation {
             // A run the runner marked unattended is never attended, even with a stray channel.
             attended: set(crate::turn::CHANNEL_ENV) && !unattended,
             screen: crate::attach::session_has_screen(&var),
+            node: false,
             airgapped,
             setting,
         }
@@ -67,18 +70,19 @@ impl Situation {
         let Self {
             attended,
             screen,
+            node,
             airgapped,
             setting,
             unattended,
             phone,
         } = self;
-        attended && screen && !airgapped && !unattended && !phone && matches!(setting, BrowserSetting::User)
+        attended && screen && !node && !airgapped && !unattended && !phone && matches!(setting, BrowserSetting::User)
     }
 
     /// How the clean browser starts, the first time and after each idle close: in a window only
     /// for a person at a screen, never for an unattended run or a turn from a phone.
     fn clean_mode(&self) -> Mode {
-        if self.screen && !self.unattended && !self.phone {
+        if self.screen && !self.node && !self.unattended && !self.phone {
             Mode::Headed
         } else {
             Mode::Headless
@@ -278,11 +282,12 @@ pub fn choose_runtime(
     if situation.phone {
         return clean(seams, situation.clean_mode(), Some(fallback_notice("the task came from a phone")));
     }
-    if !situation.screen {
+    if situation.node || !situation.screen {
+        let reason = if situation.node { "session on a node" } else { "no screen in this session" };
         return clean(
             seams,
             Mode::Headless,
-            Some(fallback_notice("session on a node")),
+            Some(fallback_notice(reason)),
         );
     }
     match attach_with_start(seams) {
@@ -516,6 +521,7 @@ mod tests {
         Situation {
             attended: true,
             screen: true,
+            node: false,
             airgapped: false,
             setting: BrowserSetting::User,
             unattended: false,
@@ -665,7 +671,7 @@ mod tests {
     fn a_node_uses_a_headless_clean_browser_with_its_notice() {
         let (chosen, log) = choose(
             Situation {
-                screen: false,
+                node: true,
                 ..client()
             },
             never(),

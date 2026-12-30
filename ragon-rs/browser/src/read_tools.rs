@@ -2905,9 +2905,8 @@ pub(crate) fn session_situation(
     let airgapped = crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
     let mut situation = Situation::from_env(var, airgapped, setting);
     // A node has no user browser, whatever display it has (D3).
-    if crate::status::is_node(user_home) {
-        situation.screen = false;
-    }
+    situation.node = crate::status::is_node(user_home);
+    situation.screen &= !situation.node;
     situation
 }
 
@@ -4653,15 +4652,32 @@ pub(crate) fn resolve_clean_browser_executable(codex_home: &Path) -> io::Result<
         .map(PathBuf::from),
     );
 
-    for candidate in candidates {
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        "no Chromium-family browser found; run `ragon-admin browser install`",
-    ))
+    let home = ragon_airgapped::home_dir().unwrap_or_else(|| codex_home.to_path_buf());
+    find_clean_browser(candidates, crate::status::Os::current(), crate::status::is_node(&home))
+}
+
+fn find_clean_browser(
+    candidates: Vec<PathBuf>,
+    os: crate::status::Os,
+    node: bool,
+) -> io::Result<PathBuf> {
+    candidates.into_iter().find(|candidate| candidate.is_file()).ok_or_else(|| {
+        let (_, hint) = crate::status::clean_browser_guidance(os, node);
+        io::Error::new(io::ErrorKind::NotFound, format!("no Chromium-family browser found; {hint}"))
+    })
+}
+
+#[test]
+fn the_browser_tool_reports_install_guidance_when_no_browser_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = || vec![dir.path().join("chromium")];
+    let mac = find_clean_browser(missing(), crate::status::Os::Macos, false).unwrap_err();
+    assert_eq!(mac.kind(), io::ErrorKind::NotFound);
+    assert!(mac.to_string().contains("Google Chrome in `/Applications`"));
+    let client = find_clean_browser(missing(), crate::status::Os::Linux, false).unwrap_err();
+    assert!(client.to_string().contains("system's package manager"));
+    let node = find_clean_browser(missing(), crate::status::Os::Linux, true).unwrap_err();
+    assert!(node.to_string().contains("run `ragon-admin browser install`"));
 }
 
 /// Extract main readable text from the accessibility tree as Markdown, capped at `max_tokens`
@@ -9087,6 +9103,7 @@ mod tests {
             |_| Situation {
                 attended: true,
                 screen: true,
+                node: false,
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
                 unattended: false,
@@ -9154,6 +9171,7 @@ mod tests {
                     Situation {
                         attended: true,
                         screen: true,
+                        node: false,
                         airgapped: live.load(Ordering::SeqCst),
                         setting: crate::policy::BrowserSetting::User,
                         unattended: false,
@@ -9242,6 +9260,7 @@ mod tests {
                 move |_| Situation {
                     attended: !unattended,
                     screen: true,
+                    node: false,
                     airgapped: false,
                     setting: crate::policy::BrowserSetting::Clean,
                     unattended,
@@ -9297,6 +9316,7 @@ mod tests {
         let session = BrowserSession::with_choice(LazyBrowserRuntime::new(
             |_| Situation {
                 attended: true,
+                node: true,
                 screen: false,
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
@@ -9414,6 +9434,7 @@ mod tests {
                 unattended: false,
                 phone: false,
                 screen: false,
+                node: true,
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
             },
@@ -10017,6 +10038,7 @@ mod tests {
             |_| Situation {
                 attended: true,
                 screen: true,
+                node: false,
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
                 unattended: false,

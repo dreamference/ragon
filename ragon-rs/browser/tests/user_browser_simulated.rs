@@ -583,6 +583,7 @@ fn status_and_the_session_agree_on_a_snap_browser() {
     let situation = Situation {
         attended: true,
         screen: true,
+        node: false,
         airgapped: false,
         setting: BrowserSetting::User,
         unattended: false,
