@@ -98,6 +98,43 @@ Sources, listed on the page under the table:
 
 The table names other products only with these sources. No ratings, no "better than".
 
+### 5.1 Published hosted-model benchmark figures (#5571)
+
+The site shows our measurements at `website/index.html:100` and compares
+software features at `website/index.html:628`. The benchmark guide
+describes comparison between our own runs at `docs/reference/benchmarks.md:5`.
+
+A launch comparison may include figures published by a hosted model's
+provider. Give the source, model and benchmark edition beside each hosted
+figure. Label our measured results and explain any differences in tasks,
+scoring or run conditions that limit the comparison. Show the disclosure
+below in each comparison block in the docs, on the site and in release
+notes, including rendered and translated copies. The release plan budgets
+zero paid runs of hosted models on our tasks.
+
+Omit a hosted row if its source or benchmark edition cannot be verified.
+Publish our own results on their own if no eligible rows remain. The
+release text check must fail and name the file and block when a hosted
+comparison lacks its visible disclosure or a source.
+
+**Tests to write first.**
+
+1. A hosted comparison without its disclosure fails in each of the docs,
+   site and release-note formats, even when another block on the same
+   page carries its own disclosure.
+2. A comparison with the disclosure, publisher sources and separate
+   labels for our measurements passes. A hosted row with a missing
+   source or unidentified benchmark edition fails.
+3. A Ragon-only comparison passes without the disclosure. A translated
+   or generated page containing hosted rows fails if its disclosure is
+   lost during rendering.
+
+**User-page draft.**
+
+> The hosted-model figures come from their publishers. We did not measure
+> them. Our results link to the run method. Check the benchmark edition
+> and scoring method before comparing the figures.
+
 ## 6. Navigation and interaction
 
 - Dropdowns: desktop panels 700 px wide, absolute, flat; open on click and on hover; keyboard: Enter opens, Escape closes.
@@ -162,3 +199,70 @@ Maker logos (for the machine strip): NVIDIA allows logo use only with written au
 - Translation check: all 20 languages build; a missing key fails the build.
 - Reduced motion: recording static, no animation, no smooth scroll.
 - Browser pass in Chrome, Firefox and Safari (latest) before the cut.
+
+## 12. Repository front page and README (#5573)
+
+The README introduces the supported machines at `README.md:19`, links
+to installation and a website demo at `README.md:21–23`, and uses
+externally rendered stars and release badges at `README.md:12–13`.
+Platform install links already exist at `README.md:206–214`. The website
+has its own share image at `website/index.html:9–11`. The pinned README
+has no language row, inline clip, one-line installer, star ask or star
+history. Begin implementation with a done, missing or unverified
+inventory for every item below. Capture the repository's About fields,
+share card and organisation picture, and check for existing listing drafts.
+
+The About box links to the product website and has search topics for the
+local coding agent and its supported platforms. Preserve its description
+verbatim. Give the repository a share card using the project's artwork.
+The owner sets the organisation picture.
+
+At the top of the README, link the published language pages from #5085.
+Show a short clip of a released workflow on the first screen, with a
+linked still or text fallback. Give one install line from the release's
+installation page and keep the links to the platform alternatives.
+Show three badges the project renders itself. Use release, licence and
+stars by default, with accessible labels and links to their sources.
+Add a plain request for a star and its reason. Use “local AI coding
+agent”, “DGX Spark”, “Mac” and “Ryzen AI Max” in relevant copy or topics.
+Every claim naming another product needs a source and evidence from the
+released version.
+
+Prepare five separate, factual curated-list entries under
+[AEO §6](./DREAMFERENCE_AEO.md#6-presence-on-other-sites-honest-work-only).
+Each stays a draft until the owner approves that entry. After one
+review by another family and a truth check against the released version,
+send rendered pictures of the repository and README to the owner.
+
+Use the installation page's primary one-line example by default. Link
+only live language pages, keep the fallback where the clip cannot play,
+and omit unverified claims. Show the star-history graph only at or above
+1,000 verified stars. Keep it hidden when the count is lower or
+unavailable.
+
+**Tests to write first.**
+
+1. Compare About metadata with the starting snapshot. Require the exact
+   description, working website link, relevant topics and repository
+   share card. Confirm preparation leaves the organisation picture
+   to the owner.
+2. Render on desktop and a narrow screen. Check the language row comes
+   first, its links resolve and the clip is on the first screen with a
+   readable fallback. Verify the one-line command against the release's
+   install page and require exactly three project-rendered badges with
+   alt text.
+3. Supply a star count below the threshold, at the threshold and
+   unavailable. Only the threshold fixture shows the graph. Check the
+   star request explains why and unsupported product claims fail the
+   truth check.
+4. Require five independent drafts with destinations and release-backed
+   facts. With one entry approved, only that entry is eligible to submit.
+
+**README draft.**
+
+> Ragon is a local AI coding agent for DGX Spark, Mac and Ryzen AI Max.
+> Watch a short example, then use the install line or choose your
+> platform in the installation guide.
+>
+> If Ragon is useful to you, give the repository a star. It helps other
+> people find the project.
