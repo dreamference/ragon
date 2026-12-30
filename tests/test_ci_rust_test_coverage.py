@@ -39,3 +39,9 @@ def test_windows_runs_the_native_stop_of_an_advisor_that_reads_nothing():
     assert "cargo test --release -p ragon-supervisor --test advisor_stage_windows 2>&1" in run
     assert "if ($code -ne 0) { exit $code }" in run
     assert f'-match "^test result: ok\\. {tests} passed")) {{ throw' in run
+
+
+def test_the_windows_supervisor_drills_have_time_for_a_slow_machine():
+    """The job was stopped at 30 minutes with every drill green: its first step alone took 22."""
+    data = yaml.safe_load((WORKFLOWS / "windows.yml").read_text(encoding="utf-8"))
+    assert data["jobs"]["supervisor-drills"]["timeout-minutes"] >= 60
