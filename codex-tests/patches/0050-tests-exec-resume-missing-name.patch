@@ -1,8 +1,8 @@
 diff --git a/codex-rs/exec/tests/suite/resume.rs b/codex-rs/exec/tests/suite/resume.rs
-index 1594b6d..01823a5 100644
+index 1594b6d..c645b99 100644
 --- a/codex-rs/exec/tests/suite/resume.rs
 +++ b/codex-rs/exec/tests/suite/resume.rs
-@@ -893,6 +893,32 @@ async fn exec_resume_accepts_images_after_subcommand() -> anyhow::Result<()> {
+@@ -893,6 +893,38 @@ async fn exec_resume_accepts_images_after_subcommand() -> anyhow::Result<()> {
      Ok(())
  }
  
@@ -24,11 +24,17 @@ index 1594b6d..01823a5 100644
 +
 +    let stdout = String::from_utf8_lossy(&output.stdout);
 +    let stderr = String::from_utf8_lossy(&output.stderr);
-+    assert!(!stdout.contains("thread.started"), "a new session: {stdout}");
++    assert!(
++        !stdout.contains("thread.started"),
++        "a new session: {stdout}"
++    );
 +    assert!(!output.status.success(), "{stderr}");
 +    assert!(stderr.contains("does-not-exist-tour"), "{stderr}");
 +    let requests = server.received_requests().await.unwrap_or_default();
-+    assert!(requests.iter().all(|request| request.method != "POST"), "a turn was sent");
++    assert!(
++        requests.iter().all(|request| request.method != "POST"),
++        "a turn was sent"
++    );
 +    Ok(())
 +}
 +

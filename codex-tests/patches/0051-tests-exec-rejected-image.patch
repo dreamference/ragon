@@ -1,8 +1,8 @@
 diff --git a/codex-rs/exec/tests/suite/resume.rs b/codex-rs/exec/tests/suite/resume.rs
-index 01823a5..55fb0bc 100644
+index c645b99..cce66fc 100644
 --- a/codex-rs/exec/tests/suite/resume.rs
 +++ b/codex-rs/exec/tests/suite/resume.rs
-@@ -919,6 +919,36 @@ async fn explicit_missing_name_reports_error() -> anyhow::Result<()> {
+@@ -925,6 +925,36 @@ async fn explicit_missing_name_reports_error() -> anyhow::Result<()> {
      Ok(())
  }
  

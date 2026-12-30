@@ -1,5 +1,5 @@
 diff --git a/codex-rs/exec/src/lib.rs b/codex-rs/exec/src/lib.rs
-index ffff207..9cace56 100644
+index 2d9fd2d..3d0c555 100644
 --- a/codex-rs/exec/src/lib.rs
 +++ b/codex-rs/exec/src/lib.rs
 @@ -971,6 +971,9 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
@@ -12,7 +12,7 @@ index ffff207..9cace56 100644
  
      // When --yolo (dangerously_bypass_approvals_and_sandbox) is set, also skip the git repo check
      // since the user is explicitly running in an externally sandboxed environment.
-@@ -2140,6 +2143,19 @@ async fn handle_server_request(
+@@ -2142,6 +2145,20 @@ async fn handle_server_request(
      }
  }
  
@@ -22,7 +22,8 @@ index ffff207..9cace56 100644
 +fn warn_about_rejected_images(items: &[UserInput]) {
 +    for item in items {
 +        if let UserInput::LocalImage { path, .. } = item
-+            && let Err(err) = codex_protocol::local_media::snapshot_local_user_input(&mut item.clone())
++            && let Err(err) =
++                codex_protocol::local_media::snapshot_local_user_input(&mut item.clone())
 +        {
 +            eprintln!("warning: image {} was not attached: {err}", path.display());
 +        }

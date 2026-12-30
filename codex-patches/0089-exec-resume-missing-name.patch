@@ -1,14 +1,16 @@
 diff --git a/codex-rs/exec/src/lib.rs b/codex-rs/exec/src/lib.rs
-index cf909a8..ffff207 100644
+index cf909a8..2d9fd2d 100644
 --- a/codex-rs/exec/src/lib.rs
 +++ b/codex-rs/exec/src/lib.rs
-@@ -1015,6 +1015,10 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
+@@ -1015,6 +1015,12 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                      .map_err(anyhow::Error::msg)?;
              (session_configured.thread_id, session_configured)
          } else {
 +            // A session asked for by name and not found: a new one in its place would hide that.
 +            if let Some(name) = args.session_id.as_deref().filter(|_| !args.last) {
-+                anyhow::bail!("No saved session named `{name}` was found; --all looks in every folder.");
++                anyhow::bail!(
++                    "No saved session named `{name}` was found; --all looks in every folder."
++                );
 +            }
              let response = start_thread(&client, &mut request_ids, &config, &thread_source)
                  .await
