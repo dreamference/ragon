@@ -1184,7 +1184,6 @@ async fn a_new_address_of_the_same_primary_is_remembered() {
 /// The windows ask about the configured primary by the id of its status, on their own: no search of the
 /// network is made for that. Another name is still searched for.
 #[test]
-#[ignore = "bug #5560"]
 async fn login_primary_by_status_id_with_a_configured_host_does_not_browse() {
     let Some(dir) = in_child("login_primary_by_status_id_with_a_configured_host_does_not_browse", "no-browse") else {
         return;

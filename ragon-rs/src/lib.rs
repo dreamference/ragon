@@ -2338,12 +2338,18 @@ async fn login_command(which: &str, args: &[String], codex_home: &std::path::Pat
                 return Ok((String::new(), auth::commands::Outcome::done(2)));
             }
         };
-        let found = match &login.choice {
-            Some(choice) => match node::login_host(choice, codex_home).await {
+        // The configured primary is asked first: no search of the network is needed for its id.
+        let configured = match &login.choice {
+            Some(choice) if !choice.contains("://") && configured_vllm_host().is_some() => named_by_status(choice, codex_home).await,
+            _ => None,
+        };
+        let found = match (configured, &login.choice) {
+            (Some(host), _) => Ok((host, None)),
+            (None, Some(choice)) => match node::login_host(choice, codex_home).await {
                 Ok(found) => Ok(found),
                 Err(error) => named_by_status(choice, codex_home).await.map(|host| (host, None)).ok_or(error),
             },
-            None => node::resolve_host(false).await.map(|host| (host, None)),
+            (None, None) => node::resolve_host(false).await.map(|host| (host, None)),
         };
         let (host, chosen) = match found {
             Ok(found) => found,
