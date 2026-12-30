@@ -18,7 +18,7 @@ use ragon_log::telemetry::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -44,8 +44,12 @@ const LAST_BYTES: usize = 64 * 1024;
 const TOLD_MAX_BYTES: usize = 60 * 1024;
 
 /// Runs until it is told to stop, or says why it cannot. Returns one of [`exit`].
-pub(crate) fn serve(config: Config) -> i32 {
-    match life(&config) {
+pub(crate) fn serve(
+    config: Config,
+    leash: impl Read + Send + 'static,
+    owner: impl Write + Send + 'static,
+) -> i32 {
+    match life(&config, leash, owner) {
         Ok(()) => exit::STOPPED,
         Err((code, why)) => {
             fault(format_args!("{}: {why}", config.dir.display()));
@@ -54,7 +58,11 @@ pub(crate) fn serve(config: Config) -> i32 {
     }
 }
 
-fn life(config: &Config) -> Result<(), (i32, String)> {
+fn life(
+    config: &Config,
+    leash: impl Read + Send + 'static,
+    owner: impl Write + Send + 'static,
+) -> Result<(), (i32, String)> {
     let folder = |e: io::Error| (exit::FOLDER, e.to_string());
     let endpoint = |e: io::Error| (exit::ENDPOINT, e.to_string());
     // Held to the end: nobody else touches the endpoints and the files.
@@ -67,13 +75,13 @@ fn life(config: &Config) -> Result<(), (i32, String)> {
         .build()
         .map_err(endpoint)?;
     runtime.block_on(async {
-        let stopping = told_to_stop().map_err(endpoint)?;
+        let stopping = told_to_stop(leash).map_err(endpoint)?;
         let endpoints = components()
             .into_iter()
             .map(|component| Endpoint::bind(config, component))
             .collect::<io::Result<Vec<_>>>()
             .map_err(endpoint)?;
-        if let Err(e) = store(endpoints, files, stopping).await {
+        if let Err(e) = store(endpoints, files, stopping, owner).await {
             fault(format_args!("the counters cannot be saved: {e}"));
         }
         Ok(())
@@ -96,8 +104,8 @@ fn lock(dir: &Path) -> io::Result<Option<File>> {
     }
 }
 
-/// Turns true at the end of the standard input and at a SIGTERM.
-fn told_to_stop() -> io::Result<watch::Receiver<bool>> {
+/// Turns true at the end of the leash and at a SIGTERM.
+fn told_to_stop(mut leash: impl Read + Send + 'static) -> io::Result<watch::Receiver<bool>> {
     let (stop, stopping) = watch::channel(false);
     #[cfg(unix)]
     {
@@ -108,9 +116,9 @@ fn told_to_stop() -> io::Result<watch::Receiver<bool>> {
             stop.send_replace(true);
         });
     }
-    // A read of the standard input cannot be given up, so it has a thread that ends with the process.
+    // A read of the leash cannot be given up, so it has a thread that ends with the process.
     std::thread::spawn(move || {
-        let _ = io::copy(&mut io::stdin(), &mut io::sink());
+        let _ = io::copy(&mut leash, &mut io::sink());
         stop.send_replace(true);
     });
     Ok(stopping)
@@ -121,6 +129,7 @@ async fn store(
     endpoints: Vec<Endpoint>,
     files: FileWriter,
     stopping: watch::Receiver<bool>,
+    owner: impl Write + Send + 'static,
 ) -> io::Result<()> {
     let intake = Arc::new(Intake {
         queue: Queue::new(WAITING_MAX_BYTES, WAITING_MAX_RECORDS),
@@ -131,7 +140,7 @@ async fn store(
     for endpoint in endpoints {
         open.spawn(intake.clone().serve(endpoint));
     }
-    let owner = Arc::new(Teller::new(io::stdout(), TOLD_MAX_BYTES));
+    let owner = Arc::new(Teller::new(owner, TOLD_MAX_BYTES));
     owner.tell(READY.to_owned());
     let (end, ended) = oneshot::channel();
     let (runtime, disk) = (
@@ -475,7 +484,6 @@ fn decode_v1(payload: &[u8]) -> Option<Message> {
 mod tests {
     use super::*;
     use ragon_log::telemetry::Limits;
-    use std::io::Write;
     use std::os::unix::net::UnixStream;
 
     #[tokio::test]
