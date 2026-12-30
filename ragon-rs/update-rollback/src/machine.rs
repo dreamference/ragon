@@ -171,11 +171,36 @@ pub fn user_service_launcher(own: &Path) -> Result<PathBuf> {
 }
 
 fn user_service_launcher_in(
-    _folders: &Folders,
+    folders: &Folders,
     own: &Path,
-    _trusted: fn(&Path) -> Result<()>,
+    trusted: fn(&Path) -> Result<()>,
 ) -> Result<PathBuf> {
-    Ok(own.to_path_buf())
+    let relative = |root: &Path| own.strip_prefix(root).ok().map(Path::to_path_buf);
+    let Some(kept) = relative(&folders.generations).or_else(|| {
+        relative(&folders.generations.canonicalize().ok()?)
+    }) else {
+        return Ok(own.to_path_buf());
+    };
+    let kept = folders.generations.join(kept);
+    let place = match Place::of_generation(folders, &kept, trusted)? {
+        KeptBy::Installation(place) => place,
+        KeptBy::Ignored(why) => return Err(why),
+        KeptBy::Nobody => return Err(format!("{} belongs to no installation", own.display())),
+    };
+    let part = kept.parent().and_then(Path::file_name);
+    let in_windows_node = cfg!(windows) && kept.parent().is_some_and(|parent| parent.ends_with("node/bin"));
+    let (part, program_dir) = if in_windows_node {
+        ("node", "bin")
+    } else if part == Some(std::ffi::OsStr::new("node")) {
+        ("node", "")
+    } else {
+        ("client", "")
+    };
+    place.layout(folders)
+        .part(&crate::Entry::Old, part)
+        .map(|dir| dir.join(program_dir).join(format!("ragon{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|program| program.is_file())
+        .ok_or_else(|| format!("{} has no stable launcher", own.display()))
 }
 
 #[cfg(test)]
@@ -183,7 +208,6 @@ mod user_service_tests {
     use super::*;
 
     #[test]
-    #[ignore = "bug #6089: persistent services keep the generation's executable"]
     fn per_user_agents_record_the_stable_client_path_across_two_updates() {
         let root = tempfile::tempdir().unwrap();
         let folders = Folders {

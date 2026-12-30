@@ -219,11 +219,18 @@ fn replace_unit(parent: &std::fs::File, name: &std::ffi::OsStr, staging: &str, t
     result
 }
 
-/// This installed program with `serve`: `ragon-automations` is what a release puts on the machine,
-/// so the unit needs no second program.
+/// Use the stable client launcher for a Mac LaunchAgent installed from a kept generation.
 fn installed_serve() -> std::io::Result<(PathBuf, Vec<String>)> {
     let current = std::env::current_exe()?;
-    Ok((current.canonicalize().unwrap_or(current), vec!["serve".to_owned()]))
+    let current = current.canonicalize().unwrap_or(current);
+    if cfg!(target_os = "macos") {
+        let launcher = ragon_update_rollback::machine::user_service_launcher(&current)
+            .map_err(std::io::Error::other)?;
+        if launcher != current {
+            return Ok((launcher, vec!["automations".to_owned(), "serve".to_owned()]));
+        }
+    }
+    Ok((current, vec!["serve".to_owned()]))
 }
 
 #[cfg(unix)]

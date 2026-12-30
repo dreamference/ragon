@@ -29,6 +29,7 @@ ragon-node-locator = { path = "../node-locator" }
 ragon-primary-store = { path = "../primary-store" }
 ragon-remote-node = { path = "../remote-node" }
 ragon-safegit = { path = "../safegit" }
+ragon-update-rollback = { path = "../update-rollback" }
 rand = "0.9"
 rustls = { version = "0.23.45", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "1", features = ["derive"] }
