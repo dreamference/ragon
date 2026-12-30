@@ -944,8 +944,28 @@ fn host_disk_bytes(path: &Path) -> (u64, u64) {
             }
         }
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0;
+        let mut total = 0;
+        let ok = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+        if ok != 0 && total > 0 {
+            return (free, total);
+        }
+    }
     let _ = path;
     (100_000_000_000, 500_000_000_000)
+}
+
+fn disk_problem(free: u64, total: u64) -> Option<Value> {
+    (u128::from(free) * 10 < u128::from(total)).then(|| {
+        let free_gb = free / 1_000_000_000;
+        json!({ "kind": "disk-full", "freeGb": free_gb, "detail": format!("{free_gb} GB free") })
+    })
 }
 
 fn host_memory_gb() -> (f64, f64) {
@@ -1117,8 +1137,9 @@ fn dashboard_summary(home: &Path, chip: Option<&str>) -> Value {
         .get(&node_id)
         .cloned()
         .unwrap_or_else(|| json!([]));
+    let problems: Vec<_> = disk_problem(free_bytes, total_bytes).into_iter().collect();
     ok_answer(
-        "0 problem(s)",
+        format!("{} problem(s)", problems.len()),
         json!({
             "nodeId": node_id,
             "up": true,
@@ -1141,7 +1162,7 @@ fn dashboard_summary(home: &Path, chip: Option<&str>) -> Value {
             "tags": node_tags,
             "fleetTags": fleet_tags,
             "history": [],
-            "problems": [],
+            "problems": problems,
         }),
     )
 }
@@ -1981,11 +2002,27 @@ fn action_alerts_list(home: &Path) -> Value {
             .unwrap_or("dashboard");
         channels.insert((*kind).to_string(), json!(val));
     }
+    let (free, total) = host_disk_bytes(home);
+    let alerts: Vec<_> = disk_problem(free, total)
+        .into_iter()
+        .map(|problem| {
+            let node = read_node_id(home).unwrap_or_default();
+            let id_node = if node.is_empty() { "local" } else { &node };
+            json!({
+                "id": format!("{id_node}:disk-full"),
+                "kind": "disk-full",
+                "node": node,
+                "message": problem["detail"],
+                "detail": problem["detail"],
+                "fixAction": "storage.clean",
+            })
+        })
+        .collect();
     ok_answer(
-        "0 active alert(s)",
+        format!("{} active alert(s)", alerts.len()),
         json!({
-            "alerts": [],
-            "items": [],
+            "alerts": alerts,
+            "items": alerts,
             "channels": channels,
             "quietFrom": settings.get("quietFrom").cloned().unwrap_or(Value::Null),
             "quietTo": settings.get("quietTo").cloned().unwrap_or(Value::Null),
@@ -3113,7 +3150,6 @@ mod cancel_tests;
 #[cfg(test)]
 mod tests {
     #[test]
-    #[ignore = "bug #5813"]
     fn native_alerts_lists_the_active_disk_cleanup() {
         use serde_json::json;
 

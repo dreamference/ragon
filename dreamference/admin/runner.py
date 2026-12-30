@@ -2730,19 +2730,21 @@ class AdminRunner:
         if not up:
             detail = str(items.get("liveness", {}).get("detail", ""))
             problems.append({"kind": "node-down", "detail": detail})
-        if disk_low:
-            problems.append({"kind": "low-disk", "freeGb": free_gb})
-        else:
-            disk_bad = next(
-                (
-                    entry
-                    for name, entry in items.items()
-                    if name.startswith("disk:") and entry.get("state") in BAD_PROBE_STATES
-                ),
-                None,
-            )
+        disk_bad = next(
+            (
+                entry
+                for name, entry in items.items()
+                if name.startswith("disk:") and entry.get("state") in BAD_PROBE_STATES
+            ),
+            None,
+        )
+        if disk_low or disk_bad is not None:
+            problem: dict[str, Any] = {"kind": "disk-full"}
+            if disk_low:
+                problem["freeGb"] = free_gb
             if disk_bad is not None:
-                problems.append({"kind": "disk-full", "detail": str(disk_bad.get("detail", ""))})
+                problem["detail"] = str(disk_bad.get("detail", ""))
+            problems.append(problem)
         psi_bad = next(
             (
                 items[name]

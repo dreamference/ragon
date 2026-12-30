@@ -7,8 +7,6 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.groups import AccountsGroups
 from dreamference.admin.availability import READY, AdminAvailability, NodeFacts
@@ -443,7 +441,6 @@ def test_storage_clean_caches_does_not_claim_bytes_it_could_not_remove(
     assert cleaned["fields"]["freedBytes"] == 0
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5813")
 def test_disk_alert_keeps_detail_and_cleanup_on_threshold_crossing(monkeypatch, tmp_path: Path):
     node_id = _seed_home(monkeypatch, tmp_path)
     monkeypatch.setattr(
