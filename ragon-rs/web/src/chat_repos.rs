@@ -5218,13 +5218,19 @@ async fn repo_main(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
     let record = mreq.record.clone();
     let worktree_dir = mreq.worktree_dir.clone();
     let default_branch = record.base.clone();
-    // Already on main: `checkout -B` would reset it to the forge's and drop commits not yet pushed.
-    if record.branch.as_deref() == Some(default_branch.as_str()) {
-        return json_response(StatusCode::OK, json!({ "repo": record.repo, "branch": default_branch }));
-    }
-
     let repo_lock = server.chat_repos.repo_mutex(&record.repo);
     let _repo_guard = repo_lock.lock().await;
+
+    let prev_branch = run_git(&server, Some(&worktree_dir), &["symbolic-ref", "-q", "HEAD"], false)
+        .await
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().strip_prefix("refs/heads/").map(str::to_owned));
+    // Another switch may have completed while this request waited for the lock.
+    // Resetting the branch here would drop any commits made on it since that switch.
+    if prev_branch.as_deref() == Some(default_branch.as_str()) {
+        return json_response(StatusCode::OK, json!({ "repo": record.repo, "branch": default_branch }));
+    }
 
     let uncommitted = match uncommitted_stats(&server, &worktree_dir).await {
         Ok(u) => u,
@@ -5269,12 +5275,6 @@ async fn repo_main(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         Ok(out) => out.trim().to_string(),
         Err(err) => return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err })),
     };
-    let prev_branch = run_git(&server, Some(&worktree_dir), &["symbolic-ref", "-q", "--short", "HEAD"], false)
-        .await
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty());
     let default_ref = format!("refs/heads/{default_branch}");
     let prev_default_tip = run_git(&server, Some(&base_git), &["rev-parse", "--verify", "--quiet", &default_ref], false)
         .await
@@ -9938,7 +9938,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #5456"]
     async fn queued_main_switch_preserves_a_commit_made_on_main() {
         let s = scratch("queued-main");
         let (server, cookie, first) = node_with_a_checkout(&s).await;
