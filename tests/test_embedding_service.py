@@ -3,6 +3,7 @@
 import base64
 import http.client
 import json
+import socket
 import struct
 import threading
 
@@ -166,6 +167,20 @@ def test_the_work_ends_when_the_caller_has_hung_up(served):
     served.embedder.hold.set()
     assert ask(served, {"input": "b b"})[0] == 200
     assert len(served.embedder.asked) < 50
+
+
+
+@pytest.mark.xfail(strict=True, raises=ValueError, reason="bug #5772: select rejects high descriptors")
+def test_embedding_caller_check_accepts_high_descriptor():
+    fcntl = pytest.importorskip("fcntl")
+    service = EmbeddingService(Words())
+    caller, peer = socket.socketpair()
+    with caller, peer:
+        descriptor = fcntl.fcntl(caller, fcntl.F_DUPFD, 1024)
+        with socket.socket(fileno=descriptor) as high:
+            assert service.answer({"input": "live"}, high)["usage"]["total_tokens"] == 1
+            peer.close()
+            assert service.gone(high)
 
 
 def test_health_says_that_the_model_is_loaded(served):
