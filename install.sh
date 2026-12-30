@@ -831,7 +831,7 @@ MAC_RECORD="$MAC_PREFIX/ragon-install-record"
 MAC_RECORDED=0  # 1: it has Ragon's header, so lines may go into it
 # What the daemon and the pairing write in the node's folder, and in the two folders of settings.
 MAC_NODE_DATA="launchd.log engine.log supervisor.log status.txt status.txt.tmp stop sidecars.txt pmset-before.txt follows.json"
-MAC_NODE_CONFIG="node-id node-advertise.json node-power.json joins-cluster primary-jwt.pub.pem service-key follows.json"
+MAC_NODE_CONFIG="node-id node-advertise.json node-power.json joins-cluster primary-jwt.pub.pem paired-job-user service-key follows.json"
 MAC_NODE_TLS="node.pem primary.pem trust.pem"
 mac_absent() { [ "$($SUDO sh -c '[ -e "$1" ] || [ -L "$1" ] || echo absent' sh "$1" 2>/dev/null < /dev/null)" = absent ]; }
 mac_note() {  # <kind> <value> <path>
