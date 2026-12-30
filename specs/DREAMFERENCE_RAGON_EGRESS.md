@@ -32,6 +32,14 @@ Make "your code stays on your machine" something a user can check, not a promise
 
 ## 2. Surface
 
+From 0.9.13, **Desktop app download** is a named first-start step for eligible
+package installs. It automatically downloads a missing app without asking,
+checks the release signature and sums, and runs outside agent sessions.
+Skip it with `/airgapped on`. Measure its network activity separately.
+The session audit keeps the verdict in §3.2 and fails on unexpected session
+egress, including a download that runs inside a session. See
+[Packaging §1.1](DREAMFERENCE_PACKAGING.md#11-install-channels-and-contents).
+
 This spec adds no slash command of its own. (When it was written the patch budget was reserved for `/night`, which is now built; the airlock's switch has since moved to `/airgapped`, see the note at the top.)
 
 | Command | Phase | Effect |
