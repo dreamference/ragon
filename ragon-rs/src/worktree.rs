@@ -1638,6 +1638,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6478: the worktree CLI treats nested help as an action argument"]
+    fn nested_worktree_help_does_not_dispatch_an_action() {
+        let fixture = Fixture::new("nested-help");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        for action in ["status", "on", "off", "list", "apply", "discard"] {
+            for flag in ["--help", "-h"] {
+                let (lines, code) = command(&home, &repo, &format!("{action} {flag}"), false);
+                assert_eq!((lines, code), (vec![CLI_USAGE.to_string()], 0), "{action} {flag}");
+            }
+        }
+        let (lines, code) = command(&home, &repo, "status --help", true);
+        assert_eq!((lines, code), (vec!["Unknown: status --help".to_string(), USAGE.to_string()], 2));
+    }
+
+    #[test]
     fn a_bare_command_is_status_and_apply_or_discard_in_place_fails() {
         let fixture = Fixture::new("in-place");
         let (home, repo) = (fixture.home(), fixture.repo());
