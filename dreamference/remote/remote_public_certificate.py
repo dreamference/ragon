@@ -472,16 +472,21 @@ class RemotePublicCertificate:
         command = ["run", "--dns", "cloudflare", "--domains", dns_name]
         command += ["--renew-days", str(PUBLIC_RENEW_DAYS), "--no-random-sleep"]
         result = cls._run(cls.lego_argv(binary, command, staging, account_id), env=cls.lego_env())
+        certificate = cls.files(dns_name, staging)[0]
+        unchanged = False
         if result.returncode != 0 and ARI_NOT_OURS in f"{result.stderr}{result.stdout}":
             LOG.warning(
                 "⚠️  The CA refused the renewal hint (another ACME account got the certificate in "
                 "use): ordering once more without the hint."
             )
-            command.append("--ari-disable")
+            # Forced: the CA's renewal information may have asked for this order with more than
+            # `--renew-days` left, and without it lego would exit 0 and place none.
+            command += ["--ari-disable", "--renew-force"]
+            old = certificate.read_bytes() if certificate.is_file() else None
             argv = cls.lego_argv(binary, command, staging, account_id)
             result = cls._run(argv, env=cls.lego_env())
-        certificate = cls.files(dns_name, staging)[0]
-        if result.returncode != 0 or not certificate.is_file():
+            unchanged = certificate.is_file() and certificate.read_bytes() == old
+        if result.returncode != 0 or unchanged or not certificate.is_file():
             facts = cls.describe(certificate) if certificate.is_file() else None
             left = f" (the certificate in use has {facts['days']} days left)" if facts else ""
             LOG.error(f"❌ lego could not get the certificate{left}: {cls._tail(result)}")
