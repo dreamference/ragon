@@ -780,6 +780,20 @@ def test_a_second_run_on_a_finished_node_changes_nothing(fleet):
     assert changing == []
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6271: provisioning verifies the old model as ready")
+def test_a_new_model_without_restart_is_reported_pending(fleet):
+    FakeSession.machines = {"spark-1": StandIn()}
+    target = "qwen3.8-27b-minima-nvfp4-dflash2"
+    provisioner = NodeProvisioner(["spark-1"], {"model": target})
+
+    exit_code = provisioner.run()
+
+    assert FakeSession.machines["spark-1"].state["model"] == target
+    assert provisioner.results["spark-1"]["state"] == "restart pending"
+    assert provisioner.results["spark-1"]["left"] == "ragon-admin node provision spark-1 --restart"
+    assert exit_code == 1
+
+
 def test_a_failure_stops_that_machine_only_and_the_run_reports_it(fleet, capsys):
     broken, fine = StandIn(), StandIn()
     broken.prepare_fails = True
