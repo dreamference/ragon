@@ -9,7 +9,9 @@ result=FAIL
 if fixture=$(mktemp -d); then
     trap 'rm -rf -- "$fixture"' EXIT
     if "${RUN_PYTHON:-python3}" -m pytest -q -p no:cacheprovider --runxfail --basetemp="$fixture/pytest" \
-        tests/test_ci_bubblewrap_permission.py::test_the_step_reuses_the_images_bubblewrap_profile; then
+        tests/test_ci_bubblewrap_permission.py::test_the_step_reuses_the_images_bubblewrap_profile \
+        tests/test_ci_bubblewrap_permission.py::test_a_program_the_image_has_a_profile_for_gets_no_second_one \
+        tests/test_ci_bubblewrap_permission.py::test_no_step_adds_a_bubblewrap_profile_without_asking_whether_it_needs_one; then
         result=PASS
     fi
 fi
