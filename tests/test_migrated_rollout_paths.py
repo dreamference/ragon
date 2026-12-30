@@ -13,7 +13,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-
 import remote_conform as wire
 from remote_conform_runs import listens
 
@@ -21,7 +20,24 @@ pytestmark = pytest.mark.installed_binary
 LOOPBACK = IPv4Address(socket.INADDR_LOOPBACK)
 
 
-LAUNCHER_ENTRIES = {".lock", "apply_patch", "applypatch", "codex-execve-wrapper", "codex-linux-sandbox"}
+LAUNCHER_ENTRIES = {
+    ".lock",
+    "apply_patch",
+    "applypatch",
+    "codex-execve-wrapper",
+    "codex-linux-sandbox",
+}
+
+
+def content_digest(path, digests):
+    """The hash of the file behind `path`; each file on the disk is read once per snapshot."""
+    if not path.is_file():
+        return None
+    physical = path.resolve()
+    if physical not in digests:
+        with path.open("rb") as stream:
+            digests[physical] = hashlib.file_digest(stream, "sha256").digest()
+    return digests[physical]
 
 
 def files(root, *, repeat_start=False):
@@ -33,27 +49,26 @@ def files(root, *, repeat_start=False):
             continue
         name = path.relative_to(root)
         # Each launcher invocation replaces its private arg0 directory.
-        if (repeat_start and name.match("tmp/arg0/codex-arg0*/*") and len(name.parts) == 4
-                and name.name in LAUNCHER_ENTRIES):
+        if (
+            repeat_start
+            and name.match("tmp/arg0/codex-arg0*/*")
+            and len(name.parts) == 4
+            and name.name in LAUNCHER_ENTRIES
+        ):
             launcher_dirs.add(name.parent)
             assert len(launcher_dirs) == 1, sorted(launcher_dirs)
             name = Path("tmp/arg0/<invocation>") / name.name
             assert name not in snapshot, name
         target = path.readlink() if path.is_symlink() else None
-        digest = None
-        if path.is_file():
-            physical = path.resolve()
-            if physical not in digests:
-                with path.open("rb") as stream:
-                    digests[physical] = hashlib.file_digest(stream, "sha256").digest()
-            digest = digests[physical]
-        snapshot[name] = (target, digest)
+        snapshot[name] = (target, content_digest(path, digests))
     return snapshot
 
 
 def assert_files(root, expected, *, repeat_start=False):
     actual = files(root, repeat_start=repeat_start)
-    changed = sorted(str(p) for p in actual.keys() | expected.keys() if actual.get(p) != expected.get(p))
+    changed = sorted(
+        str(p) for p in actual.keys() | expected.keys() if actual.get(p) != expected.get(p)
+    )
     assert not changed, changed
 
 
@@ -71,8 +86,12 @@ class Homes:
         self.token.write_text("test-only")
 
     def env(self, explicit=None):
-        env = {"HOME": str(self.root), "USERPROFILE": str(self.root), "PATH": os.defpath,
-               "DREAMFERENCE_VLLM_HOST": f"{LOOPBACK}:{self.port}"}
+        env = {
+            "HOME": str(self.root),
+            "USERPROFILE": str(self.root),
+            "PATH": os.defpath,
+            "DREAMFERENCE_VLLM_HOST": f"{LOOPBACK}:{self.port}",
+        }
         if explicit:
             env["CODEX_HOME"] = str(explicit)
         return env
@@ -80,10 +99,21 @@ class Homes:
     @asynccontextmanager
     async def session(self, explicit=None):
         port = self.claim()
-        with patch.object(wire, "environment", return_value=self.env(explicit)), wire.app_server(
-            self.exe, self.root, "--listen", f"ws://{LOOPBACK}:{port}", "--ws-auth",
-            "capability-token", "--ws-token-file", str(self.token), wait_for=lambda: listens(port),
-            timeout=60, model_port=self.port,
+        with (
+            patch.object(wire, "environment", return_value=self.env(explicit)),
+            wire.app_server(
+                self.exe,
+                self.root,
+                "--listen",
+                f"ws://{LOOPBACK}:{port}",
+                "--ws-auth",
+                "capability-token",
+                "--ws-token-file",
+                str(self.token),
+                wait_for=lambda: listens(port),
+                timeout=60,
+                model_port=self.port,
+            ),
         ):
             rpc = await wire.Rpc.attach(port, "test-only")
             try:
@@ -93,8 +123,9 @@ class Homes:
                 await rpc.close()
 
     def start(self, **kwargs):
-        return subprocess.run([self.exe, "--version"], env=self.env(), capture_output=True,
-                              timeout=60, **kwargs)
+        return subprocess.run(
+            [self.exe, "--version"], env=self.env(), capture_output=True, timeout=60, **kwargs
+        )
 
     def prior_copy(self):
         for p in self.old.iterdir():
@@ -112,7 +143,9 @@ class Homes:
             if replace is not None:
                 db.execute("UPDATE threads SET rollout_path=? WHERE id=?", (str(replace), thread))
                 db.commit()
-            return Path(db.execute("SELECT rollout_path FROM threads WHERE id=?", (thread,)).fetchone()[0])
+            return Path(
+                db.execute("SELECT rollout_path FROM threads WHERE id=?", (thread,)).fetchone()[0]
+            )
 
 
 async def call(rpc, method, **params):
@@ -135,62 +168,88 @@ async def seeded(h, mode):
     return thread
 
 
+async def resumed_turn(rpc, thread, text):
+    await call(rpc, "thread/resume", threadId=thread)
+    await turn(rpc, thread, text)
+
+
+async def fresh_import(case, h, thread, local):
+    """The first start copies the old home; the sessions then live in the new one."""
+    before = files(h.old)
+    h.start(check=True)
+    if case == "old_removed":
+        shutil.rmtree(h.old)
+    if case == "repeat":
+        snapshot = files(h.new, repeat_start=True)
+        assert h.selected(h.new, thread) == local
+        h.start(check=True)
+        assert_files(h.new, snapshot, repeat_start=True)
+        return
+    async with h.session() as rpc:
+        if case == "archive_delete":
+            await call(rpc, "thread/archive", threadId=thread)
+            assert not local.exists()
+            assert list((h.new / "archived_sessions").rglob("*" + thread + "*"))
+            await call(rpc, "thread/delete", threadId=thread)
+            assert not list((h.new / "archived_sessions").rglob("*" + thread + "*"))
+        else:
+            await resumed_turn(rpc, thread, "new-home-turn")
+    if case != "archive_delete":
+        assert b"new-home-turn" in local.read_bytes()
+    if case != "old_removed":
+        assert_files(h.old, before)
+
+
+def outside_stays(h, thread, old):
+    """A session file outside both homes keeps its place and its bytes."""
+    outside = h.root / old.name
+    shutil.copyfile(old, outside)
+    h.selected(h.new, thread, outside)
+    before = outside.read_bytes()
+    h.start(check=True)
+    assert h.selected(h.new, thread) == outside
+    assert outside.read_bytes() == before
+
+
+async def turn_in_the_copy(h, thread, old, local):
+    """A turn that only the copy has, and a fork of it: the fork and the turns it inherited."""
+    h.selected(h.new, thread, local)
+    async with h.session(h.new) as rpc:
+        await resumed_turn(rpc, thread, "destination-only-turn")
+        fork = (await call(rpc, "thread/fork", threadId=thread))["thread"]["id"]
+        inherited = (await call(rpc, "thread/turns/list", threadId=fork))["data"]
+        assert "destination-only-turn" in str(inherited)
+    h.selected(h.new, thread, old)
+    return fork, inherited
+
+
+async def both_histories_stay(h, thread, first, fork, inherited):
+    """The start names the session with two histories once, and the fork keeps its turns."""
+    assert str(h.old).encode() in first.stderr
+    assert thread.encode() in first.stderr
+    assert thread.encode() not in h.start(check=True).stderr
+    async with h.session() as rpc:
+        result = await call(rpc, "thread/turns/list", threadId=fork)
+        assert result["data"] == inherited
+
+
 async def exercise(case, h, mode):
     thread = await seeded(h, mode)
     old = h.selected(h.old, thread)
     local = h.new / old.relative_to(h.old)
-    if case in ("resume", "archive_delete", "old_removed", "repeat"):
-        before = files(h.old)
-        h.start(check=True)
-        if case == "old_removed":
-            shutil.rmtree(h.old)
-        if case == "repeat":
-            snapshot = files(h.new, repeat_start=True)
-            assert h.selected(h.new, thread) == local
-            h.start(check=True)
-            assert_files(h.new, snapshot, repeat_start=True)
-            return
-        async with h.session() as rpc:
-            if case == "archive_delete":
-                await call(rpc, "thread/archive", threadId=thread)
-                assert not local.exists()
-                assert list((h.new / "archived_sessions").rglob("*" + thread + "*"))
-                await call(rpc, "thread/delete", threadId=thread)
-                assert not list((h.new / "archived_sessions").rglob("*" + thread + "*"))
-            else:
-                await call(rpc, "thread/resume", threadId=thread)
-                await turn(rpc, thread, "new-home-turn")
-        if case != "archive_delete":
-            assert b"new-home-turn" in local.read_bytes()
-        if case != "old_removed":
-            assert_files(h.old, before)
+    if case in {"resume", "archive_delete", "old_removed", "repeat"}:
+        await fresh_import(case, h, thread, local)
         return
 
     h.new.mkdir()
     h.prior_copy()
     if case == "outside":
-        outside = h.root / old.name
-        shutil.copyfile(old, outside)
-        h.selected(h.new, thread, outside)
-        before = outside.read_bytes()
-        h.start(check=True)
-        assert h.selected(h.new, thread) == outside
-        assert outside.read_bytes() == before
+        outside_stays(h, thread, old)
         return
-
-    if case == "diverged":
-        h.selected(h.new, thread, local)
-        async with h.session(h.new) as rpc:
-            await call(rpc, "thread/resume", threadId=thread)
-            await turn(rpc, thread, "destination-only-turn")
-            fork = (await call(rpc, "thread/fork", threadId=thread))["thread"]["id"]
-            inherited = (await call(rpc, "thread/turns/list", threadId=fork))["data"]
-            assert "destination-only-turn" in str(inherited)
-        h.selected(h.new, thread, old)
+    forked = await turn_in_the_copy(h, thread, old, local) if case == "diverged" else None
 
     async with h.session(h.old) as rpc:
-        await call(rpc, "thread/resume", threadId=thread)
-        await turn(rpc, thread, "source-only-turn")
+        await resumed_turn(rpc, thread, "source-only-turn")
     source = files(h.old)
     previous = local.read_bytes()
     if case == "interrupted":
@@ -204,31 +263,33 @@ async def exercise(case, h, mode):
         assert local.read_bytes() in (previous, old.read_bytes())
     first = h.start(check=True)
     assert_files(h.old, source)
-    if case == "diverged":
+    if forked:
         assert h.selected(h.new, thread) == old
         assert local.read_bytes() == previous
-        assert str(h.old).encode() in first.stderr
-        assert thread.encode() in first.stderr
-        assert thread.encode() not in h.start(check=True).stderr
-        async with h.session() as rpc:
-            result = await call(rpc, "thread/turns/list", threadId=fork)
-            assert result["data"] == inherited
+        await both_histories_stay(h, thread, first, *forked)
         return
     assert h.selected(h.new, thread) == local
     assert local.read_bytes() == old.read_bytes()
     async with h.session() as rpc:
-        await call(rpc, "thread/resume", threadId=thread)
-        await turn(rpc, thread, "after-repair")
+        await resumed_turn(rpc, thread, "after-repair")
     assert b"after-repair" in local.read_bytes()
     assert_files(h.old, source)
 
 
-@pytest.mark.parametrize(("case", "mode"), [
-    ("resume", "paginated"), ("archive_delete", "paginated"),
-    ("old_removed", "legacy"), ("old_removed", "paginated"),
-    ("later_turns", "paginated"), ("diverged", "paginated"),
-    ("outside", "paginated"), ("repeat", "paginated"), ("interrupted", "paginated"),
-])
+@pytest.mark.parametrize(
+    ("case", "mode"),
+    [
+        ("resume", "paginated"),
+        ("archive_delete", "paginated"),
+        ("old_removed", "legacy"),
+        ("old_removed", "paginated"),
+        ("later_turns", "paginated"),
+        ("diverged", "paginated"),
+        ("outside", "paginated"),
+        ("repeat", "paginated"),
+        ("interrupted", "paginated"),
+    ],
+)
 def test_migrated_rollout(case, mode, tmp_path, claim):
     async def run():
         model = await wire.MockModel().start()
@@ -292,7 +353,9 @@ def test_repair_continues_in_home(tmp_path, claim, layout):
     h.prior_copy()
     if layout == "missing_database":
         receipt = h.new / ".migrated-from-codex"
-        receipt.write_text(receipt.read_text().replace("state_5.sqlite", "state_4.sqlite\nstate_5.sqlite"))
+        receipt.write_text(
+            receipt.read_text().replace("state_5.sqlite", "state_4.sqlite\nstate_5.sqlite")
+        )
     before = files(h.old)
     first = h.start(check=True)
     assert h.selected(h.new, thread).samefile(h.new / relative), first.stderr
