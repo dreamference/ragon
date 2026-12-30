@@ -732,7 +732,7 @@
   {
    "file": "bridge.ts",
    "in": "git",
-   "text": "if (host() === \"electron\") return send<{ scope: GitScope; diff: string; against: string | null }>({ ",
+   "text": "if (host() === \"electron\") return send<{ scope: GitScope; diff: string; against: string | null; omit",
    "decision": "keep",
    "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
   },

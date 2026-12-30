@@ -930,10 +930,11 @@ const cases = {
   },
   "git/commit": (f) => {
     const { stdin, commands } = stubGit(f, [
+      [["ls-files", "--unmerged", "-z"], ""],
       [["add", "-A"], ""], [["commit", "--quiet", "--file=-"], ""], [["rev-parse", "HEAD"], sha],
     ]);
     return [{ root: f.home, message: " fixture ", all: true }, value(sha, () => {
-      expect(commands.mock.calls.slice(1).map(([args]) => args[0])).toEqual(["add", "commit", "rev-parse"]);
+      expect(commands.mock.calls.slice(1).map(([args]) => args[0])).toEqual(["ls-files", "add", "commit", "rev-parse"]);
       expect(stdin.end).toHaveBeenCalledExactlyOnceWith("fixture\n");
     })];
   },

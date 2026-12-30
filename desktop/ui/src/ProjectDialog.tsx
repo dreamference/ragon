@@ -208,16 +208,18 @@ export function ProjectDialog(props: {
         throw refused;
       }
       let created: Project;
+      let asked = false;
       try {
         await stillTheirs();
+        asked = true;
         const answer = await client.request("project/create", {
           name: wanted, roots: [{ path: folder }], metadata: withMetadata({}, { [INSTRUCTIONS_KEY]: instructions.trim() }),
           idempotencyKey: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
         });
         created = (answer as { project: Project }).project;
       } catch (failure) {
-        // A lost answer may have left a project pointing here. Only a refusal releases its folder.
-        if (failure instanceof RpcError) await bridge.projectFolders.remove(folder).catch(() => undefined);
+        // A lost answer may have left a project pointing here. Only a refusal, or a request never sent, releases its folder.
+        if (!asked || failure instanceof RpcError) await bridge.projectFolders.remove(folder).catch(() => undefined);
         throw failure;
       }
       const failed = items.length ? await copyIn(folder) : 0;
