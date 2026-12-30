@@ -10,7 +10,6 @@ import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.fail
 
@@ -57,9 +56,7 @@ class ProjectServiceRequestTest {
     fun theWindowsThreadIsActedOnNotTheLastOneHeard() = withService { service, approvals, _ ->
         assertEquals(null, service.submit("hello", null))
         await("the sub-agent's message") { approvals.lastThread == "sub-1" }
-        assertFailsWith<AssertionError> {   // bug #6065
-            assertEquals("thread-1", approvals.reviewableThread())
-        }
+        assertEquals("thread-1", approvals.reviewableThread())
     }
 
     private fun withService(test: (RagonProjectService, ApprovalCoordinator, List<String>) -> Unit) {

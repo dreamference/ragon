@@ -119,6 +119,7 @@ class RagonProjectService(private val project: Project) : Disposable {
     }
 
     private fun createIx4c(session: AppServerSession, generation: Int): Ix4c {
+        val conversation = Conversation(session, generation, projectDir()?.path)
         val coordinator = ApprovalCoordinator(
             object : ApprovalHost {
                 override fun sendResponse(id: Any, decision: Any, seen: Map<String, Any?>): Boolean =
@@ -135,8 +136,10 @@ class RagonProjectService(private val project: Project) : Disposable {
             },
             IdeBuffers,
             { listOfNotNull(projectDir()?.path) },
+            // Undo, review and the diff rows act on the thread the window shows; a sub-agent may speak last.
+            activeThread = { conversation.threadId },
         )
-        return Ix4c(session, generation, coordinator, Conversation(session, generation, projectDir()?.path))
+        return Ix4c(session, generation, coordinator, conversation)
     }
 
     fun answerApproval(coordinator: ApprovalCoordinator, approval: PendingApproval, decision: String): String? {
