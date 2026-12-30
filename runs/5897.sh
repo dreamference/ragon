@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=linux scope=shared kit=none tools=python3.11
+# est_minutes=3 needs=none platform=linux scope=shared kit=none tools=python3.11,docker
 # Send filtered hosted tools with every kind of choice through a loopback primary, and to the advisor.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
