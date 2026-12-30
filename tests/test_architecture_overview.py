@@ -233,6 +233,7 @@ def test_the_launchers_member_crates_are_the_ones_the_overview_lists():
         "primary-store",
         "update-rollback",
         "telemetry-export",
+        "telemetry-store",
         "supervisor",
         "watchdog",
         "remote-node",
