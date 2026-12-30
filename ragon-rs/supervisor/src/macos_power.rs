@@ -505,4 +505,32 @@ displaysleep         10\n";
         assert_eq!(read_saved(&folder, me).map_err(|e| e.to_string()), Ok(None));
         std::fs::remove_dir_all(&state).unwrap();
     }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6284: failed restore removes the saved settings"]
+    fn a_failed_restore_keeps_the_saved_values() {
+        let (state, folder, me) = a_state_folder("retry-restore");
+        let saved = state.join(SAVED_FILE);
+        std::fs::write(&saved, "sleep 10\n").unwrap();
+
+        let query = restore_saved(&folder, &saved, me, || Err("pmset query failed".into()), |_| panic!("no current settings"));
+        assert!(query.unwrap_err().contains("pmset query failed"));
+        assert_eq!(std::fs::read_to_string(&saved).ok().as_deref(), Some("sleep 10\n"), "failed query discarded the saved settings");
+
+        let apply = restore_saved(&folder, &saved, me, || Ok(NODE.into()), |_| Err("pmset apply failed".into()));
+        assert!(apply.unwrap_err().contains("pmset apply failed"));
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "sleep 10\n");
+
+        let mut applied = Vec::new();
+        restore_saved(&folder, &saved, me, || Ok(NODE.into()), |args| {
+            applied.extend_from_slice(args);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(applied, ["-c", "sleep", "10"]);
+        assert!(!saved.exists());
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
 }
