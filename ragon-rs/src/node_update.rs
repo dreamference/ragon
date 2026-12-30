@@ -89,12 +89,17 @@ fn comparable(path: &Path) -> PathBuf {
     PathBuf::from(if cfg!(windows) { text.to_lowercase() } else { text.to_string() })
 }
 
+/// Whether the launcher resolves into the node distribution, including through its PATH junction.
+pub(crate) fn launcher_is_under(exe: &Path, root: &Path) -> bool {
+    comparable(exe).starts_with(comparable(root))
+}
+
 /// Refuses when `exe` is one of the node's own files (under `%ProgramFiles%\Ragon`, reached
 /// directly or through the `C:\Ragon\bin` junction on the machine PATH). Replacing those from
 /// the running service's tree would put a new client beside the old engine with no job check,
 /// stop or rollback, so `ragon update` stops here, before anything is downloaded.
 pub fn refuse_node_own(exe: &Path, install: &NodeInstall) -> anyhow::Result<()> {
-    if comparable(exe).starts_with(comparable(&install.root)) {
+    if launcher_is_under(exe, &install.root) {
         let client = std::env::var_os("LOCALAPPDATA")
             .map(|base| PathBuf::from(base).join(r"Programs\Ragon\bin\ragon.exe").display().to_string())
             .unwrap_or_else(|| r"%LOCALAPPDATA%\Programs\Ragon\bin\ragon.exe".to_string());
@@ -118,18 +123,29 @@ pub fn installed() -> Option<NodeInstall> {
     parse_record(&std::fs::read_to_string(root.join(RECORD)).ok()?, &root)
 }
 
-/// Rewrites the record's tag line: the new text goes to `<record>.new` and replaces the record in
-/// one rename, so a failed write leaves the old record whole.
-pub fn write_tag(install: &NodeInstall, tag: &str) -> anyhow::Result<()> {
+/// Rewrites the tag and the completed swap ID together, even for an update to the same tag.
+fn write_tag(install: &NodeInstall, tag: &str, swap: Option<&str>) -> anyhow::Result<()> {
     let path = install.root.join(RECORD);
     let text = std::fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
-    let lines: Vec<String> = text
+    let mut lines: Vec<String> = text
         .lines()
+        .filter(|line| !line.starts_with("completed-swap="))
         .map(|line| if line.starts_with("tag=") { format!("tag={tag}") } else { line.to_string() })
         .collect();
-    let new = install.root.join(format!("{RECORD}.new"));
-    std::fs::write(&new, lines.join("\r\n") + "\r\n").with_context(|| format!("could not write {}", new.display()))?;
-    std::fs::rename(&new, &path).with_context(|| format!("could not replace {}", path.display()))
+    if let Some(swap) = swap {
+        lines.push(format!("completed-swap={swap}"));
+    }
+    ragon_update_rollback::atomic_write(&path, (lines.join("\r\n") + "\r\n").as_bytes())
+        .with_context(|| format!("could not replace {}", path.display()))
+}
+
+const SWAP_RECORD: &str = ".node-swap";
+
+/// Mark the swap before the first live tree is moved. Publish the whole record in one rename.
+fn begin_swap(install: &NodeInstall, advisor: bool) -> anyhow::Result<String> {
+    let id = format!("{:032x}", rand::random::<u128>());
+    ragon_update_rollback::atomic_write(&install.root.join(SWAP_RECORD), format!("{id}\n{advisor}\n").as_bytes())?;
+    Ok(id)
 }
 
 /// What an update needs of the machine.
@@ -259,12 +275,78 @@ pub fn refuse_busy(host: &dyn NodeHost) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `refuse_busy` against the installed node's own `ragon server job list`.
+/// Settles an interrupted swap before asking the installed node's own launcher about jobs.
 pub fn refuse_busy_node(install: &NodeInstall) -> anyhow::Result<()> {
-    refuse_busy(&CommandHost { install, wait_s: wait_seconds() })
+    let host = CommandHost { install, wait_s: wait_seconds() };
+    if install.root.join(SWAP_RECORD).try_exists()? {
+        let _lock = crate::update::acquire_destination_lock(&install.root)?;
+        return preflight_node(install, &host);
+    }
+    refuse_busy(&host)
+}
+
+fn preflight_node(install: &NodeInstall, host: &dyn NodeHost) -> anyhow::Result<()> {
+    recover_swap(install, host).context("could not recover the interrupted node update")?;
+    refuse_busy(host)
+}
+
+fn recover_swap(install: &NodeInstall, host: &dyn NodeHost) -> anyhow::Result<()> {
+    let journal = install.root.join(SWAP_RECORD);
+    let text = match std::fs::read_to_string(&journal) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut lines = text.lines();
+    let id = lines.next().filter(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit())).context("invalid node swap ID")?;
+    let advisor: bool = lines.next().context("missing Advisor state in node swap record")?.parse()?;
+    let record = std::fs::read_to_string(install.root.join(RECORD))?;
+    if record.lines().any(|line| line.strip_prefix("completed-swap=") == Some(id)) {
+        anyhow::ensure!(install.ragon().is_file(), "the committed node launcher is missing");
+        host.models_done()?;
+        std::fs::remove_file(journal)?;
+        return Ok(());
+    }
+
+    let current = install.current();
+    let previous = install.previous();
+    let failed = install.root.join("failed");
+    let mut pages = Vec::new();
+    let recovered = (|| {
+        if previous.try_exists()? {
+            anyhow::ensure!(previous.join("bin/ragon.exe").is_file(), "the previous node launcher is missing");
+            if current.try_exists()? {
+                // A restart may have launched the published tree. Use the usual job and page checks.
+                refuse_busy(host)?;
+                host.check_pages()?;
+                host.stop()?;
+                host.end_pages(&mut pages)?;
+                if failed.try_exists()? {
+                    std::fs::remove_dir_all(&failed)?;
+                }
+                host.rename(&current, &failed)?;
+            }
+            host.rename(&previous, &current)?;
+        }
+        anyhow::ensure!(install.ragon().is_file(), "the old node launcher is missing");
+        host.models_back()?;
+        if failed.try_exists()? {
+            host.sidecar_restore()?;
+            std::fs::remove_dir_all(&failed)?;
+        }
+        host.start_healthy()?;
+        if advisor {
+            host.tell(&after_failure(install, host, Tree::Old));
+        }
+        std::fs::remove_file(&journal)?;
+        Ok(())
+    })();
+    host.start_pages(&pages);
+    recovered
 }
 
 pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow::Result<Outcome> {
+    anyhow::ensure!(!install.root.join(SWAP_RECORD).try_exists()?, "an interrupted node update must be recovered first");
     let staging = install.staging();
     for needed in ["bin/ragon.exe", "engine/ragon-serve.exe"] {
         if !staging.join(needed).is_file() {
@@ -280,7 +362,7 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
     let advisor = !matches!(advisor, "absent" | "stopped" | "stop_pending");
     let mut pages = Vec::new();
     let mut tree = Tree::Old;
-    let outcome = swap_stopped(install, host, new_tag, &mut pages, &mut tree);
+    let outcome = swap_stopped(install, host, new_tag, advisor, &mut pages, &mut tree);
     host.start_pages(&pages);
     if !advisor {
         return outcome;
@@ -377,6 +459,7 @@ fn swap_stopped(
     install: &NodeInstall,
     host: &dyn NodeHost,
     new_tag: &str,
+    advisor: bool,
     pages: &mut Vec<Page>,
     tree: &mut Tree,
 ) -> anyhow::Result<Outcome> {
@@ -406,6 +489,8 @@ fn swap_stopped(
     if let Err(e) = host.end_pages(pages) {
         return Err(restart(format!("{e:#}")));
     }
+    let swap_id = begin_swap(install, advisor).map_err(|error| restart(format!("could not record the node swap: {error:#}")))?;
+    let journal = install.root.join(SWAP_RECORD);
     if let Err(e) = host.rename(&current, &previous) {
         return Err(restart(format!("could not move the current version aside: {e}")));
     }
@@ -427,11 +512,11 @@ fn swap_stopped(
     // The record's new tag is part of the step that can be undone: a record that cannot be written
     // rolls the tree and the models back, so the record never names a version that is not in place
     // and the model journal is never left pending.
-    let record = |()| write_tag(install, new_tag).context("the install record could not take the new version");
+    let record = |()| write_tag(install, new_tag, Some(&swap_id)).context("the install record could not take the new version");
     match prepare.and_then(|()| host.models_in()).and_then(|()| host.start_healthy()).and_then(record) {
         Ok(()) => {
-            if let Err(e) = host.models_done() {
-                eprintln!("⚠️  the replaced sidecar models could not be removed: {e}");
+            if let Err(e) = host.models_done().and_then(|()| std::fs::remove_file(&journal).map_err(Into::into)) {
+                eprintln!("⚠️  the node update cleanup will be retried on the next update: {e}");
             }
             Ok(Outcome::Updated)
         }
@@ -506,6 +591,9 @@ fn swap_stopped(
                 }
             };
             let restarted = start && host.start_healthy().is_ok();
+            if restarted && !failed.exists() && !ragon_node_package::models::pending(&install.models()) {
+                let _ = std::fs::remove_file(&journal);
+            }
             Ok(Outcome::RolledBack { reason: format!("{error:#}"), restarted })
         }
     }
@@ -1011,8 +1099,15 @@ where
     Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
 {
     refuse_node_own(&std::env::current_exe()?, install)?;
-    stage_release(install, tag, assets, download, all_sums, binaries).await?;
+    let _lock = crate::update::acquire_destination_lock(&install.root)?;
+    let record = std::fs::read_to_string(install.root.join(RECORD))?;
+    anyhow::ensure!(
+        parse_record(&record, &install.root).as_ref() == Some(install),
+        "the node installation changed during update preflight; run `ragon update` again"
+    );
     let host = CommandHost { install, wait_s: wait_seconds() };
+    recover_swap(install, &host).context("could not recover the interrupted node update")?;
+    stage_release(install, tag, assets, download, all_sums, binaries).await?;
     let outcome = swap(install, &host, tag);
     if outcome.is_err() {
         let _ = std::fs::remove_dir_all(install.staging());
@@ -1048,6 +1143,8 @@ mod tests {
         failing_stop: bool,
         /// Renames that fail, by call number (1-based).
         failing_renames: Vec<usize>,
+        interrupt_after_rename: Option<usize>,
+        interrupt_at: Option<&'static str>,
         renames: RefCell<usize>,
         calls: RefCell<Vec<String>>,
         /// The model hooks, run for real against the install's store when `real_models`.
@@ -1199,7 +1296,11 @@ mod tests {
             if self.failing_renames.contains(&self.renames.borrow()) {
                 return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "in use"));
             }
-            std::fs::rename(from, to)
+            std::fs::rename(from, to)?;
+            if self.interrupt_after_rename == Some(*self.renames.borrow()) {
+                std::panic::resume_unwind(Box::new("fixture interrupted the swap"));
+            }
+            Ok(())
         }
         fn models_in(&self) -> anyhow::Result<()> {
             self.model_calls.borrow_mut().push("in");
@@ -1210,6 +1311,9 @@ mod tests {
                 let store = self.install.models();
                 let staged = ragon_node_package::models::staged(&store).map_err(anyhow::Error::msg)?;
                 ragon_node_package::models::apply(&store, &staged).map_err(anyhow::Error::msg)?;
+            }
+            if self.interrupt_at == Some("models published") {
+                std::panic::resume_unwind(Box::new("fixture interrupted the swap"));
             }
             Ok(())
         }
@@ -1231,6 +1335,9 @@ mod tests {
         }
         fn models_done(&self) -> anyhow::Result<()> {
             self.model_calls.borrow_mut().push("done");
+            if self.interrupt_at == Some("tag committed") {
+                std::panic::resume_unwind(Box::new("fixture interrupted the swap"));
+            }
             if self.real_models {
                 ragon_node_package::models::commit(&self.install.models()).map_err(anyhow::Error::msg)?;
             }
@@ -1255,7 +1362,14 @@ mod tests {
             std::fs::write(dir.join("bin/ragon.exe"), version).unwrap();
             std::fs::write(dir.join("engine/ragon-serve.exe"), version).unwrap();
         }
-        std::fs::write(root.join(RECORD), "tag=v0.9.9\r\nservice=ragon-node\r\ncreated=user:RagonJob\r\nport=8000\r\nstate=C:\\x\r\n").unwrap();
+        std::fs::write(
+            root.join(RECORD),
+            format!(
+                "tag=v0.9.9\r\nservice=ragon-node\r\ncreated=user:RagonJob\r\nport=8000\r\nstate={}\r\n",
+                install.state_dir.display()
+            ),
+        )
+        .unwrap();
         install
     }
 
@@ -1266,6 +1380,8 @@ mod tests {
             failing_starts: failing.to_vec(),
             failing_stop: false,
             failing_renames: Vec::new(),
+            interrupt_after_rename: None,
+            interrupt_at: None,
             renames: RefCell::new(0),
             calls: RefCell::new(Vec::new()),
             real_models: false,
@@ -1282,6 +1398,63 @@ mod tests {
             advisor_next: RefCell::default(),
             told: RefCell::default(),
             page_calls: RefCell::default(),
+        }
+    }
+
+    #[test]
+    fn retry_recovers_interrupted_swap_before_refuse_busy() {
+        let cases = [("interrupted-first-rename", 1), ("interrupted-publication", 2)];
+        let receipts: Vec<_> = cases.into_iter().map(|(name, cut)| {
+            let install = node(name);
+            let mut updating = host(&install, 0, &[]);
+            updating.interrupt_after_rename = Some(cut);
+            let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| swap(&install, &updating, "v0.9.10")));
+            assert_eq!(interrupted.unwrap_err().downcast_ref::<&str>(), Some(&"fixture interrupted the swap"));
+            assert_eq!(std::fs::read(install.previous().join("bin/ragon.exe")).unwrap(), b"old");
+            let retry = host(&install, 0, &[]);
+            preflight_node(&install, &retry).unwrap();
+            let version = std::fs::read(install.ragon()).ok();
+            let calls = retry.calls.into_inner();
+            std::fs::remove_dir_all(install.root.parent().unwrap()).unwrap();
+            (cut, version, calls)
+        }).collect();
+
+        for (cut, version, calls) in receipts {
+            assert_eq!(version.as_deref(), Some(&b"old"[..]), "last healthy tree restored after rename {cut}");
+            assert_eq!(calls.last().map(String::as_str), Some("jobs"));
+            assert!(calls.contains(&"start old".to_string()));
+        }
+    }
+
+    #[test]
+    fn retry_settles_the_model_journal_based_on_the_same_tag_swap_commit() {
+        for (cut, tree, expected_model) in [
+            ("models published", &b"old"[..], &b"model v1"[..]),
+            ("tag committed", &b"new"[..], &b"model v2"[..]),
+        ] {
+            let install = node(cut);
+            let store = install.models();
+            let relative = "whisper/ggml-small.bin";
+            let live = store.join(relative);
+            let incoming = store.join(ragon_node_package::models::INCOMING).join(relative);
+            for (file, model) in [(&live, b"model v1"), (&incoming, b"model v2")] {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, model).unwrap();
+            }
+            let mut updating = host(&install, 0, &[]);
+            updating.real_models = true;
+            updating.interrupt_at = Some(cut);
+            let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| swap(&install, &updating, &install.tag)));
+            assert_eq!(interrupted.unwrap_err().downcast_ref::<&str>(), Some(&"fixture interrupted the swap"));
+            assert!(ragon_node_package::models::pending(&store));
+            let mut retry = host(&install, 0, &[]);
+            retry.real_models = true;
+            preflight_node(&install, &retry).unwrap();
+            assert_eq!(std::fs::read(install.ragon()).unwrap(), tree, "{cut}");
+            assert_eq!(std::fs::read(live).unwrap(), expected_model, "{cut}");
+            assert!(!ragon_node_package::models::pending(&store), "{cut}");
+            assert!(!install.root.join(SWAP_RECORD).exists(), "{cut}");
+            std::fs::remove_dir_all(install.root.parent().unwrap()).unwrap();
         }
     }
 
@@ -1690,9 +1863,15 @@ mod tests {
     #[test]
     fn a_written_record_replaces_the_tag_and_keeps_the_rest() {
         let install = node("record-ok");
-        write_tag(&install, "v0.9.11").unwrap();
+        write_tag(&install, "v0.9.11", None).unwrap();
         let record = std::fs::read_to_string(install.root.join(RECORD)).unwrap();
-        assert_eq!(record, "tag=v0.9.11\r\nservice=ragon-node\r\ncreated=user:RagonJob\r\nport=8000\r\nstate=C:\\x\r\n");
+        assert_eq!(
+            record,
+            format!(
+                "tag=v0.9.11\r\nservice=ragon-node\r\ncreated=user:RagonJob\r\nport=8000\r\nstate={}\r\n",
+                install.state_dir.display()
+            )
+        );
         assert!(!install.root.join(format!("{RECORD}.new")).exists());
     }
 
@@ -2216,7 +2395,7 @@ mod tests {
     /// The node the updater from before the sidecars leaves: tree and record on v0.9.11, no sidecars.
     fn node_left_by_the_old_updater(name: &str) -> NodeInstall {
         let mut install = running_node(name);
-        write_tag(&install, "v0.9.11").unwrap();
+        write_tag(&install, "v0.9.11", None).unwrap();
         install.tag = "v0.9.11".into();
         install
     }

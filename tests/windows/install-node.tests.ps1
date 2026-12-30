@@ -6,7 +6,7 @@
 # service manager, icacls and ragon are fake .cmd files that append their arguments to a log; the
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
-param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly)
+param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [switch]$PublicServiceOnly)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -37,6 +37,55 @@ function Throws([string]$Name, [scriptblock]$Body, [string]$Pattern) {
         if ($_.Exception.Message -match $Pattern) { Write-Host "ok   $Name" }
         else { $script:Failures++; Write-Host "FAIL $Name`n   error: $($_.Exception.Message)" -ForegroundColor Red }
     }
+}
+
+if ($PublicServiceOnly) {
+    $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-public-service-test-" + [Guid]::NewGuid().ToString("N"))
+    $Calls = [Collections.Generic.List[string]]::new()
+    $Name = "ragon-public-web"
+    # Stand in for the service manager. Record whether the distribution still exists when it stops.
+    function Invoke-NodeNative([string]$Tool, [string[]]$Arguments) {
+        if ($Arguments[1] -eq $Name) {
+            $Calls.Add("$($Arguments[0]) before removal: $(Test-Path -LiteralPath $Paths.Root)")
+        }
+        return 0
+    }
+    try {
+        $Root = Join-Path $Temp "node with spaces"
+        $Programs = @(
+            @{ Path = (Join-Path $Root "current/bin/ragon.exe"); Owned = $true },
+            @{ Path = (Join-Path $Root "ragon.exe"); Owned = $true },
+            @{ Path = (Join-Path $Temp "node with spaces-other/ragon.exe"); Owned = $false },
+            @{ Path = (Join-Path $Root "../other/ragon.exe"); Owned = $false }
+        )
+        foreach ($Program in $Programs) {
+            $Owned = $Program.Owned
+            $Paths = @{
+                Root = $Root; Bin = (Join-Path $Root "current/bin"); State = (Join-Path $Temp "state")
+                Record = (Join-Path $Root "node-install"); Rescue = (Join-Path $Temp "rescue.exe")
+                UpdateRecord = (Join-Path $Temp "update-record"); NodeState = (Join-Path $Temp "state/node")
+            }
+            New-Item -ItemType Directory -Path $Paths.Bin | Out-Null
+            Set-Content -LiteralPath (Join-Path $Paths.Bin "ragon.exe") -Value "fixture"
+            $Exe = $Program.Path
+            $Service = @{ Line = "`"$Exe`" server public-service --config `"service.json`""; Account = "NT SERVICE\$Name" }
+            $Hooks = @{
+                Processes = { @() }; WebTask = { $null }; Me = { "test" }; Sid = { $null }; WebState = { $Temp }
+                JobService = { param($ServiceName) if ($ServiceName -eq $Name) { $Service } }
+                RemoveFirewall = {}; Busy = { @() }
+            }
+            $Calls.Clear()
+            Uninstall-RagonNode $Paths @{ Sc = "sc"; Ragon = "ragon" } $Hooks "" $false | Out-Null
+            Check "removed the node distribution (owned service: $Owned)" (Test-Path -LiteralPath $Root) $false
+            $Expected = if ($Owned) { "stop before removal: True,delete before removal: True" } else { "" }
+            Check "node_uninstall_stops_its_public_web_service_before_removing_tree (owned service: $Owned)" ($Calls -join ",") $Expected
+        }
+    } finally {
+        Remove-Item -Recurse -Force -LiteralPath $Temp -ErrorAction SilentlyContinue
+    }
+    if ($Failures) { exit 1 }
+    Write-Host "All $Count public service uninstall checks passed."
+    return
 }
 
 # This account's web page is ended before anything of the node is removed, and nothing else is (#3742).

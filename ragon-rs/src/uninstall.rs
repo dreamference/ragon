@@ -245,13 +245,6 @@ pub fn raised_step_command() -> String {
     "$Steps = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Ragon Setup'; $Admins = @('S-1-5-18', 'S-1-5-32-544'); $Closed = try { $Item = Get-Item -Force -LiteralPath $Steps -ErrorAction Stop; $List = Get-Acl -LiteralPath $Steps -ErrorAction Stop; $Kind = [Security.Principal.SecurityIdentifier]; $Rules = @($List.GetAccessRules($true, $true, $Kind)); $Item.PSIsContainer -and -not ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $List.AreAccessRulesProtected -and ($Admins -contains $List.GetOwner($Kind).Value) -and ($Rules.Count -gt 0) -and (@($Rules | Where-Object { ($Admins -notcontains $_.IdentityReference.Value) -and (([string]$_.AccessControlType -ne 'Allow') -or ([int]$_.FileSystemRights -band -bnot 0x1200A9)) }).Count -eq 0) } catch { $false }; if ($Closed) { Get-ChildItem -LiteralPath $Steps -Directory | Where-Object { $_.Name -match '^[0-9a-f]{32}$' -and $_.CreationTime -lt (Get-Date).AddHours(-1) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue; if (-not (Get-ChildItem -LiteralPath $Steps -Force)) { Remove-Item -LiteralPath $Steps -ErrorAction SilentlyContinue } }".to_string()
 }
 
-/// The PowerShell with which the primary's watchdog removes its own service and this program of it, which
-/// only administrators can change. One line, to paste.
-pub fn watchdog_command(program: &Path, purge: bool) -> String {
-    let purge = if purge { " --purge" } else { "" };
-    format!("& {} uninstall{purge}; if ($LASTEXITCODE) {{ throw 'it was not removed' }}", quoted(&program.to_string_lossy()))
-}
-
 /// What `powershell.exe -EncodedCommand` takes: the script in UTF-16LE, in base64. No quoting of
 /// a command line can then go wrong.
 pub fn encoded(script: &str) -> String {
@@ -477,9 +470,34 @@ pub fn refusal(version: Option<&str>, bin: &Path, is_node: bool, builds_share_th
     None
 }
 
+/// Performs the administrator steps in the Windows client uninstall after confirmation.
+#[cfg(any(windows, test))]
+fn windows_client_admin_cleanup(
+    rule_dirs: &[PathBuf],
+    run_elevated: impl Fn(&str) -> Result<(), String>,
+    left: &mut Vec<String>,
+) {
+    let command = format!("{}; {}", firewall_command(rule_dirs), raised_step_command());
+    match run_elevated(&command) {
+        Ok(()) => println!("✅ Firewall: this install's mDNS rules removed."),
+        Err(why) => {
+            println!("⚠️  Firewall: {why}. An administrator removes this install's rules with, in an Administrator PowerShell:");
+            println!("   {command}");
+            left.push("the mDNS firewall rules (the command above)".to_string());
+        }
+    }
+}
+
 /// What `--node` says on Windows, where the node is the installer's.
+#[cfg(any(windows, test))]
 const WINDOWS_NODE: &str = "❌ A Windows node is removed by its installer, from an elevated shell (it takes down the service, \
 its firewall rules and accounts): install.ps1 -Role node -Uninstall (add -RemoveData to delete the node's data too).";
+
+/// Validates the Windows route before any uninstall work starts.
+#[cfg(any(windows, test))]
+fn windows_uninstall_refusal(explicit_node: bool, exe: &Path, node_root: Option<&Path>) -> Option<&'static str> {
+    (explicit_node || node_root.is_some_and(|root| crate::node_update::launcher_is_under(exe, root))).then_some(WINDOWS_NODE)
+}
 
 /// Runs `ragon uninstall …` and returns the exit code.
 pub fn run_cli(args: &[String]) -> i32 {
@@ -506,8 +524,11 @@ pub fn run_cli(args: &[String]) -> i32 {
         return uninstall_mac_node(&mac, args, &options, &exe, bin);
     }
     let is_node = !cfg!(windows) && ragon_node_locator::is_node();
-    if options.node && cfg!(windows) {
-        eprintln!("{WINDOWS_NODE}");
+    #[cfg(windows)]
+    let node_root = std::env::var_os("ProgramFiles").filter(|base| !base.is_empty()).map(|base| PathBuf::from(base).join("Ragon"));
+    #[cfg(windows)]
+    if let Some(reason) = windows_uninstall_refusal(options.node, &exe, node_root.as_deref()) {
+        eprintln!("{reason}");
         return 2;
     }
     if options.node && !is_node {
@@ -1315,10 +1336,6 @@ mod platform {
             format!("its entry in your Path ({})", bin.display()),
             format!("the mDNS firewall rules of {} and the setup's logs in Program Files (an Administrator step)", rule_dirs.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>().join(" and ")),
         ];
-        let watchdog = ragon_primary_watchdog::installed_program().ok().filter(|program| program.is_file());
-        if let Some(program) = &watchdog {
-            plan.push(format!("the primary's watchdog and its service ({} uninstall, an Administrator step)", program.display()));
-        }
         if let Some(file) = &stale_record {
             plan.push(format!("{} (the record of a desktop app that is gone)", file.display()));
         }
@@ -1342,23 +1359,7 @@ mod platform {
 
         let mut left = Vec::new();
         left.extend(remove_web_service(ragon_node_locator::home_dir().as_deref(), codex_home));
-        // The steps that may need someone at the screen come first.
-        if let Some(program) = &watchdog {
-            let command = watchdog_command(program, options.purge);
-            match run_elevated(&command) {
-                Ok(()) => println!("✅ The primary's watchdog removed."),
-                Err(why) => left.push(format!("the primary's watchdog: {why}; an administrator removes it with, in PowerShell: {command}")),
-            }
-        }
-        let command = format!("{}; {}", firewall_command(&rule_dirs), raised_step_command());
-        match run_elevated(&command) {
-            Ok(()) => println!("✅ Firewall: this install's mDNS rules removed."),
-            Err(why) => {
-                println!("⚠️  Firewall: {why}. An administrator removes this install's rules with, in an Administrator PowerShell:");
-                println!("   {command}");
-                left.push("the mDNS firewall rules (the command above)".to_string());
-            }
-        }
+        windows_client_admin_cleanup(&rule_dirs, run_elevated, &mut left);
         match registry::remove_from_user_path(bin) {
             Ok(true) => println!("✅ Path: {} removed (new terminals see it).", bin.display()),
             Ok(false) => {}
@@ -1704,12 +1705,26 @@ mod tests {
     }
 
     #[test]
-    fn the_watchdog_command_quotes_the_program_and_fails_when_it_does() {
-        let program = Path::new(r"C:\Program Files\O'Brien\ragon-primary-watchdog.exe");
-        let line = r"& 'C:\Program Files\O''Brien\ragon-primary-watchdog.exe' uninstall";
-        let fails = "; if ($LASTEXITCODE) { throw 'it was not removed' }";
-        assert_eq!(watchdog_command(program, false), format!("{line}{fails}"));
-        assert_eq!(watchdog_command(program, true), format!("{line} --purge{fails}"));
+    fn windows_per_user_uninstall_keeps_primary_watchdog() {
+        let temp = tempfile::tempdir().unwrap();
+        let watchdog = temp.path().join("ragon-primary-watchdog.exe");
+        std::fs::write(&watchdog, b"machine-owned watchdog fixture").unwrap();
+        let client_bin = temp.path().join("client/bin");
+        let commands = std::cell::RefCell::new(Vec::new());
+        let mut left = Vec::new();
+        windows_client_admin_cleanup(
+            &[client_bin],
+            |command| {
+                commands.borrow_mut().push(command.to_owned());
+                Ok(())
+            },
+            &mut left,
+        );
+        let commands = commands.into_inner();
+        assert_eq!(commands.len(), 1, "client uninstall only elevates for client cleanup: {commands:?}");
+        assert!(commands[0].contains("Get-NetFirewallRule"));
+        assert_eq!(std::fs::read(&watchdog).unwrap(), b"machine-owned watchdog fixture");
+        assert!(left.is_empty());
     }
 
     #[test]
@@ -2029,6 +2044,29 @@ mod tests {
         std::fs::create_dir_all(&app).unwrap();
         assert_eq!(app_record(&bin), Some((record, Some(app))), "the app is there: both stay");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn windows_client_uninstall_refuses_node_launcher() {
+        let temp = tempfile::tempdir().unwrap();
+        let node_root = temp.path().join("Program Files/Ragon");
+        let node_bin = node_root.join("current/bin");
+        let client_bin = temp.path().join("client/bin");
+        for bin in [&node_bin, &client_bin] {
+            std::fs::create_dir_all(bin).unwrap();
+            std::fs::write(bin.join("ragon.exe"), b"fixture").unwrap();
+        }
+        #[cfg(unix)]
+        let node_bin = {
+            let path_bin = temp.path().join("machine-bin");
+            std::os::unix::fs::symlink(&node_bin, &path_bin).unwrap();
+            path_bin
+        };
+        let node = node_bin.join("ragon.exe");
+        let client = client_bin.join("ragon.exe");
+        assert_eq!(windows_uninstall_refusal(false, &node, Some(&node_root)), Some(WINDOWS_NODE), "node launcher must be refused");
+        assert_eq!(windows_uninstall_refusal(false, &client, Some(&node_root)), None);
+        assert!(node.is_file() && client.is_file());
     }
 
     #[cfg(unix)]

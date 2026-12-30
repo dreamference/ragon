@@ -1646,6 +1646,26 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Invoke-NodeNative $Tools.Sc @("delete", "RagonAdvisor") | Out-Null
         & $Hooks.RemoveFirewall @("Ragon-Advisor-Link")
     }
+    # The public web tunnel is a separate service. Keep its configuration and key.
+    $PublicWeb = & $Hooks.JobService "ragon-public-web"
+    if ($PublicWeb -and $PublicWeb.Account -eq "NT SERVICE\ragon-public-web" -and
+        $PublicWeb.Line -match '^\s*"([^"]+)"\s+server\s+public-service\s+--config\s+"[^"]+"\s*$') {
+        $WebProgram = $Matches[1]
+        if ([IO.Path]::IsPathRooted($WebProgram)) {
+            $WebRoot = Get-NodeRealPath $Paths.Root -MayBeMissing
+            $WebExe = Get-NodeRealPath ([IO.Path]::GetFullPath($WebProgram)) -MayBeMissing
+            if ((Test-NodeUnder $WebExe $WebRoot) -and (Split-Path -Leaf $WebExe) -eq "ragon.exe") {
+                $Stopped = Invoke-NodeNative $Tools.Sc @("stop", "ragon-public-web")
+                if ($Stopped -ne 0 -and $Stopped -ne 1062) {
+                    throw "could not stop ragon-public-web (sc.exe exit $Stopped); run the uninstall again after stopping the service."
+                }
+                $Deleted = Invoke-NodeNative $Tools.Sc @("delete", "ragon-public-web")
+                if ($Deleted -ne 0 -and $Deleted -ne 1072) {
+                    throw "could not remove ragon-public-web (sc.exe exit $Deleted); run the uninstall again."
+                }
+            }
+        }
+    }
     Remove-NodeNightTimer $Paths $Tools $Hooks
     if (Test-Path $Ragon) {
         $Done = ((Invoke-NodeNative $Tools.Ragon @("server", "uninstall", "--name", $NodeServiceName)) -eq 0)

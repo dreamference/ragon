@@ -546,6 +546,17 @@ def test_the_uninstall_ends_the_node_folder_s_programs_before_it_removes_anythin
     assert done.returncode == 0, done.stdout + done.stderr
 
 
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+def test_node_uninstall_stops_its_public_web_service_before_removing_tree() -> None:
+    """Remove only the node-owned service, before removing its distribution."""
+    pwsh = _find_pwsh()
+    assert pwsh is not None
+    harness = Path(__file__).parent / "windows" / "install-node.tests.ps1"
+    command = [pwsh, "-NoProfile", "-File", str(harness), "-PublicServiceOnly"]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
 def test_a_command_s_status_is_not_written_as_the_number_of_a_stream() -> None:
     """`echo 1> file` is "stream 1 goes to the file" for cmd: the file is empty, the status lost (tracker #3737)."""
     for script in [*sorted((ROOT / "tests" / "windows").glob("*.ps1")), ROOT / "install.ps1"]:
