@@ -1295,7 +1295,17 @@ mod tests {
 
     #[test]
     fn apply_brings_a_finished_branch_here_as_uncommitted_changes() {
-        let (repo, dir) = repo("apply");
+        check_apply_retained_branch("apply", false);
+    }
+
+    #[test]
+    #[ignore = "bug #5767: archived tasks are missing from result lookup"]
+    fn archived_task_remains_showable_and_applicable() {
+        check_apply_retained_branch("apply-archived", true);
+    }
+
+    fn check_apply_retained_branch(name: &str, archive: bool) {
+        let (repo, dir) = repo(name);
         let lines = run(&dir, Request::from_line("add Make it return True"), &repo);
         let id = lines[0].split_whitespace().nth(1).unwrap_or_default().to_string();
         assert_eq!(run(&dir, Request::Apply(id.clone()), &repo), vec![format!("{id} is queued: it has no branch to apply.")]);
@@ -1317,10 +1327,29 @@ mod tests {
             Ok(())
         });
         assert_eq!(noted, Ok(()));
+        let archived_record = dir.join("archive/tasks").join(format!("{id}.json"));
+        if archive {
+            std::fs::create_dir_all(dir.join("archive/tasks")).expect("archive directory");
+            std::fs::rename(dir.join("tasks").join(format!("{id}.json")), &archived_record)
+                .expect("move the finished record into the archive");
+            assert!(tasks_for(&dir, &repo).is_empty());
+            let (unrelated, _) = self::repo("apply-archived-unrelated");
+            let lines = run(&dir, Request::Show(id.clone()), &unrelated);
+            assert!(lines[0].starts_with("No task"), "{lines:?}");
+            let _ = std::fs::remove_dir_all(unrelated.parent().expect("fixture root"));
+
+            let lines = run(&dir, Request::Show(id.clone()), &repo);
+            assert_eq!(lines[0], format!("{id}  done"), "{lines:?}");
+        }
         assert!(!repo.join("auth.py").exists());
         let lines = run(&dir, Request::Apply(id.clone()), &repo);
         assert!(lines[0].starts_with(&format!("Applied {branch} to")), "{lines:?}");
         assert!(std::fs::read_to_string(repo.join("auth.py")).unwrap_or_default().contains("True"));
+        if archive {
+            let record = read_task(&archived_record).expect("archived record");
+            assert!(record["applied"]["at"].is_string());
+            assert!(!dir.join("tasks").join(format!("{id}.json")).exists());
+        }
         // Applied again over itself: refused whole, and said to have been applied before.
         let lines = run(&dir, Request::Apply(id.clone()), &repo);
         assert!(lines[0].contains("was applied before"), "{lines:?}");
