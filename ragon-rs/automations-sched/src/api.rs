@@ -1225,6 +1225,14 @@ impl Api {
         let mut staged_ref: Option<String> = None;
 
         if let Some(wt) = wt_path.as_deref().filter(|p| p.is_dir()) {
+            match damaged_bare_repository(wt) {
+                Ok(Some(path)) => {
+                    let folder = path.strip_prefix(wt).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+                    return error(409, format!("not discarded: {folder} contains a Git object store without HEAD"));
+                }
+                Ok(None) => {}
+                Err(err) => return error(409, format!("not discarded: could not check for damaged repositories ({err})")),
+            }
             let (wt_head, head_tree, tree) = match worktree_tree(wt) {
                 Ok(found) => found,
                 Err(msg) => return error(500, format!("not discarded: could not snapshot worktree ({msg})")),
@@ -1850,6 +1858,57 @@ fn git_worktrees(wt: &Path) -> Option<Vec<PathBuf>> {
 
 fn main_worktree_of(wt: &Path) -> Option<PathBuf> {
     git_worktrees(wt)?.into_iter().next()
+}
+
+/// A bare store without HEAD is invisible to Git, and ignored files are left out of the snapshot.
+fn damaged_bare_repository(root: &Path) -> std::io::Result<Option<PathBuf>> {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let (mut head, mut refs, mut objects) = (false, false, false);
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            head |= name == "HEAD";
+            if entry.file_type()?.is_dir() {
+                refs |= name == "refs";
+                objects |= name == "objects";
+                pending.push(entry.path());
+            }
+        }
+        if dir != root && refs && objects && !head && has_git_objects(&dir.join("objects"))? {
+            return Ok(Some(dir));
+        }
+    }
+    Ok(None)
+}
+
+fn has_git_objects(objects: &Path) -> std::io::Result<bool> {
+    for entry in std::fs::read_dir(objects)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.as_encoded_bytes();
+        let is_pack_dir = name == b"pack";
+        if !is_pack_dir && !(name.len() == 2 && name.iter().all(u8::is_ascii_hexdigit)) {
+            continue;
+        }
+        for object in std::fs::read_dir(entry.path())? {
+            let object = object?;
+            let name = object.file_name();
+            let name = name.as_encoded_bytes();
+            let looks_like_object = if is_pack_dir {
+                name.starts_with(b"pack-") && name.ends_with(b".pack")
+            } else {
+                matches!(name.len(), 38 | 62) && name.iter().all(u8::is_ascii_hexdigit)
+            };
+            if looks_like_object && object.file_type()?.is_file() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn worktree_tree(wt: &Path) -> Result<(String, String, String), String> {

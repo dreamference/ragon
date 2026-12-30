@@ -832,7 +832,6 @@ fn assert_discard_refused(rig: &Rig, run: &str, repo: &std::path::Path, wt: &std
 }
 
 #[test]
-#[ignore = "bug #5390"]
 fn discard_is_refused_while_an_ignored_bare_repository_without_head_holds_a_commit() {
     let run = "run-damaged-bare";
     let folder = "build/damaged.git";
