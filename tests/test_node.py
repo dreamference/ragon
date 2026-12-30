@@ -1605,6 +1605,47 @@ def test_authorising_adds_one_restricted_line_and_unpairing_removes_only_it(caps
         assert oct(path.stat().st_mode & 0o777) == "0o600"  # the rewritten file is as private
 
 
+@pytest.mark.parametrize("writer", ["authorized_keys", "known_hosts", "node_record"])
+@pytest.mark.xfail(strict=True, reason="bug #6121: a sync failure cannot stop publication")
+def test_pairing_writer_keeps_the_old_file_when_sync_fails(monkeypatch, tmp_path, writer):
+    from dreamference.node import NodePairing, NodeServe
+
+    tag = NodeServe.key_tag(PUBLIC_KEY)
+    if writer == "authorized_keys":
+        target = tmp_path / "authorized_keys"
+        monkeypatch.setattr(NodeServe, "authorized_keys", classmethod(lambda cls: target))
+        old = NodePairing.authorized_line(PUBLIC_KEY, f"node serve-job --key {tag}") + "\n"
+
+        def change():
+            NodeServe._drop_authorized_key(tag)
+
+    elif writer == "known_hosts":
+        target = tmp_path / "known_hosts"
+        old = "unrelated.invalid ssh-ed25519 AAAA\n"
+
+        def change():
+            NodePairing._append_host_keys(target, NODE_ID, [PUBLIC_KEY])
+
+    else:
+        target = tmp_path / f"{NODE_ID}.json"
+        monkeypatch.setattr(NodePairing, "record_path", classmethod(lambda cls, node: target))
+        old = '{"name": "before"}\n'
+
+        def change():
+            NodePairing._save({"node": NODE_ID, "name": "after"})
+
+    target.write_text(old)
+
+    def sync_failed(_fd):
+        raise OSError("fixture: staging sync failed")
+
+    monkeypatch.setattr(os, "fsync", sync_failed)
+    with pytest.raises(OSError, match="fixture: staging sync failed"):
+        change()
+    assert target.read_text() == old
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
 def test_serve_job_refuses_everything_that_is_not_an_operation(monkeypatch, capsys):
     from dreamference.node import NodeServe
 
