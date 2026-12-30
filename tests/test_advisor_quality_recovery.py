@@ -133,8 +133,12 @@ def test_single_failed_recovery_is_terminal(pair):
     )
     rc, out = pair.run()
     tries = (pair.root / "spark1/tries").read_text().count("try")
+    server = pair.root / "spark1/server"
+    left_down = not server.exists()
+    server.touch()  # the watcher runs until the teardown and would see the stopped server again
     pair.seen.clear()
-    assert tries == 4 and rc == 1, (tries, rc, last(out))
+    time.sleep(0.1)  # the watcher looks again before the teardown
+    assert tries == 4 and rc == 1 and left_down, (tries, rc, left_down, last(out))
 
 
 def test_box_log_while_controller_waits_for_peer(pair):
