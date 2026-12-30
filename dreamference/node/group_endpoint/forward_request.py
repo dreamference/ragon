@@ -15,6 +15,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Final, Self
 
+from .filtered_tool_choice_error import FilteredToolChoiceError
+
 PATHS: Final[tuple[str, ...]] = ("/v1/responses", "/v1/chat/completions", "/v1/completions")
 PASSED_HEADERS: Final[tuple[str, ...]] = ("accept",)
 MEDIA_TYPES: Final[re.Pattern[str]] = re.compile(r"[a-z*]+/[a-z*+-]+(?:, ?[a-z*]+/[a-z*+-]+)*")
@@ -57,10 +59,6 @@ ITEM_NOTES: Final[tuple[str, ...]] = (
     "metadata",
     "internal_chat_message_metadata_passthrough",
 )
-
-
-class FilteredToolChoiceError(Exception):
-    """The request explicitly selects a tool that cannot be sent to a node."""
 
 
 @dataclass(frozen=True)
