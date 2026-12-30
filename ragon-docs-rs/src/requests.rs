@@ -91,6 +91,54 @@ pub fn drain(docs_dir: &Path) -> Vec<Request> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "bug #4857"]
+    fn drain_keeps_concurrent_rebuild() {
+        use std::collections::BTreeSet;
+        use std::sync::{Barrier, mpsc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let docs = dir.path();
+        let expected: BTreeSet<_> = (0..4096)
+            .map(|index| Request::Rebuild(format!("notes-{index}")))
+            .collect();
+        // Exercise the race across independent rounds without timing the file operations.
+        for _ in 0..32 {
+            let start = Barrier::new(2);
+            let (writer_done, reader) = mpsc::channel::<()>();
+
+            let received: BTreeSet<_> = std::thread::scope(|scope| {
+                let start_writer = &start;
+                let requests = &expected;
+                scope.spawn(move || {
+                    start_writer.wait();
+                    for request in requests {
+                        append(docs, request).unwrap();
+                    }
+                    drop(writer_done);
+                });
+
+                start.wait();
+                let mut received = BTreeSet::new();
+                while reader.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                    received.extend(drain(docs));
+                    std::thread::yield_now();
+                }
+                received.extend(drain(docs));
+                received
+            });
+
+            let missing: Vec<_> = expected.difference(&received).take(4).collect();
+            assert!(
+                missing.is_empty(),
+                "acknowledged rebuilds were lost: {missing:?}; received {} of {}",
+                received.len(),
+                expected.len()
+            );
+        }
+    }
+
     #[test]
     fn only_fixed_words_and_valid_names_count() {
         let dir = tempfile::tempdir().unwrap();
