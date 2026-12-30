@@ -340,7 +340,7 @@ export function ReviewPane(props: ReviewPaneProps) {
   };
 
   // Review findings (DESKTOP §16 B12): each on the first line of its range the diff shows, folded on a click.
-  const findingBase = root ?? props.cwd;
+  const findingBase = pathBase;
   const findingKey = (finding: Finding) => `${finding.path}:${finding.start}:${finding.title}`;
   const [foldedFindings, setFoldedFindings] = useState<Set<string>>(new Set());
   const findingsAt = (file: FileDiff, line: DiffLine | null): Finding[] => {

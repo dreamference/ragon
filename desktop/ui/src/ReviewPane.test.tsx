@@ -263,7 +263,7 @@ describe("a review finding's Open the file", () => {
   const offTheDiff: Finding = { title: "Name the constant", body: "", path: "/w/src/gone.txt", start: 40, end: 42 };
   const openTheFile = (card: Element) => [...card.querySelectorAll<HTMLButtonElement>(".buttons button")].find((button) => button.textContent === "Open the file");
 
-  it.fails("#5887 anchors a finding inline in a multi-repository last-turn diff", async () => {
+  it("#5887 anchors a finding inline in a multi-repository last-turn diff", async () => {
     repos = ["/w/api", "/w/web"];
     const turnDiff = changed("new").replaceAll("src/app.ts", "web/src/app.ts");
     show({ initialScope: "turn", turnDiff, findings: [{ ...onShownLines, path: "/w/web/src/app.ts" }] });
