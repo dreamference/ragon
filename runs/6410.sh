@@ -9,7 +9,8 @@ start_run 6410 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 copy_source ragon-rs codex-patches/Cargo.lock
 # The launcher's manifest parses only inside the Codex workspace; the crates below it stand alone.
 rm "$fixture/source/ragon-rs/Cargo.toml"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}"
+# Always a folder of its own: cargo takes a newer build of another commit for this one's.
+export CARGO_TARGET_DIR="$fixture/target"
 for crate in views web; do
     cp "$fixture/source/codex-patches/Cargo.lock" "$fixture/source/ragon-rs/$crate/Cargo.lock"
 done
