@@ -32,12 +32,11 @@ Affected wheels:
 
 | Target | SHA-256 |
 | --- | --- |
+| aarch64-apple-darwin | b96e9ee49ccbdb5676359f852a4497f7a9c5df6c377d8877f5330d6fd3ff42e4 |
+| x86_64-apple-darwin | 7da9a248f149cfbb220c6da964a59c8d051d516704f7758acfb81eb382a05d97 |
 | aarch64-unknown-linux-gnu | a0750f2156d53446caca85663d0b65d67214e1664b9050454a731ea1418d176a |
 | x86_64-unknown-linux-gnu | 704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507 |
 | x86_64-pc-windows-msvc | 919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30 |
-
-The macOS wheels link the system Accelerate framework, carry no
-`numpy.libs` payload and need no exception.
 
 ### ReportLab 5.1.2
 
