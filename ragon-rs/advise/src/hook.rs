@@ -257,8 +257,9 @@ pub fn session_skip_file(shared: &Path, session: &str) -> PathBuf {
     shared.with_file_name(name)
 }
 
-/// The user's skip: creates the skip file, or writes it again when it is there. It is never empty,
-/// so that writing it again changes its time on every system.
+/// The user's skip: creates the skip file, or writes it again when it is there. It is never empty: a write of
+/// nothing need not change the file's time. Two presses within one step of the file system's clock leave the same
+/// time, and a hook that noted the first does not see the second.
 pub fn press_skip(file: &Path) -> std::io::Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
