@@ -163,6 +163,40 @@ def test_run_without_hosts_says_what_is_missing(
     assert "eval_hosts" in capsys.readouterr().out
 
 
+
+@pytest.mark.xfail(strict=True, reason="bug #6021: CLI overwrites the saved eval settings")
+def test_eval_stage_receives_saved_hosts_through_cli(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from test_adapter_train_command import CONFIG, build_repo, parse
+
+    from dreamference.cli.adapter_command import AdapterCommand
+    from dreamference.hardware.adapter_train_run import AdapterTrainRun
+
+    checkout = tmp_path / "training"
+    build_repo(checkout)
+    run = AdapterTrainRun("eval-fixture")
+    hosts = {"base": HOSTS["base"], "adapter": HOSTS["adapter"]}
+    run.write_config({"repo": str(checkout), "eval_hosts": hosts, "rank": 12, "epochs": 5})
+    seen = []
+
+    def execute(stage: AdapterTrainEval) -> dict[str, bool]:
+        seen.append(stage.hosts)
+        return {"passed": True}
+
+    monkeypatch.setattr("dreamference.node.node_identity.NodeIdentity.read", lambda: "node")
+    monkeypatch.setattr("dreamference.cli.adapter_command.AdapterVerifier.served_base", lambda *_: None)
+    monkeypatch.setattr(AdapterTrainEval, "execute", execute)
+    args = parse(
+        run.name, "--repo", str(checkout), "--resume", "--stage", "eval", "--epochs", "2"
+    )
+    assert AdapterCommand.run(args, CONFIG) == 0  # type: ignore[arg-type]
+    assert seen == [hosts]
+    saved = json.loads((run.directory / "train-config.json").read_text(encoding="utf-8"))
+    assert saved["eval_hosts"] == hosts
+    assert (saved["rank"], saved["epochs"]) == (12, 2)
+
+
 def test_adapter_train_eval_run_writes_the_report_and_returns_by_passed(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
