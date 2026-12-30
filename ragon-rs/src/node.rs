@@ -5621,6 +5621,13 @@ mod tests {
                 assert!(asked.is_empty(), "{}", asked.join("\n"));
                 // Tracker #2417 and #5935: the configured name or fixed address is the route.
                 // The node id under the confirmed authority is the identity.
+                for entry in ["wait", "start", "login"] {
+                    hold("machine.pem");
+                    let _ = std::fs::remove_file(&at_door);
+                    met(entry, "https://127.0.0.1").await.unwrap_or_else(|error| panic!("{entry} at the address: {error:#}"));
+                    assert!(holds("machine.pem"), "{entry} at the address");
+                }
+                let _ = std::fs::remove_file(&at_door);
                 met("wait", DOOR).await.unwrap();
                 // Somebody in between who passes on what the door says is asked about, and so is another
                 // primary at a name that this computer remembers: neither leaves a trace.

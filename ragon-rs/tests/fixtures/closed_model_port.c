@@ -1,5 +1,6 @@
 // Process-local network for the launcher's test of a closed model port (glibc): the cluster's port
 // 443 is the test's own door, and `fixture.local`, `ragon.local` and `secondary.local` are this machine.
+// So is 192.0.2.1, an address that does not say so itself, as a loopback one does.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -35,6 +36,9 @@ int connect(int fd, const struct sockaddr *address, socklen_t length) {
             four->sin_port = htons(atoi(door));
         } else if (address->sa_family == AF_INET6 && six->sin6_port == htons(443)) {
             six->sin6_port = htons(atoi(door));
+        }
+        if (address->sa_family == AF_INET && four->sin_addr.s_addr == inet_addr("192.0.2.1")) {
+            four->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         }
         address = (const struct sockaddr *)&moved;
     }
