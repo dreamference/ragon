@@ -2164,3 +2164,4 @@
 /runs/5904.sh @dreamference/desktop
 /codex-tests/patches/0030-tests-compat-paste.patch @dreamference/agent
 /runs/5894.sh @dreamference/agent
+/codex-tests/patches/0031-tests-delayed-inline-cursor.patch @dreamference/agent
