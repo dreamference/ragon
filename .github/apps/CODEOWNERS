@@ -2012,6 +2012,17 @@
 
 /runs/5714.sh                                   @dreamference/desktop
 /runs/5729.sh                                   @dreamference/web
+/runs/ @dreamference/release
+/runs/4972.ps1                                    @dreamference/release
+/runs/4972-hosted.py                              @dreamference/release
+/runs/4785.ps1                                    @dreamference/release
+/runs/4785.sh                                     @dreamference/release
+/runs/4785-transcribe.py                          @dreamference/release
+/runs/5007.ps1                                    @dreamference/release
+/runs/5043.ps1                                    @dreamference/release
+/runs/windows-replay.ps1                          @dreamference/release
+/runs/test_windows_replay.ps1                     @dreamference/release
+/runs/test_hosted_replay.py                       @dreamference/release
 /runs/5280.sh                                    @dreamference/nodes
 /runs/898.sh                                      @dreamference/docs
 /runs/4761.sh @dreamference/release
