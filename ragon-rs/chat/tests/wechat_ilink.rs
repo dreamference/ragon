@@ -1834,7 +1834,6 @@ async fn a_revoked_binder_pairs_again_with_the_bare_code() {
 
 /// A stopped bridge says that it stopped, not that the chat was never paired.
 #[tokio::test]
-#[ignore = "bug #6191"]
 async fn a_stopped_bridge_says_so_to_a_message() {
     let (stand, dir, mut poller) = unpaired_poller("stopped-hint").await;
     std::fs::write(dir.join("primary.json"), json!({ "gate": "http://127.0.0.1:9", "node_id": "first-node" }).to_string()).unwrap();

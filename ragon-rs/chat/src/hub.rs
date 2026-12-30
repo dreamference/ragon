@@ -1683,9 +1683,13 @@ impl Hub {
                 _ = node_pairs.tick() => if !self.stops() { self.push_node_pairs().await },
                 _ = repo_notices.tick() => {
                     self.push_repo_notices().await;
-                    self.push_sync_notices().await;
+                    // A stopped bridge reaches nobody, so nothing is marked as seen.
+                    if !self.stops() {
+                        self.push_sync_notices().await;
+                    }
                 },
-                _ = reports.tick() => {
+                // A stopped bridge reaches nobody, so nothing is marked as seen.
+                _ = reports.tick() => if !self.stops() {
                     self.push_reports().await;
                     self.push_automation_reports().await;
                 }

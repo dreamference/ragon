@@ -919,7 +919,12 @@ impl Shared {
             return None;
         }
         state.strangers.insert(request.user.clone(), now);
-        serde_json::to_vec(&reply(&[lines::render(&Line::NotPaired, lines::pick(&request.utterance, None))], &[])).ok()
+        let line = if self.options.accounts && crate::bindings::set_up_elsewhere(&self.dir) {
+            crate::bindings::stopped_line(ADAPTER)
+        } else {
+            lines::render(&Line::NotPaired, lines::pick(&request.utterance, None))
+        };
+        serde_json::to_vec(&reply(&[line], &[])).ok()
     }
 
     fn pair(&self, body: &[u8]) -> Option<Value> {

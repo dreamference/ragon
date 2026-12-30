@@ -766,7 +766,6 @@ async fn a_replaced_sign_in_stops_the_bridge_and_tells_its_chats() {
 
 /// While the bridge is stopped nobody can get a report, so none is marked as seen.
 #[tokio::test]
-#[ignore = "bug #6191"]
 async fn a_stopped_bridge_marks_no_report_as_seen() {
     let rig = rig("stopped-reports", Some("ada"), &BOUND, ok_script(), |config| config.report_interval = Duration::from_millis(100));
     let file = rig.dir.join("primary.json");

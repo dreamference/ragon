@@ -908,12 +908,21 @@ impl Handler {
                     } else {
                         Line::CodeNotChecked
                     };
-                    self.replier.say_if_free(&chat, &message.req_id, &render(&line, self.lang(text)));
+                    let line = match line {
+                        Line::NotPaired => self.not_paired(text),
+                        other => render(&other, self.lang(text)),
+                    };
+                    self.replier.say_if_free(&chat, &message.req_id, &line);
                 }
             }
         } else if crate::bindings::hint_due(&self.dir, &chat, store::now_secs()) {
-            self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NotPaired, self.lang(text)));
+            self.replier.say_if_free(&chat, &message.req_id, &self.not_paired(text));
         }
+    }
+
+    /// The line for a member with no binding; a stopped bridge says that it stopped.
+    fn not_paired(&self, text: &str) -> String {
+        if self.accounts && crate::bindings::set_up_elsewhere(&self.dir) { crate::bindings::stopped_line("wecom") } else { render(&Line::NotPaired, self.lang(text)) }
     }
 }
 
