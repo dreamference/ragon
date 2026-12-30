@@ -398,6 +398,49 @@ def check(
     return problems + verdict(results, runs, source_cases(engine, pin))
 
 
+def built_program_key(program: Path) -> tuple[str, str | None]:
+    """Return the program's build key and any reason the build cannot be used."""
+    if not program.is_file():
+        return "", f"{program} is no file: name the built ragon program that tiny_app_server starts"
+    program = program.resolve()
+    stamp = program.parent.parent / "build-key"
+    if not stamp.is_file():
+        return "", f"{program} has no build-key: build it with `ragon-admin codex build`"
+    key = stamp.read_text(encoding="utf-8").strip()
+    return key, program_problem(key)
+
+
+def pytest_problem(
+    commands: list[tuple[str, list[str]]], server: Path, variables: dict[str, str]
+) -> str | None:
+    """Check that the Python commands registered by CTest can import pytest."""
+    checked: set[tuple[str, ...]] = set()
+    for name, words in commands:
+        for index in range(1, len(words) - 1):
+            if words[index : index + 2] != ["-m", "pytest"]:
+                continue
+            # Keep the CMake env wrapper and Python options, but start no test.
+            launcher = tuple(words[:index])
+            if launcher in checked:
+                break
+            try:
+                probe = subprocess.run(
+                    [*launcher, "-B", "-c", "import pytest"],
+                    cwd=server,
+                    env=variables,
+                    capture_output=True,
+                    check=False,
+                    timeout=15,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                return f"{name}: could not run the registered Python to check for pytest"
+            if probe.returncode:
+                return f"{name}: the registered Python cannot import pytest"
+            checked.add(launcher)
+            break
+    return None
+
+
 def run(engine: Path, build: Path, records: Path, program: Path) -> list[str]:
     """Run every contract of a finished engine_server_build.sh on this machine's GPU, with `program` as the `ragon`.
 
@@ -417,20 +460,24 @@ def run(engine: Path, build: Path, records: Path, program: Path) -> list[str]:
         return [
             f"{records / commit} exists already; remove it first to record engine {commit} again"
         ]
-    if not program.is_file():
-        return [f"{program} is no file: name the built ragon program that tiny_app_server starts"]
+    key, problem = built_program_key(program)
+    if problem:
+        return [problem]
     program = program.resolve()
-    stamp = program.parent.parent / "build-key"
-    if not stamp.is_file():
-        return [f"{program} has no build-key: build it with `ragon-admin codex build`"]
-    key = stamp.read_text(encoding="utf-8").strip()
-    if stale := program_problem(key):
-        return [stale]
     digest = hashlib.sha256(program.read_bytes()).hexdigest()
     server_sha256 = server_digest(build)
     # What cannot be checked afterwards is refused before the GPU is used.
     source_cases(engine, commit)
     attempts = build / "attempt"
+    output = attempts / "pytest"
+    server = build / "server"
+    variables = environment(output) | {"RAGON_BIN": str(program)}
+    inventory = subprocess.check_output(
+        ["ctest", "--show-only=json-v1", "-R", "^tiny_"], cwd=server
+    )
+    commands = [(test["name"], test.get("command", [])) for test in json.loads(inventory)["tests"]]
+    if problem := pytest_problem(commands, server, variables):
+        return [problem]
     shutil.rmtree(attempts, ignore_errors=True)
     folder = attempts / commit
     folder.mkdir(parents=True)
@@ -443,19 +490,12 @@ def run(engine: Path, build: Path, records: Path, program: Path) -> list[str]:
         "--stop-time", datetime.fromtimestamp(datetime.now().timestamp() + HOLD_SECONDS).strftime("%H:%M:%S"),
         "-R", "^tiny_", "--output-junit", str(report),
     ]  # fmt: skip
-    output = attempts / "pytest"
     output.mkdir()
-    server = build / "server"
     started = datetime.now(UTC)
-    variables = environment(output) | {"RAGON_BIN": str(program)}
     code = subprocess.run(command, cwd=server, env=variables, check=False).returncode
     finished = datetime.now(UTC)
     # CTest tells a test neither its name nor its row, so the registered command says whose pytest it was. Two
     # contracts with one command both get its process, and case_problem refuses both.
-    inventory = subprocess.check_output(
-        ["ctest", "--show-only=json-v1", "-R", "^tiny_"], cwd=server
-    )
-    commands = [(test["name"], test.get("command", [])) for test in json.loads(inventory)["tests"]]
     runs = []
     for argv, exit_status, reports in processes(output, engine):
         # CMake's env may stand before Python, and Python's own path may be a link: compare what follows it.
