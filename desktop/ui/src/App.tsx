@@ -647,6 +647,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [keeping]);
   const [sending, setSending] = useState(false);
   const [drawer, setDrawer] = useState(false);
+  const drawerTrigger = useRef<HTMLButtonElement>(null);
+  const chatsDrawer = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (drawer && drawerTrigger.current?.getClientRects().length) {
+      chatsDrawer.current?.focus({ preventScroll: true });
+    }
+  }, [drawer]);
+  const dismissDrawer = () => {
+    setDrawer(false);
+    drawerTrigger.current?.focus({ preventScroll: true });
+  };
   const [narrow, setNarrow] = useState<boolean>(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia(NARROW_MEDIA_QUERY).matches
@@ -4190,6 +4201,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       closeEscapeLayers();
     } else if (event.key === "Escape" && choice.ids.length) {
       setChoice(NO_CHOICE);
+    } else if (event.key === "Escape" && drawer && !dialogOpen && drawerTrigger.current?.getClientRects().length) {
+      event.preventDefault();
+      dismissDrawer();
     } else if (!editableFocus() && threadRequests.length > 0) {
       if (matches(event, keyAction("approve")) && answerByKey("approve")) event.preventDefault();
       else if (matches(event, keyAction("decline")) && answerByKey("decline")) event.preventDefault();
@@ -4573,7 +4587,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const editable = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.isContentEditable;
       bridge.contextMenu(event.clientX, event.clientY, editable, window.getSelection()?.toString() ?? "").catch(() => {});
     }}>
-      <aside className="sidebar" aria-label={desktopText("chats")}>
+      <aside className="sidebar" ref={chatsDrawer} tabIndex={-1} aria-label={desktopText("chats")}>
         {IN_EDITOR ? null : <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!settingsOpen && !scheduledOpen && extensions === null && !activityOpen} scheduledActive={!settingsOpen && scheduledOpen} customizeActive={!settingsOpen && !scheduledOpen && extensions !== null}
           onPin={(id) => updatePrefs({ pinnedSpaces: prefs.pinnedSpaces.includes(id) ? prefs.pinnedSpaces.filter((entry) => entry !== id) : [...prefs.pinnedSpaces, id] })}
           onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={scheduledUnread}
@@ -4755,11 +4769,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         </SidebarFoot>
         </div>
       </aside>
-      <div className="backdrop" onClick={() => setDrawer(false)} />
+      <div className="backdrop" onClick={dismissDrawer} />
 
       <main className={`thread-pane${!selected && canCompose ? " home" : ""}${incognitoShown || (view === "ask" && !selected && incognitoOn) ? " incognito" : ""}`}>
         <header className="bar" onDoubleClick={() => HOST === "electron" && bridge.windowControl("maximize").catch(() => {})}>
-          <button className="icon menu-toggle" aria-label={desktopText("chats")} onClick={() => setDrawer(!drawer)}><Icon name="panelLeft" size={20} /></button>
+          <button className="icon menu-toggle" ref={drawerTrigger} aria-label={desktopText("chats")} aria-expanded={drawer}
+            onClick={() => drawer ? dismissDrawer() : setDrawer(true)}><Icon name="panelLeft" size={20} /></button>
           {titleRow ? null : navButtons}
           {selected && !incognitoShown ? <span className="title-icon" title={view === "work" ? selected.thread.cwd || undefined : undefined}><Icon name="folder" size={16} /></span> : null}
           {headerTitle ? <span className="title">{headerTitle}</span> : null}
