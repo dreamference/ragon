@@ -828,6 +828,31 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5822"]
+    fn customize_disabled_skill_frees_catalogue_budget() {
+        let fixture = Fixture::new("customize-budget");
+        let installed = fixture.skill(".ragon/skills/installed", "installed", "");
+        fixture.skill(".hermes/skills/linked", "linked", "");
+        let mut machine = fixture.machine();
+        let settings = Settings::default();
+        let unlimited = plan(&machine, &settings);
+        let linked_cost = unlimited.find("linked").unwrap().cost;
+        machine.context_window = Some(linked_cost as u64 * 50);
+        assert_eq!(plan(&machine, &settings).find("linked").unwrap().status, Status::OverBudget);
+
+        let skill = toml::Value::String(installed.join("SKILL.md").to_string_lossy().into_owned());
+        std::fs::write(
+            fixture.codex_home.join("config.toml"),
+            format!("[[skills.config]]\npath = {skill}\nenabled = false\n"),
+        )
+        .unwrap();
+        let planned = plan(&machine, &settings);
+        let offered: Vec<_> = planned.offered().map(|entry| entry.skill.name.as_str()).collect();
+        assert_eq!(offered, ["linked"]);
+        assert_eq!(planned.find("installed").unwrap().status, Status::Disabled);
+    }
+
+    #[test]
     fn linked_skills_are_left_out_from_the_last_source_until_the_catalogue_fits() {
         let fixture = Fixture::new("catalog-budget");
         fixture.skill(".ragon/skills/mine", "mine", "");
