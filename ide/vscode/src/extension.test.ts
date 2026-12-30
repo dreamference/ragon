@@ -2814,6 +2814,32 @@ describe("native IDE diffs and undo", () => {
     }
   });
 
+  test("workspace_alias_retargeted_fails_closed", async () => {
+    const fixture = withSurface(enabled, undefined, undefined, undefined, true);
+    try {
+      const file = path.join(fixture.root, "file.txt");
+      fs.writeFileSync(file, "before\n");
+      fixture.start();
+      fixture.item([update(file)], false);
+      fs.writeFileSync(file, "after\n");
+      const editor = fixture.open("file.txt", "after\n");
+      fixture.item([update(file)], true);
+      fixture.finish();
+      const other = path.join(fixture.temp, "other");
+      fs.mkdirSync(path.join(other, "workspace"), { recursive: true });
+      fs.writeFileSync(path.join(other, "workspace", "file.txt"), "after\n");
+      const alias = path.dirname(fixture.root);
+      fs.unlinkSync(alias);
+      fs.symlinkSync(other, alias);
+      await registered.commands.get(UNDO_TURN_COMMAND)!();
+      expect(editor.document.getText()).toBe("after\n");
+      expect(fs.readFileSync(path.join(fixture.temp, "workspace", "file.txt"), "utf8")).toBe("after\n");
+      expect(fs.readFileSync(path.join(other, "workspace", "file.txt"), "utf8")).toBe("after\n");
+    } finally {
+      fixture.dispose();
+    }
+  });
+
   test("native preview and undo retain matching CRLF line endings", async () => {
     const fixture = withSurface(enabled);
     try {

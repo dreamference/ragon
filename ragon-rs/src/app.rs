@@ -364,7 +364,7 @@ pub async fn open(args: &[String]) -> i32 {
         issuer: crate::auth::signin_rpc::issuer(),
         host: &crate::configured_vllm_host,
         find_primary: Arc::new(|home, id| Box::pin(crate::remote_default::primary_gate(home, id))),
-        find_app: &|| find_executable().or_else(find_macos_app),
+        find_app: &|| installed_app(find_executable, find_macos_app),
         run_tool: &crate::update::run_tool,
         run_setup: &crate::update::install_app_from_setup,
         release_keys: &crate::release_signature::trusted_keys,
@@ -688,6 +688,11 @@ fn find_macos_app_in(applications: impl IntoIterator<Item = PathBuf>) -> Option<
     applications.into_iter()
         .map(|dir| dir.join(MAC_APP).join(MAC_EXECUTABLE))
         .find(|app| is_executable(app))
+}
+
+/// The installed app: `ragon-app` first, then a macOS bundle, whatever the download switch says (#5550).
+fn installed_app(executable: impl FnOnce() -> Option<PathBuf>, bundle: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    executable().or_else(bundle)
 }
 
 /// How long the configured node may take to say which node it is.
@@ -1894,11 +1899,18 @@ mod tests {
         let machine = Machine::new("macos", "aarch64", false, "");
         put_app(&machine.app(), false);
         let project = machine.dir.path().join("test project").display().to_string();
-        let find_app = || find_macos_app_in([machine.applications()]);
+        let find_app = || installed_app(|| None, || find_macos_app_in([machine.applications()]));
         let code = machine.run_with_app_lookup(&[project], &find_app).await;
         assert!(machine.installs().is_empty() && machine.searches().is_empty());
         assert_eq!(code, 0, "bug #5550: the installed bundle should open");
         machine.assert_project_opened().await;
+    }
+
+    #[test]
+    async fn installed_app_prefers_the_executable_over_the_bundle() {
+        let (exe, bundle) = (PathBuf::from("/opt/ragon-app"), PathBuf::from("/Applications/Ragon.app/Contents/MacOS/Ragon"));
+        assert_eq!(installed_app(|| Some(exe.clone()), || Some(bundle.clone())), Some(exe));
+        assert_eq!(installed_app(|| None, || Some(bundle.clone())), Some(bundle));
     }
 
     #[test]
