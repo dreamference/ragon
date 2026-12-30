@@ -1569,9 +1569,6 @@ def test_the_check_report_is_utf8_whatever_the_code_page(monkeypatch):
     assert raw_err.getvalue().decode("utf-8").strip() == excerpt
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6490: encrypted XLSX reports a ZIP error"
-)
 def test_check_encrypted_xlsx_reports_password(desk, tmp_path):
     import openpyxl
 

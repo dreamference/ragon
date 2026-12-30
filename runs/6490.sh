@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# est_minutes=1 needs=none platform=linux,mac scope=shared
+set -eu
+
+platform=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}
+head=${RUN_HEAD:-unknown}
+receipt() {
+    rc=$?
+    result=FAIL
+    if [ "$rc" -eq 0 ]; then result=PASS; fi
+    printf 'RUN-RESULT issue=6490 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
+    if [ "$rc" -ne 0 ]; then exit 1; fi
+}
+trap receipt EXIT
+
+cd "${RUN_REPO:-$(dirname "$0")/..}"
+head=${RUN_HEAD:-$(git rev-parse HEAD)}
+"${RUN_PYTHON:-python3}" -m pytest -q -p no:cacheprovider \
+    tests/test_desk_env.py::test_check_encrypted_xlsx_reports_password
