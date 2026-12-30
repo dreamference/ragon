@@ -449,6 +449,29 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(toldIn()).toEqual([nested, nested]);
   });
 
+  it.fails("Undo Archive restores the managed checkout and Redo removes it (#5657)", async () => {
+    await open(4);
+    const own = await chat("Worktree", "work in the checkout", repo);
+    const id = started[0].id;
+    const edited = "edited in the checkout\n";
+    fs.writeFileSync(path.join(own, "a.txt"), edited);
+    appServer["thread/unarchive"] = () => ({ thread: thread(id, own) });
+
+    await archived(id);
+    await until(() => !fs.existsSync(own), "Archive removes the checkout");
+    await act(async () => settled());
+
+    await press("z");
+    await until(() => host.textContent?.includes("Undone: archive."), "Undo finishes");
+    expect(grown()).toHaveLength(1);
+    const [restored] = grown();
+    expect(fs.readFileSync(path.join(restored, "a.txt"), "utf8")).toBe(edited);
+
+    await press("z", { shiftKey: true });
+    await until(() => host.textContent?.includes("Redone: archive."), "Redo finishes");
+    await until(() => !fs.existsSync(restored), "Redo removes the restored checkout");
+  });
+
   it("a permanent worktree clicked with a chat open starts a new chat there (#3795)", async () => {
     await open(4);
     const made = await permanent();
