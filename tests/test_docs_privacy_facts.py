@@ -604,7 +604,7 @@ def test_the_install_and_nodes_pages_name_the_mac_memory_exceptions():
         if line.startswith("A node needs 64 GB")
     )
     for line in (install, overview):
-        assert "48 GB" in line and "M3" in line
+        assert "48 GB" in line and "M2 or later" in line and "untested" not in line
         assert "M5" in line and "32 GB" in line
 
 
