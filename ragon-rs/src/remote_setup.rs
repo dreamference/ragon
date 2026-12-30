@@ -227,11 +227,15 @@ fn set_up_here(
     id: Option<String>,
     ssh_runner: &mut dyn Ssh,
 ) -> Result<(), Failure> {
-    // Before the box is asked anything: the record is written anew below, and the box with it.
-    let found = records(dirs, switches);
-    if let Some(why) = found.refusal() {
-        return Err(fail(1, why));
-    }
+    // Before the box is asked anything: the record is written anew below, and the box with it. Read
+    // again under the lock, which another setup or remove may just have given back.
+    let judged = || {
+        let found = records(dirs, switches);
+        found.refusal().map_or(Ok(()), |why| Err(fail(1, why))).map(|()| found)
+    };
+    judged()?;
+    let _lock = setup_run::one_command(dirs).map_err(|why| fail(1, why))?;
+    let found = judged()?;
     let existing = found.record;
     let run = setup_run::inputs(dirs, &args.dns_name, args.ssh.as_deref(), args.ca_scope.as_deref(), id.as_deref(), existing.as_ref())
         .map_err(|(code, why)| fail(code, why))?;

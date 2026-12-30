@@ -283,27 +283,97 @@ pub fn record(existing: Option<&Value>, inputs: &Inputs, peer: &PeerOutcome, set
 }
 
 /// Writes `remote.json` whole (temporary file, then rename), private like the rest of the state. It
-/// names the box from now on, so the note of an unfinished one goes.
+/// names that box from now on, so the box's note as an unfinished one goes; another box's stays.
 pub fn write_record(dirs: &RemoteDirs, record: &Value) -> Result<(), String> {
     crate::setup::write_private(&dirs.state, &dirs.record(), &record.to_json_pretty()).map_err(|e| e.0)?;
-    let _ = std::fs::remove_file(unfinished_box(dirs));
+    // A note that cannot be used stays as it is: `remove` says so.
+    if let Ok(mut boxes) = unfinished_boxes(dirs) {
+        boxes.retain(|noted| destination(noted) != destination(record));
+        keep_unfinished(dirs, boxes)?;
+    }
     Ok(())
 }
 
-/// The note of a box that setup began to change and that `remote.json` does not name yet. A file of
-/// its own: everything that reads `remote.json` takes the box there for one that is set up.
+/// The note of the boxes that setup began to change, or that a removal did not reach, and that
+/// `remote.json` need not name. A file of its own: everything that reads `remote.json` takes the box
+/// there for one that is set up.
 pub fn unfinished_box(dirs: &RemoteDirs) -> PathBuf {
     dirs.state.join("box-unfinished.json")
 }
 
-/// Writes [`unfinished_box`]: the box's name and how ssh reaches it, as in `remote.json`.
-pub fn note_box(dirs: &RemoteDirs, inputs: &Inputs) -> Result<(), String> {
-    let mut note = Value::Object(Vec::new());
-    note.set("dns_name", Value::str(&inputs.dns_name));
-    if let Some(ssh) = &inputs.ssh_to {
-        note.set("ssh", Value::str(ssh));
+/// Where ssh reaches the box that `named` names, as `remote.json` does; None when it names none.
+pub fn destination(named: &Value) -> Option<&str> {
+    let name = text(Some(named), "dns_name")?;
+    Some(text(Some(named), "ssh").unwrap_or(name))
+}
+
+/// The boxes of [`unfinished_box`]: none without the file, Err when it is there and cannot be used.
+pub fn unfinished_boxes(dirs: &RemoteDirs) -> Result<Vec<Value>, String> {
+    let path = unfinished_box(dirs);
+    let Some(held) = crate::record_fault::text(&path)? else { return Ok(Vec::new()) };
+    ragon_supervisor::json::parse(&held)
+        .ok()
+        .and_then(|note| note.get("boxes").and_then(Value::as_array).cloned())
+        .filter(|boxes| boxes.iter().all(|noted| destination(noted).is_some()))
+        .ok_or_else(|| format!("{} cannot be used", path.display()))
+}
+
+/// Writes [`unfinished_box`] with these boxes, each once; without any the file goes.
+pub fn keep_unfinished(dirs: &RemoteDirs, boxes: Vec<Value>) -> Result<(), String> {
+    let path = unfinished_box(dirs);
+    let mut kept: Vec<Value> = Vec::new();
+    for noted in boxes {
+        if !kept.iter().any(|held| destination(held) == destination(&noted)) {
+            kept.push(noted);
+        }
     }
-    crate::setup::write_private(&dirs.state, &unfinished_box(dirs), &note.to_json_pretty()).map_err(|e| e.0)
+    if kept.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Could not remove {}: {e}", path.display())),
+            _ => Ok(()),
+        };
+    }
+    let mut note = Value::Object(Vec::new());
+    note.set("boxes", Value::Array(kept));
+    crate::setup::write_private(&dirs.state, &path, &note.to_json_pretty()).map_err(|e| e.0)
+}
+
+/// A box as [`unfinished_box`] names it.
+pub fn named_box(dns_name: &str, ssh_to: Option<&str>) -> Value {
+    let mut named = Value::Object(Vec::new());
+    named.set("dns_name", Value::str(dns_name));
+    if let Some(ssh) = ssh_to {
+        named.set("ssh", Value::str(ssh));
+    }
+    named
+}
+
+/// Adds this setup's box to [`unfinished_box`].
+pub fn note_box(dirs: &RemoteDirs, inputs: &Inputs) -> Result<(), String> {
+    let mut boxes = unfinished_boxes(dirs)
+        .map_err(|why| format!("{why}: it may name a box that still has to be cleaned. Repair it, or delete it when that box is gone for good."))?;
+    boxes.push(named_box(&inputs.dns_name, inputs.ssh_to.as_deref()));
+    keep_unfinished(dirs, boxes)
+}
+
+/// The lock that setup and remove hold from their first look at the records to their end, as
+/// `ragon-admin remote` does with the same file. Nothing deletes it: a command that waits for the old
+/// file would hold a lock that the next one, with a new file, does not see.
+pub fn command_lock(dirs: &RemoteDirs) -> PathBuf {
+    dirs.state.join("hooks.lock")
+}
+
+/// Takes [`command_lock`], after the command that holds it now.
+pub fn one_command(dirs: &RemoteDirs) -> Result<std::fs::File, String> {
+    let path = command_lock(dirs);
+    let failed = |e: std::io::Error| format!("Could not lock {}: {e}", path.display());
+    ca::private_folder(&dirs.state, &dirs.state).map_err(|e| e.to_string())?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(failed)?;
+    if file.try_lock().is_err() {
+        println!("Another remote access command is running; waiting for it to finish…");
+        file.lock().map_err(failed)?;
+    }
+    Ok(file)
 }
 
 /// Puts the node CA's control-plane certificate and key where the control plane serves them,
