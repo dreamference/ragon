@@ -24,13 +24,7 @@ USER_BYTES = b"belongs to the user"
 @pytest.mark.parametrize(
     "node_prefix",
     [
-        pytest.param(
-            False,
-            marks=pytest.mark.xfail(
-                strict=True, reason="bug #5667: the downgrade keeps obsolete recorded helpers"
-            ),
-            id="client",
-        ),
+        pytest.param(False, id="client"),
         pytest.param(True, id="node-prefix"),
     ],
 )

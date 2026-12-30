@@ -2163,6 +2163,27 @@ if [ -n "$PLUGIN_MIRROR" ]; then
     install -m 0644 "$WORK/$PLUGIN_MIRROR" "$INSTALL_DIR/.$PLUGIN_MIRROR.new"
     mv -f "$INSTALL_DIR/.$PLUGIN_MIRROR.new" "$INSTALL_DIR/$PLUGIN_MIRROR"
 fi
+# A pinned Mac client install chooses the signed release's set of programs. Drop optional
+# programs it omits only when the current install record still matches their bytes.
+if [ "$os" = apple-darwin ] && [ "$ROLE" = client ] && [ -n "$VERSION" ] && [ -z "$FROM" ] \
+    && [ "$RELEASE_SIGNED" = 1 ] && [ ! -s "$NODE_CONFIG/node-id" ] \
+    && [ ! "$INSTALL_DIR/bin" -ef "$MAC_PREFIX/bin" ] && is_record "$CLIENT_RECORD"; then
+    for name in $OPTIONAL; do
+        case " $INSTALLED " in *" $name "*) continue ;; esac
+        [ -z "$(manifest_digest "$name-$TARGET.gz")" ] || continue
+        old="$INSTALL_DIR/bin/$name"
+        [ -f "$old" ] && [ ! -L "$old" ] || continue
+        wanted="$(record_lines "$CLIENT_RECORD" | awk -F '\t' -v path="bin/$name" '
+            NF == 3 && $3 == path { kind = $1; digest = $2 }
+            END { if (kind == "file") print digest }
+        ')"
+        [ -n "$wanted" ] && [ "$(sha256 "$old")" = "$wanted" ] || continue
+        if [ -L "$LINK_DIR/$name" ] && [ "$(readlink "$LINK_DIR/$name")" = "$old" ]; then
+            rm -f "$LINK_DIR/$name"
+        fi
+        rm -f "$old"
+    done
+fi
 finish_client_install() {
     if [ "$OWN_VERSION" = 1 ]; then record_put "$INSTALL_DIR/VERSION" < "$WORK/VERSION"; fi
     exec 7>&-
