@@ -1042,7 +1042,38 @@ fn host_memory_gb() -> (f64, f64) {
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    if let Some((used, total)) = mac_memory_bytes() {
+        let gb = |bytes: u64| (bytes as f64 / 100_000_000.0).round() / 10.0;
+        return (gb(used), gb(total));
+    }
     (0.0, 64.0)
+}
+
+/// `(used, installed)`, "used" as Activity Monitor counts it: app, wired and compressed memory.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // libc points `mach_host_self` to the mach2 crate
+fn mac_memory_bytes() -> Option<(u64, u64)> {
+    let mut total: u64 = 0;
+    let mut size = std::mem::size_of::<u64>();
+    // SAFETY: `total` is the u64 that `hw.memsize` writes and `size` its length.
+    let read = unsafe {
+        libc::sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut total).cast(), &mut size, std::ptr::null_mut(), 0)
+    };
+    let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+    let mut count = libc::HOST_VM_INFO64_COUNT;
+    // SAFETY: `stats` is a vm_statistics64 and `count` its size in integers.
+    let asked = unsafe {
+        libc::host_statistics64(libc::mach_host_self(), libc::HOST_VM_INFO64, (&raw mut stats).cast(), &mut count)
+    };
+    // SAFETY: sysconf only reads a system constant.
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+    if read != 0 || asked != 0 || total == 0 {
+        return None;
+    }
+    let app = u64::from(stats.internal_page_count).saturating_sub(u64::from(stats.purgeable_count));
+    let pages = app + u64::from(stats.wire_count) + u64::from(stats.compressor_page_count);
+    Some((pages.saturating_mul(page).min(total), total))
 }
 
 fn read_fleet_tags(home: &Path) -> Option<BTreeMap<String, Vec<String>>> {
@@ -2940,7 +2971,6 @@ mod cancel_tests;
 mod tests {
     #[cfg(target_os = "macos")]
     #[test]
-    #[ignore = "bug #6462"]
     fn a_mac_reports_its_own_memory_and_what_is_in_use() {
         let asked = std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output().unwrap();
         let installed: f64 = String::from_utf8_lossy(&asked.stdout).trim().parse::<f64>().unwrap() / 1e9;
