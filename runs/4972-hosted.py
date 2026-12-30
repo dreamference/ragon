@@ -3,7 +3,10 @@
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
+
+SUCCESS: Final = "success"
+COMPLETED: Final = "completed"
 
 REQUIREMENTS = {
     "windows-sidecars.yml": {
@@ -23,13 +26,13 @@ def grade(run: dict[str, Any], jobs: list[dict[str, Any]], workflow: str, head: 
     """Require successful named workflow steps on the requested product head."""
     if run["head_sha"] != head or run["path"].partition("@")[0] != f".github/workflows/{workflow}":
         raise ValueError(f"{workflow}: receipt is from a different workflow or head")
-    if run["status"] != "completed" or run["conclusion"] != "success":
+    if run["status"] != COMPLETED or run["conclusion"] != SUCCESS:
         raise ValueError(f"{workflow}: workflow did not complete successfully")
     for name, required in REQUIREMENTS[workflow].items():
         matching = [job for job in jobs if job["name"].split(" / ")[-1] == name]
-        if len(matching) != 1 or matching[0]["conclusion"] != "success":
+        if len(matching) != 1 or matching[0]["conclusion"] != SUCCESS:
             raise ValueError(f"{workflow}: {name} did not complete successfully")
-        passed = {step["name"] for step in matching[0]["steps"] if step["conclusion"] == "success"}
+        passed = {step["name"] for step in matching[0]["steps"] if step["conclusion"] == SUCCESS}
         if not required <= passed:
             raise ValueError(f"{workflow}: missing successful steps {sorted(required - passed)}")
 
@@ -53,7 +56,7 @@ def main() -> None:
             grade(run, jobs, workflow, head)
         except ValueError as error:
             sys.exit(str(error))
-        print(f"{workflow}: run {run['id']} passed the required steps at {head}")
+        sys.stdout.write(f"{workflow}: run {run['id']} passed the required steps at {head}\n")
 
 
 if __name__ == "__main__":
