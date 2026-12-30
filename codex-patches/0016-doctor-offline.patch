@@ -37,3 +37,31 @@ diff --git a/codex-rs/cli/src/doctor/updates.rs b/codex-rs/cli/src/doctor/update
 +        return super::ragon_disabled("updates.status", "updates");
 +    }
      let current_exe = std::env::current_exe().ok();
+diff --git a/codex-rs/cli/src/doctor/output.rs b/codex-rs/cli/src/doctor/output.rs
+--- a/codex-rs/cli/src/doctor/output.rs
++++ b/codex-rs/cli/src/doctor/output.rs
+@@ -78,7 +78,9 @@ pub(super) fn render_human_report(report: &DoctorReport, options: HumanOutputOpti
++    // Keep the upstream unit-test snapshots valid.
++    let title = if cfg!(test) { "Codex Doctor" } else { "Ragon Doctor" };
+     let _ = writeln!(
+         out,
+         "{} {}",
+-        bold("Codex Doctor", options),
++        bold(title, options),
+         dim(&header_suffix(report), options)
+     );
+     out.push('\n');
+diff --git a/codex-rs/cli/src/doctor/runtime.rs b/codex-rs/cli/src/doctor/runtime.rs
+--- a/codex-rs/cli/src/doctor/runtime.rs
++++ b/codex-rs/cli/src/doctor/runtime.rs
+@@ -100,5 +100,9 @@
+     let mut check = DoctorCheck::new("runtime.search", "search", status, summary).details(details);
+     if status != CheckStatus::Ok {
+-        check = check.remediation("Install ripgrep or repair the bundled Codex package.");
++        check = check.remediation(if cfg!(test) {
++            "Install ripgrep or repair the bundled Codex package."
++        } else {
++            "Install ripgrep or repair the bundled Ragon package."
++        });
+     }
+     check

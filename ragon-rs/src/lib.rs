@@ -652,15 +652,19 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         let outcome = auth::commands::run_pair(rest, &host, &codex_home, &mut io).await?;
         std::process::exit(outcome.code);
     }
-    if let Some(index) = subcommand
-        && user_args[index] == "doctor"
+    let doctor_text = subcommand.is_some_and(|index| {
+        user_args[index] == "doctor"
+            && !user_args[index + 1..].iter().any(|arg| {
+                matches!(arg.as_str(), "--json" | "--help" | "-h" | "--version" | "-V")
+            })
+    });
+    if doctor_text
         && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
         && let Ok(home) = codex_utils_home_dir::find_codex_home()
     {
         println!("Account: {}", auth::commands::doctor_line(home.as_path(), None));
     }
-    if subcommand.is_some_and(|index| user_args[index] == "doctor")
-        && !user_args.iter().any(|arg| arg == "--json")
+    if doctor_text
         && compat::resolve().is_ok_and(|mode| compat::takeover_enabled(&mode))
         && let (Ok(dir), Ok(home)) = (std::env::current_dir(), codex_utils_home_dir::find_codex_home())
     {
@@ -669,17 +673,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         }
     }
     // A Windows node and a Linux AMD node are told what their firmware needs after a power cut.
-    if let Some(index) = subcommand
-        && user_args[index] == "doctor"
-        && !user_args.iter().any(|arg| arg == "--json")
+    if doctor_text
         && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
         && let Some(line) = power_hint::this_machine()
     {
         println!("{line}");
     }
-    if let Some(index) = subcommand
-        && user_args[index] == "doctor"
-        && !user_args.iter().any(|arg| arg == "--json")
+    if doctor_text
         && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
         && let Some(line) = update_rollback::doctor_line()
     {
