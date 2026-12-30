@@ -92,7 +92,6 @@ def test_a_nul_in_the_first_8_kib_marks_a_file_binary_and_a_later_one_does_not(
 
 @pytest.mark.usefixtures("keyword_only")
 @pytest.mark.skipif(os.name == "nt", reason="Windows filenames use Unicode")
-@pytest.mark.xfail(strict=True, raises=UnicodeEncodeError, reason="bug #6226: SQLite path encoding")
 def test_an_undecodable_filename_does_not_abort_indexing(tmp_path: Path) -> None:
     try:
         (tmp_path / os.fsdecode(b"bad-\xff.py")).write_bytes(b"x = 1\n")
