@@ -119,7 +119,6 @@ fn a_runner_that_ends_without_an_answer_leaves_it_unknown() {
 }
 
 #[test]
-#[ignore = "bug #5131: cancellation checks the answer after a known runner has already ended"]
 fn a_known_runner_that_ends_during_cancel_reports_gone() {
     let (_dir, files) = job();
     let mut run = files().open("run").unwrap();

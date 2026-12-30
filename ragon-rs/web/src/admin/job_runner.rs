@@ -323,8 +323,10 @@ pub(super) fn end(files: Files) -> Result<Ending, String> {
             let outcome = match (asked, begun, gap) {
                 (false, false, _) => Outcome::Unproven,
                 (_, _, Some(why)) => Outcome::Unknown(why),
-                (true, _, None) => Outcome::Unknown("its runner ended without an answer".into()),
-                (false, true, None) => Outcome::Gone,
+                // A worker checking its dead runner can briefly hold the run lock. If the
+                // request is still in place, no runner took it and nothing was stopped by it.
+                (_, true, None) if !asked || files.path("stop").is_file() => Outcome::Gone,
+                _ => Outcome::Unknown("its runner ended without an answer".into()),
             };
             return Ok(Ending { outcome, files: Some(files), _held: vec![one, run, work] });
         }
