@@ -64,9 +64,10 @@ def test_power_cycle_holds_the_plug_off_and_waits_for_the_node_port(
                 return getaddrinfo("localhost", plug.server_port, *args, **kwargs)
             return getaddrinfo(host, port, *args, **kwargs)
 
-        def paired_info(cls, record, request):
+        def paired_info(cls, record, request, timeout):
             assert record == {"name": "test-node"}
             assert request == "info"
+            assert timeout == node_power_cycle.ANSWER_TIMEOUT_S
             assert [on for on, _ in switches] == [False, True]
             started = time.monotonic()
             try:
