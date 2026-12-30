@@ -2,6 +2,7 @@
 
 import os
 import re
+import signal
 import subprocess
 from pathlib import Path
 
@@ -45,6 +46,11 @@ def run(issue, needs, action):
     if platform not in {"linux", "spark", "mac", "windows"}:
         platform = "unknown"
     result = "FAIL"
+
+    def interrupt(_signum, _frame):
+        raise InterruptedError("native run interrupted")
+
+    handlers = {event: signal.signal(event, interrupt) for event in (signal.SIGTERM, signal.SIGINT)}
     try:
         action()
         result = "PASS"
@@ -54,5 +60,8 @@ def run(issue, needs, action):
     except Exception as error:
         # A subprocess or network exception can carry a private fixture path or address.
         print(f"FAIL {error if isinstance(error, ValueError) else type(error).__name__}")
+    finally:
+        for event, previous in handlers.items():
+            signal.signal(event, previous)
     print(f"RUN-RESULT issue={issue} result={result} platform={platform} head={head} needs={needs}")
     return int(result != "PASS")
