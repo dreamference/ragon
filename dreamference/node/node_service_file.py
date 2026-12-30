@@ -173,7 +173,7 @@ class NodeServiceFile:
             interfaces = json.loads(output.stdout)
         except (OSError, ValueError, subprocess.SubprocessError):
             return ""
-        addresses = set()
+        addresses: set[str] = set()
         for interface in interfaces:
             device = cls.net_interfaces / interface["ifname"]
             if (
