@@ -392,6 +392,43 @@ function openSidebarView(): FakeWebviewView {
   return view;
 }
 
+// bug #5553: the panel currently drops editor context and has no commands for explicit attachments.
+test.fails("the panel shows and attaches only selected editor context", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-editor-context-"));
+  const file = Uri.file(path.join(root, "example.txt"));
+  const selection = { start: { line: 0, character: 0 }, end: { line: 0, character: 7 } };
+  const relative = vi.spyOn(workspace, "asRelativePath").mockReturnValue("example.txt");
+  onTestFinished(() => { relative.mockRestore(); fs.rmSync(root, { recursive: true, force: true }); });
+  const setup = createHarness();
+  activate(context, { ...setup.options, workspaceFolder: () => root });
+  registered.workspaceFolders = [{ uri: Uri.file(root) }];
+  registered.contextEditor = {
+    document: {
+      uri: file,
+      getText: (range) => range ? "include" : "include and leave this out",
+      offsetAt: (position) => position.character,
+    },
+    selection,
+    selections: [selection],
+  };
+
+  const { bridge } = connectPreload(openSidebarView().webview);
+  const request = (extra = {}) => bridge.sendMessageFromView({ type: "work/editor-context", ...extra });
+  expect(await request()).toMatchObject({ activeFile: "example.txt", selectionLines: 1, openTabs: 0 });
+  for (const command of ["ragon.addFileToThread", "ragon.addSelection"]) {
+    expect(manifest.contributes.commands).toContainEqual(expect.objectContaining({ command }));
+    expect(registered.commands.has(command)).toBe(true);
+    await registered.commands.get(command)!();
+  }
+  const attached = await request({ cwd: root, text: "Read this", enabled: true });
+  expect(attached).toMatchObject({
+    text: expect.stringContaining("## Active selection of the file:\ninclude"),
+    file: { name: "example.txt", path: file.fsPath },
+  });
+  expect(attached).not.toEqual(expect.objectContaining({ text: expect.stringContaining("leave this out") }));
+  expect(await request({ cwd: root, text: "Read this", enabled: false })).toMatchObject({ text: "Read this", file: null });
+});
+
 describe("I8-W: panel account router in extension.ts", () => {
   test("routes account/state, account/signIn (incl. -32001/-32002/-32003) and account/signOut through AccountGate and the window's AppServer Requester", async () => {
     let nextCode: number | null = null;

@@ -1,5 +1,6 @@
 /** A recording stand-in for the editor API: the tests never touch a real editor. */
 
+import type { EditorApi } from "../../src/context";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 export interface MockPanel {
@@ -37,6 +38,7 @@ export const registered = {
   executions: [] as { id: string; args: unknown[] }[],
   providers: new Map<string, ContentProvider>(),
   editors: [] as TextEditor[],
+  contextEditor: undefined as EditorApi["window"]["activeTextEditor"],
   backgroundEditors: [] as TextEditor[],
   edits: [] as WorkspaceEdit[],
   warnings: [] as string[],
@@ -246,6 +248,7 @@ export const workspace = {
   set workspaceFolders(value: { uri: { fsPath: string } }[] | undefined) {
     registered.workspaceFolders = value as never;
   },
+  getWorkspaceFolder: (uri: { fsPath: string }) => registered.workspaceFolders?.find(({ uri: folder }) => uri.fsPath.startsWith(folder.fsPath)),
   asRelativePath: (uri: { fsPath: string }) => uri.fsPath,
   getConfiguration(section?: string) {
     return {
@@ -257,7 +260,10 @@ export const workspace = {
   },
 };
 
+export const languages = { getDiagnostics: () => [] };
+
 export const window = {
+  get activeTextEditor() { return registered.contextEditor; },
   tabGroups: {
     onDidChangeTabs: (listener: () => unknown) => registered.tabsChanged.event(listener),
     onDidChangeTabGroups: () => ({ dispose() {} }),
@@ -357,6 +363,7 @@ export function reset(): void {
   registered.tabsChanged.dispose();
   registered.providers.clear();
   registered.editors.length = 0;
+  registered.contextEditor = undefined;
   registered.backgroundEditors.length = 0;
   registered.edits.length = 0;
   registered.warnings.length = 0;
