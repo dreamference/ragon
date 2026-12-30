@@ -171,7 +171,6 @@ def test_untrusted_identities_merge_the_list_and_the_refusal_count_without_dupli
     assert Sig._untrusted_from_status({"identityRefusals": 0, "untrustedIdentities": "x"}) == []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6256: sudo's refusal is the whole result summary")
 @pytest.mark.parametrize("refusal", [
     "sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper",
     "sudo: a password is required",
