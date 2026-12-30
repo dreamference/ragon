@@ -18,7 +18,7 @@ To use the question in an existing project, select **Continue in a project**. Ra
 
 ## Work
 
-- **Choose a working copy.** In a Git project, **Local** works in your checkout. **Worktree** gives the chat a separate checkout. Use **Hand off** when you want to bring the changes back.
+- **Choose a working copy.** In a Git project, **Local** works in your checkout. **Worktree** gives the chat a separate checkout. Use **Hand off** when you want to bring the changes back. If a staged version exists only in the Git index, Hand off names the affected files and stops. Commit the staged changes before trying again.
 - **Set permissions.** Choose **Ask for approval**, **Full access** or **Read only** in the composer. Full access is unavailable while air-gapped. Review any approval request before allowing a command to run.
 - **Check the result.** Open [Review](review.md) to inspect code changes and ask for corrections.
 
