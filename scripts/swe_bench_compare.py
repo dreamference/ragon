@@ -165,10 +165,25 @@ def fetch_experiments(target: Path) -> None:
             ["git", "-C", str(target), "sparse-checkout", "init", "--no-cone"], check=True
         )
     else:
-        subprocess.run(
-            ["git", "-C", str(target), "fetch", "--depth", "1", "origin", "main"], check=True
+        git = ["git", "-C", str(target)]
+        origin = subprocess.run(
+            [*git, "config", "--local", "--get-all", "remote.origin.url"],
+            capture_output=True,
+            text=True,
         )
-        subprocess.run(["git", "-C", str(target), "reset", "--hard", "origin/main"], check=True)
+        expected_urls = (EXPERIMENTS_URL, EXPERIMENTS_URL.removesuffix(".git"))
+        if origin.returncode or origin.stdout.strip() not in expected_urls:
+            raise SystemExit("❌ --experiments must be a clone of SWE-bench/experiments.")
+        status = subprocess.run(
+            [*git, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        if status.stdout:
+            raise SystemExit("❌ The experiments clone has uncommitted changes.")
+        subprocess.run([*git, "fetch", "origin", "main"], check=True)
+        subprocess.run([*git, "merge", "--ff-only", "FETCH_HEAD"], check=True)
     subprocess.run(
         ["git", "-C", str(target), "sparse-checkout", "set", *SPARSE_PATTERNS], check=True
     )

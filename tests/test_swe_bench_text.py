@@ -106,8 +106,7 @@ def test_the_comparator_reads_the_harness_report_when_there_is_no_grading_record
     assert _script("swe_bench_compare").load_run(tmp_path, "run").resolved == {"a__b-1"}
 
 
-@pytest.mark.parametrize("kind", ["foreign", "tracked", "untracked"])
-@pytest.mark.xfail(strict=True, reason="bug #6184")
+@pytest.mark.parametrize("kind", ["foreign", "tracked", "untracked", "clean"])
 def test_fetch_refuses_a_dirty_or_foreign_tree(tmp_path: Path, kind: str) -> None:
     """The updater must refuse before fetching or resetting a caller's clone."""
     script = _script("swe_bench_compare")
@@ -145,6 +144,14 @@ def test_fetch_refuses_a_dirty_or_foreign_tree(tmp_path: Path, kind: str) -> Non
     origin_before = git(target, "rev-parse", "origin/main")
     tracked.write_text("upstream update\n", encoding="utf-8")
     git(origin, "commit", "-am", "fixture update")
+    if kind == "clean":
+        script.fetch_experiments(target)
+        assert git(target, "rev-parse", "HEAD") == git(origin, "rev-parse", "HEAD")
+        assert (target / tracked.relative_to(origin)).read_text(
+            encoding="utf-8"
+        ) == "upstream update\n"
+        return
+
     message = "SWE-bench/experiments" if kind == "foreign" else "uncommitted"
     with pytest.raises(SystemExit, match=message):
         script.fetch_experiments(target)
