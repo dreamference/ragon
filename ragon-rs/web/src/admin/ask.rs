@@ -308,8 +308,14 @@ fn words(text: &str) -> Vec<String> {
         .to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
         .filter(|word| word.chars().count() >= 3 && !STOP_WORDS.contains(word))
-        .map(|word| word.trim_end_matches('s').to_string())
-        .filter(|word| word.len() >= 3)
+        .map(|word| {
+            let stem = word.strip_suffix('s').unwrap_or(word);
+            if stem.ends_with('s') || stem.chars().count() < 3 {
+                word.to_owned()
+            } else {
+                stem.to_owned()
+            }
+        })
         .collect();
     out.sort();
     out.dedup();
@@ -3091,6 +3097,30 @@ mod tests {
         assert!(reference.pages.contains("accounts"));
         assert!(reference.registered("accounts", "node.user.invite.expires"));
         assert!(reference.actions.contains_key("forge.on"));
+    }
+
+    #[test]
+    fn reference_ranks_dns_for_a_short_acronym_query() {
+        let reference = Reference::parse(
+            &json!({
+                "pages": [{"id": "accounts"}],
+                "controls": [{"page": "accounts", "id": "profile", "kind": "button"}],
+                "actions": [],
+                "cli": [
+                    {"path": "stream"},
+                    {"path": "stress"},
+                    {"path": "backup"},
+                    {"path": "dns"}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        for (query, expected) in [("Show DNS", "dns"), ("stress", "stress"), ("backups", "backup")] {
+            let hits = reference.search(query, Some("accounts"), None, &[]);
+            assert_eq!(hits.first().map(|doc| doc.id.as_str()), Some(expected), "{query}");
+        }
     }
 
     #[test]

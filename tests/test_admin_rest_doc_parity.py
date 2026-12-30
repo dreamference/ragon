@@ -4,7 +4,23 @@ import json
 import re
 from pathlib import Path
 
-DOCS = Path(__file__).resolve().parent.parent / "docs"
+ROOT = Path(__file__).resolve().parent.parent
+DOCS = ROOT / "docs"
+
+
+def test_offline_admin_openapi_matches_registry() -> None:
+    registry = json.loads((ROOT / "ragon-rs/web/admin-rest.json").read_text(encoding="utf-8"))
+    schema = json.loads(
+        (DOCS / "reference/admin-rest-v1.openapi.json").read_text(encoding="utf-8")
+    )
+    live = {(op["method"].lower(), op["path"]) for op in registry}
+    bundled = {
+        (method, path)
+        for path, item in schema["paths"].items()
+        for method, operation in item.items()
+        if isinstance(operation, dict) and "operationId" in operation
+    }
+    assert bundled == live, f"Missing: {sorted(live - bundled)}. Extra: {sorted(bundled - live)}."
 
 
 def test_every_openapi_operation_is_in_the_admin_api_reference():
