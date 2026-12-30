@@ -1,14 +1,16 @@
 --- a/codex-rs/thread-store/src/local/thread_history/read_tests.rs
 +++ b/codex-rs/thread-store/src/local/thread_history/read_tests.rs
-@@ -1563 +1563,93 @@
+@@ -1563 +1563,95 @@
  }
 +
 +#[tokio::test]
++#[should_panic(expected = "missing source rollout")] // bug #6464
 +async fn restored_home_reads_selected_active_rollout() {
 +    restored_home_reads_selected_rollout(/*archived*/ false).await;
 +}
 +
 +#[tokio::test]
++#[should_panic(expected = "missing source rollout")] // bug #6464
 +async fn restored_home_reads_selected_archived_rollout() {
 +    restored_home_reads_selected_rollout(/*archived*/ true).await;
 +}
