@@ -60,7 +60,7 @@ A machine's tier is decided by three facts, in this order. The first that fails 
    - **48 GB: under study** (FC1; today client only, except on a Mac, where a 48 GB Mac gets the warning tier of 32 GB Macs below until FC1 gives it a row of its own: lead default, owner may veto, question Q135). The estimate: about 2 conversations at 65K after the memory fixes; not viable before them [E] (internal estimate of 2026-11-30, the Metal paged-KV estimate).
    - **32 GB on a Mac: a node with a clear warning** (owner ruling of 2026-12-08 on the Mac memory guard of 0.9.10: the start reserve equals the request reserve, and the request guard stays active). The model's fixed part alone (25-28 GiB on Metal today) leaves almost no room [M], so the card says so and the guard may stop a request to protect the Mac.
    - **32 GB on other machines, and below 32 GB everywhere: client only.**
-   - Linux on AMD `gfx1151` is a client below 96 GB: the engine needs 60 GB reserved for the GPU, which a 64 GB machine cannot spare.
+   - Linux on AMD `gfx1151` remains client-only below 96 GB in 0.9.12 (#4747). For 0.9.13, §3.4 defines the proposed 64 GB entry tier and the physical proof required before it ships (#5248).
    - Sizes between the steps (96 GB) take the step below (64 GB: entry).
 3. **Free disk.** The release table's `disk_needed_gb` (model, drafter, engine and headroom). Less than that is not a different tier: the answer stays the tier and the "what to do next" line says how much to free.
 
@@ -92,6 +92,24 @@ What the OS reports is not the nominal size, and on some chips it is not even th
 | Windows | the sum of `Win32_PhysicalMemory.Capacity` (CIM) | `TotalPhysicalMemory` leaves out the GPU carve-out (a 128 GB box with a 96 GB carve-out reports 32 GB) |
 
 Rounding: the nominal size is the smallest of 16, 24, 32, 36, 48, 64, 96, 128, 192, 256 GB that is at least the bytes read; a reading below 85 % of that size takes the step below. The answer shows the nominal size ("128 GB"), never the bytes.
+
+### 3.4 Memory tiers and the 64 GB AMD Linux default profile (#5248)
+
+**Today.** The Linux planner requires a 60 GB firmware carve-out and at least 16 GB left for Linux (`dreamference/hardware/gpu_platform.py:53–55,275–305`). The paged profile budgets weights, a prefix store and session pages (`gpu_platform.py:385–425`). Host preflight also checks usable RAM before model start (`dreamference/vllm_server/vllm_server_manager.py:153–173,2808–2812`). The 64 GB Linux row in `release/fit-table.json:214–219` cites a 128 GB run.
+
+**Default proposed for 0.9.13.** Keep the existing larger-machine profile. On nominal 64 GB `gfx1151`, select one entry session at 32,768 tokens using the standard 27B 4-bit model family and a compact prefix store. Start with a supported firmware UMA range of 40–48 GiB and at least 16 GB Linux `MemTotal` (decimal, measured separately). Admit a split only if the measured device budget covers weights, workspace, reserve and the full session, and host preflight covers sidecars and the load. Share these decisions across the planner, preflight, installer, fit check and platform table. Keep the existing PSI watchdog and use dedicated VRAM for this budget.
+
+**Owner question.** If the standard model cannot fit a split that a physical 64 GB machine offers, should the entry tier use a smaller model? Default to the standard family and keep the affected split client-only until it passes the proof. Leave the drafter out of the entry recipe if necessary and record that choice with the result.
+
+**What a user sees.** A supported split reports **entry**. Default setup selects the node role and server start prints the chosen profile, measured split, context and session count. Unsupported splits report **client** and explain which firmware carve-out or host RAM requirement failed. An explicit node install or server start with insufficient memory refuses before the engine starts. Keep 64 GB listed as client-only for release purposes until a physical kit passes.
+
+**Numbered tests to write first.**
+
+1. `tests/test_gpu_platform.py::test_strix_64gb_entry_split_and_single_session_budget` exercises 40, 44 and 48 GiB carve-outs with enough host RAM and a fitting model, then rejects insufficient GPU or host memory. Verify the larger profile still uses its existing budget.
+2. `tests/test_vllm_server.py::test_strix_64gb_default_selects_entry_profile_and_enforces_host_preflight` starts with default settings. A fitting split plans one 32,768-token session. Low `MemAvailable` refuses before engine launch, and the admitted launch still arms the watchdog.
+3. `tests/test_release_install.py::test_fit_and_install_agree_on_strix_64gb_split` feeds the same admitted and refused splits to fit and installer. Verify client fallback on a default install and an actionable refusal for an explicit node install.
+4. `tests/test_fit_table.py::test_64gb_amd_linux_entry_requires_physical_64gb_measurement` rejects a 64 GB measured entry citing a 128 GB note.
+5. `runs/5248.sh` verifies installed capacity from hardware inventory, starts with default selection, completes a real prompt and tool-call round trip, restarts and passes the short node rows. Record the selected profile, firmware VRAM, Linux `MemTotal` and `MemAvailable`, and the tested context and session count. A kernel-capped 128 GB host is insufficient evidence.
 
 ## 4. The release table
 
