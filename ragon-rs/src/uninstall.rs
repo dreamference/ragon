@@ -425,12 +425,26 @@ pub fn registered_app_dir() -> Option<PathBuf> {
     platform::app_dir()
 }
 
-/// The plugin mirror the installers and the updater put beside `bin`, and a copy that a cut-off one
-/// left there (tracker #1673).
-fn mirror_files(bin: &Path) -> Vec<PathBuf> {
-    let mirror = crate::update::PLUGIN_MIRROR_ASSET;
-    let beside = |name: String| bin.parent().map(|dir| dir.join(name)).filter(|file| file.is_file());
-    [mirror.to_string(), format!(".{mirror}.new")].into_iter().filter_map(beside).collect()
+/// The plugin mirror the installers and the updater put beside `bin`, and the copies that cut-off ones
+/// left there (tracker #1673): each update stages under a name of its own.
+pub(crate) fn mirror_files(bin: &Path) -> Vec<PathBuf> {
+    let staged = crate::update::PLUGIN_MIRROR_STAGE;
+    let is_mirror = |name: &str| {
+        name == crate::update::PLUGIN_MIRROR_ASSET
+            || name.strip_prefix(staged).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    let mut found: Vec<PathBuf> = bin
+        .parent()
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_str().is_some_and(is_mirror))
+        .map(|entry| entry.path())
+        .filter(|file| file.is_file())
+        .collect();
+    found.sort();
+    found
 }
 
 /// The release files present in `dir`, by file name, sorted.
@@ -2455,7 +2469,7 @@ mod tests {
         }
         std::fs::write(bin.join("ragon"), "client").unwrap();
         std::fs::write(bin.parent().unwrap().join("VERSION"), "0.9.12\n").unwrap();
-        for mirror in ["plugins-mirror.tar.zst", ".plugins-mirror.tar.zst.new"] {
+        for mirror in ["plugins-mirror.tar.zst", ".plugins-mirror.tar.zst.new", ".plugins-mirror.tar.zst.new.a1B2c3"] {
             std::fs::write(bin.parent().unwrap().join(mirror), "m").unwrap();
         }
         symlink(bin.join("ragon"), home.join(".local/bin/ragon")).unwrap();
@@ -2542,8 +2556,9 @@ mod tests {
         files.sort();
         // What a Mac's uninstall of the node shows for this user's client, the plugin mirror (#1673) too.
         let beside = |name: &str| bin.with_file_name(name);
-        let mirror = [beside(".plugins-mirror.tar.zst.new"), beside("plugins-mirror.tar.zst")];
-        assert_eq!(files, [home.join(".local/bin/ragon"), mirror[0].clone(), version.clone(), bin.join("ragon"), mirror[1].clone()]);
+        let mirror = [".plugins-mirror.tar.zst.new", ".plugins-mirror.tar.zst.new.a1B2c3", "plugins-mirror.tar.zst"].map(beside);
+        let [cut, cut_too, mirror] = mirror;
+        assert_eq!(files, [home.join(".local/bin/ragon"), cut, cut_too, version.clone(), bin.join("ragon"), mirror]);
         for text in ["0.9.12", "v0.9.12\n", "bundle\n", "this-0.9.12\n"] {
             std::fs::write(&version, text).unwrap();
             assert_eq!(platform::not_an_install(&bin), None, "{text:?}");

@@ -2001,6 +2001,9 @@ fn replace_version(file: &Path, line: &str) -> std::io::Result<()> {
 /// The release asset with the plugin mirror the primary serves (V18, S26).
 pub(crate) const PLUGIN_MIRROR_ASSET: &str = "plugins-mirror.tar.zst";
 
+/// How the name of a mirror begins that is not in its place yet; `uninstall::mirror_files` looks for it.
+pub(crate) const PLUGIN_MIRROR_STAGE: &str = ".plugins-mirror.tar.zst.new";
+
 /// Whether the plugin mirror is absent beside the install folder (where the installers put it).
 pub fn plugin_mirror_missing_beside(install_dir: &Path) -> bool {
     install_dir
@@ -2016,7 +2019,8 @@ fn stage_plugin_mirror(install_dir: &Path, bytes: Option<Vec<u8>>) -> anyhow::Re
         return Ok(None);
     };
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".plugins-mirror.");
+    let prefix = format!("{PLUGIN_MIRROR_STAGE}.");
+    builder.prefix(&prefix);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

@@ -404,6 +404,26 @@ fn a_newer_update_keeps_its_own_plugin_mirror() {
     );
 }
 
+/// Tracker #5956: the copy that an update staged is one that uninstall removes, should the update be ended there.
+#[test]
+fn uninstall_finds_the_plugin_mirror_of_an_update_that_was_cut_off() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (root, bin) = installed_old();
+    let release = serve_with("v0.9.12", false, &key, None, Some((PLUGIN_MIRROR_ASSET.into(), b"mirror".to_vec())));
+    let (seen, at) = (std::rc::Rc::new(std::cell::RefCell::new(None)), bin.clone());
+    let found = seen.clone();
+    TEST_AFTER_MIRROR_STAGE.with(|run| {
+        *run.borrow_mut() = Some(Box::new(move || {
+            let staged: Vec<Vec<u8>> =
+                crate::uninstall::mirror_files(&at).iter().map(|file| std::fs::read(file).unwrap()).collect();
+            *found.borrow_mut() = Some(staged);
+        }));
+    });
+    update(&release, &bin, &key, false).unwrap();
+    assert_eq!(seen.take(), Some(vec![b"mirror".to_vec()]));
+    assert_eq!(crate::uninstall::mirror_files(&bin), [root.path().join(PLUGIN_MIRROR_ASSET)]);
+}
+
 /// The signed sums name each file once: of two answers a map would keep one without a word.
 #[test]
 fn signed_sums_that_name_a_file_twice_are_no_measure_for_what_is_installed() {
