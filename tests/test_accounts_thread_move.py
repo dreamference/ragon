@@ -364,6 +364,106 @@ def test_restore_puts_the_owners_home_back_exactly_and_empties_their_root(tmp_pa
     assert "needs --home and --take" in capsys.readouterr().out
 
 
+def _move_command(tmp_path: Path, home: Path) -> tuple[AccountsStore, list[str]]:
+    """A store with the person's account, and the move of one of their threads."""
+    store = AccountsStore(tmp_path / "a.db", primary_name="box", audit_sink=[].append)
+    store.create_user("root", "pw")
+    store.create_user("erin", "pw")
+    take = _conversation(tmp_path / "theirs.json", THEIR_SIGNAL)
+    return store, [
+        "user", "move-threads", "erin", "--home", str(home), "--take", str(take),
+        "--root", str(tmp_path / "root"),
+    ]  # fmt: skip
+
+
+def _admin(store: AccountsStore, args: list[str]) -> int:
+    parser = argparse.ArgumentParser()
+    AccountsAdmin.add_parser(parser.add_subparsers(dest="node_command"))
+    return AccountsAdmin.run(parser.parse_args(args), store)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6292: Ctrl-C leaves the thread half moved")
+def test_ctrl_c_during_the_removal_restores_the_owners_home(tmp_path, capsys):
+    home = _home(tmp_path)
+    store, move = _move_command(tmp_path, home)
+    before = AccountsThreadMove.manifest(home)
+    unlink = AccountsThreadMove._unlink
+    calls = []
+
+    def interrupted(where, items):
+        calls.append(where)
+        if len(calls) == 1:  # the thread's rows and index lines are gone, its files are not
+            raise KeyboardInterrupt
+        unlink(where, items)
+
+    first = ["--manifest", str(tmp_path / "m1.json"), "--backup", str(tmp_path / "b1")]
+    with (
+        patch.object(AccountsThreadMove, "_unlink", side_effect=interrupted),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        _admin(store, [*move, *first])
+    assert calls[0] == home
+    assert AccountsThreadMove.manifest(home) == before
+    assert AccountsThreadMove.manifest(tmp_path / "root")["threads"] == []
+    again = ["--manifest", str(tmp_path / "m2.json"), "--backup", str(tmp_path / "b2")]
+    assert _admin(store, [*move, *again]) == 0
+    assert json.loads(capsys.readouterr().out)["moved"] == [THEIR_SIGNAL]
+
+
+# Runs the command in a process that dies in the removal, as a kill or a power cut ends it.
+KILLED_MOVE = """
+import argparse, os, sys
+from pathlib import Path
+from dreamference.accounts import AccountsAdmin, AccountsStore
+from dreamference.accounts.accounts_thread_move import AccountsThreadMove
+
+def die(home, items):
+    files = [home / rel for item in items.values() for rel in item["files"]]
+    for path in files[: int(sys.argv[2])]:
+        path.unlink()
+    os._exit(9)
+
+AccountsThreadMove._unlink = die
+store = AccountsStore(Path(sys.argv[1]), primary_name="box", audit_sink=[].append)
+parser = argparse.ArgumentParser()
+AccountsAdmin.add_parser(parser.add_subparsers(dest="node_command"))
+AccountsAdmin.run(parser.parse_args(sys.argv[3:]), store)
+"""
+
+
+@pytest.mark.parametrize("unlinked", [0, 1])
+@pytest.mark.xfail(strict=True, reason="bug #6292: a killed move leaves no manifest to restore")
+def test_a_move_killed_during_the_removal_is_named_and_can_be_restored(tmp_path, capsys, unlinked):
+    home = _home(tmp_path)
+    store, move = _move_command(tmp_path, home)
+    before = AccountsThreadMove.manifest(home)
+    manifest = tmp_path / "m1.json"
+    args = [*move, "--manifest", str(manifest), "--backup", str(tmp_path / "b1")]
+    killed = subprocess.run(
+        [sys.executable, "-c", KILLED_MOVE, str(tmp_path / "a.db"), str(unlinked), *args],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert killed.returncode == 9, killed.stderr
+    assert AccountsThreadMove.manifest(home) != before
+    # A second run neither calls the thread moved nor touches what is left of it.
+    left = AccountsThreadMove.manifest(home)
+    again = ["--manifest", str(tmp_path / "m2.json"), "--backup", str(tmp_path / "b2")]
+    assert _admin(store, [*move, *again]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    reasons = {u["id"]: u["reason"] for u in summary["uncertain"]}
+    assert summary["moved"] == summary["already"] == []
+    assert "--restore" in reasons[THEIR_SIGNAL]
+    assert AccountsThreadMove.manifest(home) == left
+    restore = ["user", "move-threads", "erin", "--restore", str(manifest)]
+    assert _admin(store, restore) == 0
+    assert AccountsThreadMove.manifest(home) == before
+    assert AccountsThreadMove.manifest(tmp_path / "root")["threads"] == []
+
+
 @pytest.mark.skipif(
     not hasattr(os, "geteuid") or os.geteuid() == 0,
     reason="Unix multi-user 0700 home permission check (root and Windows bypass chmod 0000)",
