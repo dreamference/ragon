@@ -267,6 +267,19 @@ describe("chat actions (#3621)", () => {
     "turn/start": { turn: { id: "turn-1", items: [], status: "inProgress", error: null } },
   });
 
+  it.fails("#6168 explains how to enable document creation in a read-only Windows Ask question", async () => {
+    const thread = question(20);
+    const server = await start({ answers: {
+      ...answersFor(thread),
+      initialize: { platformOs: "windows" },
+      "thread/start": { thread, sandbox: { type: "readOnly", networkAccess: false } },
+    } });
+    await say("Make an inventory document");
+    await vi.waitFor(() => expect(server.of("turn/start")).toHaveLength(1));
+    expect(host.querySelector(".toast.notice")?.textContent)
+      .toContain("Run ragon sandbox setup --elevated in PowerShell");
+  });
+
   it("starts the thread of a Ctrl+Shift+N question as one that is not kept (#3621)", async () => {
     const server = await start({ work: true, answers: answersFor(question(20, { ephemeral: true })) });
     await press("n", { ctrl: true, shift: true });
