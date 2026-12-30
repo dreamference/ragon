@@ -616,6 +616,8 @@ class FakeSession:
 
 @pytest.fixture
 def fleet(tmp_path, monkeypatch):
+    from dreamference.hardware import resolve_model_hf_repo
+    from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
     from dreamference.node import node_provisioner
 
     FakeSession.machines, FakeSession.order = {}, []
@@ -688,7 +690,8 @@ def fleet(tmp_path, monkeypatch):
             )
         ),
     )
-    monkeypatch.setattr(NodeProvisioner, "_served_model", lambda self, host, port: "qwen")
+    served = resolve_model_hf_repo(DEFAULT_MODEL_ALIAS)
+    monkeypatch.setattr(NodeProvisioner, "_served_model", lambda self, host, port: served)
     monkeypatch.setattr(NodeProvisioner, "_verify", lambda self, host, port, model: "ok")
     monkeypatch.setattr(
         NodeProvisioner, "configured_model", classmethod(lambda cls: "qwen3.8-27b-nvfp4-dflash2")
@@ -780,7 +783,6 @@ def test_a_second_run_on_a_finished_node_changes_nothing(fleet):
     assert changing == []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6271: provisioning verifies the old model as ready")
 def test_a_new_model_without_restart_is_reported_pending(fleet):
     FakeSession.machines = {"spark-1": StandIn()}
     target = "qwen3.8-27b-minima-nvfp4-dflash2"

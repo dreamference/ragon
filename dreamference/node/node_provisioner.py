@@ -777,6 +777,8 @@ class NodeProvisioner:
     # -- after the session: start and verify through the key (§7.1, steps 11-12) ------------------
 
     def _start_and_verify(self, host: str) -> None:
+        from dreamference.hardware import model_key_for_served_id
+
         record = self.results[host]["paired_record"]
         info = self._info(record)
         port = int(info.get("model_port") or DEFAULT_MODEL_PORT)
@@ -788,6 +790,13 @@ class NodeProvisioner:
         if running is None or self.options.get("restart"):
             NodePairing.run(record, "start", capture=True)
             running = self._wait_for_model(address, port)
+        elif running != self.model and model_key_for_served_id(running, self.model) != self.model:
+            self.results[host].update(
+                state="restart pending",
+                complete=False,
+                left=f"ragon-admin node provision {host} --restart",
+            )
+            return
         if running is None:
             self._fail(
                 host,
