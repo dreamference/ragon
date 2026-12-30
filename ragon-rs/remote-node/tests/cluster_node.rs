@@ -956,8 +956,6 @@ fn a_node_that_runs_as_a_service_account_answers_its_primary_and_refuses_the_oth
 fn installed_mac_jobs_require_the_paired_peer_and_an_active_certificate() {
     use ragon_supervisor::job_socket::{self, SocketServer};
     use ragon_supervisor::jobs::Store;
-    use std::io::{BufRead, BufReader};
-    use std::os::unix::net::UnixStream;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::os::unix::fs::PermissionsExt;
@@ -987,13 +985,12 @@ fn installed_mac_jobs_require_the_paired_peer_and_an_active_certificate() {
             assert_eq!(fs::metadata(&node.state.0).unwrap().permissions().mode() & 0o777, 0o755);
             node.serve(INSTALL_OPERATION, &certificate_for(&node, (&primary, PRIMARY), &Authority::new())).unwrap();
             assert!(list().unwrap().is_empty());
-            let mut client = UnixStream::connect(&socket).unwrap();
-            writeln!(client, "git-receive-pack probe").unwrap();
-            let mut ready = String::new();
-            BufReader::new(&client).read_line(&mut ready).unwrap();
-            assert_eq!(ready, "ok\n");
-            client.write_all(b"0000").unwrap();
-            drop(client);
+            let mut advertisement = Vec::new();
+            let status = job_socket::relay_git(&socket, "git-receive-pack", "probe", &b"0000"[..], &mut advertisement).unwrap();
+            assert_eq!(status, 0);
+            assert!(!advertisement.is_empty());
+            let missing = job_socket::relay_git(&socket, "git-upload-pack", "missing", std::io::empty(), std::io::sink()).unwrap();
+            assert_ne!(missing, 0);
             assert!(repo.join("HEAD").is_file(), "the daemon created the bare repository");
             let binding = job_socket::binding_path(&node.state.0);
             let held = fs::read_to_string(&binding).unwrap();

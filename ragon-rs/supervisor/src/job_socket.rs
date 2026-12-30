@@ -310,6 +310,37 @@ impl SocketServer {
 
 }
 
+/// Relay git's full-duplex protocol after the daemon has checked the peer.
+pub fn relay_git(socket: &Path, service: &str, name: &str, mut input: impl Read + Send + 'static, mut output: impl Write) -> std::io::Result<i32> {
+    let mut stream = UnixStream::connect(socket)?;
+    writeln!(stream, "{service} {name}")?;
+    let mut ready = String::new();
+    let mut reader = BufReader::new(stream.try_clone()?);
+    reader.read_line(&mut ready)?;
+    if ready != "ok\n" {
+        return Err(std::io::Error::other(format!("job repository refused: {}", ready.trim_end())));
+    }
+    // sshd may keep stdin open after upload-pack exits. The forced-command process
+    // returns with git's output EOF, even if this input thread still waits on sshd.
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut input, &mut stream);
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+    });
+    let mut word = [0; 4];
+    loop {
+        reader.read_exact(&mut word)?;
+        let size = u32::from_be_bytes(word) as u64;
+        if size == 0 {
+            reader.read_exact(&mut word)?;
+            return Ok(i32::from_be_bytes(word));
+        }
+        if std::io::copy(&mut reader.by_ref().take(size), &mut output)? != size {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        output.flush()?;
+    }
+}
+
 /// Sends one line over `socket` and reads the full answer.
 pub fn request(socket: &Path, line: &str) -> io::Result<Vec<u8>> {
     let mut stream = UnixStream::connect(socket)?;
