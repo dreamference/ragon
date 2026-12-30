@@ -199,7 +199,9 @@ def test_fleet_run_export_and_import_round_trip(
     shown = _run("placement.show", {})
     by_id = {row["id"]: row for row in shown["fields"]["nodes"]}
     assert by_id[LOCAL_NODE]["accepts"] is False
-    assert any(r["node"] == MEMBER_NODE for r in NodePairing.paired())
+    # An imported node is on record, and paired only once it answered through its key (#5790).
+    assert any(r["node"] == MEMBER_NODE for r in NodePairing.on_record())
+    assert not any(r["node"] == MEMBER_NODE for r in NodePairing.paired())
 
     # Also verify `fleet.import` opens a v0.9.9.2 fleet file explicitly sealed with `n = 2**15`.
     import json
