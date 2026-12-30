@@ -3090,3 +3090,30 @@ def test_the_docs_name_the_copy_a_move_keeps_as_the_crate_makes_it():
     text = (root / "docs/dev/codex-build.md").read_text(encoding="utf-8")
     move = next(line for line in text.splitlines() if "`0066-move-to-the-same-file`" in line)
     assert "keep a copy beside the file (`.ragon-<pid>-<count>`)" in move
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6169: cargo is looked up on the parent's PATH")
+def test_cargo_is_resolved_on_the_build_environments_path(monkeypatch, tmp_path):
+    """A rustup installed during this run is on the build's PATH only, not on the parent's."""
+    from dreamference.chat import desktop_runner
+
+    cargo_bin = tmp_path / "cargo-bin"
+    cargo_bin.mkdir()
+    cargo = cargo_bin / ("cargo.exe" if os.name == "nt" else "cargo")
+    cargo.write_text("#!/bin/sh\n", encoding="utf-8")
+    cargo.chmod(0o755)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setattr(desktop_runner, "CARGO_BIN", str(cargo_bin))
+    monkeypatch.setattr(DesktopInstaller, "install_rust", classmethod(lambda cls: True))
+    monkeypatch.setattr(CodexBrandedBuilder, "crate_key", classmethod(lambda cls, crate: "key"))
+    started = []
+    monkeypatch.setattr(
+        builder_module.subprocess, "call", lambda command, **kwargs: started.append(command) or 1
+    )
+    built = CodexBrandedBuilder.build_crate(
+        str(tmp_path), str(tmp_path / "cache"), "stamp", ("a-command",), force=True
+    )
+    assert built is False
+    assert os.path.normcase(started[0][0]) == os.path.normcase(str(cargo))
