@@ -29,6 +29,7 @@ export interface FileDiff {
   added: number;
   removed: number;
   binary: boolean;
+  truncated?: boolean;
 }
 
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;

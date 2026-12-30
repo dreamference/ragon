@@ -27,7 +27,7 @@ import {
   type AutomationRunsResponse,
   type AutomationView,
 } from "./automations";
-import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
+import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd, type ChatRepoDiff } from "./repos";
 import type { RemoteControlClientsListResponse } from "./protocol/v2/RemoteControlClientsListResponse";
 import type { RemoteControlPairingStartResponse } from "./protocol/v2/RemoteControlPairingStartResponse";
 import type { RemoteControlPairingStatusResponse } from "./protocol/v2/RemoteControlPairingStatusResponse";
@@ -403,17 +403,17 @@ export const git = {
       })),
     };
   },
-  diff: async (root: string, scope: GitScope, commit: string | null = null): Promise<{ scope: GitScope; diff: string; against: string | null }> => {
+  diff: async (root: string, scope: GitScope, commit: string | null = null): Promise<ChatRepoDiff & { scope: GitScope; against: string | null }> => {
     if (host() === "electron") return send<{ scope: GitScope; diff: string; against: string | null }>({ type: "git/diff", root, scope, commit });
     const thread = webRepoThread(root);
     if (!thread) throw new Error("This folder is not a checked-out repository.");
     const repoScope: "uncommitted" | "branch" = scope === "branch" ? "branch" : "uncommitted";
     // The branch scope is against the checkout's own base, as the server diffs it.
-    const [diff, against] = await Promise.all([
+    const [answer, against] = await Promise.all([
       chatRepos().diff(thread, repoScope),
       repoScope === "branch" ? chatRepos().state(thread).then((state) => state.base || null) : null,
     ]);
-    return { scope, diff, against };
+    return { scope, ...answer, against };
   },
   log: async (root: string): Promise<GitCommit[]> => {
     if (host() === "electron") return send<GitCommit[]>({ type: "git/log", root });

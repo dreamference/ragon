@@ -109,7 +109,7 @@ const settle = async () => {
 };
 
 describe("large diffs in Web Review", () => {
-  it.fails.each([false, true])("shows a large file and its truncation notice outside diff lines (partial patch: %s, bug #5884)", async (partial) => {
+  it.each([false, true])("shows a large file and its truncation notice outside diff lines (partial patch: %s, bug #5884)", async (partial) => {
     delete window.ragonWindowType;
     const cwd = "/work/chat-repos/team/tool/web-01234567";
     const path = "large.txt";

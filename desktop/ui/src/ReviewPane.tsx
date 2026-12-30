@@ -87,7 +87,7 @@ export function ReviewPane(props: ReviewPaneProps) {
   const [repos, setRepos] = useState<string[]>(() => (props.initialDiff !== undefined && props.cwd ? [props.cwd] : []));
   const [root, setRoot] = useState<string | null>(() => (props.initialDiff !== undefined ? props.cwd : null));
   const [scope, setScope] = useState<ReviewScope>(props.initialScope ?? defaultScope);
-  const [diff, setDiff] = useState(props.initialDiff ?? "");
+  const [filesFromGit, setFilesFromGit] = useState(() => parseDiff(props.initialDiff ?? ""));
   const [against, setAgainst] = useState<string | null>(null);
   const [status, setStatus] = useState<bridge.GitStatus | null>(null);
   const [commits, setCommits] = useState<bridge.GitCommit[]>([]);
@@ -144,7 +144,7 @@ export function ReviewPane(props: ReviewPaneProps) {
     if (!windowGit || !props.cwd) {
       setRepos([]);
       setRoot(null);
-      setDiff("");
+      setFilesFromGit([]);
       setStatus(null);
       setAgainst(null);
       setShown(null);
@@ -158,7 +158,7 @@ export function ReviewPane(props: ReviewPaneProps) {
     setRoot(null);
     setResolvedCwd(null);
     setTurnRepo(null);
-    setDiff("");
+    setFilesFromGit([]);
     setStatus(null);
     setAgainst(null);
     setCommits([]);
@@ -210,14 +210,13 @@ export function ReviewPane(props: ReviewPaneProps) {
     const ask = ++loads.current;
     setError(null);
     if (scope === "turn") {
-      setDiff(props.turnDiff ?? "");
       setAgainst(null);
       return;
     }
     const cwd = cwdRef.current;
     if (!root) {
       // Nothing of the last repository's carries over to a folder outside any (it showed "main, against the index").
-      setDiff("");
+      setFilesFromGit([]);
       setStatus(null);
       setAgainst(null);
       setCommits([]);
@@ -228,7 +227,7 @@ export function ReviewPane(props: ReviewPaneProps) {
       const [answer, now] = await Promise.all([bridge.git.diff(root, scope, scope === "commit" ? commit : null), bridge.git.status(root)]);
       // An answer for a repository, or a folder, the pane has since left is dropped.
       if (loads.current !== ask || rootRef.current !== root || cwdRef.current !== cwd) return;
-      setDiff(answer.diff);
+      setFilesFromGit(answer.files ?? parseDiff(answer.diff));
       setAgainst(answer.against);
       setStatus(now);
       setShown({ cwd, root });
@@ -238,7 +237,7 @@ export function ReviewPane(props: ReviewPaneProps) {
       }
     } catch (failure) {
       if (loads.current !== ask) return;
-      setDiff("");
+      setFilesFromGit([]);
       setError(failure instanceof Error ? failure.message : String(failure));
     }
   }, [scope, root, commit, commits.length, props.turnDiff]);
@@ -253,8 +252,8 @@ export function ReviewPane(props: ReviewPaneProps) {
   const ready = props.initialDiff !== undefined || (!windowGit && scope === "turn") || (windowGit && resolvedCwd === props.cwd && shown !== null && shown.cwd === props.cwd && shown.root === root);
   const turnFiles = useMemo(() => parseDiff(props.turnDiff ?? ""), [props.turnDiff]);
   const turnCounts = useMemo(() => turnLines(turnFiles, props.cwd, repos), [turnFiles, props.cwd, repos]);
-  const files = useMemo(() => (scope === "turn" ? filesIn(turnFiles, props.cwd, repos, repos.length > 1 && turnRepo && repos.includes(turnRepo) ? turnRepo : null) : ready ? parseDiff(diff) : []),
-    [scope, turnFiles, props.cwd, repos, turnRepo, ready, diff]);
+  const files = useMemo(() => (scope === "turn" ? filesIn(turnFiles, props.cwd, repos, repos.length > 1 && turnRepo && repos.includes(turnRepo) ? turnRepo : null) : ready ? filesFromGit : []),
+    [scope, turnFiles, props.cwd, repos, turnRepo, ready, filesFromGit]);
   /** Where the shown diff's paths start: Last turn's from the server's display root (turnBase), the others from the repository. */
   const pathBase = scope === "turn" ? turnBase(props.cwd, repos, root) : root ?? props.cwd;
 
@@ -460,6 +459,7 @@ export function ReviewPane(props: ReviewPaneProps) {
             })} />Viewed
           </label>
         </header>
+        {file.truncated ? <p className="empty small">Diff truncated. Open the file to see all changes.</p> : null}
         {isCollapsed ? null : file.binary ? <p className="empty small">A binary file.</p> : file.hunks.map((hunk, index) => (
           <div key={index} className="review-hunk">
             <div className="hunk-header"><code>{hunk.header}</code><span className="spacer" />{hunkActions(file, index)}</div>

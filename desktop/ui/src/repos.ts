@@ -4,7 +4,7 @@
 // repositories under the folder, a file belongs to the one whose top level holds it, and a file in
 // none is shown under All repos only.
 
-import type { FileDiff } from "./diff";
+import { parseDiff, type FileDiff } from "./diff";
 
 /** Lines added and removed. */
 export interface Lines {
@@ -114,6 +114,11 @@ export interface ChatRepoFileStat {
   added: number;
   removed: number;
   diff?: string;
+}
+
+export interface ChatRepoDiff {
+  diff: string;
+  files?: FileDiff[];
 }
 
 export interface ChatRepoBudget {
@@ -351,7 +356,6 @@ export function formatBudgetLeft(budget: ChatRepoBudget): string {
 
 /** A file whose diff could not be read: its header only, never invented lines. */
 function minimalFileDiff(entry: ChatRepoFileStat): string {
-  if (typeof entry.diff === "string" && entry.diff.trim()) return entry.diff.endsWith("\n") ? entry.diff : `${entry.diff}\n`;
   return `diff --git a/${entry.path} b/${entry.path}\n--- a/${entry.path}\n+++ b/${entry.path}\n`;
 }
 
@@ -391,7 +395,7 @@ export interface ChatReposApi {
   list(): Promise<{ forgeOff: boolean; repos: ChatRepoSummary[]; message?: string }>;
   open(repo: string, chat?: string, thread?: string): Promise<ChatRepoOpened>;
   state(thread: string, intent?: ChatRepoIntent): Promise<ChatRepoState>;
-  diff(thread: string, scope: "uncommitted" | "branch"): Promise<string>;
+  diff(thread: string, scope: "uncommitted" | "branch"): Promise<ChatRepoDiff>;
   log(thread: string): Promise<ChatRepoLogEntry[]>;
   commit(thread: string, message: string, confirm: string): Promise<ChatRepoCommitResult>;
   push(thread: string, confirm: string): Promise<ChatRepoPushResult>;
@@ -454,34 +458,46 @@ export function chatRepos(fetcher: Fetcher = activeFetcher): ChatReposApi {
       const response = await fetcher(`/api/repos/diff?${query.toString()}`);
       if (!response.ok) return throwRefusal(response, `GET /api/repos/diff failed (${response.status})`);
       const body: unknown = await response.json();
-      if (typeof body === "string") return body;
+      if (typeof body === "string") return { diff: body };
       if (typeof body === "object" && body !== null && typeof (body as { diff?: unknown }).diff === "string") {
-        return (body as { diff: string }).diff;
+        return { diff: (body as { diff: string }).diff };
       }
-      if (!Array.isArray(body)) return "";
+      if (!Array.isArray(body)) return { diff: "" };
       const entries = body as ChatRepoFileStat[];
       const chunks: string[] = [];
+      const files: FileDiff[] = [];
       for (const entry of entries) {
-        if (typeof entry.diff === "string" && entry.diff.trim()) {
-          chunks.push(entry.diff.endsWith("\n") ? entry.diff : `${entry.diff}\n`);
-          continue;
-        }
-        try {
-          const fileQuery = new URLSearchParams({ thread, scope, path: entry.path });
-          const fileRes = await fetcher(`/api/repos/diff?${fileQuery.toString()}`);
-          if (fileRes.ok) {
-            const fileBody = (await fileRes.json()) as { diff?: string };
-            if (typeof fileBody.diff === "string" && fileBody.diff.trim()) {
-              chunks.push(fileBody.diff.endsWith("\n") ? fileBody.diff : `${fileBody.diff}\n`);
-              continue;
+        let text = entry.diff ?? "";
+        if (!text.trim()) {
+          try {
+            const fileQuery = new URLSearchParams({ thread, scope, path: entry.path });
+            const fileRes = await fetcher(`/api/repos/diff?${fileQuery.toString()}`);
+            if (fileRes.ok) {
+              const fileBody = (await fileRes.json()) as { diff?: string };
+              if (typeof fileBody.diff === "string") text = fileBody.diff;
             }
+          } catch {
+            // The stat still lets Review show the file when its patch cannot be read.
           }
-        } catch {
-          // Fall back to stat hunk below when per-file diff is not mocked.
         }
-        chunks.push(minimalFileDiff(entry));
+        // The per-file endpoint appends this exact, unprefixed line. A Git hunk line that
+        // happens to contain the same text also carries its context, addition or deletion prefix.
+        const cut = "(cut: open the file to see all)";
+        const truncated = text === cut || text.endsWith(`\n${cut}`);
+        if (truncated) text = text.slice(0, -cut.length);
+        const chunk = text.trim() ? (text.endsWith("\n") ? text : `${text}\n`) : minimalFileDiff(entry);
+        chunks.push(chunk);
+        if (truncated) {
+          const [partial] = parseDiff(chunk);
+          files.push({
+            ...(partial ?? { oldPath: null, status: "modified", header: [], hunks: [], binary: false }),
+            path: entry.path, added: entry.added, removed: entry.removed, truncated: true,
+          });
+        } else {
+          files.push(...parseDiff(chunk));
+        }
       }
-      return chunks.join("");
+      return { diff: chunks.join(""), files };
     },
 
     async log(thread) {
