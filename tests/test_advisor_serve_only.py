@@ -1223,6 +1223,12 @@ def cut(request):
     signal.signal(number, before)
 
 
+@pytest.mark.xfail(
+    sys.platform == "darwin",
+    strict=True,
+    raises=IndexError,
+    reason="bug #5683: the restarted child's signal check reads Linux procfs",
+)
 def test_a_setup_that_a_signal_cuts_off_is_undone(box, monkeypatch, cut):
     """A dropped session sends SIGHUP, `kill` and a shutdown SIGTERM."""
     box.set_containers({SERVER: "running"})
