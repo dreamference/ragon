@@ -4373,16 +4373,7 @@ def gate_record(store_name="r1"):
     )
 
 
-@pytest.mark.parametrize(
-    "ignore_sessions",
-    [
-        pytest.param(
-            False,
-            marks=pytest.mark.xfail(strict=True, reason="bug #5558: gate priority stays latched"),
-        ),
-        True,
-    ],
-)
+@pytest.mark.parametrize("ignore_sessions", [False, True])
 def test_paused_gate_restores_the_local_open_session_blocker(
     hold, bench, monkeypatch, ignore_sessions
 ):
