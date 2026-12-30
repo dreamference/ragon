@@ -267,7 +267,7 @@ describe("chat actions (#3621)", () => {
     "turn/start": { turn: { id: "turn-1", items: [], status: "inProgress", error: null } },
   });
 
-  it.fails("#6168 explains how to enable document creation in a read-only Windows Ask question", async () => {
+  it("#6168 explains how to enable document creation in a read-only Windows Ask question", async () => {
     const thread = question(20);
     const server = await start({ answers: {
       ...answersFor(thread),

@@ -375,6 +375,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return threads;
   }, [client]);
   const [askRoot, setAskRoot] = useState<string | null>(null);
+  const serverPlatform = useRef<string | null>(null);
   /** The chats were read once: until then the sidebar draws the outline of its rows. */
   const [chatsRead, setChatsRead] = useState(false);
   const [slowerMode, setSlowerMode] = useState<string | null>(null);
@@ -1090,7 +1091,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       setAskRoot(started.ask_root ?? null);
       setSlowerMode(started.slower_mode ?? null);
       if (started.update_version) setUpdateVersion(started.update_version);
-      await client.request("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true, requestAttestation: false } });
+      const initialized = await client.request("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true, requestAttestation: false } });
+      serverPlatform.current = initialized.platformOs;
       await client.initialized();
       // The launcher has written (or removed) the node's label by now; the answer to `start` came before.
       bridge.startServer().then((again) => {
@@ -2044,6 +2046,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         throw new Error("The incognito question was left before it opened: it is deleted, and nothing was sent.");
       }
       setIncognitoNext(false);
+    }
+    if (serverPlatform.current === "windows" && started.sandbox?.type === "readOnly" && front.holds()) {
+      notice("This Ask question is read-only and cannot create documents. Run ragon sandbox setup --elevated in PowerShell, then restart Ragon and start a new question.");
     }
     showOpened(started.thread, front);
     return started.thread;
