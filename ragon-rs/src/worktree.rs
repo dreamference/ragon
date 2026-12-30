@@ -51,6 +51,7 @@ pub const DIR: &str = "session-worktrees";
 
 /// The record beside each checkout.
 const RECORD: &str = "session.json";
+const APPLY_LOCK: &str = "apply.lock";
 
 /// Where a removed or discarded session's last state is kept, as the desktop app keeps its own.
 const SNAPSHOTS: &str = "refs/ragon/snapshots";
@@ -166,6 +167,15 @@ pub fn write_mode(codex_home: &Path, mode: Mode) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+struct ApplyReceipt {
+    destination: OsString,
+    before: String,
+    after: String,
+    tree: String,
+    commit: Option<String>,
+}
+
 /// One session worktree, as its record says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
@@ -186,6 +196,7 @@ pub struct Session {
     pub applied: Option<String>,
     /// The commit the checkout was at when that tree was applied. Not in the records of earlier versions.
     pub applied_commit: Option<String>,
+    pending_apply: Option<ApplyReceipt>,
 }
 
 impl Session {
@@ -204,6 +215,7 @@ impl Session {
             created: text("created").unwrap_or_default(),
             applied: text("applied"),
             applied_commit: text("applied_commit"),
+            pending_apply: serde_json::from_value(record["pending_apply"].clone()).unwrap_or_default(),
         })
     }
 
@@ -220,6 +232,7 @@ impl Session {
             "created": self.created,
             "applied": self.applied,
             "applied_commit": self.applied_commit,
+            "pending_apply": self.pending_apply,
         });
         let path = self.home.join(RECORD);
         let staging = self.home.join(format!(".{RECORD}.{}.tmp", std::process::id()));
@@ -503,6 +516,7 @@ fn create(codex_home: &Path, dir: &Path) -> Result<(Session, PathBuf, bool), Str
         created: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
         applied: None,
         applied_commit: None,
+        pending_apply: None,
     };
     if let Err(err) = session.write() {
         remove(&session);
@@ -744,7 +758,7 @@ fn remove(session: &Session) -> Option<String> {
     let _ = remove_entry();
     let _ = git(&repository, &["branch", "-D", &session.branch], None);
     let names = || std::fs::read_dir(&session.home).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
-    for name in names().filter(|name| name == RECORD || user_pid(name).is_some() || (name.starts_with(&format!(".{RECORD}.")) && name.ends_with(".tmp"))) {
+    for name in names().filter(|name| name == RECORD || name == APPLY_LOCK || user_pid(name).is_some() || (name.starts_with(&format!(".{RECORD}.")) && name.ends_with(".tmp"))) {
         let _ = std::fs::remove_file(session.home.join(name));
     }
     match std::fs::remove_dir(&session.home) {
@@ -1040,37 +1054,110 @@ fn apply_session(session: Session, into: &Path) -> (Vec<String>, i32) {
     apply_session_with(session, into, || {})
 }
 
-fn apply_session_with(mut session: Session, into: &Path, after_apply: impl FnOnce()) -> (Vec<String>, i32) {
-    // Before the tree: a commit made in between is then not taken for applied.
-    let commit = git_text(&session.checkout, &["rev-parse", "--verify", "--quiet", "HEAD"]);
-    let tree = match current_tree(&session.checkout) {
-        Ok(tree) => tree,
-        Err(err) => return (std::iter::once(err).chain(moved_hint(&session)).collect(), 1),
-    };
-    let from = session.applied.clone().unwrap_or_else(|| session.base.clone());
-    match apply_between(into, &from, &tree, &session.branch) {
-        Ok(lines) => {
-            after_apply();
-            // With nothing new, commits made since the last apply were not applied.
-            // A read that fails, of a folder that just vanished say, tells nothing.
-            if git_text(&session.checkout, &["rev-parse", &format!("{from}^{{tree}}")]).is_some_and(|before| before != tree) {
-                session.applied_commit = commit;
-            }
-            session.applied = Some(tree);
-            let mut lines = lines;
-            if let Err(err) = session.write() {
-                lines.push(format!("(Could not note what was applied in the session record: {err}.)"));
-            }
-            (lines, 0)
-        }
+fn apply_session_with(session: Session, into: &Path, after_apply: impl FnOnce()) -> (Vec<String>, i32) {
+    match apply_session_locked(session, into, after_apply) {
+        Ok(lines) => (lines, 0),
         Err(lines) => (lines, 1),
     }
+}
+
+fn apply_session_locked(session: Session, into: &Path, after_apply: impl FnOnce()) -> Result<Vec<String>, Vec<String>> {
+    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(session.home.join(APPLY_LOCK))
+        .map_err(|error| vec![format!("Could not open the Apply lock: {error}.")])?;
+    lock.lock().map_err(|error| vec![format!("Could not lock Apply: {error}.")])?;
+    let mut session = Session::read(&session.home).ok_or_else(|| vec!["Could not read the session record.".into()])?;
+    let into = git_text(into, &["rev-parse", "--show-toplevel"]).map_or_else(|| into.to_path_buf(), PathBuf::from);
+    if let Some(receipt) = session.pending_apply.take() {
+        let object_id = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if ![&receipt.before, &receipt.after, &receipt.tree].iter().all(|id| object_id(id)) {
+            return Err(vec!["The interrupted Apply receipt is invalid.".into()]);
+        }
+        if canonical(&into).as_os_str() != receipt.destination.as_os_str() {
+            return Err(vec![format!("Finish the interrupted Apply in {} first.", Path::new(&receipt.destination).display())]);
+        }
+        let current = current_tree(&into).map_err(|error| vec![error])?;
+        let touched = changed_paths(&into, &receipt.before, &receipt.after)?;
+        if !touched.is_empty() && changed_paths(&into, &receipt.after, &current)?.iter().all(|path| !touched.contains(path)) {
+            session.applied = Some(receipt.tree);
+            session.applied_commit = receipt.commit;
+            session.write().map_err(|error| vec![format!("Could not record the recovered Apply: {error}.")])?;
+        } else if changed_paths(&into, &receipt.before, &current)?.iter().any(|path| touched.contains(path)) {
+            return Err(vec![format!(
+                "Not applied: the files touched by the interrupted Apply in {} have changed. Nothing was changed.",
+                into.display()
+            )]);
+        }
+    }
+
+    // Before the tree: a commit made in between is then not taken for applied.
+    let commit = git_text(&session.checkout, &["rev-parse", "--verify", "--quiet", "HEAD"]);
+    let tree = current_tree(&session.checkout).map_err(|error| std::iter::once(error).chain(moved_hint(&session)).collect::<Vec<_>>())?;
+    let from = session.applied.clone().unwrap_or_else(|| session.base.clone());
+    let branch = session.branch.clone();
+    let mut lines = apply_between_with(&into, &from, &tree, &branch, |patch| {
+        let (before, after) = preview_apply(&into, patch)?;
+        session.pending_apply = Some(ApplyReceipt {
+            destination: canonical(&into).into_os_string(),
+            before,
+            after,
+            tree: tree.clone(),
+            commit: commit.clone(),
+        });
+        session.write().map_err(|error| vec![format!("Could not write the Apply receipt: {error}.")])
+    })?;
+    after_apply();
+    // With nothing new, commits made since the last apply were not applied.
+    if git_text(&session.checkout, &["rev-parse", &format!("{from}^{{tree}}")]).is_some_and(|before| before != tree) {
+        session.applied_commit = commit;
+    }
+    session.applied = Some(tree);
+    session.pending_apply = None;
+    if let Err(err) = session.write() {
+        lines.push(format!("(Could not note what was applied in the session record: {err}.)"));
+    }
+    Ok(lines)
+}
+
+fn changed_paths(into: &Path, from: &str, to: &str) -> Result<std::collections::BTreeSet<Vec<u8>>, Vec<String>> {
+    let output = git(into, &["diff", "--name-only", "-z", "--no-renames", from, to, "--"], None)
+        .filter(|output| output.status.success())
+        .ok_or_else(|| vec!["Could not compare the interrupted Apply with the destination.".into()])?;
+    Ok(output.stdout.split(|byte| *byte == 0).filter(|path| !path.is_empty()).map(<[u8]>::to_vec).collect())
+}
+
+/// Computes the expected post-Apply tree in a private index before touching the destination.
+fn preview_apply(into: &Path, patch: &[u8]) -> Result<(String, String), Vec<String>> {
+    let failed = || vec!["Could not preview the Apply in a temporary Git index.".into()];
+    let before = current_tree(into).map_err(|error| vec![error])?;
+    let temp = tempfile::tempdir().map_err(|_| failed())?;
+    let index = temp.path().join("index");
+    let patch_path = temp.path().join("patch");
+    std::fs::write(&patch_path, patch).map_err(|_| failed())?;
+    let patch_path = patch_path.to_str().ok_or_else(failed)?;
+    if !git(into, &["read-tree", &before], Some(&index)).is_some_and(|output| output.status.success())
+        || !git(into, &["apply", "--cached", "--whitespace=nowarn", patch_path], Some(&index))
+            .is_some_and(|output| output.status.success())
+    {
+        return Err(failed());
+    }
+    let after = git(into, &["write-tree"], Some(&index))
+        .filter(|output| output.status.success())
+        .ok_or_else(failed)?;
+    Ok((before, String::from_utf8_lossy(&after.stdout).trim().to_string()))
 }
 
 /// Applies the difference between two commits or trees of the same repository to the checkout
 /// `into`, as uncommitted changes, all or nothing: refused, with the files that conflict, when it
 /// does not apply cleanly. `branch` names where the changes are, for the refusal's advice.
 pub fn apply_between(into: &Path, from: &str, to: &str, branch: &str) -> Result<Vec<String>, Vec<String>> {
+    apply_between_with(into, from, to, branch, |_| Ok(()))
+}
+
+fn apply_between_with(
+    into: &Path, from: &str, to: &str, branch: &str,
+    before_apply: impl FnOnce(&[u8]) -> Result<(), Vec<String>>,
+) -> Result<Vec<String>, Vec<String>> {
     let into = git_text(into, &["rev-parse", "--show-toplevel"]).map_or_else(|| into.to_path_buf(), PathBuf::from);
     let unreadable = || vec![format!("Could not read the changes on {branch}.")];
     let tree = |revision: &str| git_text(&into, &["rev-parse", "--verify", "--end-of-options", &format!("{revision}^{{tree}}")]);
@@ -1093,6 +1180,7 @@ pub fn apply_between(into: &Path, from: &str, to: &str, branch: &str) -> Result<
         ));
         return Err(lines);
     }
+    before_apply(&diff.stdout)?;
     let applied = git_with_input(&into, &["apply", "--whitespace=nowarn", "-"], &diff.stdout);
     if !applied.as_ref().is_some_and(|output| output.status.success()) {
         let why = applied.map(|output| String::from_utf8_lossy(&output.stderr).trim().to_string()).unwrap_or_default();
@@ -2012,7 +2100,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6499: Apply loses its receipt when interrupted after Git writes"]
     fn apply_recovers_after_patch_write_before_receipt() {
         let fixture = Fixture::new("apply-receipt");
         let (home, repo) = (fixture.home(), fixture.repo());
