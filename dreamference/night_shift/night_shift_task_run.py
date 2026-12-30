@@ -335,7 +335,9 @@ class NightShiftTaskRun:
         # Staged before the tests run, so what the runner's test run leaves behind (`__pycache__`,
         # coverage files) in a repository that does not ignore it stays out of the commit. What the
         # agent's own commands left is staged with its changes: the runner cannot tell them apart.
-        self._git(self.worktree, "add", "-A")
+        code, output = self._git(self.worktree, "add", "-A")
+        if code != 0:
+            return self._staging_failed(output, self._result(test_command, test_source, None))
         test_result = self._run_tests(test_command) if test_command else None
         if test_result and (refusal := test_result.get("refused")):
             test_result = None
@@ -612,7 +614,7 @@ class NightShiftTaskRun:
             # A candidate: staged, its diff kept for the report, the worktree left for the chooser.
             # Staged before the tests ran (`_run`), so what the test run left stays out, as in a commit.
             result = self._result(test_command, test_source, test_result)
-            result.update(self._staged_change(stage=False))
+            result.update(self._staged_change())
             return self._finish("candidate", result=result)
         outcome, detail = self.commit_staged()
         if outcome == INTERRUPTED:
@@ -824,10 +826,12 @@ class NightShiftTaskRun:
         code, output = self._git(self.repo, "update-ref", ref, tip, head_id)
         return ("done", tip) if code == 0 else ("failed", output)
 
-    def _staged_change(self, stage: bool = True) -> dict[str, Any]:
-        """An attempt's change, staged in its worktree: the diff written to `diff_path`, and its stat."""
-        if stage:
-            self._git(self.worktree, "add", "-A")
+    def _staging_failed(self, output: str, result: dict[str, Any]) -> str:
+        result.update(branch=self.branch, worktree=str(self.worktree))
+        return self._finish("failed", note=f"git add failed: {output.strip()[-300:]}", result=result)
+
+    def _staged_change(self) -> dict[str, Any]:
+        """An attempt's staged change: the diff written to `diff_path`, and its stat."""
         diff = self._git(self.worktree, "diff", "--cached", "--binary")[1]
         self.diff_path.parent.mkdir(parents=True, exist_ok=True)
         self.diff_path.write_text(diff)
@@ -859,6 +863,9 @@ class NightShiftTaskRun:
                     "last_message": self._last_message(),
                     **self._timing(),
                 }
+                code, output = self._git(self.worktree, "add", "-A")
+                if code != 0:
+                    return self._staging_failed(output, result)
                 result.update(self._staged_change())
                 return self._finish("candidate", result=result)
             status = "interrupted" if self.window_closed() else "timed-out"

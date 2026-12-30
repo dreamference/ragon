@@ -615,7 +615,11 @@ fn run_attempt(dir: &Path, task: &Value, k: u32, options: &Options) -> Attempt {
         remove_worktree(&repo, &worktree, &branch);
         return attempt;
     }
-    let _ = git(&worktree, &["add", "-A"]);
+    if let Err(error) = git_checked(&worktree, &["add", "-A"]) {
+        attempt.hint = Some(format!("git add failed: {error}"));
+        attempt.wall_s = started.elapsed().as_secs();
+        return attempt;
+    }
     if !attempt.test_command.is_empty() {
         let test_log = logs.join(format!("{tag}.test.log"));
         let (result, tail) = run_tests(options, &env, &worktree, &attempt.test_command, &test_log, session.as_deref());
@@ -1556,7 +1560,13 @@ fn git_checked(cwd: &Path, args: &[&str]) -> Result<String, String> {
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_string())
     } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+        let error = String::from_utf8_lossy(&output.stderr);
+        let detail = error.trim();
+        if detail.is_empty() {
+            Err(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        } else {
+            Err(detail.to_string())
+        }
     }
 }
 

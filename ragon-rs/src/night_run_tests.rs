@@ -160,7 +160,6 @@ fn three_attempts_the_regression_filter_keeps_the_one_whose_tests_pass() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #6214"]
 fn an_attempt_whose_staging_fails_is_not_a_candidate_and_names_the_error() {
     let (repo, dir, fake) = setup("staging-fails", &["unstaged", "change"]);
     let id = queue(&dir, &repo, Some("test -f hello.txt"), "Add hello.txt");

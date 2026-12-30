@@ -1454,7 +1454,6 @@ def test_no_change_and_no_announcement_is_no_change(setup, monkeypatch):
     assert git(setup["repo"], "branch", "--list", "night/*").stdout == ""
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6214: staging errors are discarded")
 def test_a_staging_error_fails_before_acceptance_and_keeps_edits(setup, monkeypatch):
     status, record, run = run_task(setup, monkeypatch, "unstaged", test="test -f hello.txt")
     assert status == "failed"
