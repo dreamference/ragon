@@ -3550,6 +3550,18 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5611"]
+    fn manual_primary_hint_uses_full_named_url() {
+        let hint = pick(&[], "spark-9").unwrap_err();
+        let command = hint.split_once("ragon login ").map(|(_, rest)| rest.replace("<name>", "spark-9.lan")).unwrap();
+        let args: Vec<String> = command.split_whitespace().map(str::to_string).collect();
+        let choice = crate::auth::commands::Login::parse(&args).unwrap().choice.unwrap();
+        // As `login_host` reads an address: the certificate's name, at the port a primary answers on.
+        let url = reqwest::Url::parse(&choice).unwrap_or_else(|error| panic!("{error}: {hint}"));
+        assert_eq!((url.scheme(), url.domain(), url.port(), url.path()), ("https", Some("spark-9.lan"), Some(8000), "/"), "{hint}");
+    }
+
+    #[test]
     fn use_takes_a_bracketed_address_with_a_port_and_any_scheme_case() {
         assert_eq!(pick(&[], "[fd00::2]:9000").map(|node| node.model_url()), Ok("http://[fd00::2]:9000".to_string()));
         assert_eq!(pick(&[], "http://[fd00::2]/").map(|node| node.model_url()), Ok("http://[fd00::2]:8000".to_string()));
