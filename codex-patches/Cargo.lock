@@ -13508,6 +13508,7 @@ dependencies = [
  "ragon-safegit",
  "ragon-signal",
  "ragon-supervisor",
+ "ragon-update-rollback",
  "rand 0.9.3",
  "rcgen",
  "regex",

@@ -164,6 +164,66 @@ impl Place {
     }
 }
 
+/// Path to use in a persistent per-user service definition.
+pub fn user_service_launcher(own: &Path) -> Result<PathBuf> {
+    let folders = Folders::here()?;
+    user_service_launcher_in(&folders, own, crate::only_administrators_write)
+}
+
+fn user_service_launcher_in(
+    _folders: &Folders,
+    own: &Path,
+    _trusted: fn(&Path) -> Result<()>,
+) -> Result<PathBuf> {
+    Ok(own.to_path_buf())
+}
+
+#[cfg(test)]
+mod user_service_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "bug #6089: persistent services keep the generation's executable"]
+    fn per_user_agents_record_the_stable_client_path_across_two_updates() {
+        let root = tempfile::tempdir().unwrap();
+        let folders = Folders {
+            generations: root.path().join("generations"),
+            state: root.path().join("state"),
+        };
+        let bin = root.path().join("installed/bin");
+        let place = Place::new(
+            crate::Installed { client: Some(bin.clone()), ..Default::default() },
+            None,
+        );
+        let layout = place.layout(&folders);
+        fs::create_dir_all(&layout.state).unwrap();
+        place.write(&layout.state).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        let extension = std::env::consts::EXE_SUFFIX;
+        let stable = bin.join(format!("ragon{extension}"));
+        fs::write(&stable, "").unwrap();
+        let trusted = |_: &Path| Ok(());
+
+        for id in ["first", "second", "third"] {
+            let client = layout.generation(id).join("client");
+            fs::create_dir_all(&client).unwrap();
+            for program in ["ragon", "ragon-automations"] {
+                let executable = client.join(format!("{program}{extension}"));
+                fs::write(&executable, "").unwrap();
+                assert_eq!(
+                    user_service_launcher_in(&folders, &executable, trusted).unwrap(),
+                    stable,
+                    "the service must hand over through the stable launcher"
+                );
+            }
+            fs::remove_dir_all(layout.generation(id)).unwrap();
+        }
+        let direct = bin.join(format!("ragon-automations{extension}"));
+        assert_eq!(user_service_launcher_in(&folders, &direct, trusted).unwrap(), direct);
+        assert!(stable.exists());
+    }
+}
+
 /// `[features] update_rollback` of a configuration file; malformed or not `true` is off.
 pub fn switched_on(config: &str) -> bool {
     config

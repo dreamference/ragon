@@ -823,7 +823,8 @@ fn start_windows(environment: &Environment, lan: bool, port: u16) -> Result<(), 
     };
     let registered = user.and_then(|(user, task)| {
         let file = state.join("web-task.xml");
-        let text = ragon_automations_sched::service::utf16le_with_bom(&windows_task(&environment.ragon, &serve, &user));
+        let launcher = ragon_update_rollback::machine::user_service_launcher(&environment.ragon)?;
+        let text = ragon_automations_sched::service::utf16le_with_bom(&windows_task(&launcher, &serve, &user));
         std::fs::write(&file, text).map_err(|err| format!("could not write {}: {err}", file.display()))?;
         windows_tool("schtasks.exe", &["/Create", "/F", "/TN", &task, "/XML", &file.display().to_string()])?;
         windows_tool("schtasks.exe", &["/Run", "/TN", &task])
@@ -993,7 +994,8 @@ fn install_and_restart(environment: &Environment, lan: bool, port: u16) -> Resul
     let macos = cfg!(target_os = "macos");
     let (path, text) = if macos {
         let log = environment.home.join("Library/Logs/ragon-web.log");
-        (launchd_plist_path(&environment.home), launchd_plist(&environment.ragon, lan, port, &log))
+        let launcher = ragon_update_rollback::machine::user_service_launcher(&environment.ragon)?;
+        (launchd_plist_path(&environment.home), launchd_plist(&launcher, lan, port, &log))
     } else {
         (environment.home.join(".config/systemd/user").join(UNIT_NAME), unit_text_on(&environment.ragon, lan, port))
     };
