@@ -477,6 +477,34 @@ pub fn refusal(version: Option<&str>, bin: &Path, is_node: bool, builds_share_th
     None
 }
 
+/// Performs the administrator steps in the Windows client uninstall after confirmation.
+#[cfg(any(windows, test))]
+fn windows_client_admin_cleanup(
+    rule_dirs: &[PathBuf],
+    watchdog: Option<&Path>,
+    purge: bool,
+    run_elevated: impl Fn(&str) -> Result<(), String>,
+    left: &mut Vec<String>,
+) {
+    // The steps that may need someone at the screen come first.
+    if let Some(program) = watchdog {
+        let command = watchdog_command(program, purge);
+        match run_elevated(&command) {
+            Ok(()) => println!("✅ The primary's watchdog removed."),
+            Err(why) => left.push(format!("the primary's watchdog: {why}; an administrator removes it with, in PowerShell: {command}")),
+        }
+    }
+    let command = format!("{}; {}", firewall_command(rule_dirs), raised_step_command());
+    match run_elevated(&command) {
+        Ok(()) => println!("✅ Firewall: this install's mDNS rules removed."),
+        Err(why) => {
+            println!("⚠️  Firewall: {why}. An administrator removes this install's rules with, in an Administrator PowerShell:");
+            println!("   {command}");
+            left.push("the mDNS firewall rules (the command above)".to_string());
+        }
+    }
+}
+
 /// What `--node` says on Windows, where the node is the installer's.
 #[cfg(any(windows, test))]
 const WINDOWS_NODE: &str = "❌ A Windows node is removed by its installer, from an elevated shell (it takes down the service, \
@@ -1352,23 +1380,7 @@ mod platform {
 
         let mut left = Vec::new();
         left.extend(remove_web_service(ragon_node_locator::home_dir().as_deref(), codex_home));
-        // The steps that may need someone at the screen come first.
-        if let Some(program) = &watchdog {
-            let command = watchdog_command(program, options.purge);
-            match run_elevated(&command) {
-                Ok(()) => println!("✅ The primary's watchdog removed."),
-                Err(why) => left.push(format!("the primary's watchdog: {why}; an administrator removes it with, in PowerShell: {command}")),
-            }
-        }
-        let command = format!("{}; {}", firewall_command(&rule_dirs), raised_step_command());
-        match run_elevated(&command) {
-            Ok(()) => println!("✅ Firewall: this install's mDNS rules removed."),
-            Err(why) => {
-                println!("⚠️  Firewall: {why}. An administrator removes this install's rules with, in an Administrator PowerShell:");
-                println!("   {command}");
-                left.push("the mDNS firewall rules (the command above)".to_string());
-            }
-        }
+        windows_client_admin_cleanup(&rule_dirs, watchdog.as_deref(), options.purge, run_elevated, &mut left);
         match registry::remove_from_user_path(bin) {
             Ok(true) => println!("✅ Path: {} removed (new terminals see it).", bin.display()),
             Ok(false) => {}
@@ -1720,6 +1732,31 @@ mod tests {
         let fails = "; if ($LASTEXITCODE) { throw 'it was not removed' }";
         assert_eq!(watchdog_command(program, false), format!("{line}{fails}"));
         assert_eq!(watchdog_command(program, true), format!("{line} --purge{fails}"));
+    }
+
+    #[test]
+    #[ignore = "bug #5736: client uninstall schedules removal of the primary watchdog"]
+    fn windows_per_user_uninstall_keeps_primary_watchdog() {
+        let temp = tempfile::tempdir().unwrap();
+        let watchdog = temp.path().join("ragon-primary-watchdog.exe");
+        std::fs::write(&watchdog, b"machine-owned watchdog fixture").unwrap();
+        let client_bin = temp.path().join("client/bin");
+        let commands = std::cell::RefCell::new(Vec::new());
+        let mut left = Vec::new();
+        windows_client_admin_cleanup(
+            &[client_bin],
+            Some(&watchdog),
+            true,
+            |command| {
+                commands.borrow_mut().push(command.to_owned());
+                Ok(())
+            },
+            &mut left,
+        );
+        let commands = commands.into_inner();
+        assert_eq!(commands.len(), 1, "client uninstall only elevates for client cleanup: {commands:?}");
+        assert!(commands[0].contains("Get-NetFirewallRule"));
+        assert!(left.is_empty());
     }
 
     #[test]
