@@ -11244,6 +11244,54 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "bug #6337: the first live model call is treated as history"]
+    async fn first_live_repo_call_counts_without_charging_inherited_tokens() {
+        let s = scratch("first-live-repo-call");
+        let (server, probe) = test_server(&s.dir, None, true);
+        probe.set_now_secs(1_700_000_000);
+        let checkout = root_dir(&server.config.codex_home).join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let record = CheckoutRecord {
+            thread: "checkout".into(),
+            repo: "org/widget".into(),
+            bridge: "signal".into(),
+            chat: "c1".into(),
+            device: "owner".into(),
+            dir: checkout.to_string_lossy().into_owned(),
+            branch: None,
+            base: "main".into(),
+            app_threads: ["fresh", "fork", "fork-replayed"].map(str::to_string).to_vec(),
+            read_only: false,
+            created: 1,
+            last_used: 1,
+        };
+        save_index(&server.config.codex_home, std::slice::from_ref(&record)).unwrap();
+        let shared = crate::relay::Shared::for_tab(1);
+        let (upstream, _incoming) = tokio::sync::mpsc::unbounded_channel();
+        let send = |method: &str, params: Value| {
+            crate::relay::handle_notification_repo_limits(&server, &shared, method, Some(&params), &upstream);
+        };
+        let usage = |thread: &str, turn: &str, total: u64, last: u64| {
+            send("thread/tokenUsage/updated", json!({
+                "threadId": thread, "turnId": turn,
+                "tokenUsage": { "total": { "totalTokens": total }, "last": { "totalTokens": last } }
+            }));
+        };
+        usage("fork-replayed", "old-turn", 9_800, 700);
+        assert_eq!(server.chat_repos.budget_snapshot(&record, 10_000).0, 0);
+        for (thread, previous, used) in [
+            ("fresh", 0, 200),
+            ("fork", 9_800, 400),
+            ("fork-replayed", 9_800, 600),
+        ] {
+            send("turn/started", json!({ "threadId": thread, "turn": { "id": "live" } }));
+            usage(thread, "live", previous + 200, 200);
+            usage(thread, "live", previous + 200, 200);
+            assert_eq!(server.chat_repos.budget_snapshot(&record, 10_000).0, used, "{thread}");
+        }
+    }
+
+    #[tokio::test]
     async fn full_access_typed_confirmation_grant_refusals_and_workspace_reset() {
         let s = scratch("full-access-route");
         let bare = make_bare_repo(&s.dir, "org/widget");
