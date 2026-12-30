@@ -2689,7 +2689,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [client]);
 
   /** Settings › Archived threads. */
-  const listArchived = useCallback(async (): Promise<Thread[]> => ((await client.request("thread/list", { archived: true, limit: 200 })) as { data: Thread[] }).data, [client]);
+  const listArchived = useCallback(async (): Promise<Thread[]> => {
+    const threads = new Map<string, Thread>();
+    const seen = new Set<string>();
+    await readThreadPages(async (cursor) => {
+      if (cursor !== null) {
+        if (seen.has(cursor)) return { data: [], nextCursor: null };
+        seen.add(cursor);
+      }
+      return (await client.request("thread/list", { archived: true, limit: 200, ...(cursor === null ? {} : { cursor }) })) as { data: Thread[]; nextCursor: string | null };
+    }, (page) => {
+      for (const thread of page) threads.set(thread.id, thread);
+    }, Infinity);
+    return [...threads.values()];
+  }, [client]);
   const unarchiveThread = useCallback(async (threadId: string) => {
     const answer = (await client.request("thread/unarchive", { threadId })) as { thread?: Thread };
     if (answer.thread) dispatch({ type: "threads", list: [answer.thread] });

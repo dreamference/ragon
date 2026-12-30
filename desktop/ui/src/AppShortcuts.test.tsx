@@ -160,7 +160,7 @@ async function start(options: Options = {}): Promise<Desktop> {
 const askedFor = (app: Desktop, setting: string) =>
   app.of("prefs/write").flatMap((message) => (message.values?.[setting] === undefined ? [] : [message.values[setting]]));
 
-it.fails("restores an archived chat from the second page (bug #5751)", async () => {
+it("restores an archived chat from the second page (bug #5751)", async () => {
   const oldest = { ...OTHER, name: "Oldest archived chat" };
   const app = await start({ answers: {
     "thread/list": ({ archived, cursor }) => !archived
