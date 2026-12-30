@@ -31,6 +31,8 @@ from queue import Queue
 
 import pytest
 
+from tests.port_claims import claim_port
+
 REPO = Path(__file__).resolve().parent.parent
 EXT = REPO / "browser-extension" / "firefox"
 IDLE = 40  # Firefox ends an idle background page after 30 seconds
@@ -105,11 +107,6 @@ WebExtensionPolicy.getByID(id).extension
   .terminateBackground({ignoreDevToolsAttached: true, disableResetIdleForTest: true})
   .then(() => done("ok"), (e) => done("error " + e));
 """
-
-
-def _free_port() -> int:
-    with socket.create_server(("127.0.0.1", 0)) as s:
-        return s.getsockname()[1]
 
 
 class Link:
@@ -230,11 +227,13 @@ def _geckodriver(log: Path):
     # Newer Firefox versions read this variable in place of the option geckodriver passes.
     env = {**os.environ, "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1"}
     log.write_bytes(b"")
+    ports = contextlib.ExitStack()
     try:
         for _ in range(DRIVER_ATTEMPTS):
             if time.monotonic() >= deadline:
                 break
-            url = f"http://127.0.0.1:{(port := _free_port())}"
+            port = ports.enter_context(claim_port())
+            url = f"http://127.0.0.1:{port}"
             cmd = [
                 "geckodriver",
                 "--port",
@@ -259,6 +258,7 @@ def _geckodriver(log: Path):
         raise
     finally:
         _stop_driver(driver)
+        ports.close()
 
 
 @contextlib.contextmanager
