@@ -945,7 +945,11 @@ pub fn sidecars_whole(bin: &Path) -> anyhow::Result<bool> {
     if ragon_node_package::manifest::whole(tree).map_err(anyhow::Error::msg)? != Some(true) {
         return Ok(false);
     }
-    Ok(!found.is_empty() && found.iter().all(|d| d.program_path().map_or(true, |program| tree.join(program).is_file())))
+    Ok(programs_there(tree, &found))
+}
+
+fn programs_there(tree: &Path, found: &[ragon_node_package::manifest::DescriptorRef]) -> bool {
+    !found.is_empty() && found.iter().all(|d| d.program_path().map_or(true, |program| tree.join(program).is_file()))
 }
 
 fn sidecar_descriptors(bin: &Path) -> anyhow::Result<Vec<ragon_node_package::manifest::DescriptorRef>> {
@@ -1059,6 +1063,24 @@ pub fn lacks_release_sidecars(install: &NodeInstall, tag: &str, carried: bool) -
         && sidecars_whole(&install.current().join("bin")).map_or(true, |whole| !whole)
 }
 
+/// Keeps the models of a fresh install whose journal is still pending: `install.ps1` settled it only once the
+/// engine was healthy, and a new node has no weights yet (tracker #6455). Only a journal with nothing to put back
+/// is settled, over a tree that has its sidecars and beside no version of an interrupted or failed update
+/// (`previous`, `failed`). Any other journal stays, and [`check_sidecars`] refuses the update.
+fn settle_fresh_models(install: &NodeInstall) -> anyhow::Result<()> {
+    let (store, tree) = (install.models(), install.current());
+    let updated = [install.previous(), install.root.join("failed")].iter().any(|dir| dir.try_exists().unwrap_or(true));
+    if updated || !ragon_node_package::models::only_added(&store) {
+        return Ok(());
+    }
+    // A tree from before the archive's list was kept has none; its programs are there or not.
+    let listed = matches!(ragon_node_package::manifest::whole(&tree), Ok(None | Some(true)));
+    if listed && sidecar_descriptors(&tree.join("bin")).is_ok_and(|found| programs_there(&tree, &found)) {
+        ragon_node_package::models::commit(&store).map_err(|e| anyhow::anyhow!("{e}; the node was not updated"))?;
+    }
+    Ok(())
+}
+
 /// Checks the sidecar archive (its bytes at `zip`) whole, writing nothing: no earlier update's
 /// models pending, its checksum in the signed sums, its listing against its manifest, and a release
 /// payload (at least one sidecar and the node policy, so an empty archive cannot replace a tree's
@@ -1150,6 +1172,7 @@ where
         // before anything is unpacked and long before the service is stopped.
         if let Some(bytes) = &sidecar_bytes {
             std::fs::write(&sidecar_path, bytes)?;
+            settle_fresh_models(install)?;
             check_sidecars(install, &sidecar_path, &sidecars, all_sums)?;
         }
         for (name, binary) in binaries {
@@ -3153,7 +3176,6 @@ esac
     const MODELS_PENDING: &str = "sidecar models were neither kept nor rolled back";
 
     #[test]
-    #[ignore = "bug #6455: the update refuses the journal of a fresh install"]
     fn an_update_after_an_uncommitted_fresh_install_settles_the_model_journal() {
         // A tree from before the archive's list was kept (0.9.11) is as stuck as a newer one.
         for (name, listed) in [("fresh-journal", true), ("fresh-journal-unlisted", false)] {

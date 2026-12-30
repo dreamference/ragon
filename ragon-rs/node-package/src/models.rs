@@ -34,6 +34,14 @@ pub fn pending(store: &Path) -> bool {
     journal(store).is_file()
 }
 
+/// True when a pending journal has nothing to put back: its [`apply`] only added models, and [`ROLLBACK`] holds
+/// the journal alone. False for one that cannot be read.
+pub fn only_added(store: &Path) -> bool {
+    let journal = std::fs::read(journal(store)).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+    journal.is_some_and(|v| v["replaced"].as_array().is_some_and(Vec::is_empty) && v["added"].is_array())
+        && std::fs::read_dir(store.join(ROLLBACK)).is_ok_and(|files| files.count() == 1)
+}
+
 fn rename(from: &Path, to: &Path) -> Result<(), String> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("could not create {}: {e}", parent.display()))?;
@@ -269,6 +277,22 @@ mod tests {
         let saved: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(saved["replaced"], json!(["whisper/small.bin"]));
         assert_eq!(saved["added"], json!(["clip/vit.onnx"]));
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn only_a_journal_with_nothing_to_put_back_counts_as_only_added() {
+        let s = store();
+        assert!(!only_added(&s), "no journal");
+        apply(&s, &["clip/vit.onnx".into()]).unwrap();
+        assert!(only_added(&s));
+        std::fs::write(s.join(".rollback/kept.bin"), b"old").unwrap();
+        assert!(!only_added(&s), "a file is kept");
+        std::fs::remove_file(s.join(".rollback/kept.bin")).unwrap();
+        for text in [r#"{"replaced":["whisper/small.bin"],"added":[]}"#, r#"{"replaced":[]}"#, r#"{"added":[]}"#, r#"{"replaced":[]"#] {
+            std::fs::write(journal(&s), text).unwrap();
+            assert!(!only_added(&s), "{text}");
+        }
         std::fs::remove_dir_all(s).unwrap();
     }
 
