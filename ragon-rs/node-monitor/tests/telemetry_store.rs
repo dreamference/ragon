@@ -598,3 +598,403 @@ fn s_line_len(op: &Operation) -> u64 {
     let (s, e) = encode_batch(&[span, ev]);
     s.unwrap().len().max(e.unwrap().len()) as u64
 }
+
+#[cfg(target_os = "linux")]
+mod linux_sockets {
+    use super::*;
+    use ragon_log::telemetry::Producer;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::io;
+    use std::net::{TcpListener, UdpSocket};
+    use std::os::unix::net::UnixListener;
+    use std::process::ChildStdin;
+    use std::time::Duration;
+
+    const HOLD_SPEC_ENV: &str = "RAGON_TEST_SENDER_HOLD_SPEC";
+    const HOLD_DIR_ENV: &str = "RAGON_TEST_SENDER_HOLD_DIR";
+
+    #[derive(Debug)]
+    struct UnixEntry {
+        flags: u32,
+        sock_type: u32,
+        state: u32,
+        path: String,
+    }
+
+    pub(super) struct LiveSender {
+        pub(super) child: Child,
+        stdin: Option<ChildStdin>,
+    }
+
+    impl LiveSender {
+        fn stop(mut self) {
+            drop(self.stdin.take());
+            let status = self.child.wait().unwrap();
+            assert!(status.success(), "sender exited with {status}");
+        }
+    }
+
+    pub(super) fn maybe_run_held_sender() -> bool {
+        let Some(spec) = std::env::var_os(HOLD_SPEC_ENV) else {
+            return false;
+        };
+        let spec = spec.into_string().unwrap();
+        let dir = PathBuf::from(std::env::var_os(HOLD_DIR_ENV).unwrap());
+        let (component, extra) = match spec.split_once('+') {
+            Some((c, e)) => (c, Some(e)),
+            None => (spec.as_str(), None),
+        };
+        let op_name = match component {
+            "web" => "web.turn",
+            "launcher" => "cli.turn",
+            _ => panic!("unexpected test sender component {component}"),
+        };
+        let producer = Producer::start(true, component, &dir).unwrap();
+        let ctx = TraceContext::root().unwrap();
+        let op = Operation::registered(component, op_name).unwrap();
+        let now_ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        assert!(producer.emit(&Record::span(op, &ctx, None, now_ns, 5_000, Outcome::Ok)));
+        assert!(producer.flush(Duration::from_secs(5)));
+        assert!(producer.dropped().is_empty());
+
+        let _udp = (extra == Some("udp")).then(|| UdpSocket::bind("127.0.0.1:0").unwrap());
+        let _tcp = (extra == Some("tcp")).then(|| TcpListener::bind("127.0.0.1:0").unwrap());
+        let extra_unix_path = dir.parent().unwrap().join("deliberate-extra.sock");
+        let _unix = (extra == Some("unix")).then(|| {
+            let _ = fs::remove_file(&extra_unix_path);
+            UnixListener::bind(&extra_unix_path).unwrap()
+        });
+
+        println!("connected");
+        io::stdout().flush().unwrap();
+        let _ = io::copy(&mut io::stdin(), &mut io::sink());
+        drop(producer);
+        let _ = fs::remove_file(&extra_unix_path);
+        true
+    }
+
+    pub(super) fn spawn_rust_sender(dir: &Path, spec: &str) -> LiveSender {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "the_store_and_the_senders_open_only_local_sockets_and_a_second_socket_fails",
+                "--nocapture",
+            ])
+            .env(HOLD_SPEC_ENV, spec)
+            .env(HOLD_DIR_ENV, dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        wait_connected(&mut child);
+        let stdin = child.stdin.take();
+        LiveSender { child, stdin }
+    }
+
+    pub(super) fn maybe_spawn_python_sender(dir: &Path) -> Option<LiveSender> {
+        let py_mod = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../dreamference/config/telemetry_producer.py");
+        if !py_mod.is_file() {
+            return None;
+        }
+        let py_dir = py_mod.parent().unwrap();
+        let script = concat!(
+            "import sys\n",
+            "from pathlib import Path\n",
+            "sys.path.insert(0, sys.argv[1])\n",
+            "import telemetry_producer as tp\n",
+            "p = tp.TelemetryProducer('gate', Path(sys.argv[2]))\n",
+            "ctx = p.context()\n",
+            "assert p.span('gate.forward', (ctx, None), (1_800_000_000_000_000_000, 9_000), ('ok', None))\n",
+            "assert p.flush(5) and not p.dropped\n",
+            "sys.stdout.write('connected\\n')\n",
+            "sys.stdout.flush()\n",
+            "sys.stdin.read()\n",
+        );
+        let mut child = Command::new("python3")
+            .args(["-I", "-S", "-c", script])
+            .arg(py_dir)
+            .arg(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .ok()?;
+        wait_connected(&mut child);
+        let stdin = child.stdin.take();
+        Some(LiveSender { child, stdin })
+    }
+
+    fn wait_connected(child: &mut Child) {
+        let mut line = String::new();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        out.read_line(&mut line).unwrap();
+        if line.trim() != "connected" {
+            let mut err = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = stderr.read_to_string(&mut err);
+            }
+            panic!("sender did not report connected: stdout={line:?} stderr={err}");
+        }
+        // Keep stdout open by forgetting the Pipe reader? No: sender writes nothing more;
+        // dropping stdout is safe because sender only reads stdin now.
+    }
+
+    fn socket_inodes(pid: u32) -> Result<Vec<(String, u64)>, String> {
+        let fd_dir = format!("/proc/{pid}/fd");
+        let entries = fs::read_dir(&fd_dir).map_err(|e| format!("{fd_dir}: {e}"))?;
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(target) = fs::read_link(entry.path()) else {
+                continue;
+            };
+            let text = target.to_string_lossy();
+            if let Some(inode) = text
+                .strip_prefix("socket:[")
+                .and_then(|s| s.strip_suffix(']'))
+            {
+                let inode: u64 = inode
+                    .parse()
+                    .map_err(|e| format!("pid {pid} bad socket link {text}: {e}"))?;
+                let fd_name = entry.file_name().to_string_lossy().into_owned();
+                out.push((fd_name, inode));
+            }
+        }
+        if out.is_empty() {
+            return Err(format!("pid {pid} has no open sockets in {fd_dir}"));
+        }
+        Ok(out)
+    }
+
+    fn unix_table(pid: u32) -> Result<BTreeMap<u64, UnixEntry>, String> {
+        let path = format!("/proc/{pid}/net/unix");
+        let raw = fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+        let mut map = BTreeMap::new();
+        for line in raw.lines().skip(1) {
+            let mut parts = line.split_whitespace();
+            let (Some(_num), Some(_refc), Some(_proto), Some(flags), Some(kind), Some(st), Some(ino)) = (
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+            ) else {
+                continue;
+            };
+            let Ok(inode) = ino.parse::<u64>() else {
+                continue;
+            };
+            let bound = parts.collect::<Vec<_>>().join(" ");
+            map.insert(
+                inode,
+                UnixEntry {
+                    flags: u32::from_str_radix(flags, 16).unwrap_or(0),
+                    sock_type: u32::from_str_radix(kind, 16).unwrap_or(0),
+                    state: u32::from_str_radix(st, 16).unwrap_or(0),
+                    path: bound,
+                },
+            );
+        }
+        Ok(map)
+    }
+
+    fn ip_table(pid: u32) -> BTreeMap<u64, &'static str> {
+        let mut map = BTreeMap::new();
+        for proto in ["tcp", "tcp6", "udp", "udp6", "raw", "raw6"] {
+            let Ok(raw) = fs::read_to_string(format!("/proc/{pid}/net/{proto}")) else {
+                continue;
+            };
+            for line in raw.lines().skip(1) {
+                if let Some(ino) = line.split_whitespace().nth(9)
+                    && let Ok(inode) = ino.parse::<u64>()
+                    && inode != 0
+                {
+                    map.insert(inode, proto);
+                }
+            }
+        }
+        map
+    }
+
+    pub(super) fn audit_local_sockets(
+        dir: &Path,
+        store_pid: u32,
+        sender_pids: &[u32],
+    ) -> Result<(), String> {
+        let canonical = fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let allowed_paths: BTreeSet<String> = components()
+            .into_iter()
+            .map(|c| canonical.join(format!("{c}.sock")).to_string_lossy().into_owned())
+            .collect();
+
+        // 1. Audit every sender process: must hold strictly its single local AF_UNIX stream socket.
+        for &pid in sender_pids {
+            let fds = socket_inodes(pid)?;
+            let unix = unix_table(pid)?;
+            let ip = ip_table(pid);
+            for (fd, inode) in &fds {
+                if let Some(proto) = ip.get(inode) {
+                    return Err(format!(
+                        "sender pid {pid} fd {fd} opened non-local {proto} socket inode {inode}"
+                    ));
+                }
+                let Some(entry) = unix.get(inode) else {
+                    return Err(format!(
+                        "sender pid {pid} fd {fd} opened non-Unix socket inode {inode}"
+                    ));
+                };
+                if entry.sock_type != 1 || entry.state != 3 || !entry.path.is_empty() {
+                    return Err(format!(
+                        "sender pid {pid} fd {fd} unexpected Unix socket: {entry:?}"
+                    ));
+                }
+            }
+            if fds.len() != 1 {
+                return Err(format!(
+                    "sender pid {pid} expected 1 local socket, found {}: {fds:?}",
+                    fds.len()
+                ));
+            }
+        }
+
+        // 2. Audit the store process: only its 11 `<component>.sock` listeners, accepted peer
+        //    streams on those paths, and tokio's single internal AF_UNIX signal pair.
+        let store_fds = socket_inodes(store_pid)?;
+        let unix = unix_table(store_pid)?;
+        let ip = ip_table(store_pid);
+        let mut listening = BTreeSet::new();
+        let mut accepted = 0usize;
+        let mut unnamed = 0usize;
+
+        for (fd, inode) in &store_fds {
+            if let Some(proto) = ip.get(inode) {
+                return Err(format!(
+                    "store pid {store_pid} fd {fd} opened non-local {proto} socket inode {inode}"
+                ));
+            }
+            let Some(entry) = unix.get(inode) else {
+                return Err(format!(
+                    "store pid {store_pid} fd {fd} opened non-Unix socket inode {inode}"
+                ));
+            };
+            if entry.sock_type != 1 {
+                return Err(format!(
+                    "store pid {store_pid} fd {fd} non-stream Unix socket: {entry:?}"
+                ));
+            }
+            if entry.flags & 0x10000 != 0 {
+                if !allowed_paths.contains(&entry.path) {
+                    return Err(format!(
+                        "store pid {store_pid} fd {fd} unexpected listener path {:?}",
+                        entry.path
+                    ));
+                }
+                listening.insert(entry.path.clone());
+            } else if entry.state == 3 && !entry.path.is_empty() {
+                if !allowed_paths.contains(&entry.path) {
+                    return Err(format!(
+                        "store pid {store_pid} fd {fd} unexpected accepted path {:?}",
+                        entry.path
+                    ));
+                }
+                accepted += 1;
+            } else if entry.state == 3 && entry.path.is_empty() {
+                unnamed += 1;
+            } else {
+                return Err(format!(
+                    "store pid {store_pid} fd {fd} unexpected Unix socket state: {entry:?}"
+                ));
+            }
+        }
+
+        if listening != allowed_paths {
+            return Err(format!(
+                "store pid {store_pid} listeners {listening:?} != expected {allowed_paths:?}"
+            ));
+        }
+        if accepted < sender_pids.len() {
+            return Err(format!(
+                "store pid {store_pid} accepted {accepted} streams, expected at least {}",
+                sender_pids.len()
+            ));
+        }
+        if unnamed != 0 && unnamed != 2 {
+            return Err(format!(
+                "store pid {store_pid} unexpected unnamed Unix stream count {unnamed}"
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_all(senders: Vec<LiveSender>) {
+        for sender in senders {
+            sender.stop();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_store_and_the_senders_open_only_local_sockets_and_a_second_socket_fails() {
+    if linux_sockets::maybe_run_held_sender() {
+        return;
+    }
+
+    let (_home, dir) = home();
+    let mut store = start(&dir);
+    assert_eq!(store.line(), "ready");
+
+    let mut senders = vec![
+        linux_sockets::spawn_rust_sender(&dir, "web"),
+        linux_sockets::spawn_rust_sender(&dir, "launcher"),
+    ];
+    if let Some(py_sender) = linux_sockets::maybe_spawn_python_sender(&dir) {
+        senders.push(py_sender);
+    }
+
+    // Wait until every sender's OTLP span has reached the store over its Unix socket and been stored.
+    let mut stored_records = 0usize;
+    while stored_records < senders.len() {
+        let line = store.line();
+        stored_records += decode_line(line.as_bytes()).unwrap().len();
+    }
+
+    let sender_pids: Vec<u32> = senders.iter().map(|s| s.child.id()).collect();
+    assert_eq!(
+        linux_sockets::audit_local_sockets(&dir, store.child.id(), &sender_pids),
+        Ok(())
+    );
+
+    // Deliberate second sockets (UDP 127.0.0.1:0, TCP 127.0.0.1:0, and a second Unix listener)
+    // must each make the run-time socket check fail immediately.
+    for (spec, needle) in [
+        ("web+udp", "udp"),
+        ("web+tcp", "tcp"),
+        ("web+unix", "unexpected Unix socket"),
+    ] {
+        let bad = linux_sockets::spawn_rust_sender(&dir, spec);
+        let mut seen = 0usize;
+        while seen < 1 {
+            let line = store.line();
+            seen += decode_line(line.as_bytes()).unwrap().len();
+        }
+        let mut pids = sender_pids.clone();
+        pids.push(bad.child.id());
+        let err = linux_sockets::audit_local_sockets(&dir, store.child.id(), &pids)
+            .expect_err("deliberate second socket must fail the socket audit");
+        assert!(
+            err.contains(needle),
+            "expected {needle:?} in failure for {spec}, got: {err}"
+        );
+        linux_sockets::finish_all(vec![bad]);
+    }
+
+    linux_sockets::finish_all(senders);
+    assert_eq!(store.stop(), (Some(0), String::new()));
+}
