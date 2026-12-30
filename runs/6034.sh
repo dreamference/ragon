@@ -23,9 +23,12 @@ else
 fi
 
 cd "$fixture/src/codex-rs"
-cargo test -p ragon-browser -j "${RAGON_RUN_JOBS:-4}" \
-    --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" \
-    --lib downloads::tests::an_unfinished_sink_leaves_nothing_under_the_final_name -- --exact \
-    | tee "$fixture/test.log"
-grep -q '1 passed; 0 failed; 0 ignored' "$fixture/test.log"
+for name in an_unfinished_sink_leaves_nothing_under_the_final_name \
+    a_download_is_kept_where_rename_flags_are_refused \
+    a_download_is_kept_where_hard_links_are_refused_too; do
+    cargo test -p ragon-browser -j "${RAGON_RUN_JOBS:-4}" \
+        --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" \
+        --lib "downloads::tests::$name" -- --exact | tee "$fixture/test.log"
+    grep -q '1 passed; 0 failed; 0 ignored' "$fixture/test.log"
+done
 finish_run

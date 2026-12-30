@@ -12,7 +12,7 @@ use crate::config::{Access, BrowserConfig};
 use crate::origins::{ValidatedUrl, validate_navigation_url};
 use crate::policy::{CategoryPolicy, MutationPolicy};
 use rustix::fs::AtFlags;
-use rustix::fs::{Mode, OFlags, RenameFlags, fchmod, fstat, mkdirat, openat, renameat_with, unlinkat};
+use rustix::fs::{Mode, OFlags, RenameFlags, fchmod, fstat, linkat, mkdirat, openat, renameat_with, unlinkat};
 use rustix::io::Errno;
 use std::fs::File;
 use std::io::{self, Write};
@@ -440,16 +440,23 @@ impl DownloadSink {
 
     /// Flush to disk, then publish under the first available name.
     pub fn finish(self) -> io::Result<PathBuf> {
+        self.finish_with(
+            |dir, from, to| renameat_with(dir, from, dir, to, RenameFlags::NOREPLACE),
+            |dir, from, to| linkat(dir, from, dir, to, AtFlags::empty()),
+        )
+    }
+
+    /// [`Self::finish`] with the two ways of naming a file passed in, for the filesystems
+    /// that refuse them.
+    fn finish_with(
+        self,
+        rename_new: impl Fn(&OwnedFd, &str, &str) -> Result<(), Errno>,
+        _link: impl Fn(&OwnedFd, &str, &str) -> Result<(), Errno>,
+    ) -> io::Result<PathBuf> {
         self.file.sync_all()?;
         for attempt in 0..=MAX_COLLISIONS {
             let name = candidate(&self.name, attempt);
-            match renameat_with(
-                &self.dir,
-                self.stage.as_str(),
-                &self.dir,
-                name.as_str(),
-                RenameFlags::NOREPLACE,
-            ) {
+            match rename_new(&self.dir, &self.stage, &name) {
                 Ok(()) => return Ok(self.path.with_file_name(name)),
                 Err(Errno::EXIST) => continue,
                 Err(err) => return Err(err.into()),
@@ -637,6 +644,49 @@ mod tests {
         let saved = save_download(home.path(), "report.txt", b"complete").unwrap();
         assert_eq!(saved, final_path);
         assert_eq!(std::fs::read(saved).unwrap(), b"complete");
+    }
+
+    fn saved_where_names_are_refused(
+        rename_errno: Errno,
+        link_errno: Option<Errno>,
+    ) -> (tempfile::TempDir, io::Result<PathBuf>) {
+        let home = super::canonical_tempdir();
+        save_download(home.path(), "report.txt", b"kept").unwrap();
+        let mut sink = DownloadSink::create(home.path(), "report.txt").unwrap();
+        sink.write(b"complete").unwrap();
+        let saved = sink.finish_with(
+            |_, _, _| Err(rename_errno),
+            |dir, from, to| match link_errno {
+                Some(errno) => Err(errno),
+                None => linkat(dir, from, dir, to, AtFlags::empty()),
+            },
+        );
+        (home, saved)
+    }
+
+    fn assert_published_beside(home: &Path, saved: io::Result<PathBuf>) {
+        let folder = home.join("Downloads/Ragon");
+        let saved = saved.expect("the finished download is kept");
+        assert_eq!(saved, folder.join("report (1).txt"));
+        assert_eq!(std::fs::read(&saved).unwrap(), b"complete");
+        assert_eq!(std::fs::read(folder.join("report.txt")).unwrap(), b"kept");
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 2, "no staging file is left");
+    }
+
+    #[test]
+    fn a_download_is_kept_where_rename_flags_are_refused() {
+        for errno in [Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS] {
+            let (home, saved) = saved_where_names_are_refused(errno, None);
+            assert_published_beside(home.path(), saved);
+        }
+    }
+
+    #[test]
+    fn a_download_is_kept_where_hard_links_are_refused_too() {
+        for errno in [Errno::PERM, Errno::NOTSUP] {
+            let (home, saved) = saved_where_names_are_refused(Errno::INVAL, Some(errno));
+            assert_published_beside(home.path(), saved);
+        }
     }
 
     #[test]
