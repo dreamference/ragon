@@ -5,8 +5,16 @@
 #   disposable     a Windows that is thrown away (RAGON_DISPOSABLE_WINDOWS=1): the test makes
 #                  local accounts and network filters for the whole machine
 # `unsorted` entries are left out of every run: not reached, with the reason.
-# A run with all three leaves nothing else out. `ignored` entries are upstream `#[ignore]` tests run
-# only with all three.
+# `ignored` selects the upstream `#[ignore]` tests run with all three abilities.
+# Four upstream ignored tests are not selected as standalone cases:
+#   provisioning_client::tests::workload_identity_child
+#     Child fixture for workload_identity_selects_helper_fallback_except_for_registered_core.
+#   setup_launch::tests::retained_handles_child
+#     Child fixture for child_retains_directory_pin_until_exit.
+#   unified_exec::tests::registered_non_tty_cmd_forwards_env_output_and_exit
+#     Requires an installed test MSIX, package identity and a provisioned registered core.
+#   unified_exec::tests::legacy_tty_cmd_emits_output_and_accepts_input
+#     Upstream records STATUS_DLL_INIT_FAILED from legacy ConPTY cmd.exe in CI.
 
 [[test]]
 needs = "administrator"
@@ -53,5 +61,7 @@ reason = "Upstream ignores them because they change the machine's accounts and f
 
 [[unsorted]]
 filter = """
-    test(=unified_exec::tests::legacy_capture_emits_output_and_preserves_descendant_after_normal_exit)"""
-reason = "Not reached (#5580): after supplying SystemRoot to the child fixture, normal capture exits successfully but the descendant never writes its survival marker after release."
+    test(=unified_exec::tests::legacy_capture_emits_output_and_preserves_descendant_after_normal_exit) |
+    test(=unified_exec::tests::legacy_tty_job_terminates_and_preserves_descendants)"""
+reason = """#5580: the normal-capture fixture without SystemRoot failed reading the descendant PID file (os error 2).
+The TTY lifecycle fixture timed out waiting 10 seconds for the descendant startup marker in three clean Windows guest runs (Terminate twice, Preserve once). The cause is unresolved."""

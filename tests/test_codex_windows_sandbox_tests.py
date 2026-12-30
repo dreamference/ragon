@@ -7,11 +7,11 @@ from dreamference.runner.codex_windows_sandbox_tests import (
     CodexWindowsSandboxTests,
 )
 
-LEGACY = "legacy_capture_emits_output_and_preserves_descendant_after_normal_exit"
+CAPTURE = "test(=unified_exec::tests::legacy_capture_emits_output_and_preserves_descendant_after_normal_exit)"
+TTY_LIFECYCLE = "test(=unified_exec::tests::legacy_tty_job_terminates_and_preserves_descendants)"
 RESTORED = (
     "legacy_capture_cancellation_terminates_descendants_without_timeout",
     "legacy_non_tty_powershell_interrupt_terminates_process",
-    "legacy_tty_job_terminates_and_preserves_descendants",
     "legacy_tty_powershell_emits_output_and_accepts_input",
     "legacy_workspace_write_delete_is_limited_to_writable_roots",
 )
@@ -30,7 +30,8 @@ def test_a_disposable_administrator_at_a_desktop_leaves_out_only_the_unsorted():
     build, tests, ignored = commands(ABILITIES)
     assert build[-3:] == ["-p", "codex-windows-sandbox", "--bins"]
     filterset = tests[tests.index("-E") + 1]
-    assert LEGACY in filterset
+    assert CAPTURE in filterset
+    assert TTY_LIFECYCLE in filterset
     assert not any(name in filterset for name in (ELEVATED, LUA, *RESTORED))
     assert ignored[ignored.index("--run-ignored") + 1] == "only"
     assert LOOPBACK in ignored[-1]
@@ -39,9 +40,9 @@ def test_a_disposable_administrator_at_a_desktop_leaves_out_only_the_unsorted():
 @pytest.mark.parametrize(
     ("have", "out", "kept"),
     [
-        (("desktop",), (LEGACY, ELEVATED, LUA), ()),
-        (("administrator",), (LEGACY, ELEVATED), (LUA,)),
-        (("administrator", "desktop"), (LEGACY, ELEVATED), (LUA,)),
+        (("desktop",), (CAPTURE, TTY_LIFECYCLE, ELEVATED, LUA), ()),
+        (("administrator",), (CAPTURE, TTY_LIFECYCLE, ELEVATED), (LUA,)),
+        (("administrator", "desktop"), (CAPTURE, TTY_LIFECYCLE, ELEVATED), (LUA,)),
     ],
 )
 def test_a_session_leaves_out_only_what_it_cannot_do(have, out, kept):

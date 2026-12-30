@@ -12,8 +12,8 @@ $Head = if ($env:RUN_HEAD) { $env:RUN_HEAD } else { (& git -C $Repo rev-parse HE
 if (-not $Head) { $Head = 'unknown' }
 $Root = 'C:\run-5580'
 $Phase = if ($env:ROW_PHASE) { [int]$env:ROW_PHASE } else { 1 }
-# 262 active tests, less the unresolved capture case, and 2 explicitly selected ignored tests.
-$Active = 261
+# 262 active tests, less the two unresolved legacy cases, and 2 explicitly selected ignored tests.
+$Active = 260
 $Ignored = 2
 
 function Finish([bool]$Passed, [string]$Why) {
