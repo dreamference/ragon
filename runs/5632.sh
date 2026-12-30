@@ -1,23 +1,31 @@
 #!/usr/bin/env bash
-# est_minutes=1
-# needs=none
-set -u
-cd "$(dirname "$0")/.." || exit 1
-head=$(git rev-parse HEAD)
-platform=$(uname -s | tr '[:upper:]' '[:lower:]')
-result=FAIL
-status=1
-test_name=tests::model_timeout_names_supported_status_command
-if [[ -n "${RAGON_LAUNCHER_TEST_BIN:-}" && -x "$RAGON_LAUNCHER_TEST_BIN" ]] &&
-    "$RAGON_LAUNCHER_TEST_BIN" --list --exact "$test_name" | grep -Fx "$test_name: test" &&
-    "$RAGON_LAUNCHER_TEST_BIN" --exact "$test_name" &&
-    { [[ "$platform" != linux ]] || "${PYTHON:-.venv/bin/python}" -c '
+# est_minutes=35 needs=none platform=linux,spark,mac scope=shared kit=none tools=git,cargo,python3.11
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 5632 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+if [[ $RUN_PLATFORM == linux || $RUN_PLATFORM == spark ]]; then
+    prepare_run_python || exit 1
+    PYTHONPATH="$RUN_REPO" "$RUN_PYTHON" -c '
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 parser = DreamferenceCLIController.build_parser()
 assert parser.parse_args(["status"]).command == "status"
-'; }; then
-    result=PASS
-    status=0
+assert parser.parse_args(["server", "start"]).command == "server"
+try:
+    parser.parse_args(["server", "status"])
+except SystemExit:
+    pass
+else:
+    raise AssertionError("server status unexpectedly parsed")
+'
 fi
-printf 'RUN-RESULT issue=5632 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
-exit "$status"
+export_codex || exit 1
+cmp "$RUN_REPO/ragon-rs/src/lib.rs" "$fixture/src/codex-rs/ragon/src/lib.rs"
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" HOME="$fixture/home" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
+mkdir "$HOME"
+cd "$fixture/src/codex-rs"
+for name in tests::the_advice_names_status_and_start tests::model_timeout_names_supported_status_command; do
+    log="$RUN_EVIDENCE/${name##*::}.log"
+    cargo test --release -p ragon-launcher --lib "$name" -- --exact 2>&1 | tee "$log"
+    expect_cargo_pass "$log" "$name"
+done
+finish_run

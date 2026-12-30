@@ -4577,8 +4577,12 @@ args = ["apps", "serve", "gmail"]
     #[test]
     fn the_advice_names_status_and_start() {
         let text = server_down_advice("http://h:8000", Duration::from_secs(600));
-        let start = if cfg!(any(windows, target_os = "macos")) { "ragon server start" } else { "ragon-admin server start" };
-        assert!(text.contains(start));
+        let (status, start) = if cfg!(any(windows, target_os = "macos")) {
+            ("ragon server status", "ragon server start")
+        } else {
+            ("ragon-admin status", "ragon-admin server start")
+        };
+        assert!(text.contains(status) && text.contains(start));
         assert!(text.contains("600 seconds") && text.contains("http://h:8000"));
         assert!(progress_line("h", Duration::from_secs(20), Duration::from_secs(600), &anyhow::anyhow!("offline")).contains("20s of up to 600s"));
     }
