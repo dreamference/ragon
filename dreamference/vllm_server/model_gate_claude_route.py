@@ -758,7 +758,7 @@ class ModelGateClaudeRoute:
         """
         nodes = self.gate.nodes
         if nodes is not None and not call.adapted and not self.gate.is_of_run(call.peer):
-            asked = nodes.asked_by_gate(wire, (call.subject, call.peer))
+            asked = nodes.asked_by_gate(wire, (call.subject, call.peer), call.headers)
             if asked is not None:
                 async with nodes.opened(asked, tap) as answer:
                     yield answer
