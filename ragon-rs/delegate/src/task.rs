@@ -279,10 +279,14 @@ fn validate(req: &TaskRequest) -> Result<Checked, String> {
 }
 
 /// The prompt `ragon exec` receives: the spec and the rules the server will check anyway.
-pub fn build_prompt(req: &TaskRequest, allowed: &[Place], accept: &RunTestRequest) -> String {
+fn build_prompt(req: &TaskRequest, allowed: &[Place], accept: &RunTestRequest, test: &TestCommand) -> String {
     let steps: Vec<String> = req.steps.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, s.trim())).collect();
     let mut cmd = match accept.runner.as_str() {
-        "pytest" => format!("python -m pytest {} -q -x", accept.target),
+        "pytest" => {
+            let (prefix, escaped_quote) = if cfg!(windows) { ("& ", "''") } else { ("", "'\\''") };
+            let python = test.argv[0].replace('\'', escaped_quote);
+            format!("{prefix}'{python}' -m pytest '{}' -q -x", accept.target)
+        }
         "cargo" => format!("cargo test {}", accept.target),
         _ => format!("npm test -- {}", accept.target),
     };
@@ -958,9 +962,10 @@ pub fn execute(
         Err(e) => return refuse(format!("no copy of the worktree could be made: {e}")),
     };
     let accept_a = accept_in(&accept, &wt, &model_copy.path);
-    if let Err(e) = test_command(&accept_a) {
-        return refuse(format!("in a copy of the tracked files: {e}"));
-    }
+    let test_a = match test_command(&accept_a) {
+        Ok(test) => test,
+        Err(e) => return refuse(format!("in a copy of the tracked files: {e}")),
+    };
     // The acceptance test and the gates run the model's code: only inside the sandbox. Checked
     // before the model spends its time.
     if let Err(e) = sandbox_check(runner, &env.ragon_bin, &model_copy.path) {
@@ -1032,7 +1037,7 @@ pub fn execute(
             *step = elsewhere(step, name, &copy_str);
         }
     }
-    let prompt = build_prompt(&told, &allowed, &accept_a);
+    let prompt = build_prompt(&told, &allowed, &accept_a, &test_a);
     let argv = vec![
         env.ragon_bin.clone(),
         "exec".into(),
@@ -2400,7 +2405,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5577: pytest instructions ignore the selected interpreter"]
     fn pytest_prompt_uses_the_acceptance_interpreter() {
         let (world, _, _) = repository("pytest prompt", &[], |main| {
             put(main, ".venv/bin/python", "");
@@ -2420,7 +2424,7 @@ pub(crate) mod tests {
         assert!(python.contains("pytest prompt"), "{python}");
         let prefix = if cfg!(windows) { "& " } else { "" };
         let wanted = format!("{prefix}'{python}' -m pytest '{}' -q -x", accept.target);
-        let prompt = build_prompt(&req, &[], &accept);
+        let prompt = build_prompt(&req, &[], &accept, &test);
         assert!(prompt.contains(&wanted), "{prompt}");
     }
 
