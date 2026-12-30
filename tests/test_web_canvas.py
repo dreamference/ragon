@@ -2,7 +2,13 @@
 
 import http.client
 import json
+import socket
+import subprocess
+import sys
 import threading
+import time
+
+import pytest
 
 from dreamference import web_canvas
 from dreamference.web_canvas import CanvasHandler
@@ -77,3 +83,89 @@ def test_the_server_binds_loopback_and_runs_in_a_thread(monkeypatch, capsys):
     thread.join(timeout=5)
     assert bound[0] == (("127.0.0.1", 8123), CanvasHandler) and bound[1] == "served"
     assert "http://localhost:8123" in capsys.readouterr().out
+
+
+def _wait_for_canvas(process, port):
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            return
+        except ConnectionRefusedError:
+            if process.poll() is not None:
+                pytest.fail(f"Canvas exited during startup: {process.communicate()[0]}")
+            if time.monotonic() >= deadline:
+                pytest.fail("Canvas did not start")
+            time.sleep(0.05)
+
+
+@pytest.fixture
+def canvas_command(tmp_path):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    command = """
+import _thread
+import sys
+import threading
+from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+def interrupt():
+    if sys.stdin.readline():
+        _thread.interrupt_main()
+
+threading.Thread(target=interrupt, daemon=True).start()
+DreamferenceCLIController.run_cli(sys.argv[1:])
+"""
+    with subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            command,
+            "--config",
+            str(tmp_path / "ragon.toml"),
+            "web",
+            "--port",
+            str(port),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    ) as process:
+        try:
+            _wait_for_canvas(process, port)
+            yield process, port
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.communicate()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=subprocess.TimeoutExpired,
+    reason="bug #6316: Ctrl-C leaves the Canvas server running",
+)
+def test_the_web_command_ends_on_interrupt(canvas_command):
+    process, _ = canvas_command
+    output, _ = process.communicate(input="interrupt\n", timeout=4)
+    assert process.returncode == 0, output
+    assert "Stopping Web Canvas UI" in output
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=TimeoutError,
+    reason="bug #6316: one idle connection blocks the Canvas server",
+)
+def test_the_web_command_answers_while_a_connection_is_idle(canvas_command):
+    _, port = canvas_command
+    with socket.create_connection(("127.0.0.1", port), timeout=1) as idle:
+        idle.sendall(b"GET / HTTP/1.1\r\n")
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        try:
+            connection.request("GET", "/")
+            assert connection.getresponse().status == 200
+        finally:
+            connection.close()
