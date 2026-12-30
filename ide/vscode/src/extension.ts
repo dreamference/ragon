@@ -6,10 +6,11 @@ import * as vscode from "vscode";
 import type { Run } from "../../../desktop/electron/src/account";
 import { codexHome } from "../../../desktop/electron/src/bridge";
 import { listNodes } from "../../../desktop/electron/src/nodes";
-import type { RestartPolicy } from "../../../desktop/shared/server";
+import { restartDelay, type RestartPolicy } from "../../../desktop/shared/server";
 import { AUTH_FILE, AccountGate, isAccountMessage, watchFolder, type Watch } from "./account";
 import {
   AppServer,
+  DEFAULT_RESTART,
   findRagon,
   notInstalled,
   readAirgapped,
@@ -196,6 +197,23 @@ function attachSurface(
     diffs.approvals = approvals;
     documents?.sessions.add(diffs);
   }
+  const restartPolicy = options.restart === undefined ? DEFAULT_RESTART : options.restart;
+  let restartTimer: ReturnType<typeof setTimeout> | null = null;
+  let restartAttempts = 0;
+  let startedAt: number | null = null;
+
+  function cancelRestart(): void {
+    if (restartTimer !== null) clearTimeout(restartTimer);
+    restartTimer = null;
+  }
+
+  function stopServer(): void {
+    cancelRestart();
+    startedAt = null;
+    restartAttempts = 0;
+    server.stop();
+  }
+
   const server = new AppServer(
     {
       message: (payload) => {
@@ -217,12 +235,21 @@ function attachSurface(
         diffs?.reset();
         approvals.reset();
         post({ channel: "work://exit", payload: code });
+        if (startedAt === null || !restartPolicy) return;
+        if (Date.now() - startedAt >= (restartPolicy.stableMs ?? 30_000)) restartAttempts = 0;
+        startedAt = null;
+        if (restartAttempts >= restartPolicy.max) return;
+        // Let the panel reconnect through work/start, which finds and checks the executable again.
+        restartTimer = setTimeout(() => {
+          restartTimer = null;
+          post({ channel: "work://restart", payload: null });
+        }, restartDelay(restartPolicy, ++restartAttempts));
       },
     },
     {
       env,
       cwd: cwd ?? undefined,
-      restart: options.restart,
+      restart: null,
       filter,
       spawn: options.spawnServer,
       composePrompt: options.composePrompt,
@@ -238,7 +265,7 @@ function attachSurface(
       locale,
       run: options.run,
       env,
-      stopServer: () => server.stop(),
+      stopServer,
       refresh: () => post({ channel: ACCOUNT_UPDATED_FRAME.channel, payload: { method: "account/updated", params: {} } }),
       restart: () => post({ channel: "work://restart", payload: null }),
     },
@@ -322,6 +349,7 @@ function attachSurface(
       server.stop();
       throw new Error("the panel is closed");
     }
+    if (started.started) startedAt = Date.now();
     ensureAuthWatch();
     return started;
   }
@@ -348,6 +376,7 @@ function attachSurface(
       switch (message.type) {
         case "work/start": {
           if (disposed) throw new Error("the panel is closed");
+          cancelRestart();
           const setting = executableSetting();
           const found = locateRagon({ setting, env, platform });
           if (!found) throw new Error(notInstalled(setting, platform, locale()).message);
@@ -363,7 +392,7 @@ function attachSurface(
         case "work/stop":
           if (starting) starting.cancelled = true;
           starting = null;
-          server.stop();
+          stopServer();
           return null;
         case "work/target":
           ensureAuthWatch();
@@ -461,7 +490,7 @@ function attachSurface(
       }
       approvals.reset();
       waitingSessions.delete(approvals);
-      server.stop();
+      stopServer();
       messageSub?.dispose();
       disposeSub?.dispose();
     },

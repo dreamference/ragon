@@ -3228,8 +3228,7 @@ describe("IE-5: [features] ide_version_check gates work/start", () => {
     expect(harness.children).toHaveLength(1);
   });
 
-  // bug #5905
-  test.fails("server_exit_reconnects_through_compatibility_check", async () => {
+  test("server_exit_reconnects_through_compatibility_check", async () => {
     const harness = gated(ON, async () => ({ level: "ok", message: null }));
     activate(context, { ...harness.options, restart: { max: 2, delayMs: 1 } });
     const view = openSidebarView();
