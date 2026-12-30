@@ -97,7 +97,7 @@ fn add(env: &Env, root: &Path, spec: &str) -> Result<String, Failure> {
     let extra = root.join("extra");
     let _lock = SetupLock::take(&env.codex_home)?;
     fs::create_dir_all(&extra).map_err(|error| error.to_string())?;
-    if spec.to_ascii_lowercase().ends_with(".whl") {
+    if wheel_stem(spec).is_some() {
         let path = PathBuf::from(spec);
         if !path.is_file() {
             return Err(Failure::Usage(format!("{spec} is not a file")));
@@ -284,17 +284,19 @@ fn header(text: &str, key: &str) -> Option<String> {
         .find_map(|line| line.strip_prefix(key)?.strip_prefix(':').map(|value| value.trim().to_string()))
 }
 
+fn wheel_stem(name: &str) -> Option<&str> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    extension.eq_ignore_ascii_case("whl").then_some(stem)
+}
+
 /// Verifies and installs one wheel into `extra`; returns what to tell the user.
 pub fn install_wheel(wheel: &Path, extra: &Path, expected_name: Option<&str>) -> Result<String, String> {
     install_wheel_limited(wheel, extra, expected_name, WHEEL_LIMITS)
 }
 
 fn install_wheel_limited(wheel: &Path, extra: &Path, expected_name: Option<&str>, limits: WheelLimits) -> Result<String, String> {
-    let stem = wheel
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .and_then(|name| name.strip_suffix(".whl").map(str::to_string))
-        .ok_or("that is not a wheel file name")?;
+    let name = wheel.file_name().ok_or("that is not a wheel file name")?.to_string_lossy();
+    let stem = wheel_stem(&name).ok_or("that is not a wheel file name")?;
     let parts: Vec<&str> = stem.split('-').collect();
     if !(parts.len() == 5 || parts.len() == 6) {
         return Err(format!("{stem}.whl is not a wheel file name (name-version-python-abi-platform.whl)"));
@@ -316,8 +318,20 @@ fn install_wheel_limited(wheel: &Path, extra: &Path, expected_name: Option<&str>
     if archive.len() > MAX_FILES {
         return Err("the wheel has too many files".to_string());
     }
-    let dist_info = format!("{dist}-{version}.dist-info");
-    let data_prefix = format!("{dist}-{version}.data/");
+    let distribution = normalize(dist);
+    let matching_roots: BTreeSet<&str> = archive.file_names().filter_map(|path| {
+        let (root, _) = path.split_once('/')?;
+        let base = root.strip_suffix(".dist-info")?;
+        let (candidate, candidate_version) = base.rsplit_once('-')?;
+        (candidate_version.eq_ignore_ascii_case(version) && normalize(candidate) == distribution).then_some(base)
+    }).collect();
+    let metadata_base = match matching_roots.iter().copied().collect::<Vec<_>>().as_slice() {
+        [base] => *base,
+        [] => return Err(format!("the wheel has no {dist}-{version}.dist-info/WHEEL")),
+        _ => return Err("the wheel has more than one matching metadata directory".to_string()),
+    };
+    let dist_info = format!("{metadata_base}.dist-info");
+    let data_prefix = format!("{metadata_base}.data/");
     let read_text = |archive: &mut zip::ZipArchive<fs::File>, name: &str| -> Result<String, String> {
         let mut file = archive.by_name(name).map_err(|_| format!("the wheel has no {name}"))?;
         let mut text = String::new();
@@ -776,7 +790,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5838: the local wheel parser rejects compatible filename casing"]
     fn local_wheel_filename_and_metadata_casing_are_consistent() {
         let (home, desk) = setup_home();
         let dir = tempfile::tempdir().unwrap();
