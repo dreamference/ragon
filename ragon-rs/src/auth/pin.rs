@@ -646,8 +646,10 @@ const TRUST_STORE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// [`TRUST_STORE_WAIT`] for the answer and goes on; one given later still counts.
 pub fn import_into_trust_store(pem: &str, node_id: &str) {
     // On Windows and macOS the store is the account's own wherever HOME points: a test's
-    // certificate does not belong in it.
-    if cfg!(test) && !cfg!(target_os = "linux") {
+    // certificate does not belong in it. Integration tests link the ordinary library; on macOS one
+    // of them checks the command itself with a stand-in.
+    let integration_test = cfg!(windows) && std::env::var_os("RAGON_TEST_CASE_FILE").is_some();
+    if (cfg!(test) && !cfg!(target_os = "linux")) || integration_test {
         return;
     }
     let (pem, id, node) = (pem.to_string(), node_id.to_string(), node_id.to_string());
