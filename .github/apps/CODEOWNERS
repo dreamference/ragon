@@ -2519,3 +2519,4 @@
 /desktop/ui/src/admin/pages/nodes/move/moveTwice.test.tsx  @dreamference/desktop
 /runs/6092.sh                                    @dreamference/desktop
 /runs/6054.sh                                    @dreamference/agent
+/runs/6055.sh                                    @dreamference/agent

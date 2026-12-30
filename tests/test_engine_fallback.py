@@ -75,8 +75,10 @@ def test_a_default_engine_that_cannot_start_is_replaced_by_sglang_with_one_warni
     assert _start([]) == 0
     assert harness.engines[1] == ENGINE_SGLANG
     assert harness.engines[0] in (None, ENGINE_RAGON)
-    # The failed engine's container is gone before SGLang starts.
-    assert harness.events.index("remove") < harness.events.index(f"start:{ENGINE_SGLANG}")
+    if failure == "pull":
+        assert "stop" not in harness.events and "remove" not in harness.events
+    else:
+        assert harness.events.index("remove") < harness.events.index(f"start:{ENGINE_SGLANG}")
     out = capsys.readouterr().out
     warnings = [line for line in out.splitlines() if "serving with SGLang instead" in line]
     assert len(warnings) == 1 and warnings[0].startswith("⚠️")
@@ -84,7 +86,6 @@ def test_a_default_engine_that_cannot_start_is_replaced_by_sglang_with_one_warni
     assert "server_engine" in warnings[0]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6055: fallback cleans up before it owns the port")
 def test_failed_image_preflights_preserve_the_old_server(monkeypatch):
     harness = _Harness(monkeypatch, "pull")
     serving = {"engine": True, "gate": True}

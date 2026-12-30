@@ -854,10 +854,12 @@ class DreamferenceCLIController:
         return str(error)
 
     @classmethod
-    def _fall_back_to_sglang(cls, vllm_mgr, args, reason: str, raw_argv: list[str]) -> None:
+    def _fall_back_to_sglang(
+        cls, vllm_mgr, args, reason: str, raw_argv: list[str], *, launched: bool
+    ) -> None:
         """Clears a failed ragon-serve start, says so, and runs `server start --engine sglang`.
 
-        The container (and the gate in front of it) is stopped and removed first. The second start is
+        If the first launch ran, its container and gate are cleaned up first. The second start is
         an explicit choice, so it never falls back again, and it runs `check_host_safety()` and the
         PSI watchdog as any start does.
 
@@ -866,11 +868,13 @@ class DreamferenceCLIController:
             args: The parsed `server start` arguments (the port).
             reason (str): Why the engine did not start; its first line is shown.
             raw_argv (list[str]): The command line `server start` was given.
+            launched: Whether the failing attempt reached engine launch.
         """
         # A setup that stopped the engine is no failure of that engine, so nothing takes its place.
         cls._refuse_on_an_advisor_machine()
-        vllm_mgr.stop_server(port=args.port)
-        vllm_mgr.remove_server(port=args.port)
+        if launched:
+            vllm_mgr.stop_server(port=args.port)
+            vllm_mgr.remove_server(port=args.port)
         first_line = (reason.strip().splitlines() or ["no reason given"])[0][:200]
         print(
             f"⚠️  ragon-serve could not start ({first_line}); serving with SGLang instead. "
@@ -5782,6 +5786,7 @@ class DreamferenceCLIController:
             args.model, engine, bool(args.engine or config.server_engine)
         )
         fallback_reason = None
+        launched = False
         vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
         from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.node import NodeAdvertiser
@@ -5794,6 +5799,7 @@ class DreamferenceCLIController:
             # Again: a setup may have begun since, and stops nothing that this start brings up later.
             cls._refuse_on_an_advisor_machine()
             cls._launch_model_server(vllm_mgr, args, config, engine)
+            launched = True
             # Health checks belong to the new engine once it has replaced the old one.
             monitor.start()
             cls._wait_for_model_server(monitor, vllm_mgr)
@@ -5839,7 +5845,7 @@ class DreamferenceCLIController:
             if not monitor.server_ready:
                 NodeAdvertiser.on_server_stopped()
         if fallback_reason:
-            cls._fall_back_to_sglang(vllm_mgr, args, fallback_reason, raw_argv)
+            cls._fall_back_to_sglang(vllm_mgr, args, fallback_reason, raw_argv, launched=launched)
         elif diffusion_mgr is not None and monitor.server_ready:
             # Out here, a Ctrl-C ends the download and not the server.
             diffusion_mgr.fetch_missing_image()
