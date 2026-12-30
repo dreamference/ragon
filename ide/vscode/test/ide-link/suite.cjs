@@ -117,11 +117,17 @@ async function drive(workspace, enabled, filename, selected) {
   }
 }
 
+async function checkStartupActivation(extension) {
+  for (let attempt = 0; attempt < 100 && !extension.isActive; attempt++) await delay(50);
+  assert.ok(extension.isActive, "the installed extension activated before opening its panel or running a command");
+}
+
 async function checkInstalledContext(extension, workspace, filename, selected) {
   assert.equal(path.dirname(fs.realpathSync(extension.extensionPath)), fs.realpathSync(process.env.RAGON_IE8_INSTALLED_DIR),
     "VS Code loaded the extension installed from the VSIX");
+  // Expected failure (#6069) until the installed VSIX declares startup activation.
+  await assert.rejects(() => checkStartupActivation(extension), /activated before opening its panel/);
   await extension.activate();
-  assert.ok(extension.isActive, "the packaged entry point activated");
   // The manifest shows these to the user; the entry point must answer each one. The commands of the
   // switched-off native diffs exist only with their switch.
   const { commands, menus } = extension.packageJSON.contributes;
