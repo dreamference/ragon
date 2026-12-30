@@ -197,23 +197,32 @@ fn read_json_file(path: &Path) -> Option<Value> {
 }
 
 pub(super) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_write_with(path, |file| file.write_all(bytes))
+}
+
+pub(super) fn atomic_write_with(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension(format!("tmp.{}.{}", std::process::id(), rand::random::<u32>()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
     {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    std::fs::rename(&tmp, path)
+    let mut file = options.open(&tmp)?;
+    let result = write(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
 }
 
 pub(super) fn atomic_write_json(path: &Path, value: &Value) -> std::io::Result<()> {
@@ -1893,10 +1902,13 @@ fn action_audit(home: &Path, action: &str, inputs: &Value) -> Value {
     let res_filter = inputs.get("result").and_then(Value::as_str).unwrap_or("any");
 
     let audit_path = state_dir(home).join("admin-audit.jsonl");
-    let raw = std::fs::read(audit_path).unwrap_or_default();
+    let lines = super::audit::audit_files(&audit_path).into_iter()
+        .filter_map(|path| std::fs::File::open(path).ok())
+        .flat_map(|file| std::io::BufReader::new(file).split(b'\n'));
     let mut items = Vec::new();
-    for (idx, line) in raw.split(|byte| *byte == b'\n').enumerate() {
-        let Ok(line) = std::str::from_utf8(line) else {
+    for (idx, line) in lines.enumerate() {
+        let Ok(line) = line else { continue };
+        let Ok(line) = std::str::from_utf8(&line) else {
             continue;
         };
         let Ok(row) = serde_json::from_str::<Value>(line) else {
@@ -3920,7 +3932,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6231"]
     fn audit_retention_prunes_expired_rows_and_preserves_rotated_search() {
         use super::super::audit::{AuditFile, AuditSink};
         use time::format_description::well_known::Rfc3339;

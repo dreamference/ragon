@@ -414,12 +414,9 @@ class AdminAudit:
         self._pruned_at = now
         cutoff = now - timedelta(days=self.keep_days)
         dropped = 0
-        for path in self.files():
-            if path == self.path:
-                with self._locked(open_file=os.name != WINDOWS_OS):
-                    dropped += self._prune_file(path, cutoff, now, remove=False)
-            else:
-                dropped += self._prune_file(path, cutoff, now, remove=True)
+        with self._locked(open_file=os.name != WINDOWS_OS):
+            for path in self.files():
+                dropped += self._prune_file(path, cutoff, now, remove=path != self.path)
         return dropped
 
     def _prune_file(self, path: Path, cutoff: datetime, now: datetime, remove: bool) -> int:
