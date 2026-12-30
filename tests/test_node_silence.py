@@ -296,9 +296,6 @@ class QueuedNode(Node):
             await asyncio.gather(copying, return_exceptions=True)
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #5775: confirmed queue wait trips node silence"
-)
 def test_confirmed_door_queue_does_not_trigger_silence(tmp_path):
     node = QueuedNode(answer=True)
     code, text, _ = _exec(tmp_path, node, idle=6, network=300, deadline=25)
