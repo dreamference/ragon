@@ -579,7 +579,7 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
   3. `dreamference/advisor/ssh_link_probe.py:51-56` counts the login as transfer, so a 1 Gbit/s link measures below the limit of 300 Mbit/s.
   4. `ragon node pair` sets `BatchMode` and `ConnectTimeout` (`dreamference/node/node_pairing.py:363-371`) and still has no limit for the whole command.
   5. `install.ps1:1639-1705` removes the service, its firewall rule and its folder only when the service is still registered and starts Ragon's program. After a half-made setup the pair's records, locks, known hosts, folder rights and service profile stay (#5402). A reinstall over kept data fails when the node was never healthy (#5004).
-  6. `.github/release-engine-windows.json` at this head names an engine without `ragon-advisor-packed.exe`; the release line has a later engine, still without #4914 and #5313.
+  6. `.github/release-engine-windows.json` named an engine without `ragon-advisor-packed.exe`. Met since engine `56c8d07c`: the file names the program, from an engine with #4914 and #5313.
 
 ### 16.2 What is built
 
@@ -625,7 +625,7 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
 
 - Plan, storage form, packer, download, pins and admission: `dreamference/advisor/windows_pair_{plan,storage,packer,source,pins,box}.py`. The stage service: `ragon-rs/supervisor/src/advisor_stage.rs`.
 - On 2026-12-29 the two PCs loaded one half each and answered over the encrypted link, from branches that have not landed (#4914, #5313). The programs were not an installed package. This shows that the engine works, not the product.
-- **Half-parity pre-screen:** #205 owns the pinned projection and dense KDA/mHC prefill/decode contract, including bounded uploads and no resident 16-bit expansion. The pinned engine `242c6dde6bea2b5109533d5bc8df8a0d813cb55c` supplies the half-check runner and its reference procedure in `docs/advisor-packed-windows.md`. A passing native #205 receipt for the pinned pack and build is still owed by #205. `runs/4914.ps1 -Step half` does not exist in that engine revision.
+- **Half-parity pre-screen:** #205 owns the pinned projection and dense KDA/mHC prefill/decode contract, including bounded uploads and no resident 16-bit expansion. The pinned engine `56c8d07cd8a24f55fe6be603b587198612ec76ac` supplies the half-check runner and its reference procedure in `docs/advisor-packed-windows.md`. A passing native #205 receipt for the pinned pack and build is still owed by #205. That engine revision has `runs/4914.ps1 -Step half`, which runs only after `-Step shared` ended with `rule=A` on both boxes.
 
 ### 17.2 What is built
 
