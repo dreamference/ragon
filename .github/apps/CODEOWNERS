@@ -242,6 +242,7 @@
 /tests/test_install_sh_links.py                  @dreamference/release
 /tests/test_install_sh_lock.py                   @dreamference/release
 /tests/test_install_client_retry.py              @dreamference/release
+/tests/test_install_client_downgrade.py          @dreamference/release
 /tests/test_node_silence.py                      @dreamference/agent
 /tests/test_home_settings.py                     @dreamference/agent
 /tests/built_ragon.py                            @dreamference/quality
