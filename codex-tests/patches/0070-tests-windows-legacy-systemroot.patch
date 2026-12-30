@@ -1,0 +1,63 @@
+diff --git a/codex-rs/windows-sandbox-rs/src/unified_exec/tests.rs b/codex-rs/windows-sandbox-rs/src/unified_exec/tests.rs
+--- a/codex-rs/windows-sandbox-rs/src/unified_exec/tests.rs
++++ b/codex-rs/windows-sandbox-rs/src/unified_exec/tests.rs
+@@ -98,6 +98,13 @@
+     vec![AbsolutePathBuf::from_absolute_path(root).expect("absolute workspace root")]
+ }
+ 
++fn windows_test_env() -> HashMap<String, String> {
++    HashMap::from([(
++        "SystemRoot".to_string(),
++        std::env::var("SystemRoot").expect("SystemRoot"),
++    )])
++}
++
+ fn powershell_literal(path: &Path) -> String {
+     path.to_string_lossy().replace('\'', "''")
+ }
+@@ -463,7 +470,7 @@
+                 "Write-Output LEGACY-NONTTY-DIRECT; [System.Threading.ManualResetEvent]::new($false).WaitOne()".to_string(),
+             ],
+             cwd.as_path(),
+-            HashMap::new(),
++            windows_test_env(),
+             /*timeout_ms*/ None,
+             &[],
+             &[],
+@@ -770,7 +777,8 @@
+         )
+         .expect("write delete script");
+ 
+-        let env_map = HashMap::from([
++        let mut env_map = windows_test_env();
++        env_map.extend([
+             ("TEMP".to_string(), temp_root.to_string_lossy().into_owned()),
+             ("TMP".to_string(), tmp_root.to_string_lossy().into_owned()),
+             (
+@@ -891,7 +899,7 @@
+             parent_command,
+         ],
+         cwd.as_path(),
+-        HashMap::new(),
++        windows_test_env(),
+         Some(30_000),
+         /*cancellation*/ Some(cancellation),
+     )
+@@ -970,7 +978,7 @@
+             parent_command,
+         ],
+         cwd.as_path(),
+-        HashMap::new(),
++        windows_test_env(),
+         Some(30_000),
+         &[],
+         &[],
+@@ -1053,7 +1061,7 @@
+                 "$PID; Write-Output ready".to_string(),
+             ],
+             cwd.as_path(),
+-            HashMap::new(),
++            windows_test_env(),
+             Some(10_000),
+             &[],
+             &[],

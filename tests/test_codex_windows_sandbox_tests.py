@@ -7,7 +7,14 @@ from dreamference.runner.codex_windows_sandbox_tests import (
     CodexWindowsSandboxTests,
 )
 
-LEGACY = "legacy_workspace_write_delete_is_limited_to_writable_roots"
+LEGACY = "legacy_capture_emits_output_and_preserves_descendant_after_normal_exit"
+RESTORED = (
+    "legacy_capture_cancellation_terminates_descendants_without_timeout",
+    "legacy_non_tty_powershell_interrupt_terminates_process",
+    "legacy_tty_job_terminates_and_preserves_descendants",
+    "legacy_tty_powershell_emits_output_and_accepts_input",
+    "legacy_workspace_write_delete_is_limited_to_writable_roots",
+)
 ELEVATED = "elevated_non_tty_cmd_forwards_env_output_and_exit"
 LUA = "helper_source_lookup_resolves_bin_junctions"
 LOOPBACK = "elevated_loopback_is_closed_without_network"
@@ -24,7 +31,7 @@ def test_a_disposable_administrator_at_a_desktop_leaves_out_only_the_unsorted():
     assert build[-3:] == ["-p", "codex-windows-sandbox", "--bins"]
     filterset = tests[tests.index("-E") + 1]
     assert LEGACY in filterset
-    assert not any(name in filterset for name in (ELEVATED, LUA))
+    assert not any(name in filterset for name in (ELEVATED, LUA, *RESTORED))
     assert ignored[ignored.index("--run-ignored") + 1] == "only"
     assert LOOPBACK in ignored[-1]
 

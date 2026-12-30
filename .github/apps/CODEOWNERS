@@ -2477,3 +2477,7 @@
 /runs/5831.sh                                     @dreamference/agent
 /runs/5580.ps1 @dreamference/quality
 /runs/5580-kit.ps1 @dreamference/quality
+/codex-tests/patches/0070-tests-windows-legacy-systemroot.patch @dreamference/quality
+/codex-tests/windows-sandbox.toml @dreamference/quality
+/dreamference/runner/codex_windows_sandbox_tests.py @dreamference/quality
+/tests/test_codex_windows_sandbox_tests.py @dreamference/quality

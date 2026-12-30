@@ -53,10 +53,5 @@ reason = "Upstream ignores them because they change the machine's accounts and f
 
 [[unsorted]]
 filter = """
-    test(=unified_exec::tests::legacy_capture_cancellation_terminates_descendants_without_timeout) |
-    test(=unified_exec::tests::legacy_capture_emits_output_and_preserves_descendant_after_normal_exit) |
-    test(=unified_exec::tests::legacy_non_tty_powershell_interrupt_terminates_process) |
-    test(=unified_exec::tests::legacy_tty_job_terminates_and_preserves_descendants) |
-    test(=unified_exec::tests::legacy_tty_powershell_emits_output_and_accepts_input) |
-    test(=unified_exec::tests::legacy_workspace_write_delete_is_limited_to_writable_roots)"""
-reason = "Not reached (#5580): in a clean Windows 11 guest the unelevated sandbox's PowerShell children do not start and its delete test cannot delete, over SSH and at a desktop, as administrator and as standard user; unpatched upstream Codex does the same there. Not yet sorted between the guest and the sandbox."
+    test(=unified_exec::tests::legacy_capture_emits_output_and_preserves_descendant_after_normal_exit)"""
+reason = "Not reached (#5580): after supplying SystemRoot to the child fixture, normal capture exits successfully but the descendant never writes its survival marker after release."

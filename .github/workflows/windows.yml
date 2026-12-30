@@ -412,6 +412,8 @@ jobs:
         env:
           RAGON_DISPOSABLE_WINDOWS: "1"
         run: |
+          python -c "import os; from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; B.git_apply(os.path.dirname(os.environ['RAGON_EXPORT']), os.path.abspath('codex-tests/patches/0070-tests-windows-legacy-systemroot.patch')).check_returncode()"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "import os, sys; from dreamference.runner.codex_test_runner import CodexTestRunner as R; from dreamference.runner.codex_windows_sandbox_tests import CodexWindowsSandboxTests as T; sys.exit(T.run(os.environ['RAGON_EXPORT'], os.environ['CARGO_TARGET_DIR'], R.ensure_nextest() or sys.exit(1), 'release'))"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # The published release installed as a user has it, then `ragon update` to the programs this job
