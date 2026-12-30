@@ -1,7 +1,6 @@
 // Two threads on one checkout (DESKTOP_PARITY §4.5 item 28, DESKTOP §16 B9): when another thread is
-// working in the folder the shown thread (or a new one) works in, the window says which, with Open and
-// Hand off to a worktree; nothing is blocked. A thread's folder is its worktree's after a hand-off
-// (`turnCwd`), else its own. Pure: no DOM.
+// working in the folder the shown thread (or a new one) works in, the window names it and pauses
+// hand-off. A thread's folder is its worktree's after a hand-off (`turnCwd`), else its own. Pure: no DOM.
 
 import type { WorktreeLink } from "./prefs";
 import type { WorkState } from "./store";
