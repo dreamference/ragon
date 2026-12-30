@@ -69,11 +69,13 @@ def _wheel(version: str) -> bytes:
     return buffer.getvalue()
 
 
-def _bundle(root: Path, version: str, *, tamper: bool = False) -> Path:
+def _bundle(root: Path, version: str, *, tamper: bool = False, invalid: bool = False) -> Path:
     """The release as an install.sh --from folder: the signed assets, the wheel, an empty wheelhouse."""
-    assets = harness.binaries(signed=False, node_fit=True)
-    wheel = _wheel(version)
+    launcher = f"#!/bin/sh\necho ragon {version}\n".encode()
+    assets = harness.binaries(signed=False, node_fit=True, launcher=launcher)
+    wheel = b"invalid wheel" if invalid else _wheel(version)
     assets[f"dreamference-{version}-py3-none-any.whl"] = wheel
+    assets["VERSION"] = f"{version}\n".encode()
     harness.sign(assets)
     if tamper:
         assets[f"dreamference-{version}-py3-none-any.whl"] = wheel + b"\0"
@@ -86,6 +88,8 @@ def _bundle(root: Path, version: str, *, tamper: bool = False) -> Path:
 
 @pytest.fixture
 def real_python(monkeypatch):
+    # The installed CLI must import the wheel, even when the proof runner adds the checkout.
+    monkeypatch.delenv("PYTHONPATH", raising=False)
     tools = dict(harness.FAKE_TOOLS)
     tools.pop("python3")
     monkeypatch.setattr(harness, "FAKE_TOOLS", tools)
@@ -119,11 +123,32 @@ def test_a_node_upgrades_from_n_minus_1_to_n_and_rolls_back(tmp_path, release_se
     assert _admin_version(tmp_path) == f"ragon-admin {OLD}"
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5931: wheel verification follows client publication")
 def test_a_wheel_that_fails_its_checksum_leaves_the_installed_release_alone(
     tmp_path, release_server, real_python
 ):
     assert _install(tmp_path, release_server, _bundle(tmp_path, OLD)).returncode == 0
+    install = tmp_path / ".local/share/dreamference/ragon"
+    installed_files = [install / name for name in ("VERSION", "bin/ragon", "ragon-install-record")]
+    before = [path.read_bytes() for path in installed_files]
+
     bad = _install(tmp_path, release_server, _bundle(tmp_path, NEW, tamper=True))
     assert bad.returncode != 0, bad.stdout
     assert "checksum" in bad.stdout + bad.stderr
     assert _admin_version(tmp_path) == f"ragon-admin {OLD}"
+
+    assert [path.read_bytes() for path in installed_files] == before
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5931: VERSION is published before pip succeeds")
+def test_a_wheel_that_pip_rejects_leaves_the_old_version_stamp(tmp_path, release_server, real_python):
+    first = _install(tmp_path, release_server, _bundle(tmp_path, OLD))
+    assert first.returncode == 0, first.stdout + first.stderr
+    stamp = tmp_path / ".local/share/dreamference/ragon/VERSION"
+    assert stamp.read_text().strip() == OLD
+
+    bad = _install(tmp_path, release_server, _bundle(tmp_path, NEW, invalid=True))
+    assert bad.returncode != 0, bad.stdout
+    assert "invalid" in bad.stderr.lower(), bad.stdout + bad.stderr
+    assert _admin_version(tmp_path) == f"ragon-admin {OLD}"
+    assert stamp.read_text().strip() == OLD
