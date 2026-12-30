@@ -9,6 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
+import type { LinkTarget } from "./bridge";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -33,7 +34,9 @@ const MODEL = {
 };
 
 /** The main process and, behind `work/send`, the app-server: it answers every request it reads. */
-function fakeBridge({ stallFirstInitialize = false, answers: more = {} }: { stallFirstInitialize?: boolean; answers?: Record<string, unknown> } = {}) {
+function fakeBridge({ stallFirstInitialize = false, answers: more = {}, launchTarget }: {
+  stallFirstInitialize?: boolean; answers?: Record<string, unknown>; launchTarget?: LinkTarget;
+} = {}) {
   const requests: Request[] = [];
   const answers: Record<string, unknown> = {
     "thread/start": { thread: THREAD },
@@ -52,7 +55,8 @@ function fakeBridge({ stallFirstInitialize = false, answers: more = {} }: { stal
     sendMessageFromView: async (message: { type: string; message?: unknown }) => {
       if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
-      if (message.type === "work/target") return { cwd: null };
+      if (message.type === "work/target") return launchTarget ?? { cwd: null };
+      if (message.type === "prefs/read" && launchTarget) return { welcomed: true };
       if (message.type === "work/send") {
         const request = message.message as Request;
         if (request.id === undefined || !request.method) return undefined;
@@ -211,6 +215,21 @@ describe("App", () => {
     expect(turn.params.threadId).toBe("thread-1");
     expect(JSON.stringify(turn.params.input)).toContain("what does this window send?");
     expect(requests.indexOf(started[0])).toBeLessThan(requests.indexOf(turn));
+  });
+
+  it.fails("sends the Quick Entry question when it opens the first Ask window (#4509)", async () => {
+    const prompt = "What is new?";
+    const requests = fakeBridge({ launchTarget: { cwd: null, thread: null, page: "ask", prompt, send: true } });
+    await act(async () => root.render(<App />));
+
+    await vi.waitFor(() => {
+      const leaving = requests.filter(({ method }) => method === "thread/start" || method === "turn/start");
+      expect(leaving.map(({ method }) => method)).toEqual(["thread/start", "turn/start"]);
+      expect(leaving[1].params).toMatchObject({
+        threadId: THREAD.id,
+        input: [{ type: "text", text: prompt }],
+      });
+    });
   });
 
   it("hands the chat back to the local checkout when /local is typed and Enter is pressed (#3360)", async () => {
