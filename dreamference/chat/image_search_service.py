@@ -783,6 +783,10 @@ class VisionRanker:
         return list(dict.fromkeys(seen))
 
 
+class SearchUpstreamError(RuntimeError):
+    """No requested image query reached a successful upstream response."""
+
+
 class ImageSearchService:
     """The funnel, wired from collaborators so every stage is testable offline.
 
@@ -892,11 +896,15 @@ class ImageSearchService:
             List[Dict[str, str]]: At most ``CANDIDATE_POOL_SIZE`` candidates.
         """
         per_query = []
+        first_error = None
         for query in queries:
             try:
                 per_query.append(self.searxng.search_images(query))
-            except Exception:  # noqa: BLE001 - one failed query must not sink the others
-                per_query.append([])
+            except Exception as exc:  # noqa: BLE001 - one failed query must not sink the others
+                if first_error is None:
+                    first_error = exc
+        if not per_query and first_error is not None:
+            raise SearchUpstreamError(str(first_error)) from first_error
         return self._round_robin(per_query)
 
     @staticmethod
@@ -1321,6 +1329,8 @@ class _Handler(BaseHTTPRequestHandler):
             request = self._read_queries()
             if request is not None:
                 self._reply(200, self.service.search(request[0], count=request[1]))
+        except SearchUpstreamError as exc:
+            self._reply(502, {"error": str(exc)[:200]})
         except Exception as exc:  # noqa: BLE001 - a tool call must answer, not hang the assistant
             self._reply(500, {"error": str(exc)[:200]})
 

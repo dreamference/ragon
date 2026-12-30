@@ -945,6 +945,7 @@ def served(tmp_path, monkeypatch, request):
     stub = _Stub()
     secret = getattr(request, "param", "s3cret")
     if secret == "upstream-fixture":
+
         class Unavailable:
             host = ""
 
@@ -1084,7 +1085,6 @@ def test_a_search_with_no_queries_is_a_bad_request(served):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5964: all upstream queries failed")
 @pytest.mark.parametrize("served", ["upstream-fixture"], indirect=True)
 def test_all_failed_queries_are_an_error(served):
     port, _, _ = served

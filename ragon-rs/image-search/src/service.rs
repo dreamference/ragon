@@ -133,10 +133,10 @@ impl Service {
             return Response::error(500, &e.to_string());
         }
         match search_request(&raw) {
-            Ok((queries, count)) => {
-                let answer = self.search.search(&queries, count);
-                Response::json(200, &json!({"response": answer.response, "instructions": answer.instructions}))
-            }
+            Ok((queries, count)) => match self.search.search(&queries, count) {
+                Ok(answer) => Response::json(200, &json!({"response": answer.response, "instructions": answer.instructions})),
+                Err(error) => Response::error(502, &truncated(&error)),
+            },
             Err(r) => r,
         }
     }
@@ -234,7 +234,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5964"]
     fn all_failed_queries_are_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let mut svc = service(dir.path(), "fixture");

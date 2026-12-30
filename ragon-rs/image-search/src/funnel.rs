@@ -110,9 +110,9 @@ pub struct ImageSearch {
 
 impl ImageSearch {
     /// The whole funnel for up to five queries; `count` is clamped to 1..=10.
-    pub fn search(&self, queries: &[String], count: i64) -> Answer {
+    pub fn search(&self, queries: &[String], count: i64) -> Result<Answer, String> {
         let count = count.clamp(1, MAX_RESULT_COUNT) as usize;
-        let mut entries = self.gather(queries);
+        let mut entries = self.gather(queries)?;
         // A known source URL reuses its stored file and skips the network for that candidate, but
         // it is judged like the rest: an image kept for one query is not thereby relevant to the next.
         for cand in &mut entries {
@@ -125,19 +125,32 @@ impl ImageSearch {
         }
         let winners = self.run_funnel(&queries.join("; "), entries, count);
         if winners.is_empty() {
-            return Answer::empty();
+            return Ok(Answer::empty());
         }
         let markdown = winners
             .iter()
             .map(|(id, title)| format!("![{}](/images/{id}.jpg)", alt_text(title)))
             .collect::<Vec<_>>()
             .join("\n\n");
-        Answer { instructions: format!("{INSTRUCTIONS_PREFIX}{markdown}"), response: markdown }
+        Ok(Answer { instructions: format!("{INSTRUCTIONS_PREFIX}{markdown}"), response: markdown })
     }
 
-    fn gather(&self, queries: &[String]) -> Vec<Candidate> {
-        // One failed query must not sink the others.
-        round_robin(queries.iter().filter_map(|q| self.searxng.search_images(q).ok()).collect())
+    fn gather(&self, queries: &[String]) -> Result<Vec<Candidate>, String> {
+        let mut results = Vec::new();
+        let mut first_error = None;
+        for query in queries {
+            match self.searxng.search_images(query) {
+                Ok(candidates) => results.push(candidates),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        // A successful query with zero results still makes the search a success.
+        if results.is_empty() && let Some(error) = first_error {
+            return Err(error);
+        }
+        Ok(round_robin(results))
     }
 
     fn run_funnel(&self, query: &str, candidates: Vec<Candidate>, need: usize) -> Vec<(String, String)> {
