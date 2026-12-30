@@ -530,6 +530,24 @@ fn a_paused_automation_is_not_scheduled_and_resuming_does_not_catch_up() {
 }
 
 #[test]
+#[ignore = "bug #6394"]
+fn resume_excludes_occurrence_between_last_paused_tick_and_resume() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    let pause = AutomationPatch { status: Some(AutomationStatus::Paused), ..AutomationPatch::default() };
+    rig.store.update("watch", &pause, None, T0 + 20 * MIN).unwrap();
+    rig.tick(T0 + 30 * MIN);
+    let resume = AutomationPatch { status: Some(AutomationStatus::Active), ..AutomationPatch::default() };
+    rig.store.update("watch", &resume, None, T0 + HOUR + MIN).unwrap();
+    rig.tick(T0 + HOUR + 2 * MIN);
+    assert!(rig.records().is_empty(), "the occurrence while paused must be skipped");
+    rig.tick(T0 + 2 * HOUR + MIN);
+    let records = rig.records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].scheduled_at_ms, T0 + 2 * HOUR);
+}
+
+#[test]
 fn a_heartbeat_is_skipped_while_its_last_run_is_still_going() {
     let mut rig = rig_with(AutomationKind::Heartbeat, "RRULE:FREQ=MINUTELY;INTERVAL=10", "UTC", None);
     rig.tick(T0 + MIN);
