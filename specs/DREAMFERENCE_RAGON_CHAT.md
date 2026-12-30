@@ -22,7 +22,7 @@
 
 > Make the default session the same for all messengers starting from 0.9.13 same with threads they should be shared. Messengers are just different views of the same thing. make this a law.
 
-Each paired messenger opens the same Home and can continue the account’s other threads. See [Views](#views).
+Each paired messenger opens Coordinatr (the home session) and can continue the account’s other threads. See [Views](#views).
 
 
 ## 1. What the user gets
@@ -103,7 +103,7 @@ From the phone, in Element X (Matrix) or Telegram, a private chat with **Ragon**
 - **Air gap.** The bridge reads the user-level air-gap level (`ragon-airgapped`, the user's config file, not a repository's) every minute and at every message:
   - **At `on`,** the Telegram adapter stops relaying: incoming messages are answered with one line saying why, and nothing is sent to the agent. Matrix keeps working, because the whole path stays on the machine.
   - **Turned on while an answer is written,** nothing more of that answer goes to a messenger off the machine: no draft, final text, file or request. The chat gets one line saying so, and the answer stays in its thread. It stays withheld when the air gap goes off again before it ends. What the messenger already has cannot be taken back.
-  - **One thread at `on`** (SIGNAL §11): Telegram and Discord do not use a thread whose own level, its folder's or the user's is `on`, asked through `GET /api/airgapped?thread=<id>` before `/use N` switches to it and before every message or attachment goes to the current thread. `/use` answers "Not switched: …"; a message is not sent, ~~the thread is left and the next message starts a new one~~ (2026-12-30, replaced by 0.1 / Views for Home). No answer naming the thread refuses too, keeping the thread. Matrix is not asked, as at the user's `on`. During a turn the thread's level is asked every two seconds and once more at its end; at `on` the rest of the answer is withheld as above, and without an answer naming the thread the end is not sent.
+  - **One thread at `on`** (SIGNAL §11): Telegram and Discord do not use a thread whose own level, its folder's or the user's is `on`, asked through `GET /api/airgapped?thread=<id>` before `/use N` switches to it and before every message or attachment goes to the current thread. `/use` answers "Not switched: …"; a message is not sent, ~~the thread is left and the next message starts a new one~~ (2026-12-30, replaced by 0.1 / Views for Coordinatr). No answer naming the thread refuses too, keeping the thread. Matrix is not asked, as at the user's `on`. During a turn the thread's level is asked every two seconds and once more at its end; at `on` the rest of the answer is withheld as above, and without an answer naming the thread the end is not sent.
   - **What the agent sees:** Ask threads follow the air gap as usual, so at `on` the agent has no web search, whichever messenger asked.
 
 ## 4. Telegram
@@ -605,15 +605,15 @@ One golden test per block per bridge (`ragon-rs/chat` for Telegram, Matrix and D
 
 ## Views
 
-### Home and its views
+### Coordinatr and its views
 
-Every account has one permanent Ask session named **Home**, number **0**. Pairing a private chat links it to exactly one account. Every paired messenger starts on Home. There is no per-messenger opt-out. When accounts are off, each operating-system user owns a separate Home and list. Two bridges run by the same user share them. A second person on the node has a separate conversation.
+Every account has one permanent Ask session named **Coordinatr**, number **0**. Pairing a private chat links it to exactly one account. Every paired messenger starts on Coordinatr. There is no per-messenger opt-out. When accounts are off, each operating-system user owns a separate Coordinatr and list. Two bridges run by the same user share them. A second person on the node has a separate conversation.
 
-The account store in `ragon web` on the primary node owns the session list, the session each view shows, activity, unread counts, history, files, turn queue and approvals. Bridges hold no conversation state. Signal keeps only its keys. A second node reads through the primary and keeps no copy. Home alone is exempt from S22 placement. An ordinary primary move carries the account data and preserves the numbers. If the primary is busy or down, show one line offering a retry or `/new` for a temporary session on another node. Leave the question unanswered.
+The account store in `ragon web` on the primary node owns the session list, the session each view shows, activity, unread counts, history, files, turn queue and approvals. Bridges hold no conversation state. Signal keeps only its keys. A second node reads through the primary and keeps no copy. Coordinatr alone is exempt from S22 placement. An ordinary primary move carries the account data and preserves the numbers. If the primary is busy or down, show one line offering a retry or `/new` for a temporary session on another node. Leave the question unanswered.
 
-Home is a regular Ask session. It uses the account's ordinary model, advisor, memory, web search, tools and approvals. The air gap governs tool access. Every Work session has its own branch and belongs to one repository and account. It appears in the shared list. On any view, `/repo` opens that same Work session. Code may be shown on every messenger. Telegram and Discord store code and any passwords typed there on their servers.
+Coordinatr is a regular Ask session. It uses the account's ordinary model, advisor, memory, web search, tools and approvals. The air gap governs tool access. Every Work session has its own branch and belongs to one repository and account. It appears in the shared list. On any view, `/repo` opens that same Work session. Code may be shown on every messenger. Telegram and Discord store code and any passwords typed there on their servers.
 
-The app and web pin Home first, mark it as the messenger conversation and mark each message with its source. Writing there starts an ordinary turn. Each keeps its usual startup behavior. The terminal starts as usual. On request, `ragon threads` lists Home as 0 and `ragon resume 0` opens it. Remote attachment follows S23. Only the account itself may drive or read Home. An administrator sees only its existence and size.
+The app and web pin Coordinatr first, mark it as the messenger conversation and mark each message with its source. Writing there starts an ordinary turn. Each keeps its usual startup behavior. The terminal starts as usual. On request, `ragon threads` lists Coordinatr as 0 and `ragon resume 0` opens it. Remote attachment follows S23. Only the account itself may drive or read Coordinatr. An administrator sees only its existence and size.
 
 ### What gets delivered
 
@@ -625,22 +625,22 @@ Each thread has one queue with room for five waiting messages across views. Serv
 
 Files belong to the session. Deliver a generated file only where requested. Other views get its name and can request it by number. Voice notes and photos contribute their text and file to the same session. A messenger without voice support says so.
 
-Night Shift results, automation results and node alerts go once to every messenger of the account. Record each as a note in Home. It starts no turn and leaves every view on its chosen session. At air gap `on`, only Matrix and the app receive these notices. Deliver deferred notices with their original times when the gap goes off. Keep the existing per-messenger air-gap checks. At `on`, a messenger that leaves the machine gets no shared content, including the catch-up line. Matrix keeps working. If Home becomes air-gapped while selected on an off-machine messenger, say so in one line and wait on Home.
+Night Shift results, automation results and node alerts go once to every messenger of the account. Record each as a note in Coordinatr. It starts no turn and leaves every view on its chosen session. At air gap `on`, only Matrix and the app receive these notices. Deliver deferred notices with their original times when the gap goes off. Keep the existing per-messenger air-gap checks. At `on`, a messenger that leaves the machine gets no shared content, including the catch-up line. Matrix keeps working. If Coordinatr becomes air-gapped while selected on an off-machine messenger, say so in one line and wait on Coordinatr.
 
 ### Commands on every messenger
 
 | Command | Result |
 |---|---|
-| `/home` | Switch this view to Home. After four hours without a message on this messenger, return it to Home with one line. Set `[chat] home_after_hours` to change this interval or to 0 to disable it. |
-| `/new`, `/use N` | Create and select a session, or select an existing one, on this messenger alone. Other views keep their selection. Prefix every answer outside Home with its session number. |
+| `/home` | Switch this view to Coordinatr. After four hours without a message on this messenger, return it to Coordinatr with one line. Set `[chat] home_after_hours` to change this interval or to 0 to disable it. |
+| `/new`, `/use N` | Create and select a session, or select an existing one, on this messenger alone. Other views keep their selection. Prefix every answer outside Coordinatr with its session number. |
 | `/threads` | List the account's ten most recently used phone and app threads, including Ask threads from the web. Show their fixed short numbers and last-used views. Each number identifies the same session everywhere and is never reused. |
 | `/history N` | Show the last N messages of this session verbatim with view and time. Default 5, maximum 20. |
 | `/find` | Search the account's own sessions. The agent can also search this session's old turns through a tool. |
 | `/file N` | Retrieve the numbered session file on the requesting view. |
-| `/forget` | From any view of Home, ask the user to type `FORGET`. Erase Home's contents and its on-node history file. Keep the same empty Home. |
-| `/delete N` | Delete a session other than Home after typed confirmation. Retire its number forever. Return each affected messenger to Home with one line. |
+| `/forget` | From any view of Coordinatr, ask the user to type `FORGET`. Erase Coordinatr's contents and its on-node history file. Keep the same empty Coordinatr. |
+| `/delete N` | Delete a session other than Coordinatr after typed confirmation. Retire its number forever. Return each affected messenger to Coordinatr with one line. |
 | `/approvals` | List and clear approvals. |
-| `/name` | Rename a session other than Home. Its initial name comes from its first message. Home's name is fixed. |
+| `/name` | Rename a session other than Coordinatr. Its initial name comes from its first message. Coordinatr's name is fixed. |
 | `/status` | Show this view's session number and name, the running turn and originating view, the queue length and air-gap level. |
 | `/stop`, `/night` | Stop the running turn from any view, or queue Night Shift work for the account. |
 | `/help` | List the commands in at most two short messages. |
@@ -653,19 +653,19 @@ Each Telegram topic binds to one shared session by fixed number. Creating a topi
 
 ### Retention and upgrade
 
-Create Home with the account. Only confirmed removal of the account removes Home along with its data. Back up and restore Home and the list with their numbers. Only the account itself can export the full history with `ragon threads export 0`. Use one permanent Ask folder. Move files older than 90 days that no later turn used into its archive subfolder. Never delete them automatically. Use ordinary Ask compaction and notify the triggering view in one line. The full history stays scrollable in the app and searchable on the node.
+Create Coordinatr with the account. Only confirmed removal of the account removes Coordinatr along with its data. Back up and restore Coordinatr and the list with their numbers. Only the account itself can export the full history with `ragon threads export 0`. Use one permanent Ask folder. Move files older than 90 days that no later turn used into its archive subfolder. Never delete them automatically. Use ordinary Ask compaction and notify the triggering view in one line. The full history stays scrollable in the app and searchable on the node.
 
-At the first 0.9.13 start, promote the most recently used thread to number 0. Move the other messengers to it. Keep older threads and assign fixed numbers in order of last use. Tell each messenger once in one line. Read the old `threads.json` and Signal state once. Keep them as `.pre-views` backups and cease writing the old tables. Read a saved `new_thread_after_hours` once as `home_after_hours` (#6267). Silence returns a view home. It never creates a session.
+At the first 0.9.13 start, promote the most recently used thread to number 0. Move the other messengers to it. Keep older threads and assign fixed numbers in order of last use. Tell each messenger once in one line. Read the old `threads.json` and Signal state once. Keep them as `.pre-views` backups and cease writing the old tables. Read a saved `new_thread_after_hours` once as `home_after_hours` (#6267). Silence returns a view to Coordinatr. It never creates a session.
 
 Refuse a 0.9.12 bridge on a 0.9.13 node with one line asking for an update. On rollback the backups restore the old per-chat tables. Sessions created since the upgrade remain in the app's list.
 
 ### Acceptance and release
 
-Every future messenger must pass the same contract before it ships. Fail an adapter crate that depends on the thread store or keeps its own conversation state. Drive every adapter through Home, `/new`, `/use`, `/home`, `/threads` and `/history`. Compare the resulting states.
+Every future messenger must pass the same contract before it ships. Fail an adapter crate that depends on the thread store or keeps its own conversation state. Drive every adapter through Coordinatr, `/new`, `/use`, `/home`, `/threads` and `/history`. Compare the resulting states.
 
 Prove Signal and Telegram with real test accounts and Matrix on the node. Use stand-ins for Discord, KakaoTalk and WeChat until live test accounts are available, then repeat live. In each proof ask on one view and continue on another, answer the first view's approval on the second, and use a file there that was sent on the first. Turn the air gap on with an off-machine view and local Matrix. Prove that a second person on the node cannot see the first person's conversation.
 
-Measure message latency before and after against the per-chat thread. The shared Home median may increase by at most 0.5 seconds. Count cached prompt tokens across a messenger switch and verify that the switch does not reread session history.
+Measure message latency before and after against the per-chat thread. The shared Coordinatr median may increase by at most 0.5 seconds. Count cached prompt tokens across a messenger switch and verify that the switch does not reread session history.
 
 Start with the spec, followed by the account store in `ragon web`, Signal and Telegram views, migration, remaining adapters, app and web pin, docs. Use a strong model for the store and migration. Use the cheapest model that passes for adapters and tests. Publish one user page, “One conversation on every messenger,” with the commands. Remove the thread sections from individual messenger pages. Add one line to the site's messenger section only after shipment.
 
@@ -673,9 +673,9 @@ The final December 30 ruling makes Views required scope for 0.9.13. Retain the o
 
 ### Open points
 
-- Session IDs are global across views (9). Each account has a private list, and every Home is number 0 (1, 27). The round does not say whether fixed nonzero display numbers must also be unique across accounts.
-- Migration selects the most recently used thread (19, 81). Home must be Ask (6), and groups must stay separate (17, 49). The round does not specify the selection when a Work or group thread was most recent.
-- Silence returns this messenger to Home (14, 54). A Telegram topic stays bound to one session (4, 69). The round does not specify what a message inside an idle topic selects. Likewise, the main chat shows Home (4), while a messenger may switch away with `/use` or `/new` (9, 13).
+- Session IDs are global across views (9). Each account has a private list, and every Coordinatr is number 0 (1, 27). The round does not say whether fixed nonzero display numbers must also be unique across accounts.
+- Migration selects the most recently used thread (19, 81). Coordinatr must be Ask (6), and groups must stay separate (17, 49). The round does not specify the selection when a Work or group thread was most recent.
+- Silence returns this messenger to Coordinatr (14, 54). A Telegram topic stays bound to one session (4, 69). The round does not specify what a message inside an idle topic selects. Likewise, the main chat shows Coordinatr (4), while a messenger may switch away with `/use` or `/new` (9, 13).
 - The conformance run covers every adapter (85). The release proof names live or stand-in coverage for six messengers (86). It leaves the WeCom release-proof environment unspecified.
 
 ### Adapter audit before 0.9.13

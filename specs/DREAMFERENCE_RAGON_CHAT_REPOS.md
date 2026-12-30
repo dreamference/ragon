@@ -78,6 +78,8 @@ For 0.9.13, shared sessions, commands, approvals and delivery follow [Views](./D
 
 ## 2. Commands (the same names on every bridge)
 
+For 0.9.13, use the [Views command table](./DREAMFERENCE_RAGON_CHAT.md#commands-on-every-messenger) for shared commands, including `/repo` on Telegram and Discord.
+
 | Command | What it does | Signal, Matrix | Telegram, Discord bot |
 |---|---|---|---|
 | `/repo` | Lists forge repositories, private ones marked 🔒, archived ones marked read-only, the chat's recent ones first | Numbered list; `/repo 2` or `/repo <name>` picks one | A button that opens the page's Repos view |
