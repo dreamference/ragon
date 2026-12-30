@@ -364,7 +364,7 @@ case " $* " in
             cat "$HOME/apt-simulation-error" >&2
             exit 100
         fi
-        cat "$HOME/upgrades" 2>/dev/null;;
+        if [ -f "$HOME/upgrades" ]; then cat "$HOME/upgrades"; fi;;
     *" -y full-upgrade "*) [ -f "$HOME/apt-fail" ] && exit 100;;
     *" install "*python3-venv*) touch "$HOME/venv-installed";;
 esac
@@ -2102,7 +2102,6 @@ def test_the_update_question_defaults_to_no(tmp_path, release_server):
     assert "available, not installed" in result.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4759: failed apt simulation reports no updates")
 def test_failed_apt_simulation_does_not_report_no_system_updates(tmp_path, release_server):
     diagnostic = "E: Unable to correct problems, you have held broken packages."
     (tmp_path / "apt-simulation-error").write_text(diagnostic + "\n", encoding="utf-8")

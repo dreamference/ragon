@@ -1747,13 +1747,21 @@ UPGRADES=""          # every package
 NVIDIA_UPGRADES=""   # NVIDIA's (DGX, CUDA, the driver, the kernels built for it)
 FIRMWARE=""          # one "device: from -> to" per line
 INSTALL_UPDATES=0
+APT_CHECK_FAILED=0
 if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
     say "🔎 Checking for system updates (apt, firmware) ..."
     $SUDO apt-get -o DPkg::Lock::Timeout=300 -qq update > "$WORK/apt-update.log" 2>&1 \
         || say "⚠️  apt-get update failed (see below); the list of updates may be out of date. $(tail -n 1 "$WORK/apt-update.log")"
-    apt-get -s -o Debug::NoLocking=1 full-upgrade 2>/dev/null < /dev/null | awk '/^Inst / {print}' > "$WORK/upgrades" || true
-    UPGRADES="$(awk '{print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
-    NVIDIA_UPGRADES="$(awk 'tolower($0) ~ /nvidia|dgx|cuda/ {print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
+    if apt-get -s -o Debug::NoLocking=1 full-upgrade < /dev/null > "$WORK/apt-simulation" 2> "$WORK/apt-simulation.log"; then
+        awk '/^Inst / {print}' "$WORK/apt-simulation" > "$WORK/upgrades"
+        UPGRADES="$(awk '{print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
+        NVIDIA_UPGRADES="$(awk 'tolower($0) ~ /nvidia|dgx|cuda/ {print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
+    else
+        APT_CHECK_FAILED=1
+        say "⚠️  Could not determine package updates (apt-get -s full-upgrade failed)."
+        cat "$WORK/apt-simulation.log" >&2
+        step failed "package update check: run \`apt-get -s full-upgrade\` for the diagnostic"
+    fi
     if command -v fwupdmgr >/dev/null 2>&1; then
         $SUDO fwupdmgr refresh --force > /dev/null 2>&1 < /dev/null || true
         # fwupdmgr prints its JSON pretty, one key a line: a device's keys at depth 3, a release's
@@ -1772,7 +1780,11 @@ if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
     COUNT="$(printf '%s' "$UPGRADES" | wc -w | tr -d ' ')"
     FW_COUNT="$(printf '%s' "$FIRMWARE" | grep -c . || true)"
     if [ "$COUNT" -gt 0 ] || [ "$FW_COUNT" -gt 0 ]; then
-        say "📦 System updates available: $COUNT package(s), $FW_COUNT firmware update(s)."
+        if [ "$APT_CHECK_FAILED" = 1 ]; then
+            say "📦 System updates available: $FW_COUNT firmware update(s); package updates unknown."
+        else
+            say "📦 System updates available: $COUNT package(s), $FW_COUNT firmware update(s)."
+        fi
         if [ -n "$NVIDIA_UPGRADES" ]; then say "   NVIDIA (DGX, CUDA, driver): $NVIDIA_UPGRADES"; fi
         if [ "$FW_COUNT" -gt 0 ]; then printf '%s\n' "$FIRMWARE" | sed 's/^/   firmware: /'; fi
         if [ -f /dev/stdout ]; then
@@ -1783,7 +1795,7 @@ if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
             if [ -t 0 ]; then read -r answer || true; else read -r answer < /dev/tty || true; fi
             case "$answer" in y|Y|yes|Yes|YES) INSTALL_UPDATES=1 ;; esac
         fi
-    else
+    elif [ "$APT_CHECK_FAILED" = 0 ]; then
         say "✅ No system updates."
     fi
 fi
