@@ -2145,7 +2145,6 @@ fn doctor_names_each_requirements_file_it_cannot_read() {
 }
 
 #[test]
-#[ignore = "bug #6317"]
 fn import_ignores_only_exact_trashed_automation_id() {
     let mut h = Harness::new();
     let upstream = h.env.upstream_codex_home.join("automations");

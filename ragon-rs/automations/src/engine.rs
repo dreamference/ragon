@@ -2236,6 +2236,23 @@ pub(crate) fn store_remove_to_trash(
     Ok(dest)
 }
 
+/// Whether the trash entry `name` under `trash` is the deleted automation `id`'s own:
+/// `<id>-<ms>` or `<id>-<ms>-<nonce>`, with the stamp [`store_remove_to_trash`] wrote into
+/// `.trashed_at`; an entry without that file has a stamp of at least twelve digits.
+fn is_trash_of(trash: &Path, name: &str, id: &str) -> bool {
+    let Some(rest) = name.strip_prefix(id).and_then(|rest| rest.strip_prefix('-')) else {
+        return false;
+    };
+    let (stamp, nonce) = rest.split_once('-').map_or((rest, None), |(stamp, nonce)| (stamp, Some(nonce)));
+    if nonce.is_some_and(|nonce| nonce.len() != 6 || !nonce.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return false;
+    }
+    match fs::read_to_string(trash.join(name).join(".trashed_at")) {
+        Ok(written) => written.trim() == stamp,
+        Err(_) => stamp.len() >= 12 && stamp.bytes().all(|b| b.is_ascii_digit()),
+    }
+}
+
 pub(crate) fn store_prune_trash(store: &AutomationStore, now_ms: i64) -> Result<usize> {
     let cutoff_ms = now_ms - i64::from(TRASH_RETENTION_DAYS) * 86_400_000;
     let _lock = store.acquire_lock()?;
@@ -2315,11 +2332,7 @@ pub(crate) fn store_import_from_upstream(
             continue;
         }
         // An automation the user deleted (it sits in the trash) is not imported again.
-        let trash_prefix = format!("{id}-");
-        if trashed.iter().any(|t| {
-            t.strip_prefix(&trash_prefix)
-                .is_some_and(|rest| rest.bytes().next().is_some_and(|b| b.is_ascii_digit()))
-        }) {
+        if trashed.iter().any(|name| is_trash_of(&store.trash_dir(), name, &id)) {
             continue;
         }
         let dst_toml = store.automation_toml_path(&id);
