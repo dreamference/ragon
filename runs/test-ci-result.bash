@@ -188,7 +188,7 @@ cp "$test_dir/../.github/workflows/windows.yml" "$STUB/origin/.github/workflows/
 cp "$test_dir/../.github/release-engine-windows.json" "$STUB/origin/.github/"
 origin add -A
 pinned=$(commit 'Windows proof sources')
-sed -i 's/242c6dde6bea2b5109533d5bc8df8a0d813cb55c/1111111111111111111111111111111111111111/' \
+sed -i 's/56c8d07cd8a24f55fe6be603b587198612ec76ac/1111111111111111111111111111111111111111/' \
     "$STUB/origin/.github/release-engine-windows.json"
 origin add -A
 wrong_pin=$(commit 'Different engine')
