@@ -498,6 +498,60 @@ it("writes the scheduler's owner for an automation saved without web (#6261)", a
   expect(await save("with-override")).toMatchObject({ automation: { owner: "chosen-node" } });
 });
 
+describe("an automation an earlier app saved under the host name (#6261)", () => {
+  const OLD = "saved-earlier";
+  function earlier(node = os.hostname()) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-auto-earlier-"));
+    const codexHome = path.join(home, ".ragon");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    fs.mkdirSync(codexHome);
+    vi.stubEnv("RAGON_AUTOMATIONS_NODE", "");
+    const ask = (method: "GET" | "POST" | "PATCH" | "DELETE", route: string, body?: unknown) =>
+      automationsRequest(codexHome, home, method, route, body, async () => null, "linux");
+    const sidecar = path.join(codexHome, "ragon-automations", OLD, "ragon.toml");
+    const save = async () => {
+      await ask("POST", "/api/automations", { ...BODY, id: OLD });
+      fs.writeFileSync(sidecar, `node = ${JSON.stringify(node)}\nrun_in = "worktree"\n`);
+    };
+    return { home, ask, save, sidecar, route: `/api/automations/${OLD}` };
+  }
+
+  it("is this machine's: listed, edited and paused, and saved with the scheduler's owner", async () => {
+    const { ask, save, sidecar, route } = earlier();
+    await save();
+    expect(await ask("GET", "/api/automations")).toMatchObject({ machine: "local", automations: [{ id: OLD, owner: "local", foreign: false }] });
+    expect(await ask("PATCH", route, { status: "PAUSED" })).toMatchObject({ automation: { owner: "local", foreign: false, file: { status: "PAUSED" } } });
+    const written = fs.readFileSync(sidecar, "utf8");
+    expect(written).toContain('node = "local"');
+    expect(written).toContain('run_in = "worktree"');
+  });
+
+  it("can be deleted", async () => {
+    const { ask, save, route } = earlier();
+    await save();
+    expect(await ask("DELETE", route)).toEqual({ deleted: OLD });
+  });
+
+  it("stays another machine's under another name, or once this machine has a name of its own", async () => {
+    const other = earlier("another-computer");
+    await other.save();
+    await expect(other.ask("PATCH", other.route, { status: "PAUSED" })).rejects.toThrow("owned by another-computer");
+
+    const { home, ask, save, route } = earlier();
+    await save();
+    vi.stubEnv("RAGON_AUTOMATIONS_NODE", "chosen-node");
+    await expect(ask("DELETE", route)).rejects.toThrow(`owned by ${os.hostname()}`);
+    vi.stubEnv("RAGON_AUTOMATIONS_NODE", "");
+    const config = path.join(home, ".config", "dreamference");
+    fs.mkdirSync(config, { recursive: true });
+    fs.writeFileSync(path.join(config, "node-id"), "registered-node\n");
+    await expect(ask("DELETE", route)).rejects.toThrow(`owned by ${os.hostname()}`);
+  });
+});
+
 describe.each(["darwin", "win32"] as const)("the Automations bridge without a scheduler (%s)", (platform) => {
   it("refuses a new automation, which nothing here would run, and writes nothing", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-auto-real-"));
