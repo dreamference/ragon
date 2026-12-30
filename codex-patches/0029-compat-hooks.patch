@@ -12,11 +12,16 @@ diff --git a/codex-rs/tui/src/app_backtrack.rs b/codex-rs/tui/src/app_backtrack.
 diff --git a/codex-rs/tui/src/bottom_pane/chat_composer.rs b/codex-rs/tui/src/bottom_pane/chat_composer.rs
 --- a/codex-rs/tui/src/bottom_pane/chat_composer.rs
 +++ b/codex-rs/tui/src/bottom_pane/chat_composer.rs
-@@ -1994,2 +1994,9 @@
+@@ -1994,2 +1994,14 @@
  
 +        if key_event.code == KeyCode::Enter && key_event.modifiers.is_empty() && let Some(e) = ragon_launcher::compat_keys::enter(self.draft.textarea.text()) {
 +            use ragon_launcher::compat_keys::Enter::*;
-+            let (t, run) = match e { Draft(t) => (t, None), Run(t) => (t, Some(false)), Say(t) => { self.app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(history_cell::new_info_event(t, None)))); (String::new(), None) } };
++            let (t, run) = match e { Draft(t) => {
++                let end = t.len();
++                self.draft.textarea.replace_range(end - 1..end, "\n");
++                self.draft.textarea.set_cursor(end);
++                return (InputResult::None, true);
++            }, Run(t) => (t, Some(false)), Say(t) => { self.app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(history_cell::new_info_event(t, None)))); (String::new(), None) } };
 +            self.draft.textarea.set_text_clearing_elements(&t);
 +            self.draft.textarea.set_cursor(t.len());
 +            return run.map_or((InputResult::None, true), |q| self.handle_submission(q));

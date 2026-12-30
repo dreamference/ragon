@@ -3551,7 +3551,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (IN_EDITOR) return notice("Use the editor's own terminal.");
     const cwd = workFolder ?? (view === "work" ? newCwd || null : null);
     if (!cwd) return notice("Open a chat in a project, or name a project folder, to open a terminal there.");
-    const session = hub.start({ threadId: selected?.thread.id ?? null, cwd, profile: profile === ":approve-for-me" ? ":workspace" : profile, shell: prefs.terminalShell, size: { rows: 24, cols: 100 }, title, script },
+    const session = hub.start({ threadId: selected?.thread.id ?? null, cwd, profile: profile === ":approve-for-me" ? ":workspace" : profile, shell: prefs.terminalShell, title, script },
       (processId, code, error) => {
         setTerminals((list) => list.map((entry) => (entry.processId === processId ? { ...entry, exitCode: code, error } : entry)));
         if (bridge.terminals.available()) bridge.terminals.publish({ ...session, exitCode: code, error }).catch(() => {});

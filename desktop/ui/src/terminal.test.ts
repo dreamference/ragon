@@ -28,11 +28,12 @@ describe("a terminal tab", () => {
     server.client.onNotification = (notification) => hub.deliver(notification);
     const hub = new TerminalHub(server.client);
     const exits: [string, number, string | null][] = [];
-    const session = hub.start({ threadId: "t", cwd: "/w/app", profile: ":workspace", shell: null, size: { rows: 24, cols: 100 } }, (id, code, error) => exits.push([id, code, error]));
+    const session = hub.start({ threadId: "t", cwd: "/w/app", profile: ":workspace", shell: null }, (id, code, error) => exits.push([id, code, error]));
     expect(session).toMatchObject({ threadId: "t", cwd: "/w/app", title: "Terminal", exitCode: null });
+    await hub.resize(session.processId, 24, 100);
     expect(server.sent[0]).toEqual({ method: "command/exec", params: {
       command: ["/bin/sh", "-c", 'exec "${SHELL:-/bin/bash}" -l'], processId: session.processId, tty: true, disableTimeout: true, disableOutputCap: true,
-      cwd: "/w/app", size: { rows: 24, cols: 100 }, permissionProfile: ":workspace" } });
+      cwd: "/w/app", size: { rows: 24, cols: 100 }, env: { TERM: "xterm-256color" }, permissionProfile: ":workspace" } });
 
     // Output that arrives before the tab is drawn is kept for it.
     await hub.write(session.processId, "echo hello\r");
@@ -63,7 +64,8 @@ describe("a terminal tab", () => {
     const server = new ScriptedServer({});
     const hub = new TerminalHub(server.client);
     const exits: [number, string | null][] = [];
-    hub.start({ threadId: null, cwd: "/w", profile: null, shell: null, size: { rows: 24, cols: 80 } }, (_id, code, error) => exits.push([code, error]));
+    const session = hub.start({ threadId: null, cwd: "/w", profile: null, shell: null }, (_id, code, error) => exits.push([code, error]));
+    await hub.resize(session.processId, 24, 80);
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(exits).toEqual([[-1, "not scripted: command/exec"]]);
     expect(server.sent[0].params).not.toHaveProperty("permissionProfile");
@@ -126,6 +128,12 @@ describe("a terminal's text for the thread", () => {
 });
 
 describe("a tab's output as text", () => {
+  it("plain_tail_keeps_text_between_st_terminated_osc_sequences (bug #5902)", () => {
+    const output = "\x1b]0;title\x1b\\hello\r\n\x1b]0;next\x1b\\world\r\nprogress 1\rprogress 2";
+    expect(plainTail(output)).toBe("hello\nworld\nprogress 2");
+    expect(plainTail(output, 2)).toBe("world\nprogress 2");
+  });
+
   it("drops the terminal's other escapes too: a character set, keypad modes, cursor saves", () => {
     // `tput sgr0` writes ESC ( B before ESC [ m; less writes ESC = and ESC >.
     expect(plainTail("\x1b(B\x1b[mdone\x1b=\x1b>\x1b7 ok\x1b8\x1b]0;title\x07")).toBe("done ok");

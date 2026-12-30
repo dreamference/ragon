@@ -2273,3 +2273,10 @@
 /runs/5815.sh                                    @dreamference/agent
 /runs/5848.sh                                    @dreamference/agent
 /runs/5799.sh                                    @dreamference/agent
+/runs/5902.sh @dreamference/desktop
+/runs/5904.sh @dreamference/desktop
+/codex-tests/patches/0030-tests-compat-paste.patch @dreamference/agent
+/runs/5894.sh @dreamference/agent
+/codex-tests/patches/0031-tests-delayed-inline-cursor.patch @dreamference/agent
+/codex-patches/0083-inline-startup-cursor.patch @dreamference/agent
+/runs/5903.sh @dreamference/agent

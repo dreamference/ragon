@@ -1,0 +1,36 @@
+diff --git a/codex-rs/tui/src/bottom_pane/chat_composer.rs b/codex-rs/tui/src/bottom_pane/chat_composer.rs
+--- a/codex-rs/tui/src/bottom_pane/chat_composer.rs
++++ b/codex-rs/tui/src/bottom_pane/chat_composer.rs
+@@ -11513,2 +11513,32 @@
+     #[test]
++    fn compat_newline_preserves_pending_paste() {
++        let (tx, _rx) = unbounded_channel::<AppEvent>();
++        let mut composer = ChatComposer::new(
++            /*has_input_focus*/ true,
++            AppEventSender::new(tx),
++            /*enhanced_keys_supported*/ false,
++            String::new(),
++            /*disable_paste_burst*/ true,
++        );
++        let pasted = "large pasted line\n".repeat(LARGE_PASTE_CHAR_THRESHOLD);
++        composer.handle_paste(pasted.clone());
++        assert_eq!(composer.pending_pastes().len(), 1);
++        composer.handle_paste("\\".into());
++
++        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
++        ragon_launcher::compat_keys::force_on_this_thread(true);
++        let (first, _) = composer.handle_key_event(enter);
++        composer.handle_paste("end".into());
++        let (second, _) = composer.handle_key_event(enter);
++        ragon_launcher::compat_keys::force_on_this_thread(false);
++
++        assert!(matches!(first, InputResult::None));
++        let InputResult::Submitted { text, .. } = second else {
++            panic!("expected submission after the second Enter");
++        };
++        assert_eq!(text.len(), pasted.len() + "\nend".len());
++        assert_eq!(text, format!("{pasted}\nend"));
++    }
++
++    #[test]
+     fn large_paste_preserves_image_text_elements_on_submit() {

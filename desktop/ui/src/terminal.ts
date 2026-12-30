@@ -49,10 +49,15 @@ const PENDING_KEPT = 1024 * 1024;
 
 /** A tab's last `lines` lines of output as plain text, without the terminal's control sequences. */
 export function plainTail(text: string, lines = 80): string {
-  const plain = text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\x1b\][^\x07]*(\x07|\x1b\\)/g, "")
+  const plain = text.replace(/\x1b\](?:[^\x07\x1b]|\x1b(?!\\))*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
     // Then every other escape (a character set `ESC ( B`, keypad modes `ESC =`, cursor saves `ESC 7`).
-    .replace(/\x1b[ -\/]*[0-~]/g, "").replace(/\r\n/g, "\n").replace(/\r/g, "");
-  return plain.split("\n").slice(-lines).join("\n").trim();
+    .replace(/\x1b[ -\/]*[0-~]/g, "").replace(/\r\n/g, "\n");
+  return plain.split("\n").slice(-lines).map((line) => {
+    // A bare CR starts a rewrite. A trailing CR alone has not rewritten anything.
+    const written = line.replace(/\r+$/, "");
+    return written.slice(written.lastIndexOf("\r") + 1);
+  }).join("\n").trim();
 }
 
 export class TerminalHub {
@@ -64,6 +69,7 @@ export class TerminalHub {
   private readonly decoders = new Map<string, TextDecoder>();
   /** Tabs whose view waits for what the tab showed so far: their output meanwhile is in it. */
   private readonly seeding = new Set<string>();
+  private readonly launches = new Map<string, (size: { rows: number; cols: number }) => void>();
   private next = 1;
 
   /**
@@ -129,18 +135,20 @@ export class TerminalHub {
   }
 
   /**
-   * Starts a shell (or `script`) in `cwd`; resolves at once with the session, and calls `exited`
-   * when the process ends (the server answers `command/exec` only then).
+   * Creates a session for a shell (or `script`) in `cwd`. Its first fitted size starts
+   * the process; the server answers `command/exec` when it exits.
    */
-  start(options: { threadId: string | null; cwd: string; profile: string | null; shell: string | null; size: { rows: number; cols: number }; title?: string; script?: string | null },
+  start(options: { threadId: string | null; cwd: string; profile: string | null; shell: string | null; title?: string; script?: string | null },
     exited: (processId: string, code: number, error: string | null) => void): TerminalSession {
     const processId = `term-${Date.now().toString(36)}-${this.next++}`;
     const command = shellCommand(options.shell, options.script ?? null);
-    this.client.request("command/exec", {
-      command, processId, tty: true, disableTimeout: true, disableOutputCap: true, cwd: options.cwd,
-      size: options.size, ...(options.profile ? { permissionProfile: options.profile } : {}),
-    }).then((answer) => exited(processId, (answer as { exitCode?: number }).exitCode ?? 0, null))
-      .catch((error: unknown) => exited(processId, -1, error instanceof Error ? error.message : String(error)));
+    this.launches.set(processId, (size) => {
+      this.client.request("command/exec", {
+        command, processId, tty: true, disableTimeout: true, disableOutputCap: true, cwd: options.cwd,
+        size, env: { TERM: "xterm-256color" }, ...(options.profile ? { permissionProfile: options.profile } : {}),
+      }).then((answer) => exited(processId, (answer as { exitCode?: number }).exitCode ?? 0, null))
+        .catch((error: unknown) => exited(processId, -1, error instanceof Error ? error.message : String(error)));
+    });
     return { processId, threadId: options.threadId, cwd: options.cwd, title: options.title ?? "Terminal", exitCode: null, error: null };
   }
 
@@ -149,14 +157,23 @@ export class TerminalHub {
   }
 
   resize(processId: string, rows: number, cols: number): Promise<unknown> {
-    return this.client.request("command/exec/resize", { processId, size: { rows: Math.max(1, rows), cols: Math.max(1, cols) } });
+    const size = { rows: Math.max(1, rows), cols: Math.max(1, cols) };
+    const launch = this.launches.get(processId);
+    if (launch) {
+      this.launches.delete(processId);
+      launch(size);
+      return Promise.resolve();
+    }
+    return this.client.request("command/exec/resize", { processId, size });
   }
 
   terminate(processId: string): Promise<unknown> {
+    if (this.launches.delete(processId)) return Promise.resolve();
     return this.client.request("command/exec/terminate", { processId });
   }
 
   forget(processId: string): void {
+    this.launches.delete(processId);
     this.sinks.delete(processId);
     this.pending.delete(processId);
     this.recent.delete(processId);
