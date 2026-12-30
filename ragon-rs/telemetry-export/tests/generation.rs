@@ -279,7 +279,6 @@ fn the_three_signals_go_to_their_paths_at_the_one_collector() {
 }
 
 #[test]
-#[ignore = "bug #5805"]
 fn recovered_collector_receives_pending_cumulative_snapshot() {
     let (ca, tls) = certificate(NAME);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -293,7 +292,7 @@ fn recovered_collector_receives_pending_cumulative_snapshot() {
             ok(),
             ok(),
         ];
-        for (stream, answer) in listener.incoming().zip(answers) {
+        for (answer, stream) in answers.into_iter().zip(listener.incoming()) {
             serve(stream.unwrap(), tls.clone(), answer.as_deref(), &seen);
         }
     });

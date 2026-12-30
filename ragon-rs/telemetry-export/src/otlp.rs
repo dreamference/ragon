@@ -77,6 +77,7 @@ type Dimensions = Vec<(&'static str, String)>;
 /// The counters and histograms of one generation. Bounded: a dimension's values are a fixed table.
 pub struct Metrics {
     since: u64,
+    dirty: bool,
     series: BTreeMap<(&'static str, Dimensions), Series>,
 }
 
@@ -84,8 +85,13 @@ impl Metrics {
     pub fn new(since: u64) -> Metrics {
         Metrics {
             since,
+            dirty: false,
             series: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn acknowledge(&mut self) {
+        self.dirty = false;
     }
 
     fn add(&mut self, of: Instrument, item: &Item, seconds: f64) {
@@ -95,6 +101,7 @@ impl Metrics {
             .filter_map(|d| Some((*d, item.word(d)?.to_string())))
             .collect();
         let series = self.series.entry((of.name, dimensions)).or_default();
+        self.dirty = true;
         series.count += 1;
         series.sum += seconds;
         let bucket = BOUNDS.partition_point(|bound| *bound < seconds);
@@ -183,7 +190,6 @@ impl Metrics {
 
 /// The bodies of one batch by signal; a signal without a value has none.
 pub fn bodies(items: &[Item], metrics: &mut Metrics, now: u64) -> Vec<(&'static str, Vec<u8>)> {
-    let measured = metrics.series.values().map(|s| s.count).sum::<u64>();
     for item in items {
         metrics.take(item);
     }
@@ -191,7 +197,7 @@ pub fn bodies(items: &[Item], metrics: &mut Metrics, now: u64) -> Vec<(&'static 
     let (traces, logs) = encode_batch(&records);
     let mut out = Vec::new();
     out.extend(traces.map(|body| ("traces", body.into_bytes())));
-    if metrics.series.values().map(|s| s.count).sum::<u64>() != measured
+    if metrics.dirty
         && let Some(body) = metrics.body(now)
     {
         out.push(("metrics", body));
@@ -340,6 +346,7 @@ mod tests {
         let body: Value = serde_json::from_slice(&second[1].1).unwrap();
         let metric = &body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0];
         assert_eq!(metric["histogram"]["dataPoints"][0]["count"], "2");
+        metrics.acknowledge();
         let quiet: Vec<_> = bodies(&[turn], &mut metrics, 4)
             .iter()
             .map(|b| b.0)

@@ -216,6 +216,9 @@ impl Generation {
                 if result.is_err() {
                     break;
                 }
+                if signal == "metrics" {
+                    metrics.acknowledge();
+                }
             }
             if result == Err(Refusal::Moved) {
                 policy.moved(&self.settings);
@@ -226,7 +229,7 @@ impl Generation {
                 state.counts.dropped += batch.len() as u64;
                 return;
             }
-            // Never sent again: a batch is tried once.
+            // Drained records are tried once. Only the cumulative metric state can carry over.
             match result {
                 Ok(()) => {
                     state.counts.sent += batch.len() as u64;
