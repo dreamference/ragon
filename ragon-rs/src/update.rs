@@ -3231,7 +3231,7 @@ pub fn sweep_old_in(dir: &Path) {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    #[tokio::test]
+    #[test]
     async fn online_release_requests_time_out_on_stalled_headers_and_body() {
         use super::{Installed, ReleaseSource, asset_names, fetch_installed_release, target};
         use std::{net::Ipv4Addr, time::Duration};
