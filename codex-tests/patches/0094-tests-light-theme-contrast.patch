@@ -1,6 +1,6 @@
 --- a/codex-rs/tui/src/markdown_render_tests.rs
 +++ b/codex-rs/tui/src/markdown_render_tests.rs
-@@ -2099,3 +2099,54 @@ fn table_key_value_fallback_preserves_rich_values_and_themed_labels() {
+@@ -2099,3 +2099,53 @@ fn table_key_value_fallback_preserves_rich_values_and_themed_labels() {
              .any(|span| span.style.add_modifier.contains(Modifier::UNDERLINED))
      }));
  }
@@ -8,7 +8,6 @@
 +/// Tracker #6471: with the default syntax theme on a white terminal, a table's header and a code
 +/// block's tokens stay readable (WCAG: 4.5 to 1 for text of normal size).
 +#[test]
-+#[ignore = "bug #6471"]
 +fn light_reply_table_and_code_text_meet_contrast() {
 +    fn contrast_on_white((r, g, b): (u8, u8, u8)) -> f64 {
 +        let linear = |channel: u8| {

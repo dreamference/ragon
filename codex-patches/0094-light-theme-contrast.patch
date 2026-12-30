@@ -1,0 +1,51 @@
+--- a/codex-rs/tui/src/render/highlight.rs
++++ b/codex-rs/tui/src/render/highlight.rs
+@@ -238,7 +238,47 @@ fn resolve_theme_with_override(name: Option<&str>, codex_home: Option<&Path>) ->
+         tracing::debug!("Theme \"{name}\" not recognized; using default theme");
+     }
+ 
+-    ts.get(adaptive_default_embedded_theme_name()).clone()
++    let mut theme = ts.get(adaptive_default_embedded_theme_name()).clone();
++    // Only the default is adjusted: a theme the user chose is shown as it is.
++    if let Some(bg) = crate::terminal_palette::default_bg()
++        && crate::color::is_light(bg)
++    {
++        make_readable_on(&mut theme, bg);
++    }
++    theme
++}
++
++/// The least contrast of text of normal size (WCAG 2, level AA).
++const LEAST_CONTRAST: f32 = 4.5;
++
++/// Darkens each foreground of `theme` until it can be read on the light background `bg`.
++fn make_readable_on(theme: &mut Theme, bg: (u8, u8, u8)) {
++    fn luminance((r, g, b): (u8, u8, u8)) -> f32 {
++        let linear = |channel: u8| {
++            let channel = f32::from(channel) / 255.0;
++            if channel <= 0.04045 {
++                channel / 12.92
++            } else {
++                ((channel + 0.055) / 1.055).powf(2.4)
++            }
++        };
++        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
++    }
++
++    let background = luminance(bg) + 0.05;
++    let foregrounds = theme
++        .scopes
++        .iter_mut()
++        .filter_map(|item| item.style.foreground.as_mut())
++        .chain(theme.settings.foreground.as_mut());
++    for fg in foregrounds {
++        while background / (luminance((fg.r, fg.g, fg.b)) + 0.05) < LEAST_CONTRAST
++            && (fg.r, fg.g, fg.b) != (0, 0, 0)
++        {
++            // A step toward black keeps the hue.
++            (fg.r, fg.g, fg.b) = crate::color::blend((fg.r, fg.g, fg.b), (0, 0, 0), 0.95);
++        }
++    }
+ }
+ 
+ /// Build the theme from current override/default-theme settings.
