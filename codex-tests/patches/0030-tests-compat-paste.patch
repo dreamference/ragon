@@ -1,9 +1,8 @@
 diff --git a/codex-rs/tui/src/bottom_pane/chat_composer.rs b/codex-rs/tui/src/bottom_pane/chat_composer.rs
 --- a/codex-rs/tui/src/bottom_pane/chat_composer.rs
 +++ b/codex-rs/tui/src/bottom_pane/chat_composer.rs
-@@ -11513,2 +11513,33 @@
+@@ -11513,2 +11513,32 @@
      #[test]
-+    #[ignore = "bug #5894"]
 +    fn compat_newline_preserves_pending_paste() {
 +        let (tx, _rx) = unbounded_channel::<AppEvent>();
 +        let mut composer = ChatComposer::new(

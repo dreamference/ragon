@@ -2163,3 +2163,4 @@
 /runs/5902.sh @dreamference/desktop
 /runs/5904.sh @dreamference/desktop
 /codex-tests/patches/0030-tests-compat-paste.patch @dreamference/agent
+/runs/5894.sh @dreamference/agent
