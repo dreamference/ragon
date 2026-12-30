@@ -1498,6 +1498,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         daemon_env::pass_on();
     }
     IMPLICIT_DAEMON.store(shares, std::sync::atomic::Ordering::Relaxed);
+    // With remote sessions off, embedded mode is intentional. Do not have the TUI
+    // try to auto-start a daemon and blame our injected settings when it stays embedded.
+    let args = if interactive && !remote_sessions_on(&codex_home) {
+        compat_tui::with_settings(args, &["features.daemon_auto_start=false".to_string()])
+    } else {
+        args
+    };
     Ok(if app_server { with_configured_model(args, &session_model) } else { args })
 }
 

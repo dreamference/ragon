@@ -193,7 +193,6 @@ def session(ragon, model) -> Iterator[Session]:
         yield started
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5596: launcher settings cause a false startup warning")
 def test_plain_interactive_start_has_no_cli_override_warning(session):
     if "warning" in session.text().lower():
         session.child.send("\x1bOQ")  # F2 opens the startup warnings.
