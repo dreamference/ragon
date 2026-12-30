@@ -418,9 +418,6 @@ def admin(machines, monkeypatch):
     return run
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #5755: measured seats are ignored"
-)
 @pytest.mark.parametrize("metric", ["sglang:num_running_reqs", "vllm:num_requests_running"])
 def test_measured_seat_cap_without_engine_capacity_metric(machines, admin, metric):
     front, paired, other = machines
