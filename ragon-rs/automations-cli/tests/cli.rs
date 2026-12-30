@@ -1001,6 +1001,39 @@ fn malformed_primary_index_node_blocks_mutations() {
     }
 }
 
+/// Tracker #6060: the primary lists what it can reach, and `list` names the computers it could not.
+#[test]
+fn list_names_the_owners_missing_from_a_partial_index() {
+    for (unavailable, line) in [
+        (json!(["node-b", "node-c"]), "ragon automations list: the list is incomplete; not reachable: node-b, node-c\n"),
+        (json!([]), ""),
+        (Value::Null, ""),
+    ] {
+        let mut body = json!({
+            "machine": "node-primary",
+            "automations": [{"id": "primary-job", "owner": "node-primary", "valid": true, "file": {"name": "Primary job", "status": "ACTIVE"}}],
+        });
+        if !unavailable.is_null() {
+            body["unavailable_owners"] = unavailable.clone();
+        }
+        let (port, _) = spawn_http_fixture("ragon_device=client-fixture", move |_, _, _| ApiResponse { status: 200, body: body.clone() });
+        let mut client = Harness::new();
+        client.env.api_cookie = Some("ragon_device=client-fixture".into());
+        client.env.primary_api_url = Some(format!("http://{}:{port}", std::net::Ipv4Addr::LOCALHOST));
+
+        let text = client.run(&["list"]);
+        assert_eq!((text.exit_code, text.stderr.as_str()), (0, line), "{unavailable}");
+        assert!(text.stdout.contains("primary-job"), "{}", text.stdout);
+
+        let machine = client.run(&["list", "--json"]);
+        assert_eq!((machine.exit_code, machine.stderr.as_str()), (0, line), "{unavailable}");
+        let listed: Value = serde_json::from_str(&machine.stdout).unwrap();
+        assert_eq!(listed["automations"][0]["id"], "primary-job");
+        let expected = if line.is_empty() { None } else { Some(&unavailable) };
+        assert_eq!(listed.get("unavailable_owners"), expected);
+    }
+}
+
 fn exercise_foreign_owner(third_machine: bool) {
     let owner = if third_machine { "node-member" } else { "node-primary" };
     let home = TempDir::new().unwrap();
