@@ -9,6 +9,7 @@ import sqlite3
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1840,6 +1841,50 @@ def test_a_second_status_does_not_decrypt_the_backups_again(world, monkeypatch):
     assert fresh(backups).status()["fields"]["backups"] == first
     assert [entry["verified"] for entry in first] == [True, True, True]
     assert reads == []
+
+
+def test_a_changed_backup_is_verified_again_where_the_change_time_is_the_creation_time(
+    world, monkeypatch
+):
+    """On Windows `st_ctime_ns` can be the creation time, which writing in place leaves alone."""
+    monkeypatch.setattr("dreamference.admin.backups.CTIME_IS_CHANGE_TIME", False, raising=False)
+    real = Path.lstat
+
+    def creation_time(self):
+        info = real(self)
+        if self.suffix != ".bak":
+            return info
+        fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+        return SimpleNamespace(**{**fields, "st_ctime_ns": 1})
+
+    monkeypatch.setattr(Path, "lstat", creation_time)
+    backups, roots = three_backups(world)
+    name = backups.status()["fields"]["backups"][0]["file"]
+    reads = verified_reads(monkeypatch)
+    assert len(fresh(backups).status()["fields"]["backups"]) == 3
+    assert reads == []
+    path = roots / "nas" / name
+    before = path.stat()
+    doc = json.loads(path.read_bytes())
+    doc["data"] = doc["data"][:-8] + ("AAAAAAAA" if doc["data"][-8:] != "AAAAAAAA" else "BBBBBBBB")
+    path.write_bytes(json.dumps(doc).encode())
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    listed = [entry["file"] for entry in fresh(backups).status()["fields"]["backups"]]
+    assert name not in listed and len(listed) == 2
+
+
+def test_a_verification_that_another_reader_overwrote_is_done_again_and_no_more(world, monkeypatch):
+    """The list is published whole; a lost entry costs one more decryption and nothing else."""
+    backups, _roots = three_backups(world)
+    first = fresh(backups).status()["fields"]["backups"]
+    cache = backups.state_dir / "verified.json"
+    kept = json.loads(cache.read_text(encoding="utf-8"))
+    cache.write_text(json.dumps(dict(list(kept.items())[:1])), encoding="utf-8")
+    reads = verified_reads(monkeypatch)
+    assert fresh(backups).status()["fields"]["backups"] == first
+    assert len(reads) == 2
+    assert fresh(backups).status()["fields"]["backups"] == first
+    assert len(reads) == 2
 
 
 def test_a_backup_changed_after_it_was_verified_is_verified_again(world):
