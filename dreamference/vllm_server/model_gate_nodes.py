@@ -41,6 +41,7 @@ GET: Final[str] = "GET"
 POST: Final[str] = "POST"
 # `PATHS` of `forward_request.py`, which is loaded only when requests are placed.
 MODEL_PATHS: Final[tuple[str, ...]] = ("/v1/responses", "/v1/chat/completions", "/v1/completions")
+TOKENIZE_PATH: Final[str] = "/tokenize"
 # `STATE_CLOSED` of `model_gate_service.py`, and what its `respond_backend` answers.
 CLOSED: Final[str] = "closed"
 BACKEND_PATHS: Final[str] = "/backend-api/"
@@ -454,13 +455,18 @@ class ModelGateNodes:
             headers: The original client headers, for the placement class only.
         """
         head, _, body = wire.partition(b"\r\n\r\n")
-        method, path, _ = self.gate.parse_head(head + b"\r\n\r\n")
-        if not self.takes(method, path, ("", len(body))):
+        head += b"\r\n\r\n"
+        method, path, _ = self.gate.parse_head(head)
+        if method == POST and path == TOKENIZE_PATH:
+            # The translated Messages count can be placed. The raw tokenizer stays local.
+            if not self.has_nodes() or not 0 < len(body) <= BODY_LIMIT:
+                return None
+        elif not self.takes(method, path, ("", len(body))):
             return None
         name = self.module("door_request").CLASS_HEADER.encode("ascii")
         if (value := dict(headers).get(name)) is not None:
-            head += b"\r\n" + name + b": " + value
-        return self.asked(path, head + b"\r\n\r\n", body, caller)
+            head = head[:-2] + name + b": " + value + b"\r\n\r\n"
+        return self.asked(path, head, body, caller)
 
     @contextlib.asynccontextmanager
     async def opened(

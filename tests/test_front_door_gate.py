@@ -1701,9 +1701,8 @@ def test_a_restarted_gate_with_a_held_engine_leaves_messages_to_the_nodes(messag
     assert answered_by(front, model="claude-sonnet-4-5") in "ab"
     assert answered_by(front, messages=seen) in "ab"
     body, sent = ask(front)
-    for path, model in ((MESSAGES, "m+x"), (f"{MESSAGES}/count_tokens", "m")):
-        said = held_words(front.post({**body, "model": model}, *sent, path=path))
-        assert said == (529, "overloaded_error", "New disk."), path
+    said = held_words(front.post({**body, "model": "m+x"}, *sent, path=MESSAGES))
+    assert said == (529, "overloaded_error", "New disk.")
     refused = front.post({**body, "model": "m\r\nx: y"}, *sent, path=MESSAGES)
     assert held_words(refused)[:2] == (404, "not_found_error") and b"\r\nx: y" not in refused
     assert sum(len(node.engine.bodies) for node in others) == 4
@@ -1753,7 +1752,7 @@ def test_the_doors_errors_reach_a_claude_client_in_its_own_words(messages):
     assert said[2].startswith("prompt is too long: ") and "1000 tokens" in said[2], said
 
 
-def test_maintenance_of_a_primary_with_nodes_refuses_a_claude_clients_token_count(messages):
+def test_a_primary_in_maintenance_refuses_a_count_when_peers_cannot_count(messages):
     front, *_ = messages
     maintain(front, claude_api=True)
     body, sent = ask(front)
@@ -1762,7 +1761,6 @@ def test_maintenance_of_a_primary_with_nodes_refuses_a_claude_clients_token_coun
     assert front.engine.bodies == []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5895: token counting only uses the held primary")
 def test_a_primary_in_maintenance_counts_claude_tokens_on_a_compatible_peer(messages):
     front, *peers = messages
     counts = []
@@ -1775,7 +1773,7 @@ def test_a_primary_in_maintenance_counts_claude_tokens_on_a_compatible_peer(mess
                 return generate(call, body)
             asked = json.loads(body)
             counts.append((asked["model"], asked["messages"]))
-            call.reply(200, b'{"count": 17}')
+            return call.reply(200, b'{"count": 17}')
 
         peer.engine.answer = tokenize
 

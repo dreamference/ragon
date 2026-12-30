@@ -27,7 +27,7 @@ from dreamference.node.group_endpoint.errors import GroupEndpointError
 from dreamference.node.group_endpoint.forward_client import ForwardClient
 from dreamference.node.group_endpoint.forward_events import ForwardEvents
 from dreamference.node.group_endpoint.forward_node import ForwardNode
-from dreamference.node.group_endpoint.forward_request import ForwardRequest
+from dreamference.node.group_endpoint.forward_request import TOKENIZE_PATH, ForwardRequest
 from dreamference.node.group_endpoint.forward_result import (
     CLIENT_GONE,
     CUT,
@@ -58,6 +58,7 @@ REFUSED_STATUSES: Final[tuple[int, ...]] = (
     401,
     403,
 )  # the link's; the client's own were checked here
+NOT_FOUND: Final[int] = 404
 FIRST_NODE_ERROR: Final[int] = 500
 ANSWER_HEADERS: Final[tuple[str, ...]] = (
     "content-type",
@@ -193,7 +194,9 @@ class Forwarder:
             if status in REFUSED_STATUSES:
                 raise NodeFailedError(REFUSED)
             passed = [(name, headers[name]) for name in ANSWER_HEADERS if name in headers]
-            if status >= FIRST_NODE_ERROR:
+            if status >= FIRST_NODE_ERROR or (
+                request.path == TOKENIZE_PATH and status == NOT_FOUND
+            ):
                 raise NodeFailedError(NODE_ERROR, await self._said(link, (status, passed)))
             if headers.get("content-type", "").startswith("text/event-stream"):
                 events = ForwardEvents(request.path)

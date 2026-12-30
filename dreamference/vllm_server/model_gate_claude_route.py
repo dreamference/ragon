@@ -245,14 +245,17 @@ class ModelGateClaudeRoute:
             call.status = HTTP_METHOD_NOT_ALLOWED
             raise ClaudeError(claude.INVALID, "Method Not Allowed")
         if call.path == claude.COUNT_PATH:
-            self.check_maintenance(call, call.state)
             return await self.count(call)
         return await self.messages(call)
 
     def let_in(self, call: ClaudeCall) -> None:
         """Refuses what a run stops: a hold on this machine does not stop the others."""
         nodes = self.gate.nodes
-        if call.method == POST and call.path == claude.MESSAGES_PATH and nodes is not None:
+        if (
+            call.method == POST
+            and call.path in (claude.MESSAGES_PATH, claude.COUNT_PATH)
+            and nodes is not None
+        ):
             call.for_nodes = nodes.has_nodes()
         if not call.for_nodes:
             self.check_run(call, call.state)
@@ -395,10 +398,27 @@ class ModelGateClaudeRoute:
         """The answer of the token count route."""
         # The API asks for no limit here; the engine's request has one.
         record = {"max_tokens": 1} | record | {"stream": False}
-        chat = await self.chat(call, record, version)
+        nodes = self.gate.nodes
+        model = record.get("model")
+        routed = (
+            call.for_nodes
+            and nodes is not None
+            and not self.gate.is_of_run(call.peer)
+            and not (isinstance(model, str) and gate_adapters.ADAPTER_SEPARATOR in model)
+        )
+        if not routed:
+            self.check_own(call)
+        call.session = self.session(call.headers, record)
+        chat = await self.chat(call, record, version, peer_count=routed)
         ragon_serve = Claude.is_ragon_serve(self.gate.listed)
         status, body = 0, b""
-        if not ragon_serve or await self.counts_tokens():
+        if routed:
+            status, body = await self.count_at_front_door(call, chat)
+            if status in (0, 404, 502, 503):
+                self.check_own(call)
+            if status not in (HTTP_OK, 404):
+                raise Claude.engine_error(status, body)
+        elif not ragon_serve or await self.counts_tokens():
             refusal, data = await self.adapted(call, chat)
             if refusal is not None:
                 raise Claude.engine_error(*refusal)
@@ -412,9 +432,31 @@ class ModelGateClaudeRoute:
             count = answer.get("count") if isinstance(answer, dict) else None
             if type(count) is int and count >= 0:
                 return {"input_tokens": count}
+        if routed:
+            self.check_own(call)
         raise ClaudeError(
             claude.NOT_FOUND, f"This node's model server cannot count tokens for {call.path}."
         )
+
+    async def count_at_front_door(
+        self, call: ClaudeCall, chat: dict[str, Any]
+    ) -> tuple[int, bytes]:
+        """Get a tokenizer response through the same placement used by Messages."""
+        refusal, wire = await self.wire(call, chat, path=TOKENIZE_PATH)
+        if refusal is not None:
+            return refusal
+        nodes = self.gate.nodes
+        if nodes is None:
+            return 0, b""
+        asked = nodes.asked_by_gate(wire, (call.subject, call.peer))
+        if asked is None:
+            return 0, b""
+        try:
+            async with nodes.opened(asked) as reader:
+                status, headers = await self.read_head(reader)
+                return status, await self.read_all(self.pieces(reader, headers, None))
+        except BROKEN:
+            return 0, b""
 
     async def counts_tokens(self) -> bool:
         """Whether the engine is a ragon-serve that has the token count route."""
@@ -432,7 +474,9 @@ class ModelGateClaudeRoute:
             self.found = (now, has)
         return has
 
-    async def chat(self, call: ClaudeCall, record: dict[str, Any], version: str) -> dict[str, Any]:
+    async def chat(
+        self, call: ClaudeCall, record: dict[str, Any], version: str, *, peer_count: bool = False
+    ) -> dict[str, Any]:
         """The engine's request for a Messages request; `call` learns its model and its thinking."""
         served = await self.served(call, record)
         call.thinking = ClaudeThinking(self.keys, record)
@@ -445,7 +489,7 @@ class ModelGateClaudeRoute:
             call.web = ClaudeWeb.read(record)
         except claude_web.WebRefusalError as error:
             raise ClaudeError(claude.INVALID, str(error)) from None
-        newer = await self.counts_tokens()
+        newer = peer_count or await self.counts_tokens()
         continues = newer or not Claude.is_ragon_serve(self.gate.listed)
         chat = Claude.to_chat(record, version, served, call.notes, continues=continues)
         chat |= call.thinking.options(chat, call.notes, newer)
@@ -700,16 +744,16 @@ class ModelGateClaudeRoute:
             return 0, b""
 
     async def wire(
-        self, call: ClaudeCall, chat: dict[str, Any]
+        self, call: ClaudeCall, chat: dict[str, Any], *, path: str = CHAT_PATH
     ) -> tuple[tuple[int, bytes] | None, bytes]:
-        """The bytes of a generation request, or the adapters' refusal of it (status and body)."""
+        """The bytes of an engine request, or the adapters' refusal of it (status and body)."""
         gate = self.gate
         if gate_adapters.ADAPTER_SEPARATOR in chat["model"]:
             self.check_own(call)  # Before the adapter is loaded into an engine that is held.
         refusal, data = await self.adapted(call, chat)
         if refusal is not None:
             return refusal, b""
-        lines = [f"POST {CHAT_PATH} HTTP/1.1".encode(), b"Content-Type: application/json"]
+        lines = [f"POST {path} HTTP/1.1".encode(), b"Content-Type: application/json"]
         lines.append(f"Host: {gate.upstream[0]}:{gate.upstream[1]}".encode("latin-1"))
         lines += [name + b": " + value for name, value in call.headers if name in KEPT_HEADERS]
         if call.session:

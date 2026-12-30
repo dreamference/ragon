@@ -18,6 +18,7 @@ from typing import Any, Final, Self
 from .filtered_tool_choice_error import FilteredToolChoiceError
 
 PATHS: Final[tuple[str, ...]] = ("/v1/responses", "/v1/chat/completions", "/v1/completions")
+TOKENIZE_PATH: Final[str] = "/tokenize"
 PASSED_HEADERS: Final[tuple[str, ...]] = ("accept",)
 MEDIA_TYPES: Final[re.Pattern[str]] = re.compile(r"[a-z*]+/[a-z*+-]+(?:, ?[a-z*]+/[a-z*+-]+)*")
 SCOPE_HEADER: Final[str] = "x-ragon-share-scope"
@@ -105,7 +106,7 @@ class ForwardRequest:
                 the scope is not a derived one.
         """
         route = path.split("?", 1)[0]
-        if route not in PATHS:
+        if route not in (*PATHS, TOKENIZE_PATH):
             raise ValueError(f"not a model API path: {route}")
         if session is not None and not SESSION.fullmatch(session):
             raise ValueError("the session must be the key derived from the user and the session id")

@@ -85,6 +85,7 @@ REQUEST_S: Final[float] = 10.0
 # A long prompt with images over a slow network; the primary sends it without a pause.
 BODY_S: Final[float] = 60.0
 MODEL_PATHS: Final[tuple[str, ...]] = ("/v1/responses", "/v1/chat/completions", "/v1/completions")
+TOKENIZE_PATH: Final[str] = "/tokenize"
 BODY_LIMIT: Final[int] = 64 << 20
 RETRY_S: Final[int] = 5
 FOLLOW_S: Final[float] = 5.0
@@ -187,7 +188,11 @@ class ModelGateReport:
             async with asyncio.timeout(REQUEST_S):
                 head = await reader.readuntil(b"\r\n\r\n")
             request = self.gate.parse_head(head)
-            if request is not None and request[0] == POST and request[1] in MODEL_PATHS:
+            if (
+                request is not None
+                and request[0] == POST
+                and request[1] in (*MODEL_PATHS, TOKENIZE_PATH)
+            ):
                 head = self.gate.judged_head(head)
                 await self.run_model(reader, writer, head, self.gate.framing(request[2]))
                 return

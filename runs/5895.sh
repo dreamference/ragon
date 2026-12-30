@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# est_minutes=3 needs=none platform=linux scope=shared kit=none tools=python3.11
+# Count through a loopback peer while the primary is held and check the refusal without a tokenizer.
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 5895 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+require_linux
+copy_source dreamference tests ragon-rs/tests/fixtures/node_key_lines.json || exit 1
+prepare_run_python Pillow 'tzlocal>=5.0' || exit 1
+cd "$fixture/source"
+run_pytest 2 tests/test_front_door_gate.py::test_a_primary_in_maintenance_counts_claude_tokens_on_a_compatible_peer \
+    tests/test_front_door_gate.py::test_a_primary_in_maintenance_refuses_a_count_when_peers_cannot_count
+finish_run
