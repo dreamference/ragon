@@ -8,6 +8,7 @@
 // Remove; a project's folders are Ragon's and never edited here.
 // Saved through `project/create` (its one root is the folder Ragon made) or `project/update`.
 
+import { isImeKey } from "./ime";
 import { useContext, useEffect, useRef, useState, type DragEvent } from "react";
 
 import { OTHER_ACCOUNT } from "./account";
@@ -234,12 +235,12 @@ export function ProjectDialog(props: {
   return (
     <div className="dialog-backdrop" onClick={props.onClose}>
       <section className="dialog project-dialog" role="dialog" aria-label={title} onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.key === "Escape" && props.onClose()}>
+        onKeyDown={(event) => !isImeKey(event.nativeEvent) && event.key === "Escape" && props.onClose()}>
         <header><h2>{title}</h2><button className="icon" aria-label={t.close} title={t.close} onClick={props.onClose}><Icon name="x" size={16} /></button></header>
         <label className="field">
           <span>{t.name}</span>
           <input value={name} autoFocus placeholder={t.namePlaceholder} aria-label={t.name} aria-invalid={error === t.needsName || undefined}
-            onChange={(event) => setName(event.target.value)} onKeyDown={(event) => event.key === "Enter" && !saving && void save()} />
+            onChange={(event) => setName(event.target.value)} onKeyDown={(event) => !isImeKey(event.nativeEvent) && event.key === "Enter" && !saving && void save()} />
         </label>
         <label className="field">
           <span>{project ? t.instructions : <>{t.goal} <span className="optional">{t.optional}</span></>}</span>

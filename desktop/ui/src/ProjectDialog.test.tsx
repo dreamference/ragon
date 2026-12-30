@@ -88,6 +88,23 @@ function choose(files: File[]): void {
 }
 
 describe("ProjectDialog", () => {
+  it("bug #5748: candidate confirmation does not create a project", async () => {
+    renderDialog();
+    type("Name", "Delta");
+    const press = async (isComposing: boolean) => {
+      await act(async () => {
+        field("Name").dispatchEvent(new KeyboardEvent("keydown", {
+          key: "Enter", isComposing, bubbles: true, cancelable: true,
+        }));
+      });
+    };
+    await press(true);
+    expect(folders.create).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    await press(false);
+    expect(request).toHaveBeenCalledWith("project/create", expect.objectContaining({ name: "Delta" }));
+  });
+
   it("shows the owner's layout and nothing else: no path, no folder field, no long explanation", () => {
     renderDialog();
     expect(host.querySelector("h2")?.textContent).toBe("New project");

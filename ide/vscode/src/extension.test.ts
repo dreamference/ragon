@@ -199,6 +199,16 @@ test("the editor tab, the page and the panel's refusals follow the editor's lang
   await vi.waitFor(() => expect(view.webview.posted).toContainEqual({ ragonReply: 1, error: stringsFor("ar").unsupportedMessage.replace("{type}", "made/up") }));
 });
 
+test("bug #5766: the English panel has English direction in an Arabic editor", () => {
+  registered.language = "ar";
+  activate(context);
+  const view = { webview: new FakeWebview() };
+  (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+  expect(view.webview.html).toContain('<html lang="ar" dir="rtl">');
+  expect(view.webview.html).toContain('<div id="root" lang="en" dir="ltr">');
+  expect(view.webview.html).toContain(`<div lang="ar" dir="rtl">${stringsFor("ar").emptyBundle}</div>`);
+});
+
 test("the host's missing-executable refusals follow the editor's language on every route", async () => {
   registered.language = "de";
   activate(context, { env: {}, platform: "linux", executableSetting: () => "/gone/ragon" });

@@ -2,6 +2,7 @@
 // commands, threads, projects and settings pages in one list, filtered as you type, Enter runs
 // the highlighted one.
 
+import { isImeKey } from "./ime";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useDesktopText } from "./i18n/desktop";
@@ -31,6 +32,7 @@ export function CommandMenu(props: { entries: MenuEntry[]; onRun: (entry: MenuEn
         <input autoFocus value={query} placeholder={text("commandMenuHint")} aria-label={text("command")}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
+            if (isImeKey(event.nativeEvent)) return;
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
               setHighlight((index) => (shown.length ? (index + (event.key === "ArrowDown" ? 1 : shown.length - 1)) % shown.length : 0));
