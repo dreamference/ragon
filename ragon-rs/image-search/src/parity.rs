@@ -8,7 +8,6 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::onnx::OnnxEmbedder;
 use crate::upstream::Embedder;
 
 pub const TOP: usize = 10;
@@ -32,7 +31,7 @@ pub fn top(scores: &[f32], n: usize) -> Vec<usize> {
 }
 
 /// Ranks every query of the set; returns (query, overlap) and the mean overlap.
-pub fn measure(dir: &Path, embedder: &OnnxEmbedder) -> Result<(Vec<(String, f64)>, f64), String> {
+pub fn measure(dir: &Path, embedder: &dyn Embedder) -> Result<(Vec<(String, f64)>, f64), String> {
     let manifest: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     let mut rows = Vec::new();
@@ -76,6 +75,43 @@ fn parity_dirs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::onnx::OnnxEmbedder;
+    use serde_json::json;
+
+    struct FixtureEmbedder;
+
+    impl Embedder for FixtureEmbedder {
+        fn score(&self, _query: &str, thumbnails: &[Vec<u8>]) -> Result<Vec<f32>, String> {
+            Ok(vec![1.0; thumbnails.len()])
+        }
+    }
+
+    #[test]
+    #[ignore = "bug #5969"]
+    fn an_empty_reference_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("thumb.jpg"), b"fixture").unwrap();
+        let measure_entry = |thumbnails, reference| {
+            let manifest = json!({"queries": [{
+                "query": "fixture",
+                "thumbnails": thumbnails,
+                "reference_top10": reference,
+            }]});
+            std::fs::write(dir.path().join("manifest.json"), manifest.to_string()).unwrap();
+            measure(dir.path(), &FixtureEmbedder)
+        };
+        assert_eq!(measure_entry(json!(["thumb.jpg"]), json!([0])).unwrap().1, 1.0);
+        for (thumbnails, reference) in [
+            (json!([]), json!([])),
+            (json!(["thumb.jpg"]), json!(["bad"])),
+            (json!(["thumb.jpg"]), json!([1])),
+            (json!(["thumb.jpg"]), json!([0, 0])),
+            (json!(["missing.jpg"]), json!([0])),
+        ] {
+            assert!(measure_entry(thumbnails.clone(), reference.clone()).is_err(), "{thumbnails}: {reference}");
+        }
+    }
 
     #[test]
     fn overlap_and_top() {
