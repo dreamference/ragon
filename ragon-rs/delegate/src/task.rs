@@ -2399,6 +2399,31 @@ pub(crate) mod tests {
         (real, env, outside)
     }
 
+    #[test]
+    #[ignore = "bug #5577: pytest instructions ignore the selected interpreter"]
+    fn pytest_prompt_uses_the_acceptance_interpreter() {
+        let (world, _, _) = repository("pytest prompt", &[], |main| {
+            put(main, ".venv/bin/python", "");
+        });
+        let req = request(&world.wt, "T1");
+        let accept = RunTestRequest {
+            runner: "pytest".into(),
+            worktree: req.worktree.clone(),
+            target: "tests/test_a.py::test_case[param]".into(),
+            cwd: None,
+            package: None,
+            timeout_s: None,
+            lines: None,
+        };
+        let test = test_command(&accept).unwrap();
+        let python = &test.argv[0];
+        assert!(python.contains("pytest prompt"), "{python}");
+        let prefix = if cfg!(windows) { "& " } else { "" };
+        let wanted = format!("{prefix}'{python}' -m pytest '{}' -q -x", accept.target);
+        let prompt = build_prompt(&req, &[], &accept);
+        assert!(prompt.contains(&wanted), "{prompt}");
+    }
+
     /// Runs a task in which the model does `model` and may change `scope`.
     fn play(
         world: &mut Real,
