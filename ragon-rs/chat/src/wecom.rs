@@ -1428,7 +1428,7 @@ mod tests {
         let mut handler = Handler::new(dir.path().into(), hub, shared, Replier::new(frames, &Timing::default()), false);
         for (index, group, text) in [
             (0, None, "direct control"),
-            (1, Some("team"), "@Ragon /stop"),
+            (1, Some("team"), "@Ragon /STOP now"),
             (2, Some("team"), "@Ragon yes 1234"),
         ] {
             handler.handle(Incoming {

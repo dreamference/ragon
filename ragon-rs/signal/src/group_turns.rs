@@ -270,7 +270,7 @@ mod tests {
         let other = open(&mut turns, "g2");
         turns.message("g1", "member", "discard this");
         turns.message("g2", "member", "keep this");
-        assert!(turns.message("g1", "member", "/stop").is_empty());
+        assert!(turns.message("g1", "member", "/STOP now").is_empty());
         let started = AgentEvent::TurnStarted { thread: thread.clone(), turn: "turn".into() };
         let actions = turns.event(&started);
         assert_eq!(actions, [Do::Interrupt { thread: thread.clone(), turn: "turn".into() }]);

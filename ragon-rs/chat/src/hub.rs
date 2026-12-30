@@ -4845,20 +4845,20 @@ mod tests {
         link
     }
 
-    #[tokio::test]
-    async fn group_stop_does_not_enqueue_a_prompt() {
-        let dir = tempfile::tempdir().unwrap();
-        let group = "telegram:-100";
-        Groups::apply(dir.path(), &crate::groups::Change::Allow { chat: group, name: "Project room" }).unwrap();
-        Groups::apply(dir.path(), &crate::groups::Change::AddMember { chat: group, user: "42" }).unwrap();
+    /// A link that waits for the test to deliver turn/started, and records interrupts.
+    fn pending_group_stop_link() -> (AgentHandle, tokio::sync::mpsc::UnboundedReceiver<Value>) {
         let (link, mut commands) = AgentHandle::channel();
         let (record, mut interrupts) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
+            let mut threads = 0;
             while let Some(command) = commands.recv().await {
                 match command {
                     crate::agent::AgentCommand::Request { method, params, reply, .. } => {
                         let result = match method.as_str() {
-                            "thread/start" => json!({ "thread": { "id": "thread" } }),
+                            "thread/start" => {
+                                threads += 1;
+                                json!({ "thread": { "id": format!("thread{threads}") } })
+                            }
                             "turn/interrupt" => {
                                 record.send(params).unwrap();
                                 json!({})
@@ -4868,12 +4868,25 @@ mod tests {
                         let _ = reply.send(Ok(result));
                     }
                     crate::agent::AgentCommand::Web { reply, .. } => {
-                        let _ = reply.send(Ok(json!({ "thread": "thread", "level": "off" })));
+                        let _ = reply.send(Ok(json!({ "level": "off" })));
                     }
                     _ => {}
                 }
             }
         });
+        (link, interrupts)
+    }
+
+    #[tokio::test]
+    async fn group_stop_does_not_enqueue_a_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let group = "telegram:-100";
+        Groups::apply(dir.path(), &crate::groups::Change::Allow { chat: group, name: "Project room" }).unwrap();
+        Groups::apply(dir.path(), &crate::groups::Change::AddMember { chat: group, user: "42" }).unwrap();
+        let other = "wecom:~team";
+        Groups::apply(dir.path(), &crate::groups::Change::Allow { chat: other, name: "Other group" }).unwrap();
+        Groups::apply(dir.path(), &crate::groups::Change::AddMember { chat: other, user: "42" }).unwrap();
+        let (link, mut interrupts) = pending_group_stop_link();
         let mut config = HubConfig::new(dir.path().to_path_buf());
         config.messenger_groups = true;
         let mut hub = Hub::new(config, link, Box::new(|| false));
@@ -4881,23 +4894,52 @@ mod tests {
             chat: format!("{group}/{topic}"), sender: sender.into(), tagged: true, text: text.into(),
         };
 
+        let wecom = |input| Inbound::WecomGroup {
+            chat: other.into(), request: WecomRequest { id: "request".into(), member: "42".into() }, input,
+        };
         hub.on_inbound(say("1", "42", "first")).await;
-        assert!(hub.turns.get("thread").is_some_and(|turn| turn.id.is_none()));
+        hub.on_inbound(wecom(WecomGroupInput::Text("other turn".into()))).await;
+        hub.on_inbound(wecom(WecomGroupInput::Text("other follow-up".into()))).await;
+        assert!(hub.turns.get("thread1").is_some_and(|turn| turn.id.is_none()));
         hub.on_inbound(say("1", "42", "queued here")).await;
         hub.on_inbound(say("2", "42", "queued elsewhere")).await;
         hub.on_inbound(say("1", "99", "/stop")).await;
-        assert_eq!(hub.group_queue["thread"].len(), 2);
+        assert_eq!(hub.group_queue["thread1"].len(), 2);
 
-        hub.on_inbound(say("1", "42", "/stop")).await;
+        hub.on_inbound(say("3", "42", "/stop")).await;
         assert!(interrupts.try_recv().is_err(), "wait for the turn id");
-        let started = json!({ "method": "turn/started", "params": { "threadId": "thread", "turn": { "id": "turn" } } });
+        let started = json!({ "method": "turn/started", "params": { "threadId": "thread1", "turn": { "id": "turn" } } });
         hub.on_event(started.clone()).await;
         hub.on_event(started).await;
-        assert_eq!(interrupts.try_recv().ok(), Some(json!({ "threadId": "thread", "turnId": "turn" })));
+        assert_eq!(interrupts.try_recv().ok(), Some(json!({ "threadId": "thread1", "turnId": "turn" })));
         assert!(interrupts.try_recv().is_err());
-        let waiting = &hub.group_queue["thread"];
-        assert_eq!(waiting.len(), 1);
-        assert!(waiting[0].1.ends_with("/2"));
+        assert!(hub.group_queue.get("thread1").is_none_or(|waiting| waiting.is_empty()));
+        assert_eq!(hub.group_queue["thread2"].len(), 1);
+    }
+
+    #[tokio::test]
+    async fn group_stop_wecom_waits_for_the_turn_id_and_drops_follow_ups() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = "wecom:~team";
+        Groups::apply(dir.path(), &crate::groups::Change::Allow { chat, name: "Team" }).unwrap();
+        Groups::apply(dir.path(), &crate::groups::Change::AddMember { chat, user: "42" }).unwrap();
+        let (link, mut interrupts) = pending_group_stop_link();
+        let mut config = HubConfig::new(dir.path().to_path_buf());
+        config.messenger_groups = true;
+        let mut hub = Hub::new(config, link, Box::new(|| false));
+        let inbound = |input| Inbound::WecomGroup {
+            chat: chat.into(), request: WecomRequest { id: "request".into(), member: "42".into() }, input,
+        };
+        hub.on_inbound(inbound(WecomGroupInput::Text("first".into()))).await;
+        hub.on_inbound(inbound(WecomGroupInput::Text("waiting".into()))).await;
+        assert!(hub.turns["thread1"].id.is_none());
+        assert_eq!(hub.group_queue["thread1"].len(), 1);
+
+        hub.on_inbound(inbound(WecomGroupInput::Stop)).await;
+        assert!(interrupts.try_recv().is_err(), "wait for the turn id");
+        hub.on_event(json!({ "method": "turn/started", "params": { "threadId": "thread1", "turn": { "id": "turn" } } })).await;
+        assert_eq!(interrupts.try_recv().ok(), Some(json!({ "threadId": "thread1", "turnId": "turn" })));
+        assert!(hub.group_queue.get("thread1").is_none_or(|waiting| waiting.is_empty()));
     }
 
     /// Tracker #425: a one-shot answer to an unnamed group member leaves no subscription behind,

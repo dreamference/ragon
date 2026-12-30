@@ -738,8 +738,10 @@ async fn a_named_member_gives_the_room_a_task_and_approves_it_with_a_reaction() 
     let (id, result) = tokio::time::timeout(Duration::from_secs(5), responses.recv()).await.unwrap().unwrap();
     assert_eq!((id, &result["decision"]), (json!(61), &json!("accept")));
     // The owner, paired in their direct chat, needs no naming to give orders in the room.
-    syncer.handle(&config, &news(ROOM, said(OWNER, tag("/stop"))), false).await;
-    hub.on_inbound(inbound.try_recv().unwrap()).await;
+    syncer.handle(&config, &news(ROOM, said(OWNER, tag("/STOP now"))), false).await;
+    let stop = inbound.try_recv().unwrap();
+    assert!(matches!(stop, Inbound::GroupStop { .. }));
+    hub.on_inbound(stop).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(std::iter::from_fn(|| requests.try_recv().ok()).any(|(method, _)| method == "turn/interrupt"));
     std::fs::remove_dir_all(dir).unwrap();

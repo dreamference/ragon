@@ -1695,6 +1695,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn group_stop_from_an_answers_only_sender_is_audited_and_rate_limited() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut daemon, mut from, mut tag) = tagged_by_a_stranger(dir.path());
+        daemon.strangers_on = true;
+        tag.text = "/STOP private words".into();
+        for _ in 0..crate::strangers::USER_PER_HOUR + 2 {
+            from.timestamp += 1;
+            daemon.on_group(&from, &tag).await;
+        }
+        let rows = refusals(&daemon.state_dir);
+        let refused = ("refused-stop".to_owned(), "stranger".to_owned());
+        assert_eq!(rows.iter().filter(|row| **row == refused).count(), crate::strangers::USER_PER_HOUR);
+        assert_eq!(rows.last().unwrap().0, "rate-limit");
+        let log = std::fs::read_to_string(daemon.state_dir.join("group-admin.log")).unwrap();
+        assert!(!log.contains("private words"));
+        assert!(daemon.answering.is_empty());
+    }
+
+    #[tokio::test]
     async fn bug_2955_a_flood_of_refused_questions_has_an_hourly_limit_of_lines_per_sender_and_per_group() {
         let dir = std::env::temp_dir().join(format!("signal-refusal-flood-{:032x}", rand::random::<u128>()));
         let (mut daemon, _, _) = tagged_by_a_stranger(&dir);
