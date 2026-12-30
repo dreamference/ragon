@@ -57,7 +57,11 @@ fn fake_ragon(dir: &Path, codex_home: &Path) -> PathBuf {
         format!(
             "#!/bin/sh\necho \"$*\" >> '{calls}'\n\
              if [ \"$1\" = delete ]; then find '{home}' -name \"rollout-*$3*\" -delete; fi\n\
-             if [ \"$1\" = archive ]; then [ -n \"$(find '{home}/sessions' -type f -name \"rollout-*$2*\" -print -quit)\" ] || exit 1; mkdir -p '{home}/archived_sessions'; find '{home}/sessions' -name \"rollout-*$2*\" -exec mv {{}} '{home}/archived_sessions/' \\;; fi\n\
+             if [ \"$1\" = archive ]; then\n\
+               mkdir -p '{home}/archived_sessions'\n\
+               moved=$(find '{home}/sessions' -type f \\( -name \"rollout-*-$2.jsonl\" -o -name \"rollout-*-$2.jsonl.zst\" -o -name \"rollout-*-${{2}}_*.jsonl*\" \\) -exec mv {{}} '{home}/archived_sessions/' \\; -print)\n\
+               [ -n \"$moved\" ] || exit 1\n\
+             fi\n\
              exit 0\n",
             calls = dir.join("calls").display(),
             home = codex_home.display()
@@ -1668,8 +1672,18 @@ async fn last_5615_restart_after_archive_allows_the_next_change() {
     deleted_elsewhere(&hub, EXEC).await;
     let client = self::client(&hub, &home);
     let mut restarted = agent(&home, &ragon, Settings::default());
+    let partial = rollout_path(&home, REVERTED);
+    write(&partial, meta_line(REVERTED, "cli", "/w").trim_end());
+    let report = restarted.cycle_with_clock(&client, || DAY).await;
+    assert!(report.errors.iter().any(|e| e.contains("incomplete")), "{report:?}");
+    assert!(!restarted.state.kept.contains_key(THREAD));
+    append(&partial, "\n");
     restarted.cycle_with_clock(&client, || 2 * DAY).await;
     assert!(restarted.state.cursor > cursor);
     assert_eq!(calls(ragon.parent().unwrap()), [format!("archive {THREAD}"), format!("archive {EXEC}")]);
-    assert!(archived_path(&home).exists());
+    let mut reloaded = agent(&home, &ragon, Settings::default());
+    reloaded.cycle_with_clock(&client, || 9 * DAY - 1).await;
+    assert!(archived_path(&home).is_file(), "seven full days start at the successful recovery scan");
+    reloaded.cycle_with_clock(&client, || 9 * DAY).await;
+    assert!(!archived_path(&home).exists(), "unchanged recovered archive must be deleted on day seven");
 }
