@@ -34,6 +34,7 @@ interface Sent {
   type: string;
   message?: Request;
   values?: Record<string, unknown>;
+  keep?: string[];
 }
 
 /** What the app-server answers a method: the result, or a function of the request's params. */
@@ -92,6 +93,7 @@ function desktop({ prefs = {}, answers = {} }: Options = {}): Desktop {
       if (message.type === "work/target") return { cwd: FOLDER, thread: THREAD.id };
       if (message.type === "prefs/read") return { ...stored };
       if (message.type === "prefs/write") return Object.assign(stored, message.values);
+      if (message.type === "recall/index") return { "older-ask": 1, "archived-ask": 1 };
       if (message.type === "window/fullscreen") return (app.fullScreen = !app.fullScreen);
       if (message.type === "app/quit") return (app.quit = true);
       if (message.type === "window/state") return { self: "window-1", owners: {}, fallback: null };
@@ -279,4 +281,22 @@ describe("Work's header", () => {
     // Nothing else was opened.
     expect(app.sent.filter((message) => message.type.startsWith("open/"))).toEqual(choices.map(([, message]) => message));
   });
+});
+
+it.fails("bug #5750: startup recall keeps copies beyond the first twenty pages", async () => {
+  const older = { ...THREAD, id: "older-ask", cwd: "/scratch/ask/q-012abc", parentThreadId: null, ephemeral: false };
+  const app = await start({
+    prefs: { recallQuestions: true },
+    answers: {
+      "thread/list": ({ cursor }) => {
+        if (cursor === undefined) return { data: [THREAD], nextCursor: null };
+        const page = cursor === null ? 0 : Number(cursor);
+        return page === 20
+          ? { data: [older], nextCursor: null }
+          : { data: [], nextCursor: String(page + 1) };
+      },
+    },
+  });
+  await vi.waitFor(() => expect(app.of("recall/prune")).toHaveLength(1), { timeout: 4_000 });
+  expect(app.of("recall/prune")[0].keep).toEqual(["older-ask"]);
 });
