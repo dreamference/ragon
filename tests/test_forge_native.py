@@ -165,7 +165,7 @@ mkdir "$last"; echo clone >> "{tmp_path}/calls"
 [ "$(wc -l < "{tmp_path}/calls")" -gt {cut} ] || {{ echo "error: RPC failed; CANCEL (err 8)" >&2; exit 128; }}
 """,
         "curl": 'for last; do :; done; : > "$last"',
-        "sha256sum": "exit 0",
+        "sha256sum": "cat >/dev/null",
         "tar": "exit 0",
         "sleep": "exit 0",
     }
