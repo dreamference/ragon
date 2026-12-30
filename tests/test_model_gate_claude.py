@@ -484,7 +484,6 @@ def test_tool_results_in_any_order_reach_the_engine_in_the_order_of_the_calls(ga
 
 
 @pytest.mark.parametrize("split", [False, True])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5901: duplicate tool results")
 def test_a_duplicate_tool_result_is_rejected_before_forwarding(gate, split):
     first = {"type": "tool_result", "tool_use_id": "a", "content": "first result"}
     again = {**first, "content": "second result"}

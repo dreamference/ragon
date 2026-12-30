@@ -745,7 +745,7 @@ class ModelGateClaude:
 
     @classmethod
     def check_answered(cls, calls: list[str], answered: list[str], where: str) -> None:
-        """Refuses a turn that leaves a tool call without its result, or answers one never made."""
+        """Requires one result per tool call in the preceding turn."""
         missing = [call for call in calls if call not in answered]
         if missing:
             raise ClaudeError(
@@ -760,6 +760,8 @@ class ModelGateClaude:
                 f"{where}: unexpected `tool_use_id` found in `tool_result` blocks: "
                 f"{', '.join(unknown)}",
             )
+        if len(answered) != len(set(answered)):
+            raise ClaudeError(INVALID, f"{where}: duplicate tool_use_id in tool_result blocks")
 
     @classmethod
     def user_turn(
