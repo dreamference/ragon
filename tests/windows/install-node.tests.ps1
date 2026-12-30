@@ -6,7 +6,7 @@
 # service manager, icacls and ragon are fake .cmd files that append their arguments to a log; the
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
-param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [int]$Regression)
+param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [int]$Regression, [switch]$RunKnownFailures)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -866,7 +866,38 @@ function Test-KeepDataUninstall {
     }
 }
 
+function Test-UnicodeNodeRecord {
+    $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-unicode-record-" + [Guid]::NewGuid().ToString("N"))
+    try {
+        $Paths = Get-NodePaths (Join-Path $Temp "pf") (Join-Path $Temp "pd")
+        New-Item -ItemType Directory -Force -Path $Paths.Bin | Out-Null
+        [IO.File]::WriteAllText((Join-Path $Paths.Bin "ragon.exe"), "launcher")
+        $Choice = Join-Path (Join-Path $Temp ("caf" + [char]0xE9)) "node-choice"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Choice) | Out-Null
+        [IO.File]::WriteAllText($Choice, (Get-NodeChoiceText))
+        Save-NodeRecord $Paths "v0.9.13" @() 8000 "" "" $Choice
+        Check "the record starts at its first key, without a BOM" ([IO.File]::ReadAllBytes($Paths.Record)[0]) ([byte][char]"t")
+        $SavedChoice = [IO.File]::ReadAllLines($Paths.Record) | Where-Object { $_ -like "choice=*" }
+        $Hooks = @{
+            Processes = { }; WebTask = { }; Sid = { }; Me = { "fixture" }; WebState = { $Temp }
+            JobService = { }; RemoveFirewall = { }; Busy = { }
+        }
+        function Invoke-NodeNative { return 0 }
+        Uninstall-RagonNode $Paths @{ Ragon = "fixture" } $Hooks "" $false | Out-Null
+        if ($RunKnownFailures) {
+            Check "the recorded choice path round-trips" $SavedChoice "choice=$Choice"
+            Check "uninstall removes the recorded choice file" (Test-Path -LiteralPath $Choice) $false
+        } else {
+            Check "strict xfail bug #5627: ASCII corrupts the choice" $SavedChoice ("choice=" + $Choice.Replace([string][char]0xE9, "?"))
+            Check "strict xfail bug #5627: uninstall leaves the choice file" (Test-Path -LiteralPath $Choice) $true
+        }
+    } finally {
+        Remove-Item -Recurse -Force -LiteralPath $Temp
+    }
+}
+
 if (-not $Regression -or $Regression -eq 5609) { Test-KeepDataUninstall }
+if (-not $Regression -or $Regression -eq 5627) { Test-UnicodeNodeRecord }
 if ($Regression) {
     if ($Failures -or -not $Count) { throw "$Failures of $Count regression checks failed" }
     Write-Host "All $Count regression checks passed."
