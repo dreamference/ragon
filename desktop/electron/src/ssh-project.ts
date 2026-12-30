@@ -151,7 +151,7 @@ export class SshProject {
       case undefined: {
         const { decision } = record(message.result);
         const asked = this.approvals.get(key);
-        if ((decision !== "accept" && decision !== "decline") || !asked) {
+        if ((decision !== "accept" && decision !== "decline" && decision !== "cancel") || !asked) {
           throw new Error("This SSH approval is no longer waiting.");
         }
         if (decision === "accept" && !permits(asked, decision)) throw new Error("This SSH request does not take that answer.");
@@ -193,6 +193,10 @@ export class SshProject {
         this.request(id, message.method, { threadId: this.thread, input: [{ type: "text", text: input.text, text_elements: [] }] });
         return;
       }
+      case "thread/backgroundTerminals/clean":
+        this.checkThread(params.threadId);
+        this.request(id, message.method, { threadId: this.thread });
+        return;
       case "turn/interrupt":
         this.checkThread(params.threadId);
         if (typeof params.turnId !== "string") throw new Error("Missing turn ID.");

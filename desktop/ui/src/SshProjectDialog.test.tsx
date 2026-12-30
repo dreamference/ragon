@@ -68,7 +68,7 @@ const ask = (params: object) => push({
 });
 const item = (changes: unknown[]) => ({ type: "fileChange", id: "i1", status: "inProgress", changes });
 
-it.fails("bug #5658: Stop requested while starting interrupts once the turn id arrives", async () => {
+it("bug #5658: Stop requested while starting interrupts once the turn id arrives", async () => {
   await openChat();
   const answer = vi.mocked(sshProject.transport.send).getMockImplementation()!;
   vi.mocked(sshProject.transport.send).mockImplementation(async (message) => {
@@ -98,7 +98,7 @@ it.fails("bug #5658: Stop requested while starting interrupts once the turn id a
   ]);
 });
 
-it.fails("bug #5658: an SSH approval can stop its turn", async () => {
+it("bug #5658: an SSH approval can stop its turn", async () => {
   await openChat();
   await ask({ availableDecisions: ["decline", "cancel"] });
   expect(button("Stop turn")).toBeDefined();

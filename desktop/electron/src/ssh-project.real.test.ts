@@ -41,7 +41,7 @@ it("takes every alias OpenSSH does, never an option", () => {
   }
 });
 
-it.skipIf(process.platform === "win32").fails("bug #5658: SSH Stop cleans only the selected remote thread's terminals", async () => {
+it.skipIf(process.platform === "win32")("bug #5658: SSH Stop cleans only the selected remote thread's terminals", async () => {
   const home = await folder();
   await fs.writeFile(path.join(home, "config.toml"), "[features]\nremote_sessions = true\n");
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
@@ -88,7 +88,7 @@ it.skipIf(process.platform === "win32").fails("bug #5658: SSH Stop cleans only t
     });
     expect(child.exitCode).toBeNull();
     expect(child.signalCode).toBeNull();
-    await expect(client.request("thread/backgroundTerminals/clean", { threadId: "another-thread" })).rejects.toThrow();
+    await expect(client.request("thread/backgroundTerminals/clean", { threadId: "another-thread" })).rejects.toThrow("Select an SSH project thread.");
     expect(child.signalCode).toBeNull();
 
     await client.interruptTurn(thread.id, turn.id);
