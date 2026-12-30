@@ -42,6 +42,10 @@ GENERATION_PATHS: Final[tuple[str, ...]] = (
 )
 MODELS_PATH: Final[str] = "/v1/models"
 ENGINE_TIMEOUT_S: Final[float] = 120.0
+# To learn whether the engine holds an adapter, the wait for another one's load included. The answer
+# is a short list over loopback, so an engine that needs longer is stuck; a person waits this once.
+INVENTORY_TIMEOUT_S: Final[float] = 10.0
+NO_INVENTORY: Final[str] = "the engine did not say in time which adapters it holds"
 CHUNK: Final[int] = 1 << 20
 HTTP_OK: Final[int] = 200
 LORA_PATH_FIELD: Final[str] = "lora_path"
@@ -174,39 +178,68 @@ class ModelGateAdapters:
         Returns:
             str | None: None when it is loaded; otherwise why it could not be.
         """
-        # A loaded adapter does not wait behind another adapter's load. `loaded` is read after the
-        # answer: a load that made room meanwhile took the name out, and the answer is then old.
+        deadline = asyncio.get_running_loop().time() + INVENTORY_TIMEOUT_S
+        try:
+            async with asyncio.timeout_at(deadline):
+                # A loaded adapter does not wait behind another adapter's load. `loaded` is read
+                # after the answer: a load that made room meanwhile took the name out, and the
+                # answer is then old.
+                held = await self.held(listing) if name in self.loaded else []
+                if held is None:
+                    return NO_INVENTORY
+                if name in held and name in self.loaded:
+                    self.loaded.move_to_end(name)
+                    return None
+                await self.load_lock.acquire()
+        except TimeoutError:
+            return NO_INVENTORY
+        try:
+            return await self.load(name, listing, deadline)
+        finally:
+            self.load_lock.release()
+
+    async def load(self, name: str, listing: dict[str, object], deadline: float) -> str | None:
+        """Loads an adapter that the engine does not hold; the caller has the load lock.
+
+        Args:
+            name: An adapter of the list.
+            listing: `listing()`'s answer.
+            deadline: When the engine must have said what it holds, in the loop's time.
+
+        Returns:
+            str | None: None when it is loaded; otherwise why it could not be.
+        """
+        try:
+            async with asyncio.timeout_at(deadline):
+                known = await self.sync(listing)
+        except TimeoutError:
+            known = False
+        if not known:
+            return NO_INVENTORY
+        await self.unload_unlisted(listing)
         if name in self.loaded:
-            held = await self.held(listing)
-            if held is not None and name in held and name in self.loaded:
-                self.loaded.move_to_end(name)
-                return None
-        async with self.load_lock:
-            if not await self.sync(listing):
-                return "the engine does not say which adapters it holds"
-            if name in self.loaded:
-                self.loaded.move_to_end(name)
-                return None
-            adapters = listing["adapters"]
-            entry = adapters[name] if isinstance(adapters, dict) else {}
-            problem = await asyncio.to_thread(self.files_problem, entry)
-            if problem:
-                return problem
-            await self.make_room(int(str(listing.get("max_loaded") or 8)))
-            # ragon-serve takes the adapter's name in its library; SGLang the path.
-            status, body = await self.engine_call(
-                "POST",
-                "/load_lora_adapter",
-                {
-                    "lora_name": name,
-                    "lora_path": entry.get(LIBRARY_NAME_FIELD) or entry["path"],
-                },
-            )
-            if status != HTTP_OK or not self.load_succeeded(body):
-                shown = body[:300].decode("utf-8", "replace") or "no answer"
-                return f"the engine did not load {name}: {shown}"
-            self.loaded[name] = True
+            self.loaded.move_to_end(name)
             return None
+        adapters = listing["adapters"]
+        entry = adapters[name] if isinstance(adapters, dict) else {}
+        problem = await asyncio.to_thread(self.files_problem, entry)
+        if problem:
+            return problem
+        await self.make_room(int(str(listing.get("max_loaded") or 8)))
+        # ragon-serve takes the adapter's name in its library; SGLang the path.
+        status, body = await self.engine_call(
+            "POST",
+            "/load_lora_adapter",
+            {
+                "lora_name": name,
+                "lora_path": entry.get(LIBRARY_NAME_FIELD) or entry["path"],
+            },
+        )
+        if status != HTTP_OK or not self.load_succeeded(body):
+            shown = body[:300].decode("utf-8", "replace") or "no answer"
+            return f"the engine did not load {name}: {shown}"
+        self.loaded[name] = True
+        return None
 
     @classmethod
     def load_succeeded(cls, body: bytes) -> bool:
@@ -250,7 +283,7 @@ class ModelGateAdapters:
         return self.engine_adapters(body, self.separator(listing)) if status == HTTP_OK else None
 
     async def sync(self, listing: dict[str, object]) -> bool:
-        """Makes `loaded` what the engine holds, in the order of use, and unloads removed adapters.
+        """Makes `loaded` what the engine holds, in the order of use.
 
         Args:
             listing: `listing()`'s answer.
@@ -261,14 +294,21 @@ class ModelGateAdapters:
         held = await self.held(listing)
         if held is None:
             return False
-        adapters = listing.get("adapters")
-        listed = [name for name in held if isinstance(adapters, dict) and name in adapters]
-        used = [name for name in self.loaded if name in listed]
-        self.loaded = OrderedDict.fromkeys([*used, *listed], True)
-        for name in held:
-            if name not in listed:
-                await self.engine_call("POST", "/unload_lora_adapter", {"lora_name": name})
+        used = [name for name in self.loaded if name in held]
+        self.loaded = OrderedDict.fromkeys([*used, *held], True)
         return True
+
+    async def unload_unlisted(self, listing: dict[str, object]) -> None:
+        """Unloads the adapters that are no longer on the list.
+
+        Args:
+            listing: `listing()`'s answer.
+        """
+        adapters = listing.get("adapters")
+        for name in list(self.loaded):
+            if not isinstance(adapters, dict) or name not in adapters:
+                del self.loaded[name]
+                await self.engine_call("POST", "/unload_lora_adapter", {"lora_name": name})
 
     async def make_room(self, limit: int) -> None:
         """Unloads the least recently used adapters until one more fits.

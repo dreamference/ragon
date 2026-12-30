@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from dreamference.vllm_server import model_gate_adapters
 from dreamference.vllm_server.model_gate_adapters import ModelGateAdapters
 
 LISTING = {"base": "org/base", "adapters": {"fix": {"rank": 8}}}
@@ -135,6 +136,140 @@ def test_a_ragon_serve_card_that_names_no_adapter_after_the_plus_is_unusable():
 )
 def test_a_list_without_adapters_is_an_engine_that_holds_none(body, separator):
     assert ModelGateAdapters.engine_adapters(body, separator) == []
+
+
+# -- the one deadline of the question ---------------------------------------------------------------
+
+LOADABLE = {"base": "org/base", "adapters": {"fix": {"path": "/fix", "files": {}}}}
+HOLDS_NONE = (200, b'{"data": [{"id": "org/base"}]}')
+
+
+@pytest.fixture
+def limit(monkeypatch):
+    """Sets how long the question may take."""
+
+    def set_to(seconds):
+        monkeypatch.setattr(model_gate_adapters, "INVENTORY_TIMEOUT_S", seconds, raising=False)
+
+    return set_to
+
+
+@pytest.mark.parametrize("answer", [(0, b""), (200, b"broken")], ids=["none", "unusable"])
+def test_an_unusable_first_answer_is_final_and_does_not_wait_for_a_load(adapters, answer):
+    calls = []
+
+    async def engine_call(method, path, payload):
+        calls.append((method, path))
+        return answer
+
+    async def ask():
+        async with adapters.load_lock:  # another adapter is being loaded
+            return await asyncio.wait_for(adapters.ensure_loaded("fix", LOADABLE), 5)
+
+    adapters.engine_call = engine_call
+    adapters.loaded["fix"] = True
+
+    assert asyncio.run(ask())
+    assert calls == [("GET", "/v1/models")]
+
+
+@pytest.mark.parametrize("remembered", [True, False], ids=["remembered", "first-use"])
+def test_an_engine_that_accepts_and_says_nothing_is_given_up_on(adapters, limit, remembered):
+    asked = []
+
+    async def silent(reader, writer):
+        asked.append(await reader.readline())
+        await reader.read()
+        writer.close()
+
+    async def ask():
+        async with await asyncio.start_server(silent, "127.0.0.1", 0) as server:
+            adapters.upstream = server.sockets[0].getsockname()
+            return await asyncio.wait_for(adapters.ensure_loaded("fix", LOADABLE), 10)
+
+    limit(0.3)
+    if remembered:
+        adapters.loaded["fix"] = True
+
+    assert asyncio.run(ask())
+    assert asked == [b"GET /v1/models HTTP/1.1\r\n"]
+    assert not adapters.load_lock.locked()
+
+
+def test_the_wait_for_another_adapters_load_is_inside_the_deadline(adapters, limit):
+    calls = []
+
+    async def engine_call(method, path, payload):
+        calls.append((method, path))
+        return HOLDS_NONE
+
+    async def ask():
+        async with adapters.load_lock:
+            refused = await asyncio.wait_for(adapters.ensure_loaded("fix", LOADABLE), 10)
+        during = list(calls)
+        return refused, during, await adapters.ensure_loaded("fix", LOADABLE)
+
+    adapters.engine_call = engine_call
+    limit(0.3)
+
+    refused, during, after = asyncio.run(ask())
+
+    assert refused and during == []
+    # The load that ended leaves the way free.
+    assert after is None and list(adapters.loaded) == ["fix"]
+
+
+@pytest.mark.parametrize("first_wait", ["question", "lock"])
+def test_the_deadline_is_not_renewed_for_the_question_under_the_lock(adapters, limit, first_wait):
+    """1.2 of 2 seconds are gone when the second wait begins; the engine then says nothing."""
+    questions = 0
+
+    async def engine_call(method, path, payload):
+        nonlocal questions
+        assert method == "GET"
+        questions += 1
+        if first_wait == "question" and questions == 1:
+            await asyncio.sleep(1.2)
+            return HOLDS_NONE
+        await asyncio.sleep(60)
+        return HOLDS_NONE
+
+    async def other_load():
+        async with adapters.load_lock:
+            await asyncio.sleep(1.2)
+
+    async def ask():
+        loop = asyncio.get_running_loop()
+        other = asyncio.create_task(other_load() if first_wait == "lock" else asyncio.sleep(0))
+        await asyncio.sleep(0)
+        began = loop.time()
+        problem = await asyncio.wait_for(adapters.ensure_loaded("fix", LOADABLE), 20)
+        await other
+        return problem, loop.time() - began
+
+    adapters.engine_call = engine_call
+    if first_wait == "question":
+        adapters.loaded["fix"] = True
+    limit(2.0)
+
+    problem, took = asyncio.run(ask())
+
+    assert problem and questions == (2 if first_wait == "question" else 1)
+    assert took < 3.0, "the second wait was given the whole time again"
+
+
+def test_a_load_may_take_longer_than_the_question(adapters, limit):
+    async def engine_call(method, path, payload):
+        if method == "POST":
+            await asyncio.sleep(0.8)
+            return 200, b""
+        return HOLDS_NONE
+
+    adapters.engine_call = engine_call
+    limit(0.3)
+
+    assert asyncio.run(adapters.ensure_loaded("fix", LOADABLE)) is None
+    assert list(adapters.loaded) == ["fix"]
 
 
 # -- the engine's answer -------------------------------------------------------------------------------
