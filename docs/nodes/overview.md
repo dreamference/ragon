@@ -13,11 +13,11 @@ See [Connect from another computer](connect.md) for what `node enable` opens up.
 
 ## What can be a node
 
-A node needs 64 GB of memory or more. Smaller machines, including 32 GiB ones, are clients.
+A node needs 64 GB of memory or more (48 GB on an Apple silicon Mac, with a warning; see [Apple silicon Mac](mac.md)). Smaller machines, including 32 GiB Linux and Windows PCs, are clients.
 
 | Node platform | Memory tiers | Engine & capabilities | Status |
 | --- | --- | --- | --- |
-| **NVIDIA DGX Spark and compatible machines** | 128 GB unified | `ragon-serve` (CUDA) or SGLang; text, structured JSON output and image input | Available |
+| **NVIDIA DGX Spark and compatible machines** | 128 GB unified | `ragon-serve` (CUDA, structured JSON output off by default) or SGLang (with structured JSON output); text and image input | Available |
 | **Apple silicon Mac** (M5 Max, M5 Pro) | 64 GB entry · 128 GB full | `ragon-serve` (Metal); text; no image input yet | Available |
 | **Windows 11 on AMD Ryzen AI Max+ 395** | 64 GB entry · 128 GB full | `ragon-serve.exe`; text and structured output; no image input | Available |
 | **Linux on AMD Ryzen AI Max+ 395** (Ubuntu 24.04) | 128 GB full (64 GB carve-out); 64 GB is client only | `ragon-serve-hip` container; text and structured output; no image input | Available ([setup guide](amd-linux.md)) |
