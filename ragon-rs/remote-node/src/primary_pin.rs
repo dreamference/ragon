@@ -229,6 +229,9 @@ fn leave_with_lock(
         return Ok(());
     }
     let _lock = take_lock(path)?;
+    if !withdrawn(path).exists() {
+        return Ok(());
+    }
     match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(format!("Could not delete the pin of the primary: {error}")),
         _ => mark_withdrawn(path, false),
@@ -324,7 +327,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "bug #6180: the saved pin changes while leave waits for the lock"]
     fn leave_preserves_a_pin_reclaimed_before_it_locks() {
         let home = std::env::temp_dir().join(format!("ragon-pin-leave-{}", std::process::id()));
         let path = path(&home);

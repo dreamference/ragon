@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# est_minutes=3 needs=none platform=linux,mac,spark scope=shared kit=none hosted=true tools=cargo
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 6180 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+cargo test --manifest-path "$RUN_REPO/ragon-rs/remote-node/Cargo.toml" --lib \
+    --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" \
+    leave_preserves_a_pin_reclaimed_before_it_locks
+finish_run
