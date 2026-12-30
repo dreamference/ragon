@@ -426,28 +426,30 @@ impl Translator {
                 if let Some(item) = event.get("item")
                     && let Some(tool_use) = self.tool_use(item)
                 {
-                    let id = item_id(item);
-                    self.started_tools.insert(id, now);
-                    self.num_turns += 1;
-                    out.push(self.assistant(vec![tool_use]));
-                    if self.max_turns.is_some_and(|max| self.num_turns > max) {
-                        self.stopped = true;
-                        return (self.stream_only(out), Step::Stop);
+                    if self.admit_turn() {
+                        self.started_tools.insert(item_id(item), now);
+                        out.push(self.assistant(vec![tool_use]));
                     }
                 }
             }
             "item.completed" => {
                 if let Some(item) = event.get("item") {
                     out.extend(self.completed(item, now));
-                    if self.max_turns.is_some_and(|max| self.num_turns > max) {
-                        self.stopped = true;
-                        return (self.stream_only(out), Step::Stop);
-                    }
                 }
             }
             _ => {}
         }
-        (self.stream_only(out), Step::Continue)
+        let step = if self.stopped { Step::Stop } else { Step::Continue };
+        (self.stream_only(out), step)
+    }
+
+    fn admit_turn(&mut self) -> bool {
+        if self.max_turns.is_some_and(|max| self.num_turns >= max) {
+            self.stopped = true;
+            return false;
+        }
+        self.num_turns += 1;
+        true
     }
 
     fn stream_only(&self, lines: Vec<Value>) -> Vec<Value> {
@@ -540,8 +542,10 @@ impl Translator {
         let id = item_id(item);
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
         if kind == "agent_message" {
+            if !self.admit_turn() {
+                return Vec::new();
+            }
             let text = item.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
-            self.num_turns += 1;
             self.last_text = Some(text.clone());
             return vec![self.assistant(vec![json!({"type": "text", "text": text})])];
         }
@@ -556,7 +560,9 @@ impl Translator {
             Some(started) => self.tool_time += now.saturating_duration_since(started),
             None => {
                 // Seen only when it finished: its call is shown first.
-                self.num_turns += 1;
+                if !self.admit_turn() {
+                    return Vec::new();
+                }
                 out.push(self.assistant(vec![tool_use.clone()]));
             }
         }
@@ -979,7 +985,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5821: stream emits an assistant event past the turn cap"]
     fn stream_max_turns_suppresses_over_limit_assistant_event() {
         let now = Instant::now();
         for (event_type, item_type) in [
