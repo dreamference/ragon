@@ -1748,6 +1748,26 @@ def test_a_repository_name_is_never_a_model_key_even_in_the_matrix(monkeypatch):
     assert ran == []
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6102: model changes stop the server during a run")
+def test_set_model_refuses_when_runner_lock_held(monkeypatch, tmp_path, capsys):
+    from dreamference.night_shift import NightShiftQueue
+    from dreamference.node import NodeServe
+
+    monkeypatch.setattr(NightShiftQueue, "night_dir", classmethod(lambda cls: tmp_path))
+    ran = []
+    monkeypatch.setattr(
+        NodeServe, "run_admin", classmethod(lambda cls, arguments: ran.append(arguments) or 0)
+    )
+
+    with NightShiftQueue.runner_lock(tmp_path) as locked:
+        assert locked
+        assert NightShiftQueue.runner_holder() == "a Night Shift run"
+        code = NodeServe.serve("set-model qwen3.8-27b-nvfp4-dflash2")
+
+    assert (code, ran) == (1, [])
+    assert "night status" in capsys.readouterr().err
+
+
 def test_only_a_key_of_the_nodes_own_matrix_is_loaded(monkeypatch, capsys):
     from dreamference.node import NodeServe
 
