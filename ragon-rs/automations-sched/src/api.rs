@@ -954,8 +954,8 @@ impl Api {
     }
 
     /// One check shared by apply, discard and diff: a run record only names a worktree and a branch
-    /// that Ragon itself made (`<codex_home>/session-worktrees/<run>` or `night/worktrees/<task>`,
-    /// `automation/<id>/<run>` or the Night task's own branch). Anything else is a 409 and nothing is
+    /// that Ragon itself made (`<codex_home>/session-worktrees/<checkout>` or `night/worktrees/<task>`,
+    /// `automation/<id>/<checkout>` or the Night task's own branch). Anything else is a 409 and nothing is
     /// touched. `linked_only` also demands a registered linked (never main) worktree, for discard.
     fn validate_run_paths(&self, record: &RunRecord, linked_only: bool) -> Result<(), ApiResponse> {
         let refuse = |what: &str| Err(error(409, format!("not touched: the run's {what} is not one Ragon created")));
@@ -965,11 +965,12 @@ impl Api {
         if validate_automation_id(&record.automation_id).is_err() {
             return refuse("automation id");
         }
+        let checkout_id = record.checkout_id();
         if let Some(raw) = record.worktree.as_deref() {
             let sub = match record.night_task_id.as_deref() {
                 Some(task) if validate_automation_id(task).is_ok() => PathBuf::from("night/worktrees").join(task),
                 Some(_) => return refuse("worktree"),
-                None => PathBuf::from("session-worktrees").join(&record.run_id),
+                None => PathBuf::from("session-worktrees").join(&checkout_id),
             };
             let home = self.store.codex_home();
             let expected = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf()).join(sub);
@@ -1003,7 +1004,7 @@ impl Api {
             let ok = if record.night_task_id.is_some() {
                 is_night_branch(branch) && self.night_task_branch(record).as_deref() == Some(branch)
             } else {
-                branch == format!("automation/{}/{}", record.automation_id, record.run_id)
+                branch == format!("automation/{}/{checkout_id}", record.automation_id)
             };
             if !ok {
                 return refuse("branch");

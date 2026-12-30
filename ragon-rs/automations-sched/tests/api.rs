@@ -542,7 +542,6 @@ fn run_calls(rig: &Rig, run: &str) -> [(String, u16); 3] {
 }
 
 #[test]
-#[should_panic(expected = "bug #5608: Diff must accept the completed retry")]
 fn managed_retry_checkout_supports_diff_apply_and_discard() {
     let (rig, _work, repo, wt) = managed_rig("run-42-a2");
     let branch = "automation/fix-answer/run-42-a2";

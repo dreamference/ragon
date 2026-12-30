@@ -184,14 +184,6 @@ struct Ctx<'a> {
     browser_report: Option<BrowserReport>,
     /// The run was at `/airgapped on` at some point: its result goes to no messenger, whatever the level is later.
     local_only: bool,
-    /// Names this attempt's worktree and branch: the run id for the first attempt, a distinct
-    /// one for each retry, so a retained checkout of a failed attempt never blocks the next.
-    checkout_id: String,
-}
-
-/// The checkout identity of attempt `attempt` (1-based) of a run.
-fn checkout_id(run_id: &str, attempt: u32) -> String {
-    if attempt <= 1 { run_id.to_owned() } else { format!("{run_id}-a{attempt}") }
 }
 
 impl Ctx<'_> {
@@ -260,14 +252,12 @@ where
     T: Transport,
     F: FnOnce(&Path, bool, bool) -> Result<Client<T>, String>,
 {
-    run_attempt(input, 1, Vec::new(), host, connect)
+    run_attempt(input, Vec::new(), host, connect)
 }
 
-/// One attempt of a run: `attempt` is 1-based and picks the checkout identity; `earlier` is the
-/// evidence of the failed attempts before it, carried into this attempt's record.
+/// One attempt of a run, carrying the evidence of previous failed attempts into its record.
 fn run_attempt<T, F>(
     input: &RunInput<'_>,
-    attempt: u32,
     earlier: Vec<EarlierAttempt>,
     host: &dyn Host,
     connect: F,
@@ -291,7 +281,6 @@ where
         rec,
         browser_report: None,
         local_only: false,
-        checkout_id: checkout_id(&input.run_id, attempt),
     };
     ctx.local_only = ctx.airgapped();
     // The id names a file and a folder: nothing runs under one the store would refuse, and
@@ -338,7 +327,7 @@ where
             limits: input.limits.clone(),
             deadline_override: Some(left),
         };
-        let mut rec = run_attempt(&attempt, made, earlier.clone(), host, |cwd, air, br| connect(cwd, air, br));
+        let mut rec = run_attempt(&attempt, earlier.clone(), host, |cwd, air, br| connect(cwd, air, br));
         // A turn whose record alone was lost did its work: another attempt would do it twice.
         let unsaved = rec.error.as_deref().is_some_and(|e| e.starts_with(UNSAVED));
         let again = rec.state == RunState::Failed
@@ -459,8 +448,9 @@ where
     let git = worktree::is_git_repo(project);
     let mut managed: Option<(PathBuf, String)> = None;
     let thread_cwd: PathBuf = if git && input.automation.sidecar.effective_run_in() == RunMode::Worktree {
-        let dest = worktree::worktree_path(input.store.codex_home(), &ctx.checkout_id);
-        let branch = worktree::branch_name(&input.automation.id, &ctx.checkout_id);
+        let checkout_id = ctx.rec.checkout_id();
+        let dest = worktree::worktree_path(input.store.codex_home(), &checkout_id);
+        let branch = worktree::branch_name(&input.automation.id, &checkout_id);
         if worktree::exists(project, &dest, &branch) {
             // Another run's worktree or branch: it is neither used nor removed here.
             return ctx.fail("this run's worktree or branch already exists");

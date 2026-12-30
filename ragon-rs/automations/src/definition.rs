@@ -486,6 +486,21 @@ fn attempts_unset(n: &u32) -> bool {
 }
 
 impl RunRecord {
+    /// Identity of the checkout for the current attempt, including records saved before
+    /// the final attempt count was written.
+    pub fn checkout_id(&self) -> String {
+        let attempt = if self.attempts == 0 {
+            self.earlier_attempts.last().map_or(1, |earlier| earlier.attempt.saturating_add(1))
+        } else {
+            self.attempts
+        };
+        if attempt <= 1 {
+            self.run_id.clone()
+        } else {
+            format!("{}-a{attempt}", self.run_id)
+        }
+    }
+
     pub fn starting(
         run_id: impl Into<String>,
         automation_id: impl Into<String>,
