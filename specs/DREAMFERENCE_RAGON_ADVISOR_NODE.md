@@ -69,7 +69,7 @@ P1 to P6 were questions Q101 to Q106 of the 0.9.11 owner questions. The owner's 
 
 | Date | Ruling | Where it binds |
 |---|---|---|
-| 2026-12-27 / 2026-12-28 | **Owner's law — benchmarks decide:** the advisor is judged by its effect on the **benchmarks** (SWE-bench Verified and the Ask set, advisor on, same build and box class, before against after), never by whether answers are identical token for token. A speed-up, parallel reduction or compact weight representation that leaves the benchmarks unaffected within normal run-to-run spread passes; one that lowers them does not ship, however close its intermediate tensors look. Token-equality checks (such as the 120-answer split gate when weights and arithmetic are unchanged) verify stage plumbing and act as quick pre-screens only; they gate nothing by themselves on answer-changing optimizations. Applied to 0.9.13 advisor speed and mode work (#248/#75, #5117) by the 2026-12-28 ruling, and standing law for all advisor changes from 0.9.14 on. | §13, §20 |
+| 2026-12-27 / 2026-12-28 | **Owner's law — benchmarks decide:** the advisor is judged by its effect on the **benchmarks** (SWE-bench Verified and the Ask set, advisor on, same build and box class, before against after), never by whether answers are identical token for token. A speed-up or parallel reduction that leaves the benchmarks unaffected within normal run-to-run spread passes; one that lowers them does not ship, however close its intermediate tensors look. Token-equality checks (such as the 120-answer split gate when weights and arithmetic are unchanged) verify stage plumbing and act as quick pre-screens only; they gate nothing by themselves on answer-changing optimizations. Applied to 0.9.13 advisor speed and mode work (#248/#75, #5117) by the 2026-12-28 ruling, and standing law for all advisor changes from 0.9.14 on. | §13, §20 |
 | 2026-12-21 / 2026-12-29 / 2026-12-30 | **Three Macs (3 × 64 GB) and two Windows AMD PCs (2 × 128 GB) ship as experimental in 0.9.13:** off by default, turned on and off by one explicit command whose output says `"experimental"`, no speed claim on the site, release never waits if the three-part floor is missed. Three-Mac stages run under the unprivileged service account without any root relay (`specs/DREAMFERENCE_RAGON_SERVICE.md` §13.1–§13.6, #5437). | §14, §15, §16, §17 |
 | 2026-12-22 | **Compact Windows weight pack stays opt-in until proven:** storing converted Windows weights in a compact mixed pack becomes the default only after `scripts/advisor_quality/RULE.md` (#209) says PASS for the pinned pack and program. | §17, §18 |
 | 2026-12-28 | **Advisor host memory reclaim order:** try resizing/reclaiming the headless display carveout on DGX Spark first before kernel page-size or outside-the-kernel (`mem=`) changes; never install third-party OS images; any lower host-safety reserve needs explicit owner approval and one-command undo (#5124). | §19 |
@@ -430,7 +430,7 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
 
 ### 13.2 What is built
 
-1. **The first kit stays as it is.** It enters the repository unchanged, under `scripts/advisor_spark/first/`, with its seal checked by a test. Programs and weights that are too large to commit are named by their hash.
+1. **The first kit stays as it is.** It enters the repository unchanged, under `scripts/advisor_spark/first/` (*default*), with its seal checked by a test. Programs and weights that are too large to commit are named by their hash.
 2. **An extension kit with a seal of its own,** `scripts/advisor_spark/more/`: at least 64 new hard and 136 new easy questions, none of them in the first kit. Its rule file is the first kit's, with one addition: which pairs of the first night count. The first kit's scorer leaves out every line of another kit, so this has to be written and reviewed by another model family before the pair is booked.
    - *Default:* a pair of the first night counts when its record passes the first kit's own checks and names the same checkpoint, pair program, answer limit and arm settings as the extension. Each record is checked against the seal of **its own** kit; the questions of the two kits differ by design.
 3. **One booking, on a Spark pair,** for the missing pairs of both comparisons. The kit's rule file alone decides the two verdicts; the engine lead reads them. Easy questions with short context are reported and not judged, as the rule says.
@@ -738,7 +738,7 @@ For each method, on one box, before it may be offered: available memory before a
 ### 19.5 Numbered tests to write first
 
 - **ADV19.1.** `tests/test_host_setup_transaction.py`: on a coding node and on an advisor box, `host check` and `host setup --yes` plan exactly the steps of today and write none of the settings of §19.2.
-- **ADV19.2.** Through the command line: `host setup` with an unknown option for this is a usage error and writes nothing.
+- **ADV19.2.** Through the command line: `ragon-admin host setup --advisor-memory` is a usage error and writes nothing.
 - **ADV19.3.** `tests/test_advisor_command.py`: `advisor remove` lets the desktop load again at the next restart when the advisor turned it off, leaves it off when it was off before, and says so when it cannot.
 - **ADV19.4.** With the advisor set up, a load on a box below the safety check is refused, and pressure during a load ends it. Both are observed at the start of the engine, not in a list of settings.
 - **ADV19.5.** When putting the desktop back fails, `remove` still ends the stage and starts the model server again, and names the command that is left to do.
@@ -759,7 +759,7 @@ The tests for the apply and undo of a method are written with that method: cut i
 
 ## 20. Automatic two-box parallel advisor mode on cabled DGX Sparks (#5117, beyond SERVICE §13.8)
 
-**Goal:** two DGX Sparks with a direct cable work on every layer together, and fall back to the sequential advisor by themselves. The transport is SERVICE §13.8 (S13.60 to S13.65, #5453, step E11) and is not repeated here; ports are those of its step in force (before or from E10). Order: after #5113 and #5453.
+**Goal:** two DGX Sparks with a direct cable work on every layer together, and fall back to the sequential advisor by themselves. The transport is SERVICE §13.8 (S13.60 to S13.65, #5453, step E11) and is not repeated here; the ports are those of S13.57 before step E10 and of S13.55 from it on. Order: after #5113 and #5453.
 
 ### 20.1 What exists today
 
@@ -769,7 +769,7 @@ The tests for the apply and undo of a method are written with that method: cut i
 
 1. **The parallel mode,** in our own engine, for exactly two DGX Sparks. The first box stays the only one that takes questions.
 2. **Who may talk to whom (owner, 2026-12-30):** stages that the primary has paired and keyed exchange model data directly, over the cable too. Everything else reaches a node only through its primary. A pair in no cluster pairs as today.
-3. **The switch:** `[advisor] spark_mode = "auto" | "sequential"` and `advisor setup --mode`. The default is `sequential` until the benchmarks of §20.3 are there, then `auto`. The settings file is read at every start and wins over what setup recorded. When one box says `sequential`, both are.
+3. **The switch:** `[advisor] spark_mode = "auto" | "sequential"` and `advisor setup --mode`. The shipped default is `sequential`. A later release changes it to `auto` when the benchmarks of §20.3 are there; the product never does so by itself. **With nothing set, setup and start do what they do today:** no parallel part is fetched or counted, no link is measured for it, and no root step is asked. Points 4 to 7 hold only when `auto` is set. The settings file is read at every start and wins over what setup recorded. When one box says `sequential`, both are.
 4. **The choice.** At setup and at every start, never during an answer, the pair measures the direct link and takes parallel only when all hold: two DGX Sparks; RDMA on a direct cable (S13.61); the measured link reaches the limits below; both boxes admit their parallel part with the locked buffers (S13.63, S13.64); both have both layouts on disk. Otherwise sequential, with the reason in `status`.
    - The measurement (*default*): a fixed 256 MiB payload in each direction, the slower one counts; then 1,000 round trips of 4 KiB, the median counts; all within 10 s, and no result in that time counts as slow.
 5. **Both layouts are there before parallel is taken.** Setup fetches and checks each box's sequential half first, by today's pinned manifest, then the parallel part, by a pinned manifest of its own. The disk check counts both. Nothing removes the sequential files while the pair is set up. Without the parallel part, or without room for it, the pair is sequential.
@@ -796,8 +796,8 @@ The tests for the apply and undo of a method are written with that method: cut i
 
 `tests/test_advisor_spark_mode.py`, with stand-in stages, unless said otherwise.
 
-- **ADV20.1.** `auto` takes parallel when every condition of §20.2 point 4 holds, with the link exactly at the limits; each condition broken alone, on both boxes and on one only, gives sequential and its own reason.
-- **ADV20.2.** `sequential` in the settings, by `--mode`, and on one box only, each with a good cable: both boxes run the sequential halves, also after a restart and after setup has run again.
+- **ADV20.1.** `auto`, set by hand, takes parallel when every condition of §20.2 point 4 holds, with the link exactly at the limits; each condition broken alone, on both boxes and on one only, gives sequential and its own reason.
+- **ADV20.2.** Nothing set, on a good cable: the sequential halves run, no parallel file is asked for, no link is measured and no root question comes. `sequential` in the settings, by `--mode`, and on one box only while the other says `auto`: both boxes run the sequential halves, also after a restart and after setup has run again.
 - **ADV20.3.** Every start measures again; a link that has become slow gives sequential; a measurement without an end counts as slow after 10 s; none is begun while a question is answered.
 - **ADV20.4.** Setup shows commands and line before it asks. After a no, and without a terminal, no root command ran and the pair answers over TLS.
 - **ADV20.5.** The cable is lost in an answer: that question fails, the next is answered by the sequential halves. While one box is still loading, and when it fails to load, no question reaches either box. With another build, other weights or a damaged sequential file on one box, the pair refuses and does not fall back.
@@ -834,4 +834,6 @@ Work goes on with the defaults; the owner may change any of them. Points that ne
 | **OQ11** | §18 | How the product knows that the pack has passed | a receipt in the package, bound to pack and program |
 | **OQ12** | §20 | Does an option such as `--yes` count as consent to the root step? | no; setup asks a person, or stays sequential |
 | **OQ13** | §20 | Is parallel the released default before its benchmarks are there? | no: `sequential` is, and `auto` can be chosen |
-| **OQ14** | §13 | May the pairs of the first night count beside those of the extension? | yes, as the extension's own reviewed rule says |
+| **OQ14** | §13 | Do both Spark kits enter the repository, under `scripts/advisor_spark/`? | yes, without weights and large programs, which are named by hash |
+| **OQ15** | §20 | How is the direct link measured, and for how long at most? | 256 MiB each way, 1,000 round trips of 4 KiB, 10 s |
+| **OQ16** | §13 | May the pairs of the first night count beside those of the extension? | yes, as the extension's own reviewed rule says |
