@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "Thành công",
   "admin.forge.forgeText.backupFailed": "Thất bại",
   "admin.forge.forgeText.backupSentTo": "Đã gửi tới {nodes}",
-  "admin.forge.forgeText.backupNoNodes": "Không gửi được tới nút ghép đôi nào",
+  "admin.forge.forgeText.backupNoDestination": "Không có đích nào nhận được bản sao",
+  "admin.forge.forgeText.backupSavedToFolder": "Đã lưu vào thư mục sao lưu",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "Chưa cấu hình đích sao lưu nào. Bản sao lưu nằm trên chính ổ đĩa của Forge và không bảo vệ khi ổ đĩa hỏng. Hãy ghép đôi một nút hoặc chọn một thư mục trên ổ đĩa khác.",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "Thư mục sao lưu nằm trên cùng ổ đĩa với Forge. Nó không bảo vệ khi ổ đĩa hỏng.",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "Đích sao lưu đã chọn không khả dụng.",
   "admin.forge.forgeText.backupDumpFailed": "Sao lưu Forge thất bại.",
-  "admin.forge.forgeText.backupIncompleteCopies": "Bản sao lưu không đến được hai nút ghép đôi.",
+  "admin.forge.forgeText.backupIncompleteCopies": "Bản sao lưu không đến được đích.",
   "admin.forge.forgeText.backupGenericFailure": "Bản sao lưu Forge gần nhất đã thất bại.",
   "admin.forge.forgeText.backupHeld": "Bản sao lưu mới nhất được giữ ở đây: {set}",
   "admin.forge.forgeText.turnOn": "Bật Forge",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "Đang đọc nhật ký tin nhắn…",
   "admin.messageLog.messageLogText.failed": "Không đọc được nhật ký tin nhắn.",
   "admin.shell.en.browserOnlyAdmin": "Admin của nút này được mở trong trình duyệt trên chính nút đó.",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (sức chứa {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (sức chứa {capacity})",
+  "admin.shell.en.messengerThreadHelp": "Theo mặc định, khi tạm ngừng, cuộc trò chuyện hiện tại vẫn được giữ. Gửi /new để bắt đầu lại từ đầu. Để bật giới hạn thời gian, đặt new_thread_after_hours thành một số dương trong mục [chat] của cấu hình người dùng trên nút."
 }

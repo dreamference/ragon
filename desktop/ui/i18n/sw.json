@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "Imeshinda",
   "admin.forge.forgeText.backupFailed": "Imeshindwa",
   "admin.forge.forgeText.backupSentTo": "Imeatumwa kwa {nodes}",
-  "admin.forge.forgeText.backupNoNodes": "Imeatumwa kwa nodi isiyolinganishwa",
+  "admin.forge.forgeText.backupNoDestination": "Hakuna mahali palipopokea nakala",
+  "admin.forge.forgeText.backupSavedToFolder": "Imehifadhiwa kwenye folda ya risiti",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "Hakuna mahali pa kuhifadhi risiti palipowekwa. Risiti inabaki kwenye diski ya Forge yenyewe na hailindi dhidi ya kuharibika kwa diski. Unganisha nodi au chagua folda kwenye diski nyingine.",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "Folda ya risiti iko kwenye diski ileile ya Forge. Hailindi dhidi ya kuharibika kwa diski.",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "Mahali pa risiti palipochaguliwa hapapatikani.",
   "admin.forge.forgeText.backupDumpFailed": "Forge dump imeshindwa.",
-  "admin.forge.forgeText.backupIncompleteCopies": "Risiti haikufika nodi mbili zilizo linganishwa.",
+  "admin.forge.forgeText.backupIncompleteCopies": "Risiti haikufika mahali ilipotumwa.",
   "admin.forge.forgeText.backupGenericFailure": "Risiti ya mwisho ya Forge imeshindwa.",
   "admin.forge.forgeText.backupHeld": "Raisiti ya hivi karibuni inashikiliwa hapa: {set}",
   "admin.forge.forgeText.turnOn": "Washa Forge",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "Inasoma kumbukumbu ya ujumbe…",
   "admin.messageLog.messageLogText.failed": "Kumbukumbu ya ujumbe haikuweza kusomwa.",
   "admin.shell.en.browserOnlyAdmin": "Usimamizi wa nodi hii hufunguliwa kwenye kivinjari kwenye nodi yenyewe.",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (uwezo {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (uwezo {capacity})",
+  "admin.shell.en.messengerThreadHelp": "Kwa kawaida, ukisitisha kwa muda mazungumzo ya sasa yanaendelea. Tuma /new ili kuanza upya. Ili kuwasha kikomo cha muda, weka new_thread_after_hours kuwa nambari chanya katika sehemu ya [chat] ya usanidi wa mtumiaji wa nodi."
 }

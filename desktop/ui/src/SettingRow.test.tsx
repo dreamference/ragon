@@ -9,7 +9,10 @@ type InputProps = { type: string; checked: boolean; disabled?: boolean; "aria-la
 
 /** The checkbox element SwitchRow hands to SettingRow, found without a DOM. */
 function switchInput(props: Parameters<typeof SwitchRow>[0]): ReactElement<InputProps> {
-  const row = SwitchRow(props) as ReactElement<{ children: unknown }>;
+  let row!: ReactElement<{ children: unknown }>;
+  // Called while something renders: SwitchRow names its note with a hook.
+  const Probe = () => { row = SwitchRow(props) as typeof row; return null; };
+  renderToStaticMarkup(<Probe />);
   expect(isValidElement(row)).toBe(true);
   const input = row.props.children as ReactElement<InputProps>;
   expect(isValidElement(input)).toBe(true);
@@ -64,11 +67,14 @@ describe("SwitchRow", () => {
     expect(html).toContain('aria-label="Notify"');
     expect(html).toContain('checked=""');
     expect(html).toContain('disabled=""');
-    expect(html).toContain('<span class="setting-note">Tell me</span>');
+    const note = /<span id="([^"]+)" class="setting-note">Tell me<\/span>/.exec(html);
+    expect(note).not.toBeNull();
+    expect(html).toContain(`aria-describedby="${note![1]}"`);
 
     const off = renderToStaticMarkup(<SwitchRow title="Notify" checked={false} onChange={() => {}} />);
     expect(off).not.toContain("checked");
     expect(off).not.toContain("disabled");
+    expect(off).not.toContain("aria-describedby");
   });
 
   it("forwards event.target.checked to onChange", () => {

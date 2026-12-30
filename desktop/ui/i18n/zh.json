@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "成功",
   "admin.forge.forgeText.backupFailed": "失败",
   "admin.forge.forgeText.backupSentTo": "已发送至 {nodes}",
-  "admin.forge.forgeText.backupNoNodes": "未发送至任何配对节点",
+  "admin.forge.forgeText.backupNoDestination": "没有目标收到副本",
+  "admin.forge.forgeText.backupSavedToFolder": "已保存到备份文件夹",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "未配置备份目标。备份保留在锻炉 Forge 自己的磁盘上，无法防范磁盘故障。请配对一个节点，或选择另一块磁盘上的文件夹。",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "备份文件夹与锻炉 Forge 位于同一块磁盘上，无法防范磁盘故障。",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "所选的备份目标不可用。",
   "admin.forge.forgeText.backupDumpFailed": "锻炉 Forge 数据转储失败。",
-  "admin.forge.forgeText.backupIncompleteCopies": "备份未送达两个配对节点。",
+  "admin.forge.forgeText.backupIncompleteCopies": "备份未送达目标。",
   "admin.forge.forgeText.backupGenericFailure": "最近一次锻炉 Forge 备份失败。",
   "admin.forge.forgeText.backupHeld": "最新备份保留在此处：{set}",
   "admin.forge.forgeText.turnOn": "启用锻炉 Forge",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "正在读取消息日志…",
   "admin.messageLog.messageLogText.failed": "无法读取消息日志。",
   "admin.shell.en.browserOnlyAdmin": "此节点的 Admin 在节点本机的浏览器中打开。",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used}（容量 {capacity}）"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used}（容量 {capacity}）",
+  "admin.shell.en.messengerThreadHelp": "默认情况下，暂停后仍会继续当前会话。发送 /new 可重新开始。要启用超时，请在节点用户配置的 [chat] 部分将 new_thread_after_hours 设为正数。"
 }

@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "सफल",
   "admin.forge.forgeText.backupFailed": "व्यर्थ",
   "admin.forge.forgeText.backupSentTo": "{nodes} पर भेजा गया",
-  "admin.forge.forgeText.backupNoNodes": "कोई जोड़े गए नोड पर नहीं भेजा गया",
+  "admin.forge.forgeText.backupNoDestination": "किसी गंतव्य को प्रति नहीं मिली",
+  "admin.forge.forgeText.backupSavedToFolder": "बैकअप फ़ोल्डर में सहेजा गया",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "कोई बैकअप गंतव्य सेट नहीं है। बैकअप फ़ोर्ज की अपनी डिस्क पर ही रहता है और डिस्क ख़राब होने पर सुरक्षा नहीं देता। कोई नोड जोड़ें या किसी दूसरी डिस्क पर फ़ोल्डर चुनें।",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "बैकअप फ़ोल्डर उसी डिस्क पर है जिस पर फ़ोर्ज है। यह डिस्क ख़राब होने पर सुरक्षा नहीं देता।",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "चुना गया बैकअप गंतव्य उपलब्ध नहीं है।",
   "admin.forge.forgeText.backupDumpFailed": "फ़ोर्ज डंप व्यर्थ रहा।",
-  "admin.forge.forgeText.backupIncompleteCopies": "बैकअप दो जोड़े गए नोड तक नहीं पहुँचा।",
+  "admin.forge.forgeText.backupIncompleteCopies": "बैकअप अपने गंतव्य तक नहीं पहुँचा।",
   "admin.forge.forgeText.backupGenericFailure": "आख़िरी फ़ोर्ज बैकअप व्यर्थ रहा।",
   "admin.forge.forgeText.backupHeld": "नवीनतम बैकअप यहाँ रखा गया है: {set}",
   "admin.forge.forgeText.turnOn": "फ़ोर्ज चालू करें",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "संदेश लॉग पढ़ा जा रहा है…",
   "admin.messageLog.messageLogText.failed": "संदेश लॉग पढ़ा नहीं जा सका।",
   "admin.shell.en.browserOnlyAdmin": "इस नोड का एडमिन नोड पर ही ब्राउज़र में खोला जाता है।",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (क्षमता {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (क्षमता {capacity})",
+  "admin.shell.en.messengerThreadHelp": "डिफ़ॉल्ट रूप से, रुकने के बाद भी मौजूदा थ्रेड चलता रहता है। नए सिरे से शुरू करने के लिए /new भेजें। समय-सीमा चालू करने के लिए नोड के उपयोगकर्ता कॉन्फ़िगरेशन के [chat] भाग में new_thread_after_hours को कोई धनात्मक संख्या दें।"
 }

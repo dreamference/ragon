@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "Completado",
   "admin.forge.forgeText.backupFailed": "Fallido",
   "admin.forge.forgeText.backupSentTo": "Enviada a {nodes}",
-  "admin.forge.forgeText.backupNoNodes": "No se ha enviado a ningún nodo emparejado",
+  "admin.forge.forgeText.backupNoDestination": "Ningún destino recibió una copia",
+  "admin.forge.forgeText.backupSavedToFolder": "Guardada en la carpeta de copias de seguridad",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "No hay ningún destino de copia de seguridad configurado. La copia se queda en el propio disco de Forge y no protege contra un fallo del disco. Empareja un nodo o elige una carpeta en otro disco.",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "La carpeta de copias de seguridad está en el mismo disco que Forge. No protege contra un fallo del disco.",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "El destino de copia de seguridad seleccionado no está disponible.",
   "admin.forge.forgeText.backupDumpFailed": "El volcado de Forge ha fallado.",
-  "admin.forge.forgeText.backupIncompleteCopies": "La copia de seguridad no ha llegado a dos nodos emparejados.",
+  "admin.forge.forgeText.backupIncompleteCopies": "La copia de seguridad no ha llegado a su destino.",
   "admin.forge.forgeText.backupGenericFailure": "La última copia de seguridad de Forge ha fallado.",
   "admin.forge.forgeText.backupHeld": "Copia de seguridad más reciente conservada aquí: {set}",
   "admin.forge.forgeText.turnOn": "Activar Forge",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "Leyendo el registro de mensajes…",
   "admin.messageLog.messageLogText.failed": "No se pudo leer el registro de mensajes.",
   "admin.shell.en.browserOnlyAdmin": "Admin de este nodo se abre en el navegador del propio nodo.",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (capacidad: {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (capacidad: {capacity})",
+  "admin.shell.en.messengerThreadHelp": "De forma predeterminada, una pausa conserva el hilo actual. Envía /new para empezar de nuevo. Para activar un límite de tiempo, asigna a new_thread_after_hours un número positivo en la sección [chat] de la configuración de usuario del nodo."
 }

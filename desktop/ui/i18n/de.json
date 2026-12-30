@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "Erfolgreich",
   "admin.forge.forgeText.backupFailed": "Gescheitert",
   "admin.forge.forgeText.backupSentTo": "An {nodes} gesendet",
-  "admin.forge.forgeText.backupNoNodes": "An keinen verknüpften Knoten gesendet",
+  "admin.forge.forgeText.backupNoDestination": "Kein Ziel hat eine Kopie erhalten",
+  "admin.forge.forgeText.backupSavedToFolder": "Im Sicherungsordner gespeichert",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "Es ist kein Sicherungsziel eingerichtet. Die Sicherung bleibt auf dem Datenträger der Forge und schützt nicht vor einem Datenträgerausfall. Verknüpfen Sie einen Knoten oder wählen Sie einen Ordner auf einem anderen Datenträger.",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "Der Sicherungsordner liegt auf demselben Datenträger wie die Forge. Er schützt nicht vor einem Datenträgerausfall.",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "Das ausgewählte Sicherungsziel ist nicht verfügbar.",
   "admin.forge.forgeText.backupDumpFailed": "Der Forge-Dump ist fehlgeschlagen.",
-  "admin.forge.forgeText.backupIncompleteCopies": "Die Sicherung erreichte nicht zwei verknüpfte Knoten.",
+  "admin.forge.forgeText.backupIncompleteCopies": "Die Sicherung hat ihr Ziel nicht erreicht.",
   "admin.forge.forgeText.backupGenericFailure": "Die letzte Forge-Sicherung ist fehlgeschlagen.",
   "admin.forge.forgeText.backupHeld": "Neueste Sicherung hier gespeichert: {set}",
   "admin.forge.forgeText.turnOn": "Forge aktivieren",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "Das Nachrichtenprotokoll wird gelesen…",
   "admin.messageLog.messageLogText.failed": "Das Nachrichtenprotokoll konnte nicht gelesen werden.",
   "admin.shell.en.browserOnlyAdmin": "Admin dieses Knotens wird im Browser auf dem Knoten selbst geöffnet.",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (Kapazität {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (Kapazität {capacity})",
+  "admin.shell.en.messengerThreadHelp": "Nach einer Pause läuft der aktuelle Thread standardmäßig weiter. Senden Sie /new, um neu zu beginnen. Um eine Zeitgrenze einzuschalten, setzen Sie new_thread_after_hours im Abschnitt [chat] der Benutzerkonfiguration des Knotens auf eine positive Zahl."
 }

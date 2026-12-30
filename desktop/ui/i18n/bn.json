@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "সফল হয়েছে",
   "admin.forge.forgeText.backupFailed": "ব্যর্থ হয়েছে",
   "admin.forge.forgeText.backupSentTo": "{nodes}-এ পাঠানো হয়েছে",
-  "admin.forge.forgeText.backupNoNodes": "কোনো পের্ড নোডে পাঠানো হয়নি",
+  "admin.forge.forgeText.backupNoDestination": "কোনো গন্তব্যে কপি পৌঁছায়নি",
+  "admin.forge.forgeText.backupSavedToFolder": "ব্যাকআপ ফোল্ডারে সংরক্ষিত হয়েছে",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "কোনো ব্যাকআপ গন্তব্য ঠিক করা নেই। ব্যাকআপটি ফর্জের নিজের ডিস্কেই থাকে এবং ডিস্ক নষ্ট হলে সুরক্ষা দেয় না। একটি নোড পেয়ার করুন অথবা অন্য ডিস্কে একটি ফোল্ডার বেছে নিন।",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "ব্যাকআপ ফোল্ডারটি ফর্জের একই ডিস্কে আছে। ডিস্ক নষ্ট হলে এটি সুরক্ষা দেয় না।",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "নির্বাচিত ব্যাকআপ গন্তব্যটি পাওয়া যাচ্ছে না।",
   "admin.forge.forgeText.backupDumpFailed": "ফর্জ ডাম্প ব্যর্থ হয়েছে।",
-  "admin.forge.forgeText.backupIncompleteCopies": "ব্যাকআপ দুটি পের্ড নোডে পৌঁছে যায়নি।",
+  "admin.forge.forgeText.backupIncompleteCopies": "ব্যাকআপ তার গন্তব্যে পৌঁছায়নি।",
   "admin.forge.forgeText.backupGenericFailure": "শেষ ফর্জ ব্যাকআপ ব্যর্থ হয়েছে।",
   "admin.forge.forgeText.backupHeld": "নতুনতম ব্যাকআপ এখানে রাখা আছে: {set}",
   "admin.forge.forgeText.turnOn": "ফর্জ চালু করুন",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "বার্তা লগ পড়া হচ্ছে…",
   "admin.messageLog.messageLogText.failed": "বার্তা লগ পড়া যায়নি।",
   "admin.shell.en.browserOnlyAdmin": "এই নোডের অ্যাডমিন নোডেই ব্রাউজারে খোলা হয়।",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (ধারণক্ষমতা {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (ধারণক্ষমতা {capacity})",
+  "admin.shell.en.messengerThreadHelp": "ডিফল্টভাবে বিরতির পরেও বর্তমান থ্রেড চালু থাকে। নতুন করে শুরু করতে /new পাঠান। সময়সীমা চালু করতে নোডের ব্যবহারকারী কনফিগারেশনের [chat] অংশে new_thread_after_hours-এ একটি ধনাত্মক সংখ্যা দিন।"
 }

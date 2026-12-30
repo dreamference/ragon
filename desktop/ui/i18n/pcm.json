@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "E succeed",
   "admin.forge.forgeText.backupFailed": "E fail",
   "admin.forge.forgeText.backupSentTo": "E go {nodes}",
-  "admin.forge.forgeText.backupNoNodes": "E no go any paired node",
+  "admin.forge.forgeText.backupNoDestination": "No destination get copy",
+  "admin.forge.forgeText.backupSavedToFolder": "E don save for the backup folder",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "Nobody don set where backup go dey go. The backup dey stay for the Forge own disk and e no go protect you if the disk spoil. Pair one node or choose folder for another disk.",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "The backup folder dey the same disk with the Forge. E no go protect you if the disk spoil.",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "The backup destination wey you choose no dey available.",
   "admin.forge.forgeText.backupDumpFailed": "The Forge dump fail.",
-  "admin.forge.forgeText.backupIncompleteCopies": "Backup no reach two paired nodes.",
+  "admin.forge.forgeText.backupIncompleteCopies": "Backup no reach where e suppose go.",
   "admin.forge.forgeText.backupGenericFailure": "Last Forge backup fail.",
   "admin.forge.forgeText.backupHeld": "Newest backup wey dey hold here: {set}",
   "admin.forge.forgeText.turnOn": "Turn Forge on",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "We dey read the messages…",
   "admin.messageLog.messageLogText.failed": "We no fit read the messages.",
   "admin.shell.en.browserOnlyAdmin": "Dem dey open Admin of this node inside browser for the node itself.",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (e fit carry {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (e fit carry {capacity})",
+  "admin.shell.en.messengerThreadHelp": "If you pause, the current thread go still continue by default. Send /new to start fresh one. To put time limit, set new_thread_after_hours to number wey pass zero for the [chat] section of the node user configuration."
 }

@@ -235,9 +235,12 @@ describe.skipIf(windows)("a start on Windows", () => {
 
   // ragon-tracker#4174: only a script's command line ends at a line break.
   it("hands a program an argument of two lines", async () => {
-    startProgram(tool, ["one\ntwo"], { cwd: dir, stdio: "ignore" });
+    const child = startProgram(tool, ["one\ntwo"], { cwd: dir, stdio: "ignore" });
+    const over = new Promise((done) => child.once("close", done));
     await until(() => holder.told().length === 1);
     expect(holder.told()[0]).toMatchObject({ program: tool, script: "", line: expect.stringContaining("one\ntwo") });
+    // Its folder goes with this test: a program not started by then would fail with nobody listening.
+    await over;
   }, 20_000);
 
   // ragon-tracker#4163: the shell of `ragon.cmd` may end, or be ended, and leave the server it started.

@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "Ya yi nasara",
   "admin.forge.forgeText.backupFailed": "Ya guji",
   "admin.forge.forgeText.backupSentTo": "An tura zuwa {nodes}",
-  "admin.forge.forgeText.backupNoNodes": "An tura zuwa node mara haɗi",
+  "admin.forge.forgeText.backupNoDestination": "Babu wurin da ya karɓi kwafi",
+  "admin.forge.forgeText.backupSavedToFolder": "An ajiye a babban fayil na backup",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "Ba a saita wurin ajiye backup ba. Backup yana kan faifan Forge kansa kuma ba ya kariya idan faifan ya lalace. Haɗa node ko zaɓi babban fayil a wani faifai.",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "Babban fayil na backup yana kan faifai ɗaya da Forge. Ba ya kariya idan faifan ya lalace.",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "Ba a samun wurin backup da aka zaɓa.",
   "admin.forge.forgeText.backupDumpFailed": "Forge dump ya guji.",
-  "admin.forge.forgeText.backupIncompleteCopies": "Ba ta kai ga nodes 2 masu haɗi ba.",
+  "admin.forge.forgeText.backupIncompleteCopies": "Backup bai kai wurin da aka nufa ba.",
   "admin.forge.forgeText.backupGenericFailure": "Bayanin Forge na karshe ya guji.",
   "admin.forge.forgeText.backupHeld": "Bayanin sabo a nan: {set}",
   "admin.forge.forgeText.turnOn": "Kara Forge",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "Ana karanta rajistar saƙonni…",
   "admin.messageLog.messageLogText.failed": "Ba a iya karanta rajistar saƙonni ba.",
   "admin.shell.en.browserOnlyAdmin": "Ana buɗe Gudanarwar wannan kullin a cikin burauza a kan kullin da kansa.",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (iyakar ɗauka {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (iyakar ɗauka {capacity})",
+  "admin.shell.en.messengerThreadHelp": "Idan an ɗan dakata, tattaunawar yanzu tana ci gaba ta tsohuwa. Aika /new don fara sabuwa. Don kunna iyakar lokaci, saka lamba mai kyau (sama da sifili) a new_thread_after_hours a sashen [chat] na saitunan mai amfani na node."
 }

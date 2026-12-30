@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "ناجح",
   "admin.forge.forgeText.backupFailed": "فشل",
   "admin.forge.forgeText.backupSentTo": "أُرسل إلى {nodes}",
-  "admin.forge.forgeText.backupNoNodes": "لم يُرسَل إلى أي عَقْد مُزاوَج",
+  "admin.forge.forgeText.backupNoDestination": "لم تستلم أي وجهة نسخة",
+  "admin.forge.forgeText.backupSavedToFolder": "حُفظ في مجلد النسخ الاحتياطي",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "لم تُضبط أي وجهة للنسخ الاحتياطي. تبقى النسخة على قرص Forge نفسه ولا تحمي من تعطل القرص. اقرن عقدة أو اختر مجلدًا على قرص آخر.",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "مجلد النسخ الاحتياطي موجود على القرص نفسه الذي عليه Forge. لا يحمي ذلك من تعطل القرص.",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "وجهة النسخ الاحتياطي المحددة غير متاحة.",
   "admin.forge.forgeText.backupDumpFailed": "فشل تحويل Forge.",
-  "admin.forge.forgeText.backupIncompleteCopies": "لم يصل النسخ الاحتياطي إلى عقدَين مُزاوجَين.",
+  "admin.forge.forgeText.backupIncompleteCopies": "لم يصل النسخ الاحتياطي إلى وجهته.",
   "admin.forge.forgeText.backupGenericFailure": "فشل آخر نسخ احتياطي لـForge.",
   "admin.forge.forgeText.backupHeld": "أحدث نسخة احتياطية محفوظة هنا: {set}",
   "admin.forge.forgeText.turnOn": "شغّل Forge",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "جارٍ قراءة سجل الرسائل…",
   "admin.messageLog.messageLogText.failed": "تعذرت قراءة سجل الرسائل.",
   "admin.shell.en.browserOnlyAdmin": "يُفتح Admin لهذه العقدة في المتصفح على العقدة نفسها.",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (السعة {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (السعة {capacity})",
+  "admin.shell.en.messengerThreadHelp": "لا يؤدي التوقف المؤقت افتراضيًا إلى إنهاء المحادثة الحالية. أرسل /new للبدء من جديد. لتفعيل مهلة، اضبط new_thread_after_hours على رقم موجب في القسم [chat] من إعدادات المستخدم على العقدة."
 }

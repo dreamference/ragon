@@ -9,7 +9,7 @@ import { ActivityView } from "./ActivityView";
 import { App, Turn } from "./App";
 import * as bridge from "./bridge";
 import { LANGUAGE_KEY } from "./i18n";
-import { DesktopLanguage } from "./i18n/desktop";
+import { DesktopLanguage, desktopLabel } from "./i18n/desktop";
 import { PullRequestsTab } from "./PullRequestsTab";
 
 // The page reads its host once, as it is imported.
@@ -55,7 +55,7 @@ describe("dates in the chosen language", () => {
     const thread = { id: "one", name: "Fix it", preview: "", cwd: "/w", updatedAt: AT, ephemeral: false };
     const client = { request: async () => ({ data: [{ id: "t", startedAt: AT, items: [{ type: "webSearch", id: "w", query: "x" }] }] }) };
     await show(<ActivityView client={client as never} threads={[thread as never]} projects={[]} needs={{ entries: [] } as never} onOpen={() => {}} onClose={() => {}} />);
-    const tab = [...host.querySelectorAll("button")].find((button) => button.textContent === "What the agent did")!;
+    const tab = [...host.querySelectorAll("button")].find((button) => button.textContent === desktopLabel("activityTimeline", LOCALE))!;
     await act(async () => tab.click());
     await vi.waitFor(() => expect(host.querySelector(".activity-time")).not.toBeNull());
     expect(host.querySelector(".activity-day")?.textContent).toBe(DAY.toLocaleDateString(LOCALE, { weekday: "short", day: "numeric", month: "short" }));

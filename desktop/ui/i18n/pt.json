@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "Concluído",
   "admin.forge.forgeText.backupFailed": "Falhou",
   "admin.forge.forgeText.backupSentTo": "Enviado para {nodes}",
-  "admin.forge.forgeText.backupNoNodes": "Não foi enviado a nenhum nó pareado",
+  "admin.forge.forgeText.backupNoDestination": "Nenhum destino recebeu uma cópia",
+  "admin.forge.forgeText.backupSavedToFolder": "Salvo na pasta de backup",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "Nenhum destino de backup está configurado. O backup fica no próprio disco da Forja e não protege contra uma falha do disco. Pareie um nó ou escolha uma pasta em outro disco.",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "A pasta de backup está no mesmo disco que a Forja. Ela não protege contra uma falha do disco.",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "O destino de backup selecionado não está disponível.",
   "admin.forge.forgeText.backupDumpFailed": "O dump da Forja falhou.",
-  "admin.forge.forgeText.backupIncompleteCopies": "O backup não chegou a dois nós pareados.",
+  "admin.forge.forgeText.backupIncompleteCopies": "O backup não chegou ao destino.",
   "admin.forge.forgeText.backupGenericFailure": "O último backup da Forja falhou.",
   "admin.forge.forgeText.backupHeld": "Backup mais recente retido aqui: {set}",
   "admin.forge.forgeText.turnOn": "Ligar a Forja",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "Lendo o registro de mensagens…",
   "admin.messageLog.messageLogText.failed": "Não foi possível ler o registro de mensagens.",
   "admin.shell.en.browserOnlyAdmin": "O Admin deste nó é aberto no navegador, no próprio nó.",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (capacidade: {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (capacidade: {capacity})",
+  "admin.shell.en.messengerThreadHelp": "Por padrão, uma pausa mantém a conversa atual. Envie /new para começar do zero. Para ativar um limite de tempo, defina new_thread_after_hours com um número positivo na seção [chat] da configuração de usuário do nó."
 }

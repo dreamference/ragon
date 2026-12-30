@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "Berhasil",
   "admin.forge.forgeText.backupFailed": "Gagal",
   "admin.forge.forgeText.backupSentTo": "Dikirim ke {nodes}",
-  "admin.forge.forgeText.backupNoNodes": "Tidak dikirim ke node berpasangan mana pun",
+  "admin.forge.forgeText.backupNoDestination": "Tidak ada tujuan yang menerima salinan",
+  "admin.forge.forgeText.backupSavedToFolder": "Disimpan ke folder cadangan",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "Tujuan cadangan belum diatur. Cadangan tetap berada di disk Tempa sendiri dan tidak melindungi dari kerusakan disk. Pasangkan node atau pilih folder di disk lain.",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "Folder cadangan berada di disk yang sama dengan Tempa. Folder ini tidak melindungi dari kerusakan disk.",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "Tujuan cadangan yang dipilih tidak tersedia.",
   "admin.forge.forgeText.backupDumpFailed": "Dump Tempa gagal.",
-  "admin.forge.forgeText.backupIncompleteCopies": "Cadangan tidak mencapai dua node berpasangan.",
+  "admin.forge.forgeText.backupIncompleteCopies": "Cadangan tidak mencapai tujuannya.",
   "admin.forge.forgeText.backupGenericFailure": "Cadangan Tempa terakhir gagal.",
   "admin.forge.forgeText.backupHeld": "Cadangan terbaru disimpan di sini: {set}",
   "admin.forge.forgeText.turnOn": "Nyalakan Tempa",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "Membaca log pesan…",
   "admin.messageLog.messageLogText.failed": "Log pesan tidak dapat dibaca.",
   "admin.shell.en.browserOnlyAdmin": "Admin node ini dibuka di peramban pada node itu sendiri.",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (kapasitas {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (kapasitas {capacity})",
+  "admin.shell.en.messengerThreadHelp": "Secara bawaan, jeda tetap mempertahankan utas saat ini. Kirim /new untuk memulai dari awal. Untuk mengaktifkan batas waktu, isi new_thread_after_hours dengan angka positif di bagian [chat] pada konfigurasi pengguna node."
 }

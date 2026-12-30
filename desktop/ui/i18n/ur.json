@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "کامیابی",
   "admin.forge.forgeText.backupFailed": "ناکام",
   "admin.forge.forgeText.backupSentTo": "{nodes} کو بھیجا گیا",
-  "admin.forge.forgeText.backupNoNodes": "کوئی جوڑا بند نوڈ نہیں ملا",
+  "admin.forge.forgeText.backupNoDestination": "کسی منزل کو نقل نہیں ملی",
+  "admin.forge.forgeText.backupSavedToFolder": "بیک اپ فولڈر میں محفوظ ہو گیا",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "بیک اپ کی کوئی منزل مقرر نہیں۔ بیک اپ فورج کی اپنی ڈسک پر ہی رہتا ہے اور ڈسک خراب ہونے پر تحفظ نہیں دیتا۔ کوئی نوڈ جوڑیں یا کسی دوسری ڈسک پر فولڈر چنیں۔",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "بیک اپ فولڈر اسی ڈسک پر ہے جس پر فورج ہے۔ یہ ڈسک خراب ہونے پر تحفظ نہیں دیتا۔",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "منتخب کردہ بیک اپ منزل دستیاب نہیں۔",
   "admin.forge.forgeText.backupDumpFailed": "فورج کا ڈامپ ناکام ہو گیا۔",
-  "admin.forge.forgeText.backupIncompleteCopies": "بیک اپ دو جوڑے ہوئے نوڈز تک نہیں پہنچا۔",
+  "admin.forge.forgeText.backupIncompleteCopies": "بیک اپ اپنی منزل تک نہیں پہنچا۔",
   "admin.forge.forgeText.backupGenericFailure": "آخری فورج بیک اپ ناکام ہو گیا۔",
   "admin.forge.forgeText.backupHeld": "نیا ترین بیک اپ یہاں: {set}",
   "admin.forge.forgeText.turnOn": "فورج آن کریں",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "پیغامات کا لاگ پڑھا جا رہا ہے…",
   "admin.messageLog.messageLogText.failed": "پیغامات کا لاگ پڑھا نہیں جا سکا۔",
   "admin.shell.en.browserOnlyAdmin": "اس نوڈ کا ایڈمن خود نوڈ پر براؤزر میں کھلتا ہے۔",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (گنجائش {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (گنجائش {capacity})",
+  "admin.shell.en.messengerThreadHelp": "وقفے کے بعد بھی موجودہ تھریڈ بطورِ طے شدہ جاری رہتا ہے۔ نئے سرے سے شروع کرنے کے لیے /new بھیجیں۔ وقت کی حد چالو کرنے کے لیے نوڈ کی صارف کنفیگریشن کے [chat] حصے میں new_thread_after_hours کو کوئی مثبت عدد دیں۔"
 }

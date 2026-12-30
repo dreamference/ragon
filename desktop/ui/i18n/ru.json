@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "Успешно",
   "admin.forge.forgeText.backupFailed": "Ошибка",
   "admin.forge.forgeText.backupSentTo": "Отправлено на {nodes}",
-  "admin.forge.forgeText.backupNoNodes": "Не отправлено ни на один узел",
+  "admin.forge.forgeText.backupNoDestination": "Ни одно место назначения не получило копию",
+  "admin.forge.forgeText.backupSavedToFolder": "Сохранено в папку резервных копий",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "Место для резервных копий не настроено. Копия остаётся на диске самой Кузницы и не защищает от отказа диска. Свяжите узел или выберите папку на другом диске.",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "Папка резервных копий находится на том же диске, что и Кузница. Она не защищает от отказа диска.",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "Выбранное место для резервных копий недоступно.",
   "admin.forge.forgeText.backupDumpFailed": "Создание дампа Кузницы не удалось.",
-  "admin.forge.forgeText.backupIncompleteCopies": "Резервная копия не доставлена на два узла.",
+  "admin.forge.forgeText.backupIncompleteCopies": "Резервная копия не доставлена в место назначения.",
   "admin.forge.forgeText.backupGenericFailure": "Последнее резервное копирование Кузницы не удалось.",
   "admin.forge.forgeText.backupHeld": "Свежая копия хранится здесь: {set}",
   "admin.forge.forgeText.turnOn": "Включить Кузницу",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "Чтение журнала сообщений…",
   "admin.messageLog.messageLogText.failed": "Не удалось прочитать журнал сообщений.",
   "admin.shell.en.browserOnlyAdmin": "Admin этого узла открывается в браузере на самом узле.",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (вместимость: {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (вместимость: {capacity})",
+  "admin.shell.en.messengerThreadHelp": "По умолчанию после паузы текущая беседа продолжается. Отправьте /new, чтобы начать заново. Чтобы включить ограничение по времени, задайте для new_thread_after_hours положительное число в разделе [chat] пользовательской конфигурации узла."
 }

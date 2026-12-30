@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "यशस्वी",
   "admin.forge.forgeText.backupFailed": "अयशस्वी",
   "admin.forge.forgeText.backupSentTo": "{nodes} कडे पाठवले",
-  "admin.forge.forgeText.backupNoNodes": "कोणत्याही जोडलेल्या नोडकडे पाठवले नाही",
+  "admin.forge.forgeText.backupNoDestination": "कोणत्याही ठिकाणी प्रत पोहोचली नाही",
+  "admin.forge.forgeText.backupSavedToFolder": "बॅकअप फोल्डरमध्ये जतन केले",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "बॅकअपसाठी कोणतेही ठिकाण ठरवलेले नाही. बॅकअप Forge च्या स्वतःच्या डिस्कवरच राहतो आणि डिस्क बिघडल्यास संरक्षण देत नाही. एखादा नोड जोडा किंवा दुसऱ्या डिस्कवरील फोल्डर निवडा.",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "बॅकअप फोल्डर Forge च्याच डिस्कवर आहे. डिस्क बिघडल्यास ते संरक्षण देत नाही.",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "निवडलेले बॅकअप ठिकाण उपलब्ध नाही.",
   "admin.forge.forgeText.backupDumpFailed": "Forge डम्प अयशस्वी झाला.",
-  "admin.forge.forgeText.backupIncompleteCopies": "बॅकअप दोन जोडलेल्या नोड्सपर्यंत पोहोचला नाही.",
+  "admin.forge.forgeText.backupIncompleteCopies": "बॅकअप त्याच्या ठिकाणी पोहोचला नाही.",
   "admin.forge.forgeText.backupGenericFailure": "शेवटचा Forge बॅकअप अयशस्वी झाला.",
   "admin.forge.forgeText.backupHeld": "येथे ठेवलेला सर्वात नवीन बॅकअप: {set}",
   "admin.forge.forgeText.turnOn": "Forge चालू करा",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "संदेश लॉग वाचत आहे…",
   "admin.messageLog.messageLogText.failed": "संदेश लॉग वाचता आला नाही.",
   "admin.shell.en.browserOnlyAdmin": "या नोडचे अ‍ॅडमिन नोडवरच ब्राउझरमध्ये उघडले जाते.",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (क्षमता {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (क्षमता {capacity})",
+  "admin.shell.en.messengerThreadHelp": "थोडा वेळ थांबल्यावरही सध्याचा थ्रेड मुळात सुरूच राहतो. नव्याने सुरू करण्यासाठी /new पाठवा. वेळमर्यादा सुरू करण्यासाठी नोडच्या वापरकर्ता कॉन्फिगरेशनच्या [chat] विभागात new_thread_after_hours ला धन संख्या द्या."
 }

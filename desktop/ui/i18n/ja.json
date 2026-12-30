@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "成功",
   "admin.forge.forgeText.backupFailed": "失敗",
   "admin.forge.forgeText.backupSentTo": "{nodes} に送信済み",
-  "admin.forge.forgeText.backupNoNodes": "ペアリング済みノードに送信されていません",
+  "admin.forge.forgeText.backupNoDestination": "コピーを受け取った保存先はありません",
+  "admin.forge.forgeText.backupSavedToFolder": "バックアップフォルダーに保存済み",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "バックアップ先が設定されていません。バックアップはフォージ自身のディスクに残り、ディスク障害からは保護されません。ノードをペアリングするか、別のディスクのフォルダーを選んでください。",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "バックアップフォルダーがフォージと同じディスクにあります。ディスク障害からは保護されません。",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "選択したバックアップ先は利用できません。",
   "admin.forge.forgeText.backupDumpFailed": "フォージのダンプに失敗しました。",
-  "admin.forge.forgeText.backupIncompleteCopies": "バックアップが 2 つのペアリング済みノードに届いていません。",
+  "admin.forge.forgeText.backupIncompleteCopies": "バックアップが保存先に届いていません。",
   "admin.forge.forgeText.backupGenericFailure": "最後のフォージバックアップに失敗しました。",
   "admin.forge.forgeText.backupHeld": "最新のバックアップがここに保持されています：{set}",
   "admin.forge.forgeText.turnOn": "フォージをオンにする",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "メッセージログを読み込み中…",
   "admin.messageLog.messageLogText.failed": "メッセージログを読み込めませんでした。",
   "admin.shell.en.browserOnlyAdmin": "このノードの Admin は、ノード自体のブラウザーで開きます。",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used}（上限 {capacity}）"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used}（上限 {capacity}）",
+  "admin.shell.en.messengerThreadHelp": "既定では、間が空いても現在のスレッドが続きます。新しく始めるには /new を送信してください。時間制限を有効にするには、ノードのユーザー設定の [chat] セクションで new_thread_after_hours に正の数を設定してください。"
 }

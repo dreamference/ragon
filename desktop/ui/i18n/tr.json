@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "Başarılı",
   "admin.forge.forgeText.backupFailed": "Başarısız",
   "admin.forge.forgeText.backupSentTo": "{nodes} düğümlerine gönderildi",
-  "admin.forge.forgeText.backupNoNodes": "Eşleşen hiçbir düğüme gönderilmedi",
+  "admin.forge.forgeText.backupNoDestination": "Hiçbir hedef kopya almadı",
+  "admin.forge.forgeText.backupSavedToFolder": "Yedekleme klasörüne kaydedildi",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "Yedekleme hedefi ayarlanmadı. Yedek, Döküm'ün kendi diskinde kalır ve disk arızasına karşı korumaz. Bir düğüm eşleştirin veya başka bir diskte klasör seçin.",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "Yedekleme klasörü Döküm ile aynı diskte. Disk arızasına karşı korumaz.",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "Seçilen yedekleme hedefi kullanılamıyor.",
   "admin.forge.forgeText.backupDumpFailed": "Döküm yedeği oluşturulamadı.",
-  "admin.forge.forgeText.backupIncompleteCopies": "Yedekleme iki eşleşen düğüme ulaşmadı.",
+  "admin.forge.forgeText.backupIncompleteCopies": "Yedekleme hedefine ulaşmadı.",
   "admin.forge.forgeText.backupGenericFailure": "Son Döküm yedeklemesi başarısız oldu.",
   "admin.forge.forgeText.backupHeld": "En yeni yedek burada saklanıyor: {set}",
   "admin.forge.forgeText.turnOn": "Dökümü aç",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "Mesaj günlüğü okunuyor…",
   "admin.messageLog.messageLogText.failed": "Mesaj günlüğü okunamadı.",
   "admin.shell.en.browserOnlyAdmin": "Bu düğümün Admin sayfası, düğümün kendisinde tarayıcıda açılır.",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (kapasite {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (kapasite {capacity})",
+  "admin.shell.en.messengerThreadHelp": "Ara verildiğinde varsayılan olarak geçerli konuşma sürer. Yeniden başlamak için /new gönderin. Süre sınırını açmak için düğümün kullanıcı yapılandırmasındaki [chat] bölümünde new_thread_after_hours değerini pozitif bir sayı yapın."
 }

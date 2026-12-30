@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "Réussie",
   "admin.forge.forgeText.backupFailed": "Échouée",
   "admin.forge.forgeText.backupSentTo": "Envoyée à {nodes}",
-  "admin.forge.forgeText.backupNoNodes": "Non envoyée à un nœud appairé",
+  "admin.forge.forgeText.backupNoDestination": "Aucune destination n'a reçu de copie",
+  "admin.forge.forgeText.backupSavedToFolder": "Enregistrée dans le dossier de sauvegarde",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "Aucune destination de sauvegarde n'est configurée. La sauvegarde reste sur le disque de Forge et ne protège pas contre une panne de disque. Appairez un nœud ou choisissez un dossier sur un autre disque.",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "Le dossier de sauvegarde est sur le même disque que Forge. Il ne protège pas contre une panne de disque.",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "La destination de sauvegarde sélectionnée n'est pas disponible.",
   "admin.forge.forgeText.backupDumpFailed": "Le dump Forge a échoué.",
-  "admin.forge.forgeText.backupIncompleteCopies": "La sauvegarde n'a pas atteint deux nœuds appairés.",
+  "admin.forge.forgeText.backupIncompleteCopies": "La sauvegarde n'a pas atteint sa destination.",
   "admin.forge.forgeText.backupGenericFailure": "La dernière sauvegarde Forge a échoué.",
   "admin.forge.forgeText.backupHeld": "Sauvegarde la plus récente conservée ici : {set}",
   "admin.forge.forgeText.turnOn": "Activer Forge",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "Lecture du journal des messages…",
   "admin.messageLog.messageLogText.failed": "Le journal des messages n'a pas pu être lu.",
   "admin.shell.en.browserOnlyAdmin": "Admin de ce nœud s’ouvre dans le navigateur, sur le nœud lui-même.",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (capacité : {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (capacité : {capacity})",
+  "admin.shell.en.messengerThreadHelp": "Par défaut, une pause conserve le fil actuel. Envoyez /new pour repartir de zéro. Pour activer un délai, donnez à new_thread_after_hours un nombre positif dans la section [chat] de la configuration utilisateur du nœud."
 }

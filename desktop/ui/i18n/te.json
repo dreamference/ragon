@@ -299,9 +299,13 @@
   "admin.forge.forgeText.backupOk": "విజయవంతమైంది",
   "admin.forge.forgeText.backupFailed": "విఫలం",
   "admin.forge.forgeText.backupSentTo": "{nodes} కు పంపబడింది",
-  "admin.forge.forgeText.backupNoNodes": "ఏ జత చేసిన నోడ్‌కూ పంపబడలేదు",
+  "admin.forge.forgeText.backupNoDestination": "ఏ గమ్యస్థానానికీ కాపీ అందలేదు",
+  "admin.forge.forgeText.backupSavedToFolder": "బ్యాకప్ ఫోల్డర్‌లో సేవ్ చేయబడింది",
+  "admin.forge.forgeText.backupDestinationWarnings.missing": "బ్యాకప్ గమ్యస్థానం ఏదీ సెట్ చేయలేదు. బ్యాకప్ Forge సొంత డిస్క్‌లోనే ఉంటుంది, డిస్క్ పాడైతే రక్షణ ఇవ్వదు. ఒక నోడ్‌ను జత చేయండి లేదా మరో డిస్క్‌లోని ఫోల్డర్‌ను ఎంచుకోండి.",
+  "admin.forge.forgeText.backupDestinationWarnings.same_disk": "బ్యాకప్ ఫోల్డర్ Forge ఉన్న డిస్క్‌లోనే ఉంది. డిస్క్ పాడైతే అది రక్షణ ఇవ్వదు.",
+  "admin.forge.forgeText.backupDestinationWarnings.unavailable": "ఎంచుకున్న బ్యాకప్ గమ్యస్థానం అందుబాటులో లేదు.",
   "admin.forge.forgeText.backupDumpFailed": "Forge డంప్ విఫలమైంది.",
-  "admin.forge.forgeText.backupIncompleteCopies": "బ్యాకప్ రెండు జత చేసిన నోడ్‌లకు చేరుకోలేదు.",
+  "admin.forge.forgeText.backupIncompleteCopies": "బ్యాకప్ దాని గమ్యస్థానానికి చేరుకోలేదు.",
   "admin.forge.forgeText.backupGenericFailure": "చివరి Forge బ్యాకప్ విఫలమైంది.",
   "admin.forge.forgeText.backupHeld": "తాజా బ్యాక్అప్ ఇక్కడ ఉంది: {set}",
   "admin.forge.forgeText.turnOn": "ఫోర్జ్ ఆన్ చేయండి",
@@ -2122,5 +2126,6 @@
   "admin.messageLog.messageLogText.loading": "సందేశాల లాగ్ చదువుతోంది…",
   "admin.messageLog.messageLogText.failed": "సందేశాల లాగ్ చదవలేకపోయింది.",
   "admin.shell.en.browserOnlyAdmin": "ఈ నోడ్ అడ్మిన్ నోడ్‌పైనే బ్రౌజర్‌లో తెరవబడుతుంది.",
-  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (సామర్థ్యం {capacity})"
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (సామర్థ్యం {capacity})",
+  "admin.shell.en.messengerThreadHelp": "విరామం తర్వాత కూడా డిఫాల్ట్‌గా ప్రస్తుత థ్రెడ్ కొనసాగుతుంది. కొత్తగా ప్రారంభించడానికి /new పంపండి. సమయ పరిమితిని ఆన్ చేయడానికి, నోడ్ వినియోగదారు కాన్ఫిగరేషన్‌లోని [chat] విభాగంలో new_thread_after_hoursకు ధన సంఖ్యను ఇవ్వండి."
 }
