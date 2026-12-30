@@ -34,7 +34,7 @@ ragon mcp list        # connected MCP servers
 ```
 
 Inside `ragon`, `/plugins` and `/hooks` show the plugins and hooks. The desktop app lists skills, MCP
-servers and plugins under **Skills and tools**.
+servers and plugins under **Customize**.
 
 ## What each one can reach
 
