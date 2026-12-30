@@ -245,6 +245,38 @@ def test_accounts_store_usage_and_export_import(store, tmp_path):
         other.import_json("nope")
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=sqlite3.IntegrityError,
+    reason="bug #5808: the import stops at a user ID that the store has already",
+)
+@pytest.mark.parametrize("change", ["renamed", "removed"])
+def test_import_skips_renamed_or_removed_stable_id_and_continues(store, tmp_path, change):
+    first = store.create_user("ann", "pw-ann")
+    key = store.mint_key("ann")
+    dump = store.export_json()
+    store.create_user("bob", "pw-bob")
+    both = store.export_json()
+    target = AccountsStore(tmp_path / "target.db", audit_sink=lambda _l: None)
+    assert target.import_json(dump) == 1
+    if change == "renamed":
+        with target.db:
+            target.db.execute("UPDATE users SET username = 'Anna', username_lower = 'anna'")
+    else:
+        target.create_user("root", "pw-root")
+        target.set_role("root", "admin")
+        target.remove_user("ann")
+    query = "SELECT * FROM users WHERE user_id = ?"
+    before = tuple(target.db.execute(query, (first["user_id"],)).fetchone())
+
+    assert target.import_json(both) == 1
+
+    assert tuple(target.db.execute(query, (first["user_id"],)).fetchone()) == before
+    assert target.verify_password("bob", "pw-bob")
+    assert "ann" not in [user["username"] for user in target.list_users()]
+    assert bool(target.verify_key(key)) is (change == "renamed")
+
+
 def test_accounts_store_audit_lines_carry_no_secret(store, lines):
     store.create_user("u", "hunter2-pw")
     store.verify_password("u", "hunter2-pw")
