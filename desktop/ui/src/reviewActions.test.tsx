@@ -262,7 +262,7 @@ it("#5883 unstages both paths of a recognized rename", async () => {
   expect(read(dir, destination)).toBe(edited);
 });
 
-it.fails("#5885 keeps an inline comment with its code after a hunk edit", async () => {
+it("#5885 keeps an inline comment with its code after a hunk edit", async () => {
   const dir = scratch(repo());
   fs.writeFileSync(path.join(dir, "a.txt"), LINES.map((line, index) => index === 1 ? "comment target" : line).join("\n") + "\n");
   const onComments = vi.fn();
