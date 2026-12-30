@@ -258,6 +258,33 @@ const deleted = async (threadId: string) => {
 const longAgo = (folder: string, year: number) => fs.utimesSync(folder, new Date(Date.UTC(year, 0, 1)), new Date(Date.UTC(year, 0, 1)));
 
 describe("worktrees", { timeout: 120_000 }, () => {
+  it("identifies the detached local checkout after moving back to an older commit (#5973)", async () => {
+    await open(4);
+    const checkout = await chat("Worktree", "prepare a change", repo);
+    const older = run(checkout, "rev-parse", "HEAD").trim();
+    fs.writeFileSync(path.join(checkout, "a.txt"), "worktree edit\n");
+    fs.writeFileSync(path.join(repo, "newer.txt"), "local commit\n");
+    run(repo, "add", "newer.txt");
+    run(repo, "commit", "-qm", "advance local branch");
+    const newer = run(repo, "rev-parse", "HEAD").trim();
+    expect(newer).not.toBe(older);
+    await act(async () => {
+      say({ method: "turn/completed", params: { threadId: started[0].id, turn: { id: "turn-1", items: [], status: "completed", error: null } } });
+    });
+    const handoff = () => [...host.querySelectorAll<HTMLButtonElement>(".worktree-header button")]
+      .find((entry) => entry.textContent === "Hand off" && !entry.disabled);
+    await until(handoff, "the chat can hand off");
+    await click(handoff());
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((entry) => entry.textContent === "To the local checkout"));
+    await until(() => host.querySelector(".worktree-header .location.local"), "the chat is local");
+    expect(run(repo, "rev-parse", "HEAD").trim()).toBe(older);
+    expect(run(repo, "rev-parse", "refs/heads/main").trim()).toBe(newer);
+    expect(run(repo, "branch", "--show-current").trim()).toBe("");
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toContain("worktree edit");
+    await until(() => host.querySelector(".worktree-header .location.local")?.textContent?.includes(`detached at ${older.slice(0, 8)}`), "the local badge names its detached commit");
+    expect(host.textContent).toContain(`The local checkout switched to detached HEAD at ${older.slice(0, 8)}.`);
+  });
+
   it("finds an element by a title that is a Windows path (tracker #3794)", () => {
     // On every system, so that a [title="..."] selector, which reads the backslashes as escapes, is not only seen on Windows.
     const windowsPath = String.raw`C:\Users\user\0c4f\project`;

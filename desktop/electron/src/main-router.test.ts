@@ -518,8 +518,8 @@ function stubGit(f: Fixture, replies: GitReply[] = [], gh?: { file: string; args
   return { commands, stdin };
 }
 
-function gitWrite(f: Fixture, command: string[], input?: Buffer): Outcome {
-  const { commands, stdin } = stubGit(f, [[gitStatusArgs, gitStatus], [command, ""]]);
+function gitWrite(f: Fixture, command: string[], input?: Buffer, before: GitReply[] = []): Outcome {
+  const { commands, stdin } = stubGit(f, [[gitStatusArgs, gitStatus], ...before, [command, ""]]);
   return value(undefined, () => {
     expect(commands).toHaveBeenLastCalledWith(command, f.home);
     if (input !== undefined) expect(stdin.end).toHaveBeenCalledWith(input);
@@ -902,7 +902,7 @@ const cases = {
     ]);
     return [{ root: f.home }, value({ added: 4, removed: 2 })];
   },
-  "git/stage": (f) => [{ root: f.home, paths: [document] }, gitWrite(f, ["add", "--", document])],
+  "git/stage": (f) => [{ root: f.home, paths: [document] }, gitWrite(f, ["add", "--", document], undefined, [[["ls-files", "--unmerged", "--", document], ""]])],
   "git/unstage": (f) => [{ root: f.home, paths: [document] }, gitWrite(f, ["restore", "--staged", "--", document])],
   "git/discard": (f) => {
     const restore = ["restore", "--worktree", "--", document];

@@ -109,6 +109,7 @@ export function NewThreadOptions(props: {
 export function WorktreeHeader(props: {
   link: WorktreeLink | undefined;
   branch: string | null;
+  head?: string | null;
   canHandOff: boolean;
   inGit: boolean;
   environment: bridge.LocalEnvironment | null;
@@ -175,7 +176,7 @@ export function WorktreeHeader(props: {
       ))}
       {props.inGit ? (
         <span className={`chip location ${inWorktree ? "worktree" : "local"}`} title={link ? (inWorktree ? link.checkout : link.source) : undefined}>
-          {inWorktree ? <><Icon name="gitFork" size={12} /> worktree</> : "local"}{props.branch ? ` · ${props.branch}` : inWorktree ? " · detached" : ""}
+          {inWorktree ? <><Icon name="gitFork" size={12} /> worktree</> : "local"}{props.branch ? ` · ${props.branch}` : props.head ? ` · detached at ${props.head.slice(0, 8)}` : inWorktree ? " · detached" : ""}
         </span>
       ) : null}
       {inWorktree && !props.branch ? (

@@ -3,6 +3,11 @@
 // Read again show what changed since the last read, Accept all and Unstage all move every file shown, and Discard drops
 // the comments so that none goes to the composer. The real pane over the real `bridge.git`, with the main process's git
 // (desktop/electron/src/git.ts) replaced by one that keeps an index.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +19,7 @@ vi.hoisted(() => {
 
 import { commentsMessage } from "./diff";
 import { ReviewPane } from "./ReviewPane";
+import { installMain, settled } from "./desktopMain.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -111,11 +117,11 @@ const addedLines = () => [...host.querySelectorAll(".review-file .code.add")].ma
 const emptyHeading = () => host.querySelector(".review-empty h3")?.textContent;
 
 /** The pane over the git `windowGit` installed, with what it gives the composer and the failures it reports kept. */
-async function showPane() {
+async function showPane(cwd = CWD) {
   const sent: string[] = [];
   const notices: unknown[] = [];
   const props: ComponentProps<typeof ReviewPane> = {
-    cwd: CWD, threadId: "thread-1", turnDiff: null, airgapOn: false, layout: "unified", setLayout: noop, editor: null, setEditor: noop,
+    cwd, threadId: "thread-1", turnDiff: null, airgapOn: false, layout: "unified", setLayout: noop, editor: null, setEditor: noop,
     refreshKey: 0, onComments: (text) => { sent.push(text); }, onRevertTurn: null, generateMessage: async () => "", forcePushDefault: false,
     notice: (failure) => { notices.push(failure); }, onOpenFile: null,
   };
@@ -136,6 +142,42 @@ async function comment(line: string, text: string) {
   });
   await click(button(".comment-draft", "Add comment"));
 }
+
+describe("Review over real repository discovery", () => {
+  it("explains the repository selector limit for a shared folder (#6138)", async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-many-repos-"));
+    try {
+      for (let index = 0; index < 40; index++) {
+        const name = `repo-${String(index).padStart(2, "0")}`;
+        execFileSync("git", ["init", "-q", path.join(folder, name)]);
+      }
+      installMain(null);
+      await showPane(folder);
+      await vi.waitFor(() => expect(host.querySelectorAll('select[aria-label="Repository"] option')).toHaveLength(20));
+      expect(host.textContent).toContain("Review shows up to 20 repositories.");
+      expect(host.textContent).toContain("Open a repository’s folder in Work to review it directly.");
+    } finally {
+      await act(settled);
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("discovers Git initialized after opening Review when Refresh is clicked (#5988)", async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-discovery-"));
+    try {
+      installMain(null);
+      await showPane(folder);
+      await vi.waitFor(() => expect(host.textContent).toContain("This folder is not in a git repository."));
+      execFileSync("git", ["init", "-q", folder]);
+      fs.writeFileSync(path.join(folder, "draft.txt"), "before the first commit\n");
+      await click(host.querySelector('button[aria-label="Refresh"]')!);
+      await vi.waitFor(() => expect(files()).toEqual(["draft.txt"]));
+    } finally {
+      await act(settled);
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("the review pane over the window's git", () => {
   it("limits Undo all to the visible files when some untracked files are omitted (#6141)", async () => {

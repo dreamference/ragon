@@ -127,6 +127,7 @@ export function ReviewPane(props: ReviewPaneProps) {
   const [turnRepo, setTurnRepo] = useState<string | null>(null);
   const [repoLines, setRepoLines] = useState<Record<string, Lines>>({});
   const [linesTick, setLinesTick] = useState(0);
+  const [discoveryTick, setDiscoveryTick] = useState(0);
   /** The folder and repository the diff and status on screen were read for. */
   const [omittedUntracked, setOmittedUntracked] = useState(0);
   const [shown, setShown] = useState<{ cwd: string | null; root: string | null; scope: ReviewScope; commit: string | null } | null>(null);
@@ -193,7 +194,7 @@ export function ReviewPane(props: ReviewPaneProps) {
     return () => {
       current = false;
     };
-  }, [props.cwd, windowGit, currentHost, notice]);
+  }, [props.cwd, windowGit, currentHost, notice, discoveryTick]);
 
   // A browser moving from an ordinary thread to a checkout opens on its uncommitted changes.
   useEffect(() => {
@@ -312,10 +313,14 @@ export function ReviewPane(props: ReviewPaneProps) {
   const confirmRevert = (what: string) => window.confirm(`Throw away ${what}? This cannot be undone from here.`);
 
   const stagedPaths = (file: FileDiff) => file.status === "renamed" && file.oldPath ? [file.oldPath, file.path] : [file.path];
+  const conflicts = new Set(ready ? status?.files.filter((file) => file.staged === "U").map((file) => file.path) : []);
+  const wholeFiles = files.filter((file) => !conflicts.has(file.path));
+  const wholeFilePaths = wholeFiles.map((file) => file.path);
 
   const fileActions = (file: FileDiff) => {
     if (currentHost !== "electron" || !root || scope === "turn" || scope === "commit" || scope === "branch" || scope === "uncommitted") return null;
     if (scope === "unstaged") {
+      if (conflicts.has(file.path)) return <span>Unresolved conflict</span>;
       return (
         <>
           <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, [file.path]))} title="Accept this file's changes: keep them and stage them for the commit">Accept</button>
@@ -328,6 +333,7 @@ export function ReviewPane(props: ReviewPaneProps) {
 
   const hunkActions = (file: FileDiff, index: number) => {
     if (currentHost !== "electron" || !root || (scope !== "unstaged" && scope !== "staged")) return null;
+    if (conflicts.has(file.path)) return null;
     const patch = hunkPatch(file, index);
     if (scope === "unstaged") {
       return (
@@ -604,9 +610,13 @@ export function ReviewPane(props: ReviewPaneProps) {
         <button className="icon" title="Read the repository again" aria-label="Refresh" onClick={() => {
           setLinesTick((tick) => tick + 1);
           props.onRefresh?.();
-          void load();
+          if (windowGit && !root && props.cwd) setDiscoveryTick((tick) => tick + 1);
+          else void load();
         }}><Icon name="undo" size={14} /></button>
       </header>
+      {currentHost === "electron" && repos.length >= 20 ? (
+        <div className="notice">Review shows up to 20 repositories. Open a repository’s folder in Work to review it directly.</div>
+      ) : null}
       <nav className="review-scopes" aria-label="Scope">
         {shownScopes.map((entry) => (
           <button key={entry.id} className={scope === entry.id ? "selected" : ""} aria-pressed={scope === entry.id} onClick={() => setScope(entry.id)}>{entry.label}</button>
@@ -631,14 +641,14 @@ export function ReviewPane(props: ReviewPaneProps) {
       {ready && scope === "unstaged" && omittedUntracked > 0 ? (
         <div className="notice">{omittedUntracked === 1 ? "1 untracked file is" : `${omittedUntracked} untracked files are`} outside this preview.</div>
       ) : null}
-      {currentHost === "electron" && files.length > 0 && root && ready && (scope === "unstaged" || scope === "staged") ? (
+      {currentHost === "electron" && wholeFilePaths.length > 0 && root && ready && (scope === "unstaged" || scope === "staged") ? (
         <div className="review-all">
           {scope === "unstaged" ? (
             <>
-              <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, files.map((file) => file.path)))} title={omittedUntracked ? "Accept every shown file" : "Accept every changed file"}>{omittedUntracked ? "Accept shown files" : "Accept all"}</button>
-              <button className="link-button danger" onClick={() => confirmRevert(omittedUntracked ? "every shown unstaged change" : "every unstaged change") && void step("revert", () => bridge.git.discard(root, files.map((file) => file.path), diff))} title={omittedUntracked ? "Undo every shown unstaged change" : "Undo every unstaged change"}>{omittedUntracked ? "Undo shown files" : "Undo all"}</button>
+              <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, wholeFilePaths))} title={conflicts.size > 0 ? "Accept changed files without conflicts" : omittedUntracked ? "Accept every shown file" : "Accept every changed file"}>{omittedUntracked ? "Accept shown files" : "Accept all"}</button>
+              <button className="link-button danger" onClick={() => confirmRevert(conflicts.size > 0 ? (omittedUntracked ? "every shown unstaged change without conflicts" : "every unstaged change without conflicts") : omittedUntracked ? "every shown unstaged change" : "every unstaged change") && void step("revert", () => bridge.git.discard(root, wholeFilePaths, diff))} title={omittedUntracked ? "Undo every shown unstaged change" : "Undo every unstaged change"}>{omittedUntracked ? "Undo shown files" : "Undo all"}</button>
             </>
-          ) : <button className="link-button" onClick={() => void step("unstage", () => bridge.git.unstage(root, files.flatMap(stagedPaths)))}>Unstage all</button>}
+          ) : <button className="link-button" onClick={() => void step("unstage", () => bridge.git.unstage(root, wholeFiles.flatMap(stagedPaths)))}>Unstage all</button>}
         </div>
       ) : null}
       {currentHost === "electron" && scope === "turn" && props.onRevertTurn && files.length > 0 ? (

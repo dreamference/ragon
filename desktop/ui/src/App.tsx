@@ -3644,7 +3644,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         await bridge.worktrees.bind(created.root, threadId).catch(() => {});
         if (await checkoutBusy(link)) return notice(handOffBusy);
       }
-      await bridge.worktrees.handOff(direction, link.checkout, link.source, wtSettings.root, threadId);
+      const moved = await bridge.worktrees.handOff(direction, link.checkout, link.source, wtSettings.root, threadId);
+      if (moved?.localDetachedAt) {
+        notice(`The local checkout switched to detached HEAD at ${moved.localDetachedAt.slice(0, 8)}.`);
+      }
       setLink(threadId, { ...link, location: direction === "toLocal" ? "local" : "worktree" });
       setGitTick((tick) => tick + 1);
     } catch (error) {
@@ -3653,7 +3656,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   // The header's git facts for the shown thread: whether its folder is in a repository, and the branch.
-  const [headerGit, setHeaderGit] = useState<{ folder: string; root: string | null; branch: string | null } | null>(null);
+  const [headerGit, setHeaderGit] = useState<{ folder: string; root: string | null; branch: string | null; head: string | null } | null>(null);
   const [gitTick, setGitTick] = useState(0);
   useEffect(() => {
     if (!selectedChatRepoThread) {
@@ -3680,9 +3683,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     let current = true;
     bridge.git.enclosing(workFolder).then(async (place) => {
       const root = place?.root ?? null;
-      const branch = root ? (await bridge.git.status(root)).branch : null;
-      if (current) setHeaderGit({ folder: workFolder, root, branch });
-    }).catch(() => current && setHeaderGit({ folder: workFolder, root: null, branch: null }));
+      const status = root ? await bridge.git.status(root) : null;
+      if (current) setHeaderGit({ folder: workFolder, root, branch: status?.branch ?? null, head: status?.head ?? null });
+    }).catch(() => current && setHeaderGit({ folder: workFolder, root: null, branch: null, head: null }));
     return () => {
       current = false;
     };
@@ -5020,7 +5023,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <button type="button" className="link-button" onClick={() => setDeskDetails(null)}>Hide details</button>
           ) : null}
           {selected && view === "work" && (!plainWork || detailsOpen) && bridge.git.available(workFolder) ? (
-            <WorktreeHeader link={selectedLink} branch={headerGit?.branch ?? null} inGit={Boolean(headerGit?.root)}
+            <WorktreeHeader link={selectedLink} branch={headerGit?.branch ?? null} head={headerGit?.head ?? null} inGit={Boolean(headerGit?.root)}
               canHandOff={!selected.activeTurnId} environment={environment}
               onCreateBranch={createBranch} branchPrefix={prefs.branchPrefix} onHandOff={(direction) => void handOff(direction)} onOpen={openFolder} onAction={runAction}
               chatRepo={chatRepoState} />
