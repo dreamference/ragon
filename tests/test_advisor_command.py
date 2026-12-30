@@ -83,6 +83,8 @@ from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 # The forced command of a box whose node answers the Advisor. A line that names no program is read as
 # the native Windows node on Windows, and every setup is then refused there (`NativeNode.here`).
 SERVE_JOB = "ragon-admin node serve-job --key"
+# A whole key, as ensure_key takes no other.
+OWN_PUBLIC = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGZpeHR1cmUtb3duLXB1YmxpYy1rZXktMDAwMDAwMDAw"
 REAL_RUN = subprocess.run  # before any stand-in
 PAIR_FILES = [name for name in LINK_FILES if name != NEXT_NAME]
 TEXT = "multi-user.target"
@@ -151,7 +153,7 @@ class FakeKeys:
         return self.path
 
     def own_public(self) -> str:
-        return "ssh-ed25519 AAAAown"
+        return OWN_PUBLIC
 
     def peer_public(self, peer: str) -> str:
         if self.fail:
@@ -2643,7 +2645,7 @@ def test_windows_setup_offers_the_half_to_its_peer_until_the_remove(
     assert _offer(windows_scm) is None
     assert run(env, *windows_setup) == 0
     peer = NodeServe.key_tag("ssh-ed25519 AAAApeer")
-    assert _offer(windows_scm) == {"key": "ssh-ed25519 AAAAown", "peer": peer}
+    assert _offer(windows_scm) == {"key": OWN_PUBLIC, "peer": peer}
     assert run(env, "stop") == 0
     assert _offer(windows_scm)["peer"] == peer
     assert run(env, "remove") == 0
@@ -2663,7 +2665,7 @@ def test_windows_setup_offers_its_key_before_it_asks_the_peer(
     probe = env.probe
     env.probe = SimpleNamespace(measure=refuses)
     assert run(env, *windows_setup) == 1
-    assert asked == [{"key": "ssh-ed25519 AAAAown", "peer": ""}] == [_offer(windows_scm)]
+    assert asked == [{"key": OWN_PUBLIC, "peer": ""}] == [_offer(windows_scm)]
     assert windows_scm.image is None
     env.probe = probe
     assert run(env, *windows_setup) == 0
@@ -6586,8 +6588,7 @@ class Watch:
         key = NodePairing.key_path()
         key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         key.write_text("PRIVATE-OWN")
-        whole = "AAAAC3NzaC1lZDI1NTE5AAAAIGZpeHR1cmUtb3duLXB1YmxpYy1rZXktMDAwMDAwMDAw"
-        key.with_name(f"{key.name}.pub").write_text(f"ssh-ed25519 {whole} a comment")
+        key.with_name(f"{key.name}.pub").write_text(f"{OWN_PUBLIC} a comment")
         monkeypatch.setattr(SshLinkProbe, "_connect_s", lambda *_: self._ask("connect") or 0.001)
         monkeypatch.setattr(NodePairing, "_pinned_host_keys", lambda *_: ["ssh-ed25519 AAAAhost"])
         monkeypatch.setattr(SshReply, "read", self._reply)
@@ -6844,7 +6845,7 @@ class NoSsh:
     """The keys of a pair whose peer is not asked."""
 
     def own_public(self) -> str:
-        return "ssh-ed25519 AAAAown"
+        return OWN_PUBLIC
 
     def peer_public(self, peer: str) -> str:
         return "ssh-ed25519 AAAAother"
