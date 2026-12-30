@@ -45,7 +45,7 @@ Use the relevant Admin form when a setting needs a key or password. Ask rejects 
 | Check the model server, or copy the command that restarts it | **Server** |
 | Invite a person or review account actions | **Accounts** or **Audit** |
 | Check web search, image search and dictation | **Sidecars** |
-| Set the node's air-gap policy | **Settings** |
+| Set the node's air-gap policy | **Sidecars** |
 | Check certificate expiry or revoke an API key | **Keys and certificates** |
 | Check the node or download a scrubbed support bundle | **Host** |
 
