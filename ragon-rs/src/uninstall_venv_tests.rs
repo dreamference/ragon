@@ -210,3 +210,29 @@ fn of_a_set_ups_folder_only_its_own_names_go() {
     write(&project.join("package.json"), r#"{"name": "another project"}"#);
     assert!(super::tree(&project, TREES[0].1, &home.0).is_err_and(|why| why.contains("not Ragon's")));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "bug #5955: uninstall deletes files below a nested mount"]
+fn a_tree_with_a_mount_below_it_stays() {
+    let (home, venv) = home("nested-mount");
+    let indexers = venv.with_file_name("ragon").join("indexers");
+    let modules = indexers.join("node_modules");
+    let mount = modules.join("mounted folder");
+    let sentinel = mount.join("keep.txt");
+    write(&sentinel, "outside the install");
+    let mount_point = mount.to_str().unwrap().replace(' ', r"\040");
+    let mountinfo = format!("42 41 0:32 / {mount_point} rw - tmpfs tmpfs rw\n");
+    let mut left = Vec::new();
+
+    super::tree(&indexers, TREES[0].1, &home.0)
+        .unwrap()
+        .remove_with_mounts(&mut left, Ok(mountinfo));
+
+    assert_eq!(
+        std::fs::read_to_string(&sentinel).ok().as_deref(),
+        Some("outside the install"),
+        "uninstall deleted the file beneath the mount",
+    );
+    assert!(left.iter().any(|entry| entry.starts_with(&modules.display().to_string())), "{left:?}");
+}

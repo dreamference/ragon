@@ -351,6 +351,10 @@ fn set_up(folder: &Path, below: &str, names: &[&str], found: &mut Survey) {
 impl Survey {
     /// Removes what goes; what could not be removed is added to `left`.
     pub fn remove(self, left: &mut Vec<String>) {
+        self.remove_with_mounts(left, Ok(String::new()));
+    }
+
+    fn remove_with_mounts(self, left: &mut Vec<String>, _mounts: std::io::Result<String>) {
         let mut failed = self.unread;
         let gone = |done: std::io::Result<()>, path: &Path, failed: &mut Vec<String>| match done {
             Err(error) if error.kind() != ErrorKind::NotFound => failed.push(format!("{}: {error}", path.display())),
