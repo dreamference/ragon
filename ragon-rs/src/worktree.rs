@@ -712,6 +712,9 @@ pub fn command(codex_home: &Path, cwd: &Path, line: &str, in_session: bool) -> (
     let words: Vec<&str> = line.split_whitespace().collect();
     let usage = if in_session { USAGE } else { CLI_USAGE };
     match words.as_slice() {
+        ["status" | "on" | "off" | "list" | "apply" | "discard", "--help" | "-h"] if !in_session => {
+            (vec![usage.to_string()], 0)
+        }
         [] | ["status"] => (status(codex_home, cwd, in_session), 0),
         ["on"] => set(codex_home, Mode::Worktree, in_session),
         ["off"] => set(codex_home, Mode::Local, in_session),
@@ -1638,7 +1641,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6478: the worktree CLI treats nested help as an action argument"]
     fn nested_worktree_help_does_not_dispatch_an_action() {
         let fixture = Fixture::new("nested-help");
         let (home, repo) = (fixture.home(), fixture.repo());
