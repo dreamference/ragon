@@ -18,6 +18,7 @@ import pytest
 
 from dreamference.admin.catalogue import load_catalogue
 from dreamference.admin.fleet_routes import FleetRoutes
+from dreamference.admin.runner import AdminRunner
 from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
@@ -66,7 +67,10 @@ def installed(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture
 def member(tmp_path: Path) -> Iterator[dict[str, Any]]:
-    """A paired member with a valid key; it answers 200 and records each request."""
+    """A paired member with a valid key; it answers 200 and records each request.
+
+    With `json_only` in its reply it takes a body only as the Admin API does (`rest.rs`).
+    """
     tls = ModelGateTls.ensure(tmp_path / "tls", ["localhost"])
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(tls / SERVER_CERT, tls / SERVER_KEY)
@@ -77,7 +81,9 @@ def member(tmp_path: Path) -> Iterator[dict[str, Any]]:
         def do_POST(self) -> None:
             self.rfile.read(int(self.headers.get("Content-Length", "0")))
             seen.append((self.path, self.headers.get("Authorization")))
-            self.send_response(int(reply["status"]))
+            kind = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            refused = reply.get("json_only") and kind != "application/json"
+            self.send_response(415 if refused else int(reply["status"]))
             self.end_headers()
             self.wfile.write(reply["body"])
 
@@ -166,6 +172,31 @@ def test_a_member_that_answers_badly_is_reported_as_failed(
     assert len(member["seen"]) == 1
     assert answer["ok"] is False
     assert answer["log"] == [f"{MEMBER}: failed: {summary}"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6255: a remote POST names no Content-Type and the member answers 415",
+)
+@pytest.mark.parametrize(
+    ("action", "inputs"),
+    [
+        ("fleet.run", {"action": "index.resume", "inputs": {}, "nodes": [MEMBER]}),
+        ("update.roll", {"nodes": [MEMBER]}),
+    ],
+)
+def test_a_member_that_takes_only_json_runs_the_remote_step(
+    member: dict[str, Any], action: str, inputs: dict[str, Any]
+) -> None:
+    member["reply"]["json_only"] = True
+
+    answer = AdminRunner.run(
+        {"action": action, "inputs": inputs}, platform="linux", airgapped=False
+    )
+
+    assert len(member["seen"]) == 1
+    assert answer["ok"] is True, answer
 
 
 def test_every_fleet_action_has_a_member_route() -> None:
