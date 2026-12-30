@@ -384,7 +384,6 @@ def test_an_unreadable_workspace_entry_does_not_hide_the_others(
     assert AdminClusterIndexActions._registered_context_roots() == [second]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6315: a refused import has already written settings")
 @pytest.mark.parametrize("broken", ["accounts", "settings", "placement"])
 def test_refused_fleet_import_leaves_settings_nodes_and_placement_unchanged(
     fleet_accounts_backup: tuple[dict[str, Any], str], fleet_restore_home: Path, broken: str

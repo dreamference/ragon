@@ -9,8 +9,10 @@ import json
 import os
 import re
 import secrets
+import shutil
 import ssl
 import subprocess
+import tempfile
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator, Mapping
@@ -887,15 +889,40 @@ class AdminClusterIndexActions:
         return None
 
     @classmethod
-    def _apply_settings(cls, payload: object) -> None:
+    def _apply_settings(cls, payload: object, path: Path | None = None) -> None:
         if not isinstance(payload, Mapping):
             raise ValueError("Invalid settings section in fleet file.")
-        cfg_path = ConfigPathResolver.user_path()
+        cfg_path = path or ConfigPathResolver.user_path()
         for section, values in payload.items():
             if section in SECTIONS and isinstance(values, dict) and values:
                 res = AdminSettings.set(str(section), dict(values), cfg_path)
                 if ERROR_KEY in res:
                     raise ValueError(str(res[ERROR_KEY]))
+
+    @classmethod
+    def _check_settings(cls, payload: object) -> None:
+        """Applies the section to a copy of the settings file, so a refusal writes nothing."""
+        with tempfile.TemporaryDirectory(prefix="ragon-fleet-") as work:
+            copy = Path(work) / "config.toml"
+            current = ConfigPathResolver.user_path()
+            if current.is_file():
+                shutil.copyfile(current, copy)
+            cls._apply_settings(payload, copy)
+
+    @classmethod
+    def _check_nodes(cls, payload: object) -> None:
+        if not isinstance(payload, list):
+            raise ValueError("Invalid nodes section in fleet file.")
+
+    @classmethod
+    def _check_placement(cls, payload: object) -> None:
+        """Applies the section to a copy of the gate's saved files, so a refusal writes nothing."""
+        with tempfile.TemporaryDirectory(prefix="ragon-fleet-") as work:
+            current = GateSettings().gate_dir
+            if current.is_dir():
+                for saved in current.glob("*.json"):
+                    shutil.copyfile(saved, Path(work) / saved.name)
+            cls._apply_placement(payload, GateSettings(Path(work)))
 
     @classmethod
     def _apply_nodes(cls, payload: object) -> None:
@@ -925,7 +952,7 @@ class AdminClusterIndexActions:
                     cls._write_private_json(rec_path, record)
 
     @classmethod
-    def _apply_placement(cls, payload: object) -> None:
+    def _apply_placement(cls, payload: object, target: GateSettings | None = None) -> None:
         if not isinstance(payload, Mapping):
             raise ValueError("Invalid placement section in fleet file.")
         raw_rules = payload.get("rules")
@@ -955,7 +982,7 @@ class AdminClusterIndexActions:
         user_cap = payload.get(USER_CAP_KEY)
         # An explicit null is a fleet that had no cap; a file without the key says nothing.
         clear_user_cap = USER_CAP_KEY in payload and user_cap is None
-        settings = cls._gate_settings()
+        settings = target or cls._gate_settings()
         user_cap = user_cap if type(user_cap) is int and user_cap >= 1 else None
         own_id = NodeIdentity.read() or "primary"
         settings.replace(rules, caps, user_cap, own_id, clear_user_cap)
@@ -971,6 +998,18 @@ class AdminClusterIndexActions:
         ans = MovePrimary.node_accounts_take({"accounts": payload})
         if not ans.get("ok"):
             raise ValueError(str(ans.get("summary") or "Could not restore accounts database."))
+
+    @classmethod
+    def _check_accounts(cls, payload: object) -> None:
+        """Restores the accounts image into a throwaway file, so an unreadable one writes nothing."""
+        if not isinstance(payload, str):
+            raise ValueError("Invalid accounts section in fleet file.")
+        if not payload:
+            return
+        from dreamference.node.move_primary import MovePrimary
+
+        with tempfile.TemporaryDirectory(prefix="ragon-fleet-") as work:
+            MovePrimary.node_accounts_take({"accounts": payload}, Path(work) / "accounts.db")
 
     @classmethod
     def fleet_import(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -989,6 +1028,12 @@ class AdminClusterIndexActions:
                     "nodes": cls._apply_nodes,
                     "placement": cls._apply_placement,
                     ACCOUNTS: cls._apply_accounts,
+                },
+                {
+                    "settings": cls._check_settings,
+                    "nodes": cls._check_nodes,
+                    "placement": cls._check_placement,
+                    ACCOUNTS: cls._check_accounts,
                 },
             )
         except ValueError as err:

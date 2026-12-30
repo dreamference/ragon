@@ -1235,17 +1235,18 @@ class MovePrimary:
             return AccountsEnterpriseStore.has_setup(db)
 
     @classmethod
-    def node_accounts_take(cls, inputs: Mapping[str, Any]) -> Answer:
-        """Install accounts, updating the enterprise key only for a move."""
+    def node_accounts_take(cls, inputs: Mapping[str, Any], target: Path | None = None) -> Answer:
+        """Install accounts (or into `target`), updating the enterprise key only for a move."""
         paths = cls.paths()
         move_key = ENTERPRISE_KEY in inputs
         key_path = paths[ENTERPRISE_KEY]
         key = base64.b64decode(str(inputs.get(ENTERPRISE_KEY, "")), validate=True)
         text = str(inputs["accounts"])
+        target = target or paths["accounts"]
         if not text:
             if key:
                 raise ValueError("enterprise key")
-            paths["accounts"].unlink(missing_ok=True)
+            target.unlink(missing_ok=True)
             if move_key:
                 key_path.unlink(missing_ok=True)
             return {"ok": True}
@@ -1265,7 +1266,7 @@ class MovePrimary:
                     cls.write(key_path, key, PRIVATE_MODE)
                 elif move_key:
                     key_path.unlink(missing_ok=True)
-                cls.sqlite_copy(staged, paths["accounts"], PRIVATE_MODE)
+                cls.sqlite_copy(staged, target, PRIVATE_MODE)
             except sqlite3.DatabaseError as error:
                 raise ValueError("accounts") from error
         return {"ok": True, "companySignInCarried": has_setup}

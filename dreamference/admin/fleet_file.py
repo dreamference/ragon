@@ -235,16 +235,20 @@ class FleetFile:
         blob: bytes,
         passphrase: str,
         appliers: Mapping[str, Applier],
+        checkers: Mapping[str, Applier] | None = None,
     ) -> list[str]:
         """Rebuild the setup from a file (``fleet.import``, RQ-54.2).
 
-        The file is decrypted and checked whole before the first section is applied, so a wrong
-        passphrase or a damaged file changes nothing.
+        The file is decrypted and checked whole, and every section passes its checker, before the
+        first section is applied, so a wrong passphrase, a damaged file or a section that would be
+        refused changes nothing.
 
         Args:
             blob: The file's bytes.
             passphrase: The admin's passphrase.
             appliers: Section name to a callable that writes its content.
+            checkers: Section name to a callable that raises `ValueError`, writing nothing, when
+                its applier would refuse the content.
 
         Returns:
             The sections applied, in order.
@@ -252,6 +256,9 @@ class FleetFile:
         sections = cls.open(blob, passphrase)
         if set(sections) - set(appliers):
             raise ValueError(MESSAGES["fleet.file.cannot_apply"])
+        for name in APPLY_ORDER:
+            if name in sections and checkers and name in checkers:
+                checkers[name](sections[name])
         done: list[str] = []
         for name in APPLY_ORDER:
             if name in sections:
