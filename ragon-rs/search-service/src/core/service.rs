@@ -633,6 +633,22 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "bug #5985: categories without an enabled engine return an empty success"]
+    async fn a_recognized_category_without_an_enabled_engine_is_unavailable() {
+        let (general, calls) = fake("general");
+        let (base, client) = serve(vec![general]).await;
+        let reply = client
+            .get(format!("{base}/search?q=x&format=json&categories=videos"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: Value = reply.json().await.unwrap();
+        assert!(body["error"].as_str().unwrap().contains("videos"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn a_router_with_no_engines_says_so_and_config_lists_engine_state() {
         let (base, client) = serve(vec![]).await;
         let reply = client
