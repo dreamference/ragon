@@ -298,7 +298,9 @@ def test_accounts_guide_gives_each_account_command_its_real_form() -> None:
 
 def test_extensions_index_example_is_linux_only() -> None:
     page = (ROOT / "docs" / "extend" / "overview.md").read_text(encoding="utf-8")
-    recommendation = page.split("## Which one to start with", 1)[1].split("Connect an MCP server", 1)[0]
+    recommendation = page.split("## Which one to start with", 1)[1].split(
+        "Connect an MCP server", 1
+    )[0]
     example = next(line for line in page.splitlines() if line.startswith("ragon docs list"))
     assert "On Linux" in recommendation.split("add a folder of documents", 1)[0]
     assert "Linux only" in example

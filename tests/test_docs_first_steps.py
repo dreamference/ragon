@@ -202,7 +202,9 @@ def test_windows_client_first_launch_parses_in_powershell_51() -> None:
     launch = windows.split("2. Then run", 1)[1]
     # Windows PowerShell 5.1 has no pipeline-chain operators.
     assert "&&" not in launch and "||" not in launch
-    assert re.search(r"```powershell\n[ \t]*(?:Set-Location|cd) [^\n]+\n[ \t]*ragon\n[ \t]*```", launch)
+    assert re.search(
+        r"```powershell\n[ \t]*(?:Set-Location|cd) [^\n]+\n[ \t]*ragon\n[ \t]*```", launch
+    )
 
 
 def test_public_page_guide_matches_release_node_prerequisites() -> None:

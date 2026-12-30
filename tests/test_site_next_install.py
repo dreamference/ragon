@@ -64,7 +64,10 @@ def test_install_page_has_the_commands_byte_exact_and_one_section_per_system() -
     # each system section says what happens next and gives the first command
     for chunk in top.split("### ")[1:]:
         if "{#install-coming}" not in chunk.split("\n")[0]:
-            assert "What happens next" in chunk and "cd ~/project && ragon" in chunk, chunk[:40]
+            # Windows PowerShell 5.1 has no `&&`, so there the two commands stand on lines of their own (#5690).
+            windows = "{#install-windows}" in chunk.split("\n")[0]
+            first = "Set-Location ~/project\n    ragon\n" if windows else "cd ~/project && ragon"
+            assert "What happens next" in chunk and first in chunk, chunk[:40]
 
 
 def test_install_page_trust_line_links_resolve_to_real_targets() -> None:

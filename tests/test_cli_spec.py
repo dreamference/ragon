@@ -485,7 +485,9 @@ def test_profile_resolves_the_windows_release_install(tmp_path, monkeypatch):
     monkeypatch.setattr(builder, "INSTALL_DIR", str(checkout))
     monkeypatch.setenv("LOCALAPPDATA", str(local))
     monkeypatch.delenv("RAGON_INSTALL_DIR", raising=False)
-    assert Path(DreamferenceCLIController.profile_binary()) == checkout / "bin" / "ragon-profile.exe"
+    assert (
+        Path(DreamferenceCLIController.profile_binary()) == checkout / "bin" / "ragon-profile.exe"
+    )
 
     installed = local / "Programs" / "Ragon" / "bin"
     installed.mkdir(parents=True)
