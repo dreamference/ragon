@@ -23,7 +23,7 @@ use ragon_web_server::policy::Policy;
 use ragon_web_server::server;
 use ragon_web_server::server::Config;
 use ragon_web_server::server::Server;
-use ragon_web_server::sync_live::ANSWER_THERE;
+use ragon_web_server::sync_live::{ANSWER_THERE, ANSWER_WITHIN};
 use ragon_web_server::approvals::CHANGED;
 use ragon_web_server::sync_store;
 use ragon_web_server::sync_store::Caller;
@@ -81,6 +81,13 @@ fn scratch(tag: &str) -> Scratch {
 /// A stand-in app-server: answers what the host asks, records every message it gets, and sends
 /// what the test hands it.
 async fn fake_app_server(socket: &Path) -> (mpsc::UnboundedReceiver<Value>, mpsc::UnboundedSender<Value>) {
+    fake_app_server_with_turn_gate(socket, None).await
+}
+
+async fn fake_app_server_with_turn_gate(
+    socket: &Path,
+    mut turn_gate: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> (mpsc::UnboundedReceiver<Value>, mpsc::UnboundedSender<Value>) {
     let listener = tokio::net::UnixListener::bind(socket).unwrap();
     let (heard_tx, heard) = mpsc::unbounded_channel::<Value>();
     let (say, mut to_say) = mpsc::unbounded_channel::<Value>();
@@ -94,6 +101,9 @@ async fn fake_app_server(socket: &Path) -> (mpsc::UnboundedReceiver<Value>, mpsc
                     let value: Value = serde_json::from_str(&text).unwrap();
                     let _ = heard_tx.send(value.clone());
                     let (Some(id), Some(method)) = (value.get("id").cloned(), value.get("method").and_then(Value::as_str)) else { continue };
+                    if method == "turn/start" && let Some(gate) = turn_gate.take() {
+                        gate.await.expect("the test releases the turn response");
+                    }
                     let thread = value.pointer("/params/threadId").and_then(Value::as_str).unwrap_or_default();
                     let result = match method {
                         "thread/loaded/list" => Some(json!({ "data": [T, HIDDEN, EPHEMERAL], "nextCursor": null })),
@@ -123,12 +133,17 @@ async fn fake_app_server(socket: &Path) -> (mpsc::UnboundedReceiver<Value>, mpsc
 }
 
 async fn hub(dir: &Path) -> (Arc<Server>, String) {
+    hub_with_public_names(dir, Vec::new()).await
+}
+
+async fn hub_with_public_names(dir: &Path, public_names: Vec<String>) -> (Arc<Server>, String) {
     let codex_home = dir.join("node");
     sync_store::set_enabled(&codex_home, true).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let config = Config {
-        ..Config::for_test(&dir, codex_home, port)
+        public_names,
+        ..Config::for_test(dir, codex_home, port)
     };
     let server = Server::new(config).unwrap();
     tokio::spawn(server::serve(server.clone(), vec![listener], std::future::pending::<()>()));
@@ -289,6 +304,95 @@ async fn a_phone_follows_a_turn_on_the_laptop_answers_its_approval_steers_and_st
 }
 
 /// What the stand-in server has heard since the last look, without waiting.
+#[tokio::test]
+#[ignore = "bug #4912"]
+async fn executed_send_ack_survives_disconnect() {
+    let scratch = scratch("lost-ack");
+    let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = relay.local_addr().unwrap();
+    let relay_base = format!("http://{relay_addr}");
+    let (server, base) = hub_with_public_names(&scratch.0, vec![relay_addr.to_string()]).await;
+    let state = &server.config.state_dir;
+    let (laptop, secret) = auth::add_device_of(state, "laptop", auth::DeviceKind::Sync).unwrap();
+    let owner = Caller { device: laptop, name: "laptop".into(), agent: true, scope: auth::Scope::Control };
+    let file = format!("rollout-2015-10-26T10-00-00-{T}.jsonl");
+    server.sync_store().unwrap().append(T, &owner, &Upload::first(&file), b"{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/workspace/project\"}}\n").unwrap();
+    let (_, token) = auth::add_device(state, "signal-phone").unwrap();
+    let phone = format!("{}={token}", auth::DEVICE_COOKIE);
+
+    let laptop_home = scratch.0.join("laptop");
+    std::fs::create_dir_all(&laptop_home).unwrap();
+    let socket = laptop_home.join("control.sock");
+    let (release_turn, turn_gate) = tokio::sync::oneshot::channel();
+    let (mut heard_rx, _say) = fake_app_server_with_turn_gate(&socket, Some(turn_gate)).await;
+    let (host, _incoming) = Host::new(&laptop_home);
+    host.look(&[socket], &Settings::default()).await;
+    assert!(host.attached());
+
+    let hub_client = HubClient::new(&base, &secret).unwrap();
+    host.wait_for_commands(&hub_client, 0).await.unwrap();
+    let (status, sent) = command(&base, &phone, json!({ "kind": "send", "thread": T, "text": "hello", "model": "fake-model" })).await;
+    assert_eq!(status, 200, "{sent}");
+    let id = sent["command"]["id"].as_u64().unwrap();
+
+    // Relay the delivery to the real hub. Once the app-server has received turn/start, cut the
+    // connection before releasing its successful response, so the acknowledgement cannot arrive.
+    let hub_addr = base.strip_prefix("http://").unwrap().to_string();
+    let (disconnect, disconnected) = tokio::sync::oneshot::channel();
+    let (confirm_cut, cut_confirmed) = tokio::sync::oneshot::channel();
+    let (restore, mut restored) = tokio::sync::oneshot::channel();
+    let relay_task = tokio::spawn(async move {
+        {
+            let (mut downstream, _) = relay.accept().await.unwrap();
+            let mut upstream = tokio::net::TcpStream::connect(&hub_addr).await.unwrap();
+            tokio::select! {
+                result = tokio::io::copy_bidirectional(&mut downstream, &mut upstream) => {
+                    result.unwrap();
+                }
+                _ = disconnected => {}
+            }
+        }
+        confirm_cut.send(()).unwrap();
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut restored => break,
+                connection = relay.accept() => drop(connection.unwrap()),
+            }
+        }
+        loop {
+            let (mut downstream, _) = relay.accept().await.unwrap();
+            let mut upstream = tokio::net::TcpStream::connect(&hub_addr).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut downstream, &mut upstream).await;
+        }
+    });
+    let relay_client = HubClient::new(&relay_base, &secret).unwrap();
+    let sending = tokio::spawn({
+        let (host, relay_client) = (host.clone(), relay_client.clone());
+        async move { host.wait_for_commands(&relay_client, 0).await }
+    });
+    heard(&mut heard_rx, |msg| msg["method"] == "turn/start").await;
+    disconnect.send(()).unwrap();
+    cut_confirmed.await.unwrap();
+    release_turn.send(()).unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(10), sending).await.unwrap().unwrap();
+    let live = server.sync_live().unwrap();
+    assert_eq!(live.command_state(id).unwrap().state, "delivered");
+
+    restore.send(()).unwrap();
+    host.wait_for_commands(&relay_client, 0).await.unwrap();
+    host.wait_for_commands(&relay_client, 0).await.unwrap();
+    assert!(!heard_so_far(&mut heard_rx).iter().any(|msg| msg["method"] == "turn/start"), "reconnection must not start a second turn");
+    if live.command_state(id).unwrap().state == "delivered" {
+        // A missing acknowledgement becomes the failure the phone shows at the hub deadline.
+        tokio::time::sleep(ANSWER_WITHIN + Duration::from_secs(1)).await;
+        host.wait_for_commands(&relay_client, 0).await.unwrap();
+    }
+    relay_task.abort();
+    let outcome = state_of(&base, &phone, id).await;
+    assert_eq!(outcome["state"], "done", "reconnection lost the completed local turn's outcome: {outcome}");
+}
+
 fn heard_so_far(heard: &mut mpsc::UnboundedReceiver<Value>) -> Vec<Value> {
     std::iter::from_fn(|| heard.try_recv().ok()).collect()
 }
