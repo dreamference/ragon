@@ -1089,14 +1089,7 @@ class RemoteAccess:
                     "(ragon-admin remote certificate issue)."
                 )
                 return 0
-            names = {}
-            if record.get("public_certificate"):
-                names["public"] = record["dns_name"]
-            if record.get("relay_name"):
-                names["relay"] = RemoteSettings.relay_name(record["dns_name"])
-            if record.get("hooks_name"):
-                names["hooks"] = record["hooks_name"]
-            RemotePublicCertificate.refresh_alert(names)
+            RemotePublicCertificate.refresh_alert(cls._certificate_names(record))
             if record.get("public_certificate"):
                 failed |= not cls._renew_control_plane(record["dns_name"])
             if record.get("relay_name"):
@@ -1112,6 +1105,25 @@ class RemoteAccess:
                 latest = RemoteSettings.read()
                 failed |= latest is None or bool(latest.get("hooks_name"))
         return 1 if failed else 0
+
+    @staticmethod
+    def _certificate_names(record: dict) -> dict[str, str]:
+        """The public names whose certificates `certificate_renew` keeps current.
+
+        Args:
+            record: The remote-access record.
+
+        Returns:
+            dict[str, str]: Each recorded certificate's kind (`public`, `relay`, `hooks`) and its name.
+        """
+        names = {}
+        if record.get("public_certificate"):
+            names["public"] = record["dns_name"]
+        if record.get("relay_name"):
+            names["relay"] = RemoteSettings.relay_name(record["dns_name"])
+        if record.get("hooks_name"):
+            names["hooks"] = record["hooks_name"]
+        return names
 
     @classmethod
     def _renew_control_plane(cls, dns_name: str) -> bool:
