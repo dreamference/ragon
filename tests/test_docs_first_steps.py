@@ -203,3 +203,13 @@ def test_windows_client_first_launch_parses_in_powershell_51() -> None:
     # Windows PowerShell 5.1 has no pipeline-chain operators.
     assert "&&" not in launch and "||" not in launch
     assert re.search(r"```powershell\n[ \t]*(?:Set-Location|cd) [^\n]+\n[ \t]*ragon\n[ \t]*```", launch)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5551: macOS release nodes lack the setup command")
+def test_public_page_guide_matches_release_node_prerequisites() -> None:
+    """The public-page setup commands are documented for Linux primary nodes."""
+    page = (REPO / "docs/nodes/public-page.md").read_text(encoding="utf-8")
+    prerequisites = page.split("## Before you start", 1)[1].split("## Turn it on", 1)[0]
+    assert "**A node that runs Linux.**" in prerequisites
+    assert "macOS comes later" in prerequisites
+    assert "Linux or macOS" not in prerequisites
