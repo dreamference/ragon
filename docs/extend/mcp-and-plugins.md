@@ -29,7 +29,7 @@ ragon mcp list
 ragon mcp remove my-server
 ```
 
-In the [desktop app](../apps/desktop/use.md), use **Skills and tools › MCP servers**. It shows whether
+In the [desktop app](../apps/desktop/use.md), use **Customize › Plugins › MCP servers**. It shows whether
 each server started, and **Install from a file…** installs an MCP bundle (`.mcpb`) after showing you
 what it runs.
 
@@ -44,7 +44,7 @@ ragon plugin add my-plugin@my-marketplace
 ```
 
 Inside `ragon`, `/plugins` browses what is available. The desktop app has the same under
-**Skills and tools › Plugins**.
+**Customize › Plugins**.
 
 At `/airgapped on`, installing is refused and new sessions start without plugins.
 
