@@ -140,8 +140,9 @@ class NightShiftRunner:
             if local_tasks:
                 idle = settings.idle_minutes if idle_minutes is None else idle_minutes
                 cls.ignore_sessions = ignore_sessions
+                lane_notes: list[str] = []
                 lanes, waiting, reason = cls._admit_lanes(
-                    vllm_host, ragon_bin, settings, idle, end, notes
+                    vllm_host, ragon_bin, settings, idle, end, lane_notes
                 )
                 if reason:
                     admission_refusal = reason
@@ -155,6 +156,7 @@ class NightShiftRunner:
                             local["parallel"], local["budget"], local["kv_pool"], settings
                         )
                     )
+                    notes.extend(lane_notes)
                     cls.refresh_indexes(local_tasks, settings, end, notes)
                     cls.schedule(
                         night_dir,
@@ -329,11 +331,23 @@ class NightShiftRunner:
         reason = cls.host_refusal(local_host)
         if reason:
             return [], {}, reason
-        lanes, lane_notes = cls.lanes(local_host, settings)
+        lanes, _ = cls.lanes(local_host, settings)
         waiting = {lane["host"]: NightShiftIdleWindow(idle * 60) for lane in lanes}
+        initial_hosts = set(waiting)
         reason = cls.wait_for_idle(local_host, ragon_bin, idle, end, waiting)
+        reason = reason or BackgroundQuietHours.refusal("night")
+        if reason:
+            return [], {}, reason
+
+        lanes, lane_notes = cls.lanes(local_host, settings)
+        # Keep each observed idle interval. A newly discovered server must earn its own.
+        waiting = {
+            lane["host"]: waiting.get(lane["host"], NightShiftIdleWindow(idle * 60))
+            for lane in lanes
+            if lane["host"] in waiting or lane["host"] not in initial_hosts
+        }
         notes.extend(lane_notes)
-        return lanes, waiting, reason or BackgroundQuietHours.refusal("night")
+        return lanes, waiting, None
 
     @classmethod
     def admit(
@@ -537,6 +551,7 @@ class NightShiftRunner:
         active: list[tuple] = []
         end_ts = end.timestamp()
         paused_for: str | None = None
+        lane_waits: dict[str, str] = {}
         while queue or active:
             active = [(thread, run) for thread, run in active if thread.is_alive()]
             if time.time() >= end_ts:
@@ -554,9 +569,8 @@ class NightShiftRunner:
                 for lane in lanes
                 if sum(1 for _, run in active if cls.lane_of(run, vllm_host) == lane["host"])
                 < lane["parallel"]
-                and (
-                    not waiting
-                    or cls._poll_idle(waiting, lane["host"], vllm_host, ragon_bin) is None
+                and cls._lane_ready(
+                    lane, waiting, vllm_host, ragon_bin, notes if queue else None, lane_waits
                 )
             ]
             if queue and free:
@@ -580,6 +594,28 @@ class NightShiftRunner:
                     )
                     paused_for = kind
             cls.sleep(POLL_S)
+
+    @classmethod
+    def _lane_ready(
+        cls,
+        lane: dict[str, Any],
+        waiting: dict[str, NightShiftIdleWindow] | None,
+        local_host: str,
+        ragon_bin: str,
+        notes: list[str] | None,
+        lane_waits: dict[str, str],
+    ) -> bool:
+        if not waiting:
+            return True
+        host = lane["host"]
+        idle_wait = cls._poll_idle(waiting, host, local_host, ragon_bin)
+        if idle_wait is None:
+            return True
+        reason = idle_wait if isinstance(idle_wait, str) else "its model idle interval"
+        if notes is not None and lane_waits.get(host) != reason:
+            notes.append(f"{lane['name']}: waiting to start the next task: {reason}.")
+            lane_waits[host] = reason
+        return False
 
     @classmethod
     def _start_next(  # noqa: PLR0913

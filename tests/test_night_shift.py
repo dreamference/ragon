@@ -3213,11 +3213,16 @@ def test_a_lane_still_in_use_gets_no_task_while_the_idle_one_takes_them(
     )
     tasks = NightShiftQueue.tasks(setup["night"])
     assert [task["result"].get("model_node") for task in tasks] == [takes_them, takes_them]
+    (report,) = (setup["night"] / "reports").glob("*.md")
+    lane_name = local["name"] if in_use == local["host"] else REPLICA["name"]
+    assert (
+        report.read_text(encoding="utf-8").count(
+            f"{lane_name}: waiting to start the next task: its model idle interval."
+        )
+        == 1
+    )
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #5097: admission misses replicas that wake during the idle wait"
-)
 def test_admission_refreshes_replicas_that_wake_during_the_idle_wait(setup, fake_host, monkeypatch):
     from dreamference.node import NodePairing
     from dreamference.node.door_node_list import DoorNodeList
@@ -3257,7 +3262,7 @@ def test_admission_refreshes_replicas_that_wake_during_the_idle_wait(setup, fake
     monkeypatch.setattr(NightShiftRunner, "sleep", staticmethod(wake_replica))
     monkeypatch.setattr(fake_host, "metrics", classmethod(metrics))
     notes: list[str] = []
-    lanes, _, reason = NightShiftRunner._admit_lanes(
+    lanes, waiting, reason = NightShiftRunner._admit_lanes(
         local_host,
         setup["ragon"],
         NightShiftSettings({"nodes": "paired"}),
@@ -3269,8 +3274,31 @@ def test_admission_refreshes_replicas_that_wake_during_the_idle_wait(setup, fake
     assert awake
     assert reason is None
     assert [lane["host"] for lane in lanes] == [local_host, replica_host], notes
+    assert list(waiting) == [replica_host]
     assert any("Also using replica's model server" in note for note in notes)
     assert all("so its model server was not used" not in note for note in notes)
+
+
+def test_refused_admission_does_not_announce_replica_use(setup, fake_host, monkeypatch):
+    local = {**REPLICA, "name": "this machine", "node": None, "host": "http://x"}
+    monkeypatch.setattr(
+        NightShiftRunner,
+        "lanes",
+        classmethod(
+            lambda cls, host, settings: ([local, dict(REPLICA)], ["Also using the replica."])
+        ),
+    )
+    monkeypatch.setattr(
+        fake_host,
+        "metrics",
+        classmethod(lambda cls, host, timeout=3.0: {"running": 1.0, "served": 1.0}),
+    )
+    notes: list[str] = []
+    _, _, reason = NightShiftRunner._admit_lanes(
+        local["host"], setup["ragon"], NightShiftSettings({}), 1, datetime.now().astimezone(), notes
+    )
+    assert reason and "until the window closed" in reason
+    assert notes == []
 
 
 def test_a_replica_counts_only_its_own_tasks_and_never_a_session_here(fake_host, monkeypatch):
