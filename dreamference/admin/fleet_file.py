@@ -263,15 +263,24 @@ class FleetFile:
         for name in APPLY_ORDER:
             if name in sections and checkers and name in checkers:
                 checkers[name](sections[name])
+        return cls._apply(sections, appliers, savers or {})
+
+    @classmethod
+    def _apply(
+        cls,
+        sections: Mapping[str, object],
+        appliers: Mapping[str, Applier],
+        savers: Mapping[str, Callable[[], Callable[[], None]]],
+    ) -> list[str]:
+        """Applies the sections in order; a failure puts back what was applied, newest first."""
         done: list[str] = []
         undo: list[Callable[[], None]] = []
         try:
-            for name in APPLY_ORDER:
-                if name in sections:
-                    if savers and name in savers:
-                        undo.append(savers[name]())
-                    appliers[name](sections[name])
-                    done.append(name)
+            for name in (n for n in APPLY_ORDER if n in sections):
+                if name in savers:
+                    undo.append(savers[name]())
+                appliers[name](sections[name])
+                done.append(name)
         except BaseException:
             for put_back in reversed(undo):
                 put_back()

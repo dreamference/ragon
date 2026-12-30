@@ -1065,10 +1065,7 @@ class AdminClusterIndexActions:
                     "settings": lambda: cls._save_files([ConfigPathResolver.user_path()]),
                     "nodes": cls._save_nodes,
                     "placement": lambda: cls._save_files(
-                        [
-                            GateSettings().gate_dir / name
-                            for name in (SETTINGS_FILE, PLACEMENT_FILE)
-                        ]
+                        [GateSettings().gate_dir / name for name in (SETTINGS_FILE, PLACEMENT_FILE)]
                     ),
                 },
             )
