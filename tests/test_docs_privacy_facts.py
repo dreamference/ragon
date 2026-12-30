@@ -411,7 +411,7 @@ CARD = {
         "এই ওয়েব UI যে Ragon অ্যাকাউন্টের জন্য চলে",
     ),
     "de": (
-        "auf einem freigegebenen Node",
+        "auf einem freigegebenen Knoten",
         "nur auf diesem Rechner",
         "aus Ihrem Netzwerk",
         "mit dem Ragon-Konto, für das diese",
@@ -507,7 +507,7 @@ CARD = {
         "từ mạng của bạn",
         "tài khoản Ragon mà giao diện web này phục vụ",
     ),
-    "zh": ("在共享它的节点上", "仅限这台机器", "从您的网络访问", "此网页界面所服务的 Ragon 账户"),
+    "zh": ("在共享它的节点上", "仅限这台机器", "从你的网络访问", "此网页界面所服务的 Ragon 账户"),
 }
 
 
