@@ -580,9 +580,13 @@ export async function discard(root: string, files: unknown, expectedDiff: unknow
   if (gone.length) await git(root, ["clean", "-f", "-q", "--", ...gone], undefined, undefined, LITERAL);
 }
 
-/** The files a patch touches, as `git apply` reads them: a hunk line may look like a header, and Git quotes some names. */
+/**
+ * The files a patch touches, both names of a rename or a copy, as `git apply` reads them: a hunk line may look like a
+ * header, and Git quotes some names. The counts name the file a patch writes, and with --reverse the one it came from.
+ */
 async function patchPaths(root: string, patch: string): Promise<string[]> {
-  const counts = await git(root, ["apply", "--whitespace=nowarn", "--recount", "--numstat", "-z", "-"], patchBytes(patch));
+  const args = ["apply", "--whitespace=nowarn", "--recount", "--numstat", "-z"];
+  const counts = await git(root, [...args, "-"], patchBytes(patch)) + await git(root, [...args, "--reverse", "-"], patchBytes(patch));
   // Each record is "added TAB removed TAB path".
   return counts.split("\0").filter(Boolean).map((record) => record.split("\t").slice(2).join("\t"));
 }

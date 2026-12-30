@@ -905,6 +905,7 @@ const cases = {
     const write = ["apply", "--whitespace=nowarn", "--recount", "--cached", "-"];
     const { commands, stdin } = stubGit(f, [
       [["apply", "--whitespace=nowarn", "--recount", "--numstat", "-z", "-"], `1\t1\t${document}\0`],
+      [["apply", "--whitespace=nowarn", "--recount", "--numstat", "-z", "--reverse", "-"], `1\t1\t${document}\0`],
       [write, ""],
     ]);
     return [{ root: f.home, patch, cached: true }, value(undefined, () => {
