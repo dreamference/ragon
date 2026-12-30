@@ -102,7 +102,6 @@ export async function checkLivePage({send, evaluate, navigate, point, text, visi
     picture.loading = "eager";
     if (picture.complete) done();
   })`);
-  await evaluate("document.fonts.ready.then(() => null)");
   const before = requests.length;
   const visited = new Set();
   async function act(selector) {
