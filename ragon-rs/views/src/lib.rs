@@ -14,6 +14,7 @@
 //! An index that cannot be read is an error and stays as it is: an empty list in its place would
 //! give old numbers to new sessions.
 
+mod files;
 mod index;
 mod store;
 
