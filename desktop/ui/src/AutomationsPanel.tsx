@@ -216,6 +216,8 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
   const [runs, setRuns] = useState<AutomationRun[]>([]);
   /** Why nothing on this computer runs its automations (`not_run_here`). */
   const [notRun, setNotRun] = useState<string | null>(null);
+  /** The computers whose automations are missing from the list. */
+  const [missing, setMissing] = useState<readonly string[]>([]);
   /** Why the automations or the runs could not be read. */
   const [refused, setRefused] = useState<string | null>(null);
   const [form, setForm] = useState<{ editing: AutomationView | null } | null>(props.openCreate ? { editing: null } : null);
@@ -228,6 +230,7 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
       setMachine(listed.value.machine);
       setAutomations(listed.value.automations);
       setNotRun(listed.value.not_run_here ?? null);
+      setMissing(listed.value.unavailable_owners ?? []);
     }
     if (ran.status === "fulfilled") setRuns(ran.value.runs);
     // Without a scheduler there are no runs to read: `notRun` says why.
@@ -258,6 +261,7 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
         {notRun ? null : <button className="pill" onClick={() => setForm({ editing: null })}>New automation</button>}
       </div>
       {notRun ? <p className="warn" role="status">{notRun}</p> : null}
+      {missing.length ? <p className="warn" role="status">This list is incomplete. Not reachable: {missing.join(", ")}.</p> : null}
       {refused ? <p className="planned-note" role="status">{refused}</p> : null}
       {told ? <div className="notice" role="status">{told}</div> : null}
       {form && !(notRun && !form.editing) ? (

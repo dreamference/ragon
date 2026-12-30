@@ -67,6 +67,8 @@ export interface AutomationListResponse {
   automations: AutomationView[];
   /** Why nothing on this computer runs them (the desktop app off Linux). */
   not_run_here?: string;
+  /** The paired computers whose automations are missing from this list. */
+  unavailable_owners?: string[];
 }
 
 export interface AutomationRun {
