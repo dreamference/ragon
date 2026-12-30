@@ -336,7 +336,9 @@ def test_a_night_task_waits_while_the_queue_of_agent_runs_cannot_be_locked(
     lane = {"name": "this machine", "node": None, "host": "http://x", "parallel": 1, "budget": None}
 
     def start() -> tuple[bool, str | None, str | None]:
-        return NightShiftRunner._start_next(night, queue, [lane], [], settings, "ragon", 0.0)
+        return NightShiftRunner._start_next(
+            night, queue, [lane], [], settings, "ragon", end_ts=float("inf")
+        )
 
     PrimaryRuns.folder().mkdir(parents=True)
     with monkeypatch.context() as patch:
