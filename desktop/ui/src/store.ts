@@ -397,9 +397,16 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
     case "item/agentMessage/delta": {
       const { threadId, turnId, itemId, delta } = notification.params;
       return withThread(state, threadId, (view) =>
-        withTurn(view, turnId, (turn) =>
-          editItem(turn, itemId, (item) => (item.type === "agentMessage" ? { ...item, text: item.text + delta } : item)),
-        ),
+        withTurn(view, turnId, (turn) => {
+          // A resumed turn's snapshot may omit an answer that is still streaming.
+          if (turn.status === "inProgress" && !turn.items.some((item) => item.id === itemId)) {
+            return upsertItem(turn, {
+              type: "agentMessage", id: itemId, text: delta, phase: null,
+              memoryCitation: null, delivery: null, questions: null,
+            });
+          }
+          return editItem(turn, itemId, (item) => (item.type === "agentMessage" ? { ...item, text: item.text + delta } : item));
+        }),
       );
     }
     case "item/plan/delta": {

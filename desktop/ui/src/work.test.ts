@@ -173,7 +173,7 @@ describe("a scripted session", () => {
     expect(run([{ type: "opened", thread: thread("t8", "/w", 5000) }], opened).threads.t8.thread.updatedAt).toBe(5000);
   });
 
-  it.fails("reopened_running_turn_renders_subsequent_agent_message_deltas (#6476)", () => {
+  it("reopened_running_turn_renders_subsequent_agent_message_deltas (#6476)", () => {
     const snapshotTurn = { id: "running", status: "inProgress", error: null, items: [] };
     const resumed = run([{ type: "opened", thread: thread("t1", "/project", 100, { turns: [snapshotTurn] as unknown as Thread["turns"] }) }], opened);
     const streamed = run([
