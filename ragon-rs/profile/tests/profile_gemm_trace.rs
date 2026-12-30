@@ -62,3 +62,18 @@ fn trace_writes_into_runs_and_gemm_refuses_without_the_bench() {
     assert_eq!(gemm::run(&g), 1);
     std::fs::remove_dir_all(&d).ok();
 }
+
+#[test]
+#[ignore = "bug #6008"]
+fn gemm_with_missing_lock_value_never_starts_bench() {
+    let dir = std::env::temp_dir().join(format!("prof-lock-{}", std::process::id()));
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-profile"))
+        .args(["gemm", "--out"]).arg(&dir)
+        .arg("--bench").arg(std::env::current_exe().unwrap())
+        .arg("--lock")
+        .output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr.contains("usage:"), "{stderr}");
+    assert!(!dir.exists());
+}
