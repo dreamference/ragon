@@ -16,6 +16,8 @@ import ai.dreamference.ragon.ide.UndoResult
 import ai.dreamference.ragon.ide.ClientInfo
 import ai.dreamference.ragon.ide.ComposerContext
 import ai.dreamference.ragon.ide.Conversation
+import ai.dreamference.ragon.ide.FAILED
+import ai.dreamference.ragon.ide.Json
 import ai.dreamference.ragon.ide.IdeContext
 import ai.dreamference.ragon.ide.ProjectController
 import ai.dreamference.ragon.ide.RagonState
@@ -109,6 +111,13 @@ class RagonProjectService(private val project: Project) : Disposable {
 
     val approvals: ApprovalCoordinator? get() = currentIx4c()?.approvals
 
+    private fun requestFailure(answer: Map<String, Any?>?, failure: Throwable?): String? {
+        if (failure != null) return M.text("noAnswer")
+        (answer?.get(FAILED) as? String)?.let { return it }
+        val error = answer?.get("error") ?: return null
+        return Json.asObject(error)?.get("message") as? String ?: M.text("turnRefused")
+    }
+
     private fun createIx4c(session: AppServerSession, generation: Int): Ix4c {
         val coordinator = ApprovalCoordinator(
             object : ApprovalHost {
@@ -116,7 +125,10 @@ class RagonProjectService(private val project: Project) : Disposable {
                     session.send(mapOf("id" to id, "result" to mapOf("decision" to decision), "seen" to seen), generation) == null
 
                 override fun requestServer(method: String, params: Map<String, Any?>) {
-                    session.request(method, params, generation)
+                    // Nothing else hears this answer: say in the panel why the request did not go through.
+                    session.request(method, params, generation).whenComplete { answer, failure ->
+                        requestFailure(answer, failure)?.let(::log)
+                    }
                 }
 
                 override fun notify(event: ApprovalEvent) = observers.forEach { it.approvalsChanged(event) }

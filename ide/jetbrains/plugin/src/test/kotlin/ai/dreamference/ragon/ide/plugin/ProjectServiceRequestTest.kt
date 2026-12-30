@@ -10,7 +10,6 @@ import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.fail
 
@@ -46,12 +45,10 @@ class ProjectServiceRequestTest {
 
     @Test
     fun aReviewThatDoesNotStartIsSaidInThePanel() = withService { _, approvals, log ->
-        assertFailsWith<AssertionError> {   // bug #6064
-            // The stand-in answers the first review with an error, the second with the bridge's refusal line.
-            for (why in listOf("review refused by the server", "review refused by the policy")) {
-                approvals.reviewChanges("thread-1")
-                await(why, 10) { log.any { why in it } }
-            }
+        // The stand-in answers the first review with an error, the second with the bridge's refusal line.
+        for (why in listOf("review refused by the server", "review refused by the policy")) {
+            approvals.reviewChanges("thread-1")
+            await(why, 10) { log.any { why in it } }
         }
     }
 
