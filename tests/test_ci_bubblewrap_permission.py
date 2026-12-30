@@ -230,7 +230,8 @@ bwrap traced""",
         work / "scripts/qa/post_build_airgapped_sandbox_network.sh": record,
         work / "scripts/qa/post_build_sandbox_host_sockets.sh": record,
         # The index crate's own tests run before the step installs bubblewrap.
-        home / ".cargo/bin/cargo": f'{record}\ncase "$*" in *"--test index") ;; *) bwrap a-test ;; esac',
+        home
+        / ".cargo/bin/cargo": f'{record}\ncase "$*" in *"--test index") ;; *) bwrap a-test ;; esac',
         programs / "npm": record,
         programs / "npx": f"{record}\nbwrap a-test",
     }
