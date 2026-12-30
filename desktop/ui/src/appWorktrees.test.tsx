@@ -4559,6 +4559,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
       try {
         await once(git, "spawn");
         setTimeout(() => git.stdin.end(), 50);
+        await settled();
         expect(git.exitCode, "source Git request must close before removing its cwd").toBe(0);
         fs.rmSync(repo, { recursive: true, force: true });
       } finally {
@@ -4576,7 +4577,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await archiveAfterSourceChange("root changed");
   });
 
-  it.fails("Archive still archives a worktree chat after the source folder is gone (#4773, #5677)", async () => {
+  it("Archive still archives a worktree chat after the source folder is gone (#4773, #5677)", async () => {
     await archiveAfterSourceChange("source removed");
   });
 });
