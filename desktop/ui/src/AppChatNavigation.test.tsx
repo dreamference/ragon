@@ -413,7 +413,7 @@ describe("copy (#3622)", () => {
 
 describe("find and search chats (#3623)", () => {
 
-  it.fails("chat search uses the selected Desktop language (bug #5872)", async () => {
+  it("chat search uses the selected Desktop language (bug #5872)", async () => {
     localStorage.setItem(LANGUAGE_KEY, "de");
     await start({ pinned: [], answers: {
       "config/read": { config: { features: { desktop_languages: true } } },

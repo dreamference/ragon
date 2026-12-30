@@ -345,6 +345,7 @@ export interface PaletteChat { id: string; title: string; key: string | null; su
 
 /** The centred search palette (R14): chats, Quick actions, Settings. `onQuery` hears what is typed; `found` are the chats it was said in. */
 export function SearchPalette(props: { chats: PaletteChat[]; found: PaletteChat[]; onQuery: (query: string) => void; actions: { id: string; label: string; icon: IconName; key?: string; run: () => void }[]; onOpenChat: (id: string) => void; onSettings: () => void; onClose: () => void }) {
+  const { text, shared } = useDesktopText();
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
   const titled = props.chats.filter((chat) => !needle || `${chat.title}\n${chat.summary ?? ""}`.toLowerCase().includes(needle)).slice(0, 30);
@@ -360,7 +361,7 @@ export function SearchPalette(props: { chats: PaletteChat[]; found: PaletteChat[
   };
   return (
     <div className="dialog-backdrop palette-backdrop" onClick={props.onClose}>
-      <section className="dialog palette" role="dialog" aria-modal="true" aria-label="Search" onClick={(event) => event.stopPropagation()}
+      <section className="dialog palette" role="dialog" aria-modal="true" aria-label={shared("admin.audit.auditText.search")} onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
           const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("input, button"));
           const target = paletteFocusTarget(items.length, items.indexOf(document.activeElement as HTMLElement), event.key, event.shiftKey);
@@ -369,27 +370,27 @@ export function SearchPalette(props: { chats: PaletteChat[]; found: PaletteChat[
           items[target]?.focus();
         }}>
         <label className="palette-field">
-          <input type="search" role="searchbox" aria-label="Search chats" placeholder="Search chats" autoFocus value={query} onChange={(event) => { setQuery(event.target.value); props.onQuery(event.target.value); }}
+          <input type="search" role="searchbox" aria-label={text("searchChats")} placeholder={text("searchChats")} autoFocus value={query} onChange={(event) => { setQuery(event.target.value); props.onQuery(event.target.value); }}
             onKeyDown={(event) => { if (event.key === "Enter") first(); if (event.key === "Escape") props.onClose(); }} />
         </label>
-        <div className="palette-list" role="listbox" aria-label="Results">
-          {chats.length ? <h3 className="palette-group">Chats</h3> : null}
+        <div className="palette-list" role="listbox" aria-label={text("results")}>
+          {chats.length ? <h3 className="palette-group">{text("chats")}</h3> : null}
           {chats.map((chat) => (
             <button key={chat.id} role="option" aria-selected="false" className="palette-option" onClick={() => { props.onClose(); props.onOpenChat(chat.id); }}>
               <span className="palette-title">{chat.title}{chat.summary ? <span className="palette-summary">{chat.summary}</span> : null}</span>{chat.project ? <span className="palette-project">{chat.project}</span> : null}{chat.key ? <kbd>{chat.key}</kbd> : null}
             </button>
           ))}
-          {actions.length ? <h3 className="palette-group">Quick actions</h3> : null}
+          {actions.length ? <h3 className="palette-group">{text("searchQuickActions")}</h3> : null}
           {actions.map((action) => (
             <button key={action.id} role="option" aria-selected="false" className="palette-option" onClick={() => { props.onClose(); action.run(); }}><Icon name={action.icon} size={14} /><span className="palette-title">{action.label}</span>{action.key ? <kbd>{action.key}</kbd> : null}</button>
           ))}
           {settings ? (
             <>
-              <h3 className="palette-group">Settings</h3>
-              <button role="option" aria-selected="false" className="palette-option" onClick={() => { props.onClose(); props.onSettings(); }}><Icon name="settings" size={14} /><span className="palette-title">Settings</span></button>
+              <h3 className="palette-group">{text("settings")}</h3>
+              <button role="option" aria-selected="false" className="palette-option" onClick={() => { props.onClose(); props.onSettings(); }}><Icon name="settings" size={14} /><span className="palette-title">{text("settings")}</span></button>
             </>
           ) : null}
-          {!chats.length && !actions.length && !settings ? <p className="empty small">Nothing matches.</p> : null}
+          {!chats.length && !actions.length && !settings ? <p className="empty small">{text("noMatches")}</p> : null}
         </div>
       </section>
     </div>
