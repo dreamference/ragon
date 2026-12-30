@@ -1324,6 +1324,10 @@ impl Bridge {
                 if std::mem::take(&mut self.down_notified) && !self.airgapped() {
                     actions.push(Action::Notice("Ragon's web server is answering again.".to_string()));
                 }
+                // Back before the notice that the server is down, which would have said it.
+                if std::mem::take(&mut self.lost_answer) && !self.airgapped() {
+                    actions.push(Action::Notice("The connection to Ragon's web server dropped and the answer in progress was lost; send the question again.".to_string()));
+                }
                 actions.extend(self.next(now));
             }
             AgentEvent::Disconnected => {
@@ -2953,7 +2957,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6373: a quick reconnect hides the lost answer and a later outage reports it"]
     fn a_quick_reconnect_reports_the_lost_answer_once() {
         let mut b = connected();
         b.on_message(msg("q", 1), 0);
