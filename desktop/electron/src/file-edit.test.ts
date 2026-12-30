@@ -35,8 +35,10 @@ function windowsFiles(folder: string, resolved: (place: string) => string): void
   vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
   vi.spyOn(userFs, "realPath").mockImplementation(async (place) => resolved(String(place)));
   Object.defineProperty(path, "sep", { ...sep, value: "\\" });
-  vi.spyOn(path, "dirname").mockImplementation(path.win32.dirname);
-  vi.spyOn(path, "join").mockImplementation(path.win32.join);
+  // Read before the spies: on Windows `path.win32` is `path` itself.
+  const { dirname, join } = path.win32;
+  vi.spyOn(path, "dirname").mockImplementation(dirname);
+  vi.spyOn(path, "join").mockImplementation(join);
   const here = (place: unknown) => String(place).replace(LOCAL, folder).replaceAll("\\", "/");
   const { lstat, mkdtemp, open, rename, rm } = fs;
   vi.spyOn(fs, "lstat").mockImplementation(((place: string, options: object) => lstat(here(place), options)) as typeof fs.lstat);
