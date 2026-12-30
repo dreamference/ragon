@@ -51,8 +51,15 @@ if ($PublicServiceOnly) {
         return 0
     }
     try {
-        foreach ($Owned in @($true, $false)) {
-            $Root = Join-Path $Temp "node with spaces"
+        $Root = Join-Path $Temp "node with spaces"
+        $Programs = @(
+            @{ Path = (Join-Path $Root "current/bin/ragon.exe"); Owned = $true },
+            @{ Path = (Join-Path $Root "ragon.exe"); Owned = $true },
+            @{ Path = (Join-Path $Temp "node with spaces-other/ragon.exe"); Owned = $false },
+            @{ Path = (Join-Path $Root "../other/ragon.exe"); Owned = $false }
+        )
+        foreach ($Program in $Programs) {
+            $Owned = $Program.Owned
             $Paths = @{
                 Root = $Root; Bin = (Join-Path $Root "current/bin"); State = (Join-Path $Temp "state")
                 Record = (Join-Path $Root "node-install"); Rescue = (Join-Path $Temp "rescue.exe")
@@ -60,7 +67,7 @@ if ($PublicServiceOnly) {
             }
             New-Item -ItemType Directory -Path $Paths.Bin | Out-Null
             Set-Content -LiteralPath (Join-Path $Paths.Bin "ragon.exe") -Value "fixture"
-            $Exe = if ($Owned) { Join-Path $Paths.Bin "ragon.exe" } else { Join-Path $Temp "other/ragon.exe" }
+            $Exe = $Program.Path
             $Service = @{ Line = "`"$Exe`" server public-service --config `"service.json`""; Account = "NT SERVICE\$Name" }
             $Hooks = @{
                 Processes = { @() }; WebTask = { $null }; Me = { "test" }; Sid = { $null }; WebState = { $Temp }

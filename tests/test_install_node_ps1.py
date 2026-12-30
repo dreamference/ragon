@@ -546,7 +546,6 @@ def test_the_uninstall_ends_the_node_folder_s_programs_before_it_removes_anythin
     assert done.returncode == 0, done.stdout + done.stderr
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5738: node uninstall leaves its public web service")
 @pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
 def test_node_uninstall_stops_its_public_web_service_before_removing_tree() -> None:
     """Remove only the node-owned service, before removing its distribution."""
