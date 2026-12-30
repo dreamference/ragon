@@ -2713,3 +2713,4 @@
 /runs/6277.sh @dreamference/nodes
 /runs/6297.sh @dreamference/nodes
 /runs/6321.sh @dreamference/nodes
+/desktop/electron/src/handoff-stash.test.ts @dreamference/desktop
