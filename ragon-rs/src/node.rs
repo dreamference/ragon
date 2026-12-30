@@ -1041,7 +1041,7 @@ fn on_own_port(inputs: &Inputs) -> bool {
 ///
 /// A sign-in elsewhere does not help here: a node uses its own server whatever is remembered,
 /// so the id has to go first.
-pub fn no_own_server_message(host: &str) -> String {
+pub fn no_own_server_message(host: &str, _platform: &str) -> String {
     format!(
         "This machine is marked as a node, but no model server answers at {host}.\n\
          - To serve a model here: ragon-admin server start\n\
@@ -1054,7 +1054,7 @@ pub fn no_own_server_message(host: &str) -> String {
 /// [`no_own_server_message`]. Something listening is enough: the model gate takes the port before
 /// the engine starts loading, and the wait for a model that is still loading is
 /// `wait_for_model`'s, as long as it takes.
-async fn wait_for_own_port(host: &str, limit: Duration) -> anyhow::Result<()> {
+async fn wait_for_own_port(host: &str, limit: Duration, platform: &str) -> anyhow::Result<()> {
     let client = reqwest::Client::builder().no_proxy().connect_timeout(OWN_PORT_CONNECT_LIMIT).timeout(OWN_PORT_ANSWER_LIMIT).build()?;
     if port_listens(&client, host).await {
         return Ok(());
@@ -1071,7 +1071,7 @@ async fn wait_for_own_port(host: &str, limit: Duration) -> anyhow::Result<()> {
         }
     }
     eprintln!();
-    bail!("{}", no_own_server_message(host));
+    bail!("{}", no_own_server_message(host, platform));
 }
 
 /// Whether anything accepts a connection at `host`, whatever it answers or fails to answer.
@@ -1474,7 +1474,7 @@ async fn reach<B: Browser>(
             let own_port = on_own_port(inputs);
             let known = known_here().find(|node| !own_port && names_node(&host, node));
             if own_port {
-                wait_for_own_port(&host, OWN_PORT_WAIT).await?;
+                wait_for_own_port(&host, OWN_PORT_WAIT, std::env::consts::OS).await?;
             }
             if (session.is_some() || (known.is_none() && locator::door_of(&host).is_some())) && !crate::host_is_local(&host) && silent(&host).await {
                 if let Some(gate) = at_its_door(&host, known.unwrap_or(&Node::default())).await? {
@@ -2866,17 +2866,35 @@ mod tests {
     async fn a_node_id_with_nothing_on_the_port_stops_with_what_to_do() {
         let host = nothing_listens();
         let started = Instant::now();
-        let error = wait_for_own_port(&host, Duration::from_secs(1)).await.unwrap_err().to_string();
+        let error = wait_for_own_port(&host, Duration::from_secs(1), "linux").await.unwrap_err().to_string();
         assert!(started.elapsed() < Duration::from_secs(10), "the wait is bounded");
-        assert_eq!(error, no_own_server_message(&host));
+        assert_eq!(error, no_own_server_message(&host, "linux"));
         for remedy in ["ragon-admin server start", "~/.config/dreamference/node-id", "ragon login --primary <address>"] {
             assert!(error.contains(remedy), "{remedy} missing from: {error}");
         }
     }
 
     #[test]
+    #[ignore = "bug #5626: stopped native nodes receive Linux recovery commands"]
+    async fn stopped_own_node_advice_matches_platform() {
+        let host = nothing_listens();
+        for (platform, alternate) in [
+            ("windows", "$env:DREAMFERENCE_VLLM_HOST"),
+            ("macos", "DREAMFERENCE_VLLM_HOST="),
+        ] {
+            let error = wait_for_own_port(&host, Duration::ZERO, platform)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("ragon server start"), "{platform}: {error}");
+            assert!(error.contains(alternate), "{platform}: {error}");
+            assert!(!error.contains("node-id"), "{platform}: {error}");
+        }
+    }
+
+    #[test]
     fn the_message_for_the_default_host_names_no_address() {
-        let message = no_own_server_message(crate::DEFAULT_VLLM_HOST);
+        let message = no_own_server_message(crate::DEFAULT_VLLM_HOST, "linux");
         assert!(message.contains("no model server answers at http://localhost:"), "{message}");
         assert!(!message.split(|c: char| !(c.is_ascii_digit() || c == '.')).any(|word| word.matches('.').count() == 3));
     }
@@ -2887,7 +2905,7 @@ mod tests {
     async fn a_listener_that_does_not_answer_yet_is_not_a_missing_server() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let host = format!("http://{}", listener.local_addr().unwrap());
-        wait_for_own_port(&host, Duration::ZERO).await.unwrap();
+        wait_for_own_port(&host, Duration::ZERO, "linux").await.unwrap();
     }
 
     #[test]
@@ -2900,7 +2918,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(300)).await;
             socket.listen(16).unwrap()
         });
-        wait_for_own_port(&format!("http://{address}"), Duration::from_secs(20)).await.unwrap();
+        wait_for_own_port(&format!("http://{address}"), Duration::from_secs(20), "linux").await.unwrap();
         drop(late.await.unwrap());
     }
 
