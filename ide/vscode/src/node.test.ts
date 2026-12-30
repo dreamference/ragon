@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 
 import { shellFixtureDirectory, shellStandIn } from "../../../desktop/electron/src/test-ragon";
 import { HOLDER_MS } from "../../../desktop/shared/leader";
-import { ChildProcess, encodeLine, parseLine, restartDelay } from "../../../desktop/shared/server";
+import { ChildProcess, encodeLine, parseLine, restartDelay, type ChildEvents } from "../../../desktop/shared/server";
 import {
   APP_SERVER_ARGS,
   AppServer,
@@ -444,9 +444,9 @@ describe("POSIX executable check on candidate binaries (I2-f1)", () => {
 });
 
 describe("AppServer (Requester + PolicyFilter)", () => {
-  function fakeSpawn() {
+  function fakeSpawn(pid?: number) {
     const written: unknown[] = [];
-    let eventsRef: { line(l: string): void; stderr(l: string): void; exit(c: number | null): void } | null = null;
+    let eventsRef: ChildEvents | null = null;
     let isRunning = false;
     let stoppedCount = 0;
     const spawn = (_found: { path: string; via: "setting" | "path" | "install" }, events: typeof eventsRef) => {
@@ -457,6 +457,7 @@ describe("AppServer (Requester + PolicyFilter)", () => {
         },
         start() {
           isRunning = true;
+          if (pid !== undefined) eventsRef?.started?.(pid);
         },
         write(message: unknown) {
           if (!isRunning) return false;
@@ -494,6 +495,33 @@ describe("AppServer (Requester + PolicyFilter)", () => {
     server.start({ path: "/opt/ragon/bin/ragon", via: "path" });
     return { server, child, errors };
   }
+
+  it.fails("a running turn keeps the night busy marker (#6072)", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-busy-"));
+    const pid = 12345;
+    const marker = path.join(home, "night", "busy", String(pid));
+    const child = fakeSpawn(pid);
+    const server = new AppServer(
+      { message: () => undefined, protocolError: () => undefined, stderr: () => undefined, exit: () => undefined },
+      { spawn: child.spawn, env: { CODEX_HOME: home } },
+    );
+    try {
+      server.start({ path: "/fixture/ragon", via: "setting" });
+      expect(fs.existsSync(marker)).toBe(false);
+      child.emitLine({ method: "turn/started", params: { threadId: "work", turn: { id: "turn" } } });
+      expect(fs.existsSync(marker)).toBe(true);
+      expect(JSON.parse(fs.readFileSync(marker, "utf8"))).toEqual({ threads: ["work"] });
+      child.emitLine({ method: "turn/completed", params: { threadId: "work", turn: { id: "turn" } } });
+      expect(fs.existsSync(marker)).toBe(false);
+      child.emitLine({ method: "turn/started", params: { threadId: "work", turn: { id: "second" } } });
+      expect(fs.existsSync(marker)).toBe(true);
+      child.emitExit(1);
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      server.stop();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 
   it("ends the session when the child passes a state limit, not on another unreadable line", () => {
     const { server, child, errors } = started();

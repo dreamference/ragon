@@ -672,6 +672,50 @@ mod tests {
         (status, sink.frames())
     }
 
+    #[test]
+    #[ignore = "bug #6072"]
+    fn running_ide_turn_keeps_night_busy_marker() {
+        struct ObserveMarker {
+            home: PathBuf,
+            pending: Vec<u8>,
+            observations: Arc<Mutex<Vec<bool>>>,
+        }
+        impl Write for ObserveMarker {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.pending.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                let frame: Value = serde_json::from_slice(&self.pending)?;
+                self.pending.clear();
+                let child = frame.pointer("/params/threadId").and_then(Value::as_str).unwrap();
+                lock(&self.observations).push(self.home.join("night/busy").join(child).is_file());
+                Ok(())
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let host = Arc::new(LiveHost {
+            ragon: home.path().join("unused"),
+            project: None,
+            codex_home: home.path().to_path_buf(),
+        });
+        let observations = Arc::new(Mutex::new(Vec::new()));
+        let sink = ObserveMarker {
+            home: home.path().to_path_buf(),
+            pending: Vec::new(),
+            observations: observations.clone(),
+        };
+        let child = vec!["/bin/sh".into(), "-c".into(), r#"
+            for method in turn/started turn/completed turn/started; do
+                printf '{"method":"%s","params":{"threadId":"%s","turn":{"id":"fixture"}}}\n' "$method" "$$"
+            done
+        "#.into()];
+        assert_eq!(run(&Policy::embedded(), host, &child, None, Cursor::new(Vec::<u8>::new()), sink), 0);
+        assert_eq!(*lock(&observations), [true, false, true]);
+        assert_eq!(std::fs::read_dir(home.path().join("night/busy")).unwrap().count(), 0);
+    }
+
     fn strings(case: &Value, key: &str) -> HashSet<String> {
         case.get(key).and_then(Value::as_array).map(|ids| ids.iter().map(|id| id.as_str().unwrap().to_string()).collect()).unwrap_or_default()
     }
