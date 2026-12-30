@@ -26,6 +26,7 @@ from dreamference.accounts.accounts_enterprise_refusal import EnterpriseRefusal
 from dreamference.accounts.accounts_jwt import AccountsJwt
 from dreamference.accounts.accounts_oauth import AccountsOauth
 from dreamference.accounts.accounts_store import AccountsStore
+from tests.port_claims import claim_port
 
 pytestmark = pytest.mark.keycloak_container
 
@@ -134,14 +135,15 @@ class World:
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
     stack = make_stack(tmp_path_factory.mktemp("brokers"))
-    try:
-        stack.start_ldap(DIRECTORY_USERS)
-        keycloak = stack.start_keycloak()
-        built = World(stack, keycloak)
-        built.build()
-        yield built
-    finally:
-        stack.remove()
+    with claim_port() as port:
+        try:
+            stack.start_ldap(DIRECTORY_USERS)
+            keycloak = stack.start_keycloak(port)
+            built = World(stack, keycloak)
+            built.build()
+            yield built
+        finally:
+            stack.remove()
 
 
 class Linked(EnterpriseIdentity):
