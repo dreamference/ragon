@@ -206,6 +206,7 @@ def test_documented_default_window_matches_linux_night_status(
     prefix = "Timer: enabled, window "
     assert status.startswith(prefix)
     enabled_window = status.removeprefix(prefix)
+    assert enabled_window == "01:00-07:00"
 
     root = Path(__file__).resolve().parents[1]
     overview = (root / "docs/night-shift/overview.md").read_text(encoding="utf-8")
@@ -327,6 +328,20 @@ def test_windows_platform_keeps_legacy_scheduler_path_until_phase_12(
     assert (NightShiftScheduler.unit_dir() / f"{UNIT}.timer").is_file()
     assert not (codex_home / "automations" / "night-shift" / "automation.toml").exists()
     assert len(commands) == EXPECTED_TWO_RUNS
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4840: enable resets a saved legacy window")
+def test_legacy_enable_preserves_its_saved_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr("shutil.which", lambda *_args, **_kwargs: None)
+    _mock_systemctl(monkeypatch)
+    monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
+
+    assert NightShiftScheduler.enable(WINDOW_CUSTOM) is True
+    assert NightShiftScheduler.enable() is True
+    assert NightShiftScheduler.configured_window() == WINDOW_CUSTOM
 
 
 def test_night_every_cli_writes_lists_retimes_and_drops_template_automations(
@@ -1282,6 +1297,7 @@ def test_a_run_log_line_that_is_not_an_object_is_skipped(tmp_path):
     [
         ({}, [], "20:00-08:00", BEST_OF_THREE),
         ({"window": "01:00-07:00"}, [], "01:00-07:00", BEST_OF_THREE),
+        ({"window": "20:00-08:00"}, [], "20:00-08:00", BEST_OF_THREE),
         ({"window": WINDOW_CUSTOM, "best_of": 1}, [], WINDOW_CUSTOM, 1),
         ({"window": WINDOW_CUSTOM}, ["--window", WINDOW_RETIMED], WINDOW_RETIMED, BEST_OF_THREE),
     ],
