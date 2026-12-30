@@ -253,6 +253,7 @@ fn leave(dirs: &RemoteDirs, node_id: Option<&str>, enrolled: bool) -> Result<(),
     let tool = super::super::linux_tool();
     let (netbird_steps, untrust) = leave_steps(os, netbird.as_deref(), &ca_file, &pem, node_id, tool, root.as_deref())?;
     let (check, print) = trust_check(os, &ca_file, &pem, node_id, tool, root.as_deref())?;
+    let _lock = super::super::netbird_lock()?;
     for step in netbird_steps.iter().filter(|_| enrolled) {
         println!("   {}", step.join(" "));
         let _ = ragon_safegit::programs::given(&step[0]).and_then(|mut command| command.args(&step[1..]).status());

@@ -2066,13 +2066,21 @@ async fn join_primary_peer(state: &Path, bundle: &Bundle, client: &reqwest::Clie
 }
 
 async fn join_network_as(home: &Path, bundle: &Bundle, client: &reqwest::Client, peer_name: Option<&str>) -> Result<(), String> {
+    let _lock = netbird_lock()?;
     let folder = if peer_name.is_some() { home.to_path_buf() } else { home.join("remote") };
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let os = os_name();
     if peer_name.is_none() {
         // Before the trust store or a service is touched.
-        if let Some(found) = choose_client(os, &ClientFacts::here(os)?)? {
-            refuse_another_network(found.path(), bundle)?;
+        let facts = ClientFacts::here(os)?;
+        if let Some(found) = choose_client(os, &facts)? {
+            // A service that does not run answers nothing and is connected to nothing; `join_overlay`
+            // asks again once it runs.
+            let running = service_state(os, &found, &facts)? == ServiceState::Running;
+            let state = settled_management(found.path(), if running { SETTLE } else { Duration::ZERO });
+            if running || state != Management::Unknown {
+                refuse_another_network(&state, bundle)?;
+            }
         }
     }
     if !bundle.ca.is_empty() {
@@ -2143,14 +2151,77 @@ fn wait_for_service(netbird: &str) {
     }
 }
 
-/// The management server that NetBird's client on this computer is connected to, from its own
-/// status; None when it is connected to none or does not answer.
-fn connected_management(netbird: &str) -> Option<String> {
+/// How long NetBird gets to say what it is connected to, and to end a connection.
+const SETTLE: Duration = Duration::from_secs(10);
+
+/// What NetBird's client on this computer says of its management server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Management {
+    Connected(String),
+    /// Up for this server, which does not answer now.
+    Connecting(String),
+    Disconnected,
+    /// It gave no status that can be read: it may be connected to anything.
+    Unknown,
+}
+
+/// [`Management`] from `netbird status --json`.
+fn management_in(status: &str) -> Management {
+    let Ok(status) = serde_json::from_str::<serde_json::Value>(status) else { return Management::Unknown };
+    let management = &status["management"];
+    let url = || management["url"].as_str().filter(|url| !url.is_empty()).unwrap_or("unknown").to_string();
+    match (management["connected"].as_bool(), status["daemonStatus"].as_str()) {
+        (Some(true), _) => Management::Connected(url()),
+        (Some(false), Some("Connecting" | "Connected")) => Management::Connecting(url()),
+        (Some(false), _) => Management::Disconnected,
+        (None, _) => Management::Unknown,
+    }
+}
+
+fn management_now(netbird: &str) -> Management {
     let mut command = Command::new(netbird);
     command.args(["status", "--json"]);
-    let status: serde_json::Value = serde_json::from_str(&ragon_node_locator::output_within(command, Duration::from_secs(5))?).ok()?;
-    let management = &status["management"];
-    (management["connected"] == true).then(|| management["url"].as_str().unwrap_or("unknown").to_string())
+    ragon_node_locator::output_within(command, Duration::from_secs(5)).map_or(Management::Unknown, |status| management_in(&status))
+}
+
+/// [`management_now`], asked again for `within` while the client is still on its way to an answer.
+fn settled_management(netbird: &str, within: Duration) -> Management {
+    until(netbird, within, |state| matches!(state, Management::Connected(_) | Management::Disconnected))
+}
+
+/// Asks until the answer is `wanted`, for `within` at most; the last answer.
+fn until(netbird: &str, within: Duration, wanted: impl Fn(&Management) -> bool) -> Management {
+    let deadline = std::time::Instant::now() + within;
+    loop {
+        let state = management_now(netbird);
+        if wanted(&state) || std::time::Instant::now() >= deadline {
+            return state;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Held through a join, from the first look at NetBird to its last: there is one NetBird per computer,
+/// whichever user, home folder or command (a client's join, the primary's setup) changes it.
+fn netbird_lock() -> Result<std::fs::File, String> {
+    let failed = |error: std::io::Error| format!("could not wait for other changes of NetBird on this computer: {error}");
+    // A folder that every user can open and nobody can replace.
+    #[cfg(unix)]
+    let file = std::fs::File::open("/tmp").map_err(failed)?;
+    // Made by the first user; any other one opens it for reading, which is enough to lock it.
+    #[cfg(not(unix))]
+    let file = {
+        let folder = std::env::var_os("ProgramData").map_or_else(|| PathBuf::from("C:\\ProgramData"), PathBuf::from);
+        let path = folder.join("ragon-netbird.lock");
+        std::fs::File::open(&path)
+            .or_else(|_| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path))
+            .map_err(failed)?
+    };
+    if file.try_lock().is_err() {
+        println!("⏳ Another command is changing NetBird on this computer; waiting for it to finish…");
+        file.lock().map_err(failed)?;
+    }
+    Ok(file)
 }
 
 fn is_nodes_management(url: &str, bundle: &Bundle) -> bool {
@@ -2158,25 +2229,44 @@ fn is_nodes_management(url: &str, bundle: &Bundle) -> bool {
     host.is_some() && host == management_host(&bundle.management_url)
 }
 
-/// A client connected to another network is its owner's: joining here would end that connection.
-fn refuse_another_network(netbird: &str, bundle: &Bundle) -> Result<(), String> {
-    match connected_management(netbird) {
-        Some(url) if !is_nodes_management(&url, bundle) => Err(format!(
+/// A client connected to another network is its owner's: joining here would end that connection. One
+/// that does not say what it is connected to may be just that.
+fn refuse_another_network(state: &Management, bundle: &Bundle) -> Result<(), String> {
+    match state {
+        Management::Connected(url) | Management::Connecting(url) if !is_nodes_management(url, bundle) => Err(format!(
             "NetBird on this computer is connected to another network ({url}), and joining this node would end that connection. This computer is not enrolled. To leave that network, run `netbird down`; then join again with a new code"
         )),
+        Management::Unknown => Err(
+            "NetBird on this computer does not say what it is connected to, and joining this node could end a connection to another network. This computer is not enrolled. When `netbird status` answers, join again with a new code".into(),
+        ),
         _ => Ok(()),
     }
+}
+
+/// Ends a client's old connection and sees that it ended: `netbird up` on one that is still connected
+/// says "Already connected", ignores the key and exits 0.
+fn disconnect(netbird: &str, before: &Management, within: Duration) -> Result<(), String> {
+    let done = Command::new(netbird).arg("down").status().map_err(|error| error.to_string())?;
+    // `netbird down` fails on a client that is not up: there the status alone counts.
+    let ended = (done.success() || *before == Management::Disconnected)
+        && until(netbird, within, |state| *state == Management::Disconnected) == Management::Disconnected;
+    ended.then_some(()).ok_or_else(|| {
+        "`netbird down` did not end NetBird's old connection, so the one-time key was not used and this computer is not enrolled. When `netbird status` says it is disconnected, join again with a new code".into()
+    })
 }
 
 /// `netbird up` with the one-time key, once the client and its service are in place. A client's join
 /// counts only when NetBird is then seen connected to the node's management, `within` this time.
 fn join_overlay(netbird: &str, home: &Path, bundle: &Bundle, peer_name: Option<&str>, within: Duration) -> Result<(), String> {
-    if peer_name.is_none() {
-        refuse_another_network(netbird, bundle)?;
-    }
     // The primary joins only after setup proves that a join is needed, a client to be enrolled again.
     // A stale active profile otherwise makes NetBird report "already connected" and ignore the key.
-    let _ = Command::new(netbird).arg("down").status().map_err(|error| error.to_string())?;
+    if peer_name.is_none() {
+        let before = settled_management(netbird, within.min(SETTLE));
+        refuse_another_network(&before, bundle)?;
+        disconnect(netbird, &before, within.min(SETTLE))?;
+    } else {
+        let _ = Command::new(netbird).arg("down").status().map_err(|error| error.to_string())?;
+    }
     let key_file = if peer_name.is_some() {
         write_primary_key(home, &bundle.setup_key)?
     } else {
@@ -2194,21 +2284,21 @@ fn join_overlay(netbird: &str, home: &Path, bundle: &Bundle, peer_name: Option<&
         // Setup asks its own management for the peer.
         return Ok(());
     }
-    let deadline = std::time::Instant::now() + within;
-    loop {
-        let connected = connected_management(netbird);
-        if connected.as_deref().is_some_and(|url| is_nodes_management(url, bundle)) {
-            return Ok(());
-        }
-        if std::time::Instant::now() >= deadline {
-            let now = connected.map_or("no network".to_string(), |url| url);
-            return Err(format!(
-                "NetBird did not connect to {} (it is connected to {now}): this computer is not enrolled. `netbird status` says more; then join again with a new code",
-                bundle.management_url
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(500));
+    let ours = |state: &Management| matches!(state, Management::Connected(url) if is_nodes_management(url, bundle));
+    let now = until(netbird, within, ours);
+    if ours(&now) {
+        return Ok(());
     }
+    let now = match now {
+        Management::Connected(url) => url,
+        Management::Connecting(url) => format!("no network yet, trying {url}"),
+        Management::Disconnected => "no network".into(),
+        Management::Unknown => "a network it does not name".into(),
+    };
+    Err(format!(
+        "NetBird did not connect to {} (it is connected to {now}): this computer is not enrolled. `netbird status` says more; then join again with a new code",
+        bundle.management_url
+    ))
 }
 
 /// Setup holds the state lock through the join. The stable private filename also
