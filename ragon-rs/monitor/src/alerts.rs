@@ -3,7 +3,8 @@
 //! An episode is one finding's kind and subject from the check that first sees it to the check that
 //! no longer does; it is sent at most once. At most one alert per kind and subject per hour and
 //! `max_alerts_per_hour` in all; past that, one message says how many more wait in the summary.
-//! During quiet hours a non-urgent episode is held: it stays in the summary and is never sent.
+//! During quiet hours a non-urgent episode is held in the summary. One-time rule alerts stay
+//! queued for delivery after quiet hours.
 
 use std::collections::BTreeMap;
 
@@ -51,8 +52,11 @@ pub struct Episode {
     pub seen: u32,
     /// When it was sent; `None` while unsent.
     pub sent: Option<i64>,
-    /// Opened or due during quiet hours, or before the monitor's first check: never sent.
+    /// Withheld from delivery and shown in the summary.
     pub held: bool,
+    /// A one-time rule finding that must survive absence from subsequent checks.
+    #[serde(default)]
+    retry_event: bool,
     pub text: String,
     pub urgent: bool,
     pub alert: bool,
@@ -85,6 +89,7 @@ impl Alerts {
                 seen: 0,
                 sent: None,
                 held: baseline,
+                retry_event: !baseline && matches!(finding.kind, "rule" | "home-write"),
                 text: finding.text.clone(),
                 urgent: finding.urgent,
                 alert: finding.alert,
@@ -101,7 +106,9 @@ impl Alerts {
                 episode.held = true;
             }
         }
-        self.episodes.retain(|key, _| present.contains(key));
+        self.episodes.retain(|key, episode| {
+            present.contains(key) || (episode.retry_event && episode.sent.is_none())
+        });
         expire_sends(&mut self.sent_log, now);
         let mut outbox = Vec::new();
         let mut over_cap = 0;
@@ -110,11 +117,19 @@ impl Alerts {
         for finding in findings {
             let key = format!("{}|{}", finding.kind, finding.subject);
             let Some(episode) = self.episodes.get(&key) else { continue };
-            if !episode.alert || episode.held || episode.sent.is_some() || episode.seen < finding.consecutive {
+            if !episode.alert || episode.held || episode.retry_event || episode.sent.is_some() || episode.seen < finding.consecutive {
                 continue;
             }
             if !due.iter().any(|(k, _, _)| *k == key) {
                 due.push((key, finding.urgent, episode.opened));
+            }
+        }
+        for (key, episode) in &mut self.episodes {
+            if episode.retry_event && episode.sent.is_none() {
+                episode.held = true;
+                if !quiet {
+                    due.push((key.clone(), episode.urgent, episode.opened));
+                }
             }
         }
         due.sort_by_key(|(key, urgent, opened)| (!urgent, *opened, key.clone()));
@@ -131,6 +146,7 @@ impl Alerts {
             let episode = self.episodes.get_mut(&key).expect("an open episode");
             outbox.push(episode.text.clone());
             episode.sent = Some(now);
+            episode.held = false;
             self.sent_log.push((now, key));
         }
         if over_cap > 0 && self.overflow_sent.is_none_or(|at| now.saturating_sub(at) >= HOUR) {
@@ -148,6 +164,7 @@ impl Alerts {
         for (key, episode) in self.episodes.iter_mut() {
             if episode.text == text && episode.sent.is_some() {
                 episode.sent = None;
+                episode.held |= episode.retry_event;
                 self.sent_log.retain(|(_, sent)| sent != key);
             }
         }
@@ -202,7 +219,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6009: one-time rule findings disappear before delivery"]
     fn a_one_time_alert_survives_a_failed_send_and_quiet_hours() {
         let rule = [finding("rule", "commit", false, 1)];
         let write = [finding("home-write", "entry", false, 1)];
