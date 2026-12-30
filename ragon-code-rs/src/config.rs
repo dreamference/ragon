@@ -432,6 +432,30 @@ ragon_code_layers = "exact"
     }
 
     #[test]
+    #[ignore = "bug #6251: repository settings mask user memory ceilings"]
+    fn user_memory_ceilings_apply_with_repository_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("dreamference.toml");
+        let user = dir.path().join("config.toml");
+        std::fs::write(
+            &user,
+            "code_index_memory_ceiling_mb = 1024\ncode_index_small_ceiling_mb = 512\n",
+        )
+        .unwrap();
+        std::fs::write(&file, "code_index_row_limit = 7\n").unwrap();
+
+        let settings = Settings::load_with(Some(file.clone()), Some(user.clone()), |_| None);
+        assert_eq!(settings.row_limit, 7);
+        assert_eq!(settings.memory_ceiling_mb, 1024);
+        assert_eq!(settings.small_ceiling_mb, 512);
+
+        std::fs::write(&file, "code_index_row_limit = [").unwrap();
+        let settings = Settings::load_with(Some(file), Some(user), |_| None);
+        assert_eq!(settings.memory_ceiling_mb, 1024);
+        assert_eq!(settings.small_ceiling_mb, 512);
+    }
+
+    #[test]
     fn a_file_inside_the_repository_cannot_set_the_limits() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("dreamference.toml");
