@@ -41,6 +41,7 @@
 4867 tests/test_service_port_conflicts.py::test_occupied_second_port
 4867 tests/test_service_port_conflicts.py::test_occupied_service_port
 4886 ragon-rs/src/airgapped.rs::repeated_json_option_is_a_usage_error
+4887 tests/test_release_install.py::test_the_dev_extra_does_not_require_macos_13_wheels_on_macos_12
 4901 ragon-rs/sync/tests/sync.rs::remote_delete_and_archive_are_retried_after_a_local_failure
 4909 ragon-rs/sync/tests/cli_commands.rs::enable_moves_existing_pairing_to_new_port
 4912 ragon-rs/sync/tests/live.rs::executed_send_ack_survives_disconnect
@@ -53,6 +54,7 @@
 5390 ragon-rs/automations-sched/tests/api.rs::discard_is_refused_while_an_ignored_bare_repository_without_head_holds_a_commit
 5400 ragon-rs/web/src/public_log.rs::restoring_counts_keeps_complete_rows_before_a_cut_last_line
 5421 desktop/ui/src/diff.test.ts::editPatch keeps CRLF when refilling an emptied file (bug #5421)
+5455 tests/test_install_ps1.py::test_reads_release_checksums_under_a_literal_bracketed_temp_path
 5456 ragon-rs/web/src/chat_repos.rs::queued_main_switch_preserves_a_commit_made_on_main
 5457 ragon-rs/web/src/chat_repos.rs::an_index_save_error_removes_the_unpublished_checkout
 5458 ragon-rs/web/src/cli.rs::lan_start_rejects_an_occupied_ipv6_only_port
