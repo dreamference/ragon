@@ -158,7 +158,7 @@ impl Wait {
         }
     }
 
-    fn due(&mut self, now: Instant, limits: &Limits) -> Due {
+    fn due(&mut self, now: Instant, limits: &Limits, queued: bool) -> Due {
         let gap = now - self.ticked;
         self.ticked = now;
         if gap > SLEPT {
@@ -167,6 +167,14 @@ impl Wait {
             if let Phase::Sent(at) = self.phase {
                 self.phase = Phase::Sent(at + gap);
             }
+            return Due::Nothing;
+        }
+        // FrontDoor holds the request before the headers, so Codex's own SSE idle timer
+        // has not started yet. Charge this interval only to the queue's deadline.
+        if queued && let Phase::Sent(at) = self.phase {
+            let pause = gap.min(now.saturating_duration_since(at));
+            self.phase = Phase::Sent(at + pause);
+            self.heard += pause;
             return Due::Nothing;
         }
         let since = |at: Instant| now.saturating_duration_since(at);
@@ -317,7 +325,9 @@ impl Silence {
             entry.watched = false;
             return None;
         }
-        let due = entry.wait.due(Instant::now(), &entry.limits);
+        let now = Instant::now();
+        let queued = matches!(entry.wait.phase, Phase::Sent(_)) && ragon_queue::is_waiting(thread, now);
+        let due = entry.wait.due(now, &entry.limits, queued);
         let (node, session) = (entry.node.clone(), entry.session.clone());
         let mut members = Vec::new();
         if matches!(due, Due::Silent(_) | Due::Unreachable(_)) {
@@ -553,7 +563,7 @@ mod tests {
     /// Ticks once a second for `seconds` and returns what came due, with the second it did.
     fn run(wait: &mut Wait, from: Instant, seconds: std::ops::RangeInclusive<u64>, limits: &Limits) -> Vec<(u64, Due)> {
         seconds
-            .map(|s| (s, wait.due(from + Duration::from_secs(s), limits)))
+            .map(|s| (s, wait.due(from + Duration::from_secs(s), limits, false)))
             .filter(|(_, due)| *due != Due::Nothing)
             .collect()
     }

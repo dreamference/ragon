@@ -14,13 +14,18 @@
 //! that the session waits for it, by the same way, and gives Codex the failed connection only when the
 //! primary accepts one again: Codex's own retry then goes on. On a single machine nothing changes.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+
+use tokio::time::Instant;
 
 use async_channel::Sender;
 use codex_api::ApiError;
@@ -54,6 +59,46 @@ pub const AWAY: &str = "which does not answer";
 static GATE: Mutex<Option<String>> = Mutex::new(None);
 /// The primary's name, when it is another machine.
 static ELSEWHERE: Mutex<Option<String>> = Mutex::new(None);
+
+type Placement = Arc<Mutex<Option<Instant>>>;
+
+static PLACEMENT: LazyLock<Mutex<HashMap<String, Placement>>> = LazyLock::new(Mutex::default);
+
+/// Only a fresh positive reply during the current request's wait counts as queue time.
+pub fn is_waiting(thread: &str, now: Instant) -> bool {
+    let places = PLACEMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    places.get(thread).is_some_and(|place| {
+        place.lock().unwrap_or_else(PoisonError::into_inner)
+            .is_some_and(|confirmed| now.saturating_duration_since(confirmed) <= EVERY + LIMIT)
+    })
+}
+
+struct QueueWatch<'a> {
+    thread: &'a str,
+    place: Placement,
+}
+
+impl<'a> QueueWatch<'a> {
+    fn new(thread: &'a str) -> Self {
+        let place = Placement::default();
+        PLACEMENT.lock().unwrap_or_else(PoisonError::into_inner)
+            .insert(thread.to_string(), place.clone());
+        Self { thread, place }
+    }
+
+    fn informed(&self, waits: bool) {
+        *self.place.lock().unwrap_or_else(PoisonError::into_inner) = waits.then(Instant::now);
+    }
+}
+
+impl Drop for QueueWatch<'_> {
+    fn drop(&mut self) {
+        let mut places = PLACEMENT.lock().unwrap_or_else(PoisonError::into_inner);
+        if places.get(self.thread).is_some_and(|place| Arc::ptr_eq(place, &self.place)) {
+            places.remove(self.thread);
+        }
+    }
+}
 
 /// The one sentence of a session that waits for its primary, at its start (ragon-rs/src/node.rs) and
 /// in a turn. The start-up screen knows it by its first words (desktop/ui/src/nodechoice.ts).
@@ -99,8 +144,8 @@ pub struct Asking {
     provider: Provider,
     auth: SharedAuthProvider,
     session: HeaderMap,
-    events: Sender<Event>,
-    turn: String,
+    recipient: Option<(Sender<Event>, String)>,
+    thread: String,
     /// The primary's name, when it is another machine: the turn waits while it is off.
     elsewhere: Option<String>,
     /// `ragon exec` has no status line: there each stream error is a line of its output. It tells one
@@ -118,7 +163,8 @@ impl Asking {
     ) -> Option<Self> {
         let exec = matches!(options.session_source, Some(SessionSource::Exec));
         let elsewhere = ELSEWHERE.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        if exec && elsewhere.is_none() {
+        let recipient = events.zip(turn).map(|(events, turn)| (events.clone(), turn.to_string()));
+        if !exec && recipient.is_none() {
             return None;
         }
         let url = queue_url(GATE.lock().unwrap_or_else(PoisonError::into_inner).as_deref(), &provider.base_url)?;
@@ -128,8 +174,8 @@ impl Asking {
             provider: provider.clone(),
             auth: auth.clone(),
             session: build_session_headers(options.session_id.clone(), options.thread_id.clone()),
-            events: events?.clone(),
-            turn: turn?.to_string(),
+            recipient,
+            thread: options.thread_id.clone()?,
             elsewhere,
             exec,
         })
@@ -159,12 +205,13 @@ impl Asking {
     }
 
     fn tell(&self, message: String, waits: bool) {
+        let Some((events, turn)) = &self.recipient else { return };
         let told = StreamErrorEvent {
             message,
             codex_error_info: waits.then_some(CodexErrorInfo::ServerOverloaded),
             additional_details: None,
         };
-        let _ = self.events.try_send(Event { id: self.turn.clone(), msg: EventMsg::StreamError(told) });
+        let _ = events.try_send(Event { id: turn.clone(), msg: EventMsg::StreamError(told) });
     }
 }
 
@@ -179,10 +226,14 @@ pub fn shown<T>(asking: Option<Asking>, answer: impl Future<Output = Result<T, A
 
 async fn shown_boxed<T>(asking: Option<Asking>, answer: Pin<Box<impl Future<Output = Result<T, ApiError>>>>) -> Result<T, ApiError> {
     let Some(asking) = asking else { return answer.await };
-    let answer = if asking.exec {
-        answer.await
-    } else {
-        watched(answer, || asking.ask(), |message, waits| asking.tell(message, waits)).await
+    let answer = {
+        let queue = QueueWatch::new(&asking.thread);
+        watched(answer, || asking.ask(), |message, waits| {
+            queue.informed(waits);
+            if !asking.exec {
+                asking.tell(message, waits);
+            }
+        }).await
     };
     if let (Err(ApiError::Transport(TransportError::Connection(_))), Some(primary)) = (&answer, &asking.elsewhere) {
         until_back(&waiting(primary, AWAY), asking.exec, || asking.is_back(), |message| asking.tell(message, true)).await;
@@ -272,6 +323,25 @@ mod tests {
 
     fn number(place: u32) -> (String, bool) {
         (format!("You are number {place} in the queue"), true)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_fresh_placement_of_the_current_thread_request_counts() {
+        let first = QueueWatch::new("thread");
+        first.informed(true);
+        assert!(is_waiting("thread", Instant::now()));
+        assert!(!is_waiting("other", Instant::now()));
+        tokio::time::advance(EVERY + LIMIT + Duration::from_secs(1)).await;
+        assert!(!is_waiting("thread", Instant::now()));
+
+        let next = QueueWatch::new("thread");
+        first.informed(true);
+        assert!(!is_waiting("thread", Instant::now()));
+        next.informed(true);
+        drop(first);
+        assert!(is_waiting("thread", Instant::now()));
+        drop(next);
+        assert!(!is_waiting("thread", Instant::now()));
     }
 
     #[test]
