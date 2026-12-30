@@ -63,7 +63,6 @@ fn b1_only_one_version_back_is_kept() {
 }
 
 #[test]
-#[ignore = "bug #6090: leaving the installation in Repair after a stop timeout"]
 fn a_failed_stop_recovers_at_the_next_boot_without_entering_repair() {
     let root = tempfile::tempdir().unwrap();
     let mut machine = Machine::new(root.path());

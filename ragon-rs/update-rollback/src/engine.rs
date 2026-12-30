@@ -664,12 +664,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         record.returning = true;
         record.state = State::Held;
         self.write(&record)?;
-        if let Err(error) = self.host.stop() {
-            return self.repair(
-                record,
-                &format!("{why}; then the services did not stop: {error}"),
-            );
-        }
+        self.stop_for_recovery(why)?;
         if let Err(error) = self.restore(&record.installed.id) {
             return self.repair(
                 record,
@@ -693,18 +688,15 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     }
 
     /// An interrupted rollback from a version that was already broken ends on its target.
-    fn stay(&mut self, record: Record, why: &str) -> Result<Outcome> {
+    fn stay(&mut self, mut record: Record, why: &str) -> Result<Outcome> {
         let target = target(&record);
         let manifest = match self.can_return_to(&target) {
             Ok(manifest) => manifest,
             Err(error) => return self.repair(record, &format!("{why}; then {error}")),
         };
-        if let Err(error) = self.host.stop() {
-            return self.repair(
-                record,
-                &format!("{why}; then the services did not stop: {error}"),
-            );
-        }
+        record.state = State::Held;
+        self.write(&record)?;
+        self.stop_for_recovery(why)?;
         if let Err(error) = self.restore(&target.id) {
             return self.repair(
                 record,
@@ -713,6 +705,17 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         }
         let failed = self.try_start(&target, &manifest).err();
         self.commit(record, failed)
+    }
+
+    /// A failed stop is retryable. The durable hold keeps guarded starts blocked.
+    fn stop_for_recovery(&mut self, why: &str) -> Result<()> {
+        self.host.stop().map_err(|error| {
+            let message = format!(
+                "{why}; then the services did not stop: {error}. Run ragon-rescue --resume to retry"
+            );
+            self.host.alert(&message);
+            message
+        })
     }
 
     /// Nothing was stopped or changed yet: drop the target. Returns the message.
