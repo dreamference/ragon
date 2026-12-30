@@ -69,6 +69,10 @@ fn response(status: &str, content_type: &str, body: &[u8], extra: &str) -> Vec<u
 }
 
 fn run(binary: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
+    command(binary, args, env).output().unwrap()
+}
+
+fn command(binary: &str, args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut command = Command::new(binary);
     command.args(args);
     for name in [
@@ -103,7 +107,7 @@ fn run(binary: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
     for (name, value) in env {
         command.env(name, value);
     }
-    command.output().unwrap()
+    command
 }
 
 fn fresh_cache_dir() -> std::path::PathBuf {
@@ -132,6 +136,40 @@ fn stdout(output: &Output) -> String {
 const SEARXNG_JSON: &str = r#"{"query": "q", "answers": [], "unresponsive_engines": [["brave", "CAPTCHA"]],
   "results": [{"title": "Lisbon - BBC Weather", "url": "https://www.bbc.com/weather/2267057",
                "content": "Light cloud", "engine": "bing"}]}"#;
+
+fn assert_closed_stdout(mut command: Command) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = command.stdout(writer).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("failed printing to stdout: Broken pipe") {
+        panic!("CLI panicked on a broken stdout pipe");
+    }
+    assert!(output.status.success(), "{stderr}");
+}
+
+#[test]
+#[should_panic(expected = "CLI panicked on a broken stdout pipe")] // bug #5829
+fn search_handles_closed_stdout() {
+    let server =
+        Server::start(|_| response("200 OK", "application/json", SEARXNG_JSON.as_bytes(), ""));
+    assert_closed_stdout(command(
+        env!("CARGO_BIN_EXE_ragon-search"),
+        &["--json", "q"],
+        &[("DREAMFERENCE_SEARXNG_URL", &server.base)],
+    ));
+}
+
+#[test]
+#[should_panic(expected = "CLI panicked on a broken stdout pipe")] // bug #5829
+fn fetch_handles_closed_stdout() {
+    let server = Server::start(|_| response("200 OK", "text/plain", b"a page", ""));
+    assert_closed_stdout(command(
+        env!("CARGO_BIN_EXE_ragon-fetch"),
+        &[&server.base],
+        &[],
+    ));
+}
 
 #[test]
 fn search_asks_searxng_for_json_and_prints_results() {
