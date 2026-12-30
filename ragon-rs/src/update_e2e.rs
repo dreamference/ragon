@@ -770,6 +770,33 @@ fn an_update_names_the_installed_release_in_version_and_leaves_it_on_failure() {
     assert_eq!(staged_versions(root.path()), [""; 0]);
 }
 
+#[test]
+#[ignore = "bug #5958: the launcher makes an unfinished update look current"]
+fn an_update_stopped_after_the_launcher_is_finished_by_the_next_one() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (_root, bin) = installed_old();
+    let host = bin.join(CODE_MODE_HOST);
+    std::fs::create_dir(&host).unwrap();
+    let release = serve("v0.9.11", false, &key, false);
+    update(&release, &bin, &key, false).unwrap_err();
+
+    // Remove the obstruction and simulate the remaining old sibling.
+    std::fs::remove_dir(&host).unwrap();
+    std::fs::write(&host, b"old host").unwrap();
+    let running = version_of(&bin);
+    let running = match running.as_str() {
+        OLD => OLD,
+        "0.9.11" => "0.9.11",
+        other => panic!("unexpected launcher release: {other}"),
+    };
+    update_from(node_source(&release, &bin, &key, running, false)).unwrap();
+    assert_eq!(version_of(&bin), "0.9.11");
+    assert_eq!(
+        std::fs::read(&host).unwrap(),
+        program("code mode host from the release"),
+    );
+}
+
 /// Has another `ragon update`, to `tag`, run over `bin` once the update on this thread gets to the place
 /// where one can still come in before `VERSION` is written.
 fn update_in_between(bin: &Path, signer: &SigningKey, tag: &'static str) {
