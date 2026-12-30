@@ -776,6 +776,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5838: the local wheel parser rejects compatible filename casing"]
+    fn local_wheel_filename_and_metadata_casing_are_consistent() {
+        let (home, desk) = setup_home();
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_without_network(home.path(), true);
+        let name = "Example_Pkg-1.0-py3-none-any";
+        let files = [("example_pkg-1.0.data/purelib/example_pkg.py", &b"fixture"[..])];
+        let wheel = wheel_bytes("example_pkg", "1.0", &files, None, &[]);
+        for suffix in ["WHL", "whl"] {
+            assert_eq!(add_wheel(&env, dir.path(), &format!("{name}.{suffix}"), wheel.clone()), 0);
+        }
+        assert_eq!(fs::read(desk.join("extra/example_pkg.py")).unwrap(), b"fixture");
+        let ambiguous = wheel_bytes(
+            "example_pkg",
+            "1.0",
+            &[("Example_Pkg-1.0.dist-info/WHEEL", b"Wheel-Version: 1.0")],
+            None,
+            &[],
+        );
+        assert_eq!(add_wheel(&env, dir.path(), &format!("{name}.whl"), ambiguous), 1);
+        assert_eq!(add_wheel(&env, dir.path(), &format!("{name}.whl"), wheel_bytes("another", "1.0", &[], None, &[])), 1);
+    }
+
+    #[test]
     fn a_wheel_cannot_carry_another_packages_metadata_or_unhashed_files() {
         let (home, desk) = setup_home();
         let dir = tempfile::tempdir().unwrap();
