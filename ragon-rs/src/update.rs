@@ -3237,17 +3237,38 @@ pub const OLD_SUFFIX: &str = ".old";
 /// Deletes the binaries a Windows update moved aside, now that they are no longer running. Called
 /// first thing at start; one still in use (another `ragon` running) stays until a later start.
 pub fn sweep_replaced_binaries() {
-    let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) else {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let (Some(dir), Some(launcher)) = (exe.parent(), exe.file_name().and_then(|name| name.to_str())) else {
         return;
     };
-    sweep_old_in(&dir);
+    sweep_old_in(dir, launcher);
 }
 
 /// [`sweep_replaced_binaries`] for one folder.
-pub fn sweep_old_in(dir: &Path) {
+fn sweep_old_in(dir: &Path, launcher: &str) {
+    let managed: Vec<_> = optional_commands()
+        .into_iter()
+        .chain(WINDOWS_SANDBOX_HELPERS)
+        .chain(["ragon", CODE_MODE_HOST])
+        .map(|name| format!("{name}.exe"))
+        .collect();
+    let managed_name = |name: &str| {
+        name.eq_ignore_ascii_case(launcher)
+            || managed.iter().any(|program| program.eq_ignore_ascii_case(name))
+    };
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().ends_with(OLD_SUFFIX) {
+        let filename = entry.file_name();
+        let Some(stem) = filename.to_str().and_then(|name| name.strip_suffix(OLD_SUFFIX)) else {
+            continue;
+        };
+        let numbered = stem.rsplit_once('.').is_some_and(|(program, number)| {
+            !number.starts_with('0')
+                && number.bytes().all(|byte| byte.is_ascii_digit())
+                && number.parse::<usize>().is_ok_and(|copy| copy >= 2)
+                && managed_name(program)
+        });
+        if managed_name(stem) || numbered {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -3889,23 +3910,27 @@ pub(crate) mod tests {
         replace_aside(&dir, "ragon.exe", &dir.join(".ragon.exe.update")).unwrap_or_default();
         assert_eq!(std::fs::read(dir.join("ragon.exe")).unwrap_or_default(), b"newer");
         assert_eq!(std::fs::read(dir.join("ragon.exe.old")).unwrap_or_default(), b"new");
-        sweep_old_in(&dir);
+        sweep_old_in(&dir, "ragon.exe");
         assert!(!dir.join("ragon.exe.old").exists());
         assert!(dir.join("ragon.exe").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    #[ignore = "bug #5953: the sweep deletes unrelated .old files"]
     fn the_sweep_leaves_files_that_are_not_moved_aside_programs() {
         let dir = tempfile::tempdir().unwrap();
-        let leftovers = ["ragon.exe.old", "ragon.exe.2.old", "ragon-search.exe.3.old"];
+        let leftovers = [
+            "ragon.exe.old",
+            "ragon.exe.2.old",
+            "ragon-search.exe.3.old",
+            "Renamed.exe.old",
+        ];
         let unrelated = ["notes.old", "ragon.exe.backup.old", "ragon.exe.02.old", "ragon.exe.1.old"];
         for name in leftovers.into_iter().chain(unrelated) {
             std::fs::write(dir.path().join(name), name).unwrap();
         }
 
-        sweep_old_in(dir.path());
+        sweep_old_in(dir.path(), "renamed.exe");
 
         for name in leftovers {
             assert!(!dir.path().join(name).exists(), "left updater backup {name}");
