@@ -63,6 +63,15 @@ def execute(command: list[str], env: dict[str, str] | None = None) -> int:
     return subprocess.run(command, env=env, check=False).returncode
 
 
+def _announce_unenforced_cap() -> None:
+    """Say that a requested cap does not hold: macOS enforces no address-space limit."""
+    if sys.platform == "darwin":
+        print(
+            "python: macOS cannot enforce a memory cap; running without a limit.",
+            file=sys.stderr,
+        )
+
+
 def python_cap(args: list[str]) -> tuple[int | None, list[str]]:
     """Read the launcher option or configured size and honor the Linux node default."""
     homes = [Path.home()]
@@ -73,11 +82,13 @@ def python_cap(args: list[str]) -> tuple[int | None, list[str]]:
     )
     if args and args[0].startswith("--memory-cap="):
         cap = size_bytes(args[0].partition("=")[2])
+        _announce_unenforced_cap()
         args = args[1:]
     elif args[:1] == ["--memory-cap"]:
         if len(args) < 2:
             raise ValueError("--memory-cap needs a size.")
         cap = size_bytes(args[1])
+        _announce_unenforced_cap()
         args = args[2:]
     else:
         try:

@@ -72,8 +72,14 @@ pub fn parse_args(args: &[String]) -> Result<SetupArgs, String> {
 /// Validates a memory cap as the desk dispatcher reads it (a number with an optional K, M or G
 /// and an optional `B`/`iB`) and returns the text to store. At least 64 MiB; on Linux at most
 /// 4 GiB, the limit the dispatcher enforces there.
-fn memory_cap_line(_macos: bool) -> &'static str {
-    "✅ Memory cap set."
+/// What `setup --memory-cap` says: macOS enforces no address-space limit, so it is not told
+/// that the cap holds.
+fn memory_cap_line(macos: bool) -> &'static str {
+    if macos {
+        "⚠️  The memory cap is stored, but macOS cannot enforce it: the desk python runs without a limit."
+    } else {
+        "✅ Memory cap set."
+    }
 }
 
 pub fn parse_memory_cap(text: &str, linux: bool) -> Result<String, String> {
@@ -658,7 +664,6 @@ mod tests {
 #[cfg(test)]
 mod cap_line_tests {
     #[test]
-    #[ignore = "bug #6239: macOS is told the cap holds"]
     fn the_cap_line_says_that_macos_cannot_enforce_it() {
         assert!(super::memory_cap_line(true).contains("macOS cannot enforce"));
         assert_eq!(super::memory_cap_line(false), "✅ Memory cap set.");

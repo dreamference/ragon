@@ -302,7 +302,6 @@ def test_python_aliases_client_default_configured_and_invocation_caps(desk):
     assert desk.run("python3", "-c", "raise SystemExit(37)").returncode == 37
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6239: macOS accepts a cap and says nothing")
 def test_an_explicit_cap_on_macos_is_refused_or_announced(desk):
     desk.env["DESK_TEST_PLATFORM"] = "darwin"
     for flag in (["--memory-cap", "100M"], ["--memory-cap=100M"]):
