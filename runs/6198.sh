@@ -6,5 +6,5 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6198 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 cd "$RUN_REPO"
 prepare_run_python
-run_pytest 5 tests/test_refresh_rotation.py -k "test_an_ended_session_leaves_no_used_tokens or test_used_tokens_an_earlier_release_left"
+run_pytest 4 tests/test_refresh_rotation.py -k "test_an_ended_session_leaves_no_used_tokens or test_used_tokens_an_earlier_release_left"
 finish_run
