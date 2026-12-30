@@ -96,6 +96,22 @@ pub fn sockets(codex_home: &Path) -> Vec<PathBuf> {
     ]
 }
 
+struct Waiting {
+    sender: oneshot::Sender<Value>,
+    attach: Option<String>,
+}
+
+impl Waiting {
+    fn new(sender: oneshot::Sender<Value>, method: &str, params: &Value) -> Self {
+        let attach = if method == "thread/resume" {
+            params.get("threadId").and_then(Value::as_str).map(str::to_string)
+        } else {
+            None
+        };
+        Self { sender, attach }
+    }
+}
+
 /// What a server connection shares with its reader.
 #[derive(Default)]
 struct Shared {
@@ -106,7 +122,7 @@ struct Shared {
     /// What each approval waiting asks for: held from the check of an answer until it is sent.
     asked: Mutex<Asked>,
     /// Answers awaited, by request id.
-    waiting: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    waiting: Mutex<HashMap<String, Waiting>>,
     /// Threads attached, with their folder.
     attached: Mutex<BTreeMap<String, String>>,
     /// The turn running in each thread.
@@ -114,6 +130,8 @@ struct Shared {
     /// The command items of each thread's latest turn that started one, with that turn: what a stop
     /// ends with it.
     commands: Mutex<HashMap<String, (String, Vec<String>)>>,
+    /// Completions seen by the connection reader before a resume snapshot.
+    completed: Mutex<HashMap<String, HashSet<String>>>,
     /// The `[sync]` settings of the last look: which threads are kept here.
     settings: Mutex<Settings>,
     closed: Mutex<bool>,
@@ -151,7 +169,7 @@ impl Connection {
             }
             *reader.closed.lock().unwrap_or_else(|p| p.into_inner()) = true;
             for (_, waiter) in reader.waiting.lock().unwrap_or_else(|p| p.into_inner()).drain() {
-                let _ = waiter.send(json!({ "error": { "message": "the server closed the connection" } }));
+                let _ = waiter.sender.send(json!({ "error": { "message": "the server closed the connection" } }));
             }
         });
         let connection = Arc::new(Connection { socket: socket.to_path_buf(), out, shared, next: Mutex::new(0) });
@@ -178,7 +196,10 @@ impl Connection {
         match (method, id) {
             (None, Some(id)) => {
                 if let Some(waiter) = shared.waiting.lock().unwrap_or_else(|p| p.into_inner()).remove(&id.to_string()) {
-                    let _ = waiter.send(value);
+                    if let Some(thread) = waiter.attach {
+                        Self::attach_from_answer(shared, &thread, &value, events);
+                    }
+                    let _ = waiter.sender.send(value);
                 }
             }
             (Some(method), Some(id)) => {
@@ -208,7 +229,15 @@ impl Connection {
                     }
                     "turn/completed" => {
                         if let Some(thread) = &thread {
-                            shared.turns.lock().unwrap_or_else(|p| p.into_inner()).remove(thread);
+                            let ended = value.pointer("/params/turn/id").and_then(Value::as_str);
+                            if let Some(ended) = ended {
+                                shared.completed.lock().unwrap_or_else(|p| p.into_inner())
+                                    .entry(thread.clone()).or_default().insert(ended.to_string());
+                            }
+                            let mut turns = shared.turns.lock().unwrap_or_else(|p| p.into_inner());
+                            if ended.is_none() || turns.get(thread).map(String::as_str) == ended {
+                                turns.remove(thread);
+                            }
                         }
                     }
                     "serverRequest/resolved" => {
@@ -228,6 +257,29 @@ impl Connection {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Attach on the reader so the snapshot and the following notifications stay in socket order.
+    fn attach_from_answer(shared: &Shared, id: &str, answer: &Value, events: &mpsc::UnboundedSender<(String, Value)>) {
+        let Some(thread) = answer.pointer("/result/thread") else { return };
+        let settings = shared.settings.lock().unwrap_or_else(|p| p.into_inner());
+        if thread.get("id").and_then(Value::as_str) != Some(id) || !leaves(&settings, thread) {
+            return;
+        }
+        let cwd = thread.get("cwd").and_then(Value::as_str).unwrap_or_default().to_string();
+        shared.attached.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), cwd);
+        let turn = thread.get("turns").and_then(Value::as_array).and_then(|turns| {
+            turns.iter().rev().find(|turn| turn["status"] == "inProgress")
+        }).and_then(|turn| turn.get("id").and_then(Value::as_str));
+        if let Some(turn) = turn {
+            let completed = shared.completed.lock().unwrap_or_else(|p| p.into_inner());
+            if !completed.get(id).is_some_and(|ids| ids.contains(turn)) {
+                shared.turns.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), turn.to_string());
+                let _ = events.send((id.to_string(), json!({
+                    "method": "turn/started", "params": { "threadId": id, "turn": { "id": turn } }
+                })));
+            }
         }
     }
 
@@ -263,7 +315,7 @@ impl Connection {
     async fn raw_request(&self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id();
         let (sender, receiver) = oneshot::channel();
-        self.shared.waiting.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), sender);
+        self.shared.waiting.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), Waiting::new(sender, method, &params));
         self.send_raw(json!({ "id": id, "method": method, "params": params }))?;
         self.await_answer(&id, receiver).await
     }
@@ -271,9 +323,10 @@ impl Connection {
     /// A request on behalf of a user on another device: through the policy first, as if typed here.
     async fn user_request(&self, policy: &Policy, codex_home: &Path, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id();
-        let vetted = self.vet(policy, codex_home, json!({ "id": id, "method": method, "params": params }))?;
         let (sender, receiver) = oneshot::channel();
-        self.shared.waiting.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), sender);
+        let waiting = Waiting::new(sender, method, &params);
+        let vetted = self.vet(policy, codex_home, json!({ "id": id, "method": method, "params": params }))?;
+        self.shared.waiting.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), waiting);
         self.send_raw(vetted)?;
         self.await_answer(&id, receiver).await
     }
@@ -329,14 +382,7 @@ impl Connection {
             if self.shared.attached.lock().unwrap_or_else(|p| p.into_inner()).contains_key(id) {
                 continue;
             }
-            if let Ok(answer) = self.raw_request("thread/resume", json!({ "threadId": id })).await {
-                let thread = answer.get("thread").cloned().unwrap_or(Value::Null);
-                // A thread kept on this device (`[sync] exclude`, a throwaway) is not followed from elsewhere.
-                if leaves(settings, &thread) {
-                    let cwd = thread.get("cwd").and_then(Value::as_str).unwrap_or_default().to_string();
-                    self.shared.attached.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), cwd);
-                }
-            }
+            let _ = self.raw_request("thread/resume", json!({ "threadId": id })).await;
         }
         let loaded: BTreeSet<String> = ids.into_iter().collect();
         let mut attached = self.shared.attached.lock().unwrap_or_else(|p| p.into_inner());
@@ -380,10 +426,12 @@ impl Connection {
         match kind {
             "send" => {
                 let thread = thread.ok_or("a message names its thread")?;
-                let cwd = self.published(&thread).await.ok_or(KEPT)?;
+                self.published(&thread).await.ok_or(KEPT)?;
                 if !self.holds(&thread) {
                     self.user_request(policy, codex_home, "thread/resume", json!({ "threadId": thread })).await?;
-                    self.shared.attached.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.clone(), cwd);
+                    if !self.holds(&thread) {
+                        return Err(KEPT.to_string());
+                    }
                 }
                 let running = self.shared.turns.lock().unwrap_or_else(|p| p.into_inner()).get(&thread).cloned();
                 match running {
@@ -687,7 +735,7 @@ mod tests {
     fn an_answer_goes_to_whoever_waits_for_it_and_no_further() {
         let (shared, events, mut incoming) = routed();
         let (waiter, answered) = oneshot::channel();
-        shared.waiting.lock().unwrap().insert(json!("sync-1").to_string(), waiter);
+        shared.waiting.lock().unwrap().insert(json!("sync-1").to_string(), Waiting { sender: waiter, attach: None });
 
         let answer = json!({ "id": "sync-1", "result": { "ok": true } });
         Connection::incoming(&shared, answer.clone(), &events);

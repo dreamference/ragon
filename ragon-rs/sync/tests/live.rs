@@ -218,7 +218,6 @@ async fn state_of(base: &str, cookie: &str, id: u64) -> Value {
 }
 
 #[tokio::test]
-#[ignore = "bug #5635"]
 async fn attach_to_running_turn_exposes_stop() {
     for order in ["running", "before", "after", "unrelated"] {
         let scratch = scratch(order);

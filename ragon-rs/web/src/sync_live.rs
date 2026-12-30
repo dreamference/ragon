@@ -572,7 +572,8 @@ impl Live {
         let mut notice = None;
         match method.as_str() {
             "turn/started" => live.turn = message.pointer("/params/turn/id").and_then(Value::as_str).map(str::to_string).or(Some(String::new())),
-            "turn/completed" => {
+            "turn/completed" if message.pointer("/params/turn/id").and_then(Value::as_str)
+                .is_none_or(|id| live.turn.as_deref().is_none_or(|current| current.is_empty() || current == id)) => {
                 live.turn = None;
                 live.pending.clear();
                 notice = Some(("finished", format!("Turn finished: {}", live.title)));
