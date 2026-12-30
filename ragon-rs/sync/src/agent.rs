@@ -634,14 +634,14 @@ impl Agent {
 
     async fn archive_live_members(&self, thread: &str, family: &BTreeSet<String>, mut locals: Vec<Local>) -> Result<(), String> {
         let descendants = family.iter().map(String::as_str).filter(|member| *member != thread);
-        let mut members = std::iter::once(thread).chain(descendants).peekable();
-        while let Some(member) = members.next() {
+        let members: Vec<_> = std::iter::once(thread).chain(descendants).collect();
+        for (index, &member) in members.iter().enumerate() {
             if !locals.iter().any(|local| local.thread == member && !local.archived) {
                 continue;
             }
             self.codex(&["archive", member]).await.map_err(|err| format!("could not archive {member} here: {err}"))?;
             // Codex may have archived spawned descendants along with this member.
-            if members.peek().is_some() {
+            if index + 1 < members.len() {
                 locals = self.family_files(thread)?.1;
             }
         }
