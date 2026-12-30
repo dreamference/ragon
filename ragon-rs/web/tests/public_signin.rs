@@ -655,6 +655,39 @@ async fn unlock_clears_a_lockout() {
 }
 
 #[tokio::test]
+#[ignore = "bug #6330"]
+async fn an_unlock_also_lifts_a_lockout_at_the_password_change() {
+    let r = rig();
+    let folder = tempfile::tempdir().unwrap();
+    r.svc.keep_in(folder.path()).unwrap();
+    let app = r.app();
+    let (id, csrf) = signed_in(&r, &app, "ann").await;
+    let change = |old: &str| post_with("/auth/password", &id, Some(&csrf), &serde_json::json!({ "old": old, "new": "a brand new password" }).to_string());
+    let lock = async || {
+        for i in 0..10 {
+            send(&app, login_req(&format!("192.0.2.{}", 20 + i), "ann", "not the password!!")).await;
+        }
+        // Refused before the password is looked at; the status is that of a wrong one (PW-44).
+        let locked = send(&app, change(GOOD)).await;
+        assert_eq!((locked.status, locked.json()["error"].as_str()), (401, Some("refused")));
+    };
+    // The request that `ragon-admin web public unlock ann` leaves.
+    let requests = folder.path().join(ragon_web_server::public_signin::UNLOCKS);
+    let request = requests.join(ragon_web_server::auth::sha256_hex("ann"));
+    let unlock = || {
+        std::fs::create_dir_all(&requests).unwrap();
+        std::fs::write(&request, "").unwrap();
+    };
+    lock().await;
+    unlock();
+    assert_eq!(send(&app, change("nope")).await.status, 403, "the old password is checked again");
+    assert!(!request.exists(), "an unlock is used once");
+    lock().await;
+    unlock();
+    assert_eq!(send(&app, change(GOOD)).await.status, 200);
+}
+
+#[tokio::test]
 async fn one_address_trying_many_names_is_refused_before_any_account_locks() {
     let r = rig();
     for n in ["bob", "c1", "c2", "c3"] {
