@@ -152,9 +152,16 @@ PATH=/usr/bin:/bin exec curl "${orig[@]}"
 # The fake sudo of the Linux tests only runs programs under HOME and records the rest: this one
 # runs what a Mac node's root steps run, on the test's own folders.
 MAC_SUDO = r"""
-log="$HOME/sudo.log"; as=""
+log="$HOME/sudo.log"; as=""; reset_home=0
 while [ $# -gt 0 ]; do
-    case "$1" in -n|-v) shift;; -u) as="$2"; shift 2;; --) shift; break;; -*) shift;; *) break;; esac
+    case "$1" in
+        -H) reset_home=1; shift;;
+        -n|-v) shift;;
+        -u) as="$2"; shift 2;;
+        --) shift; break;;
+        -*) shift;;
+        *) break;;
+    esac
 done
 [ $# -eq 0 ] && exit 0
 if [ -n "$as" ]; then
@@ -163,6 +170,7 @@ if [ -n "$as" ]; then
     exec "$@"
 fi
 echo "$*" >> "$log"
+if [ "$reset_home" = 1 ]; then export HOME="${FAKE_ROOT_HOME:-$HOME/root-home}"; fi
 exec "$@"
 """
 
@@ -795,6 +803,78 @@ def installed(
         terminal_input=terminal_input,
         capture_terminal=True,
     )
+
+
+@pytest.mark.parametrize("existing_node", [False, True], ids=["first-install", "reinstall"])
+def test_root_service_install_uses_root_home(tmp_path, release_server, existing_node):
+    root_home = tmp_path / "root-home"
+    root_home.mkdir()
+    if existing_node:
+        initial = installed(tmp_path, release_server, "--no-model")
+        assert initial.returncode == 0, initial.stdout + initial.stderr
+    launcher = b"""#!/bin/sh
+if [ "$*" = "server install" ]; then
+    mkdir -p "${CODEX_HOME:-$HOME/.ragon}"
+    printf '%s\n' "$HOME" > "$FAKE_SERVICE_HOME_LOG"
+fi
+"""
+    service_home_log = tmp_path / "service-home"
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        release=mac_release(launcher=launcher),
+        CODEX_HOME=str(tmp_path / ".ragon"),
+        FAKE_ROOT_HOME=str(root_home),
+        FAKE_SERVICE_HOME_LOG=str(service_home_log),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert service_home_log.read_text(encoding="utf-8").strip() == str(root_home)
+    assert (root_home / ".ragon").is_dir()
+    assert not (tmp_path / ".ragon").exists()
+
+
+def test_mac_node_update_command_uses_root_home(tmp_path):
+    guide = (INSTALL_SH.parent / "docs/get-started/updating.md").read_text(encoding="utf-8")
+    mac_section = guide.split("**Apple silicon Mac.**", 1)[1].split("**Windows.**", 1)[0]
+    command = mac_section.split("```bash\n", 1)[1].split("```", 1)[0]
+    arguments = shlex.split(command)
+    assert arguments[0] == "sudo"
+    root_home = tmp_path / "root-home"
+    root_home.mkdir()
+    sudo = tmp_path / "sudo"
+    sudo.write_text(f"#!/bin/sh\n{MAC_SUDO}", encoding="utf-8")
+    sudo.chmod(0o755)
+    ragon = tmp_path / "ragon"
+    ragon.write_text(
+        '#!/bin/sh\n[ "$*" = update ] || exit 1\nprintf "%s\\n" "$HOME"\n', encoding="utf-8"
+    )
+    ragon.chmod(0o755)
+    result = subprocess.run(
+        ["/bin/sh", str(sudo), *arguments[1:]],
+        env={"HOME": str(tmp_path), "PATH": f"{tmp_path}:/usr/bin:/bin"},
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    assert result.stdout.strip() == str(root_home)
+
+
+def test_an_old_root_owned_ragon_home_gets_a_scoped_repair_command(
+    tmp_path, release_server, monkeypatch
+):
+    ragon_home = tmp_path / ".ragon"
+    ragon_home.mkdir()
+    monkeypatch.setitem(
+        MAC_TOOLS,
+        "stat",
+        'if [ "$*" = "-f %u $HOME/.ragon" ]; then echo 0; else exit 1; fi',
+    )
+    result = installed(tmp_path, release_server, "--no-model")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"sudo chown -hRP {os.getuid() or 1000}:" in result.stdout
+    assert f" {shlex.quote(str(ragon_home))}" in result.stdout
+    assert str(ragon_home) not in logged(tmp_path, "chown.log")
 
 
 def test_the_engine_is_unpacked_root_owned_and_the_daemon_installed(tmp_path, release_server):
