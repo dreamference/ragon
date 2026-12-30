@@ -40,7 +40,7 @@ describe("Night Shift's unread results", () => {
 });
 
 describe("Night Shift's archive", () => {
-  it.fails("finds a run outside the recent history in a large archive (bug #5948)", () => {
+  it("finds a run outside the recent history in a large archive (bug #5948)", () => {
     const night = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-archive-"));
     const archive = path.join(night, "archive");
     try {

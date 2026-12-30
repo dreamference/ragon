@@ -36,7 +36,7 @@ const REPORT = /^[A-Za-z0-9_.-]{1,80}\.md$/;
 const text = (value: unknown) => (typeof value === "string" ? value : null);
 
 /** Every queued, running and finished task, newest first. */
-export function readTasks(nightDir: string): NightTask[] {
+export function readTasks(nightDir: string, limit = 1000): NightTask[] {
   const dir = path.join(nightDir, "tasks");
   let names: string[];
   try {
@@ -45,7 +45,7 @@ export function readTasks(nightDir: string): NightTask[] {
     return [];
   }
   const tasks: NightTask[] = [];
-  for (const name of names.slice(-1000)) {
+  for (const name of names.slice(-limit)) {
     try {
       const value = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")) as Record<string, unknown>;
       const history = Array.isArray(value.history) ? (value.history as { at?: unknown }[]) : [];
