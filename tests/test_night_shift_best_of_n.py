@@ -1269,3 +1269,17 @@ def test_night_shift_best_of_n_timing_sums_the_nudges_and_keeps_the_node(bon, mo
     }
     run.model_node = None
     assert "model_node" not in run._timing(outcomes)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5918: a missing Git identity shows only after the attempts")
+@pytest.mark.parametrize("best_of", [1, 2])
+def test_a_missing_git_identity_refuses_before_any_attempt(bon, monkeypatch, best_of):
+    # An empty name of the repository's own wins over whatever the machine has configured.
+    git(bon["repo"], "config", "user.name", "")
+    for name in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
+        monkeypatch.delenv(name, raising=False)
+    status, record, _ = run_best_of(bon, monkeypatch, ["good", "good"], n=best_of)
+    assert status == "failed"
+    assert "user.name and user.email" in record["result"]["last_message"]
+    assert list(bon["night"].glob("logs/*")) == []
+    assert branches(bon["repo"]) == []

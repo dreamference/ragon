@@ -585,3 +585,20 @@ fn reports_pending_cleanup_for_a_checkout_that_stays() {
     assert_eq!(report.matches("could not be removed").count(), 1, "{report}");
     assert!(report.contains(&format!("its checkout `{}` could not be removed", left.display())), "{report}");
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #5918"]
+fn missing_local_git_identity_refuses_before_attempts() {
+    let (repo, dir, fake) = setup("no-identity", &["change", "change"]);
+    let id = queue(&dir, &repo, None, "Add hello.txt");
+    // An empty name of the repository's own wins over whatever the machine has configured.
+    let _ = Command::new("git").arg("-C").arg(&repo).args(["config", "user.name", ""]).output();
+    let mut options = options(&fake);
+    options.best_of = 2;
+    let outcome = run(&dir, &options);
+    assert_eq!(outcome.lines[0], format!("{id}: failed"));
+    assert!(!fake.with_file_name("calls").exists(), "an attempt ran");
+    let message = task(&dir, &id)["result"]["last_message"].as_str().unwrap_or_default().to_string();
+    assert!(message.contains("user.name and user.email"), "{message}");
+}
