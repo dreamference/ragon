@@ -200,6 +200,43 @@ def test_ctrl_c_during_the_load_stops_the_container_and_the_advertised_loading(
     assert "Shutting down server" in capsys.readouterr().out
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6054: the detached engine outlives its log follower")
+def test_a_detached_load_interrupt_stops_the_new_container(start, monkeypatch):
+    process = Process()
+    process.stdout = None
+    container_id = "a" * 64
+    stopped = []
+
+    def docker(command, **_):
+        if command[:2] == ["docker", "stop"]:
+            stopped.append(command[2])
+        return subprocess.CompletedProcess(command, 0, stdout=container_id + "\n")
+
+    def follow(command, **_):
+        assert command == ["docker", "logs", "-f", "dreamference-vllm-8000"]
+        return process
+
+    def launch(manager, **kwargs):
+        manager._launch(["docker", "run", "fixture"], kwargs, None, False, True)
+
+    def interrupt(_):
+        raise KeyboardInterrupt
+
+    start["monitor"] = Monitor(polls=99)
+    monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr(subprocess, "Popen", follow)
+    monkeypatch.setattr(VLLMServerManager, "start_server", launch)
+    monkeypatch.setattr(VLLMServerManager, "_replace_old_engine", lambda *args: False)
+    monkeypatch.setattr(VLLMServerManager, "_take_public_port", lambda self, cmd, *args: cmd)
+    monkeypatch.setattr(controller.time, "sleep", interrupt)
+
+    DreamferenceCLIController.run_cli(NVFP4)
+
+    assert process.terminated
+    assert start["node"][-1] == "on_server_stopped"
+    assert stopped == [container_id]
+
+
 def test_ctrl_c_before_the_container_ran_still_clears_loading(start, monkeypatch):
     def interrupted(self, **_):
         raise KeyboardInterrupt
