@@ -1390,6 +1390,14 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6448: saving the default drops its inline TOML comment"]
+    fn default_keeps_the_inline_comment() {
+        let config = "# Network policy for this machine\nragon_airgapped  =  \"off\" # reason\nother = 123\n";
+        let updated = with_default(config, Level::On).unwrap();
+        assert_eq!(updated, config.replace("\"off\"", "\"on\""));
+    }
+
+    #[test]
     fn full_access_is_refused_only_at_on() {
         let args = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
         assert!(full_access_conflict(&args(&["-s", "danger-full-access"]), Level::On).is_some());
