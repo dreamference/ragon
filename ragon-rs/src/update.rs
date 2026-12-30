@@ -143,9 +143,12 @@ pub const EXPORT_COMMAND: &str = "ragon-telemetry-export";
 /// invokes it beside `ragon`; never linked onto PATH.
 pub const NAME_COMMAND: &str = "ragon-name";
 
+/// The profiler that ragon-admin invokes beside ragon.
+pub const PROFILE_COMMAND: &str = "ragon-profile";
+
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
-pub fn optional_commands() -> [&'static str; 13] {
+pub fn optional_commands() -> [&'static str; 14] {
     [
         WEB_COMMANDS[0],
         WEB_COMMANDS[1],
@@ -160,6 +163,7 @@ pub fn optional_commands() -> [&'static str; 13] {
         WATCHDOG_COMMAND,
         EXPORT_COMMAND,
         NAME_COMMAND,
+        PROFILE_COMMAND,
     ]
 }
 
@@ -194,6 +198,7 @@ pub fn linked_onto_path(name: &str) -> bool {
             | WATCHDOG_COMMAND
             | EXPORT_COMMAND
             | NAME_COMMAND
+            | PROFILE_COMMAND
     )
 }
 
@@ -585,7 +590,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 13] {
+pub fn optional_asset_names(target: &str) -> [String; 14] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 
@@ -3882,7 +3887,7 @@ pub(crate) mod tests {
     /// As install.sh and install.ps1 have them (tests/test_update_rollback_packaging.py compares the lists).
     #[test]
     fn an_update_brings_every_program_that_an_installer_puts_there() {
-        const MAC: [&str; 8] = [
+        const MAC: [&str; 9] = [
             "ragon-search",
             "ragon-fetch",
             "ragon-code",
@@ -3891,8 +3896,9 @@ pub(crate) mod tests {
             "ragon-primary-watchdog",
             "ragon-telemetry-export",
             "ragon-name",
+            "ragon-profile",
         ];
-        const WINDOWS: [&str; 10] = [
+        const WINDOWS: [&str; 11] = [
             "ragon-search",
             "ragon-fetch",
             "ragon-code",
@@ -3901,6 +3907,7 @@ pub(crate) mod tests {
             "ragon-primary-watchdog",
             "ragon-telemetry-export",
             "ragon-name",
+            "ragon-profile",
             "codex-windows-sandbox-setup",
             "codex-command-runner",
         ];
@@ -3933,7 +3940,8 @@ pub(crate) mod tests {
                 "ragon-rescue-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-primary-watchdog-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-telemetry-export-aarch64-unknown-linux-gnu.gz".to_string(),
-                "ragon-name-aarch64-unknown-linux-gnu.gz".to_string()
+                "ragon-name-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-profile-aarch64-unknown-linux-gnu.gz".to_string()
             ]
         );
         // `ragon signal setup` and the automations scheduler/CLI find their sibling binaries beside
@@ -3947,6 +3955,7 @@ pub(crate) mod tests {
         assert!(!linked_onto_path("ragon-primary-watchdog"));
         assert!(!linked_onto_path("ragon-telemetry-export"));
         assert!(!linked_onto_path("ragon-name"));
+        assert!(!linked_onto_path("ragon-profile"));
         assert!(optional_commands().contains(&"ragon-node-monitor"));
         assert!(linked_onto_path("ragon-node-monitor"));
         assert!(linked_onto_path("ragon-delegate"));

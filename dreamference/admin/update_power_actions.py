@@ -88,6 +88,7 @@ SIBLING_BINARIES: Final[tuple[str, ...]] = (
     "ragon-rescue",
     "ragon-primary-watchdog",
     "ragon-name",
+    "ragon-profile",
 )
 # A remote update runs as an Operation (HTTP 202); it is polled to a terminal state.
 OPERATION_POLL_S: Final[float] = 2.0

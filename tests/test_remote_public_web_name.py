@@ -248,6 +248,7 @@ def test_ragon_name_is_built_and_required_for_is_current_beside_ragon(
         "RESCUE",
         "WATCHDOG",
         "EXPORT",
+        "PROFILE",
     ):
         monkeypatch.setattr(cbb, f"BUILDS_{flag}", False)
     monkeypatch.setattr(cbb, "IS_WINDOWS", False)
@@ -322,7 +323,12 @@ def test_windows_packager_requires_and_packs_ragon_name(tmp_path, monkeypatch) -
     win_target = "x86_64-pc-windows-msvc"
     folder = tmp_path / "bin"
     folder.mkdir()
-    programs = ("ragon-primary-watchdog", "ragon-telemetry-export", "ragon-automation-run-one")
+    programs = (
+        "ragon-primary-watchdog",
+        "ragon-telemetry-export",
+        "ragon-automation-run-one",
+        "ragon-profile",
+    )
     for binary in (*CLIENT_REQUIRED, *programs):
         (folder / f"{binary}.exe").write_text(binary, encoding="utf-8")
     monkeypatch.setattr(package, "IS_WINDOWS", True)

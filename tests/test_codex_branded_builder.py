@@ -1101,6 +1101,7 @@ def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, m
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
     monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
+    monkeypatch.setattr(builder_module, "BUILDS_PROFILE", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1128,6 +1129,7 @@ def test_on_linux_a_build_without_the_monitor_binary_is_not_current(tmp_path, mo
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
     monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
+    monkeypatch.setattr(builder_module, "BUILDS_PROFILE", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1156,6 +1158,7 @@ def test_a_build_without_the_automations_runner_is_not_current(tmp_path, monkeyp
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
     monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
+    monkeypatch.setattr(builder_module, "BUILDS_PROFILE", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1183,6 +1186,7 @@ def test_on_linux_a_build_without_the_automations_cli_is_not_current(tmp_path, m
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
     monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
+    monkeypatch.setattr(builder_module, "BUILDS_PROFILE", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1217,6 +1221,7 @@ def test_on_linux_a_build_without_the_signal_bridge_is_not_current(tmp_path, mon
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
     monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
+    monkeypatch.setattr(builder_module, "BUILDS_PROFILE", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -2186,6 +2191,7 @@ def _installed_ragon(tmp_path, monkeypatch, key="k"):
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
     monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
+    monkeypatch.setattr(builder_module, "BUILDS_PROFILE", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: key))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -2460,7 +2466,6 @@ def _codex_build(tmp_path, monkeypatch, **steps):
     return calls, linked
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4869: codex build omits ragon-profile")
 def test_codex_build_includes_ragon_profile():
     command: list[str] = []
     installed: list[tuple[str, str]] = []
@@ -2471,7 +2476,6 @@ def test_codex_build_includes_ragon_profile():
     ]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4869: the exported workspace omits ragon-profile")
 def test_codex_export_includes_ragon_profile(tmp_path):
     workspace = tmp_path / "codex-rs" / "Cargo.toml"
     profile = workspace.parent / "ragon" / "profile" / "Cargo.toml"
@@ -2517,6 +2521,7 @@ def test_a_codex_build_installs_every_binary_under_its_name_and_stamps_the_key(
         "ragon-node-monitor",
         "ragon-automation-run-one",
         "ragon-automations",
+        "ragon-profile",
     ):
         assert (bin_dir / name).read_text(encoding="utf-8") == f"built {name}"
         assert os.access(bin_dir / name, os.X_OK)

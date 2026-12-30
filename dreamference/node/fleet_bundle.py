@@ -44,6 +44,7 @@ OPTIONAL_BINARIES: Final[tuple[str, ...]] = (
     "ragon-rescue",
     "ragon-primary-watchdog",
     "ragon-name",
+    "ragon-profile",
 )
 
 # The default `--from`: this machine's own build (or, on a release install, its release).

@@ -227,6 +227,10 @@ NAME_PACKAGE: Final[str] = "ragon-names"
 NAME_BIN_NAME: Final[str] = "ragon-name"
 BUILDS_NAME: Final[bool] = sys.platform.startswith(("linux", "darwin", "win32"))
 
+PROFILE_PACKAGE: Final[str] = "ragon-profile"
+PROFILE_BIN_NAME: Final[str] = "ragon-profile"
+BUILDS_PROFILE: Final[bool] = sys.platform.startswith(("linux", "darwin", "win32"))
+
 # Upstream's release profile keeps line tables (`debug = "line-tables-only"`, `strip = false`) so
 # its CI can archive symbols, and strips only when it packages. Built as-is, ragon-codex is 1.4 GB
 # rather than ~315 MB -- and the runner reads the whole file on every launch to recover its system
@@ -517,6 +521,7 @@ class CodexBrandedBuilder:
             (BUILDS_WATCHDOG, WATCHDOG_BIN_NAME + EXE_SUFFIX),
             (BUILDS_EXPORT, EXPORT_BIN_NAME + EXE_SUFFIX),
             (BUILDS_NAME, NAME_BIN_NAME + EXE_SUFFIX),
+            (BUILDS_PROFILE, PROFILE_BIN_NAME + EXE_SUFFIX),
         ):
             if built:
                 required.append(str(Path(INSTALL_DIR, "bin", name)))
@@ -602,17 +607,23 @@ class CodexBrandedBuilder:
     def _include_exported_leaf_members(cls, source_dir: str) -> None:
         """List standalone `ragon-rs` binary crates in the exported workspace's `members`."""
         workspace_manifest = Path(source_dir, "codex-rs", "Cargo.toml")
-        names_manifest = Path(source_dir, RAGON_CRATE_DEST, "names", "Cargo.toml")
-        if not (workspace_manifest.is_file() and names_manifest.is_file()):
+        if not workspace_manifest.is_file():
             return
         manifest_text = workspace_manifest.read_text(encoding="utf-8")
-        member_entry = '"ragon/names"'
         members_header = "members = [\n"
-        if member_entry not in manifest_text and members_header in manifest_text:
-            manifest_text = manifest_text.replace(
-                members_header, f"{members_header}    {member_entry},\n", 1
+        if members_header not in manifest_text:
+            return
+        entries = [
+            f'    "ragon/{crate}",\n'
+            for crate in ("names", "profile")
+            if Path(source_dir, RAGON_CRATE_DEST, crate, "Cargo.toml").is_file()
+            and f'"ragon/{crate}"' not in manifest_text
+        ]
+        if entries:
+            workspace_manifest.write_text(
+                manifest_text.replace(members_header, members_header + "".join(entries), 1),
+                encoding="utf-8",
             )
-            workspace_manifest.write_text(manifest_text, encoding="utf-8")
 
     @classmethod
     def _drop_standalone_workspace_roots(cls, source_dir: str) -> None:
@@ -1184,6 +1195,7 @@ class CodexBrandedBuilder:
             (BUILDS_WATCHDOG, WATCHDOG_PACKAGE, WATCHDOG_BIN_NAME),
             (BUILDS_EXPORT, EXPORT_PACKAGE, EXPORT_BIN_NAME),
             (BUILDS_NAME, NAME_PACKAGE, NAME_BIN_NAME),
+            (BUILDS_PROFILE, PROFILE_PACKAGE, PROFILE_BIN_NAME),
         ):
             if built:
                 command += ["-p", package, "--bin", name]

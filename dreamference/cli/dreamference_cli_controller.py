@@ -352,9 +352,20 @@ class DreamferenceCLIController:
         Returns:
             str: The executable's path.
         """
-        from dreamference.runner.codex_branded_builder import INSTALL_DIR
+        from dreamference.runner.codex_branded_builder import EXE_SUFFIX, INSTALL_DIR, IS_WINDOWS
 
-        return str(pathlib.Path(INSTALL_DIR, "bin", PROFILE_BINARY_NAME))
+        name = PROFILE_BINARY_NAME + EXE_SUFFIX
+        install_override = os.environ.get("RAGON_INSTALL_DIR")
+        if install_override:
+            folder = pathlib.Path(install_override)
+            return str((folder if IS_WINDOWS else folder / "bin") / name)
+        if IS_WINDOWS:
+            local_app_data = os.environ.get("LOCALAPPDATA")
+            if local_app_data:
+                installed_bin = pathlib.Path(local_app_data, "Programs", "Ragon", "bin")
+                if (installed_bin / "ragon.exe").is_file():
+                    return str(installed_bin / name)
+        return str(pathlib.Path(INSTALL_DIR, "bin", name))
 
     @classmethod
     def run_diag(cls, out: str | None, content_records: list[str]) -> int:

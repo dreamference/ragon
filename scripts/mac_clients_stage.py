@@ -67,7 +67,11 @@ def sums(target: str) -> str:
 def binaries(version: str) -> tuple[str, ...]:
     """The commands of a Mac client of `version`."""
     number = tuple(int(part) for part in re.findall(r"\d+", version)[:3])
-    return BINARIES + (SINCE_0912 if number >= SINCE else ())
+    return (
+        BINARIES
+        + (SINCE_0912 if number >= SINCE else ())
+        + (("ragon-profile",) if number >= (0, 9, 13) else ())
+    )
 
 
 def owner(name: str, version: str) -> str:

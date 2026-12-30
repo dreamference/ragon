@@ -26,6 +26,7 @@ WINDOWS_PROGRAMS = [
     "ragon-telemetry-export",
     "ragon-name",
     "ragon-automation-run-one",
+    "ragon-profile",
 ]
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
 
@@ -74,6 +75,7 @@ def test_it_is_built_in_the_run_of_the_client_and_installed_beside_it(monkeypatc
         "WATCHDOG",
         "EXPORT",
         "NAME",
+        "PROFILE",
     ):
         monkeypatch.setattr(cbb, f"BUILDS_{name}", False)
     monkeypatch.setattr(cbb, "IS_WINDOWS", False)
