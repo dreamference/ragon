@@ -799,6 +799,47 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6300: a job stage inherits its parent's Git repository"]
+    fn a_job_stage_does_not_inherit_git_repository_variables() {
+        const TREE: &str = "RAGON_TEST_JOB_TREE";
+        if let Some(tree) = std::env::var_os(TREE) {
+            let tree = PathBuf::from(tree);
+            let log_path = tree.join("stage.log");
+            let log = File::create(&log_path).unwrap();
+            let argv = ["git", "rev-parse", "--show-toplevel"].map(str::to_string);
+            assert!(matches!(
+                run(&argv, &tree, None, &log, "env-test", &tree.join("stop"), &mut None),
+                Ended::Exited(0)
+            ));
+            let actual = std::fs::read_to_string(log_path).unwrap();
+            assert_eq!(Path::new(actual.trim()).canonicalize().unwrap(), tree);
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!("ragon-job-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let tree = dir.join("job");
+        let other = dir.join("other");
+        for repo in [&tree, &other] {
+            let output = git(&["init", "--quiet", repo.to_str().unwrap()]);
+            assert_eq!(output.code, 0, "{}", output.stderr);
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "job_exec::tests::a_job_stage_does_not_inherit_git_repository_variables", "--include-ignored"])
+            .env(TREE, &tree)
+            .env("GIT_DIR", other.join(".git"))
+            .env("GIT_WORK_TREE", &other)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+    }
+
     #[test]
     fn verbatim_paths_become_plain_for_git() {
         assert_eq!(plain(PathBuf::from(r"\\?\C:\jobs\repos\d.git")), PathBuf::from(r"C:\jobs\repos\d.git"));
