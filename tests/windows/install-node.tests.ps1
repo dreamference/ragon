@@ -6,7 +6,8 @@
 # service manager, icacls and ragon are fake .cmd files that append their arguments to a log; the
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
-param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [switch]$PublicServiceOnly, [int]$Regression)
+param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [switch]$PublicServiceOnly, [int]$Regression,
+      [switch]$FreshSidecarsOnly)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -889,6 +890,66 @@ function Test-InstallKind {
         Check "the answer is one plain word" ([IO.File]::ReadAllText($File)) "join`n"
     } finally { Remove-Item -Recurse -Force -LiteralPath (Split-Path -Parent (Split-Path -Parent $File)) -ErrorAction SilentlyContinue }
 }
+function Test-FreshSidecarJournal {
+    $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-fresh-sidecars-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $Temp | Out-Null
+    try {
+        $EngineSource = (New-Item -ItemType Directory -Path (Join-Path $Temp "engine-source")).FullName
+        [IO.File]::WriteAllText((Join-Path $EngineSource "ragon-serve.exe"), "engine")
+        $Zip = Join-Path $Temp "engine.zip"
+        [IO.Compression.ZipFile]::CreateFromDirectory($EngineSource, $Zip)
+        $Expect = @{ Engine = (Get-FileHash $Zip).Hash.ToLowerInvariant() }
+        $Expect.SidecarZip = $Zip
+        $Expect.Sidecars = $Expect.Engine
+        $Tools = @{ Ragon = "ragon"; Sc = "sc"; Icacls = "icacls" }
+        $Hooks = @{ UserExists = { $true }; JobService = { $null } }
+
+        function Test-NodePreflight { }
+        function New-NodeClosedDir { }
+        function Expand-NodeZip($ArchivePath, $Destination) {
+            [IO.Compression.ZipFile]::ExtractToDirectory($ArchivePath, $Destination)
+        }
+        function Invoke-NodeNative($Tool, $Arguments) {
+            $script:NodeNativeOutput = @()
+            if ($Tool -eq $Tools.Ragon) {
+                switch ($Arguments[0..1] -join " ") {
+                    "sidecars apply-models" {
+                        New-Item -ItemType Directory -Path (Split-Path -Parent $Journal) -Force | Out-Null
+                        [IO.File]::WriteAllText($Journal, $JournalText)
+                        New-Item -ItemType Directory -Path (Split-Path -Parent $Model) -Force | Out-Null
+                        [IO.File]::WriteAllText($Model, "sidecar model")
+                    }
+                    "sidecars commit-models" { Remove-Item -LiteralPath $Journal }
+                    "server status" { return 3 }
+                }
+            }
+            return 0
+        }
+
+        foreach ($Case in @("fresh", "replacement", "unreadable")) {
+            $Paths = Get-NodePaths (Join-Path $Temp "$Case-programs") (Join-Path $Temp "$Case-data")
+            $Journal = Join-Path $Paths.Models ".rollback/journal.json"
+            $Model = Join-Path $Paths.Models "whisper/small.bin"
+            $JournalText = switch ($Case) {
+                "fresh" { '{"replaced":[],"added":["whisper/small.bin"]}' }
+                "replacement" { '{"replaced":["whisper/small.bin"],"added":[]}' }
+                "unreadable" { '{"replaced":' }
+            }
+            Check "$Case install still reports that the engine is offline" (Install-RagonNode $Paths "v0.9.13" @() $Zip $Tools $Hooks @() @() "" 8000 1 $Expect) $false
+            Check "$Case install leaves the live model in place" ([IO.File]::ReadAllText($Model)) "sidecar model"
+            $Pending = Test-Path -LiteralPath $Journal
+            Check "$Case install has the expected rollback journal state" $Pending ($Case -ne "fresh")
+        }
+    } finally { Remove-Item -LiteralPath $Temp -Recurse -Force }
+}
+
+if ($FreshSidecarsOnly) {
+    Test-FreshSidecarJournal
+    Write-Host "$($Count - $Failures) of $Count sidecar journal checks passed"
+    if ($Failures) { exit 1 }
+    exit 0
+}
+
 function Test-KeepDataUninstall {
     $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-keep-data-" + [Guid]::NewGuid().ToString("N"))
     try {
@@ -981,6 +1042,7 @@ if ($SshConsentOnly) {
     Write-Host "All $Count SSH consent checks passed."
     return
 }
+Test-FreshSidecarJournal
 
 $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-node-test-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $Temp | Out-Null

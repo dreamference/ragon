@@ -8,6 +8,7 @@
 //! not, or an update was cut short (the journal is still there), [`rollback`] puts every replaced
 //! model back and removes the added ones. Every step can be repeated after a crash.
 
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -18,6 +19,7 @@ pub const INCOMING: &str = ".incoming";
 pub const ROLLBACK: &str = ".rollback";
 /// The journal inside [`ROLLBACK`].
 pub const JOURNAL: &str = "journal.json";
+const STAGED_JOURNAL: &str = "journal.json.tmp";
 
 fn join(root: &Path, rel: &str) -> PathBuf {
     rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part))
@@ -37,6 +39,37 @@ fn rename(from: &Path, to: &Path) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| format!("could not create {}: {e}", parent.display()))?;
     }
     std::fs::rename(from, to).map_err(|e| format!("could not move {} to {}: {e}", from.display(), to.display()))
+}
+
+fn publish_journal(store: &Path, text: &str) -> io::Result<()> {
+    let rollback = store.join(ROLLBACK);
+    let staged = rollback.join(STAGED_JOURNAL);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&staged)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    #[cfg(unix)]
+    {
+        std::fs::rename(staged, rollback.join(JOURNAL))?;
+        // Persist both the journal entry and the newly created rollback directory entry.
+        std::fs::File::open(rollback)?.sync_all()?;
+        std::fs::File::open(store)?.sync_all()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+
+        // Keep the verbatim path prefix for long Windows model-store paths.
+        let rollback = std::fs::canonicalize(rollback)?;
+        let from: Vec<u16> = rollback.join(STAGED_JOURNAL).as_os_str().encode_wide().chain([0]).collect();
+        let to: Vec<u16> = rollback.join(JOURNAL).as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: both paths are NUL-terminated and live through the call.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }
 
 /// The models waiting in `.incoming` (what [`crate::archive::stage`] unpacked), as store paths.
@@ -70,7 +103,7 @@ pub fn apply(store: &Path, incoming: &[String]) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&rollback);
     std::fs::create_dir_all(&rollback).map_err(|e| format!("could not create {}: {e}", rollback.display()))?;
     let text = serde_json::to_string_pretty(&json!({"replaced": replaced, "added": added})).expect("serializes");
-    std::fs::write(journal(store), text).map_err(|e| format!("could not write the model journal: {e}"))?;
+    publish_journal(store, &text).map_err(|e| format!("could not publish the model journal: {e}"))?;
     for rel in &replaced {
         rename(&join(store, rel), &join(&rollback, rel))?;
     }
@@ -95,6 +128,12 @@ pub fn commit(store: &Path) -> Result<(), String> {
 /// Without a journal there is nothing to undo. Returns how many models were put back.
 pub fn rollback(store: &Path) -> Result<usize, String> {
     let _ = std::fs::remove_dir_all(store.join(INCOMING));
+    let staged = store.join(ROLLBACK).join(STAGED_JOURNAL);
+    if let Err(e) = std::fs::remove_file(&staged)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return Err(format!("could not remove {}: {e}", staged.display()));
+    }
     let Ok(text) = std::fs::read_to_string(journal(store)) else {
         return Ok(0);
     };
@@ -241,6 +280,25 @@ mod tests {
         assert!(!pending(&s));
         assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"old");
         std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn a_leftover_staging_journal_does_not_block_rollback() {
+        let s = store();
+        let saved = s.join(ROLLBACK);
+        std::fs::create_dir_all(&saved).unwrap();
+        std::fs::write(saved.join(STAGED_JOURNAL), b"staged").unwrap();
+        assert!(!pending(&s));
+        std::fs::write(saved.join(JOURNAL), b"{").unwrap();
+
+        let result = rollback(&s);
+        let pending_after = pending(&s);
+        let live = std::fs::read(s.join("whisper/small.bin")).unwrap();
+        std::fs::remove_dir_all(s).unwrap();
+
+        assert_eq!(result, Ok(0));
+        assert!(!pending_after);
+        assert_eq!(live, b"old");
     }
 
     #[test]

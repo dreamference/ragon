@@ -31,3 +31,6 @@ sha2 = "0.10"
 # Deflate only (pure Rust: flate2's miniz_oxide backend): binaries are deflated, models stored as
 # they are.
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
