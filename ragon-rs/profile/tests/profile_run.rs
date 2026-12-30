@@ -31,6 +31,15 @@ fn fake(
     metrics: impl Fn(usize) -> String + Send + Sync + 'static,
     step: usize,
 ) -> Fake {
+    fake_with_reply(dir, metrics, step, None)
+}
+
+fn fake_with_reply(
+    dir: &Path,
+    metrics: impl Fn(usize) -> String + Send + Sync + 'static,
+    step: usize,
+    response: Option<&'static str>,
+) -> Fake {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     assert!(!addr.ends_with(":8000") && !addr.ends_with(":18000"));
@@ -48,7 +57,7 @@ fn fake(
             let Ok(conn) = conn else { continue };
             let (done, log, lines, metrics) =
                 (d2.clone(), l2.clone(), lines.clone(), metrics.clone());
-            std::thread::spawn(move || handle(conn, done, log, lines, metrics, step));
+            std::thread::spawn(move || handle(conn, done, log, lines, metrics, step, response));
         }
     });
     Fake { addr, log, done }
@@ -69,6 +78,7 @@ fn handle(
     lines: Vec<String>,
     metrics: Arc<dyn Fn(usize) -> String + Send + Sync>,
     step: usize,
+    response: Option<&str>,
 ) {
     let mut r = BufReader::new(c.try_clone().unwrap());
     let mut first = String::new();
@@ -101,6 +111,10 @@ fn handle(
             r#"{"data":[{"id":"fake-model"}]}"#,
         ),
         "/v1/chat/completions" => {
+            if let Some(raw) = response {
+                c.write_all(raw.as_bytes()).unwrap();
+                return;
+            }
             write!(c, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").unwrap();
             std::thread::sleep(Duration::from_millis(15));
             for i in 0..20 {
@@ -513,4 +527,45 @@ fn a_stalled_gpu_probe_does_not_hold_completion_or_the_lock() {
     lock.try_lock().unwrap();
     assert!(elapsed < Duration::from_secs(6), "probe held completion for {elapsed:?}");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "bug #6005"]
+fn incomplete_profile_stream_cannot_count_as_success() {
+    let text = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+    let done = "data: [DONE]\n\n";
+    let body = format!("{text}{done}");
+    let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n";
+    let responses = [
+        (
+            "missing-zero-chunk",
+            format!("{header}Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n", body.len()),
+            "chunk size",
+        ),
+        (
+            "short-content-length",
+            format!("{header}Content-Length: {}\r\n\r\n{body}", body.len() + 1),
+            "Content-Length",
+        ),
+        (
+            "missing-done",
+            format!("{header}Content-Length: {}\r\n\r\n{text}", text.len()),
+            "[DONE]",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (case, raw, expected) in responses {
+        let dir = tmp(case);
+        let fake = fake_with_reply(&dir, |_| String::new(), 1, Some(raw.leak()));
+        let mut cfg = config(&fake, &dir, Shape::OneStream);
+        cfg.reps = 1;
+        let result = run::run(&cfg).unwrap();
+        if !result.state.starts_with("failed:") || !result.state.contains(expected)
+            || !result.requests.is_empty()
+        {
+            failures.push(format!("{case}: {}", result.state));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(failures.is_empty(), "{failures:?}");
 }
