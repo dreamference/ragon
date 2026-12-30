@@ -193,7 +193,6 @@ fn called(name: &str) -> String {
 }
 
 #[test]
-#[ignore = "bug #5616: an unknown option reaches the model"]
 fn unknown_root_option_skips_model_discovery() {
     let project = machine();
     let (host, requests) = model_server();

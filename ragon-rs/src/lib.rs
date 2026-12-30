@@ -1112,6 +1112,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         }
         return Ok(args);
     }
+    // Launcher-only commands and flags have been handled. Reject unknown options with the
+    // ordinary parser before a bad command line can start a model session.
+    if let Err(error) = command.clone().try_get_matches_from(&args)
+        && error.kind() == clap::error::ErrorKind::UnknownArgument
+    {
+        help::rebrand_command(command.clone()).get_matches_from(&args);
+    }
     // The compatibility mode, fixed for the session's life; a value naming no mode stops here.
     let compat_mode = compat::check_at_start(&with_compat)?;
     let claude_takeover = compat::takeover(&compat_mode).unwrap_or_else(|why| {
