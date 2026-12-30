@@ -235,6 +235,12 @@ describe("legacy bytes and CRLF files (#4770)", () => {
     expect(editPatch(crlf, 0, "one\nzwei\nthree")).toContain("\n one\r\n-deux\r\n+zwei\r\n three\r\n");
   });
 
+  it.fails("editPatch keeps CRLF when refilling an emptied file (bug #5421)", () => {
+    const [emptied] = parseDiff("diff --git a/c.txt b/c.txt\n--- a/c.txt\n+++ b/c.txt\n@@ -1,2 +0,0 @@\n-one\r\n-two\r\n");
+    const patch = editPatch(emptied, 0, "uno\ndos");
+    expect(patch).toContain("\n+uno\r\n+dos\r\n");
+  });
+
   it("does not edit a hunk that mixes line endings", () => {
     const mixed = parseDiff("--- a/m.txt\n+++ b/m.txt\n@@ -1 +1,2 @@\n one\r\n+two\n")[0];
     expect(editable(mixed, 0)).toBe(false);
