@@ -282,6 +282,24 @@ mod tests {
         std::fs::remove_dir_all(s).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_journal_is_published_whole_and_never_rewritten_in_place() {
+        let s = store();
+        std::fs::create_dir_all(s.join(ROLLBACK)).unwrap();
+        std::fs::write(journal(&s), "old").unwrap();
+        // A second name for the old file: a write in place would change what it reads.
+        std::fs::hard_link(journal(&s), s.join("seen")).unwrap();
+
+        publish_journal(&s, "new").unwrap();
+
+        let seen = std::fs::read_to_string(s.join("seen")).unwrap();
+        let live = std::fs::read_to_string(journal(&s)).unwrap();
+        let staged = s.join(ROLLBACK).join(STAGED_JOURNAL).exists();
+        std::fs::remove_dir_all(s).unwrap();
+        assert_eq!((seen.as_str(), live.as_str(), staged), ("old", "new", false));
+    }
+
     #[test]
     fn a_leftover_staging_journal_does_not_block_rollback() {
         let s = store();
