@@ -95,8 +95,7 @@ SHORT: Final[str] = "Answer with the word yes."
 # An answer that lasts until its client leaves.
 LONG: Final[str] = "Count from 1 to 20000. Write one number on each line and leave none out."
 HTTPS: Final[str] = "https"
-# An answer that reached its token limit ended well too.
-COMPLETED: Final[tuple[str, ...]] = ("response.completed", "response.incomplete")
+LAST_EVENTS: Final[tuple[str, ...]] = ("response.completed", "response.incomplete")
 ERROR_EVENTS: Final[tuple[str, ...]] = ("error", "response.failed")
 # The code of the error with which the primary ends a cut answer: the client may send it again (OP12).
 CUT_CODE: Final[str] = "answer_interrupted"
@@ -251,10 +250,22 @@ class Turn(threading.Thread):
             kind = said.get("type", "") if isinstance(said, dict) else ""
             if kind.endswith(".delta"):
                 self.began.set()
-            elif kind in COMPLETED:
-                self.completed = True
+            elif kind in LAST_EVENTS:
+                self.completed = self.ended_well(kind, said.get("response"))
+                if not self.completed:
+                    self.error = "cut short"
             elif kind in ERROR_EVENTS or (isinstance(said, dict) and said.get("error")):
                 self.error = self.told = self.code(data)
+
+    @staticmethod
+    def ended_well(kind: str, response: object) -> bool:
+        """Whether an answer's last event is a whole answer's, or that of one at its token limit."""
+        said = response if isinstance(response, dict) else {}
+        details = said.get("incomplete_details")
+        reason = details.get("reason") if isinstance(details, dict) else said.get("stop_reason")
+        if said.get("status") == "incomplete":
+            return reason == "max_output_tokens"
+        return kind == "response.completed" and reason is None
 
     @staticmethod
     def code(data: bytes) -> str:
@@ -462,7 +473,7 @@ class Suite:
         before = self.settled()
         turn = self.send(key, SHORT, SHORT_TOKENS, session)
         self.until("the end of a short answer", turn.ended.is_set)
-        if not turn.completed:
+        if not turn.completed or turn.error:
             raise NotAsAskedError(f"a short request was not answered: {turn}")
         rows = self.until("a line in the routing log", lambda: self.rows()[before:])
         if len(rows) != 1:

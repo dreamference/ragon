@@ -809,12 +809,65 @@ class Late(Told):
         return late
 
 
-@pytest.mark.parametrize("kind", ["response.completed", "response.incomplete"])
-def test_an_answer_that_reached_its_token_limit_ended(kind):
+LIMIT = {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}
+LOOP = {"status": "incomplete", "incomplete_details": {"reason": "repetition"}}
+
+
+def turn_after(kind, response):
     turn = suite.Turn.__new__(suite.Turn)
-    turn.completed, turn.error = False, ""
-    turn.event(json.dumps({"type": kind, "response": {"usage": USAGE}}).encode())
+    turn.completed, turn.error, turn.status = False, "", suite.OK
+    turn.ended = threading.Event()
+    turn.ended.set()
+    turn.event(json.dumps({"type": kind, "response": response}).encode())
+    return turn
+
+
+def short_answer(turn):
+    """The suite's own check of a short request, with `turn` as its answer."""
+    self = suite.Suite.__new__(suite.Suite)
+    rows = [["before"], ["before", {"node": "a"}]]
+    self.settled = lambda: 1
+    self.send = lambda *_: turn
+    self.until = lambda what, done: done()
+    self.rows = lambda: rows[-1]
+    return self.answered("key")
+
+
+@pytest.mark.parametrize(
+    ("kind", "response"),
+    [
+        ("response.completed", {"status": "completed"}),
+        ("response.completed", LIMIT),
+        ("response.incomplete", LIMIT),
+    ],
+    ids=["finished", "limit-older-engine", "limit"],
+)
+def test_a_whole_answer_or_one_at_its_token_limit_ended_well(kind, response):
+    turn = turn_after(kind, {"usage": USAGE, **response})
     assert turn.completed and not turn.error
+    assert short_answer(turn) == {"node": "a"}
+
+
+@pytest.mark.parametrize(
+    ("kind", "response"),
+    [
+        ("response.incomplete", {"usage": USAGE, **LOOP}),
+        ("response.completed", {"usage": USAGE, **LOOP}),
+        ("response.completed", {"status": "completed", "stop_reason": "repetition"}),
+        ("response.incomplete", {**LOOP, "incomplete_details": {"reason": "other"}}),
+        ("response.incomplete", {**LIMIT, "status": "completed"}),
+        ("response.incomplete", {"status": "incomplete"}),
+        ("response.incomplete", {"status": "incomplete", "incomplete_details": "max_output_tokens"}),
+        ("response.incomplete", {"usage": USAGE}),
+        ("response.incomplete", None),
+    ],
+    ids=["repetition", "repetition-older-engine", "repetition-as-completed", "unknown", "status-completed", "no-reason", "no-details", "usage-only", "no-response"],
+)
+def test_an_answer_cut_for_another_reason_did_not_end_well(kind, response):
+    turn = turn_after(kind, response)
+    assert not turn.completed and turn.error
+    with pytest.raises(suite.NotAsAskedError, match="was not answered"):
+        short_answer(turn)
 
 
 @pytest.mark.parametrize("name", ["queue-when-all-seats-are-taken", "user-cap"])
