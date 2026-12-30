@@ -40,6 +40,7 @@ from dreamference.night_shift import (
     night_shift_runner,
     night_shift_settings,
 )
+from dreamference.night_shift.night_shift_idle_window import NightShiftIdleWindow
 from dreamference.night_shift.night_shift_task_run import NUDGE
 from dreamference.night_shift.refine_prompt import FIX_RULES_V2, STUDY_SECTIONS_V2, RefinePrompt
 
@@ -2119,6 +2120,21 @@ def test_admission_waits_for_the_model_to_be_idle(fake_host, monkeypatch):
     assert NightShiftRunner.wait_for_idle("http://x", "ragon", 1, far_end()) is None
     # Idle for a full minute counted from the last change, not from the start.
     assert clock["now"] >= 1000.0 + 60 + 30
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5463: a busy sample starts the idle interval")
+def test_replica_idle_interval_starts_at_first_zero_request_sample(monkeypatch):
+    clock = iter((0.0, 30.0, 60.0, 90.0))
+    monkeypatch.setattr(
+        "dreamference.night_shift.night_shift_idle_window.time.time", lambda: next(clock)
+    )
+    window = NightShiftIdleWindow(60)
+    idle = {"running": 0.0, "served": 10.0}
+
+    assert window.observe({**idle, "running": 1.0}) is not None
+    assert window.observe(idle) is not None
+    assert window.observe(idle) is not None, "only 30 seconds of observed idleness"
+    assert window.observe(idle) is None
 
 
 def test_a_window_that_closes_while_waiting_reports_it(fake_host):
