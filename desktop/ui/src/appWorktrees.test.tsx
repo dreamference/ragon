@@ -1059,12 +1059,18 @@ describe("worktrees", { timeout: 120_000 }, () => {
 
   describe("a repository opened in the browser (#3874)", () => {
     /** The window in a browser with the Repositories page open and `team/tool` clicked, its answer held back. */
-    async function opening(): Promise<ReturnType<typeof later>> {
+    async function opening(mergeInProgress?: () => boolean): Promise<ReturnType<typeof later>> {
       inBrowser = true;
       const answer = later();
       vi.stubGlobal("fetch", async (url: string) => {
         if (String(url).endsWith("/ragon/v1/setup")) return new Response(JSON.stringify({ accounts: false, local: true }));
         if (url === "/api/repos") return Response.json([{ repo: "team/tool", private: false, archived: false, mirror: false, read_only: false, checkouts: [] }]);
+        if (url === "/api/repos/state?thread=c1" && mergeInProgress) return Response.json({
+          repo: "team/tool", branch: "phone/c1", base: "main", read_only: false,
+          merge_in_progress: mergeInProgress(), ahead: 0, behind: 0, uncommitted: [],
+          budget: { used: 0, limit: 0, resets_at: 0 },
+        });
+        if (url === "/api/repos/diff?thread=c1&scope=uncommitted") return Response.json({ diff: "" });
         if (url !== "/api/repos/open") return new Response("{}", { status: 404 });
         return answer.promise.then(() => Response.json({ thread: "c1", cwd: folderNamed("tool"), branch: "main", read_only: false }), () => Response.json({ error: "the node is busy" }, { status: 500 }));
       });
@@ -1089,6 +1095,22 @@ describe("worktrees", { timeout: 120_000 }, () => {
       await sendNow("in the repository");
       await until(() => toldIn().length === 1, "the message is sent");
       expect(toldIn()).toEqual([folderNamed("tool")]);
+    });
+
+
+    it.fails("shows Abort after refreshing Review for an external merge (bug #6426)", async () => {
+      let mergeInProgress = false;
+      const answer = await opening(() => mergeInProgress);
+      await answer.make();
+      await until(() => host.querySelector(".git-bar"), "the repository toolbar is on screen");
+      const abort = () => [...host.querySelectorAll(".git-bar button")].find((button) => button.textContent === "Abort");
+      await click(host.querySelector('button[aria-label="Review"]'), "Review");
+      await until(() => host.querySelector('button[aria-label="Refresh"]'), "the Review refresh is on screen");
+      expect(abort()).toBeUndefined();
+
+      mergeInProgress = true;
+      await click(host.querySelector('button[aria-label="Refresh"]'), "Refresh");
+      await until(abort, "Abort appears in the repository toolbar");
     });
 
     it("does not replace a folder chosen meanwhile", async () => {
