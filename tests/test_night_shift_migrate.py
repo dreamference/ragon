@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tomllib
 from collections.abc import Iterator
@@ -153,6 +154,34 @@ def test_linux_enable_disable_and_status_manage_night_shift_automation(
     paused = NightShiftAutomations.read_automation(codex_home, "night-shift")
     assert paused is not None and paused[0]["status"] == "PAUSED"
     assert "not enabled" in NightShiftScheduler.status()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4840: documented default window differs from Linux")
+def test_documented_default_window_matches_linux_night_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "ragon-home"))
+    monkeypatch.setattr("sys.platform", "linux")
+    _mock_systemctl(monkeypatch)
+    monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: False))
+
+    assert NightShiftScheduler.enable() is True
+    status = NightShiftScheduler.status().splitlines()[0]
+    prefix = "Timer: enabled, window "
+    assert status.startswith(prefix)
+    enabled_window = status.removeprefix(prefix)
+
+    root = Path(__file__).resolve().parents[1]
+    overview = (root / "docs/night-shift/overview.md").read_text(encoding="utf-8")
+    overview_window = overview.partition("## When it runs")[2].strip().split("\n\n", 1)[0]
+    spec = (root / "specs/DREAMFERENCE_RAGON_NIGHT_SHIFT.md").read_text(encoding="utf-8")
+    spec_window = re.search(r"^\| `window` \| ([^|]+) \|", spec, re.MULTILINE)
+    assert spec_window is not None
+    time_of_day = r"\b\d{2}:\d{2}\b"
+    assert {
+        "overview": "-".join(re.findall(time_of_day, overview_window)),
+        "specification": "-".join(re.findall(time_of_day, spec_window[1])),
+    } == dict.fromkeys(("overview", "specification"), enabled_window)
 
 
 def test_linux_enable_cuts_over_legacy_timer_when_scheduler_is_ready(
