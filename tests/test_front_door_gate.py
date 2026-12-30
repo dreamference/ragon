@@ -620,6 +620,28 @@ def test_a_client_that_sends_functions_gets_a_function_call(machines, stream):
     assert len(a.engine.bodies + b.engine.bodies) == 1, "a request with tools goes to a node"
 
 
+@pytest.mark.parametrize("choice", [{"type": "web_search"}, "required"])
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5897: dangling tool choice")
+def test_hosted_tool_filter_never_forwards_a_dangling_choice(machines, choice):
+    front, a, b = machines
+    hosted = {"type": "web_search"}
+    function = {"type": "function", "name": "look", "parameters": {}}
+    named = {"type": "function", "name": "look"}
+    ask = {"model": "m", "input": "hi"}
+    answer = front.post({**ask, "tools": [hosted, function], "tool_choice": named})
+    assert answer.startswith(b"HTTP/1.1 200 "), answer
+    (forwarded,) = a.engine.bodies + b.engine.bodies
+    recorded = json.loads(forwarded)
+    assert (recorded["tools"], recorded["tool_choice"]) == ([function], named)
+
+    answer = front.post({**ask, "tools": [hosted], "tool_choice": choice})
+    head, _, body = answer.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 400 "), answer
+    assert json.loads(body)["error"]["type"] == "invalid_request_error"
+    assert len(a.engine.bodies + b.engine.bodies) == 1
+    assert front.engine.bodies == []
+
+
 def link(node, path=RESPONSES, model="m"):
     """The raw answer of a node's own port to its primary."""
     body = json.dumps({"model": model, "input": "hi"}).encode()
