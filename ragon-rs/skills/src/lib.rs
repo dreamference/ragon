@@ -711,4 +711,18 @@ mod tests {
         assert!(fixture.home.join(".ragon/skills/mine/SKILL.md").is_file());
         assert!(fixture.codex_home.join("skills/from-claude/deploy/SKILL.md").is_file());
     }
+
+    /// #6240: a manual-only linked skill that the budget would drop is refused, and nothing is saved.
+    #[test]
+    #[ignore = "bug #6240"]
+    fn enabling_manual_only_skill_that_cannot_fit_reports_budget_failure() {
+        let fixture = Fixture::new("enable-over-budget");
+        fixture.skill(".claude/skills/deploy", "deploy", "disable-model-invocation: true\n");
+        let mut machine = fixture.machine();
+        // A window whose 2% holds no catalogue line.
+        machine.context_window = Some(100);
+        let said = enable(&machine, "deploy");
+        assert!(said.as_ref().is_err_and(|error| error.contains("budget")), "{said:?}");
+        assert!(Settings::load(&machine.codex_home).enabled.is_empty());
+    }
 }
