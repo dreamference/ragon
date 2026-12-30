@@ -291,8 +291,14 @@ async function install(home: string, encoded: string, cwd: string): Promise<{ id
     throw new Error("This is not a supported Ragon handoff file.");
   }
   // A new id: this computer may still hold the chat this history came from, archived.
-  const id = randomUUID();
-  const time = new Date().toISOString().slice(0, 19).replace(/:/g, "-");
+  const now = new Date();
+  const timestamp = now.getTime().toString(16).padStart(12, "0");
+  const random = randomUUID();
+  // UUIDv7 uses 48 timestamp bits, then version 7, with the remaining random bits and variant.
+  const id = `${timestamp.slice(0, 8)}-${timestamp.slice(8)}-7${random.slice(15)}`;
+  const pad = (part: number) => String(part).padStart(2, "0");
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const time = `${date}T${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
   meta.payload.id = id;
   meta.payload.session_id = id;
   meta.payload.cwd = cwd;

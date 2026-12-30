@@ -37,7 +37,7 @@ describe("the profile's statistics", () => {
     expect(insights(path.join(home, "none")).sessions).toBe(0);
   });
 
-  it.fails("received_handoff_and_native_rollout_use_correct_local_day (bug #5809)", () => {
+  it("received_handoff_and_native_rollout_use_correct_local_day (bug #5809)", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-insights-handoff-"));
     vi.stubEnv("TZ", "Etc/GMT+8");
     try {

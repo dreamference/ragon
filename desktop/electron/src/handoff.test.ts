@@ -221,7 +221,7 @@ describe("a handoff the app was closed in", () => {
 });
 
 describe("cross-computer chat handoff", () => {
-  it.fails("counts a received chat on its local import day (bug #5809)", async () => {
+  it("counts a received chat on its local import day (bug #5809)", async () => {
     const { root, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA);
     const destination = appServer(root, "home-b", subB);
