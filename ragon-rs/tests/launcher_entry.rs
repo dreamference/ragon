@@ -341,6 +341,24 @@ fn invalid_pair_options_skip_primary_discovery() {
 }
 
 #[test]
+fn doctor_reports_a_stale_model_gate_identity() {
+    let own = "11111111-1111-4111-8111-111111111111";
+    write(&home().join(".config/dreamference/node-id"), &format!("{own}\n"));
+    let gate = home().join(".local/state/dreamference/model-gate/node.json");
+    write(&gate, r#"{"node_id":"22222222-2222-4222-8222-222222222222"}"#);
+
+    let doctor = ragon(&home(), &["doctor"]);
+    assert_eq!(doctor.code, Some(0), "{}", doctor.err);
+    assert!(doctor.out.contains("The model gate's node identity differs"), "{}", doctor.out);
+    assert!(doctor.out.contains("Restart this node's model service"), "{}", doctor.out);
+
+    write(&gate, &serde_json::json!({"node_id": own}).to_string());
+    let doctor = ragon(&home(), &["doctor"]);
+    assert_eq!(doctor.code, Some(0), "{}", doctor.err);
+    assert!(!doctor.out.contains("The model gate's node identity differs"), "{}", doctor.out);
+}
+
+#[test]
 fn a_session_start_starts_the_document_index_bound_to_its_own_process() {
     let project = machine();
     let run = ragon(&project, &["exec", "hi"]);

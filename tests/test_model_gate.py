@@ -743,6 +743,24 @@ def test_the_gate_container_serves_the_public_port_in_front_of_loopback():
     assert ModelGate.engine_port(60000) == 50000
 
 
+def test_rewriting_gate_identity_reports_the_repair(monkeypatch, tmp_path, capsys):
+    from dreamference.node.node_identity import NodeIdentity
+
+    gate = tmp_path / "gate"
+    gate.mkdir()
+    monkeypatch.setattr(model_gate, "GATE_DIR", gate)
+    own = NodeIdentity.ensure()
+    target = gate / model_gate.NODE_FILE
+    target.write_text(json.dumps({"node_id": "11111111-1111-4111-8111-111111111111"}))
+
+    ModelGate.write_node_info()
+
+    assert json.loads(target.read_text())["node_id"] == own
+    assert "Repaired the model gate's node identity" in capsys.readouterr().err
+    ModelGate.write_node_info()
+    assert not capsys.readouterr().err
+
+
 def test_starting_the_gate_copies_the_service_beside_its_state(monkeypatch):
     calls = []
     monkeypatch.setattr(

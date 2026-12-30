@@ -698,6 +698,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         println!("Account: {}", auth::commands::doctor_line(home.as_path(), None));
     }
     if doctor_text
+        && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
+        && let Some(line) = node::gate_identity_notice()
+    {
+        println!("{line}");
+    }
+    if doctor_text
         && compat::resolve().is_ok_and(|mode| compat::takeover_enabled(&mode))
         && let (Ok(dir), Ok(home)) = (std::env::current_dir(), codex_utils_home_dir::find_codex_home())
     {
@@ -2360,6 +2366,7 @@ async fn login_command(which: &str, args: &[String], codex_home: &std::path::Pat
             }
             Err(error) => return Ok((String::new(), login.unreachable(codex_home, &error, io)?)),
         };
+        let address_only = login.choice.as_deref().is_some_and(|choice| choice.contains("://"));
         let outcome = login.run(&host, codex_home, io).await?;
         // Where the primary was reached is remembered once it is the one this computer is bound to.
         if let Some(mut node) = chosen.filter(|_| outcome.bound)
@@ -2367,7 +2374,7 @@ async fn login_command(which: &str, args: &[String], codex_home: &std::path::Pat
         {
             node.node = bound.primary_id;
             node.name = bound.primary_name;
-            node::remember_node(&node);
+            node::remember_node(&node, address_only);
         }
         return Ok((host, outcome));
     }
