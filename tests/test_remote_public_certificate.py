@@ -530,6 +530,35 @@ def test_a_normal_renewal_keeps_the_hint(monkeypatch):
     assert "--ari-disable" not in calls[0] and "--renew-force" not in calls[0]
 
 
+@pytest.mark.parametrize("fault", ["read-only unit", "daemon-reload"])
+def test_a_notice_that_cannot_be_updated_stops_no_renewal(monkeypatch, caplog, fault):
+    RemoteSettings.write(
+        {"dns_name": BOX, "public_certificate": True, "relay_name": "relay.example.org"}
+    )
+    _commands(monkeypatch)
+    assert RemotePublicCertificate.install_timer() is True
+    calls = _refusing_lego(monkeypatch, BOX, first=None)
+    lego = RemotePublicCertificate._run
+
+    def run(cls, argv, env=None, timeout=0):
+        if fault == "daemon-reload" and "daemon-reload" in argv:
+            return _done(argv, err="Failed to connect to bus", code=1)
+        return lego(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(RemotePublicCertificate, "_run", classmethod(run))
+    relay = RemotePublicCertificate.files("relay.example.org")[0]
+    relay.write_text("crt", encoding="utf-8")
+    alert = RemoteControlPlane.unit_dir() / module.CERTIFICATE_ALERT_UNIT
+    if fault == "read-only unit":
+        alert.chmod(0o400)
+    with caplog.at_level("WARNING"):
+        RemoteAccess.certificate_renew()
+    ordered = [argv[argv.index("--domains") + 1] for argv in calls if "--domains" in argv]
+    assert ordered == [BOX, "relay.example.org"]
+    said = [r.getMessage() for r in caplog.records if "failure notice" in r.getMessage()]
+    assert len(said) == 1 and "\n" not in said[0]
+
+
 def test_the_notice_of_a_failed_renewal_names_the_days_left(monkeypatch):
     RemoteSettings.write(
         {"dns_name": BOX, "public_certificate": True, "relay_name": "relay.example.org"}
