@@ -210,7 +210,7 @@ function General({ prefs, onChange }: SettingsProps) {
             <option value="queue">{t("queue")}</option>
           </select>
         </SettingRow>
-        <SwitchRow title={t("preventSleep")} note={t("preventSleepNote")} checked={prefs.preventSleep} onChange={(value) => onChange({ preventSleep: value })} />
+        {bridge.host() === "electron" ? <SwitchRow title={t("preventSleep")} note={t("preventSleepNote")} checked={prefs.preventSleep} onChange={(value) => onChange({ preventSleep: value })} /> : null}
         <SwitchRow title={t("openBeside")} note={t("openBesideNote")} checked={prefs.openArtifacts} onChange={(value) => onChange({ openArtifacts: value })} />
         <SwitchRow title={t("longPastes")} note={t("longPastesNote")} checked={prefs.pasteAsFile} onChange={(value) => onChange({ pasteAsFile: value })} />
         <SwitchRow title={t("offerDeny")} note={t("offerDenyNote")} checked={prefs.shellApprovalDeny} onChange={(value) => onChange({ shellApprovalDeny: value })} />
@@ -1205,6 +1205,7 @@ function Git({ prefs, onChange }: SettingsProps) {
 /** Where files open and where terminals open (R29), moved here from the page "Project and terminal". */
 function ProjectBlock({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange">) {
   const { text: t, line } = useDesktopText();
+  const bottomPanelAvailable = bridge.git.available();
   const [editors, setEditors] = useState<bridge.Editor[]>([]);
   useEffect(() => {
     bridge.listEditors().then(setEditors).catch(() => setEditors([]));
@@ -1218,8 +1219,8 @@ function ProjectBlock({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChan
         </select>
       </SettingRow>
       <SettingRow title={t("terminalLocation")} note={line("terminalLocationNote", { key: shortcutLabel("terminal") })}>
-        <select value={prefs.terminalPlace} aria-label={t("terminalLocation")} onChange={(event) => onChange({ terminalPlace: event.target.value as Prefs["terminalPlace"] })}>
-          <option value="panel">{t("bottomPanel")}</option>
+        <select value={bottomPanelAvailable ? prefs.terminalPlace : "tabs"} aria-label={t("terminalLocation")} onChange={(event) => onChange({ terminalPlace: event.target.value as Prefs["terminalPlace"] })}>
+          {bottomPanelAvailable ? <option value="panel">{t("bottomPanel")}</option> : null}
           <option value="tabs">{t("sidePanel")}</option>
         </select>
       </SettingRow>

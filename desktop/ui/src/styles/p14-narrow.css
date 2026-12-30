@@ -27,6 +27,12 @@
 /* Narrow windows and phones: the thread list becomes a drawer behind the menu button, and inputs
    are 16px so mobile browsers do not zoom into them. `ragon web` is text-only from other devices
    (specs/DREAMFERENCE_RAGON_ASK.md §4.4; specs/DREAMFERENCE_RAGON_CHAT_REPOS.md §10 G5, G12). */
+/* At larger text sizes the fixed sidebar can consume most of the available Ask column. */
+@media (min-width: 721px) {
+  .work.view-ask:not(.sidebar-hidden, .review-open, .tabs-full) {
+    grid-template-columns: min(var(--sidebar), 45%) minmax(0, 1fr);
+  }
+}
 .drawer-files { display: none; }
 @media (max-width: 720px) {
   .work, .work.review-open, .work.tabs-full { grid-template-columns: 1fr; height: calc(100dvh - var(--title-row, 0px)); }
@@ -41,6 +47,8 @@
   .sidebar { position: fixed; z-index: 20; top: var(--title-row, 0px); bottom: 0; inset-inline-start: 0; width: min(85vw, 320px); transform: translateX(var(--drawer-offset, -100%)); box-shadow: var(--shadow-focus); padding-top: calc(10px + max(env(safe-area-inset-top), var(--tg-content-safe-top, 0px))); padding-bottom: calc(12px + max(env(safe-area-inset-bottom), var(--tg-content-safe-bottom, 0px))); }
   [dir="rtl"] .sidebar { --drawer-offset: 100%; }
   .drawer-open .sidebar { transform: none; }
+  .work > .sidebar { visibility: hidden; }
+  .work.drawer-open:not(.popout) > .sidebar { visibility: visible; }
   .drawer-open .backdrop { display: block; position: fixed; inset: 0; z-index: 10; background: var(--scrim); }
   .drawer-files { display: block; }
   .drawer-files .file-tree { width: 100%; max-height: 40dvh; border-right: none; background: transparent; }

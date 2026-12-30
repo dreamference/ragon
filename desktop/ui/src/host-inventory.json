@@ -640,6 +640,13 @@
   },
   {
    "file": "SettingsDialog.tsx",
+   "in": "General",
+   "text": "{bridge.host() === \"electron\" ? <SwitchRow title={t(\"preventSleep\")} note={t(\"preventSleepNote\")} ch",
+   "decision": "keep",
+   "note": "Only the desktop app can keep the workstation awake during a turn."
+  },
+  {
+   "file": "SettingsDialog.tsx",
    "in": "Documents",
    "text": "{bridge.host() === \"electron\" ? <button disabled={busy} onClick={() => bridge.chooseFolder().then((c",
    "decision": "keep",

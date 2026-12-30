@@ -231,8 +231,15 @@ export async function loadPrefs(): Promise<Prefs> {
 
 /** Saves some preferences; resolves with all of them as stored. */
 export async function savePrefs(current: Prefs, values: Partial<Prefs>): Promise<Prefs> {
-  const next = { ...current, ...values };
   if (bridge.host() !== "web") return sanitize(await bridge.writePrefs(values as Record<string, unknown>));
+  let base = current;
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY);
+    if (stored !== null) base = sanitize(JSON.parse(stored));
+  } catch {
+    // An unreadable store leaves the current page's preferences as the base.
+  }
+  const next = { ...base, ...values };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
