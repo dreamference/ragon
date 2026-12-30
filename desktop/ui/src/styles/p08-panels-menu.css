@@ -32,6 +32,7 @@
 .project.permanent .thread-label { display: inline-flex; align-items: center; gap: 4px; }
 .restore-notice { display: flex; align-items: center; gap: 8px; }
 .bottom-panel { display: flex; flex-direction: column; height: 34vh; min-height: 160px; border-top: 1px solid var(--line); background: var(--panel); }
+.panel-tab-list { display: flex; align-items: center; gap: inherit; }
 .panel-tabs { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; font-size: 12px; }
 .panel-tab { display: inline-flex; align-items: center; gap: 2px; border-radius: var(--radius-sm); }
 .panel-tab.selected { background: var(--raised); box-shadow: 0 0 0 1px var(--line); }

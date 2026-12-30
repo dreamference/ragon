@@ -66,27 +66,29 @@ export function BottomPanel(props: BottomPanelProps) {
 
   return (
     <section className="bottom-panel" aria-label="Bottom panel">
-      <header className="panel-tabs" role="tablist">
-        {props.terminals.map((entry) => (
-          <span key={entry.processId} className={`panel-tab${entry.processId === current ? " selected" : ""}`}>
-            <button role="tab" aria-selected={entry.processId === current} className="panel-tab-label" onClick={() => setShown(entry.processId)} title={entry.cwd}>
-              {entry.exitCode === null ? <Icon name="terminal" size={12} /> : <Icon name={entry.exitCode === 0 ? "check" : "x"} size={12} />}
-              {entry.title}
-            </button>
-            <button className="icon" aria-label={`Close ${entry.title}`} onClick={() => props.onCloseTerminal(entry.processId)}><Icon name="x" size={12} /></button>
-          </span>
-        ))}
-        {props.tasks.map((entry) => (
-          <span key={entry.id} className={`panel-tab${entry.id === current ? " selected" : ""}`}>
-            <button role="tab" aria-selected={entry.id === current} className="panel-tab-label" onClick={() => setShown(entry.id)} title={entry.cwd}>
-              {entry.running ? <span className="running" aria-label="running" /> : <Icon name={entry.code === 0 ? "check" : "x"} size={12} />}
-              {entry.label}
-            </button>
-            {entry.running
-              ? <button className="icon" aria-label={`Stop ${entry.label}`} onClick={() => props.onStop(entry.id)}><Icon name="square" size={12} /></button>
-              : <button className="icon" aria-label={`Close ${entry.label}`} onClick={() => props.onClose(entry.id)}><Icon name="x" size={12} /></button>}
-          </span>
-        ))}
+      <header className="panel-tabs">
+        <div className="panel-tab-list" role="tablist" aria-label="Terminal and task tabs">
+          {props.terminals.map((entry) => (
+            <span key={entry.processId} className={`panel-tab${entry.processId === current ? " selected" : ""}`}>
+              <button role="tab" aria-selected={entry.processId === current} className="panel-tab-label" onClick={() => setShown(entry.processId)} title={entry.cwd}>
+                {entry.exitCode === null ? <Icon name="terminal" size={12} /> : <Icon name={entry.exitCode === 0 ? "check" : "x"} size={12} />}
+                {entry.title}
+              </button>
+              <button className="icon" aria-label={`Close ${entry.title}`} onClick={() => props.onCloseTerminal(entry.processId)}><Icon name="x" size={12} /></button>
+            </span>
+          ))}
+          {props.tasks.map((entry) => (
+            <span key={entry.id} className={`panel-tab${entry.id === current ? " selected" : ""}`}>
+              <button role="tab" aria-selected={entry.id === current} className="panel-tab-label" onClick={() => setShown(entry.id)} title={entry.cwd}>
+                {entry.running ? <span className="running" aria-label="running" /> : <Icon name={entry.code === 0 ? "check" : "x"} size={12} />}
+                {entry.label}
+              </button>
+              {entry.running
+                ? <button className="icon" aria-label={`Stop ${entry.label}`} onClick={() => props.onStop(entry.id)}><Icon name="square" size={12} /></button>
+                : <button className="icon" aria-label={`Close ${entry.label}`} onClick={() => props.onClose(entry.id)}><Icon name="x" size={12} /></button>}
+            </span>
+          ))}
+        </div>
         <button className="icon" aria-label="New terminal" title={`New terminal (${shortcutLabel("terminal")})`} onClick={props.onNewTerminal}><Icon name="plus" size={14} /></button>
         <span className="spacer" />
         {terminal ? <button className="link-button" title="Put this terminal's recent output in the composer, for the agent to read" onClick={() => props.onSendToThread(terminal.processId)}>Send to the chat</button> : null}

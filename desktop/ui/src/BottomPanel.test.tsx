@@ -81,7 +81,7 @@ describe("BottomPanel", () => {
     return props;
   }
 
-  it.fails("bug #5812: settings and terminal controls have accessible names and descriptions", () => {
+  it("bug #5812: settings and terminal controls have accessible names and descriptions", () => {
     renderPanel([task("job-1", "tests", false)]);
     const tablist = host.querySelector('[role="tablist"]')!;
     expect.soft(tablist.getAttribute("aria-label")).toBe("Terminal and task tabs");

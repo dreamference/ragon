@@ -26,10 +26,10 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:.85em}
 <section><h2>Sessions</h2><button id="refresh">Refresh</button><div id="sessions"></div></section>
 <section id="open" hidden><h2 id="title"></h2><pre id="log"></pre>
 <div id="approvals"></div>
-<textarea id="say" rows="3" placeholder="Message"></textarea><button id="send">Send</button></section>
+<label for="say">Message</label><textarea id="say" rows="3" placeholder="Message"></textarea><button id="send">Send</button></section>
 <section><h2>Cloud task</h2>
-<input id="env" placeholder="Environment id"><input id="branch" placeholder="Branch" value="main">
-<textarea id="prompt" rows="3" placeholder="What should it do?"></textarea>
+<label for="env">Environment ID</label><input id="env" placeholder="Environment id"><label for="branch">Branch</label><input id="branch" placeholder="Branch" value="main">
+<label for="prompt">Prompt</label><textarea id="prompt" rows="3" placeholder="What should it do?"></textarea>
 <button id="task">Start task</button><div id="taskout"></div></section>
 <script src="/phone.js"></script>
 </body>
