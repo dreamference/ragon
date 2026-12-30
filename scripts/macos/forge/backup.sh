@@ -83,12 +83,12 @@ manifest = {
 }
 folder = stage / name
 bundles = folder / "bundles"
-bundles.mkdir()
 for full_name, repo in repositories.items():
     if not refs[full_name]:
         continue
     size = sum(path.stat().st_size for path in repo.rglob("*") if path.is_file())
     if size < 200 * 1000**2:
+        bundles.mkdir(exist_ok=True)
         owner, short_name = full_name.split("/", 1)
         subprocess.run(
             ["git", "-C", str(repo), "bundle", "create", "--quiet",
@@ -102,7 +102,7 @@ PYTHON
 
 write_metadata before
 FORGEJO_WORK_DIR="$data" "$bin" dump --config "$data/custom/conf/app.ini" --file "$stage/$name/dump.tar.gz" --type tar.gz
-[[ -f "$stage/$name/dump.tar.gz" ]]
+[[ -f "$stage/$name/dump.tar.gz" ]] || { echo "Forgejo did not write the dump." >&2; exit 1; }
 if [[ -f "$data/data/forgejo.db" ]]; then
     db="$(cd -- "$data/data" && pwd -P)/forgejo.db"
     (cd -- "$stage/$name" && sqlite3 "$db" ".backup forgejo.db")
