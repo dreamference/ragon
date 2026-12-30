@@ -123,6 +123,14 @@ function appServer(root: string, name: string, cwd: string, active = false) {
 describe("a handoff the app was closed in", () => {
   const never = () => new Promise<never>(() => undefined);
 
+  // Stop at the operation where the app closes, however long the Git commands took.
+  function interruption() {
+    let entered!: () => void;
+    const reached = new Promise<void>((resolve) => { entered = resolve; });
+    const pause = vi.fn(() => { entered(); return never(); });
+    return { reached, pause };
+  }
+
   it("tells the next start, until it is dismissed, where the local and the incoming changes are", async () => {
     const { root, a, b, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA);
@@ -132,9 +140,9 @@ describe("a handoff the app was closed in", () => {
     expect(await interrupted(source.home)).toEqual([]);
 
     // The app ends while the import waits for its chat to resume: nothing of `receive` runs after that.
-    const asked = vi.fn(never);
-    void receive(destination.home, asked, subB, file);
-    await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce(), 4000);
+    const { reached, pause } = interruption();
+    await Promise.race([reached, receive(destination.home, pause, subB, file)]);
+    expect(pause).toHaveBeenCalledOnce();
     const told = await interrupted(destination.home);
     expect(told).toHaveLength(1);
     for (const part of ["Ragon closed in the middle of a chat handoff", b, run(a, "rev-parse", "HEAD").slice(0, 12), "(main)", file]) expect(told[0].text).toContain(part);
@@ -150,10 +158,11 @@ describe("a handoff the app was closed in", () => {
     const { root, a, subA, file } = setup();
     const source = appServer(root, "home-a", subA);
     write(subA, "code.txt", "pending\n");
-    const rename = vi.spyOn(fsPromises, "rename").mockImplementation(never);
+    const { reached, pause } = interruption();
+    const rename = vi.spyOn(fsPromises, "rename").mockImplementation(pause);
     try {
-      void send(source.home, source.request, source.id(), subA, file);
-      await vi.waitFor(() => expect(rename).toHaveBeenCalledOnce(), 4000);
+      await Promise.race([reached, send(source.home, source.request, source.id(), subA, file)]);
+      expect(rename).toHaveBeenCalledOnce();
     } finally {
       rename.mockRestore();
     }
@@ -361,6 +370,7 @@ describe("cross-computer chat handoff", () => {
     const { root, a, b, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA);
     const destination = appServer(root, "home-b", subB);
+    run(b, "config", "core.autocrlf", "false");
     run(a, "switch", "-qc", "topic");
     write(subA, "code.txt", "incoming\n");
     await send(source.home, source.request, source.id(), subA, file);
