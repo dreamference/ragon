@@ -67,7 +67,15 @@ def run_mode(args, mode, golden):
     config = work / "config"
     config.mkdir()
     (config / "config.toml").write_text(f"[features]\ntelemetry = {str(mode == 'on').lower()}\n")
-    os.environ.update(CODEX_HOME=str(config), XDG_STATE_HOME=str(work / "state"))
+    home = work / "home"
+    home.mkdir()
+    os.environ.update(
+        HOME=str(home),
+        CODEX_HOME=str(config),
+        XDG_CONFIG_HOME=str(work / "xdg-config"),
+        XDG_DATA_HOME=str(work / "xdg-data"),
+        XDG_STATE_HOME=str(work / "state"),
+    )
     from dreamference.config.setup_logging import telemetry_dir
     from dreamference.vllm_server.model_gate import ModelGate
     from dreamference.vllm_server.ragon_serve_launch_builder import RagonServeLaunchBuilder
@@ -238,6 +246,13 @@ def main(argv=None):
     ).strip()
     require(pin == engine, "engine checkout differs from the product submodule")
     subprocess.run(["git", "-C", args.engine, "diff", "--quiet", "HEAD", "--", "tests"], check=True)
+    image_check = subprocess.run(
+        ["docker", "image", "inspect", args.image], capture_output=True, timeout=30, check=False
+    )
+    if image_check.returncode:
+        from native_candidate import Blocked
+
+        raise Blocked("stage the candidate image on the booked host")
     args.output.mkdir(mode=0o700, exist_ok=False)
     identity = {
         "product": product,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# needs=two-nodes,model platform=spark est_minutes=60 kit=none tools=git,curl,jq
+# needs=two-nodes,model platform=spark est_minutes=60 kit=none tools=python3.11,git,curl,jq
 # A placement supplies a disposable CA8 pair and a control executable. That
 # executable changes only the fixture's policy, using off/on/restore; the
 # credentials, origins and engine metric forwards are inputs to this run.
@@ -27,6 +27,7 @@ finish() {
     trap - EXIT
     if ((started)); then
         timeout 300 "$CA8_FIXTURE_CONTROL" restore >/dev/null 2>&1 || rc=1
+        timeout 300 "$CA8_FIXTURE_CONTROL" cleanup >/dev/null 2>&1 || rc=1
     fi
     if [[ -n $scratch ]]; then rm -rf -- "$scratch" || rc=1; fi
     if ((rc)); then result=FAIL; fi

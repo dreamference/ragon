@@ -3,10 +3,13 @@
 import importlib
 import json
 import os
+import socket
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from hooks_route import check_forward
 
 HERE = Path(__file__).parent
 DESKTOP = importlib.import_module("5012")
@@ -124,3 +127,15 @@ def test_linux_wrapper_blocks_without_booking(filename):
     )
     assert result.returncode == 75
     assert result.stdout.splitlines() == ["BLOCKED set RUN_REPO"]
+
+
+def test_5016_closed_forward_rejects_a_live_listener():
+    """A forward that still accepts connections must fail the closure proof."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        listener.listen(1)
+        check_forward("127.0.0.1", port, "open")
+        if altered(5016):
+            check_forward("127.0.0.1", port, "closed")
+    check_forward("127.0.0.1", port, "closed")

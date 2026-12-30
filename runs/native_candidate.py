@@ -42,6 +42,8 @@ def run(issue, needs, action):
     if not re.fullmatch(r"[a-f0-9]{40}", head):
         head = "unknown"
     platform = os.environ.get("RUN_PLATFORM", "unknown")
+    if platform not in {"linux", "spark", "mac", "windows"}:
+        platform = "unknown"
     result = "FAIL"
     try:
         action()

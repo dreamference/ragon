@@ -114,21 +114,7 @@ listener_closed() {
 # An explicit refusal proves a closed TCP forward. A timeout or routing
 # error could mean the relay itself is down and cannot satisfy this check.
 forward() {
-    "$PYTHON" - "$HOOKS_RELAY_HOST" "$1" "$2" <<'PYTCP'
-import socket
-import sys
-
-host, port, expected = sys.argv[1:]
-try:
-    with socket.create_connection((host, int(port)), timeout=5):
-        actual = "open"
-except ConnectionRefusedError:
-    actual = "closed"
-except OSError:
-    raise SystemExit("fixture relay unreachable")
-if actual != expected:
-    raise SystemExit(f"expected {expected} fixture route")
-PYTCP
+    "$PYTHON" "$repo/runs/hooks_route.py" "$HOOKS_RELAY_HOST" "$1" "$2"
 }
 
 dns_count() {
