@@ -61,7 +61,6 @@ test("closed narrow Chats drawer is skipped by Tab and Shift+Tab (#6094)", async
   const work = page.locator(".work");
   await expect(work).not.toHaveClass(/drawer-open/);
 
-  test.fail(true, "bug #6094: a translated drawer remains in the tab order");
   for (const key of ["Tab", "Shift+Tab"]) {
     await chats.focus();
     for (let step = 0; step < 24; step++) {
