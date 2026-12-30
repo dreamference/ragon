@@ -110,10 +110,12 @@ def answer(url, model, body):
                 response = event["response"]
                 if response["model"] != model or response.get("stop_reason") == "repetition":
                     raise ValueError("different model or repetition stop")
-                if response["status"] != "completed" and not (
+                capped = (
                     response["status"] == "incomplete"
                     and response["incomplete_details"]["reason"] == "max_output_tokens"
-                ):
+                )
+                finished = kind == "response.completed" and response["status"] == "completed"
+                if not (capped or finished):
                     raise ValueError("unexpected completion status")
                 usage = response["usage"]
                 terminal = (

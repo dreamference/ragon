@@ -83,7 +83,9 @@ ENDS = {
     "cut": cut("response.incomplete", "cut", "max_output_tokens"),
     "cut-older-engine": cut("response.completed", "cut-older-engine", "max_output_tokens"),
     "filtered": cut("response.incomplete", "filtered", "content_filter"),
+    "contradicting": cut("response.incomplete", "contradicting", "max_output_tokens"),
 }
+ENDS["contradicting"]["response"]["status"] = "completed"
 
 
 class Server(ThreadingHTTPServer):
@@ -184,8 +186,9 @@ def test_a_turn_cut_at_its_recorded_length_counts(endpoint, monkeypatch, model):
     ask = {"model": model, "stream": True, "tools": [{"type": "function"}], "input": "x"}
     row = replay.answer(endpoint, model, ask)
     assert (row["input_tokens"], row["output_tokens"]) == (40, 6)
-    with pytest.raises(ValueError, match="unexpected completion status"):
-        replay.answer(endpoint, "filtered", {**ask, "model": "filtered"})
+    for other in ("filtered", "contradicting"):
+        with pytest.raises(ValueError, match="unexpected completion status"):
+            replay.answer(endpoint, other, {**ask, "model": other})
 
 
 @pytest.mark.parametrize("endpoint", ["empty", "truncated"], indirect=True)
