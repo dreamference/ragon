@@ -17,7 +17,7 @@ use crate::definition::{
     AutomationPatch, AutomationStatus, AutomationStore, ByDayRule, HEARTBEAT_ENVELOPE_LIMIT,
     LoadedAutomation, MAX_ID_LEN, MAX_MAX_MINUTES, MAX_PROJECTS_PER_AUTOMATION,
     MAX_STANDALONE_PROMPT_CHARS, MEMORY_WARN_BYTES, MIN_MAX_MINUTES, NO_FINDINGS_SENTINEL, NO_IDENTITY,
-    ParsedRrule, RUN_RETENTION_DAYS, Result, RruleFreq, RruleWeekday, RunRecord, SCHEMA_VERSION,
+    ParsedRrule, RUN_RETENTION_DAYS, Result, RruleFreq, RruleWeekday, RunRecord, RunState, SCHEMA_VERSION,
     SchedulerState, Sidecar, TRASH_RETENTION_DAYS, UnreadRun,
 };
 
@@ -2357,6 +2357,15 @@ fn remove_to_trash(
         return Err(AutomationError::NotFound(format!("automation '{id}'")));
     }
     refuse_broken_sidecar(store, id)?;
+    // Admission writes a Starting record under the same lock before it starts a runner.
+    let active = store_list_runs(store, Some(id), None)?.iter().any(|run| {
+        matches!(run.state, RunState::Starting | RunState::Running | RunState::NeedsApproval)
+    });
+    if active {
+        return Err(AutomationError::Conflict(format!(
+            "automation '{id}' has a run in progress; wait for it to finish before deleting it"
+        )));
+    }
     let trash_root = store.trash_dir();
     let mut dest = trash_root.join(format!("{id}-{now_ms}"));
     if dest.exists() {

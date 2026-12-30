@@ -66,6 +66,7 @@ pub enum AutomationError {
     Validation(String),
     InvalidRrule(String),
     NotFound(String),
+    Conflict(String),
     Io(String),
 }
 
@@ -78,6 +79,7 @@ impl fmt::Display for AutomationError {
             Self::Validation(msg) => write!(f, "validation error: {msg}"),
             Self::InvalidRrule(msg) => write!(f, "invalid RRULE: {msg}"),
             Self::NotFound(msg) => write!(f, "not found: {msg}"),
+            Self::Conflict(msg) => f.write_str(msg),
             Self::Io(msg) => write!(f, "I/O error: {msg}"),
         }
     }

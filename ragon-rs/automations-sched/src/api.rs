@@ -55,6 +55,7 @@ fn error(status: u16, message: impl Into<String>) -> ApiResponse {
 fn from_store(err: &AutomationError) -> ApiResponse {
     let status = match err {
         AutomationError::NotFound(_) => 404,
+        AutomationError::Conflict(_) => 409,
         AutomationError::InvalidId(_) | AutomationError::TomlParse(_) | AutomationError::Json(_) | AutomationError::Validation(_) | AutomationError::InvalidRrule(_) => 400,
         AutomationError::Io(_) => 500,
     };

@@ -3104,7 +3104,6 @@ fn delete_watch(api: &Api) -> u16 {
 }
 
 #[test]
-#[ignore = "bug #5654: deletion moves a definition to trash while its run still owns it"]
 fn delete_during_active_run_has_no_post_delete_effects() {
     let mut rig = rig(HOURLY);
     let api = Api::new(

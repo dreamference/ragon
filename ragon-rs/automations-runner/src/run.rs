@@ -598,6 +598,7 @@ where
         Ok(v) => v.pointer("/turn/id").and_then(Value::as_str).map(str::to_owned),
         Err(e) => {
             cleanup(&mut ctx, project, managed.as_ref());
+            drop(client);
             return ctx.fail(format!("turn/start: {e}"));
         }
     };
@@ -607,6 +608,9 @@ where
     let limit = input.deadline_override.unwrap_or_else(|| input.limits.deadline());
     let clock = TurnClock::new(limit, SEAT_WAIT, started_at.elapsed(), Instant::now());
     let mut end = wait_for_turn(&mut ctx, &mut client, &thread_id, turn_id.as_deref(), clock, sent_never.is_some(), None);
+    let skipped_frame = client.skipped_frame();
+    // A terminal record permits deletion. End the owned app-server before publishing it.
+    drop(client);
 
     // Steps 7 and 8: the record, the diff stat, the findings.
     // A run changed something when the working copy or `HEAD` differs from the start.
@@ -623,7 +627,7 @@ where
     // BR-2: what the read-only browser refused is part of the report, and worth a look.
     let mut report = ctx.browser_report.take();
     if let Some(report) = &mut report {
-        if client.skipped_frame() {
+        if skipped_frame {
             report.mark_incomplete();
         }
     }
