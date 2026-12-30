@@ -693,7 +693,7 @@ These areas have no `ragon-admin` command today. Each row of §15 that builds an
 | `backup.status` | — | per node the last result and the next run (RQ-18.1) | read | — | — | — | 2 |
 | `backup.destinations` | `node pick:node.list` | the places a backup may go: the node's own backup folder (`~/.local/share/dreamference/backups/`) and the mounted shares under the roots set in `[admin] backup_roots` | read | — | — | — | 2 |
 | `backup.destination` | `destination pick:backup.destinations`, `passphrase secret` (asked twice; the backup key, §7.17 note) | the stored destination and the key's fingerprint | danger (`noKey`) | — | — | — | 2 |
-| `backup.set` | `every` (day or week), `at time` | the stored schedule (the destination is not an input here) | change | — | — | — | 2 |
+| `backup.set` | `every` (day or week), `at time`; for native nodes also `every: off` with no `at` (§7.18) | the stored schedule (the destination is not an input here) | change | — | — | — | 2 |
 | `backup.now` | `nodes` (list of `pick:node.list`, default every node) | one line per node | change | yes | — | — | 2 |
 | `backup.restore` | `backup pick:backup.list`, `passphrase secret?` (needed when the node does not hold the backup key), the password (§3.5) | accounts and settings restored (RQ-18.2) | danger | yes | — | — | 2 |
 | `storage.usage` | `node pick:node.list` | disk use by kind: models, caches, logs, indexes, sessions (RQ-34.1) | read | — | — | — | 2 |
@@ -716,6 +716,148 @@ These areas have no `ragon-admin` command today. Each row of §15 that builds an
 **The backup holds the account store, so it is encrypted.** Every backup file is encrypted (AES-256-GCM) with a key derived by scrypt from the backup passphrase that `backup.destination` asks for. The node keeps the derived key in a `0600` file in its state dir and never the passphrase; restoring on a node that does not hold the key (a new box, the emergency page of RQ-25.1) asks for the passphrase. Nothing in the file is readable without it: password hashes, key hashes and settings included. A backup goes only to a place `backup.destinations` lists, and the runner checks the choice against that list again when each scheduled run starts, so a share that was unmounted or replaced is refused, not written.
 
 A fleet export with accounts includes every account password hash. The `when` rule for `accounts: true` raises the resolved risk to `danger`, so the primary requires step-up on LAN and overlay. With `accounts: false`, the resolved risk is `risky` and step-up is required over the overlay. An admin API key cannot run `fleet.export` because its input rule can raise it to `danger`.
+
+### 7.18 Native Mac and Windows node backups (#6051)
+
+**Today.** Native remote targets are rejected by the platform check
+(`dreamference/admin/backups.py:697`). Schedule installation depends on
+`systemctl --user` (`dreamference/admin/backups.py:1112–1135`). The existing
+backup writer checks the destination again before writing and reports the last
+result (`dreamference/admin/backups.py:1800–1839`). Restore checks the archive
+before it writes (`dreamference/admin/backups.py:1965–1993`).
+
+**Admin and CLI.** Admin → Backups on a native node lists verified archives at
+the chosen destination, shows the last result and next run, and offers Back up
+now, change or disable schedule, and restore. Use the same backup operations and result meanings in Admin and in the new
+Mac and Windows `ragon-admin backup` commands: `list`, `run`,
+`destination set <approved-id>`, `schedule set --every day|week --at HH:MM`,
+`schedule off` and `restore <archive> --confirm`. Linux keeps its existing
+backup entry points. Use the action permissions from §7.17. Destination
+changes and restores require an admin and password step-up in Admin.
+The CLI checks local administrator authority. Read the passphrase from a
+protected prompt or protected input, twice when setting the destination.
+Keep it out of arguments and logs. In Admin, Disable schedule sends
+`backup.set` with `every: off` and no `at`. The CLI's `schedule off`
+applies that same setting.
+
+**Contents.** R7 keeps the cluster primary on Linux, and R38 covers its
+backup. This feature covers Mac and Windows nodes in the member and work-alone
+roles. A member saves only the state it owns locally: node and application
+settings, local threads and metadata, and its own Ragon key material. The
+cluster accounts, folders and certificate authority live on the Linux primary.
+A work-alone node also saves its local accounts and groups, including password
+and API-key hashes, and the keys used by its local services. Native archives
+never contain the cluster authority. A primary archive that carries its
+authority keeps that material sealed under §7.17.
+
+Use the encrypted `ragon-backup` envelope from §7.17. Native archives use
+format version 2 with authenticated source role and sections `settings`,
+`threads`, `identity` and, for work-alone, `accounts`. The `threads` section
+holds the native node's persistent thread records and their metadata. Linux
+primary archives stay at version 1. Refuse an unsupported version or
+role/section combination before applying anything. Models, binaries, caches,
+system credentials and external stores stay outside the archive. Keep the
+backup unlock key out of the archive and readable only by the service identity
+and administrators. Enforce archive and section limits and require staging
+space before writing. Retain the previous verified archive on failure.
+
+**Destination.** The defaults are no destination and schedule off. The node's
+picker lists its own backup folder and eligible directories beneath
+administrator-configured backup roots. Resolve paths under those roots and
+require access under the node service identity at approval and again on use.
+On Mac, resolve the mounted filesystem through native mount and volume APIs
+and record its volume UUID, or the mounted network share's canonical server
+and share identity. On Windows, resolve the opened directory using the native
+filesystem APIs and record the volume GUID and directory file ID, or the
+canonical UNC server and share and directory file ID for a network share.
+On Mac also record the directory's file ID. Pin the approved directory to
+those values. Reject session-only drive mappings, unresolved identities,
+links or reparse points that escape the approved root, and shares the service
+identity cannot open. On each backup and restore, re-open and compare the
+destination identity and perform I/O through the checked directory so a swap
+after validation cannot redirect it. A missing mount, changed identity or
+inaccessible directory fails closed. Show the configured location.
+
+**Scheduled and manual runs.** Use launchd on Mac and Task Scheduler on
+Windows with the installed node's service identity. Use the existing daily
+or weekly UTC schedule, with one job per node and a shared lock with manual
+runs and restores. If a scheduled time is missed while the node is down,
+coalesce missed runs into one on return. A schedule change is active only
+when the platform accepts it. Otherwise report the error and keep the last
+working schedule. Re-check the saved destination on each run. Stage, close
+and read back the encrypted archive, then authenticate it and check the
+contents before making it visible as a completed backup. Show the archive
+name, time and result. On a missing destination, failed write or failed
+read-back, show a failed result in Admin, return nonzero in the CLI and
+leave no partial entry in the backup list.
+
+**Restore.** Show the archive time, source node, selected sections, and
+what will be replaced. Restore replaces the selected backed-up stores,
+including accounts and groups when present, as well as threads and settings.
+Accounts removed since the backup return, old passwords work again, and
+keys revoked since the backup are valid again if they were valid in the
+archive. Accounts added after the backup disappear. For a move to a fresh,
+unpaired node, require the person to confirm the old node is out of service
+before replacing any store. Admin names the source and records that
+confirmation separately from step-up. The CLI requires
+`--confirm-source-offline` for the move in addition to `--confirm`. Use the
+existing identity checks. A node already in a fleet keeps its identity and
+authority and reports the omitted identity material. Validate the passphrase, archive,
+layout and target before touching live data. Stage the restored stores and
+pause writers before replacement. If apply or restart fails, restore the
+prior stores and report failure. If recovery is interrupted, keep the
+recovery record and block writes until recovery finishes. Report success
+only after the restored stores can be read by the node.
+
+#### Tests to write first
+
+1. On Mac and Windows, drive the real backup operations through Admin and
+   the CLI in both native roles. Verify the version 2 envelope and the
+   exact sections, including accounts on work-alone and their absence
+   on a member. Set an approved destination and verify that both lists
+   show the same readable archive and status. Assert models, unrelated
+   files, plaintext secrets and cluster authority are absent.
+2. Run the native scheduler fixture for daily and weekly UTC times, a
+   missed run, and disable via both Admin and CLI. Check that disable clears
+   the next run and prevents another scheduled start. Check the service
+   identity and assert that
+   concurrent manual and scheduled starts cannot publish competing backups.
+   Refuse schedule changes that the platform fails to register.
+3. Inject a missing or swapped destination, including a different volume or
+   share at the same path. Test refusal of a path outside the allowed roots,
+   a share inaccessible to the service, a full volume, a partial write and
+   a failed read-back. Assert a failed result, no completed entry and a
+   readable earlier backup. Test invalid passphrase, malformed or oversized
+   input, and failed apply or restart. Assert that the live stores remain
+   recoverable and no success is reported.
+4. On a real Mac and a real Windows node, create a backup, change a setting
+   and a thread, then retire the source and restore into a fresh node.
+   Read the original setting and thread and check the restored account
+   and identity. On work-alone, verify deleted accounts, earlier passwords
+   and previously valid keys return, and newer accounts disappear. Verify
+   a target already in a fleet preserves its own identity and authority.
+5. Reject a backup change or restore by a non-admin, destination change and
+   restore without step-up, and destination change with an Admin API key.
+   Reject CLI restore without `--confirm` and a migration without the
+   source-offline confirmation on either surface. Assert no data changes.
+6. Interrupt restore after replacement begins. Verify the recovery record
+   survives restart and writes are refused until recovery completes. Check
+   that no success is reported while the stores are only partly restored.
+
+#### Draft Backups page text
+
+> In Admin, open Backups and choose a destination. Select Back up now or set
+> a daily or weekly schedule. Select Disable schedule to stop automatic runs.
+> Ragon encrypts the settings, threads and keys saved on this node. A
+> work-alone node also saves its accounts. Keep the backup passphrase
+> somewhere you can reach if the node is lost.
+>
+> Before restoring, review what will be replaced. The saved copies replace
+> the chosen stores, including accounts when present. Removed accounts,
+> old passwords and keys you revoked after the backup can work again.
+> If you are moving to a fresh node, confirm that the old node is out of
+> service before restoring. Check Last result for an error and retry after
+> fixing it. A backup appears as completed after Ragon verifies the saved file.
 
 ## 8. Remote use and the phone layout
 
