@@ -570,7 +570,7 @@ Trace one real ragon session and list every network destination and process, wit
 | `--docs` | Trace the local file index instead: `ragon-docs index` and `search` over a fixture folder must reach nothing. |
 | `--sync` | Trace one sync agent cycle instead (`ragon sync agent --once`) against a throwaway hub: it must reach the node's ragon web port and nothing else. |
 | `--prompt` | Prompt for the traced session (default: a one-word reply) |
-| `--json` | Also write the full result to $CODEX_HOME/audit/<timestamp>-<session>.json (the session is exec, tui, app, web, docs or sync) |
+| `--json` | Also write the full result to $CODEX_HOME/audit/<timestamp>-<session>.json (the session is exec, tui, app, web, docs, sync, claude or ide) |
 
 ### `ragon-admin accounts`
 
