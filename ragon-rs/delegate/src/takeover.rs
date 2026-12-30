@@ -81,9 +81,19 @@ pub fn possible(root: &Folder, links: bool) -> Result<(), String> {
         folder.remove("link")
     };
     let linked = if links { link() } else { Ok(()) };
+    // Every file a task changes is moved into place without replacing, which some file
+    // systems cannot do.
+    let moved = || {
+        drop(folder.make_file("probe")?);
+        let moved = folder.rename("probe", &folder, "moved");
+        folder.remove(if moved.is_ok() { "moved" } else { "probe" })?;
+        moved
+    };
+    let moved = moved();
     drop(folder);
     let gone = root.remove_folder(&name).map_err(said(&name))?;
     linked.map_err(|e| format!("no link can be made in the worktree: {e}"))?;
+    moved.map_err(|e| format!("no file can be moved into place in the worktree: {e}"))?;
     if gone {
         Ok(())
     } else {
@@ -530,7 +540,6 @@ mod tests {
     use std::process::{Command, Stdio};
 
     #[test]
-    #[ignore = "bug #6127: the preflight does not try the no-replace rename"]
     fn possible_refuses_worktree_whose_filesystem_rejects_noreplace_rename() {
         let dir = std::env::temp_dir().join(format!("ragon-possible-rename-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
