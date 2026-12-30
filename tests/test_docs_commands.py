@@ -294,3 +294,12 @@ def test_accounts_guide_gives_each_account_command_its_real_form() -> None:
     # Signal reads neither command: it sends them to the model as a question.
     assert "In a chat (Signal" not in section
     assert "Signal has neither" in section
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5705: scope the local document index example to Linux")
+def test_extensions_index_example_is_linux_only() -> None:
+    page = (ROOT / "docs" / "extend" / "overview.md").read_text(encoding="utf-8")
+    recommendation = page.split("## Which one to start with", 1)[1].split("Connect an MCP server", 1)[0]
+    example = next(line for line in page.splitlines() if line.startswith("ragon docs list"))
+    assert "On Linux" in recommendation.split("add a folder of documents", 1)[0]
+    assert "Linux only" in example
