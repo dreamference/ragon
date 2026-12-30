@@ -37,6 +37,7 @@ from dreamference.night_shift import (
     NightShiftScheduler,
     NightShiftSettings,
     NightShiftTaskRun,
+    night_shift_idle_window,
     night_shift_runner,
     night_shift_settings,
 )
@@ -607,8 +608,50 @@ def test_stopping_the_run_stops_the_command_that_is_running(setup, monkeypatch):
 def test_a_command_stops_at_the_earlier_of_its_timeout_and_the_deadline(setup, monkeypatch):
     run = capped(setup, monkeypatch, time.time() - 1)
     assert run._run_capped(["true"], setup["repo"], setup["night"] / "out.log", 600) == "timeout"
-    run.deadline = time.time() + 600
+    run.deadline = time.monotonic() + 600
     assert run._run_capped(["true"], setup["repo"], setup["night"] / "out.log", 0) == "timeout"
+
+
+@pytest.mark.parametrize("cutoff", ["elapsed", "window", "stop"])
+def test_task_elapsed_timeout_survives_wall_clock_step(setup, monkeypatch, cutoff):
+    from dreamference.night_shift import night_shift_task_run
+
+    wall = 1_000.0
+    elapsed = 100.0
+    polls = 0
+    monkeypatch.setattr(
+        night_shift_task_run,
+        "time",
+        SimpleNamespace(
+            time=lambda: wall,
+            monotonic=lambda: elapsed,
+        ),
+    )
+    run = capped(setup, monkeypatch, deadline=wall + 600)
+    run.window_end = wall + 3_600
+
+    class Process:
+        def wait(self, timeout=None):
+            nonlocal wall, elapsed, polls
+            polls += 1
+            if polls == 1:
+                wall += 660
+                elapsed += 1
+            elif polls == 2:
+                if cutoff == "elapsed":
+                    elapsed += 600
+                elif cutoff == "window":
+                    wall = run.window_end
+                else:
+                    run.stop_event.set()
+            else:
+                return 0
+            raise subprocess.TimeoutExpired("fake wait", timeout)
+
+    monkeypatch.setattr(night_shift_task_run.subprocess, "Popen", lambda *args, **kwargs: Process())
+    assert run._run_capped(["true"], setup["repo"], setup["night"] / "out.log", 600) == "timeout"
+    assert polls == 2
+    assert len(run.stopped) == 1
 
 
 def test_a_command_never_waits_for_a_git_password_and_knows_it_is_the_night_run(setup):
@@ -661,10 +704,10 @@ def _cap_after_pid_is_written(setup, monkeypatch):
 
     def clock():
         if pid_file.exists() and pid_file.stat().st_size:
-            return deadline
-        return deadline if time.monotonic() >= startup_limit else deadline - 1
+            return run.deadline
+        return run.deadline if time.monotonic() >= startup_limit else run.deadline - 1
 
-    monkeypatch.setattr(task_run_module, "time", SimpleNamespace(time=clock))
+    monkeypatch.setattr(task_run_module, "time", SimpleNamespace(monotonic=clock))
     return run, pid_file
 
 
@@ -2116,6 +2159,9 @@ def test_admission_waits_for_the_model_to_be_idle(fake_host, monkeypatch):
     monkeypatch.setattr(
         "dreamference.night_shift.night_shift_runner.time.time", lambda: clock["now"]
     )
+    monkeypatch.setattr(
+        night_shift_idle_window, "time", SimpleNamespace(monotonic=lambda: clock["now"])
+    )
 
     def advance(seconds):
         clock["now"] += seconds
@@ -2134,7 +2180,7 @@ def test_admission_waits_for_the_model_to_be_idle(fake_host, monkeypatch):
 def test_replica_idle_interval_starts_at_first_zero_request_sample(monkeypatch):
     clock = iter((0.0, 30.0, 60.0, 90.0))
     monkeypatch.setattr(
-        "dreamference.night_shift.night_shift_idle_window.time.time", lambda: next(clock)
+        night_shift_idle_window, "time", SimpleNamespace(monotonic=lambda: next(clock))
     )
     window = NightShiftIdleWindow(60)
     idle = {"running": 0.0, "served": 10.0}
@@ -2143,6 +2189,26 @@ def test_replica_idle_interval_starts_at_first_zero_request_sample(monkeypatch):
     assert window.observe(idle) is not None
     assert window.observe(idle) is not None, "only 30 seconds of observed idleness"
     assert window.observe(idle) is None
+
+
+def test_idle_metrics_grace_survives_wall_clock_step(monkeypatch):
+    wall = 1_000.0
+    elapsed = 100.0
+    monkeypatch.setattr(
+        night_shift_idle_window,
+        "time",
+        SimpleNamespace(
+            time=lambda: wall,
+            monotonic=lambda: elapsed,
+        ),
+    )
+    window = NightShiftIdleWindow(60)
+    assert window.observe(None) == 2.0
+    wall += 660
+    elapsed += 1
+    assert window.observe(None) == 4.0
+    elapsed += 120
+    assert window.observe(None) == "the model server's /metrics does not answer"
 
 
 def test_a_window_that_closes_while_waiting_reports_it(fake_host):
@@ -2202,6 +2268,9 @@ def test_a_silent_metrics_endpoint_never_counts_as_idle(fake_host, monkeypatch):
     monkeypatch.setattr(
         "dreamference.night_shift.night_shift_runner.time.time", lambda: clock["now"]
     )
+    monkeypatch.setattr(
+        night_shift_idle_window, "time", SimpleNamespace(monotonic=lambda: clock["now"])
+    )
 
     def advance(seconds):
         clock["now"] += seconds
@@ -2235,6 +2304,9 @@ def test_a_miss_restarts_the_quiet_period(fake_host, monkeypatch):
     clock = {"now": 1000.0}
     monkeypatch.setattr(
         "dreamference.night_shift.night_shift_runner.time.time", lambda: clock["now"]
+    )
+    monkeypatch.setattr(
+        night_shift_idle_window, "time", SimpleNamespace(monotonic=lambda: clock["now"])
     )
 
     def advance(seconds):
@@ -2309,6 +2381,39 @@ def test_window_end_is_the_wall_clock_time_on_a_night_the_clocks_change(start, m
     finally:
         monkeypatch.undo()
         time.tzset()
+
+
+@pytest.fixture
+def eastern_local_time(monkeypatch):
+    if not hasattr(time, "tzset"):
+        pytest.skip("Changing a test process's local zone requires time.tzset")
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        yield
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_window_end_uses_second_occurrence_on_fall_back(eastern_local_time):
+    now = datetime(2026, 11, 1, 6, 10, tzinfo=UTC).astimezone()
+    end = NightShiftRunner.window_end(now, "01:40", None, "01:00-07:00")
+    assert end.astimezone(UTC) == datetime(2026, 11, 1, 6, 40, tzinfo=UTC)
+
+
+def test_next_night_start_uses_tomorrows_utc_offset(eastern_local_time, tmp_path, monkeypatch):
+    from dreamference.night_shift import night_shift_scheduler
+
+    class BeforeFallBack(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 10, 31, 20, 0).astimezone(tz)
+
+    monkeypatch.setattr(night_shift_scheduler, "datetime", BeforeFallBack)
+    assert NightShiftScheduler._next_automation_run(tmp_path, "06:00-07:00") == (
+        "Sun 2026-11-01 11:00:00 UTC"
+    )
 
 
 def test_an_outside_request_or_session_blocks_the_next_start(fake_host):
@@ -4271,7 +4376,7 @@ def test_refine_a_task_cut_off_in_its_study_has_no_session_and_is_studied_again(
     with monkeypatch.context() as clock:
         clock.setattr(
             "dreamference.night_shift.night_shift_task_run.time",
-            SimpleNamespace(time=now),
+            SimpleNamespace(time=now, monotonic=time.monotonic),
         )
         assert run.run() == "interrupted"
     monkeypatch.delenv("FAKE_RAGON_STARTUP_DELAY")
@@ -4300,13 +4405,13 @@ def test_refine_a_task_cut_off_in_its_study_has_no_session_and_is_studied_again(
 def test_refine_gives_the_doing_step_a_fresh_task_timeout_within_the_window(setup, monkeypatch):
     # §5.3 point 3: after the study the doing step gets a full `task_timeout` of its own, but
     # never past the window's end.
-    started = time.time()
+    started = time.monotonic()
     status, _, run = refined_run(setup, monkeypatch, {"refine": True, "task_timeout": "10m"})
     assert status == "done"
-    assert started + 600 <= run.deadline <= time.time() + 600 < run.window_end
+    assert started + 600 <= run.deadline <= time.monotonic() + 600
     status, _, run = refined_run(setup, monkeypatch, {"refine": True}, task_id="20151001-0100-def")
     assert status == "done" and run.settings.task_timeout_s > 3600
-    assert run.deadline == run.window_end
+    assert run.deadline >= started + run.settings.task_timeout_s
 
 
 def test_night_shift_task_run_refine_counts_an_unreadable_refined_file_as_empty(setup, monkeypatch):

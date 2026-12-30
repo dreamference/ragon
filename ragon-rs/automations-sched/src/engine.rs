@@ -89,6 +89,10 @@ pub trait Machine {
     }
     /// Called at the start of every tick: forget the runs that ended.
     fn refresh(&mut self) {}
+    /// The current local time zone, when the machine can identify it.
+    fn local_timezone(&self) -> Option<String> {
+        None
+    }
     /// Runs holding a slot now: of the `night` kind when `night`, else `cron` and `heartbeat`.
     /// It counts every run [`Machine::start`] was asked for and that has not ended.
     fn running(&self, night: bool) -> usize;
@@ -480,8 +484,16 @@ impl Scheduler {
         if !self.booted {
             self.boot(machine, now_ms, &mut report)?;
         }
-        if prev_tick > now_ms + CLOCK_STEP_TOLERANCE_MS {
+        if prev_tick > now_ms {
             self.clock_set_back(prev_tick, now_ms, &mut report)?;
+            prev_tick = now_ms;
+        }
+        if let Some(timezone) = machine.local_timezone()
+            && timezone != self.settings.timezone
+        {
+            // The new zone applies to future occurrences. Keep admitted keys and pending runs.
+            self.settings.timezone = timezone;
+            self.armed.clear();
             prev_tick = now_ms;
         }
         if machine.automations_disabled() {

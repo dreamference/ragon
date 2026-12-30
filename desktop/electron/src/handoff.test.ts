@@ -7,6 +7,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { gitEnv } from "./git";
 import { dismiss, enabled, interrupted, receive, send } from "./handoff";
+import { insights } from "./insights";
 
 // What git is asked, in order: each question is a program to start.
 const runs = vi.hoisted(() => [] as string[][]);
@@ -229,6 +230,36 @@ describe("a handoff the app was closed in", () => {
 });
 
 describe("cross-computer chat handoff", () => {
+  it("counts a received chat on its local import day (bug #5809)", async () => {
+    const { root, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    await send(source.home, source.request, source.id(), subA, file);
+    const initialId = destination.id();
+    const received = new Date("2026-01-02T07:55:00Z");
+    vi.stubEnv("TZ", "Etc/GMT+8");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(received);
+    try {
+      expect(received.getHours()).toBe(23);
+      const id = await receive(destination.home, destination.request, subB, file);
+      const sessions = path.join(destination.home, "sessions");
+      fs.unlinkSync(path.join(sessions, `rollout-2026-01-01T00-00-00-${initialId}.jsonl`));
+      const relative = fs.readdirSync(sessions, { recursive: true, encoding: "utf8" })
+        .find((entry) => entry.endsWith(`-${id}.jsonl`))!;
+      const rollout = path.join(sessions, relative);
+      const finished = new Date(received.getTime() + 10 * 60_000);
+      fs.utimesSync(rollout, finished, finished);
+      const stats = insights(destination.home, finished.getTime());
+      expect(stats.longestSession?.minutes).toBe(10);
+      expect(stats.peakDay?.day).toBe("2026-01-01");
+      expect(path.dirname(relative)).toBe(path.join("2026", "01", "01"));
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("round trips a running chat, its local branch, staged and unstaged diff, and binary changes", async () => {
     const { root, a, b, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA, true);

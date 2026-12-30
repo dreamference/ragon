@@ -22,7 +22,7 @@ class NightShiftIdleWindow:
 
     def observe(self, metrics: dict[str, float] | None) -> str | float | None:
         """Return a refusal or next poll delay, or None once idle."""
-        now = time.time()
+        now = time.monotonic()
         if metrics is None:
             # One lost or slow read (a flaky mDNS name) is not a dead server: back off and
             # retry; only a silence of METRICS_MISS_GRACE_S ends the wait. A miss proves

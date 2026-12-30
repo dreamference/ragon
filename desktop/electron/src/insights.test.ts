@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { insights, lastTotal, readPersonal, startedAt, streaks, writePersonal } from "./insights";
 
@@ -35,6 +35,30 @@ describe("the profile's statistics", () => {
     expect(streaks(["2015-10-10", "2015-10-11"], "2015-10-12")).toEqual({ current: 2, longest: 2 });
     expect(streaks(["2015-10-10"], "2015-10-12")).toEqual({ current: 0, longest: 1 });
     expect(insights(path.join(home, "none")).sessions).toBe(0);
+  });
+
+  it("received_handoff_and_native_rollout_use_correct_local_day (bug #5809)", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-insights-handoff-"));
+    vi.stubEnv("TZ", "Etc/GMT+8");
+    try {
+      session(home, "2026-01-01", "22-00-00", [100], 5);
+      const dir = path.join(home, "sessions", "2026", "01", "02");
+      fs.mkdirSync(dir, { recursive: true });
+      const name = "rollout-2026-01-02T07-55-00-12345678-9abc-4def-8123-456789abcdef.jsonl";
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, token(900) + "\n");
+      const finished = new Date("2026-01-02T08:05:00Z");
+      fs.utimesSync(file, finished, finished);
+      expect(insights(home, finished.getTime())).toMatchObject({
+        sessions: 2,
+        days: 1,
+        peakDay: { day: "2026-01-01", tokens: 1000 },
+        longestSession: { file: name, minutes: 10 },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("read and write the personal AGENTS.md", () => {

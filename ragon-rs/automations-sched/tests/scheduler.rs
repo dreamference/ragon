@@ -18,6 +18,7 @@ const HOUR: i64 = 60 * MIN;
 const HOURLY: &str = "RRULE:FREQ=HOURLY;INTERVAL=1";
 
 struct Fake {
+    timezone: Option<String>,
     running: usize,
     active_automation: Option<&'static str>,
     benchmark: Option<String>,
@@ -51,11 +52,15 @@ impl Fake {
         }
     }
     fn new() -> Self {
-        Self { running: 0, active_automation: None, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), started_automations: Vec::new(), started_projects: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0 }
+        Self { timezone: None, running: 0, active_automation: None, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), started_automations: Vec::new(), started_projects: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0 }
     }
 }
 
 impl Machine for Fake {
+    fn local_timezone(&self) -> Option<String> {
+        self.timezone.clone()
+    }
+
     fn automations_disabled(&self) -> bool {
         self.disabled
     }
@@ -263,6 +268,37 @@ fn the_clock_jumping_back_does_not_fire_twice() {
 }
 
 #[test]
+fn newly_due_run_survives_three_minute_clock_step() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 59 * MIN);
+    rig.tick(T0 + 62 * MIN);
+    assert_eq!(rig.machine.started.len(), 1);
+    rig.machine.running = 0;
+    let back = T0 + 59 * MIN;
+    rig.tick(back);
+    create(
+        &rig.store,
+        "new-watch",
+        AutomationKind::Cron,
+        "RRULE:FREQ=MINUTELY;INTERVAL=2",
+        back,
+        None,
+    );
+    rig.tick(T0 + 61 * MIN);
+    let mut scheduled = rig.store.list_runs(None, None).unwrap()
+        .into_iter()
+        .map(|record| (record.automation_id, record.scheduled_at_ms))
+        .collect::<Vec<_>>();
+    scheduled.sort();
+    assert_eq!(
+        scheduled,
+        vec![("new-watch".into(), T0 + 61 * MIN), ("watch".into(), T0 + HOUR)]
+    );
+    assert_eq!(rig.machine.started.len(), 2);
+    assert_eq!(rig.store.load_scheduler_state().unwrap().last_tick_ms, Some(T0 + 61 * MIN));
+}
+
+#[test]
 fn a_restart_does_not_fire_a_time_already_in_the_history_again() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + 10 * MIN);
@@ -277,6 +313,34 @@ fn a_restart_does_not_fire_a_time_already_in_the_history_again() {
     machine.alive = true;
     again.tick(&mut machine, &rig.control, T0 + HOUR + 30_000).unwrap();
     assert!(machine.started.is_empty());
+}
+
+#[test]
+fn daily_rule_moves_with_machine_timezone_without_restarting() {
+    let mut rig = rig("RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0");
+    let day = 24 * HOUR;
+    rig.tick(T0 + 8 * HOUR);
+    rig.tick(T0 + 9 * HOUR);
+    assert_eq!(rig.machine.started.len(), 1);
+    rig.machine.running = 0;
+    rig.tick(T0 + day + 8 * HOUR);
+    assert_eq!(
+        rig.store.load_scheduler_state().unwrap().next_due_ms["watch"],
+        Some(T0 + day + 9 * HOUR)
+    );
+    rig.machine.timezone = Some("America/New_York".into());
+    rig.tick(T0 + day + 8 * HOUR + MIN);
+    assert_eq!(
+        rig.store.load_scheduler_state().unwrap().next_due_ms["watch"],
+        Some(T0 + day + 14 * HOUR)
+    );
+    rig.tick(T0 + day + 9 * HOUR);
+    assert_eq!(rig.machine.started.len(), 1);
+    rig.tick(T0 + day + 14 * HOUR);
+    assert_eq!(rig.machine.started.len(), 2);
+    let mut times = rig.records().into_iter().map(|run| run.scheduled_at_ms).collect::<Vec<_>>();
+    times.sort_unstable();
+    assert_eq!(times, [T0 + 9 * HOUR, T0 + day + 14 * HOUR]);
 }
 
 #[test]

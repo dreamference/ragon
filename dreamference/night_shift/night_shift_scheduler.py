@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
@@ -194,11 +194,10 @@ class NightShiftScheduler:
             dt = datetime.fromtimestamp(due_ms / 1000.0, tz=UTC)
             return dt.strftime("%a %Y-%m-%d %H:%M:%S UTC")
         start, _ = NightShiftSettings.parse_window(window)
-        now_local = datetime.now().astimezone()
-        wall = now_local.replace(hour=start.hour, minute=start.minute, second=0, microsecond=0)
-        if wall <= now_local:
-            wall += timedelta(days=1)
-        return wall.astimezone(UTC).strftime("%a %Y-%m-%d %H:%M:%S UTC")
+        due = NightShiftSettings.next_local_time(
+            datetime.now().astimezone(), start.hour, start.minute
+        )
+        return due.astimezone(UTC).strftime("%a %Y-%m-%d %H:%M:%S UTC")
 
     @classmethod
     def _remove_legacy_timer_if_present(cls) -> bool:

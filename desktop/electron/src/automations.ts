@@ -1392,12 +1392,16 @@ export const WEB_NEEDED = "Automation runs need ragon web on this machine: start
 
 /** The scheduler ticks at least once a minute (`MAX_SLEEP_MS` in ragon-rs/automations-sched/src/engine.rs). */
 const TICK_IS_FRESH_MS = 120_000;
+// Allow a recent tick from before a small backward clock step until the scheduler writes again.
+const FUTURE_TICK_GRACE_MS = 5 * 60_000;
 
 /** Whether a scheduler of this user ticks over this store now: a tick waits for its runner to be there. */
 function schedulerTicks(codexHome: string, nowMs: number): boolean {
   try {
     const state: unknown = JSON.parse(fs.readFileSync(path.join(codexHome, "ragon-automations", "scheduler.json"), "utf8"));
-    return isObject(state) && typeof state.last_tick_ms === "number" && Math.abs(nowMs - state.last_tick_ms) <= TICK_IS_FRESH_MS;
+    if (!isObject(state) || typeof state.last_tick_ms !== "number") return false;
+    const age = nowMs - state.last_tick_ms;
+    return age >= -FUTURE_TICK_GRACE_MS && age <= TICK_IS_FRESH_MS;
   } catch {
     return false;
   }

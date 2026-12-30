@@ -6,7 +6,7 @@ It is read directly through the same file resolution as every other setting
 """
 
 import re
-from datetime import time
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Final
 
@@ -189,6 +189,21 @@ class NightShiftSettings:
             raise ValueError(f"not a duration: {value!r} (use e.g. 90m, 2h, 45s)")
         amount, unit = float(match.group(1)), match.group(2) or "m"
         return int(amount * {"s": 1, "m": 60, "h": 3600}[unit])
+
+    @staticmethod
+    def next_local_time(now: datetime, hour: int, minute: int) -> datetime:
+        """Resolve the next local wall time using the rules on its own date."""
+        wall = now.astimezone().replace(
+            hour=hour, minute=minute, second=0, microsecond=0, tzinfo=None, fold=0
+        )
+        first = wall.astimezone()
+        if first.timestamp() > now.timestamp():
+            return first
+        second = wall.replace(fold=1).astimezone()
+        # In a spring gap neither offset round-trips to the requested wall time.
+        if second.timestamp() > now.timestamp() and second.replace(tzinfo=None) == wall:
+            return second
+        return (wall + timedelta(days=1)).astimezone()
 
     @classmethod
     def parse_window(cls, window: str) -> tuple[time, time]:

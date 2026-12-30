@@ -197,7 +197,10 @@ class NightShiftTaskRun:
         self._recorded_level: str | None = task.get("airgapped")
         self.settings = settings
         self.ragon_bin = ragon_bin
-        self.deadline = deadline
+        # A caller may have capped the deadline at the window. Keep the two limits separate.
+        self.deadline = time.monotonic() + (
+            settings.task_timeout_s if deadline == window_end else deadline - time.time()
+        )
         self.window_end = window_end
         # The study step's record, when refine mode ran one (`_refine`); kept in the result.
         self.refine_record: dict[str, Any] | None = None
@@ -449,7 +452,7 @@ class NightShiftTaskRun:
             self._git(self.worktree, "reset", "-q", "--hard", "HEAD")
             self._git(self.worktree, "clean", "-fdq")
         if self.window_end is not None:
-            self.deadline = min(self.window_end, time.time() + self.settings.task_timeout_s)
+            self.deadline = time.monotonic() + self.settings.task_timeout_s
         return refined
 
     def _exec(
@@ -595,7 +598,7 @@ class NightShiftTaskRun:
         else:
             result["sandbox"] = "off ([night] test_sandbox = false)"
         if code == TIMED_OUT:
-            window_over = time.time() >= self.deadline or self.stop_event.is_set()
+            window_over = self.window_closed() or time.monotonic() >= self.deadline
             result["timed_out"] = "window" if window_over else "test_timeout"
             result["exit_code"] = None
         else:
@@ -749,7 +752,7 @@ class NightShiftTaskRun:
                 for args in (commit, pack)
             ]
             # The commit has its own budget, past the task's deadline: the work is done by then.
-            self.deadline = max(self.deadline, time.time() + COMMIT_TIMEOUT_S)
+            self.deadline = max(self.deadline, time.monotonic() + COMMIT_TIMEOUT_S)
             append = False
             for command, extra_env in steps:
                 code = self._run_capped(
@@ -997,7 +1000,7 @@ class NightShiftTaskRun:
         if prompt:
             env[PROMPT_ENV] = prompt
         env.update(extra_env or {})
-        limit = self.deadline if timeout is None else min(self.deadline, time.time() + timeout)
+        limit = self.deadline if timeout is None else min(self.deadline, time.monotonic() + timeout)
         with Path(output).open("ab" if append else "wb") as sink:
             inherited: tuple[int, ...] = ()
             try:
@@ -1023,7 +1026,7 @@ class NightShiftTaskRun:
                     try:
                         return process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
-                        if time.time() >= limit or self.stop_event.is_set():
+                        if self.window_closed() or time.monotonic() >= limit:
                             self._terminate(process, unit)
                             return "timeout"
             finally:

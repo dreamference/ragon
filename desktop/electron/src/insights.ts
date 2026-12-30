@@ -18,6 +18,8 @@ export interface Insights {
 }
 
 const TAIL = 128 * 1024;
+// The old handoff receiver wrote UTC and allocated a v4 ID. The native recorder uses v7.
+const LEGACY_HANDOFF_NAME = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.jsonl$/i;
 const MAX_FILES = 5000;
 
 /**
@@ -46,6 +48,7 @@ export function startedAt(name: string): number | null {
   const match = name.match(/rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})/);
   if (!match) return null;
   const [, y, mo, d, h, mi, s] = match.map(Number);
+  if (LEGACY_HANDOFF_NAME.test(name)) return Date.UTC(y, mo - 1, d, h, mi, s);
   return new Date(y, mo - 1, d, h, mi, s).getTime();
 }
 
