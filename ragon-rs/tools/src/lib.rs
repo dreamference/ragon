@@ -231,6 +231,31 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5850: the qualified fallback can also be taken"]
+    fn flatten_uses_unique_names_when_the_fallback_is_taken() {
+        let request = vec![
+            json!({"type": "namespace", "name": "mcp__collision_first", "tools": [
+                {"type": "function", "name": "collision_lookup"},
+                {"type": "function", "name": "mcp__collision_second__collision_lookup"},
+            ]}),
+            json!({"type": "namespace", "name": "mcp__collision_second", "tools": [
+                {"type": "function", "name": "collision_lookup"},
+            ]}),
+        ];
+        let flat = flatten(request.clone());
+        let shown = flat.iter().map(|tool| tool["name"].as_str().unwrap()).collect::<Vec<_>>();
+        assert_eq!(shown.iter().copied().collect::<HashSet<_>>().len(), shown.len());
+        assert_eq!(flatten(request), flat);
+        for (alias, (server, tool)) in shown.into_iter().zip([
+            ("mcp__collision_first", "collision_lookup"),
+            ("mcp__collision_first", "mcp__collision_second__collision_lookup"),
+            ("mcp__collision_second", "collision_lookup"),
+        ]) {
+            assert_eq!(resolve(None, alias.to_owned()), (Some(server.to_owned()), tool.to_owned()));
+        }
+    }
+
+    #[test]
     fn an_mcp_namespace_becomes_function_tools_and_the_rest_is_untouched() {
         let flat = flatten(request());
         let names: Vec<&str> = flat.iter().map(|tool| tool["name"].as_str().unwrap_or("-")).collect();
