@@ -1,5 +1,6 @@
 //! A bearer can be used at a gate only after the gate proves the authority bound to it.
 
+use super::strings::{self, Key};
 use super::{Info, pin, store};
 use anyhow::{Context, bail};
 use reqwest::{Client, Method, RequestBuilder};
@@ -182,6 +183,11 @@ pub struct Proven {
 static SESSION: Mutex<Option<(PathBuf, Proven)>> = Mutex::new(None);
 
 pub(super) fn set_session(home: &Path, peer: Option<Proven>) {
+    store::confirm_session(home, peer.clone().map(|peer| {
+        let home = home.to_owned();
+        let save = move |stored: Option<&store::Primary>, entry: &serde_json::Value| peer.first_sign_in(&home, stored, entry);
+        Arc::new(save) as store::FirstSignIn
+    }));
     *SESSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = peer.map(|peer| (home.to_owned(), peer));
 }
 
@@ -242,6 +248,27 @@ impl Proven {
         *self.binding.write().unwrap_or_else(std::sync::PoisonError::into_inner) = saved;
         Ok(())
     }
+    /// Save a sign-in that Codex completed while none was here. `stored` is the record now: one of another
+    /// primary, account or key came after this process started, and stays.
+    fn first_sign_in(&self, home: &Path, stored: Option<&store::Primary>, entry: &serde_json::Value) -> std::io::Result<()> {
+        let refused = |text: String| std::io::Error::new(std::io::ErrorKind::PermissionDenied, text);
+        if environment_key().map_err(|error| refused(format!("{error:#}")))?.is_some() {
+            return Err(refused(strings::t(Key::EnvironmentKeySet).to_owned()));
+        }
+        if entry["OPENAI_API_KEY"].as_str().is_some_and(|key| !super::commands::is_ragon_key(key)) {
+            return Err(refused(super::commands::NOT_A_KEY.to_owned()));
+        }
+        if let Some(bound) = stored {
+            if bound.kind.is_some() && !store::read_bound(home, bound)?.is_some_and(|former| store::same_identity(&former, entry)) {
+                return Err(refused(strings::fmt(Key::OtherAccount, &[&bound.primary_name])));
+            }
+            if !self.peer.matches(bound) {
+                return Err(refused(strings::fmt(Key::PrimaryConfirmed, &[&bound.primary_name, &short_fingerprint(&bound.authority_sha256)])));
+            }
+        }
+        self.install(home, stored, entry, false).map_err(|error| refused(format!("{error:#}")))
+    }
+
     /// Save what this primary just granted; `false` when another account is signed in here and the user
     /// did not agree to replace it. A grant that is not saved is ended at the primary again, and so is
     /// the session of an account that it replaces.
