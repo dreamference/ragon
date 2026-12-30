@@ -720,7 +720,9 @@ def test_the_patches_stay_small():
     assert sizes.pop("0086-thread-mcp-status.patch") <= 2_940
     # Raised from 133,294, by what was needed, for growth in 0001 (1,047 bytes, #5854), 0002
     # (1,651 bytes, #5716) and 0029 (221 bytes, #5894); 135,347 after.
-    assert sum(sizes.values()) - sign_in_growth - log_growth < 135_348
+    # Raised from 135,348, by what was needed, for 0034's Mac search fallback (832 bytes, #5597);
+    # 136,179 after.
+    assert sum(sizes.values()) - sign_in_growth - log_growth < 136_180
 
 
 def test_an_airgapped_windows_command_cannot_start_with_loopback_open():
