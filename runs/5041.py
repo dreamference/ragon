@@ -213,6 +213,8 @@ def _upgrade(system, previous, prior_version, reference_ragon, reference_watchdo
         env.update(
             HOME=str(home), RAGON_INSTALL_DIR=str(bin_dir.parent if system == MAC else bin_dir)
         )
+        if os.getenv("RUN_RELEASE_REPO"):
+            env["RAGON_RELEASE_REPO"] = os.environ["RUN_RELEASE_REPO"]
         launcher = bin_dir / reference_ragon.name
         watchdog = bin_dir / reference_watchdog.name
         if system == MAC:

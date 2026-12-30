@@ -80,6 +80,17 @@ fi
     exit 1
 }
 printf '%s\n' "$pin" > "$RUN_EVIDENCE/engine-head.txt"
+"$python" -m pytest -q -p no:cacheprovider --basetemp "$fixture/pytest" \
+    tests/test_as_team.py \
+    tests/test_docs_commands_executed.py \
+    tests/test_conftest_guards.py \
+    tests/test_ci_path_selection.py \
+    tests/test_release_check_suites.py \
+    tests/test_required_ci_jobs.py \
+    tests/test_router_proof.py \
+    tests/test_sidecar_conformance_allowance.py \
+    tests/test_firefox_extension_idle.py::test_only_a_snap_launcher_that_cannot_start_skips \
+    > "$RUN_EVIDENCE/fixtures.log" 2>&1
 cmake -S "$RUN_ENGINE_SOURCE" -B "$fixture/engine" -G Ninja -DRAGON_SERVE_MINI_HTTP=ON \
     > "$RUN_EVIDENCE/engine-configure.log" 2>&1
 grep -Eq '^nlohmann_json_DIR:[^=]+=.+$' "$fixture/engine/CMakeCache.txt"
