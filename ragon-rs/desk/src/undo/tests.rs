@@ -60,6 +60,31 @@ impl Fixture {
     }
 }
 
+#[test]
+#[ignore = "bug #5613"]
+fn snapshot_recovers_after_interrupted_index_write() {
+    let fixture = Fixture::new();
+    let document = fixture.folder.join("document.txt");
+    fs::write(&document, b"before").unwrap();
+    let store = fixture.store();
+    let before = store.snapshot(None).unwrap().snapshot;
+    let interrupted = store.store_dir().join("index.lock");
+    fs::write(&interrupted, b"partial index").unwrap();
+    drop(store);
+
+    let store = fixture.store();
+    fs::write(&document, b"after").unwrap();
+    let after = store.snapshot(None).expect("an interrupted Git index must not block a new snapshot").snapshot;
+
+    assert_eq!(
+        store.list().unwrap().iter().map(|record| record.id).collect::<Vec<_>>(),
+        [before.id, after.id],
+    );
+    assert_eq!(fs::read(&interrupted).unwrap(), b"partial index");
+    store.undo(UndoTarget::Change(before.id)).unwrap();
+    assert_eq!(fs::read(&document).unwrap(), b"before");
+}
+
 /// A link to a directory: a symbolic link, or on Windows a junction, which every user may make.
 pub(super) fn link_dir(target: &Path, link: &Path) {
     #[cfg(unix)]
