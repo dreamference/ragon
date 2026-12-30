@@ -45,7 +45,7 @@ Ragon assumes that you trust your local network.
 
 ## The agent's sandbox
 
-Use `/permissions` to choose what the agent can do. **Read Only** limits writes. Network access has its own setting and can be on in Read Only mode. **Workspace** lets the agent write within its allowed workspace. **Full Access** runs commands outside the sandbox.
+Use `/permissions` to choose a mode. The [terminal permissions guide](../terminal/permissions.md) lists the choices for each platform and explains how to start with `ragon -s read-only`. **Read Only** limits writes. Network access has its own setting and can be on in Read Only mode. **Workspace** lets the agent write within its allowed workspace. **Full Access** runs commands outside the sandbox.
 
 The sandbox can reach some services already available to your local account while air gap is off. For example, access to the Docker socket can give a command control of the host.
 
