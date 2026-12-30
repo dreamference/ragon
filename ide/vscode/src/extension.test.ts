@@ -912,12 +912,14 @@ test("with a workspace folder open the context socket starts and is disposed wit
 
 describe("native IDE diffs and undo", () => {
   /** `windows`: a workspace that is no folder of this machine, and the system that has it. */
-  function withSurface(setting: string | null, platform?: NodeJS.Platform, windows?: { root: string; system: DiffSystem }, requirements?: string) {
+  function withSurface(setting: string | null, platform?: NodeJS.Platform, windows?: { root: string; system: DiffSystem }, requirements?: string, alias = false) {
     const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-native-diff-")));
     const folder = path.join(temp, "workspace");
-    const root = windows?.root ?? folder;
+    const aliasParent = path.join(temp, "alias");
+    const root = windows?.root ?? (alias ? path.join(aliasParent, "workspace") : folder);
     const home = path.join(temp, "config");
     fs.mkdirSync(folder);
+    if (alias) fs.symlinkSync(temp, aliasParent, "junction");
     // Its own repository root: a turn's diff names files from the nearest `.git` above (diff.ts), and a
     // host may have a stray one in the temporary folder (#3716).
     fs.writeFileSync(path.join(folder, ".git"), "");
@@ -2743,6 +2745,32 @@ describe("native IDE diffs and undo", () => {
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(registered.warnings.at(-1)).toContain(`file.txt (${STRINGS.nativeUndoLineEndings})`);
       expect(editor.document.isDirty).toBe(false);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  // bug #5631: the session drops turns when the workspace root uses a directory alias.
+  test("workspace_alias_keeps_native_diff_and_undo", async () => {
+    const fixture = withSurface(enabled, undefined, undefined, undefined, true);
+    try {
+      const file = path.join(fixture.root, "file.txt");
+      fs.writeFileSync(file, "before\n");
+      fixture.start();
+      fixture.item([update(file)], false);
+      await registered.commands.get(OPEN_DIFF_COMMAND)!();
+      const opened = registered.executions.find(({ id }) => id === "vscode.diff");
+      expect(opened).toBeDefined();
+      const [left, right] = opened!.args as Uri[];
+      expect(registered.providers.get(BEFORE_SCHEME)?.provideTextDocumentContent(left)).toBe("before\n");
+      expect(registered.providers.get(PROPOSED_SCHEME)?.provideTextDocumentContent(right)).toBe("after\n");
+
+      fs.writeFileSync(file, "after\n");
+      const editor = fixture.open("file.txt", "after\n");
+      fixture.item([update(file)], true);
+      fixture.finish();
+      await registered.commands.get(UNDO_TURN_COMMAND)!();
+      expect(editor.document.getText()).toBe("before\n");
     } finally {
       fixture.dispose();
     }

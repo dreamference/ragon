@@ -143,6 +143,8 @@ data class UndoStep(
     val displayPath: String,
     val currentPath: String,
     val beforePath: String,
+    val currentDiskPath: String,
+    val beforeDiskPath: String,
     /** The text to restore; null deletes the file. */
     val before: String?,
     /** The text now; null when the file does not exist. */
@@ -996,7 +998,7 @@ class ApprovalCoordinator(
         val fallback = ArrayList<Pair<String, String>>()
         for (c in record.changes) {
             val file = places[c.path] ?: return null
-            val disk = try { fs.readText(file.fsPath) } catch (_: java.io.IOException) {
+            val disk = try { fs.readText(file.diskPath) } catch (_: java.io.IOException) {
                 fallback.add(file.displayPath to c.diff)
                 continue
             }
@@ -1038,7 +1040,8 @@ class ApprovalCoordinator(
         val steps = ArrayList<UndoStep>()
         val skipped = ArrayList<UndoSkipped>()
         val texts = HashMap<String, String?>()
-        fun read(path: String): String? = if (texts.containsKey(path)) texts[path] else fs.readText(path)
+        fun read(file: ResolvedFile): String? =
+            if (texts.containsKey(file.diskPath)) texts[file.diskPath] else fs.readText(file.diskPath)
         for (r in records) {
             for (c in r.changes.reversed()) {
                 val move = UnifiedDiff.moveTargetOf(c.kind)
@@ -1050,10 +1053,10 @@ class ApprovalCoordinator(
                     skipped.add(UndoSkipped(origin.displayPath, Messages.text("undoSymbolicLink"))); continue
                 }
                 val now = try {
-                    if (move != null && origin.fsPath != current.fsPath && read(origin.fsPath) != null) {
+                    if (move != null && origin.fsPath != current.fsPath && read(origin) != null) {
                         skipped.add(UndoSkipped(origin.displayPath, Messages.text("undoNameTaken"))); continue
                     }
-                    read(current.fsPath)
+                    read(current)
                 } catch (_: java.io.IOException) {
                     skipped.add(UndoSkipped(origin.displayPath, Messages.text("undoUnreadable"))); continue
                 }
@@ -1061,9 +1064,9 @@ class ApprovalCoordinator(
                     is PatchOutcome.Failed -> skipped.add(UndoSkipped(origin.displayPath, out.reason))
                     is PatchOutcome.Ok -> {
                         val before: String? = if (c.kind == PatchKind.Add) null else out.content
-                        steps.add(UndoStep(origin.displayPath, current.fsPath, origin.fsPath, before, now))
-                        texts[current.fsPath] = before
-                        if (move != null) { texts[origin.fsPath] = before; texts[current.fsPath] = null }
+                        steps.add(UndoStep(origin.displayPath, current.fsPath, origin.fsPath, current.diskPath, origin.diskPath, before, now))
+                        texts[current.diskPath] = before
+                        if (move != null) { texts[origin.diskPath] = before; texts[current.diskPath] = null }
                     }
                 }
             }

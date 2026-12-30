@@ -64,9 +64,10 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
             for (s in steps) {
                 try {
                     val root = project.basePath ?: error(M.text("undoOutsideProject"))
-                    for (path in listOf(s.currentPath, s.beforePath)) {
+                    for ((path, diskPath) in listOf(s.currentPath to s.currentDiskPath, s.beforePath to s.beforeDiskPath)) {
                         val resolved = ai.dreamference.ragon.ide.WorkspaceFiles.resolve(path, listOf(root)) ?: error(M.text("undoOutsideProject"))
                         if (ai.dreamference.ragon.ide.WorkspaceFiles.hasSymlinkSegment(root, resolved.fsPath)) error(M.text("undoSymbolicLink"))
+                        if (resolved.diskPath != diskPath) error(M.text("undoChanged"))
                     }
                     val refusal = preflight(lfs, s)
                     if (refusal != null) { outcomes.add(UndoOutcome(s.displayPath, false, refusal)); continue }

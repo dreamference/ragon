@@ -65,8 +65,15 @@ object NioFileSystemReader : FileSystemReader {
     override fun isSymlink(path: String): Boolean = try { Files.isSymbolicLink(Paths.get(path)) } catch (_: Exception) { false }
 }
 
-/** `realPath`: where the file is on the disk once every link on the way to it is followed; it may not exist yet. */
-data class ResolvedFile(val fsPath: String, val displayPath: String, val rootPath: String, val realPath: String)
+data class ResolvedFile(
+    val fsPath: String,
+    val displayPath: String,
+    val rootPath: String,
+    /** Where the file would be with every link followed, even if the file does not exist yet. */
+    val realPath: String,
+    /** The checked disk reader starts at the real project root and does not follow descendant links. */
+    val diskPath: String,
+)
 
 /** A path from the server, resolved inside the project's folders or refused (the port of `resolveWorkspaceFile`). */
 object WorkspaceFiles {
@@ -147,6 +154,9 @@ object WorkspaceFiles {
             }
             ancestor = ancestor.parent
         }
-        return ResolvedFile(candidate.toString(), lexicalRel.replace(File.separatorChar, '/'), root.toString(), target.toString())
+        return ResolvedFile(
+            candidate.toString(), lexicalRel.replace(File.separatorChar, '/'), root.toString(), target.toString(),
+            realRoot.resolve(lexicalRel).toString(),
+        )
     }
 }

@@ -142,16 +142,32 @@ function relativeInside(on: DiffSystem, root: string, file: string): string | nu
   return relative;
 }
 
-function resolveFile(on: DiffSystem, root: string, cwd: string, raw: string): string | null {
+function canonicalRoot(on: DiffSystem, dir: string): string | null {
+  try {
+    return diffPathKey(on.realpath(dir));
+  } catch {
+    return null;
+  }
+}
+
+/** Translate only the selected root's spelling; descendants still pass the ordinary path checks. */
+function diskPath(on: DiffSystem, root: string, editorRoot: string, file: string): string {
+  const name = diffPathKey(file);
+  if (root === editorRoot) return name;
+  const relative = relativeInside(on, editorRoot, name);
+  return relative === null ? name : on.path.join(root, relative);
+}
+
+function resolveFile(on: DiffSystem, root: string, turn: Turn, raw: string): string | null {
   if (!raw || /[\x00-\x1f]/.test(raw)) return null;
   // Reject traversal and editor/Windows aliases before path.resolve can erase them.
   const parts = raw.split(/[\\/]/);
   if (parts.some((part) => part === ".." || /^\.git[. ]*$/i.test(part))) return null;
   // Its diffs take neither a share nor a step in place, which an approval may.
   if (on.windows && (raw.startsWith("\\\\") || parts.includes("."))) return null;
-  const named = fileNamed(raw, cwd, on.windows);
+  const named = fileNamed(raw, turn.cwd, on.windows);
   if (named === null) return null;
-  const file = diffPathKey(named);
+  const file = diskPath(on, root, turn.editorRoot, named);
   return relativeInside(on, root, file) && !file.split(on.path.sep).some((part) => /^\.git[. ]*$/i.test(part)) ? file : null;
 }
 
@@ -184,6 +200,7 @@ interface ChangeItem {
 interface Turn {
   id: string;
   cwd: string;
+  editorRoot: string;
   items: Map<string, ChangeItem>;
   invalid: boolean;
   /** The folder the turn's own diff names its files from. */
@@ -328,8 +345,8 @@ function captureCompleted(on: DiffSystem, root: string, turn: Turn, strings: Str
   let order = 0;
   for (const { changes, done } of turn.items.values()) {
     for (const change of changes) {
-      const source = resolveFile(on, root, turn.cwd, change.path);
-      const target = resolveFile(on, root, turn.cwd, moveTargetOf(change.kind) ?? change.path);
+      const source = resolveFile(on, root, turn, change.path);
+      const target = resolveFile(on, root, turn, moveTargetOf(change.kind) ?? change.path);
       if (!done || !source || !target) {
         skipped.push({
           path: change.path,
@@ -386,6 +403,8 @@ interface View {
 export class DiffSession {
   private readonly turns = new Map<string, Turn>();
   private completed: Completed | null = null;
+  private readonly root: string;
+  private readonly editorRoot: string;
   private readonly rootIdentity: string | null;
   private sessionGeneration = 0;
   private undoing = false;
@@ -393,13 +412,16 @@ export class DiffSession {
   approvals: ApprovalSession | null = null;
 
   constructor(
-    private readonly root: string,
+    editorRoot: string,
     private readonly isEditorRoot: () => boolean,
     private readonly placeOf: (thread: string) => string | null,
     private readonly documents: DiffDocuments,
     private readonly on: DiffSystem,
   ) {
-    this.rootIdentity = directoryIdentity(on, root);
+    this.editorRoot = diffPathKey(editorRoot);
+    const root = canonicalRoot(on, editorRoot);
+    this.root = root ?? this.editorRoot;
+    this.rootIdentity = root === null ? null : directoryIdentity(on, root);
   }
 
   get generation(): number {
@@ -407,7 +429,8 @@ export class DiffSession {
   }
 
   private activeRoot(): boolean {
-    return this.rootIdentity !== null && this.isEditorRoot() && directoryIdentity(this.on, this.root) === this.rootIdentity;
+    return this.rootIdentity !== null && this.isEditorRoot() &&
+      canonicalRoot(this.on, this.editorRoot) === this.root && directoryIdentity(this.on, this.root) === this.rootIdentity;
   }
 
   receive(payload: unknown): void {
@@ -420,11 +443,13 @@ export class DiffSession {
     if (typeof id !== "string") return;
     const key = JSON.stringify([thread, id]);
     if (frame.method === "turn/started") {
-      const cwd = fileNamed(this.placeOf(thread) ?? "", null, this.on.windows);
-      if (cwd === null || relativeInside(this.on, this.root, cwd) === null) return;
+      const named = fileNamed(this.placeOf(thread) ?? "", null, this.on.windows);
+      if (named === null) return;
+      const cwd = diskPath(this.on, this.root, this.editorRoot, named);
+      if (relativeInside(this.on, this.root, cwd) === null) return;
       if (this.turns.size >= MAX_TURNS) return;
       this.turns.set(key, {
-        id, cwd, items: new Map(), invalid: false, diffRoot: diffRootOf(this.on, diffPathKey(cwd)), diff: "", absent: new Set(), unread: new Set(),
+        id, cwd, editorRoot: this.editorRoot, items: new Map(), invalid: false, diffRoot: diffRootOf(this.on, cwd), diff: "", absent: new Set(), unread: new Set(),
       });
       return;
     }
@@ -479,7 +504,7 @@ export class DiffSession {
     for (const change of changes) {
       const move = moveTargetOf(change.kind);
       if (change.kind.type !== "add" && move === null) continue;
-      const file = resolveFile(this.on, this.root, turn.cwd, move ?? change.path);
+      const file = resolveFile(this.on, this.root, turn, move ?? change.path);
       if (file && isAbsent(this.on, file)) turn.absent.add(file);
     }
   }
@@ -497,8 +522,8 @@ export class DiffSession {
       for (const [id, item] of turn.items) {
         if (item.done) continue;
         for (const change of item.changes) {
-          const file = resolveFile(this.on, this.root, turn.cwd, change.path);
-          const target = resolveFile(this.on, this.root, turn.cwd, moveTargetOf(change.kind) ?? change.path);
+          const file = resolveFile(this.on, this.root, turn, change.path);
+          const target = resolveFile(this.on, this.root, turn, moveTargetOf(change.kind) ?? change.path);
           if (!file || !target || (target !== file && snapshot(this.on, this.root, target) !== null)) continue;
           const state = snapshot(this.on, this.root, file);
           if (state === undefined || (change.kind.type === "add" && state !== null)) continue;
@@ -561,11 +586,20 @@ export class DiffSession {
     }
   }
 
+  private editorUri(file: string): vscode.Uri {
+    return vscode.Uri.file(this.editorRoot === this.root ? file :
+      this.on.path.join(this.editorRoot, this.on.path.relative(this.root, file)));
+  }
+
+  private isFile(doc: vscode.TextDocument, file: string): boolean {
+    return doc.uri.scheme === "file" && diskPath(this.on, this.root, this.editorRoot, doc.uri.fsPath) === file;
+  }
+
   private undoBlock(turn: Completed, file: string, after: FileState, doc?: vscode.TextDocument): string | null {
     if (this.completed !== turn || this.turns.size || !this.activeRoot()) return this.documents.strings.nativeUndoInterrupted;
     if (!this.matches(file, after)) return this.documents.strings.nativeUndoChanged;
     if (!doc) return null;
-    if (doc.uri.scheme !== "file" || diffPathKey(doc.uri.fsPath) !== diffPathKey(file) || doc.isClosed) {
+    if (!this.isFile(doc, file) || doc.isClosed) {
       return this.documents.strings.nativeUndoEditor;
     }
     if (doc.isDirty) return this.documents.strings.nativeUndoDirty;
@@ -576,17 +610,22 @@ export class DiffSession {
   }
 
   private autoSaveBlock(file: string): string | null {
-    const autoSave = vscode.workspace.getConfiguration("files", vscode.Uri.file(file)).get("autoSave");
+    const autoSave = vscode.workspace.getConfiguration("files", this.editorUri(file)).get("autoSave");
     return autoSave === "off" ? null : this.documents.strings.nativeUndoAutoSave;
   }
 
   /** Why a file of the turn cannot be undone now. */
   private fileBlock(turn: Completed, { path: file, before, after, moved }: ReverseFile): string | null {
-    const open = vscode.workspace.textDocuments.find((doc) =>
-      doc.uri.scheme === "file" && !doc.isClosed && diffPathKey(doc.uri.fsPath) === diffPathKey(file));
+    const blocked = this.undoBlock(turn, file, after);
+    if (blocked) return blocked;
+    for (const doc of vscode.workspace.textDocuments) {
+      if (!doc.isClosed && this.isFile(doc, file)) {
+        const reason = this.undoBlock(turn, file, after, doc);
+        if (reason) return reason;
+      }
+    }
     const edited = moved ? moved.after : after;
-    return this.undoBlock(turn, file, after, open) ??
-      (edited && before !== null && edited.text !== before ? this.autoSaveBlock(file) : null);
+    return (edited && before !== null && edited.text !== before ? this.autoSaveBlock(file) : null);
   }
 
   /** Creates, deletes or moves one file through the editor, whose own undo can take it back. */
@@ -632,14 +671,14 @@ export class DiffSession {
 
   private async editFile(turn: Completed, file: string, before: string, after: Snapshot): Promise<boolean | string> {
     const block = (doc?: vscode.TextDocument) =>
-      this.undoBlock(turn, file, after, doc) ?? this.autoSaveBlock(file);
-    let editor = vscode.window.visibleTextEditors.find(({ document }) =>
-      document.uri.scheme === "file" && diffPathKey(document.uri.fsPath) === diffPathKey(file));
+      this.fileBlock(turn, { path: file, before, after }) ??
+      (doc ? this.undoBlock(turn, file, after, doc) : null);
+    let editor = vscode.window.visibleTextEditors.find(({ document }) => this.isFile(document, file));
     let blocked = block(editor?.document);
     if (blocked) return blocked;
     if (!editor) {
       try {
-        const document = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+        const document = await vscode.workspace.openTextDocument(this.editorUri(file));
         blocked = block(document);
         if (blocked) return blocked;
         editor = await vscode.window.showTextDocument(document, { preserveFocus: true, preview: false });
