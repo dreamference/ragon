@@ -8,13 +8,15 @@
 // Remove; a project's folders are Ragon's and never edited here.
 // Saved through `project/create` (its one root is the folder Ragon made) or `project/update`.
 
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useContext, useEffect, useRef, useState, type DragEvent } from "react";
 
 import { OTHER_ACCOUNT } from "./account";
 import * as bridge from "./bridge";
 import { Icon } from "./icons";
 import { FILE_LIMIT_MB, MAX_FILES, dropEntries, itemsFromEntries, itemsFromFiles, type ContextItem } from "./projectDrop";
-import { projectText as t } from "./projectText";
+import { adminLocale } from "./i18n";
+import { DesktopLanguage } from "./i18n/desktop";
+import { projectTextFor } from "./projectText";
 import { INSTRUCTIONS_KEY, instructionsOf, primaryFolder, withMetadata, type KnowledgeFile } from "./projects";
 import type { Project } from "./protocol/v2/Project";
 import { RpcError, type RpcClient } from "./rpc";
@@ -92,6 +94,7 @@ export function ProjectDialog(props: {
   account: { read: () => Promise<string | null>; last: () => string | null };
 }) {
   const { client, project, notice } = props;
+  const t = projectTextFor(useContext(DesktopLanguage) ?? adminLocale());
   const [name, setName] = useState(project?.name ?? "");
   const [instructions, setInstructions] = useState(project ? instructionsOf(project) : "");
   const [items, setItems] = useState<ContextItem[]>([]);
