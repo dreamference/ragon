@@ -356,7 +356,6 @@ def test_request_closing_lines_have_their_own_budget_and_a_summary():
     assert any("requests summary count=100 errors=0 p50_ms=40 p95_ms=40" in ln for ln in sink.lines)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5815: incomplete log summaries")
 @pytest.mark.parametrize("event", ["completion", "rate", "queue"])
 def test_failed_completion_summary_and_drop_reason_fields(event, monkeypatch):
     writer, sink = _writer("info")

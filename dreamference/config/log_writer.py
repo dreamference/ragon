@@ -159,7 +159,8 @@ class LogWriter:
             (float(f.value) for f in fields if f.key == "ms" and isinstance(f.value, int | float)),
             None,
         )
-        if self.sampler.admit(level, LogLineFormatter.message(message), ms):
+        failed = any(f.key == "finish" and f.type == "enum" and f.value == "error" for f in fields)
+        if self.sampler.admit(level, LogLineFormatter.message(message), ms, failed=failed):
             self._write(epoch, level, message, fields)
 
     def _notes(self, epoch: float, second: int) -> None:
@@ -168,6 +169,8 @@ class LogWriter:
             if site:
                 fields.append(LogField("site", "site", site))
             fields.extend(LogField("count", key, value) for key, value in numbers.items())
+            if message == "log lines dropped":
+                fields.extend(LogField.enum(("rate",), reason="rate"))
             self._write(epoch, level, message, tuple(fields))
 
     def _write(self, epoch: float, level: int, message: str, fields: tuple[LogField, ...]) -> None:
@@ -177,14 +180,14 @@ class LogWriter:
         if epoch < self.retry_at:
             self.io_drops += 1
             return
-        for kind, count, extra in (
-            ("queue", self._take("queue_drops"), ()),
-            ("io", self._take("io_drops"), ("io",)),
+        for kind, count, reason in (
+            ("queue", self._take("queue_drops"), "queue_full"),
+            ("io", self._take("io_drops"), "io"),
         ):
             if count:
                 notice = (
                     LogField("count", "count", count),
-                    *(LogField("enum", "reason", e, ("io",)) for e in extra),
+                    *LogField.enum(("queue_full", "io"), reason=reason),
                 )
                 if not self._put(sink, epoch, 1, "log lines dropped", notice):
                     setattr(self, f"{kind}_drops", getattr(self, f"{kind}_drops") + count)
