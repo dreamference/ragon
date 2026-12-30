@@ -38,7 +38,8 @@ OTHER_FILE = {
         "claude_api",
         "claude_takeover",
     ),
-    *("message_log", "messenger_groups", "node_health", "node_pairing_v2", "node_uninstall"),
+    *("message_log", "messenger_groups", "messenger_views", "node_health"),
+    *("node_pairing_v2", "node_uninstall"),
     *("openai_api_gaps", "primary_watchdog", "public_web", "update_rollback"),
 }
 # Codex's own names, which it does not warn about.
