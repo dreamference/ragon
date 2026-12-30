@@ -271,3 +271,24 @@ fn the_way_back_needs_its_own_yes_and_keeps_what_it_could_not_restore() {
     assert_eq!(mac.record().as_deref(), Some("sleep 10\n"));
     assert!(person.said.contains("pmset: not permitted. It was 10 before Ragon"), "{}", person.said);
 }
+
+#[test]
+#[ignore = "bug #6293: an unreadable Mac restore record hides the sudo instruction"]
+fn restore_without_rights_says_sudo() {
+    let mut node = MacNode {
+        run: |_: &str, _: &[String]| panic!("no command is needed to diagnose the unreadable record"),
+        folder: Err("the node's folder cannot be opened: Permission denied".into()),
+        writer: 0,
+        no_rights: Some("this needs administrator rights: `sudo ragon server setup`".into()),
+        command: "`sudo ragon server setup`".into(),
+    };
+    let mut unprivileged = person(None);
+    assert_eq!(restore(&Form::Plan(None), &mut node, &mut unprivileged), 4, "{}", unprivileged.said);
+    assert!(unprivileged.said.contains("sudo ragon server setup") && unprivileged.said.contains("--restore"), "{}", unprivileged.said);
+    assert_eq!(unprivileged.asked, 0);
+
+    node.no_rights = None;
+    let mut elevated = person(None);
+    assert_eq!(restore(&Form::Plan(None), &mut node, &mut elevated), 1, "{}", elevated.said);
+    assert!(elevated.said.contains("Permission denied"), "{}", elevated.said);
+}
