@@ -2743,6 +2743,29 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn readiness_is_sent_to_the_notify_socket() {
+        const CHILD: &str = "RAGON_WEB_NOTIFY_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            super::notify_systemd_ready().unwrap();
+            return;
+        }
+        let dir = scratch("web-notify");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("n");
+        let socket = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
+        socket.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["cli::tests::readiness_is_sent_to_the_notify_socket", "--exact"])
+            .env(CHILD, "1").env("RAGON_WEB_SYSTEMD_READY", "1").env("NOTIFY_SOCKET", &path)
+            .status().unwrap();
+        assert!(status.success());
+        let mut buf = [0u8; 32];
+        let n = socket.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"READY=1");
+    }
+
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn linux_web_start_fails_when_service_never_becomes_ready() {
         use std::os::unix::fs::PermissionsExt;
