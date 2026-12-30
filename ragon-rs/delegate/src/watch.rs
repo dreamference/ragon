@@ -1434,9 +1434,9 @@ pub fn parse_and_check_allowlisted_command(raw: &str) -> Result<Vec<String>, Wat
             let mut saw_url = false;
             for arg in &argv[1..] {
                 let allowed_flag = ALLOWED_CURL_FLAGS.contains(&arg.as_str())
-                    || (arg.len() > 1
-                        && !arg.starts_with("--")
-                        && arg[1..].chars().all(|c| ALLOWED_CURL_SHORT.contains(c)));
+                    || arg.strip_prefix('-').is_some_and(|short| {
+                        !short.is_empty() && !short.starts_with('-') && short.chars().all(|c| ALLOWED_CURL_SHORT.contains(c))
+                    });
                 if arg.starts_with('-') && !allowed_flag {
                     return Err(WatchError::NotAllowed(format!(
                         "curl flag {arg:?} is not allowed in watch (only {} and -{ALLOWED_CURL_SHORT})",
@@ -2182,7 +2182,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6118: a multibyte first character panics the curl allowlist"]
     fn curl_allowlist_rejects_multibyte_leading_char_without_panic() {
         for command in [
             "curl \u{2013}s http://127.0.0.1:8000/health",
