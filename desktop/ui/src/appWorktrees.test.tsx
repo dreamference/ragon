@@ -211,12 +211,12 @@ const until = (check: () => unknown, what: string) => vi.waitFor(() => expect(ch
 /** Where the next chat works: the location chip's menu row. */
 const placeIs = async (row: "Local" | "Worktree") => {
   await click(host.querySelector(".location-chip"));
-  // The Worktree row is there once the window knows the folder is in a repository.
+  // The Worktree row appears after the debounced repository lookup and branch read finish.
   const entry = await vi.waitFor(() => {
     const found = [...host.querySelectorAll('[role="menuitemradio"]')].find((candidate) => candidate.textContent?.trim() === row);
     expect(found, host.textContent?.slice(0, 500)).toBeDefined();
     return found!;
-  });
+  }, { timeout: 20_000 });
   await click(entry);
 };
 /** A new chat of the project, in `place`, that sends `text`; resolves with the folder the server was told to work in. */

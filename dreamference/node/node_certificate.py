@@ -35,7 +35,8 @@ from dreamference.node.node_certificate_receiver import (
 )
 from dreamference.node.node_certificate_record import NodeCertificateRecord
 from dreamference.node.node_identity import NodeIdentity
-from dreamference.node.node_pairing import FORCED_COMMAND_REFUSAL_EXIT, NODE_ID, NodePairing
+from dreamference.node.node_pairing import NODE_ID, NodePairing
+from dreamference.node.node_refusal import NodeRefusal
 from dreamference.node.node_settings import PAIRING_ID, NodeSettings
 
 # The name clients find the primary by until the door gives its own (FRONTDOOR R9, #1106).
@@ -227,7 +228,7 @@ class NodeCertificate:
         except FAILURES:
             return False
         # A release that does not know the request has never installed a certificate.
-        return answer.returncode in (0, FORCED_COMMAND_REFUSAL_EXIT)
+        return answer.returncode == 0 or NodeRefusal.answered(answer.returncode, answer.stderr)
 
     @classmethod
     def revoke(cls, node_id: str) -> None:

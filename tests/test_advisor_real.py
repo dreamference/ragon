@@ -35,8 +35,10 @@ from dreamference.advisor import (
     SshLinkKeys,
     SshLinkProbe,
 )
+from dreamference.advisor.pair_refused_error import PairRefusedError
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.config.port_claim import PortClaim
+from dreamference.node.node_serve import REFUSAL
 
 # The engine finds its processes and their sockets in /proc; the Advisor's node is a DGX Spark.
 needs_proc = pytest.mark.skipif(sys.platform != "linux", reason="needs /proc, which only Linux has")
@@ -335,7 +337,12 @@ class FixturePair:
 
 
 def fixture_ssh(
-    monkeypatch: pytest.MonkeyPatch, command: str, stdout: bytes, stderr: bytes = b""
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    stdout: bytes,
+    stderr: bytes = b"",
+    *,
+    exit_code: int = 0,
 ) -> None:
     real_popen = subprocess.Popen
 
@@ -348,7 +355,7 @@ def fixture_ssh(
         script = (
             "import sys, zlib; "
             f"sys.stderr.buffer.write(zlib.decompress({err!r})); "
-            f"sys.stdout.buffer.write(zlib.decompress({out!r}))"
+            f"sys.stdout.buffer.write(zlib.decompress({out!r})); sys.exit({exit_code})"
         )
         return real_popen([sys.executable, "-c", script], *args, **kwargs)
 
@@ -369,6 +376,27 @@ def test_probe_measures_through_the_pair_link(monkeypatch: pytest.MonkeyPatch) -
     reading = probe.measure("peer")
     assert reading.rtt_ms == pytest.approx(1.0)
     assert reading.mbit_s == pytest.approx(0.000128)
+
+
+@pytest.mark.parametrize(
+    ("code", "stderr", "refused"),
+    [
+        pytest.param(1, REFUSAL.encode() + b"\n", True, id="powershell-refusal"),
+        pytest.param(1, b"Probe failed.\n", False, id="unrelated-error"),
+        pytest.param(1, b"", False, id="no-stderr"),
+        pytest.param(2, REFUSAL.encode() + b"\n", True, id="exit-2"),
+    ],
+)
+def test_probe_distinguishes_powershell_refusal_from_failure(monkeypatch, code, stderr, refused):
+    monkeypatch.setattr("dreamference.advisor.ssh_link_probe.PROBE_BYTES", 8)
+    fixture_ssh(monkeypatch, "advisor-probe 8", b"", stderr, exit_code=code)
+    probe = SshLinkProbe(FixturePair())  # type: ignore[arg-type]
+    monkeypatch.setattr(probe, "_connect_s", lambda address: 0.001)
+
+    with pytest.raises(PairRefusedError if refused else RuntimeError) as raised:
+        probe.measure("peer")
+    if not refused:
+        assert not isinstance(raised.value, PairRefusedError)
 
 
 @pytest.mark.parametrize(

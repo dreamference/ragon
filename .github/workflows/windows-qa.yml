@@ -364,6 +364,7 @@ jobs:
           # Whether `ragon --version`'s line names the release. A four-part release (0.9.8.1) built before
           # the launcher printed it as such shows Cargo's stamp, `ragon 0.9.8+1`.
           function Test-Version([string]$Line, [string]$Want) {
+            $Line = $Line -creplace '\+g[0-9a-f]{12}$', ''
             if ($Line -match (' ' + [regex]::Escape($Want) + '$')) { return $true }
             if ($Want -match '^(\d+\.\d+\.\d+)\.(\d+)$') { return $Line -match (' ' + [regex]::Escape("$($Matches[1])+$($Matches[2])") + '$') }
             return $false

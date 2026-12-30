@@ -30,13 +30,13 @@ from dreamference.node.node_certificate import FAILURES, NODE_TIMEOUT_S, NodeCer
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_leave import LEAVE_PURPOSE, OTHER_PAIRING
 from dreamference.node.node_pairing import (
-    FORCED_COMMAND_REFUSAL_EXIT,
     KEY_COMMENT,
     PIN_IN_USE,
     SSH_FAILED,
     UNPAIRED,
     NodePairing,
 )
+from dreamference.node.node_refusal import NodeRefusal
 from dreamference.node.node_settings import PAIRING_ID
 
 LEAVE_OPERATION: Final[str] = "cluster-leave"
@@ -413,7 +413,7 @@ class RemovedNodes:
             answer = cls._ask_to_leave(removal)
         if NodePairing.confirmed(answer, LEFT):
             return True, cls._left_there(removal, answer)
-        if answer.returncode == FORCED_COMMAND_REFUSAL_EXIT:
+        if NodeRefusal.answered(answer.returncode, answer.stderr):
             # An older release, or a Mac or Windows node: it can only let go of this machine's key,
             # and takes no other request afterwards. So its certificate has to be gone first.
             if not NodeCertificate.withdraw(removal):

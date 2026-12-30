@@ -245,25 +245,30 @@ class Spark(Kit):
         path = self.root / "spark0/asked"
         return path.read_text().splitlines() if path.exists() else []
 
-    def processes(self, name: str, *words: str) -> list[int]:
+    def processes(self, name: str, *words: str, stage: int | None = None) -> list[int]:
         """The processes of one program of this kit, by its path and its first words."""
+        root = self.root if stage is None else self.root / f"spark{stage}"
         out = []
         for folder in Path("/proc").glob("[0-9]*"):
             argv: list[str] = []
             with suppress(OSError):
                 argv = (folder / "cmdline").read_bytes().decode(errors="replace").split("\0")
-            ours = (
-                len(argv) > 1 and argv[1].startswith(str(self.root)) and Path(argv[1]).name == name
-            )
-            if ours and set(words) <= set(argv[2:]):
+            if len(argv) < 2:
+                continue
+            # Use this snapshot for both program and stage before the process can exit.
+            program = Path(argv[1])
+            if (
+                program.name == name
+                and program.is_relative_to(root)
+                and set(words) <= set(argv[2:])
+            ):
                 out.append(int(folder.name))
         return sorted(out)
 
     def holders(self, stage: int) -> tuple[int, int]:
         """The guard and the worker of a box's hold."""
-        folder = str(self.root / f"spark{stage}") + "/"
-        guard = next(p for p in self.processes("spark_box.py", "hold") if folder in command(p))
-        children = [p for p in self.processes("spark_box.py", "owner") if folder in command(p)]
+        guard = next(iter(self.processes("spark_box.py", "hold", stage=stage)))
+        children = self.processes("spark_box.py", "owner", stage=stage)
         owners = {pid: (Path(f"/proc/{pid}/stat").read_text().split()[3:5]) for pid in children}
         owner = next(pid for pid, (parent, _) in owners.items() if int(parent) == guard)
         worker = next(
@@ -309,13 +314,6 @@ class Spark(Kit):
         assert code == 0, said
         assert sorted(self.kept()) == sorted(n.split()[0] for n in ITEMS)
         assert not self.faults()
-
-
-def command(pid: int) -> str:
-    """The command line of a process; empty when it has ended."""
-    with suppress(OSError):
-        return Path(f"/proc/{pid}/cmdline").read_text().split("\0")[1]
-    return ""
 
 
 def booked(minutes: float) -> str:
@@ -512,8 +510,7 @@ def test_a_holder_killed_whole_is_recovered_by_the_box(pair: Spark, stage: int) 
     os.kill(driver.pid, signal.SIGSTOP)  # so that nobody but the box itself ends the program
     for pid in pair.holders(stage):
         os.kill(pid, signal.SIGKILL)
-    folder = str(pair.root / f"spark{stage}")
-    until(lambda: not [p for p in pair.processes("ragon-glm53-pair") if folder in command(p)], 2)
+    until(lambda: not pair.processes("ragon-glm53-pair", stage=stage), 2)
     pair.back()
     pair.act()
     os.kill(driver.pid, signal.SIGCONT)

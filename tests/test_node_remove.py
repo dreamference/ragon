@@ -26,7 +26,7 @@ from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_pool_check import NodePoolCheck
 from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.node.node_remove import NodeRemove
-from dreamference.node.node_serve import NodeServe
+from dreamference.node.node_serve import REFUSAL, NodeServe
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.removed_nodes import LIST, NODE, ROW, STEPS, RemovedNodes
 from dreamference.node.service_key import KEY_NAME
@@ -1086,6 +1086,92 @@ def cluster(paired, monkeypatch, tmp_path):
     monkeypatch.setattr(NodePoolTimer, "look_now", classmethod(lambda cls: True))
     monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate-state")
     return paired
+
+
+@pytest.fixture
+def removal_ssh(cluster, monkeypatch):
+    """Stand in for an older node that withdraws its certificate before dropping the key."""
+    state = {"code": 255, "stderr": "Connection refused", "certified": True, "paired": True}
+    requests = cluster
+
+    def ssh(cls, record, request, **kwargs):
+        assert record["node"] == NODE_ID and state["paired"]
+        requests.append(request)
+        stdout, stderr, code = "", "", 0
+        if request == "cluster-leave":
+            code, stderr = state["code"], state["stderr"]
+        elif request == "certificate-install":
+            payload = json.loads(kwargs["input_text"])
+            assert payload["certificate"] == payload["trust"] == ""
+            state["certified"] = False
+        elif request == "unpair":
+            assert not state["certified"], "the certificate must be withdrawn before unpair"
+            state["paired"] = False
+            stdout = "unpaired\n"
+        else:
+            pytest.fail(f"unexpected SSH request: {request}")
+        return subprocess.CompletedProcess([], code, stdout, stderr)
+
+    monkeypatch.setattr(NodeCertificate, "signed", lambda *_: "fixture-token")
+    monkeypatch.setattr(NodePairing, "run", classmethod(ssh))
+    return state, requests
+
+
+@pytest.mark.parametrize(
+    ("code", "kind", "windows_lines", "retry"),
+    [
+        pytest.param(1, "native", False, False, id="native-refusal"),
+        pytest.param(1, "admin", False, False, id="admin-refusal"),
+        pytest.param(1, "native", True, False, id="crlf-with-preamble"),
+        pytest.param(1, "native", False, True, id="retry-after-no-connection"),
+        pytest.param(2, "native", False, False, id="exit-2"),
+    ],
+)
+def test_refused_leave_with_powershell_exit_code_still_unpairs(
+    removal_ssh, store, code, kind, windows_lines, retry
+):
+    state, requests = removal_ssh
+    if retry:
+        first = NodeRemove.remove(NODE_ID, store)
+        assert requests == ["cluster-leave"] and first["unconfirmed"]
+        assert RemovedNodes.path(NODE_ID).is_file()
+        requests.clear()
+
+    refusal = REFUSAL
+    if kind == "native":
+        source = Path(__file__).resolve().parents[1] / "ragon-rs/src/node_pairing.rs"
+        declaration = source.read_text(encoding="utf-8").split('pub const REFUSAL: &str = "', 1)[1]
+        refusal = declaration.split('";', 1)[0].replace("\\\n", "")
+    stderr = f"SSH diagnostic\r\n{refusal}\r\n" if windows_lines else f"{refusal}\n"
+    state.update(code=code, stderr=stderr)
+    result = NodeRemove.remove(NODE_ID, store)
+
+    assert requests == ["cluster-leave", "certificate-install", "unpair"], result["message"]
+    assert not state["certified"] and not state["paired"]
+    assert result["removed"] and not result["failed"] and not result["unconfirmed"]
+    assert all(filename in result["message"] for filename in ("node.pem", "node.key", "trust.pem"))
+    assert not RemovedNodes.path(NODE_ID).exists()
+
+
+@pytest.mark.parametrize(
+    ("code", "stderr"),
+    [
+        pytest.param(1, "Could not delete the cluster files.\n", id="unrelated-error"),
+        pytest.param(1, "", id="no-stderr"),
+        pytest.param(255, "Connection refused", id="no-connection"),
+    ],
+)
+def test_failed_leave_without_a_forced_command_refusal_does_not_unpair(
+    removal_ssh, store, code, stderr
+):
+    state, requests = removal_ssh
+    state.update(code=code, stderr=stderr)
+
+    result = NodeRemove.remove(NODE_ID, store)
+
+    assert requests == ["cluster-leave"]
+    assert state["certified"] and state["paired"]
+    assert result["unconfirmed"] and RemovedNodes.path(NODE_ID).is_file()
 
 
 def _open_removal(*steps: str, record_stays: bool = False) -> dict:
