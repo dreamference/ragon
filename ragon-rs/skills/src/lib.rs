@@ -629,6 +629,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5828"]
+    fn path_override_links_both_same_source_skills() {
+        let fixture = Fixture::new("same-source-links");
+        let machine = fixture.machine();
+        // Two skills from one linked source with the same catalogue name.
+        let first = fixture.skill(".hermes/skills/first/shared", "shared", "marker: first\n");
+        let second = fixture.skill(".hermes/skills/second/shared", "shared", "marker: second\n");
+        enable(&machine, second.to_str().unwrap()).unwrap();
+        let plan = catalog::plan(&machine, &Settings::load(&machine.codex_home));
+        assert_eq!(plan.offered().filter(|entry| entry.skill.name == "shared").count(), 2);
+
+        start(&machine, false, "t1");
+        let links = std::fs::read_dir(machine.skills_root().join("from-hermes")).unwrap();
+        let mut found: Vec<_> = links
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path().join("SKILL.md")).unwrap())
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [first, second].map(|dir| std::fs::read_to_string(dir.join("SKILL.md")).unwrap())
+        );
+    }
+
+    #[test]
     fn start_says_so_when_ragons_own_skills_cannot_be_written_and_carries_on() {
         let fixture = Fixture::new("start-builtin-blocked");
         std::fs::write(builtin::folder(&fixture.codex_home), "in the way").unwrap();
