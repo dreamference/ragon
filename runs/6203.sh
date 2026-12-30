@@ -3,6 +3,11 @@
 set -euo pipefail
 source "$(dirname "$0")/common.bash"
 start_run 6203 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
-cd "$RUN_REPO"
-cargo test --manifest-path ragon-rs/web/Cargo.toml -j 8 --lib corrupt_store_file_is_not_overwritten_on_mint
+copy_source ragon-rs contracts dreamference
+cd "$fixture/source"
+rm -f ragon-rs/Cargo.toml
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}"
+test_name=admin::keys::tests::corrupt_store_file_is_not_overwritten_on_mint
+cargo test --manifest-path ragon-rs/web/Cargo.toml -j 8 --lib "$test_name" -- --exact 2>&1 | tee "$RUN_EVIDENCE/cargo.log"
+expect_cargo_pass "$RUN_EVIDENCE/cargo.log" "$test_name"
 finish_run
