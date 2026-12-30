@@ -101,6 +101,26 @@ describe("Admin translation rows (T18)", () => {
     expect(checkTranslationRow("en", row)).toEqual([{ key, issue: "hidden-value" }]);
   });
 
+  it.fails("rejects a plain Arabic active-session count (bug #5786)", () => {
+    const key = "admin.accounts.accountsText.sessionsSummary";
+    const arabic = rows["../../i18n/ar.json"];
+    const keep = shared.ar as AdminMessage[];
+    const plain = { ...arabic, [key]: "{count} جلسات نشطة" };
+    expect(checkShippedRow("ar", plain, keep)).toContainEqual({ key, issue: "placeholders" });
+    const plural = { ...arabic, [key]: "{count, plural, one {جلسة نشطة واحدة} two {جلستان نشطتان} other {# جلسة نشطة}}" };
+    expect(checkShippedRow("ar", plural, keep).filter((issue) => issue.key === key)).toEqual([]);
+    const japanese = rows["../../i18n/ja.json"];
+    expect(checkShippedRow("ja", japanese, shared.ja as AdminMessage[]).filter((issue) => issue.key === key)).toEqual([]);
+  });
+
+  it.fails("inflects the shipped Arabic active-session count (bug #5786)", () => {
+    const { t } = createAdminI18n("ar");
+    const key = "admin.accounts.accountsText.sessionsSummary";
+    expect(t(key, { count: 1 })).toBe("جلسة نشطة واحدة");
+    expect(t(key, { count: 2 })).toBe("جلستان نشطتان");
+    expect(t(key, { count: 3 })).toContain("جلسات نشطة");
+  });
+
   it("fails a planted plural case that covers several counts but prints none", () => {
     const key = "admin.dashboard.dashboardText.showingNodes";
     const arabic = rows["../../i18n/ar.json"] as Record<string, string>;

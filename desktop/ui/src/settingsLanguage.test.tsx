@@ -332,6 +332,14 @@ it("opens Settings from a translated chat palette query (bug #5785)", async () =
   expect(open).toHaveBeenCalledOnce();
 });
 
+it.fails("formats Profile counts in the chosen language (bug #5786)", async () => {
+  const tokens = 48210;
+  const locale = tokens.toLocaleString() === tokens.toLocaleString("de") ? "en" : "de";
+  await show(locale, dialog("profile"));
+  const values = [...host.querySelectorAll(".stat-strip dd")].map((node) => node.textContent);
+  expect(values).toContain(tokens.toLocaleString(locale));
+});
+
 it("the avatar menu speaks the chosen language, and keeps its own English", async () => {
   const run = vi.fn();
   const menu = <AvatarMenu initial="R" name="r1" line={null} label="r2" settingsKey="" shortcutsKey="" onSettings={run} onShortcuts={run} onWhatsNew={run} onGuide={run} onLogOut={run} />;
