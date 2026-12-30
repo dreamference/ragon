@@ -22,7 +22,7 @@ On a node without accounts, issue the pairing code on the node with `ragon chat 
 
 ## Use the bot
 
-Approvals appear as buttons in the chat. The bridge pauses while air-gapped. Rich Telegram answers are planned for general availability.
+Approvals appear as buttons in the chat. The bridge pauses while air-gapped. Rich Telegram answers are off by default; set `telegram_rich = true` under `[chat]` in `~/.config/dreamference/config.toml` and run `ragon chat start` again to enable them.
 
 ## Open Work from Telegram {#work-on-a-repository-from-your-phone}
 
