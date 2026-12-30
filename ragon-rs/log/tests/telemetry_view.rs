@@ -357,3 +357,57 @@ fn reading_goes_on_while_the_writer_rotates_and_evicts() {
     let seen = view::overview(&dir, now_ms(), 1);
     assert!(seen["total"].as_u64().unwrap() > 0);
 }
+
+#[test]
+#[ignore = "bug #5814"]
+fn overview_filters_trace_rows_by_selected_period() {
+    let home = tempfile::tempdir().unwrap();
+    let now = 1_800_000_300_000;
+    let (old_id, old) = root((now - 3 * DAY_MS) * 1_000_000);
+    let (new_id, new) = root((now - 1_000) * 1_000_000);
+    segment(home.path(), now - 3 * DAY_MS, 1, &(old.to_json() + "\n"));
+    segment(home.path(), now - 1_000, 2, &(new.to_json() + "\n"));
+
+    for (days, expected) in [(7, vec![&new_id, &old_id]), (1, vec![&new_id])] {
+        let overview = view::overview(home.path(), now, days);
+        let rows = overview["traces"].as_array().unwrap();
+        let ids: Vec<_> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, expected, "trace rows for {days} days");
+        assert_eq!(overview["total"], expected.len(), "trace total for {days} days");
+    }
+}
+
+#[test]
+#[ignore = "bug #5814"]
+fn detail_keeps_a_root_stored_after_the_span_cap() {
+    let home = tempfile::tempdir().unwrap();
+    let now = 1_800_000_300_000;
+    let start = (now - 1_000) * 1_000_000;
+    let root = TraceContext::root().unwrap();
+    let mut records = String::new();
+    for offset in 1..=view::SPANS_MAX {
+        let child = root.child().unwrap();
+        let span = Record::span(
+            op("gate", "gate.route"),
+            &child,
+            Some(&root),
+            start + offset as u64,
+            1,
+            Outcome::Ok,
+        );
+        records.push_str(&span.to_json());
+        records.push('\n');
+    }
+    let root_span = Record::span(op("web", "web.submit"), &root, None, start, 1, Outcome::Ok);
+    records.push_str(&root_span.to_json());
+    records.push('\n');
+    segment(home.path(), now - 1_000, 1, &records);
+
+    let detail = view::trace(home.path(), now, &root.trace_id()).unwrap();
+    let rows = detail["spans"].as_array().unwrap();
+    assert_eq!(detail["total"], view::SPANS_MAX + 1);
+    assert_eq!(rows[0]["span_id"], root.span_id());
+    assert_eq!(rows[0]["operation"], "web.submit", "the stored root must be present");
+    assert_eq!(rows.len(), view::SPANS_MAX);
+    assert_eq!(rows[1]["depth"], 1);
+}
