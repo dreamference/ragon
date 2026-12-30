@@ -233,6 +233,11 @@ pub fn certificate_names(label: &str, held: Result<Option<String>, String>, tls_
     crate::node_tls::names(label, overlay.as_deref())
 }
 
+/// The names a `--lan` server answers to: the machine's addresses and names, and its overlay name.
+fn served_names(home: &Path) -> Vec<String> {
+    lan_names().into_iter().chain(overlay_name(home)).collect()
+}
+
 /// Where this node's id is: `<node dir>\node-id` on Windows, `~/.config/dreamference/node-id` elsewhere.
 fn node_id_file(home: &Path, windows: bool, node_dir: Option<&Path>) -> PathBuf {
     match (windows, node_dir) {
@@ -1590,7 +1595,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         codex_home: environment.codex_home.clone(),
         state_dir: state.clone(),
         port,
-        lan_names: if lan { lan_names().into_iter().chain(overlay_name(&environment.home)).collect() } else { Vec::new() },
+        lan_names: if lan { served_names(&environment.home) } else { Vec::new() },
         public_names: ragon_airgapped::user_config_file()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map(|text| crate::telegram_app::front_authorities(&text))
@@ -3684,6 +3689,27 @@ for line in sys.stdin:
         let OpenListeners { listeners, tls, .. } = open_listeners(0, false, false, &dir, "node-w3", &names).await.unwrap();
         assert!(tls.is_some() && !listeners.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    #[ignore = "bug #6304: the served names drop the overlay name the certificate keeps"]
+    fn a_damaged_record_leaves_the_certificates_overlay_name_served() {
+        let home = scratch("served-unusable");
+        let file = home.join(".config/dreamference/remote/remote.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let name = "ragon-00000000-0000-4000-8000-000000000000.netbird.selfhosted";
+        let tls = home.join(crate::tls::TLS_DIR);
+        let asked = format!("{name}:3100");
+        let answers = || crate::auth::Addresses::new(3100, &served_names(&home)).host_ok(Some(&asked));
+        std::fs::write(&file, "").unwrap();
+        assert!(!answers(), "no certificate holds the name");
+        let names = certificate_names("office", Ok(Some(name.to_string())), &tls);
+        crate::node_tls::ensure(&tls, "office", &names).unwrap();
+        assert!(answers(), "{:?}", served_names(&home));
+        // A record that says the node left the overlay is heeded, whatever the certificate holds.
+        std::fs::write(&file, r#"{"node_peer": false}"#).unwrap();
+        assert!(!answers());
     }
 
     #[test]
