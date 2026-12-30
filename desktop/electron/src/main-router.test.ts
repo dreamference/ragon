@@ -1433,6 +1433,21 @@ it("routes Admin reads through the real forwarder without contacting a node", as
   }));
 });
 
+it.fails("#6356 refuses a memory edit if the listed text has changed", async () => {
+  const { agent, handle, own } = fixture();
+  const folder = path.join(agent, "memories");
+  const file = path.join(folder, "MEMORY.md");
+  fs.mkdirSync(folder);
+  fs.writeFileSync(file, "before");
+  const files = await handle({ type: "memories/files" }, own) as { name: string; text: string }[];
+  expect(files).toEqual([expect.objectContaining({ name: "MEMORY.md", text: "before" })]);
+  fs.writeFileSync(file, "newest");
+  const edit = { type: "memories/save", name: files[0].name, text: "draft", expectedText: files[0].text } as const;
+  await expect(handle(edit, own)).resolves.toBe("changed");
+  expect(fs.readFileSync(file, "utf8")).toBe("newest");
+  expect(fs.readdirSync(folder)).toEqual(["MEMORY.md"]);
+});
+
 it("keeps the pull-request and recall switches off by default", async () => {
   const { agent, handle, own, home, offline } = fixture();
   await expect(handle({ type: "pr/list", root: home, thread, inbox: "open" }, own)).rejects.toThrow(disabledPr);
