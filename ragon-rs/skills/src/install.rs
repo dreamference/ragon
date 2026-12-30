@@ -580,7 +580,8 @@ fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_file(target, link)
+    // Windows follows no link whose target is written with forward slashes, as an archive writes it.
+    std::os::windows::fs::symlink_file(target.components().collect::<PathBuf>(), link)
 }
 
 #[cfg(unix)]
@@ -737,6 +738,12 @@ impl Origin {
     }
 }
 
+/// A link's target as an archive writes it, so that a skill has one hash on every system.
+fn link_text(target: &Path) -> String {
+    let text = target.to_string_lossy();
+    if cfg!(windows) { text.replace('\\', "/") } else { text.into_owned() }
+}
+
 /// The SHA-256 of every file below `dir` (links hash their target path, not what it points at).
 pub fn file_hashes(dir: &Path) -> BTreeMap<String, String> {
     files_of(dir)
@@ -745,7 +752,7 @@ pub fn file_hashes(dir: &Path) -> BTreeMap<String, String> {
             let path = dir.join(&relative);
             let bytes = match path.symlink_metadata() {
                 Ok(metadata) if metadata.is_symlink() => std::fs::read_link(&path)
-                    .map(|target| target.to_string_lossy().into_owned().into_bytes())
+                    .map(|target| link_text(&target).into_bytes())
                     .unwrap_or_default(),
                 _ => std::fs::read(&path).unwrap_or_default(),
             };
@@ -1128,6 +1135,10 @@ mod tests {
         let inside = crate::testing::tarball_links(&[("r-1/skill/SKILL.md", SKILL)], &[("r-1/skill/docs/alias.md", "../SKILL.md")]);
         assert!(unpack(inside.as_slice(), &["skill".into()], &root.join("d")).is_ok());
         assert_eq!(std::fs::read_to_string(root.join("d/docs/alias.md")).as_deref().ok(), Some(SKILL));
+        // The same hash on every system, but where Windows allows no link and a copy stands in for it.
+        let linked = root.join("d/docs/alias.md").symlink_metadata().unwrap().is_symlink();
+        let hashed = if linked { "../SKILL.md" } else { SKILL };
+        assert_eq!(file_hashes(&root.join("d"))["docs/alias.md"], hex(&Sha256::digest(hashed.as_bytes())));
 
         let big = vec![b'x'; (MAX_BUNDLE_BYTES + 1) as usize];
         let huge = crate::testing::tarball_raw(&[("r-1/skill/big.bin", big.as_slice(), false)]);
