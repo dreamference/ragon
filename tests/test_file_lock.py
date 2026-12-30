@@ -225,7 +225,9 @@ def test_file_lock_windows_wait_retries_after_crt_timeout(
 
     monkeypatch.setattr(file_lock_module, "fcntl", None)
     monkeypatch.setattr(
-        file_lock_module, "msvcrt", types.SimpleNamespace(LK_LOCK=1, LK_NBLCK=2, locking=wait_for_lock)
+        file_lock_module,
+        "msvcrt",
+        types.SimpleNamespace(LK_LOCK=1, LK_NBLCK=2, locking=wait_for_lock),
     )
     with (tmp_path / "windows-wait.lock").open("w+", encoding="utf-8") as handle:
         FileLock.lock(handle)
