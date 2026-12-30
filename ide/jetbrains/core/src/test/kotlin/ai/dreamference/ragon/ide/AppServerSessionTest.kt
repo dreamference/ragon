@@ -8,6 +8,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -95,6 +96,22 @@ class AppServerSessionTest {
         awaitUntil("the approval request") { messages.any { it["method"] == "item/commandExecution/requestApproval" } }
         assertEquals(null, s.send(obj("id" to "approve-1", "result" to obj("decision" to "accept"))))
         awaitUntil("the child's echo") { messages.any { it["method"] == "stand-in/approval-answered" } }
+    }
+
+    @Test fun unsupportedServerRequestGetsAMethodNotFoundReply() {
+        val s = open("unsupported-request")
+        awaitUntil("initialize") { reconnects.isNotEmpty() }
+        s.request("turn/start", obj("threadId" to "t1", "input" to emptyList<Any>())).get(10, TimeUnit.SECONDS)
+        awaitUntil("the approval request") { messages.any { it["method"] == "item/commandExecution/requestApproval" } }
+        assertEquals(null, s.send(obj("id" to "approve-1", "result" to obj("decision" to "decline"))))
+        awaitUntil("the approval reply") { messages.any { it["method"] == "stand-in/approval-answered" } }
+        val answer = messages.singleOrNull { it["method"] == "stand-in/unsupported-answered" }
+        val response = Json.asObject(answer?.get("params"))
+        // Expected failure, bug #6365: the child is still waiting for this answer.
+        assertFailsWith<AssertionError> {
+            assertEquals(-32601L, Json.asObject(response?.get("error"))?.get("code"))
+        }
+        assertTrue(messages.any { it["method"] == "item/tool/requestUserInput" })
     }
 
     @Test fun aRefusalTheBridgeWritesReachesThePanelWithItsIdAndCompletesAnInternalRequest() {

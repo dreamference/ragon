@@ -65,6 +65,9 @@ object StandInServer {
                         println(Json.stringify(obj("method" to "turn/started", "params" to obj("threadId" to threadId, "turn" to obj("id" to "turn-1")))))
                     }
                     println(Json.stringify(obj("id" to id, "result" to obj("turn" to obj("id" to "turn-1")))))
+                    if (mode == "unsupported-request") {
+                        println(Json.stringify(obj("id" to "input-1", "method" to "item/tool/requestUserInput", "params" to obj())))
+                    }
                     println(Json.stringify(obj("id" to "approve-1", "method" to "item/commandExecution/requestApproval", "params" to obj("threadId" to "t1"))))
                 }
                 composer && message["method"] == "turn/interrupt" -> {
@@ -75,6 +78,7 @@ object StandInServer {
                         "threadId" to params?.get("threadId"), "turn" to obj("id" to params?.get("turnId")),
                     ))))
                 }
+                message["method"] == null && id == "input-1" -> println(Json.stringify(obj("method" to "stand-in/unsupported-answered", "params" to message)))
                 message["method"] == null && id == "approve-1" -> println(Json.stringify(obj("method" to "stand-in/approval-answered", "params" to obj("result" to message["result"]))))
                 else -> println(Json.stringify(obj("id" to id, "result" to obj("ok" to true))))
             }
