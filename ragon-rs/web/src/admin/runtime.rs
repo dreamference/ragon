@@ -52,6 +52,19 @@ fn allows_runtime_root(action: &str, root: &str) -> bool {
         )
 }
 
+/// Fleet files from older releases recorded the node's name before it had a paired account.
+fn imported_placeholder(record: &Value, id: &str) -> bool {
+    crate::policy::admin_node_id(id)
+        && record["node"] == id
+        && record["imported"] == true
+        && record["name"].as_str().is_some_and(|name| !name.is_empty())
+        && record.as_object().is_some_and(|fields| {
+            fields.keys().all(|key| {
+                matches!(key.as_str(), "node" | "name" | "address" | "imported" | "unconfirmed")
+            })
+        })
+}
+
 fn member_has_developer_source(action: &str, summary_result: &Value) -> bool {
     if summary_result.get("ok").and_then(Value::as_bool) != Some(true) {
         return false;
@@ -290,7 +303,9 @@ impl Fleet for LocalRuntime {
                 return None;
             }
             // Not a node of the fleet, and no reason to call the fleet incomplete.
-            if read_json(&path).is_some_and(|record| crate::policy::unpaired_record(&record)) {
+            if read_json(&path).is_some_and(|record| {
+                crate::policy::unpaired_record(&record) || imported_placeholder(&record, id)
+            }) {
                 continue;
             }
             nodes.push(self.member(id)?);
@@ -1990,6 +2005,35 @@ mod tests {
             assert!(fleet.reviewed_node(peer).is_none(), "{mark}");
         }
         std::fs::remove_dir_all(records).unwrap();
+        assert!(fleet.complete_nodes().is_none());
+    }
+
+    #[test]
+    fn imported_unpaired_placeholder_does_not_block_confirmed_fleet() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".config/dreamference");
+        let records = config.join("nodes");
+        std::fs::create_dir_all(&records).unwrap();
+        let local = "11111111-1111-4111-8111-111111111111";
+        let peer = "22222222-2222-4222-8222-222222222222";
+        let imported = "33333333-3333-4333-8333-333333333333";
+        std::fs::write(config.join("node-id"), local).unwrap();
+        std::fs::write(config.join("node-advertise.json"), r#"{"auth":"primary"}"#).unwrap();
+        let record = |id| records.join(format!("{id}.json"));
+        std::fs::write(record(peer), json!({"node": peer, "name": "Peer", "user": "sample"}).to_string()).unwrap();
+        std::fs::write(record(imported), json!({"node": imported, "name": "Imported", "imported": true}).to_string()).unwrap();
+        let server = Server::new(Config::for_test(home.path(), home.path().join("ragon"), 3100)).unwrap();
+        install(&server, home.path());
+        let fleet = server.admin.parts().fleet.clone();
+        let ids = || {
+            let mut ids: Vec<_> = fleet.complete_nodes().unwrap().into_iter().map(|node| node.id).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(), [local, peer]);
+        std::fs::write(record(imported), json!({"node": imported, "name": "Imported", "user": "sample"}).to_string()).unwrap();
+        assert_eq!(ids(), [local, peer, imported]);
+        std::fs::write(record(imported), json!({"node": imported, "name": "Imported", "imported": true, "user": 3}).to_string()).unwrap();
         assert!(fleet.complete_nodes().is_none());
     }
 

@@ -34,6 +34,7 @@ from dreamference.config.admin_settings import SECTIONS, AdminSettings
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.file_lock import FileLock
+from dreamference.node.key_accounts import UNCONFIRMED
 from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
@@ -822,14 +823,19 @@ class AdminClusterIndexActions:
             name = str(item.get("name") or "").strip()
             if not (NODE_ID_RE.fullmatch(nid) and name):
                 continue
-            rec_path = NodePairing.record_path(nid)
-            if rec_path.is_file():
-                continue
-            record: dict[str, Any] = {"node": nid, "name": name, "imported": True}
+            record: dict[str, Any] = {
+                "node": nid,
+                "name": name,
+                "imported": True,
+                UNCONFIRMED: True,
+            }
             addr = item.get("address")
             if isinstance(addr, str) and addr:
                 record["address"] = addr
-            cls._write_private_json(rec_path, record)
+            with NodePairing.node_lock(nid):
+                rec_path = NodePairing.record_path(nid)
+                if not rec_path.is_file():
+                    cls._write_private_json(rec_path, record)
 
     @classmethod
     def _apply_placement(cls, payload: object) -> None:

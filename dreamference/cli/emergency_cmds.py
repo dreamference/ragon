@@ -11,7 +11,7 @@ import json
 import sys
 from typing import Final
 
-from dreamference.node.emergency import MESSAGES, STATUS, VERBS, Emergency
+from dreamference.node.emergency import BODY_CAP, MESSAGES, STATUS, VERBS, Emergency
 
 CODE_COMMAND: Final[str] = "emergency-code"
 PAGE_COMMAND: Final[str] = "emergency"
@@ -61,7 +61,7 @@ class EmergencyCommand:
             print(code)
             return 0
         verb = args.emergency_verb
-        answer = emergency.answer(verb, "" if verb == STATUS else sys.stdin.read(4096))
+        answer = emergency.answer(verb, "" if verb == STATUS else sys.stdin.read(BODY_CAP + 1))
         if getattr(args, "json", False):
             print(json.dumps(answer))
         else:

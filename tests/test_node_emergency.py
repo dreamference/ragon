@@ -321,8 +321,16 @@ def _backup_home(home: Path, roots: Path, *, accounts: bool) -> None:
             conn.commit()
 
 
+@pytest.mark.parametrize(
+    "passphrase",
+    [
+        pytest.param("correct horse battery", id="short"),
+        pytest.param("p" * 300, id="long"),
+        pytest.param("𐀀" * 1024, id="unicode-limit"),
+    ],
+)
 def test_promote_restores_the_primary_backup_from_a_share_onto_a_secondary_with_none_of_its_own(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, passphrase
 ):
     monkeypatch.setattr(AdminBackups, "run_systemctl", classmethod(lambda _cls, _args: 0))
     roots = tmp_path / "shares"
@@ -339,12 +347,12 @@ def test_promote_restores_the_primary_backup_from_a_share_onto_a_secondary_with_
 
     _backup_home(tmp_path / "primary", roots, accounts=True)
     primary = node(tmp_path / "primary", 9)
-    primary.set_destination("nas", "correct horse battery")
+    primary.set_destination("nas", passphrase)
     primary.run()
     (primary_file,) = primary.backups()
     _backup_home(tmp_path / "other-member", roots, accounts=False)
     other = node(tmp_path / "other-member", 11)
-    other.set_destination("nas", "correct horse battery")
+    other.set_destination("nas", passphrase)
     other.run()
     _backup_home(tmp_path / "member", roots, accounts=False)
     member = node(tmp_path / "member", 12)
@@ -362,7 +370,7 @@ def test_promote_restores_the_primary_backup_from_a_share_onto_a_secondary_with_
     assert not member.accounts_path.exists()
 
     emergency.run = FakeHelper()
-    answer = emergency.promote("12345678", "correct horse battery")
+    answer = emergency.answer("promote", json.dumps({"code": "12345678", "passphrase": passphrase}))
     assert answer["ok"] is True and answer["restored"] == primary_file
     assert seen["promoted"] == 1
     with contextlib.closing(sqlite3.connect(member.accounts_path)) as conn:
@@ -440,6 +448,13 @@ def test_the_page_body_is_json_on_standard_input(tmp_path):
     )
     assert emergency.answer("restart", json.dumps({"code": " 12345678 \n"}))["ok"] is True
     assert emergency.answer("status", "")["ok"] is True
+    assert emergency.answer("restart", " " * (16 * 1024 + 1))["error"] == MESSAGES["large_input"]
+    assert (
+        emergency.answer("promote", json.dumps({"code": "12345678", "passphrase": "p" * 1025}))[
+            "error"
+        ]
+        == MESSAGES["large_passphrase"]
+    )
 
 
 def test_primary_url_reader_matches_the_web_server():

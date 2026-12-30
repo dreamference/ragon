@@ -1089,6 +1089,17 @@ class NodePairing:
             if record is not None and not cls.leaving(record):
                 cls.removal_path(node_id).unlink(missing_ok=True)
 
+    @staticmethod
+    def _imported_placeholder(record: dict[str, Any] | None, node_id: str) -> bool:
+        return bool(
+            record
+            and record.get("imported") is True
+            and record.get("node") == node_id
+            and isinstance(record.get("name"), str)
+            and record["name"]
+            and record.keys() <= {"node", "name", "address", "imported", UNCONFIRMED}
+        )
+
     @classmethod
     def is_member(cls, node_id: str) -> bool:
         """Tells whether a node is paired and not being removed; stable under its `node_lock`.
@@ -1098,7 +1109,11 @@ class NodePairing:
         """
         if not cls.record_path(node_id).is_file() or cls.removal_path(node_id).is_file():
             return False
-        return KeyAccounts.own_state(cls.stored(node_id) or {}) == CONFIRMED
+        record = cls.stored(node_id) or {}
+        return (
+            not cls._imported_placeholder(record, node_id)
+            and KeyAccounts.own_state(record) == CONFIRMED
+        )
 
     @classmethod
     def publish(cls, record: dict[str, Any], *, confirmed: bool = True) -> None:
@@ -1118,11 +1133,18 @@ class NodePairing:
         record.setdefault(MEMBERSHIP, uuid.uuid4().hex)
         if confirmed:
             record.pop(UNCONFIRMED, None)
-        with cls.node_lock(record["node"]):
-            removal = cls.removal_path(record["node"])
+        node = record["node"]
+        with cls.node_lock(node):
+            removal = cls.removal_path(node)
             if confirmed:
                 cls._take_over_accounts(record)
-            if confirmed or not (removal.is_file() or cls.stored(record["node"])):
+            if confirmed or (
+                not removal.is_file()
+                and (
+                    (earlier := cls.stored(node)) is None
+                    or cls._imported_placeholder(earlier, node)
+                )
+            ):
                 cls._save(record)
                 removal.unlink(missing_ok=True)
 
@@ -2213,9 +2235,10 @@ class NodePairing:
                 and earlier.get(UNCONFIRMED) is True
                 and earlier.get("user") == record["user"]
             )
-            if (cls.record_path(node).exists() and not unfinished) or not cls._host_keys_compatible(
-                hosts, node, keys
-            ):
+            replaceable = unfinished or cls._imported_placeholder(earlier, node)
+            if (
+                cls.record_path(node).exists() and not replaceable
+            ) or not cls._host_keys_compatible(hosts, node, keys):
                 _say("❌ The secondary already has a pairing or a different host key.")
                 return False
             checked = session.run(
@@ -2252,7 +2275,10 @@ class NodePairing:
         keep_empty = hosts.is_file() and not cls._pinned_host_keys(hosts, node)
         pins = sorted(cls._pinned_host_keys(probe, node))
         # A pin that no record explains was there before; one of an unfinished push goes with it.
-        keep_pin = cls.stored(node) is None and bool(cls._pinned_host_keys(hosts, node))
+        earlier = cls.stored(node)
+        keep_pin = (earlier is None or cls._imported_placeholder(earlier, node)) and bool(
+            cls._pinned_host_keys(hosts, node)
+        )
         if not cls._append_host_keys(hosts, node, pins):
             return False
         authorized = False

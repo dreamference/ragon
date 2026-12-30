@@ -671,6 +671,39 @@ def test_a_session_that_starts_during_the_restore_is_kept(tmp_path, monkeypatch)
     assert [path.name for path in target.parent.iterdir()] == ["x"]
 
 
+def test_older_folder_restore_respects_archived_rollouts_and_merges_missing_titles(tmp_path):
+    folders = BackupFolders(tmp_path)
+    root = folders.root
+    thread = "11111111-1111-4111-8111-111111111111"
+    other = "22222222-2222-4222-8222-222222222222"
+    rollout = f"rollout-2026-12-01T10-00-00-{thread}.jsonl"
+    original = root / "sessions/2026/12/01" / rollout
+    archived = root / "archived_sessions" / rollout
+    original.parent.mkdir(parents=True)
+    original.write_bytes(b'{"type":"session_meta"}\n')
+    index = root / "session_index.jsonl"
+    time = "2026-12-01T10:00:00Z"
+    old_name = f'{{"id":"{thread}","thread_name":"Backed up","updated_at":"{time}"}}\n'
+    old_other = f'{{"id":"{other}","thread_name":"Old name","updated_at":"{time}"}}\n'
+    new_other = old_other.replace("Old name", "New name")
+    index.write_text(old_name + old_other, encoding="utf-8")
+    key = os.urandom(32)
+    assert folders.write(tmp_path, "one.folders", key) == ""
+
+    archived.parent.mkdir()
+    original.rename(archived)
+    newer = archived.read_bytes() + b'{"type":"response_item"}\n'
+    archived.write_bytes(newer)
+    index.write_text(new_other, encoding="utf-8")
+
+    folders.restore(tmp_path, "one.folders", key)
+    assert list(root.rglob(rollout)) == [archived]
+    assert archived.read_bytes() == newer
+    assert index.read_text(encoding="utf-8") == new_other + old_name
+    folders.restore(tmp_path, "one.folders", key)
+    assert index.read_text(encoding="utf-8") == new_other + old_name
+
+
 def test_users_with_a_home_of_their_own_are_named_as_left_out(first, tmp_path, monkeypatch):
     for name in ("u1", "u2"):
         (tmp_path / "homes" / name).mkdir(parents=True)

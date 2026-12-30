@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import unquote, urlsplit
 
+from dreamference.admin.catalogue import SECRET_MAX
 from dreamference.admin.root_ticket import RootTicket
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.node import primary_door
@@ -64,7 +65,9 @@ HOST_PUNCTUATION: Final[str] = ".-"
 MATCH: Final[str] = "match"
 LINUX: Final[str] = "Linux"
 PROBE_TIMEOUT_S: Final[float] = 3.0
-MAX_SECRET: Final[int] = 256
+MAX_CODE_INPUT: Final[int] = 256
+# A JSON surrogate pair can take twelve ASCII bytes per passphrase character.
+BODY_CAP: Final[int] = 16 * 1024
 STATUS: Final[str] = "status"
 RESTART: Final[str] = "restart"
 VERBS: Final[tuple[str, ...]] = (STATUS, RESTART, "promote")
@@ -83,6 +86,8 @@ MESSAGES: Final[dict[str, str]] = {
     "unsupported": "The emergency actions need a Linux node. On Windows or a Mac, use the node's terminal.",
     "no_code": f"Enter the emergency code. Make one at the node with: {MINT_COMMAND}",
     "bad_code": f"That code does not match, has expired or was used. Make a new one at the node with: {MINT_COMMAND}",
+    "large_input": "The request is too large.",
+    "large_passphrase": f"The backup passphrase may contain at most {SECRET_MAX} characters.",
     "no_passphrase": "Enter the backup passphrase: promote restores accounts and settings from the newest backup.",
     "primary_up": "The primary still answers. Move the primary with the move-primary wizard on the primary instead.",
     "no_backup": (
@@ -586,18 +591,22 @@ class Emergency:
         """One page request: `verb` with the JSON body the web server passed on standard input."""
         if verb == STATUS:
             return self.status()
+        if len(stdin_text) > BODY_CAP:
+            return {"ok": False, "error": MESSAGES["large_input"]}
         try:
-            body = json.loads(stdin_text[: MAX_SECRET * 4] or "{}")
+            body = json.loads(stdin_text or "{}")
         except ValueError:
             body = None
         if not isinstance(body, dict):
             return {"ok": False, "error": MESSAGES["bad_input"]}
         code = body.get("code")
-        code = code.strip()[:MAX_SECRET] if isinstance(code, str) else ""
+        code = code.strip()[:MAX_CODE_INPUT] if isinstance(code, str) else ""
         if verb == RESTART:
             return self.restart(code)
         passphrase = body.get("passphrase")
-        passphrase = passphrase[:MAX_SECRET] if isinstance(passphrase, str) else ""
+        passphrase = passphrase if isinstance(passphrase, str) else ""
+        if len(passphrase) > SECRET_MAX:
+            return {"ok": False, "error": MESSAGES["large_passphrase"]}
         return self.promote(code, passphrase)
 
 

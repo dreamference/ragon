@@ -17,6 +17,7 @@ deletes the data folder it replaces: that is moved aside.
 
 import json
 import os
+import plistlib
 import re
 import shutil
 import sqlite3
@@ -25,6 +26,7 @@ import tarfile
 import tempfile
 import time
 from pathlib import Path
+from platform import system
 from typing import IO, Any, Final
 
 from dreamference.forge.forge_anonymity import DENYLIST, ForgeAnonymity
@@ -40,6 +42,11 @@ from dreamference.forge.forge_settings import (
 from dreamference.forge.forge_storage import ForgeStorage
 
 SET_NAME: Final[re.Pattern] = re.compile(r"forge-\d{8}-\d{6}")
+DARWIN: Final[str] = "Darwin"
+MAC_BACKUP_ARG_COUNT: Final[int] = 4
+MAC_BACKUP_DAEMON: Final[Path] = Path(
+    "/Library/LaunchDaemons/ai.dreamference.ragon-forge-backup.plist"
+)
 SECRET_FILES: Final[tuple] = (
     "owner-password",
     "admin-password",
@@ -394,6 +401,25 @@ class ForgeBackup:
             elif name != newest:
                 shutil.rmtree(root / name / "bundles", ignore_errors=True)
 
+    @staticmethod
+    def _mac_backup_dir() -> Path | None:
+        if system() != DARWIN:
+            return None
+        try:
+            with MAC_BACKUP_DAEMON.open("rb") as descriptor:
+                daemon = plistlib.load(descriptor)
+        except (OSError, ValueError):
+            return None
+        args = daemon.get("ProgramArguments") if isinstance(daemon, dict) else None
+        if (
+            not isinstance(args, list)
+            or len(args) != MAC_BACKUP_ARG_COUNT
+            or not isinstance(args[-1], str)
+        ):
+            return None
+        path = Path(args[-1])
+        return path if path.is_absolute() else None
+
     @classmethod
     def latest(cls) -> Path | None:
         """Find the newest set this node holds, received or its own.
@@ -403,8 +429,8 @@ class ForgeBackup:
         """
         sets = [
             item
-            for root in (cls.received_dir(), cls.local_dir())
-            if root.is_dir()
+            for root in (cls.received_dir(), cls.local_dir(), cls._mac_backup_dir())
+            if root is not None and root.is_dir()
             for item in root.iterdir()
             if item.is_dir() and SET_NAME.fullmatch(item.name)
         ]

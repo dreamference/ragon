@@ -452,10 +452,66 @@ def test_the_backup_writes_a_set_with_a_consistent_snapshot_and_keeps_three(tmp_
     sets_left = [n for n in kept if n.startswith("forge-")]
     assert len(sets_left) == 3 and "forge-20260101T000000Z" not in sets_left
     newest = dest / sets_left[-1]
-    assert (newest / "dump.zip").read_text(encoding="utf-8") == "dump\n"
+    assert (newest / "dump.tar.gz").read_text(encoding="utf-8") == "dump\n"
     with sqlite3.connect(newest / "forgejo.db") as snapshot:
         assert snapshot.execute("select name from repo").fetchall() == [("one",)]
     assert oct(newest.stat().st_mode & 0o777) == "0o700"
+
+
+@needs_macos_forge_bash
+@needs_sqlite3
+def test_macos_nightly_forge_set_restores_every_ref(tmp_path, monkeypatch, capsys):
+    from test_forge_backup import _build_repositories
+
+    from dreamference.forge.forge_backup import ForgeBackup
+
+    binary, data, dest = backup_stand_in(tmp_path)
+    monkeypatch.setattr(forge_settings.ForgeSettings, "data_dir", classmethod(lambda cls: data))
+    monkeypatch.setattr(ForgeBackup, "local_dir", classmethod(lambda cls: dest))
+    repos, commit = _build_repositories(tmp_path)
+    run(["git", "-C", str(repos / "owner/demo.git"), "tag", "checkpoint", commit])
+    dump = tmp_path / "dump.tar.gz"
+    with tarfile.open(dump, "w:gz") as archive:
+        archive.add(repos, arcname="repos")
+        for name, contents in (
+            ("forgejo-db.sql", b"CREATE TABLE repo (name TEXT);"),
+            ("custom/conf/app.ini", b"[server]\n"),
+        ):
+            member = tarfile.TarInfo(name)
+            member.size = len(contents)
+            archive.addfile(member, io.BytesIO(contents))
+    binary.write_text(
+        '#!/bin/sh\nwhile [ "$1" != --file ]; do shift; done\ncp "$FIXTURE_DUMP" "$2"\n',
+        encoding="utf-8",
+    )
+    run(
+        [str(FORGE / "backup.sh"), str(binary), str(data), str(dest)],
+        env={"FIXTURE_DUMP": str(dump)},
+    )
+
+    assert ForgeBackup.check() == 0
+    assert "2 refs in 1 repositories match" in capsys.readouterr().out
+    folder = ForgeBackup.latest()
+    assert folder is not None
+    assert json.loads((folder / "manifest.json").read_text())["refs"] == {
+        "owner/demo": {"refs/heads/main": commit, "refs/tags/checkpoint": commit}
+    }
+
+
+def test_the_restore_check_discovers_the_installed_macos_backup_directory(tmp_path, monkeypatch):
+    from dreamference.forge import forge_backup
+
+    dest = tmp_path / "nightly"
+    newest = dest / "forge-20260203-040506"
+    newest.mkdir(parents=True)
+    (dest / "forge-20260204T040506Z").mkdir()
+    daemon = tmp_path / "backup.plist"
+    daemon.write_bytes(
+        plistlib.dumps({"ProgramArguments": ["backup.sh", "forgejo", str(tmp_path), str(dest)]})
+    )
+    monkeypatch.setattr(forge_backup, "system", lambda: "Darwin")
+    monkeypatch.setattr(forge_backup, "MAC_BACKUP_DAEMON", daemon)
+    assert forge_backup.ForgeBackup.latest() == newest
 
 
 @needs_macos_forge_bash
@@ -690,7 +746,8 @@ def test_retention_ignores_unrelated_prefixed_entries(tmp_path: Path) -> None:
     assert all((dest / name).is_dir() for name in names)
     assert (dest / "forge-20260103T000000Z").read_text(encoding="utf-8") == "ordinary file"
     assert (dest / "forge-20260102T000000Z").is_symlink()
-    assert len(list(dest.glob("forge-*/dump.zip"))) == 2
+    assert len(list(dest.glob("forge-*/dump.zip"))) == 1
+    assert len(list(dest.glob("forge-*/dump.tar.gz"))) == 1
 
 
 @needs_macos_forge_bash
@@ -698,12 +755,12 @@ def test_retention_ignores_unrelated_prefixed_entries(tmp_path: Path) -> None:
 def test_repeated_timestamp_preserves_the_published_set(tmp_path: Path) -> None:
     binary, data, dest = backup_stand_in(tmp_path)
     clock = tmp_path / "date"
-    clock.write_text("#!/bin/sh\necho 20260203T040506Z\n", encoding="utf-8")
+    clock.write_text("#!/bin/sh\necho 20260203-040506\n", encoding="utf-8")
     clock.chmod(0o755)
     env = {"PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]}
     args = [str(FORGE / "backup.sh"), str(binary), str(data), str(dest)]
     run(args, env=env)
-    published = dest / "forge-20260203T040506Z"
+    published = dest / "forge-20260203-040506"
     expected = {p.name: p.read_bytes() for p in published.iterdir()}
     assert run(args, env=env, check=False).returncode != 0
     assert list(dest.iterdir()) == [published]
@@ -715,9 +772,9 @@ def test_repeated_timestamp_preserves_the_published_set(tmp_path: Path) -> None:
 def test_simultaneous_publication_never_nests_or_replaces(tmp_path: Path) -> None:
     binary, data, dest = backup_stand_in(tmp_path)
     clock = tmp_path / "date"
-    clock.write_text("#!/bin/sh\necho 20260203T040506Z\n", encoding="utf-8")
+    clock.write_text("#!/bin/sh\necho 20260203-040506\n", encoding="utf-8")
     clock.chmod(0o755)
-    published = dest / "forge-20260203T040506Z"
+    published = dest / "forge-20260203-040506"
     move = tmp_path / "mv"
     move.write_text(
         '#!/bin/sh\nmkdir "$PUBLISHED" && echo first > "$PUBLISHED/first"\nexec "$REAL_MV" "$@"\n',
