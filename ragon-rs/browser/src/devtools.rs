@@ -1172,4 +1172,37 @@ mod tests {
         assert_eq!(pipe.owned_target_count(), 3);
         assert_eq!(written_methods(pipe, browser_read), ["Target.closeTarget"]);
     }
+
+    #[test]
+    #[ignore = "bug #6139"]
+    fn a_dialog_in_the_agents_own_browser_is_dismissed_and_never_confirmed() {
+        use std::io::Read;
+        for attached in [false, true] {
+            let (mut pipe, mut browser_read, mut browser_write) = scoped(attached);
+            pipe.scope_session_for_test("S1", "T1");
+            reply(
+                &mut browser_write,
+                json!({"method": "Page.javascriptDialogOpening", "sessionId": "S1",
+                    "params": {"type": "confirm", "message": "Delete everything?"}}),
+            );
+            assert_eq!(pipe.receive(deadline()).unwrap()["method"], "Page.javascriptDialogOpening");
+            drop(pipe);
+            let mut bytes = Vec::new();
+            browser_read.read_to_end(&mut bytes).unwrap();
+            let written: Vec<Value> = bytes
+                .split(|byte| *byte == 0)
+                .filter(|frame| !frame.is_empty())
+                .map(|frame| serde_json::from_slice(frame).unwrap())
+                .collect();
+            if attached {
+                // The person's browser: the dialog is theirs to answer.
+                assert!(written.is_empty(), "{written:?}");
+            } else {
+                assert_eq!(written.len(), 1, "the dialog was left open: {written:?}");
+                assert_eq!(written[0]["method"], "Page.handleJavaScriptDialog");
+                assert_eq!(written[0]["params"], json!({"accept": false}));
+                assert_eq!(written[0]["sessionId"], "S1");
+            }
+        }
+    }
 }
