@@ -2952,13 +2952,10 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
             return json_response(StatusCode::NOT_FOUND, json!({ "error": msg }));
         }
         // No record names the worktree this request made, and nothing is in it yet.
-        OpenIndexOutcome::ReadErr(err) => {
+        OpenIndexOutcome::ReadErr(err) | OpenIndexOutcome::SaveErr(err) => {
             if created_new_worktree {
                 cleanup_losing_worktree(&server, &base_git, &candidate_worktree_dir, new_branch.as_deref()).await;
             }
-            return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err }));
-        }
-        OpenIndexOutcome::SaveErr(err) => {
             return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err }));
         }
     };
@@ -9198,7 +9195,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    #[ignore = "bug #5457"]
     async fn an_index_save_error_removes_the_unpublished_checkout() {
         use std::io::Write;
         use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
