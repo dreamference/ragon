@@ -1,6 +1,7 @@
 """Carry-over regression cases for #6358. Every process uses the pytest temporary home."""
 
 import asyncio
+import hashlib
 import os
 import shutil
 import socket
@@ -20,8 +21,40 @@ pytestmark = pytest.mark.installed_binary
 LOOPBACK = IPv4Address(socket.INADDR_LOOPBACK)
 
 
-def files(root):
-    return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+LAUNCHER_ENTRIES = {".lock", "apply_patch", "applypatch", "codex-execve-wrapper", "codex-linux-sandbox"}
+
+
+def files(root, *, repeat_start=False):
+    snapshot = {}
+    digests = {}
+    launcher_dirs = set()
+    for path in root.rglob("*"):
+        if not (path.is_file() or path.is_symlink()):
+            continue
+        name = path.relative_to(root)
+        # Each launcher invocation replaces its private arg0 directory.
+        if (repeat_start and name.match("tmp/arg0/codex-arg0*/*") and len(name.parts) == 4
+                and name.name in LAUNCHER_ENTRIES):
+            launcher_dirs.add(name.parent)
+            assert len(launcher_dirs) == 1, sorted(launcher_dirs)
+            name = Path("tmp/arg0/<invocation>") / name.name
+            assert name not in snapshot, name
+        target = path.readlink() if path.is_symlink() else None
+        digest = None
+        if path.is_file():
+            physical = path.resolve()
+            if physical not in digests:
+                with path.open("rb") as stream:
+                    digests[physical] = hashlib.file_digest(stream, "sha256").digest()
+            digest = digests[physical]
+        snapshot[name] = (target, digest)
+    return snapshot
+
+
+def assert_files(root, expected, *, repeat_start=False):
+    actual = files(root, repeat_start=repeat_start)
+    changed = sorted(str(p) for p in actual.keys() | expected.keys() if actual.get(p) != expected.get(p))
+    assert not changed, changed
 
 
 class Homes:
@@ -112,10 +145,10 @@ async def exercise(case, h, mode):
         if case == "old_removed":
             shutil.rmtree(h.old)
         if case == "repeat":
-            snapshot = files(h.new)
+            snapshot = files(h.new, repeat_start=True)
             assert h.selected(h.new, thread) == local
             h.start(check=True)
-            assert files(h.new) == snapshot
+            assert_files(h.new, snapshot, repeat_start=True)
             return
         async with h.session() as rpc:
             if case == "archive_delete":
@@ -130,7 +163,7 @@ async def exercise(case, h, mode):
         if case != "archive_delete":
             assert b"new-home-turn" in local.read_bytes()
         if case != "old_removed":
-            assert files(h.old) == before
+            assert_files(h.old, before)
         return
 
     h.new.mkdir()
@@ -167,10 +200,10 @@ async def exercise(case, h, mode):
             resource.setrlimit(resource.RLIMIT_FSIZE, (512, 512))
 
         h.start(preexec_fn=limit_file_size)
-        assert files(h.old) == source
+        assert_files(h.old, source)
         assert local.read_bytes() in (previous, old.read_bytes())
     first = h.start(check=True)
-    assert files(h.old) == source
+    assert_files(h.old, source)
     if case == "diverged":
         assert h.selected(h.new, thread) == old
         assert local.read_bytes() == previous
@@ -187,7 +220,7 @@ async def exercise(case, h, mode):
         await call(rpc, "thread/resume", threadId=thread)
         await turn(rpc, thread, "after-repair")
     assert b"after-repair" in local.read_bytes()
-    assert files(h.old) == source
+    assert_files(h.old, source)
 
 
 @pytest.mark.parametrize(("case", "mode"), [
