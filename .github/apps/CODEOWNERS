@@ -1568,6 +1568,7 @@
 /dreamference/remote/remote_public_setup.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_setup.py @dreamference/nodes @dreamference/security
 /tests/test_remote_box_firewall.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_unfinished_box.py @dreamference/nodes @dreamference/security
 /tests/test_remote_unfinished_box.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_box_log.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_admin.py @dreamference/nodes @dreamference/security

@@ -58,6 +58,7 @@ from dreamference.remote.remote_settings import (
     RemoteSettings,
 )
 from dreamference.remote.remote_tunnel import RemoteTunnel
+from dreamference.remote.remote_unfinished_box import NOTE_FILE, RemoteUnfinishedBox
 from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
 STORE_KEY_BYTES = 32
@@ -487,6 +488,8 @@ class RemoteAccess:
             print("❌ ssh-keygen could not make the tunnel's key.")
             return False
         relay = RemoteRelayCertificate.box_files(dns_name, run["relay"])
+        # Noted before anything changes there, so `remove` finds the box when this fails half way.
+        RemoteUnfinishedBox.add(dns_name, run["ssh_to"])
         if not RemoteBox.deploy(
             dns_name, facts["arch"], facts["packages"], run["secret"], relay[0], relay[1], tunnel_key,
             ssh_to=run["ssh_to"], **cls._hooks_kwargs(run),
@@ -613,6 +616,7 @@ class RemoteAccess:
             and not cls._join_node(run)
         ):
             RemoteSettings.write(record)
+            RemoteUnfinishedBox.settle(record)
             print(
                 "⚠️  The box and the tunnel are up, but this node did not join the overlay. "
                 f"Run ragon-admin remote setup {dns_name} again."
@@ -630,6 +634,7 @@ class RemoteAccess:
                     peer_check_pending=True,
                 )
                 RemoteSettings.write(record)
+                RemoteUnfinishedBox.settle(record)
                 if enrolled:
                     cls._refresh_gate_leaf()
                     cls._advertise(None)
@@ -643,6 +648,7 @@ class RemoteAccess:
         record["overlay_domain"] = expected.split(".", 1)[1]
         record["node_peer"] = True
         RemoteSettings.write(record)
+        RemoteUnfinishedBox.settle(record)
         if not cls._refresh_gate_leaf():
             return False
         cls._advertise(label)
@@ -764,6 +770,7 @@ class RemoteAccess:
         if tunnel_key is None:
             print("❌ ssh-keygen could not make the tunnel's key.")
             return 1
+        RemoteUnfinishedBox.add(dns_name, ssh_to)
         if not RemoteBox.deploy(
             dns_name,
             facts["arch"],
@@ -798,6 +805,7 @@ class RemoteAccess:
         if ssh_to:
             record["ssh"] = ssh_to
         RemoteSettings.write(record)
+        RemoteUnfinishedBox.settle(record)
         again = f"ragon-admin remote setup {dns_name}" + (f" --ssh {ssh_to}" if ssh_to else "")
         print(
             f"✅ The box is deployed: haproxy on {BOX_PUBLIC_PORT} passes {dns_name} to the tunnel's listener, "
@@ -1779,23 +1787,62 @@ class RemoteAccess:
             left.append("the box's relay and haproxy")
         # The hooks name first: its exposure closes before the box's units go.
         status = RemoteHooks.off_if_on()
-        if record and not RemoteBox.remove(record["dns_name"], ssh_to=record.get("ssh")):
+        clean, noted = cls._clean_boxes(record, left)
+        if not clean:
             status = 1
         RemoteTunnel.remove()
         if RemoteTunnel.state() != ABSENT:
             left.append(f"the tunnel (systemctl --user stop {TUNNEL_UNIT})")
         if purge:
-            left += cls._purge(record, unusable, yes)
+            left += cls._purge(record, unusable, yes, keep_record=not (clean or noted))
         return status, left
 
+    @staticmethod
+    def _clean_boxes(record: dict[str, Any] | None, left: list[str]) -> tuple[bool, bool]:
+        """Cleans the box on record and every unfinished one; the ones not reached stay noted.
+
+        Args:
+            record: `remote.json`, or None.
+            left: What is left of remote access, given a note that cannot be used here.
+
+        Returns:
+            tuple[bool, bool]: Whether every box that is known is clean, and whether the note says
+            which are not.
+        """
+        boxes = [record] if record else []
+        try:
+            noted = RemoteUnfinishedBox.boxes()
+        except RemoteRecordError as error:
+            left.append(
+                f"the box of an unfinished setup ({error}; delete the file when the box is gone for good)"
+            )
+            noted = None
+        known = {RemoteUnfinishedBox.destination(box): box for box in [*(noted or []), *boxes]}
+        unclean = [
+            box
+            for box in known.values()
+            if not RemoteBox.remove(box["dns_name"], ssh_to=box.get("ssh"))
+        ]
+        if noted is not None:
+            RemoteUnfinishedBox.keep(unclean)
+            if unclean:
+                print(
+                    "⚠️  Run this again when the box answers. When it is gone for good, delete "
+                    f"{RemoteSettings.path(NOTE_FILE)}."
+                )
+        return not unclean, noted is not None
+
     @classmethod
-    def _purge(cls, record: dict[str, Any] | None, unusable: bool, yes: bool) -> list[str]:
+    def _purge(
+        cls, record: dict[str, Any] | None, unusable: bool, yes: bool, *, keep_record: bool = False
+    ) -> list[str]:
         """The node's own half of remote access: container, timer, overlay peer and files.
 
         Args:
             record: `remote.json`, or None.
             unusable: `remote.json` is there and cannot be used: it stays.
             yes: Never wait for input.
+            keep_record: `remote.json` stays: nothing else names a box that is not clean.
 
         Returns:
             list[str]: What is left.
@@ -1808,7 +1855,9 @@ class RemoteAccess:
         )
         if enrolled and not RemoteNodePeer.leave(yes):
             left.append("the node's own peer on the overlay")
-        left += cls._delete_files({LOCK_FILE, "remote.json"} if unusable else {LOCK_FILE})
+        # The note is there only while it names a box to clean, or cannot say whether it does.
+        kept = {LOCK_FILE, NOTE_FILE}
+        left += cls._delete_files(kept | {"remote.json"} if unusable or keep_record else kept)
         cls._advertise(None)
         if enrolled and not cls._refresh_gate_leaf():
             left.append("the overlay name on the gate certificate")

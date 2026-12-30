@@ -112,3 +112,11 @@ def test_a_note_that_cannot_be_used_is_said_and_kept(boxes, capsys):
     assert RemoteSettings.path(NOTE).read_text(encoding="utf-8") == "{"
     assert _set_up(FIRST, box_only=True) == 1, "a setup writes nothing over it"
     assert RemoteSettings.path(NOTE).read_text(encoding="utf-8") == "{"
+
+
+def test_a_purge_keeps_the_record_of_an_unreached_box_that_the_note_cannot_take(boxes):
+    assert _set_up(FIRST, box_only=True) == 0
+    RemoteSettings.write_private(NOTE, "{")
+    boxes.unreachable = {FIRST}
+    assert RemoteAccess.remove(purge=True, yes=True) == 1
+    assert RemoteSettings.read()["dns_name"] == FIRST, "nothing else names the box"
