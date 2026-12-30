@@ -164,15 +164,15 @@ def _text(args) -> None:
     output = args.output
     if output is None:
         output = "-" if args.input == "-" else str(Path(args.input).with_suffix(".txt"))
-    with (
-        pdfplumber.open(source, password=args.upw or args.opw) as pdf,
-        _output_file(args.input, output) as stream,
-    ):
-        for index in _pages(args, len(pdf.pages)):
-            page = pdf.pages[index]
-            text = (page.extract_text(layout=args.layout) or "").rstrip()
-            stream.write((f"{text}\n\n" if text else "").encode("utf-8") + b"\f")
-            page.close()
+    with pdfplumber.open(source, password=args.upw or args.opw) as pdf:
+        # Before the output is opened: a refused range leaves an existing file as it was.
+        pages = _pages(args, len(pdf.pages))
+        with _output_file(args.input, output) as stream:
+            for index in pages:
+                page = pdf.pages[index]
+                text = (page.extract_text(layout=args.layout) or "").rstrip()
+                stream.write((f"{text}\n\n" if text else "").encode("utf-8") + b"\f")
+                page.close()
 
 
 def run(command: str, argv: list[str]) -> int:

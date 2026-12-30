@@ -526,7 +526,6 @@ def test_pdf_info_and_text_layout_and_page_range(desk, sample_pdf):
     assert result.stdout.endswith(b"\f")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6236: a bad page range empties the output")
 @pytest.mark.parametrize("named", [True, False])
 def test_pdftotext_bad_range_keeps_the_existing_output(desk, sample_pdf, named):
     existing = sample_pdf.parent / "out.txt" if named else sample_pdf.with_suffix(".txt")
