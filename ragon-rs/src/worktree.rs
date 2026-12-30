@@ -93,6 +93,7 @@ impl Mode {
 /// The setting in force for a new session, and where it came from.
 pub fn mode_now(codex_home: &Path) -> (Mode, String) {
     if let Ok(value) = std::env::var(ENV_VAR)
+        && !value.trim().is_empty()
         && let Some(mode) = Mode::parse(&value)
     {
         return (mode, ENV_VAR.to_string());
@@ -120,10 +121,22 @@ pub fn write_mode(codex_home: &Path, mode: Mode) -> Result<PathBuf, String> {
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let mut document: toml_edit::DocumentMut =
         existing.parse().map_err(|err| format!("{} is not valid TOML: {err}", path.display()))?;
-    if !document.get("desktop").is_some_and(toml_edit::Item::is_table) {
-        document.insert("desktop", toml_edit::Item::Table(toml_edit::Table::new()));
+    let desktop = document.entry("desktop").or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+    // `desktop = { … }` is a table too. Anything else is the user's, so it is not replaced.
+    let desktop = desktop
+        .as_table_like_mut()
+        .ok_or_else(|| format!("{}: `desktop` is not a table, so {KEY} cannot be set in it", path.display()))?;
+    match desktop.get_mut(KEY).and_then(toml_edit::Item::as_value_mut) {
+        // In place, so the spacing and the comment beside the old value stay.
+        Some(old) => {
+            let decor = old.decor().clone();
+            *old = mode.value().into();
+            *old.decor_mut() = decor;
+        }
+        None => {
+            desktop.insert(KEY, toml_edit::value(mode.value()));
+        }
     }
-    document["desktop"][KEY] = toml_edit::value(mode.value());
     std::fs::create_dir_all(codex_home).map_err(|err| format!("could not create {}: {err}", codex_home.display()))?;
     let save = || -> std::io::Result<()> {
         use std::io::Write;
@@ -1081,7 +1094,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6442"]
     fn write_mode_preserves_inline_desktop_settings() {
         let fx = Fixture::new("inline-desktop");
         let home = fx.root.join("home");
@@ -1103,7 +1115,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6442"]
     fn an_empty_worktree_variable_is_not_a_setting() {
         const FIXTURE: &str = "RAGON_TEST_WORKTREE_EMPTY_HOME";
         if let Some(home) = std::env::var_os(FIXTURE) {
