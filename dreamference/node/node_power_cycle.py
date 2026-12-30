@@ -171,17 +171,22 @@ class NodePowerCycle:
             if not alone:
                 print(f"❌ {plug} is already being power-cycled from here; nothing was done.")
                 return False
-            with cls._signals_interrupt():
-                try:
-                    if not cls._cut(node, plug, via):
-                        return False
-                    time.sleep(off_seconds)
-                    return cls._restore(node, plug, via)
-                except BaseException:
-                    # Ctrl-C or a dropped session: the plug may be off, so `on` is still tried.
-                    with cls._signals_ignored():
-                        cls._restore(node, plug, via)
-                    raise
+            return cls._off_then_on(node, plug, via, off_seconds)
+
+    @classmethod
+    def _off_then_on(cls, node: str, plug: str, via: str | None, off_seconds: int) -> bool:
+        """Sends `off`, waits and sends `on`, the latter also when something interrupts."""
+        with cls._signals_interrupt():
+            try:
+                if not cls._cut(node, plug, via):
+                    return False
+                time.sleep(off_seconds)
+                return cls._restore(node, plug, via)
+            except BaseException:
+                # Ctrl-C or a dropped session: the plug may be off, so `on` is still tried.
+                with cls._signals_ignored():
+                    cls._restore(node, plug, via)
+                raise
 
     @classmethod
     @contextlib.contextmanager
