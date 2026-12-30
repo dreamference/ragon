@@ -3,10 +3,12 @@
 //! `AGREED_INTERFACE=ragon-rs-automations@1 AGREED_INTERFACE_IMPL=real`).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ragon_automations::{
     AutomationCreate, AutomationFile, AutomationKind, AutomationPatch, AutomationStatus, AutomationStore, RunRecord, RunState, Sidecar,
 };
+use ragon_automations_sched::api::Api;
 use ragon_automations_sched::engine::{Control, Machine, Scheduler, SessionPool, Settings};
 use ragon_automations_sched::place::Place;
 use tempfile::TempDir;
@@ -40,6 +42,7 @@ struct Fake {
     people: usize,
     /// The start fails, and from then on nothing can be written in this folder.
     fails_and_blocks: Option<std::path::PathBuf>,
+    before_admission: Option<Box<dyn FnOnce()>>,
 }
 
 impl Fake {
@@ -54,7 +57,7 @@ impl Fake {
         }
     }
     fn new() -> Self {
-        Self { timezone: None, running: 0, active_automation: None, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), started_automations: Vec::new(), started_projects: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0, fails_and_blocks: None }
+        Self { timezone: None, running: 0, active_automation: None, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), started_automations: Vec::new(), started_projects: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0, fails_and_blocks: None, before_admission: None }
     }
 }
 
@@ -100,6 +103,9 @@ impl Machine for Fake {
         self.alive
     }
     fn place(&mut self, run_id: &str) -> Place {
+        if let Some(before_admission) = self.before_admission.take() {
+            before_admission();
+        }
         self.asked.push(run_id.to_string());
         match &self.room {
             Ok(true) => Place::Start,
@@ -3091,4 +3097,52 @@ fn a_due_queue_entry_with_unknown_record_metadata_waits() {
     std::fs::remove_file(record).unwrap();
     rig.tick(due + 90_000);
     assert_eq!(rig.machine.started, [id]);
+fn delete_watch(api: &Api) -> u16 {
+    api.handle("DELETE", "/api/automations/watch", &Default::default(), b"", T0 + MIN)
+        .unwrap()
+        .status
+}
+
+#[test]
+#[ignore = "bug #5654: deletion moves a definition to trash while its run still owns it"]
+fn delete_during_active_run_has_no_post_delete_effects() {
+    let mut rig = rig(HOURLY);
+    let api = Api::new(
+        rig.store.clone(), "box-a", Arc::new(Control::default()), Arc::new(|| {}), Arc::new(|| false),
+    );
+    rig.machine.alive = true;
+    rig.control.request_run("watch", "active-run");
+    rig.tick(T0 + MIN);
+    assert_eq!(rig.machine.started, ["active-run"]);
+    let mut run = rig.store.find_run("active-run").unwrap();
+
+    for state in [RunState::Starting, RunState::Running, RunState::NeedsApproval] {
+        run.state = state;
+        rig.store.save_run(&run).unwrap();
+        assert_eq!(delete_watch(&api), 409, "delete must refuse during {state:?}");
+        assert!(rig.store.automation_toml_path("watch").is_file());
+    }
+
+    // The held runner can initialize memory and finish only because deletion was refused.
+    let memory = rig.store.ensure_memory_file("watch").unwrap();
+    assert!(memory.is_file());
+    run.state = RunState::Done;
+    rig.store.save_run(&run).unwrap();
+    assert_eq!(delete_watch(&api), 200);
+    assert!(!memory.exists());
+    assert!(!rig.store.sidecar_dir("watch").exists());
+}
+
+#[test]
+fn deletion_before_admission_prevents_launch() {
+    let mut rig = rig(HOURLY);
+    let api = Api::new(
+        rig.store.clone(), "box-a", Arc::new(Control::default()), Arc::new(|| {}), Arc::new(|| false),
+    );
+    rig.machine.before_admission = Some(Box::new(move || assert_eq!(delete_watch(&api), 200)));
+    rig.control.request_run("watch", "losing-run");
+    let _ = rig.scheduler.tick(&mut rig.machine, &rig.control, T0 + MIN);
+    assert_eq!(rig.machine.asked, ["losing-run"]);
+    assert!(rig.machine.started.is_empty());
+    assert!(!rig.store.sidecar_dir("watch").exists());
 }
