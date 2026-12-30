@@ -128,6 +128,10 @@ fn read(path: &Path) -> Result<BTreeSet<String>, String> {
 }
 
 fn write(folder: &Path, held: &BTreeSet<String>) -> Result<(), String> {
+    let text = serde_json::json!({ "refresh": held }).to_string();
+    if text.len() as u64 > MAX_FILE {
+        return Err(format!("{}: revocation journal is full", folder.display()));
+    }
     let temporary = folder.join(format!(".revocations-{}-{}", std::process::id(), rand::random::<u64>()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -136,7 +140,6 @@ fn write(folder: &Path, held: &BTreeSet<String>) -> Result<(), String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let text = serde_json::json!({ "refresh": held }).to_string();
     let written = options
         .open(&temporary)
         .and_then(|mut file| file.write_all(text.as_bytes()).and_then(|()| file.sync_all()))
@@ -154,7 +157,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "bug #6212: a full journal accepts records it cannot reopen"]
     fn a_full_journal_keeps_every_record_it_can_reopen() {
         let folder = tempfile::tempdir().unwrap();
         let token = |n: u64| format!("{n:043}");
