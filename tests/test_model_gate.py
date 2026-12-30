@@ -802,7 +802,6 @@ def test_starting_the_gate_copies_the_service_beside_its_state(monkeypatch):
     assert asked == ["http://127.0.0.1:8000"]  # started is not enough: it must answer
 
 
-
 @pytest.mark.parametrize("which_action", ["update", "services"])
 @pytest.mark.parametrize("has_gate", [True, False])
 def test_model_server_restart_uses_installed_server_lifecycle(monkeypatch, which_action, has_gate):
@@ -825,14 +824,18 @@ def test_model_server_restart_uses_installed_server_lifecycle(monkeypatch, which
     monkeypatch.setattr(
         ModelGate,
         "probe",
-        classmethod(lambda cls, host, timeout: {"gate": "ragon"} if host.endswith(":8215") else None),
+        classmethod(
+            lambda cls, host, timeout: {"gate": "ragon"} if host.endswith(":8215") else None
+        ),
     )
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: "node"))
     if which_action == "update":
         result = AdminUpdatePowerActions.update_restart({"which": "server"})
     else:
-        result = AdminUpdatePowerActions.services_restart({"node": "node", "service": "model-server"})
+        result = AdminUpdatePowerActions.services_restart(
+            {"node": "node", "service": "model-server"}
+        )
 
     assert result["ok"] is has_gate, result["summary"]
     assert result["fields"]["changed"] is has_gate

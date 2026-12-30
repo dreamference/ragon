@@ -113,18 +113,21 @@ PRIVATE_DIR_MODE: Final[int] = 0o700
 PRIVATE_FILE_MODE: Final[int] = 0o600
 EXEC_FILE_MODE: Final[int] = 0o755
 
+SERVER_RESTART_GROUP: Final[str] = "server"
+MODEL_SERVER_SERVICE: Final[str] = "model-server"
+
 SERVICE_UNITS: Final[dict[str, str | None]] = {
     "web": "ragon-web.service",
     "monitor": "ragon-node-monitor.service",
     "chat": "ragon-chat.service",
     "automations": "ragon-automations.service",
-    "model-server": None,
+    MODEL_SERVER_SERVICE: None,
 }
 RESTART_GROUP_UNITS: Final[dict[str, tuple[str, ...]]] = {
     "web": ("ragon-web.service",),
     "bridges": ("ragon-chat.service",),
 }
-RESTART_GROUPS: Final[tuple[str, ...]] = ("server", "web", "bridges")
+RESTART_GROUPS: Final[tuple[str, ...]] = (SERVER_RESTART_GROUP, "web", "bridges")
 # The units that run an installed program: one that started before an undo runs the newer release.
 PROGRAM_UNITS: Final[tuple[str, ...]] = (
     "ragon-web.service",
@@ -570,7 +573,10 @@ class AdminUpdatePowerActions:
             version_text = kept.get("versionText")
             if isinstance(version_text, str):
                 version_file = target.parent.parent / "VERSION"
-                if version_file.is_symlink() or version_file.read_text(encoding="utf-8") != version_text:
+                if (
+                    version_file.is_symlink()
+                    or version_file.read_text(encoding="utf-8") != version_text
+                ):
                     return True
             return any(
                 not filecmp.cmp(target.with_name(str(name)), str(backup), shallow=False)
@@ -773,7 +779,15 @@ class AdminUpdatePowerActions:
         missing = "No model gate container was found. Run `ragon-admin server start`."
         try:
             listed = subprocess.run(
-                ["docker", "ps", "-a", "--filter", "label=ragon.model-gate=1", "--format", "{{.Names}}"],
+                [
+                    "docker",
+                    "ps",
+                    "-a",
+                    "--filter",
+                    "label=ragon.model-gate=1",
+                    "--format",
+                    "{{.Names}}",
+                ],
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -783,7 +797,11 @@ class AdminUpdatePowerActions:
             if not gates:
                 return {"ok": False, "summary": missing, "fields": fields}
             if len(gates) != 1:
-                return {"ok": False, "summary": "Multiple model gates were found.", "fields": fields}
+                return {
+                    "ok": False,
+                    "summary": "Multiple model gates were found.",
+                    "fields": fields,
+                }
             port = int(gates[0])
             name = ModelGate.container_name(port)
             image = subprocess.run(
@@ -817,7 +835,7 @@ class AdminUpdatePowerActions:
     def update_restart(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`update.restart`: restarts `server`, `web` or `bridges` on the updated binaries."""
         which = str(inputs.get("which") or "").strip()
-        if which == "server":
+        if which == SERVER_RESTART_GROUP:
             return cls._restart_gate({"which": which})
         units = RESTART_GROUP_UNITS.get(which)
         if units is None:
@@ -1380,7 +1398,7 @@ class AdminUpdatePowerActions:
         if not node or (own and node != own):
             return cls._refused("Target node does not match this node.")
         service = str(inputs.get("service") or "").strip()
-        if service == "model-server":
+        if service == MODEL_SERVER_SERVICE:
             return cls._restart_gate({"node": node, "service": service})
         unit = SERVICE_UNITS.get(service)
         if unit is None:
