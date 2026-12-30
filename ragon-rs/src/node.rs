@@ -1041,7 +1041,19 @@ fn on_own_port(inputs: &Inputs) -> bool {
 ///
 /// A sign-in elsewhere does not help here: a node uses its own server whatever is remembered,
 /// so the id has to go first.
-pub fn no_own_server_message(host: &str, _platform: &str) -> String {
+pub fn no_own_server_message(host: &str, platform: &str) -> String {
+    let alternate = match platform {
+        "windows" => Some("$env:DREAMFERENCE_VLLM_HOST = '<address>'; ragon"),
+        "macos" => Some("DREAMFERENCE_VLLM_HOST='<address>' ragon"),
+        _ => None,
+    };
+    if let Some(alternate) = alternate {
+        return format!(
+            "This machine is marked as a node, but no model server answers at {host}.\n\
+             - To serve a model here: ragon server start\n\
+             - To use a node at a specific address: {alternate}"
+        );
+    }
     format!(
         "This machine is marked as a node, but no model server answers at {host}.\n\
          - To serve a model here: ragon-admin server start\n\
@@ -2875,7 +2887,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5626: stopped native nodes receive Linux recovery commands"]
     async fn stopped_own_node_advice_matches_platform() {
         let host = nothing_listens();
         for (platform, alternate) in [
