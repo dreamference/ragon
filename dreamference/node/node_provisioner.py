@@ -419,8 +419,7 @@ class NodeProvisioner:
             return True
         password = self.passwords.get(session.host)
         stopped = self._state(host).get("admin") == FLAG_SET
-        if stopped:
-            session.run_admin(["server", "stop"], docker=True)
+        refused = stopped and session.run_admin(["server", "stop"], docker=True).returncode != 0
         _say(f"⬆️  {host}: NVIDIA's OS and firmware update, then a reboot (§10.3).")
         update = session.sudo(
             "sh -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y dist-upgrade "
@@ -429,12 +428,18 @@ class NodeProvisioner:
         )
         if update.returncode != 0:
             # Whether it was serving before is not known, so nothing is started here.
-            note = (
-                "; the model server was stopped for it: start it with "
-                f"`ssh {self._user(host)}@{host} ragon-admin server start`"
-                if stopped
-                else ""
-            )
+            note = ""
+            if stopped:
+                # The remote path and group as `run_admin` has them: a non-interactive SSH
+                # command has neither `ragon-admin` on PATH nor the new docker group.
+                start = FleetSession.with_docker_group(f"{REMOTE_ADMIN} server start")
+                said = (
+                    "stopping the model server failed, so it may still run; if it does not,"
+                    if refused
+                    else "the model server was stopped for it:"
+                )
+                command = f"ssh {self._user(host)}@{host} {shlex.quote(start)}"
+                note = f"; {said} start it with `{command}`"
             return self._fail(
                 host,
                 "OS update",
