@@ -12,6 +12,7 @@ vi.hoisted(() => {
   window.ragonWindowType = "electron";
 });
 import { App } from "./App";
+import { LANGUAGE_KEY } from "./i18n";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -411,6 +412,29 @@ describe("copy (#3622)", () => {
 });
 
 describe("find and search chats (#3623)", () => {
+
+  it.fails("chat search uses the selected Desktop language (bug #5872)", async () => {
+    localStorage.setItem(LANGUAGE_KEY, "de");
+    await start({ pinned: [], answers: {
+      "config/read": { config: { features: { desktop_languages: true } } },
+      "thread/list": { data: [question(1, { name: "日本語のメモ" }), ...CHATS.slice(1)], nextCursor: null },
+    } });
+    const opener = await vi.waitFor(() => {
+      const button = host.querySelector<HTMLButtonElement>('.sidebar-header button[aria-label="Suchen"]');
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    await act(async () => opener.click());
+    const palette = host.querySelector(".palette")!;
+    const input = palette.querySelector("input")!;
+    await act(async () => type(input, "メモ"));
+    expect(palette.querySelector(".palette-title")?.textContent).toBe("日本語のメモ");
+    await act(async () => type(input, "no-matching-chat"));
+    expect(input.placeholder).toBe("Unterhaltungen durchsuchen");
+    expect(input.getAttribute("aria-label")).toBe("Unterhaltungen durchsuchen");
+    expect(palette.querySelector(".empty")?.textContent).toBe("Keine Treffer.");
+  }, 20_000);
+
   it("opens the search over the chats from the sidebar's search button, each chat with its Alt+number", async () => {
     await start();
     const search = host.querySelector<HTMLButtonElement>('.sidebar-header button[aria-label="Search"]');
