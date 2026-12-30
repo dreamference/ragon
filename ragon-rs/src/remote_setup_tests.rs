@@ -411,27 +411,47 @@ fn a_failed_bootstrap_leaves_the_tunnel_off() {
 /// Tracker #6218: a rerun on a working primary whose box cannot be reached must leave the tunnel as
 /// it found it, once the control plane is known to have its owner.
 #[test]
-#[ignore = "bug #6218"]
 fn a_rerun_that_fails_on_the_box_leaves_a_working_tunnel_on() {
+    let owned = |processes: &mut Supervised| {
+        // What the stage does on a control plane that has its owner.
+        stage::Processes::stop_tunnel(processes)?;
+        stage::Processes::start_supervised(processes)?;
+        Ok("token".to_string())
+    };
+    for (was_on, same_box) in [(true, true), (true, false), (false, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("node");
+        let _supervisor = FakeSupervisor::start(root.path(), &[SERVER_SIDECAR, TUNNEL_SIDECAR]);
+        std::thread::sleep(Duration::from_millis(200));
+        if was_on {
+            start_sidecar(&state, TUNNEL_SIDECAR).unwrap();
+        }
+        let mut processes = Supervised { state: state.clone(), log: root.path().join("first.log"), first: None };
+        let outcome = control_plane_then_box(&mut processes, same_box, owned, || Err("no way in".into()));
+        assert_eq!(outcome, Err("no way in".to_string()));
+        let card = switch::card_of(&state, TUNNEL_SIDECAR).unwrap();
+        // Another box's tunnel, or one its owner switched off, stays off.
+        let wanted = was_on && same_box;
+        assert_eq!((card.enabled, card.running), (wanted, wanted), "{was_on} {same_box}: {card:?}");
+    }
+}
+
+/// A stage that fails says nothing of an owner: the tunnel stays off, and the error says so.
+#[test]
+fn a_stage_that_fails_keeps_the_tunnel_off_and_says_it() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path().join("node");
     let _supervisor = FakeSupervisor::start(root.path(), &[SERVER_SIDECAR, TUNNEL_SIDECAR]);
     std::thread::sleep(Duration::from_millis(200));
     start_sidecar(&state, TUNNEL_SIDECAR).unwrap();
     let mut processes = Supervised { state: state.clone(), log: root.path().join("first.log"), first: None };
-    let outcome = control_plane_then_box(
-        &mut processes,
-        |processes| {
-            // What the stage does on a control plane that has its owner.
-            stage::Processes::stop_tunnel(processes)?;
-            stage::Processes::start_supervised(processes)?;
-            Ok("token".into())
-        },
-        || Err("no way in".into()),
-    );
-    assert_eq!(outcome, Err("no way in".to_string()));
-    let card = switch::card_of(&state, TUNNEL_SIDECAR).unwrap();
-    assert!(card.enabled && card.running, "{card:?}");
+    let stopped = |processes: &mut Supervised| {
+        stage::Processes::stop_tunnel(processes)?;
+        Err("it does not answer".to_string())
+    };
+    let why = control_plane_then_box(&mut processes, true, stopped, || panic!("the box is not asked")).unwrap_err();
+    assert!(why.contains("it does not answer") && why.contains("tunnel to the box is off"), "{why}");
+    assert!(!switch::card_of(&state, TUNNEL_SIDECAR).unwrap().enabled);
 }
 
 /// Setup's names for the node's own peer are the locator's overlay prefixes.

@@ -109,8 +109,8 @@ impl Supervised {
 impl stage::Processes for Supervised {
     fn stop_tunnel(&mut self) -> Result<(), String> {
         // Switched off first: a setup that fails or is cut short leaves it off at the node's next
-        // start too, never in front of a control plane without its owner. `run` switches it on
-        // again after the stage's Ok. The stop is asked for whatever the state file says: one
+        // start too, never in front of a control plane without its owner. `control_plane_then_box`
+        // and `run` switch it on again after the stage's Ok. The stop is asked for whatever the state file says: one
         // waiting to restart reads as not running and only the request holds it.
         switch::switch(&self.state, &[TUNNEL_SIDECAR], false)?;
         held(&self.state, TUNNEL_SIDECAR)
@@ -277,8 +277,10 @@ fn set_up_here(
     let stage = Stage::new(dirs, install, cfg!(windows), &run.dns_name, &relay_name, &run.node_id, &today);
     let mut transport = LocalManagement::new(&run.dns_name, &ca::ca_certificate(dirs)).map_err(|e| fail(1, e))?;
     let mut processes = Supervised { state: state.clone(), log: dirs.server.join("first-start.log"), first: None };
+    let same_box = existing.as_ref().and_then(|r| r.get("dns_name")).and_then(Value::as_str) == Some(run.dns_name.as_str());
     let token = control_plane_then_box(
         &mut processes,
+        same_box,
         |processes| stage::control_plane(&stage, &mut transport, processes, confine::prove).map_err(|e| e.0),
         || {
             println!("📦 The box ({}, {})…", run.dns_name, setup_run::box_fact(&facts, "arch"));
@@ -293,7 +295,8 @@ fn set_up_here(
     setup_run::write_record(dirs, &unjoined).map_err(|e| fail(1, e))?;
 
     println!("🚇 Tunnel…");
-    start_sidecar(&state, TUNNEL_SIDECAR).map_err(|e| fail(1, format!("The tunnel did not start: {e}")))?;
+    // Restarted: one that runs already dialled the box as it was before.
+    switch::restart(&state, TUNNEL_SIDECAR, SIDECAR_WAIT).map_err(|e| fail(1, format!("The tunnel did not start: {e}")))?;
 
     let peer = node_peer(dirs, &run, existing.as_ref(), &mut transport, &token, &relay_name);
     let record = setup_run::record(existing.as_ref(), &run, &peer, &set_up);
@@ -326,12 +329,25 @@ fn set_up_here(
 }
 
 /// The control plane's stage, which stops the tunnel, then the box's half. Returns the stage's token.
+/// A tunnel that was on for this same box runs again as soon as the stage's Ok says that the control
+/// plane has its owner, so a box that cannot be reached now does not take a working setup down.
 fn control_plane_then_box(
     processes: &mut Supervised,
+    same_box: bool,
     control_plane: impl FnOnce(&mut Supervised) -> Result<String, String>,
     the_box: impl FnOnce() -> Result<(), String>,
 ) -> Result<String, String> {
-    let token = control_plane(processes)?;
+    let state = processes.state.clone();
+    let on = || switch::card_of(&state, TUNNEL_SIDECAR).is_some_and(|card| card.enabled);
+    let was_on = on();
+    let token = control_plane(processes).map_err(|why| {
+        if was_on && !on() { format!("{why}\n   The tunnel to the box is off until a setup gets past this.") } else { why }
+    })?;
+    if was_on && same_box {
+        if let Err(why) = start_sidecar(&state, TUNNEL_SIDECAR) {
+            eprintln!("⚠️  The tunnel is not back yet: {why}");
+        }
+    }
     the_box()?;
     Ok(token)
 }
