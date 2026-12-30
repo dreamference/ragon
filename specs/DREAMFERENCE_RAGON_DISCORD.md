@@ -325,7 +325,7 @@ As CHAT §6 says of Telegram's token: **these files are readable by any command 
 | Markdown → messenger format | `blocks.rs` parser, a writer per adapter | A Discord Markdown writer that escapes Discord's own syntax |
 | Images, OCR, vision | `attachments.rs`, `ragon web` | Signed CDN URLs downloaded at once |
 | Voice (MOONSHOT §3.4) | Shared (built in `ragon-rs/chat/src/hub.rs` and `agent.rs`) | Voice messages (D8) |
-| Night Shift and files back (MOONSHOT §3.5, §3.7) | Shared (built in `ragon-rs/chat/src/hub.rs`) | Come with them; Night Shift reports to Discord only if `night_report_to` names it |
+| Night Shift and files back (MOONSHOT §3.5, §3.7) | Shared (built in `ragon-rs/chat/src/hub.rs`) | Come with them; ~~Night Shift reports to Discord only if `night_report_to` names it~~ (2026-12-30, replaced by 0.1 / Views) |
 | In-app front-end | `ragon web` | A link button; no Activity |
 | The air gap | Hub | Pauses, as Telegram |
 

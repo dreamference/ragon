@@ -106,12 +106,12 @@ For 0.9.13, use the [Views command table](./DREAMFERENCE_RAGON_CHAT.md#commands-
 ### 2.1 Each bridge's own affordances
 
 - **Telegram:**
-  - **Buttons:** the Mini App's `web_app` button on each notice, and inline buttons for counts-only confirmations. `callback_data` is limited to 64 bytes, so a button never carries a repository name. Buttons use nonces (`r:<nonce>`), as approvals do (`a:<nonce>:<choice>`, MOONSHOT §14).
+  - **Buttons:** the Mini App's `web_app` button on each notice, and inline buttons for ~~counts-only~~ (2026-12-30, replaced by 0.1 / Views) confirmations. `callback_data` is limited to 64 bytes, so a button never carries a repository name. Buttons use nonces (`r:<nonce>`), as approvals do (`a:<nonce>:<choice>`, MOONSHOT §14).
   - **Topics per repository:** when the bot has topics, each repository gets one topic, named after the repository. Its notices go there, and its Open button opens that repository.
 - **Discord:**
   - **Commands:** slash commands with `contexts: [BOT_DM]`. ~~`/repo` answers with a link button, never a select menu of names. A select would be possible, but it's capped at 25 options and gains nothing over the page.~~ (2026-12-30, replaced by 0.1 / Views)
   - **Acknowledgement:** every interaction is acknowledged within 3 s (DISCORD §3.4).
-- **Signal:** text commands only, ~~YES/NO for confirmations and approvals~~ (2026-12-30, replaced by 0.1 / Views) (SIGNAL §8), and numbers for picking from a list.
+- **Signal:** text commands only, YES/NO for confirmations ~~and approvals~~ (2026-12-30, replaced by 0.1 / Views) (SIGNAL §8), and numbers for picking from a list.
 - **Matrix:** text commands, with ✅/❌ or yes/no for confirmations and approvals (CHAT §1), and numbers for lists.
 
 ### 2.2 The status line: the current repository, always visible
@@ -312,7 +312,7 @@ The repository service is one more module, `ragon-rs/web/src/chat_repos.rs`. Its
   - ~~commands;~~ (2026-12-30, replaced by 0.1 / Views)
   - ~~the model's words.~~ (2026-12-30, replaced by 0.1 / Views)
 - **Every notice carries an Open button.** On Telegram that's a `web_app` button to `<front>?open=thread:<id>`; on Discord, a link button to the same address.
-- **~~Approvals are answered in the page.~~ (2026-12-30, replaced by 0.1 / Views)** The 10-minute decline of CHAT §3 still applies.
+- **~~Approvals are answered in the page.~~ (2026-12-30, replaced by 0.1 / Views)** The 10-minute decline of [Views](./DREAMFERENCE_RAGON_CHAT.md#views) applies.
 
 ### 5.4 Archived and read-only repositories
 
@@ -591,5 +591,5 @@ Until then the feature is off, and the tests run on stand-ins.
 | Q2 | Full Access for phone threads | **Decided:** off until the node allows it, with a typed confirmation (§6.3) |
 | Q3 | The forge token (and the owner password file) are readable by the agent's commands at `off` | **Decided:** accept for now, as CHAT §6 does; move the token to a system account in a later phase |
 | Q4 | Bounds and budget numbers | **Decided:** 30 min and 200 tool calls per turn, 10 min per command, 3M tokens per chat per day |
-| Q5 | `/push` and `/merge` from the Telegram and Discord bots, with counts-only confirmations | **Decided:** `/push` and `/merge` allowed from the bots, to the forge only (§2) |
+| Q5 | `/push` and `/merge` from the Telegram and Discord bots, ~~with counts-only confirmations~~ (2026-12-30, replaced by 0.1 / Views) | **Decided:** `/push` and `/merge` allowed from the bots, to the forge only (§2) |
 | Q6 | G2's launch pairing trusts Telegram plus tailnet reach as its two factors | **Decided:** build it so; Telegram launch data plus tailnet reach are both required |
