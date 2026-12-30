@@ -2136,9 +2136,8 @@ async fn ensure_service_ready(server: &Server) -> Result<(ChatReposSettings, Str
 /// `allow_file` lets a stand-in forge's `file://` clone URLs through (tests only, `set_allow_file_protocol`).
 pub async fn fetch_forge_repos(base_url: &str, token: &str, allow_file: bool) -> Result<Vec<ForgeRepo>, String> {
     let mut all = Vec::new();
-    let mut page = 1usize;
     let mut page_size = 0usize;
-    loop {
+    for page in 1usize.. {
         let path = format!("/api/v1/repos/search?limit=50&page={page}");
         let (status, body) = forge_get(base_url, &path, token, FORGE_TIMEOUT).await?;
         if status != 200 {
@@ -2159,10 +2158,6 @@ pub async fn fetch_forge_repos(base_url: &str, token: &str, allow_file: bool) ->
         // A forge may cap pages below the 50 asked for: only an empty or a shorter page is the last.
         page_size = page_size.max(count);
         if count == 0 || count < page_size {
-            break;
-        }
-        page += 1;
-        if page > 200 {
             break;
         }
     }
@@ -4826,7 +4821,7 @@ async fn find_or_create_open_pr(
     thread: &str,
 ) -> Result<u64, String> {
     let mut page_size = 0usize;
-    for page in 1..=200usize {
+    for page in 1usize.. {
         let list_path = format!("/api/v1/repos/{repo_name}/pulls?state=open&limit=50&page={page}");
         let (status, body) = forge_get(base_url, &list_path, token, FORGE_TIMEOUT).await?;
         if status != 200 {
@@ -9982,7 +9977,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #4787"]
     async fn phone_repository_picker_includes_repositories_after_page_two_hundred() {
         let repos: Vec<Value> = (1..=401)
             .map(|i| {
@@ -10022,11 +10016,11 @@ mod tests {
             .unwrap();
         assert_eq!(listed.len(), 5, "every page of repositories is read");
 
-        // The open pull request for this branch sits on the third page.
+        // The open pull request for this branch sits on page 201.
         {
             let mut pulls = forge.pulls.lock().unwrap();
-            for number in 1..=5u64 {
-                let head_ref = if number == 5 {
+            for number in 1..=401u64 {
+                let head_ref = if number == 401 {
                     "phone/0000abcd".to_string()
                 } else {
                     format!("other/{number}")
@@ -10053,7 +10047,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            number, 5,
+            number, 401,
             "the existing pull request is found, not a second one opened"
         );
         assert!(
