@@ -504,6 +504,9 @@ def test_the_restore_check_discovers_the_installed_macos_backup_directory(tmp_pa
     dest = tmp_path / "nightly"
     newest = dest / "forge-20260203-040506"
     newest.mkdir(parents=True)
+    # The manifest is the last thing a backup writes; the later set, without one, broke off.
+    (newest / "manifest.json").write_text("{}", encoding="utf-8")
+    (dest / "forge-20260205-040506").mkdir()
     (dest / "forge-20260204T040506Z").mkdir()
     daemon = tmp_path / "backup.plist"
     daemon.write_bytes(
