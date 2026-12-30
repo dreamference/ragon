@@ -1455,13 +1455,7 @@ def test_what_could_not_be_started_again_starts_at_the_next_server_start(
 @pytest.mark.parametrize(
     "no_diffusion",
     [
-        pytest.param(
-            True,
-            id="no-diffusion",
-            marks=pytest.mark.xfail(
-                strict=True, reason="bug #6080: recovery starts diffusion despite --no-diffusion"
-            ),
-        ),
+        pytest.param(True, id="no-diffusion"),
         pytest.param(False, id="default"),
     ],
 )
@@ -1484,6 +1478,31 @@ def test_server_start_recovery_honors_no_diffusion(box, monkeypatch, no_diffusio
         assert box.states().get(DIFFUSION) != "running"
     else:
         assert box.states()[DIFFUSION] == "running"
+
+
+OTHER_DIFFUSION = "dreamference-diffusion-8002"
+
+
+@pytest.mark.parametrize("lab", [True, False], ids=["lab on", "no lab stored"])
+def test_the_diffusion_service_a_start_leaves_off_stays_on_record_for_the_next(
+    box, monkeypatch, capsys, lab
+):
+    """#6080: `--no-diffusion` is for one start and for the port of that start."""
+    if lab:
+        LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, ConfigPathResolver.user_path())
+    monkeypatch.setattr(DiffusionServerManager, "start_server", Mock(return_value=True))
+    box.set_containers({DIFFUSION: "exited", OTHER_DIFFUSION: "exited"})
+    AdvisorState(services_off=[DIFFUSION, OTHER_DIFFUSION]).write(box.root)
+
+    assert box.server_start(no_diffusion=True) == 0 and box.launched == 1
+    assert ["start", DIFFUSION] not in box.docker.argv()
+    assert box.states()[OTHER_DIFFUSION] == "running"
+    assert AdvisorState.read(box.root).services_off == [DIFFUSION]
+    assert "tries the rest again" not in capsys.readouterr().out  # nothing failed
+
+    assert box.server_start() == 0
+    assert ["start", DIFFUSION] in box.docker.argv() or not lab
+    assert AdvisorState.read(box.root).services_off == []
 
 
 def test_a_container_that_was_removed_meanwhile_is_forgotten(advisor, capsys):

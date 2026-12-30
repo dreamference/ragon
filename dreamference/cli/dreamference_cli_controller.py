@@ -5319,7 +5319,7 @@ class DreamferenceCLIController:
             print(f"⚠️  {problem}")
 
     @classmethod
-    def _ensure_node_sidecars(cls, config: DreamferenceConfig, model: str) -> None:
+    def _ensure_node_sidecars(cls, config: DreamferenceConfig, model: str, skip: str = "") -> None:
         """Start the sidecars a node runs by default; a failure warns and never blocks the model.
 
         An air-gapped node gets none that goes online. What needs no download still starts.
@@ -5327,6 +5327,7 @@ class DreamferenceCLIController:
         Args:
             config: Active DreamferenceConfig, used for the model server's host.
             model (str): The model about to be served.
+            skip (str): A container that stays off, though an advisor setup stopped it.
         """
         import subprocess
 
@@ -5334,7 +5335,7 @@ class DreamferenceCLIController:
         from dreamference.node.node_identity import NodeIdentity
 
         # What the end of an advisor setup could not start; this command starts the model server itself.
-        AdvisorServeOnly().turn_on_again(server=False)
+        AdvisorServeOnly().turn_on_again(server=False, skip=skip)
         airgapped = bool(NodeIdentity.read()) and cls._is_airgapped()
         if airgapped:
             print(
@@ -5684,13 +5685,15 @@ class DreamferenceCLIController:
             What `_start_diffusion_sidecar` returned, and the started model loading monitor.
         """
         # A machine that loads a model is a node; an advertised one says `loading`.
+        from dreamference.advisor.serve_only import DIFFUSION
         from dreamference.node import NodeAdvertiser
         from dreamference.vllm_server.model_gate import ModelGate
 
         ModelGate.require_ports(args.port, not getattr(args, "no_gate", False))
         try:
             NodeAdvertiser.on_server_starting(args.model, args.port)
-            cls._ensure_node_sidecars(config, args.model)
+            skip = f"{DIFFUSION}{args.diffusion_port}" if args.no_diffusion else ""
+            cls._ensure_node_sidecars(config, args.model, skip)
 
             diffusion_mgr = cls._start_diffusion_sidecar(args, config, engine)
 
