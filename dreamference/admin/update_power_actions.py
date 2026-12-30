@@ -305,10 +305,14 @@ class AdminUpdatePowerActions:
             return None
         backup_path = binary_path.with_name(f".{binary_path.name}{ROLLBACK_SUFFIX}")
         staging = backup_path.with_name(f"{backup_path.name}.{os.getpid()}.tmp")
+        version_file = binary_path.parent.parent / "VERSION"
+        version_text = None
         try:
+            if not version_file.is_symlink() and version_file.is_file():
+                version_text = version_file.read_text(encoding="utf-8")
             shutil.copy2(binary_path, staging)
             staging.replace(backup_path)
-        except OSError:
+        except (OSError, UnicodeError):
             with contextlib.suppress(OSError):
                 staging.unlink()
             return None
@@ -323,6 +327,7 @@ class AdminUpdatePowerActions:
                     "binaryPath": str(binary_path),
                     "backupPath": str(backup_path),
                     "siblings": siblings,
+                    "versionText": version_text,
                     "at": int(time.time()),
                 },
             )
@@ -563,11 +568,16 @@ class AdminUpdatePowerActions:
         named = {target.name: kept.get("backupPath")}
         named.update(siblings if isinstance(siblings, dict) else {})
         try:
+            version_text = kept.get("versionText")
+            if isinstance(version_text, str):
+                version_file = target.parent.parent / "VERSION"
+                if version_file.is_symlink() or version_file.read_text(encoding="utf-8") != version_text:
+                    return True
             return any(
                 not filecmp.cmp(target.with_name(str(name)), str(backup), shallow=False)
                 for name, backup in named.items()
             )
-        except OSError:
+        except (OSError, UnicodeError):
             return True
 
     @classmethod
@@ -1026,6 +1036,23 @@ class AdminUpdatePowerActions:
                 "fields": {"changed": False},
             }
         failed = cls._restore_siblings(prev, target)
+        version_text = prev.get("versionText")
+        if isinstance(version_text, str):
+            version_file = target.parent.parent / "VERSION"
+            version_tmp = version_file.with_name(f".VERSION.restore.{os.getpid()}.tmp")
+            try:
+                if version_file.is_symlink():
+                    raise OSError("VERSION is a link")
+                with version_tmp.open("x", encoding="utf-8") as handle:
+                    handle.write(version_text)
+                version_tmp.chmod(
+                    version_file.stat().st_mode & 0o777 if version_file.exists() else 0o644
+                )
+                version_tmp.replace(version_file)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    version_tmp.unlink()
+                failed.append("VERSION")
         if failed:
             return {
                 "ok": False,
@@ -1033,20 +1060,27 @@ class AdminUpdatePowerActions:
                 "fields": {"changed": True},
             }
         restored_ver = str(prev.get("previousVersion") or cls._installed_version())
+        summary = f"Restored programs from {restored_ver}."
         if record_status:
+            running = cls._units_started_since(prev.get("at"))
+            if running:
+                summary += (
+                    f" These units may still run the newer release: {', '.join(running)}."
+                    " See update.restart."
+                )
             cls._write_state_json(
                 UPDATE_STATUS_FILE,
                 {
                     "ok": True,
                     "state": "ok",
-                    "detail": "",
+                    "detail": summary,
                     "version": restored_ver,
                     "at": int(time.time()),
                 },
             )
         return {
             "ok": True,
-            "summary": f"Rolled back to {restored_ver}.",
+            "summary": summary,
             "fields": {"version": restored_ver, "changed": True},
         }
 
@@ -1154,7 +1188,7 @@ class AdminUpdatePowerActions:
                 }
         return {
             "ok": True,
-            "summary": f"Rolled back {len(rows)} node(s).",
+            "summary": f"Restored programs on {len(rows)} node(s). See each node's result for restart status.",
             "fields": {"items": rows, "changed": True},
         }
 

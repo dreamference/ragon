@@ -233,7 +233,6 @@ def test_remote_update_call_branches(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ran["ok"] is True and ran["fields"] == {"version": "9"}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5746: legacy restore leaves the newer VERSION")
 def test_completed_legacy_rollback_restores_version_and_reports_running_unit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
