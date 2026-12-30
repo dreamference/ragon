@@ -370,3 +370,17 @@ fn the_units_command_runs_the_loop_and_stops_cleanly() {
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(ragon_automations_sched::host::acquire_instance_lock(&lock).is_some());
 }
+
+#[test]
+#[ignore = "bug #6484"]
+fn enable_from_another_home_leaves_the_main_scheduler() {
+    for platform in [Platform::Linux, Platform::Mac] {
+        let system = Recorder::default();
+        let mut env = env();
+        env.codex_home = fixture_path("tmp/other");
+        let out = enable(&env, &target(platform), &system, false);
+        assert_eq!(out.exit_code, 1, "{out:?}");
+        assert!(system.files.borrow().is_empty(), "the unit was written: {out:?}");
+        assert!(system.ran.borrow().is_empty(), "the service manager was asked: {out:?}");
+    }
+}

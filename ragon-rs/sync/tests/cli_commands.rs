@@ -336,3 +336,21 @@ async fn exclude_keeps_the_canonical_folder_in_the_user_config_and_its_threads_o
     assert_eq!(ids, [MINE]);
     assert!(store.record(SECRET).is_none());
 }
+
+#[tokio::test]
+#[ignore = "bug #6484"]
+async fn disable_from_another_home_leaves_the_main_unit() {
+    let _ = setup();
+    let dir = scratch("other-home");
+    let (other, home) = (dir.join("other"), dir.join("home"));
+    let unit = home.join(".config/systemd/user/ragon-sync.service");
+    write(&unit, "main account's unit");
+
+    let (_listener, port) = listener().await;
+    assert_eq!(run_cli(&args(&["enable", "--port", &port.to_string()]), environment(&other, &home, true)).await, 0);
+    assert_eq!(std::fs::read_to_string(&unit).unwrap(), "main account's unit", "enable wrote over it");
+
+    assert_eq!(run_cli(&args(&["disable"]), environment(&other, &home, true)).await, 0);
+    assert!(!sync_store::enabled(&other), "the named folder's hub is off");
+    assert_eq!(std::fs::read_to_string(&unit).unwrap(), "main account's unit", "disable removed it");
+}
