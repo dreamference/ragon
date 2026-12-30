@@ -1,6 +1,6 @@
 --- a/codex-rs/exec/src/event_processor.rs
 +++ b/codex-rs/exec/src/event_processor.rs
-@@ -27,8 +27,13 @@
+@@ -27,8 +27,12 @@
  
 -    fn print_final_output(&mut self) {}
 +    fn print_final_output(&mut self) -> anyhow::Result<()>;
@@ -13,11 +13,10 @@
 +) -> anyhow::Result<()> {
      let message = last_agent_message.unwrap_or_default();
 -    write_last_message_file(message, Some(output_file));
-+    std::fs::write(output_file, message).map_err(|error| {
-+        anyhow::anyhow!("Failed to write last message file {output_file:?}: {error}")
-+    })?;
++    std::fs::write(output_file, message)
++        .map_err(|e| anyhow::anyhow!("Failed to write last message file {output_file:?}: {e}"))?;
      if last_agent_message.is_none() {
-@@ -39,10 +44,3 @@
+@@ -39,10 +43,3 @@
      }
 +    Ok(())
  }
@@ -46,12 +45,16 @@
      }
 --- a/codex-rs/exec/src/event_processor_with_human_output.rs
 +++ b/codex-rs/exec/src/event_processor_with_human_output.rs
-@@ -384,8 +384,10 @@
+@@ -284,2 +284,3 @@
+                 );
++                include!("../../ragon/hook_error.rs")(notification.run);
+                 CodexStatus::Running
+@@ -384,8 +385,10 @@
  
 -    fn print_final_output(&mut self) {
 -        if self.emit_final_message_on_shutdown
 +    fn print_final_output(&mut self) -> anyhow::Result<()> {
-+        let write_result = if self.emit_final_message_on_shutdown
++        let result = if self.emit_final_message_on_shutdown
              && let Some(path) = self.last_message_path.as_deref()
          {
 -            handle_last_message(self.final_message.as_deref(), path);
@@ -61,9 +64,9 @@
 +            Ok(())
 +        };
  
-@@ -424,2 +426,3 @@
+@@ -424,2 +427,3 @@
          }
-+        write_result
++        result
      }
 --- a/codex-rs/exec/src/lib.rs
 +++ b/codex-rs/exec/src/lib.rs
@@ -72,7 +75,16 @@
 -            event_processor.print_final_output();
 +            event_processor.print_final_output()?;
              return Ok(());
-@@ -1320,3 +1320,3 @@
+@@ -1260,2 +1260,8 @@
+                 let mut notification = *notification;
++                if let ServerNotification::McpServerStatusUpdated(update) = &mut notification
++                    && update.thread_id.as_ref() == Some(&primary_thread_id_for_requests)
++                    && let Some(error) = update.error.take()
++                {
++                    event_processor.process_warning(error);
++                }
+                 if let ServerNotification::Error(payload) = &notification {
+@@ -1320,3 +1326,3 @@
      }
 -    event_processor.print_final_output();
 +    event_processor.print_final_output()?;
