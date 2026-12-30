@@ -80,10 +80,20 @@ pub fn node_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
     None
 }
 
-/// The supervisor's state folder when known: a supervisor from before 0.9.12 does not name it, and
-/// `node` in the data root is where a service has it by default.
+/// Use the named supervisor state folder, or the legacy default if no other service has state.
 pub fn state_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    non_empty(env, STATE_DIR_ENV).map(PathBuf::from).or_else(|| node_dir(env).map(|node| node.join("node")))
+    if let Some(dir) = non_empty(env, STATE_DIR_ENV) {
+        return Some(PathBuf::from(dir));
+    }
+    let root = node_dir(env)?;
+    let legacy = root.join("node");
+    for entry in std::fs::read_dir(root).ok()? {
+        let path = entry.ok()?.path();
+        if path != legacy && path.is_dir() && path.join(STATE_FILE).try_exists().ok()? {
+            return None;
+        }
+    }
+    Some(legacy)
 }
 
 /// The sidecar's home: `RAGON_IMAGE_HOME`, else ProgramData on Windows, else the Linux sidecar's folder.
@@ -315,12 +325,12 @@ mod tests {
         };
         assert_eq!(url(Some(&dir.path().join("two"))), "http://127.0.0.1:18002");
         assert_eq!(url(Some(&dir.path().join("node"))), "http://127.0.0.1:18001");
-        assert_eq!(url(None), "http://127.0.0.1:18001", "a supervisor from before 0.9.12 does not name it");
-        assert_eq!(url(Some(Path::new(""))), "http://127.0.0.1:18001");
+        assert_eq!(url(Some(Path::new(""))), "http://127.0.0.1:8888");
+        std::fs::remove_dir_all(dir.path().join("two")).unwrap();
+        assert_eq!(url(None), "http://127.0.0.1:18001", "legacy single-service fallback");
     }
 
     #[test]
-    #[ignore = "bug #4446"]
     fn unnamed_image_search_does_not_take_a_port_from_either_of_two_services() {
         let dir = tempfile::tempdir().unwrap();
         for (service, port) in [("node", 18001), ("two", 18002)] {
