@@ -1923,6 +1923,26 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6122: timeout watch reports success when the wait was cut short"]
+    fn timeout_watch_respects_long_targets_and_explicit_deadlines() {
+        for (timeout_s, expected_wait, expected_met) in [
+            (None, 7_200, true),
+            (Some(600), 600, false),
+        ] {
+            let mut probe = FakeProbe::new();
+            let req = WatchRequest {
+                kind: "timeout".into(),
+                target: Some("7200".into()),
+                timeout_s,
+                ..Default::default()
+            };
+            let result = execute(&req, &mut probe).unwrap();
+            assert_eq!(probe.sleeps, [expected_wait], "{timeout_s:?}");
+            assert_eq!(result.met, expected_met, "{timeout_s:?}: {}", result.observed);
+        }
+    }
+
+    #[test]
     fn timeout_kind_and_unmet_deadline_behavior() {
         // 1. Pure timeout kind waits for the requested duration and returns met: true.
         let mut probe = FakeProbe::new();
