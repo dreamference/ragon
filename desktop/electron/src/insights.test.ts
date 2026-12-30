@@ -73,7 +73,7 @@ describe("the profile's statistics", () => {
     }
   });
 
-  it.fails("bug #6355: refuses to replace linked personal instructions", (context) => {
+  it("bug #6355: refuses to replace linked personal instructions", (context) => {
     skipWithoutLinks(context);
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-personal-link-"));
     const file = path.join(home, "AGENTS.md");

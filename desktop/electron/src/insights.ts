@@ -144,9 +144,12 @@ export function readPersonal(codexHome: string): string {
 
 export function writePersonal(codexHome: string, text: unknown): void {
   if (typeof text !== "string" || text.length > PERSONAL_MAX) throw new Error("the instructions must be text of at most 256 KB");
+  const file = path.join(codexHome, "AGENTS.md");
+  if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error("Personal instructions are a symbolic link. Edit the linked file directly.");
+  }
   readPersonal(codexHome);
   fs.mkdirSync(codexHome, { recursive: true });
-  const file = path.join(codexHome, "AGENTS.md");
   const temporary = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(temporary, text);
   fs.renameSync(temporary, file);
