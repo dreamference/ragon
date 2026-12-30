@@ -62,6 +62,40 @@ def helper(tmp_path):
     return run
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6035: appending joins the final fstab record")
+@pytest.mark.parametrize("route", ["host-setup", "root-helper"])
+def test_swap_append_preserves_unterminated_fstab_record(tmp_path, monkeypatch, machine, route):
+    fstab = tmp_path / "fstab"
+    swaps = tmp_path / "swaps"
+    swaps.touch()
+    record = "UUID=fixture / ext4 defaults 0 1"
+    fstab.write_text(record, encoding="utf-8")
+    monkeypatch.setattr(host_safety_setup, "FSTAB", str(fstab))
+    if route == "host-setup":
+        machine.update(swap_gb=0.0, areas=[], swap_file_exists=False)
+        command = HostSafetySetup._swap_step()["commands"][-1]
+    else:
+        monkeypatch.setattr(host_safety_setup, "SWAP_FILE", str(tmp_path / "swap.img"))
+        rendered = HostRootHelper.render()
+        # Run the rendered swap arm with disposable files and no privileged operations.
+        swap_arm = rendered.split("\n    swap)\n", 1)[1].split("\n        ;;", 1)[0]
+        swap_arm = swap_arm.replace("/proc/swaps", str(swaps))
+        stubs = """
+die() { echo "$*"; exit 1; }
+df() { printf 'header\\nfs 0 0 999999999 0 /\\n'; }
+fallocate() { :; }
+chmod() { :; }
+mkswap() { :; }
+swapon() { :; }
+"""
+        command = ["sh", "-ec", stubs + swap_arm]
+    for _ in range(2):
+        subprocess.run(command, check=True, timeout=10)
+        assert fstab.read_text(encoding="utf-8") == (
+            f"{record}\n{host_safety_setup.SWAP_FILE} none swap sw 0 0\n"
+        )
+
+
 def test_the_helper_is_a_plain_shell_script_with_its_own_path(tmp_path):
     text = HostRootHelper.render()
     assert text.startswith("#!/bin/sh\n")
