@@ -1729,6 +1729,10 @@ elif os.environ.get("RAGON_ADVISOR_STREAM_IDS") == "1":
             print(token, flush=True)
         print(json.dumps({"ids": ids}), flush=True)
 else:
+    if "hold-nonstreaming-stage" in Path(sys.argv[sys.argv.index("--prompts") + 1]).read_text():
+        with socket.create_connection(("localhost", int(sys.argv[1])), timeout=8) as control:
+            if control.recv(1) != b"g":
+                sys.exit(3)
     Path(sys.argv[sys.argv.index("--out") + 1]).write_text(json.dumps({"ids": ids}))
 """,
         encoding="utf-8",
@@ -1766,13 +1770,20 @@ else:
         connection = HTTPConnection("localhost", server.port, timeout=5)
 
         def ask(stream, content="hi", status=200):
-            connection.request(
+            waiting = (
+                connection
+                if status is not None
+                else HTTPConnection("localhost", server.port, timeout=5)
+            )
+            waiting.request(
                 "POST",
                 "/v1/chat/completions",
                 json.dumps({"messages": [{"role": "user", "content": content}], "stream": stream}),
                 {"Content-Type": "application/json"},
             )
-            response = connection.getresponse()
+            if status is None:
+                return waiting
+            response = waiting.getresponse()
             assert response.status == status
             return response
 
@@ -1817,6 +1828,29 @@ def test_advisor_cancel_stops_the_silent_pair(streaming_pair):
             left = b""
         assert left == b""  # The blocked stage has exited without a release.
     assert busy.acquire(timeout=2)  # The request handler has also released its slot.
+    busy.release()
+    with ask(False) as following:
+        assert json.load(following)["choices"][0]["message"]["content"] == "advice given"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #3901: nonstreaming stage ignores disconnects")
+def test_advisor_cancel_stops_the_nonstreaming_pair(streaming_pair):
+    ask, control, busy = streaming_pair
+    with (
+        contextlib.closing(ask(False, "hold-nonstreaming-stage", status=None)) as client,
+        control.accept()[0] as peer,
+    ):
+        with ask(False, status=429):
+            pass
+        client.close()
+        peer.settimeout(3)
+        try:
+            assert peer.recv(1) == b""
+        except ConnectionResetError:
+            pass  # Windows can reset the socket when the stage is killed.
+        except TimeoutError:
+            pytest.fail("the nonstreaming stage still computes after its client disconnected")
+    assert busy.acquire(timeout=3)
     busy.release()
     with ask(False) as following:
         assert json.load(following)["choices"][0]["message"]["content"] == "advice given"
