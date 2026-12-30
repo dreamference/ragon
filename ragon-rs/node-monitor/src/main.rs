@@ -27,6 +27,7 @@ const USAGE: &str =
        ragon-node-monitor history [--window 30m|6h|2d] [--item NAME] [--db FILE]
        ragon-node-monitor metrics [--days N] [--db FILE]
        ragon-node-monitor instruments [--days N] [--db FILE]
+       ragon-node-monitor traces [--days N | --trace ID] [--dir DIR]
        ragon-node-monitor notices [--after ID] [--db FILE]
        ragon-node-monitor notice-add --text TEXT [--component NAME] [--db FILE]
        ragon-node-monitor repair-reset
@@ -55,6 +56,7 @@ fn run(args: Vec<String>) -> i32 {
         Some("history") => return history(args),
         Some("metrics") => return metrics_history(args),
         Some("instruments") => return instrument_charts(args),
+        Some("traces") => return traces_view(args),
         Some("notices") => return notices(args),
         Some("notice-add") => return notice_add(args),
         Some("repair-reset") if args.len() == 1 => return repair_reset(),
@@ -204,6 +206,54 @@ fn instrument_charts(args: Vec<String>) -> i32 {
             1
         }
     }
+}
+
+/// `traces`: the shared view of the telemetry files (`otlp/` and 0.9.12 `traces/`) as JSON.
+/// Reads the files directly without opening a socket; no store yet is an empty overview.
+fn traces_view(args: Vec<String>) -> i32 {
+    let mut dir: Option<PathBuf> = None;
+    let mut days: Option<u64> = None;
+    let mut trace: Option<String> = None;
+    let mut rest = args.into_iter().skip(1);
+    while let Some(arg) = rest.next() {
+        match (arg.as_str(), rest.next()) {
+            ("--dir", Some(v)) => dir = Some(PathBuf::from(v)),
+            ("--days", Some(v)) => match v.parse::<u64>() {
+                Ok(n) if (1..=14).contains(&n) => days = Some(n),
+                _ => return usage(),
+            },
+            ("--trace", Some(v)) if is_trace_id(&v) => trace = Some(v),
+            _ => return usage(),
+        }
+    }
+    if days.is_some() && trace.is_some() {
+        return usage();
+    }
+    let Some(dir) = dir.or_else(telemetry::default_dir) else {
+        eprintln!("no --dir and no home directory");
+        return 2;
+    };
+    let at = now_ms();
+    if let Some(id) = trace {
+        return match telemetry::view::trace(&dir, at, &id) {
+            Some(doc) => {
+                println!("{doc}");
+                0
+            }
+            None => {
+                eprintln!("no trace {id}");
+                1
+            }
+        };
+    }
+    println!("{}", telemetry::view::overview(&dir, at, days.unwrap_or(1)));
+    0
+}
+
+fn is_trace_id(id: &str) -> bool {
+    id.len() == 32
+        && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && id.bytes().any(|b| b != b'0')
 }
 
 /// `notices`: read the local outbox after an exclusive delivery cursor.
@@ -586,6 +636,12 @@ fn now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The repair state of this installation, wherever the sampler keeps its store.
