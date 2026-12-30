@@ -1016,4 +1016,33 @@ mod tests {
         drop(own);
         handle.join().unwrap();
     }
+
+    #[test]
+    #[ignore = "bug #6157"]
+    fn a_conversation_whose_server_ended_loses_its_window() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let (handle, stop) = serve_in_thread(home.path(), fake.clone());
+        let connect = || BrokerClient::connect(home.path()).unwrap();
+        let (mut a, mut b, mut c) = (connect(), connect(), connect());
+        a.call("thr-a", &Command::OpenScope { url: None }, Instant::now()).unwrap();
+        b.call("thr-b", &Command::OpenScope { url: None }, Instant::now()).unwrap();
+        c.call("thr-b", &Command::Tabs, Instant::now()).unwrap();
+        let closed = |expected: &[&str]| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while fake.0.lock().unwrap().closed_windows.len() < expected.len() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(fake.0.lock().unwrap().closed_windows, expected);
+        };
+        // thr-b still has a server
+        drop(b);
+        drop(a);
+        closed(&["thr-a"]);
+        drop(c);
+        closed(&["thr-a", "thr-b"]);
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        handle.join().unwrap();
+    }
 }
