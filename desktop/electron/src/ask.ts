@@ -8,6 +8,7 @@
 // thread is recognised later: a thread with one is resumed and forked in its folder, whatever the
 // page asks for, and attachments for it land there. No Electron here, so this tests on its own.
 
+import { FILE_CAP, IMAGE_CAP } from "../../shared/attachment-limits";
 import { command } from "./platform";
 import { readProgram } from "../../shared/leader";
 import { execTimed, ONLY_READS } from "../../shared/server";
@@ -18,10 +19,7 @@ import path from "node:path";
 import type { PromptSource } from "../../shared/policy";
 import { parseToml } from "./toml";
 
-/** The largest image an attachment may be (`ragon web`'s `IMAGE_CAP`). */
-export const IMAGE_CAP = 20 * 1024 * 1024;
-/** The largest other file (`FILE_CAP`). */
-export const FILE_CAP = 100 * 1024 * 1024;
+export { FILE_CAP, IMAGE_CAP };
 /** Composing reads the apps' state and the code index; it never takes this long. */
 export const COMPOSE_TIMEOUT_MS = 60_000;
 

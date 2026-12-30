@@ -2082,3 +2082,6 @@
 /runs/5599.sh                                      @dreamference/nodes
 /runs/5601.sh                                      @dreamference/nodes
 /runs/5603.sh                                      @dreamference/quality
+
+/desktop/shared/attachment-limits.ts                    @dreamference/desktop
+/runs/6120.sh                                           @dreamference/desktop
