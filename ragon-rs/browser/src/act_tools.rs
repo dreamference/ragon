@@ -7421,6 +7421,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6273: CRLF text cannot pass the post-type submit check"]
+    fn crlf_text_is_submitted_once() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) =
+            chat_fixture("div", &[("contenteditable", "")], "textbox");
+        state.lock().unwrap().on_input = Some(|page| {
+            let text = &page.field_values[&30];
+            page.dom_root = dom_doc(vec![dom_el(
+                30, "div", &[("contenteditable", "")], vec![dom_text(text)],
+            )]);
+        });
+        let reference = ref_of(&rd, &ad, &channel, "Write to the team");
+        let (result, prompts) = call_with_answers(
+            &rd, &ad, &channel, "turn-1", "browser_type",
+            json!({"ref": reference, "text": "first\r\nsecond", "submit": true}),
+            |_| "once",
+        );
+        let inserted = calls(&recorded, "Input.insertText");
+        assert_eq!(inserted, [json!({"text": "first"}), json!({"text": "second"})]);
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(result["result"]["isError"], false, "{result}");
+        assert_eq!(enter_presses(&recorded), 1);
+    }
+
+    #[test]
     fn contenteditable_send_checks_both_the_dom_and_rendered_value() {
         let scope = FormScopeId::Unformed(1);
         let text = "line one\nline two";
