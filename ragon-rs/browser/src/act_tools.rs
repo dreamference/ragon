@@ -695,6 +695,9 @@ impl<A: ActionGate> ActDispatcher<A> {
             }
             // `browser_fill_form` never submits (§4.2, §6.1).
             for op in operations {
+                if let Err(err) = self.check_active(call) {
+                    return err;
+                }
                 if let Err(err) = execute_fill_operation(&mut session, &session_id, op) {
                     return ToolOutput::error(err.to_string());
                 }
@@ -7078,7 +7081,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6276: fill_form keeps filling after cancellation"]
     fn an_interrupt_during_fill_leaves_later_fields_alone() {
         struct DetachAfterFirst(Arc<Mutex<ActMockState>>);
         impl crate::reverse::CallContext for DetachAfterFirst {
