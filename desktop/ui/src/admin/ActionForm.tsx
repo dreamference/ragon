@@ -6,7 +6,7 @@ import { askAnchor, type AskAnchor } from "./ask/anchors";
 import { fieldKey } from "./help/helpText";
 import { Help } from "./help/Help";
 import { nodeCommand } from "./nodeCommands";
-import { AdminAnswerError, AskAdvisorError, AskModeUnknownError, InsecureOriginError, inputRisk, needsStepUp, typedNodeName, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
+import { AdminAnswerError, AdminRunOutcomeUnknown, AskAdvisorError, AskModeUnknownError, InsecureOriginError, inputRisk, needsStepUp, typedNodeName, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
 // The last control focused at all and the last one outside a dialog: a dialog that appears after a wait
 // opens with nothing focused.
@@ -522,6 +522,10 @@ function RunnableForm({ action, node, session, transport, openJob, unanchored, f
         setRequired(asked);
         setRefused(error.reason);
         setPending(request);
+        return;
+      }
+      if (error instanceof AdminRunOutcomeUnknown) {
+        setSummary(error.message);
         return;
       }
       setSummary(failure(error));

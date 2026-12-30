@@ -61,7 +61,7 @@ import {
 } from "./pages/jobs/jobs";
 import type { Action, AskMode, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskCancelTarget, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 import { ASK_ACTIONS_IN_APP, ASK_MODELS_CATALOGUE_IN_APP } from "./askSwitch";
-import { accountToken, AdminAnswerError, AskAdvisorError, AskModeUnknownError, InsecureOriginError, isAskActing } from "./transport";
+import { accountToken, AdminAnswerError, AdminRunOutcomeUnknown, AskAdvisorError, AskModeUnknownError, InsecureOriginError, isAskActing } from "./transport";
 import { pairingRequest, sendOnV1, stepUpRequest, withBools, withLegacyConfirm } from "./v1Send";
 
 registerSidecarsHelp(helpEn);
@@ -333,9 +333,16 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
   const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
   const answer = async (url: string, init: RequestInit): Promise<Answer> => {
-    const reply = await fetch(url, { ...init, credentials: "same-origin", cache: "no-store", redirect: "error" });
-    const body: unknown = reply.headers.get("content-type")?.includes("application/json") ? await reply.json() : null;
-    return { status: reply.status, body };
+    let status: number | undefined;
+    try {
+      const reply = await fetch(url, { ...init, credentials: "same-origin", cache: "no-store", redirect: "error" });
+      status = reply.status;
+      const body: unknown = reply.headers.get("content-type")?.includes("application/json") ? await reply.json() : null;
+      return { status, body };
+    } catch (error) {
+      if (verb === "run" && (status === undefined || status < 400)) throw new AdminRunOutcomeUnknown();
+      throw error;
+    }
   };
   const onV1 = sendOnV1(type, fields, request => answer(request.url, {
     method: request.method,
@@ -922,7 +929,13 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   const send: Send = async message => {
     if (isAskActing(message) && !ASK_ACTIONS_IN_APP) throw new AskAdvisorError();
     if (isAskActing(message) && askMode !== "acting") throw new AskAdvisorError();
-    const reply = await sendRaw(message);
+    const reply = await sendRaw(message).catch((error: unknown) => {
+      if (!inBrowser && message.type === "admin/run" && !message.ask &&
+          !(error instanceof AdminAnswerError) && !(error instanceof InsecureOriginError)) {
+        throw new AdminRunOutcomeUnknown();
+      }
+      throw error;
+    });
     if (reply.status === 403 && object(reply.body).refused === "ask_advisor") setAskMode("advisor");
     return reply;
   };

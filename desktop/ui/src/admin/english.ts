@@ -368,6 +368,7 @@ export const en = localized({
   fieldTimeError: "Enter the time as HH:MM, for example 02:30.",
   fieldLengthError: (max: number) => msg("Use at most {max} characters.", { max: String(max) }),
   fieldCheck: "Check the marked fields; nothing was sent.",
+  runOutcomeUnknown: "The action may have run. Check Jobs before submitting again.",
   notDone: "Not done; your entries are kept so you can correct them.",
   accountPassword: "Your account password",
   idleLockTitle: "Admin mode locked",

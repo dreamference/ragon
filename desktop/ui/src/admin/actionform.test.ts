@@ -13,7 +13,7 @@ const session: Session = { reachable: true, accounts: true, local: false, signed
 const noop = () => {};
 
 describe("F15a shared action form field", () => {
-  it.fails("reports an unknown outcome after losing an accepted reply (bug #6336)", async () => {
+  it("reports an unknown outcome after losing an accepted reply (bug #6336)", async () => {
     const accepted: string[] = [];
     let refuse = true;
     const transport = await connectAdmin(async message => {
