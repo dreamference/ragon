@@ -26,6 +26,32 @@ fn letters(mut i: usize) -> String {
     }
 }
 
+#[test]
+#[ignore = "bug #6245: a concurrent writer's temporary sample is overwritten"]
+fn concurrent_successes_publish_one_complete_sample() {
+    let dir = home("concurrent-successes");
+    let command = "check";
+    let first = vec!["first writer".to_owned()];
+    let second = vec!["second writer".to_owned(), "another line".to_owned()];
+    let published = good::path(&dir, command);
+    let in_progress = published.with_extension("part");
+    let first_bytes: Vec<_> = good::sample(&first)
+        .into_iter()
+        .flat_map(u64::to_le_bytes)
+        .collect();
+    // Model another writer paused just before it publishes its complete sample.
+    std::fs::write(&in_progress, &first_bytes).unwrap();
+
+    good::record(&dir, command, &second).unwrap();
+
+    let pending = std::fs::read(&in_progress);
+    let saved = good::load(&dir, command, SystemTime::now()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(saved.mark(&second), [true, true]);
+    assert!(!saved.knows(&first[0]));
+    assert_eq!(pending.expect("the first writer still owns its sample"), first_bytes);
+}
+
 const NOISE: &str = "ERROR root: retrying the cache server (attempt 3 of 5)";
 const CAUSE: &str = "error[E0308]: mismatched types in src/ledger.rs";
 
