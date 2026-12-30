@@ -4964,6 +4964,28 @@ args = ["apps", "serve", "gmail"]
     }
 
     #[test]
+    #[ignore = "bug #6010"]
+    fn startup_preserves_an_unreadable_config() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        let bytes = b"# existing configuration\n\xff";
+        std::fs::write(&config, bytes).unwrap();
+        let model = ServedModel { id: "m".into(), max_model_len: 1024, owned_by: String::new() };
+        let result = configure_codex_home(
+            home.path(),
+            DEFAULT_VLLM_HOST,
+            &model,
+            &[],
+            &prompt::Parts::default(),
+            &prompt::Prompt::default_prompt(),
+            true,
+        );
+        assert_eq!(std::fs::read(&config).unwrap(), bytes, "startup overwrote config.toml");
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains(&config.display().to_string()), "{error:#}");
+    }
+
+    #[test]
     fn another_prompt_gets_a_catalog_of_its_own_and_default_stays_in_the_shared_one() {
         let home = std::env::temp_dir().join(format!("ragon-catalogs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
