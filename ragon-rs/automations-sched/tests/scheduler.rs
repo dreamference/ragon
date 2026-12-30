@@ -246,6 +246,38 @@ fn the_clock_jumping_back_does_not_fire_twice() {
 }
 
 #[test]
+#[ignore = "bug #5811: a recent tick hides times in the recrossed interval"]
+fn newly_due_run_survives_three_minute_clock_step() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 59 * MIN);
+    rig.tick(T0 + 62 * MIN);
+    assert_eq!(rig.machine.started.len(), 1);
+    rig.machine.running = 0;
+    let back = T0 + 59 * MIN;
+    rig.tick(back);
+    create(
+        &rig.store,
+        "new-watch",
+        AutomationKind::Cron,
+        "RRULE:FREQ=MINUTELY;INTERVAL=2",
+        back,
+        None,
+    );
+    rig.tick(T0 + 61 * MIN);
+    let mut scheduled = rig.store.list_runs(None, None).unwrap()
+        .into_iter()
+        .map(|record| (record.automation_id, record.scheduled_at_ms))
+        .collect::<Vec<_>>();
+    scheduled.sort();
+    assert_eq!(
+        scheduled,
+        vec![("new-watch".into(), T0 + 61 * MIN), ("watch".into(), T0 + HOUR)]
+    );
+    assert_eq!(rig.machine.started.len(), 2);
+    assert_eq!(rig.store.load_scheduler_state().unwrap().last_tick_ms, Some(T0 + 61 * MIN));
+}
+
+#[test]
 fn a_restart_does_not_fire_a_time_already_in_the_history_again() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + 10 * MIN);

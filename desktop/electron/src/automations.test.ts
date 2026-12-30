@@ -331,6 +331,23 @@ describe("desktop automations bridge", () => {
       }
     });
 
+    if (platform !== "freebsd") {
+      it.fails("accepts a live scheduler after a short clock correction (bug #5811)", async () => {
+        const { home, codexHome, cleanup } = tempHome();
+        const sidecars = path.join(codexHome, "ragon-automations");
+        fs.mkdirSync(sidecars, { recursive: true });
+        try {
+          const state = path.join(sidecars, "scheduler.json");
+          fs.writeFileSync(state, JSON.stringify({ last_tick_ms: Date.now() + 6 * 60_000 }));
+          await expect(on(() => automationsRequest(codexHome, home, "POST", "/api/automations", DAILY))).rejects.toThrow(why);
+          fs.writeFileSync(state, JSON.stringify({ last_tick_ms: Date.now() + 3 * 60_000 }));
+          await expect(on(() => automationsRequest(codexHome, home, "POST", "/api/automations", DAILY))).resolves.toBeTruthy();
+        } finally {
+          cleanup();
+        }
+      });
+    }
+
     it("refuses a new automation and writes nothing", async () => {
       const { home, codexHome, cleanup } = tempHome();
       try {
