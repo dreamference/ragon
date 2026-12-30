@@ -1762,6 +1762,37 @@ def test_maintenance_of_a_primary_with_nodes_refuses_a_claude_clients_token_coun
     assert front.engine.bodies == []
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5895: token counting only uses the held primary")
+def test_a_primary_in_maintenance_counts_claude_tokens_on_a_compatible_peer(messages):
+    front, *peers = messages
+    counts = []
+
+    for peer in peers:
+        generate = peer.engine.answer
+
+        def tokenize(call, body, generate=generate):
+            if call.path != "/tokenize":
+                return generate(call, body)
+            asked = json.loads(body)
+            counts.append((asked["model"], asked["messages"]))
+            call.reply(200, b'{"count": 17}')
+
+        peer.engine.answer = tokenize
+
+    maintain(front, claude_api=True)
+    body, headers = ask(front)
+    body.pop("max_tokens")
+    answer = front.post(body, *headers, path=f"{MESSAGES}/count_tokens")
+    head, _, data = answer.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 200 "), answer
+    assert json.loads(data) == {"input_tokens": 17}
+    assert len(counts) == 1
+    assert counts[0][0] in ("a", "b")
+    assert counts[0][1] == body["messages"]
+    assert front.engine.bodies == []
+    assert all(not generated(peer.engine) for peer in peers)
+
+
 def test_admin_shows_what_each_user_used_through_the_front_door(messages, tmp_path, monkeypatch):
     """R53: one row a user, with the tokens of the requests that nodes answered, for admins only."""
     front, *_ = messages
