@@ -281,8 +281,46 @@ def test_a_chunked_answer_is_joined_and_stops_at_its_last_chunk():
     assert ModelGateAdapters.parse_response(answer) == (200, b"abc")
 
 
-def test_a_chunk_size_that_is_not_hex_ends_the_body():
-    assert ModelGateAdapters.dechunk(b"2\r\nab\r\nzz\r\ncd\r\n") == b"ab"
+@pytest.mark.parametrize(
+    "answer",
+    [
+        b"",
+        b"HTTP/1.1 200 OK\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nab",
+        b"HTTP/1.1 200 OK\r\ncontent-length:3\r\n\r\nab",
+        b"HTTP/1.1 200 OK\r\nContent-Length: ?\r\n\r\nab",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\nX-Trailer: 1\r\n",
+        b"HTTP/1.1 200 OK\r\ntransfer-encoding:chunked\r\n\r\n2\r\nab\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\nzz\r\ncd\r\n",
+    ],
+)
+def test_an_answer_that_does_not_reach_its_end_is_no_answer(answer):
+    assert ModelGateAdapters.parse_response(answer) == (0, b"")
+
+
+@pytest.mark.parametrize(
+    ("answer", "body"),
+    [
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", b""),
+        (b"HTTP/1.1 200 OK\r\ncontent-length:2\r\n\r\nab", b"ab"),
+        (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", b""),
+        (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2;x=1\r\nab\r\n0\r\nX-T: 1\r\n\r\n",
+            b"ab",
+        ),
+        # Neither framing: the close is the end.
+        (b"HTTP/1.1 200 OK\r\n\r\nab", b"ab"),
+        (b"HTTP/1.1 200 OK\r\n\r\n", b""),
+    ],
+)
+def test_a_whole_answer_is_read_in_every_framing(answer, body):
+    assert ModelGateAdapters.parse_response(answer) == (200, body)
 
 
 # -- ragon-serve and the gate [key]

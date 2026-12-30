@@ -573,6 +573,7 @@ class Engine(BaseHTTPRequestHandler):
     load_status: ClassVar[int] = 200
     unload_status: ClassVar[int] = 200
     models: ClassVar[bytes | None] = None
+    raw: ClassVar[dict[str, bytes]] = {}
     limit: ClassVar[int] = 2
 
     def log_message(self, *args):
@@ -591,6 +592,14 @@ class Engine(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(reason)
 
+    def sends_raw(self):
+        """Whether this path has an answer written as it is, after which the engine closes."""
+        if self.path not in Engine.raw:
+            return False
+        self.wfile.write(Engine.raw[self.path])
+        self.close_connection = True
+        return True
+
     def generation(self, body):
         return f'data: {{"model":"{body.get("model")}"}}\n\n'.encode()
 
@@ -599,6 +608,8 @@ class Engine(BaseHTTPRequestHandler):
         # answer on its way (#3911).
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         Engine.seen.append(("GET", self.path, self.headers.get("Authorization")))
+        if self.sends_raw():
+            return
         data = [{"id": BASE, "root": BASE, "max_model_len": 262144}]
         data += [{"id": name, "parent": BASE} for name in Engine.loaded]
         self.answer(json.dumps({"data": data}).encode() if Engine.models is None else Engine.models)
@@ -606,6 +617,8 @@ class Engine(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         Engine.seen.append(("POST", self.path, self.headers.get("Authorization"), body))
+        if self.sends_raw():
+            return
         if self.path == "/load_lora_adapter":
             time.sleep(Engine.load_seconds)
             if Engine.load_status != 200:
@@ -638,7 +651,7 @@ def gate(tmp_path, monkeypatch):
     monkeypatch.setattr(ModelGateAuth, "lookup", accept)
     Engine.seen, Engine.loaded, Engine.load_seconds = [], [], 0.0
     Engine.load_status = Engine.unload_status = 200
-    Engine.models = None
+    Engine.models, Engine.raw = None, {}
     engine = ThreadingHTTPServer(("127.0.0.1", 0), Engine)
     threading.Thread(target=engine.serve_forever, daemon=True).start()
     state = tmp_path / "gate"
@@ -1459,3 +1472,89 @@ def test_an_engine_that_refuses_the_adapter_at_the_last_moment_is_heard(gate, mo
         call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
     assert (refused.value.code, refused.value.read()) == (400, b"not loaded")
     assert [entry[1] for entry in Engine.seen] == ["/v1/models", "/v1/responses"]
+
+
+OK: Final[bytes] = b"HTTP/1.1 200 OK\r\nConnection: close\r\n"
+REFUSED: Final[bytes] = b'{"success": false, "message": "in use"}'
+
+
+def cut_off(body):
+    """A 200 whose sender closes before the end, once in each place where an answer can be cut."""
+    length = OK + b"Content-Length: %d\r\n\r\n" % len(body)
+    chunked = OK + b"Transfer-Encoding: chunked\r\n\r\n%x\r\n" % len(body)
+    return {
+        "in-the-head": length[:-4],
+        "length-no-body": length,
+        "length": length + body[:-1],
+        "chunked-no-body": OK + b"Transfer-Encoding: chunked\r\n\r\n",
+        "chunked-in-a-chunk": chunked + body[:-1],
+        "chunked-without-its-end": chunked + body + b"\r\n",
+    }
+
+
+@pytest.mark.parametrize("where", cut_off(b""))
+def test_an_unload_answer_that_ends_early_is_a_503_and_no_load(gate, where):
+    port = gate["port"]
+    for name in ("rust", "cpp"):
+        call(port, "/v1/responses", {"model": f"{BASE}+{name}"})
+    Engine.raw, Engine.seen = {"/unload_lora_adapter": cut_off(REFUSED)[where]}, []
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        call(port, "/v1/responses", {"model": f"{BASE}+ts"})
+    assert refused.value.code == 503
+    assert json.load(refused.value)["error"]["code"] == "adapter_unavailable"
+    assert [entry[1] for entry in Engine.seen] == ["/v1/models", "/unload_lora_adapter"]
+    # Its place stayed occupied: it is served without a load, and room is made when it can be.
+    Engine.raw, Engine.seen = {}, []
+    assert b"rust" in call(port, "/v1/responses", {"model": f"{BASE}+rust"})
+    assert [entry[1] for entry in Engine.seen] == ["/v1/models", "/v1/responses"]
+    assert b"ts" in call(port, "/v1/responses", {"model": f"{BASE}+ts"})
+    assert Engine.loaded == ["rust", "ts"]
+
+
+@pytest.mark.parametrize("where", cut_off(b""))
+def test_a_load_answer_that_ends_early_is_a_503_and_nothing_is_generated(gate, where):
+    Engine.raw = {"/load_lora_adapter": cut_off(REFUSED)[where]}
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
+    assert refused.value.code == 503
+    assert json.load(refused.value)["error"]["code"] == "adapter_unavailable"
+    assert [entry[1] for entry in Engine.seen] == ["/v1/models", "/load_lora_adapter"]
+    # The load went through all the same: the engine says so, and it is not loaded again.
+    Engine.raw, Engine.loaded, Engine.seen = {}, ["rust"], []
+    assert b"rust" in call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
+    assert [entry[1] for entry in Engine.seen] == ["/v1/models", "/v1/responses"]
+
+
+@pytest.mark.parametrize("where", cut_off(b""))
+def test_a_list_of_models_that_ends_early_is_a_503_and_nothing_is_sent(gate, where):
+    # Cut before its last byte or chunk, it still reads as an engine without adapters.
+    Engine.raw = {"/v1/models": cut_off(b'{"data":[]}\n')[where]}
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
+    assert refused.value.code == 503
+    assert json.load(refused.value)["error"]["code"] == "adapter_unavailable"
+    assert {entry[1] for entry in Engine.seen} == {"/v1/models"}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        OK + b"Content-Length: 0\r\n\r\n",
+        OK + b"Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        OK + b"\r\n",
+    ],
+    ids=["length", "chunked", "until-the-close"],
+)
+def test_a_whole_answer_without_a_body_is_a_success(gate, monkeypatch, answer):
+    # An answer written as it is changes nothing in the stand-in, so its own limit must not refuse.
+    monkeypatch.setattr(Engine, "limit", 3)
+    for name in ("rust", "cpp"):
+        call(gate["port"], "/v1/responses", {"model": f"{BASE}+{name}"})
+    Engine.raw, Engine.seen = {"/unload_lora_adapter": answer}, []
+    assert b"ts" in call(gate["port"], "/v1/responses", {"model": f"{BASE}+ts"})
+    assert [entry[1] for entry in Engine.seen] == [
+        "/v1/models",
+        "/unload_lora_adapter",
+        "/load_lora_adapter",
+        "/v1/responses",
+    ]

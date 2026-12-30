@@ -53,7 +53,7 @@ FRAMING_LENGTH: Final[str] = "length"
 FRAMING_CHUNKED: Final[str] = "chunked"
 CRLF: Final[bytes] = b"\r\n"
 ADAPTER_FIELDS: Final[tuple[str, ...]] = ("version", "display_name", "description", "trust")
-CHUNKED: Final[bytes] = b"transfer-encoding: chunked"
+CHUNKED: Final[bytes] = b"chunked"
 
 
 class ModelGateAdapters:
@@ -590,37 +590,53 @@ class ModelGateAdapters:
             answer: The bytes the engine sent before closing.
 
         Returns:
-            tuple[int, bytes]: The status and the body, de-chunked.
+            tuple[int, bytes]: The status and the body, de-chunked; `(0, b"")`, no answer, when the
+            engine closed before the end that its framing declares. A 200 cut off in its body can be
+            a refusal.
         """
-        head, _, body = answer.partition(b"\r\n\r\n")
-        parts = head.split(b"\r\n", 1)[0].split(b" ")
-        status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
-        if CHUNKED in head.lower():
-            body = cls.dechunk(body)
-        return status, body
+        head, ended, body = answer.partition(CRLF * 2)
+        first, *lines = head.split(CRLF)
+        parts = first.split(b" ")
+        if not ended or len(parts) <= 1 or not parts[1].isdigit():
+            return 0, b""
+        fields = {
+            name.strip().lower(): value.strip().lower()
+            for name, _, value in (line.partition(b":") for line in lines)
+        }
+        length = fields.get(b"content-length")
+        whole: bytes | None = body
+        if CHUNKED in fields.get(b"transfer-encoding", b""):
+            whole = cls.dechunk(body)
+        elif length is not None:
+            size = int(length) if length.isdigit() else len(body) + 1
+            whole = body[:size] if size <= len(body) else None
+        return (0, b"") if whole is None else (int(parts[1]), whole)
 
     @classmethod
-    def dechunk(cls, body: bytes) -> bytes:
+    def dechunk(cls, body: bytes) -> bytes | None:
         """Joins a chunked body's chunks.
 
         Args:
             body: The chunked body.
 
         Returns:
-            bytes: Its data.
+            bytes | None: Its data, or None when it does not reach its last chunk and the empty line
+            after it.
         """
         out = bytearray()
-        while body:
-            size_line, _, rest = body.partition(b"\r\n")
+        while True:
+            line, _, rest = body.partition(CRLF)
             try:
-                size = int(size_line.split(b";", 1)[0].strip() or b"0", 16)
+                size = int(line.split(b";", 1)[0], 16)
             except ValueError:
-                break
+                return None
             if size == 0:
-                break
+                # Trailer lines may stand between the last chunk and the empty line.
+                return bytes(out) if CRLF * 2 in CRLF + rest else None
+            if size < 0 or rest[size : size + 2] != CRLF:
+                return None
             out += rest[:size]
             body = rest[size + 2 :]
-        return bytes(out)
 
     # -- the rewrites --------------------------------------------------------------------------
 
