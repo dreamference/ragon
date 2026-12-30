@@ -781,6 +781,25 @@ async fn pair_in(args: &[&str], stub: &Stub, home: &Path, profile: &Path, stdin:
     (outcome.code, String::from_utf8(out).unwrap())
 }
 
+#[test]
+#[ignore = "bug #6129"]
+async fn pair_telegram_on_unwritable_supervised_node_dir_does_not_silently_drop_missing_bridge_primary() {
+    let (stub, base) = (stub(&[]), tempdir("pair-node-bridge-unwritable"));
+    let (home, node) = (base.join("client"), base.join("node"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&node).unwrap();
+    // A regular file where the sidecar needs a directory prevents writing even for an
+    // administrator, without depending on the test runner's permissions or platform.
+    std::fs::write(node.join("bridge-telegram"), "").unwrap();
+    unsafe { std::env::set_var("RAGON_NODE_DIR", &node) };
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let (code, out) = pair_in(&["telegram"], &stub, &home, &base, "").await;
+    unsafe { std::env::remove_var("RAGON_NODE_DIR") };
+    assert_eq!(code, 1, "an unusable Telegram pairing must fail");
+    assert!(!out.contains("Pairing code for telegram:"), "an unusable code was printed");
+    assert!(out.contains("supervised Telegram bridge"), "{out}");
+}
+
 /// `ragon pair telegram` on a supervised node (RAGON_NODE_DIR) and without one: the node's key
 /// places count for the bridge it supervises, the user's key is the one in the OS profile, and a
 /// key beside CODEX_HOME (its parent's) is never taken for either.
