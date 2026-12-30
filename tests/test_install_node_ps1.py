@@ -761,3 +761,51 @@ $env:KNOWS = " server memory [--plan] server setup [--plan | --yes]"
         "server setup --plan",
         "server setup --yes",
     ]
+
+
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+@pytest.mark.xfail(strict=True, reason="bug #5644: pairing receipt names the wrong CLI")
+def test_first_pairing_receipt_names_primary_admin_command(tmp_path: Path) -> None:
+    """Execute the installer's first-pairing receipt and parse the command it prints."""
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    pwsh = _find_pwsh()
+    assert pwsh is not None
+    script = tmp_path / "receipt.ps1"
+    script.write_text(
+        """
+$ErrorActionPreference = 'Stop'
+$Tree = [Management.Automation.Language.Parser]::ParseFile($args[0], [ref]$null, [ref]$null)
+$Say = $Tree.EndBlock.Statements | Where-Object {
+    $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Say'
+}
+$Receipt = $Tree.Find({
+    param($Statement)
+    $Statement -is [Management.Automation.Language.IfStatementAst] -and
+        $Statement.Clauses[0].Item1.Extent.Text -eq '$script:NodeJobPassword' -and
+        $Statement.Clauses[0].Item2.Extent.Text.Contains('Pairing: on the primary,')
+}, $true)
+. ([scriptblock]::Create($Say.Extent.Text))
+$script:NodeJobPassword = 'fixture-only'
+$NodeJobAccount = 'fixture-account'
+& ([scriptblock]::Create($Receipt.Extent.Text))
+""",
+        encoding="utf-8",
+    )
+    receipt = subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(script), str(ROOT / "install.ps1")],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    line = next(line for line in receipt.stdout.splitlines() if line.startswith("Pairing: "))
+    command = line.removeprefix("Pairing: on the primary, ").removeprefix("run ").split()
+    assert command[0] == "ragon-admin", line
+    args = DreamferenceCLIController.build_parser().parse_args(command[1:])
+    assert (args.command, args.node_command, args.name, args.user) == (
+        "node",
+        "add",
+        "<node>",
+        "fixture-account",
+    )
