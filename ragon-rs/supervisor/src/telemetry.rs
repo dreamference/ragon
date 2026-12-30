@@ -124,7 +124,7 @@ impl Lifecycle {
     /// Follows the export's switch while the store serves. With it off, or without a collector, there
     /// is no process.
     fn export(&mut self, say: &dyn Fn(&str)) {
-        let mut tell = |said: &mut Option<String>, line: String| {
+        let tell = |said: &mut Option<String>, line: String| {
             if said.as_ref() != Some(&line) {
                 say(&format!("telemetry export: {line}"));
                 *said = Some(line);
