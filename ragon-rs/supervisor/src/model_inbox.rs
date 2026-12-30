@@ -1445,6 +1445,44 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5998: an interrupted folder swap cannot be replayed"]
+    fn a_replayed_adoption_recovers_a_partly_committed_generation() {
+        for first_in_place in [true, false] {
+            let dir = temp("replay-swap");
+            let tag = "replay";
+            let staging = dir.join(tag);
+            let models = dir.join("models");
+            receive(&cache_stream()[..], &staging, &wanted(), total()).unwrap();
+            let prepared = prepare(&staging, &models, tag).unwrap();
+            for (_, target) in &prepared.moves {
+                fs::create_dir(target).unwrap();
+                fs::write(target.join("old"), b"previous generation").unwrap();
+            }
+
+            let (incoming, target) = &prepared.moves[0];
+            let aside = target.with_file_name(format!(
+                "{}.old-{tag}",
+                target.file_name().unwrap().to_string_lossy()
+            ));
+            fs::rename(target, &aside).unwrap();
+            if first_in_place {
+                fs::rename(incoming, target).unwrap();
+            }
+
+            adopt(&staging, &models, &|request| {
+                let result = swap(&request.prepared, &request.tag, std::time::Duration::ZERO);
+                request.done.send(result).unwrap();
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(fs::read(models.join("Model-A/model.safetensors")).unwrap(), WEIGHTS);
+            assert_eq!(fs::read(models.join("head/model.safetensors")).unwrap(), HEAD);
+            assert_eq!(fs::read_dir(&models).unwrap().count(), 2);
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
     fn the_inbox_lists_ready_copies_without_a_result() {
         let dir = temp("inbox");
         let inbox = dir.join(INBOX);
