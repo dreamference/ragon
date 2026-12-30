@@ -116,6 +116,56 @@ fn rotation_keeps_five_files_with_old_ones_compressed_and_loses_nothing() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "bug #5799: Windows peers do not detect a replaced file"]
+fn windows_rotation_reopens_peer_handle() {
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut peer = FileSink::new(dir.path(), "engine", Rotation::default());
+    let mut rotating = FileSink::new(dir.path(), "engine", Rotation { max_bytes: 32, ..Rotation::default() });
+    assert!(peer.write(Level::Info, "before rotation", 1_000));
+    assert!(rotating.write(Level::Info, &"x".repeat(32), 1_000));
+    assert!(rotating.write(Level::Info, "new current", 2_000));
+    assert!(peer.write(Level::Info, "peer after rotation", 2_000));
+    let live = fs::read_to_string(dir.path().join("engine.log")).unwrap();
+    let previous = fs::read_to_string(dir.path().join("engine.1.log")).unwrap();
+    assert_eq!(live, "new current\npeer after rotation\n");
+    assert!(!previous.contains("peer after rotation"));
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "bug #5799: Windows writers drop lines when a reader blocks rotation"]
+fn windows_rotation_blocked_rename_keeps_writing() {
+    use std::{fs, os::windows::fs::OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("engine.log");
+    let previous = dir.path().join("engine.1.log");
+    let mut sink = FileSink::new(dir.path(), "engine", Rotation { max_bytes: 8, ..Rotation::default() });
+    assert!(sink.write(Level::Info, "over the limit", 1_000));
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&current)
+        .unwrap();
+    assert!(fs::rename(&current, &previous).is_err(), "reader must prevent rename");
+    assert!(sink.write(Level::Info, "first while blocked", 2_000));
+    assert!(sink.write(Level::Info, "second while blocked", 2_001));
+
+    drop(reader);
+    assert!(sink.write(Level::Info, "after release", 2_002));
+    assert_eq!(
+        fs::read_to_string(previous).unwrap(),
+        "over the limit\nfirst while blocked\nsecond while blocked\n"
+    );
+    assert_eq!(fs::read_to_string(current).unwrap(), "after release\n");
+    assert!(sink.pending_drop(3_100).is_none());
+}
+
 #[cfg(unix)]
 #[test]
 fn rotation_write_failure_preserves_retained_archives() {
