@@ -2073,6 +2073,33 @@ def test_the_pairing_switch_keeps_the_rest_of_the_settings(tmp_path, release_ser
         assert "set `node_pairing_v2 = true` under [features]" in result.stdout
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5933: failed write truncates the live config")
+def test_a_failed_pairing_edit_preserves_the_original_config(tmp_path, release_server):
+    config = tmp_path / ".config/dreamference/config.toml"
+    config.parent.mkdir(parents=True)
+    before = b"[features]\nother = 1\n[night]\n"
+    config.write_bytes(before)
+    tools = tmp_path / "fakebin"
+    tools.mkdir()
+    cat = tools / "cat"
+    cat.write_text(
+        '#!/bin/sh\ncase "$1" in */config.after) exit 1;; esac\nexec /bin/cat "$@"\n',
+        encoding="utf-8",
+    )
+    cat.chmod(0o755)
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        gpu="NVIDIA GB10",
+        env_extra=DOCKER_USER,
+        terminal_input="2\n",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "set `node_pairing_v2 = true` under [features]" in result.stdout
+    assert "node request --installer" not in admin_calls(tmp_path)
+    assert config.read_bytes() == before
+
+
 def test_a_client_install_asks_nothing_and_serves_nothing(tmp_path, release_server):
     """FRONTDOOR R1: also on a machine that could be a node."""
     result = run_install(
