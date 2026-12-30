@@ -1119,7 +1119,6 @@ def test_status_json_reports_timer_on_and_off_and_cli_emits_it(monkeypatch, caps
     assert NightShiftScheduler.status_json()["timer"] == "unsupported"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6538: calls systemd off Linux")
 @pytest.mark.parametrize("target_platform", ["win32", "darwin"])
 @pytest.mark.parametrize("action", ["enable", "status", "disable"])
 def test_night_timer_is_unsupported_off_linux(

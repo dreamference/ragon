@@ -51,7 +51,6 @@ WINDOW_CUSTOM: Final[str] = "01:30-06:45"
 WINDOW_RETIMED: Final[str] = "22:15-05:30"
 SPAN_DAYS: Final[int] = 450
 BEST_OF_THREE: Final[int] = 3
-EXPECTED_TWO_RUNS: Final[int] = 2
 
 
 def _scheduler_unit_properties(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -311,22 +310,19 @@ def test_linux_enable_refuses_legacy_timer_coexistence_when_locked_unready_or_st
     assert NightShiftAutomations.window_from_automation(codex_home) == ("PAUSED", WINDOW_CUSTOM)
 
 
-def test_windows_platform_keeps_legacy_scheduler_path_until_phase_12(
+def test_windows_platform_does_not_install_night_shift_scheduler(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     codex_home = tmp_path / "win-home"
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setattr("sys.platform", "win32")
-    # CPython 3.12.7 and later: `shutil.which` on a spoofed win32 reaches `_winapi`.
-    monkeypatch.setattr("shutil.which", lambda *_args, **_kwargs: None)
     commands = _mock_systemctl(monkeypatch)
-    monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
 
-    assert NightShiftScheduler.enable("02:00-06:00") is True
-    assert (NightShiftScheduler.unit_dir() / f"{UNIT}.timer").is_file()
+    assert NightShiftScheduler.enable("02:00-06:00") is False
+    assert not (NightShiftScheduler.unit_dir() / f"{UNIT}.timer").exists()
     assert not (codex_home / "automations" / "night-shift" / "automation.toml").exists()
-    assert len(commands) == EXPECTED_TWO_RUNS
+    assert commands == []
 
 
 def test_legacy_enable_preserves_its_saved_window(

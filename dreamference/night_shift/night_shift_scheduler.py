@@ -360,7 +360,7 @@ class NightShiftScheduler:
 
     @classmethod
     def enable(cls, window: str | None = None) -> bool:
-        """Enables the Night Shift window (`night-shift` automation on Linux, timer elsewhere).
+        """Enables the Night Shift window through the `night-shift` automation on Linux.
 
         Args:
             window: `HH:MM-HH:MM`, or `None` to use the active/configured default window.
@@ -368,39 +368,16 @@ class NightShiftScheduler:
         Returns:
             bool: True on success.
         """
-        if cls._uses_automations():
-            with cls.legacy_unit_lock():
-                if window is None:
-                    window = (
-                        NightShiftAutomations.saved_window(NightShiftAutomations.codex_home())
-                        or NightShiftSettings().window
-                    )
-                return cls._enable_linux(window)
-
-        if window is None:
-            marker = NightShiftAutomations._read_timer_marker(cls.unit_dir() / f"{UNIT}.timer")
-            window = marker or NightShiftSettings().window
-        try:
-            timer, service = cls.render_units(window, cls.admin_executable())
-        except ValueError as error:
-            _say(f"❌ {error}")
+        if not cls._uses_automations():
+            _say("❌ Night Shift has no timer on this system.")
             return False
-        directory = cls.unit_dir()
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / f"{UNIT}.timer").write_text(timer)
-        (directory / f"{UNIT}.service").write_text(service)
-        for args in (["daemon-reload"], ["enable", "--now", f"{UNIT}.timer"]):
-            result = cls.systemctl(args)
-            if result.returncode != 0:
-                _say(f"❌ systemctl --user {' '.join(args)}: {result.stderr.strip()}")
-                return False
-        _say(f"✅ Night Shift enabled: {window} every night.")
-        if not cls.lingering():
-            _say(
-                "⚠️  Lingering is off for this user, so the timer only fires while you are logged in.\n"
-                f"   To run it after logout: sudo loginctl enable-linger {getpass.getuser()}"
-            )
-        return True
+        with cls.legacy_unit_lock():
+            if window is None:
+                window = (
+                    NightShiftAutomations.saved_window(NightShiftAutomations.codex_home())
+                    or NightShiftSettings().window
+                )
+            return cls._enable_linux(window)
 
     @classmethod
     def disable(cls) -> bool:
@@ -413,20 +390,14 @@ class NightShiftScheduler:
             with cls.legacy_unit_lock():
                 return cls._disable_linux()
 
-        stopped = cls.systemctl(["disable", "--now", f"{UNIT}.timer"])
-        disabled = stopped.returncode == 0 or not (cls.unit_dir() / f"{UNIT}.timer").exists()
-        if disabled:
+        try:
             for suffix in ("timer", "service"):
-                path = cls.unit_dir() / f"{UNIT}.{suffix}"
-                if path.exists():
-                    path.unlink()
-            cls.systemctl(["daemon-reload"])
-        _say(
-            "✅ Night Shift disabled."
-            if disabled
-            else f"❌ systemctl --user disable --now {UNIT}.timer: {stopped.stderr.strip()}"
-        )
-        return disabled
+                (cls.unit_dir() / f"{UNIT}.{suffix}").unlink(missing_ok=True)
+        except OSError as error:
+            _say(f"❌ {error}")
+            return False
+        _say("✅ Night Shift disabled.")
+        return True
 
     @classmethod
     def status(cls) -> str:
@@ -446,7 +417,9 @@ class NightShiftScheduler:
                 lines.append(f"Timer: enabled, window {window}")
                 lines.append(f"Next: {cls._next_automation_run(codex_home, window)}")
                 shown_auto = True
-        if not shown_auto:
+        if not cls._uses_automations():
+            lines.append("Night Shift has no timer on this system.")
+        elif not shown_auto:
             if timer_path.exists():
                 window = next(
                     (
