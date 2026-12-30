@@ -1238,6 +1238,55 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "bug #5593: macOS must show the manual browser install hint")]
+    fn macos_missing_browser_uses_manual_install_guidance() {
+        let fixture = Fixture::new();
+        let mut inputs = fixture.inputs(Os::Macos);
+        inputs.clean_executable = None;
+        let report = build(&inputs);
+        let value = report.to_json();
+        assert!(
+            report.to_text().contains("Google Chrome in `/Applications`")
+                && value["clean_browser"]["install"].is_null()
+                && value["clean_browser"]["hint"].as_str().is_some_and(|hint| {
+                    hint.contains("Google Chrome in `/Applications`")
+                }),
+            "bug #5593: macOS must show the manual browser install hint"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "bug #5593: a screenless client must remain a client")]
+    fn macos_ssh_uses_the_clean_browser_without_claiming_node_mode() {
+        let fixture = Fixture::new();
+        let mut inputs = fixture.inputs(Os::Macos);
+        inputs.screen = false;
+        let report = build(&inputs);
+        assert!(
+            report.mode == "client" && report.selection.reason.as_deref() == Some("no local screen"),
+            "bug #5593: a screenless client must remain a client"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "bug #5593: only the Linux node can run the admin installer")]
+    fn linux_missing_browser_guidance_distinguishes_nodes_and_clients() {
+        let fixture = Fixture::new();
+        let mut inputs = fixture.inputs(Os::Linux);
+        inputs.clean_executable = None;
+        let client = build(&inputs);
+        inputs.node = true;
+        let node = build(&inputs);
+        assert!(
+            client.to_text().contains("system's package manager")
+                && client.to_json()["clean_browser"]["install"].is_null()
+                && node.to_text().contains("run `ragon-admin browser install`")
+                && node.to_json()["clean_browser"]["install"] == "ragon-admin browser install",
+            "bug #5593: only the Linux node can run the admin installer"
+        );
+    }
+
+    #[test]
     fn json_has_the_documented_schema() {
         let fixture = Fixture::new();
         fixture.profile(".config/BraveSoftware/Brave-Browser", Some(false), None, Some("146.0.1.1"));
