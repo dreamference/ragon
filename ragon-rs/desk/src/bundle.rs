@@ -565,6 +565,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5605"]
+    fn swap_preserves_undo_when_an_interrupted_install_is_retried() {
+        for target_installed in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("desk");
+            let staging = dir.path().join("desk.staging");
+            let old = dir.path().join("desk.old");
+
+            fs::create_dir_all(old.join("undo/folder1")).unwrap();
+            fs::write(old.join("undo/folder1/snapshot"), b"previous snapshot").unwrap();
+            fs::create_dir_all(old.join("extra")).unwrap();
+            fs::write(old.join("extra/package"), b"user package").unwrap();
+            if target_installed {
+                fs::create_dir_all(target.join("bin")).unwrap();
+                finish_staging(&target).unwrap();
+            }
+            fs::create_dir_all(staging.join("bin")).unwrap();
+            finish_staging(&staging).unwrap();
+            fs::write(staging.join("bin/new"), b"new tools").unwrap();
+
+            swap_in(&staging, &target, &old).unwrap();
+
+            assert_eq!(fs::read(target.join("undo/folder1/snapshot")).ok().as_deref(),
+                Some(b"previous snapshot".as_slice()), "retry lost the previous Undo snapshot");
+            assert_eq!(fs::read(target.join("extra/package")).unwrap(), b"user package");
+            assert_eq!(fs::read(target.join("bin/new")).unwrap(), b"new tools");
+            assert!(!old.exists());
+        }
+    }
+
+    #[test]
     fn the_swap_keeps_undo_snapshots_and_the_private_mode() {
         let dir = tempfile::tempdir().unwrap();
         let (target, staging, old) = (dir.path().join("desk"), dir.path().join("desk.staging"), dir.path().join("desk.old"));
