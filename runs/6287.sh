@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=linux,mac,spark scope=shared kit=client
+# est_minutes=3 needs=none platform=linux,mac,spark scope=shared
 set -eu
 
 platform=${RUN_PLATFORM:-unknown}
