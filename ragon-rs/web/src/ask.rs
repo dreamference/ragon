@@ -59,11 +59,20 @@ pub fn folder_of(root: &Path, thread_id: &str) -> Option<PathBuf> {
         return None;
     }
     let link = root.join(thread_id);
-    // Off Unix `link_thread` writes the folder's name into a file instead of a symlink.
-    #[cfg(not(unix))]
-    let link = match std::fs::read_to_string(&link) {
-        Ok(name) if link.is_file() => root.join(name.trim()),
-        _ => link,
+    // Off Unix `link_thread` writes a short folder name instead of a symlink.
+    let marker = link.symlink_metadata().ok()?;
+    let link = if marker.is_file() {
+        use std::io::Read;
+        let mut name = String::new();
+        std::fs::File::open(&link).ok()?.take(256).read_to_string(&mut name).ok()?;
+        let mut components = Path::new(name.trim()).components();
+        let std::path::Component::Normal(name) = components.next()? else { return None };
+        if marker.len() >= 256 || components.next().is_some() {
+            return None;
+        }
+        root.join(name)
+    } else {
+        link
     };
     let folder = link.canonicalize().ok()?;
     let root = root.canonicalize().ok()?;

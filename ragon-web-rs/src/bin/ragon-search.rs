@@ -1,6 +1,7 @@
 //! `ragon-search "query" [-n N] [--json]`: search the web through this machine's SearXNG.
 //! `ragon-search --read "query" [--pages N]`: search, then read the top results and print extracts.
 
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -54,6 +55,10 @@ fn main() -> ExitCode {
     // Before anything is read: this may be the program of another version.
     ragon_update_rollback::hand_over_at_start("ragon-search");
     let args = Args::parse();
+    ragon_web::with_stdout("ragon-search", |out| run(args, out))
+}
+
+fn run(args: Args, out: &mut impl Write) -> io::Result<ExitCode> {
     // Before anything asks whom this machine follows (tracker #1821).
     ragon_web::node_locator::set_service_primary(
         ragon_supervisor::followed_primary::service_primary,
@@ -64,14 +69,15 @@ fn main() -> ExitCode {
         // can tell a refused search from an empty one.
         if args.json {
             let refused = serde_json::json!({"airgapped": level.name(), "error": message});
-            println!(
+            writeln!(
+                out,
                 "{}",
                 serde_json::to_string_pretty(&refused).unwrap_or_default()
-            );
+            )?;
         } else {
-            println!("❌ {message}");
+            writeln!(out, "❌ {message}")?;
         }
-        return ExitCode::FAILURE;
+        return Ok(ExitCode::FAILURE);
     }
     let options = match search::SearchOptions::new(
         args.category.as_deref(),
@@ -80,8 +86,8 @@ fn main() -> ExitCode {
     ) {
         Ok(options) => options,
         Err(message) => {
-            print_error(args.json, &message, None);
-            return ExitCode::from(2);
+            print_error(out, args.json, &message, None)?;
+            return Ok(ExitCode::from(2));
         }
     };
     if args.read {
@@ -94,18 +100,19 @@ fn main() -> ExitCode {
         ) {
             Ok(payload) => {
                 if args.json {
-                    println!(
+                    writeln!(
+                        out,
                         "{}",
                         serde_json::to_string_pretty(&payload).unwrap_or_default()
-                    );
+                    )?;
                 } else {
-                    print!("{}", read::render_text(&payload));
+                    write!(out, "{}", read::render_text(&payload))?;
                 }
-                ExitCode::SUCCESS
+                Ok(ExitCode::SUCCESS)
             }
             Err(error) => {
-                print_error(args.json, &error.error, error.hint.as_deref());
-                ExitCode::FAILURE
+                print_error(out, args.json, &error.error, error.hint.as_deref())?;
+                Ok(ExitCode::FAILURE)
             }
         };
     }
@@ -119,38 +126,46 @@ fn main() -> ExitCode {
     ) {
         Ok(payload) => {
             if args.json {
-                println!(
+                writeln!(
+                    out,
                     "{}",
                     serde_json::to_string_pretty(&payload).unwrap_or_default()
-                );
+                )?;
             } else {
-                print!("{}", search::render_text(&payload));
+                write!(out, "{}", search::render_text(&payload))?;
             }
-            ExitCode::SUCCESS
+            Ok(ExitCode::SUCCESS)
         }
         Err(error) => {
-            print_error(args.json, &error.error, error.hint.as_deref());
-            ExitCode::FAILURE
+            print_error(out, args.json, &error.error, error.hint.as_deref())?;
+            Ok(ExitCode::FAILURE)
         }
     }
 }
 
 /// A failure, as JSON (`error`, and `hint` when there is one) under `--json`, so a script reads
 /// every outcome the same way.
-fn print_error(json: bool, error: &str, hint: Option<&str>) {
+fn print_error(
+    out: &mut impl Write,
+    json: bool,
+    error: &str,
+    hint: Option<&str>,
+) -> io::Result<()> {
     if json {
         let mut printed = serde_json::json!({"error": error});
         if let Some(hint) = hint {
             printed["hint"] = hint.into();
         }
-        println!(
+        writeln!(
+            out,
             "{}",
             serde_json::to_string_pretty(&printed).unwrap_or_default()
-        );
+        )?;
     } else {
-        println!("❌ {error}");
+        writeln!(out, "❌ {error}")?;
         if let Some(hint) = hint {
-            println!("💡 {hint}");
+            writeln!(out, "💡 {hint}")?;
         }
     }
+    Ok(())
 }

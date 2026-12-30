@@ -702,8 +702,8 @@ fn item_id(item: &Value) -> String {
 
 /// Runs a print run and returns the process's exit code. `user_args` are the arguments without
 /// the program name and without `--compat`.
-pub async fn run(user_args: &[String]) -> i32 {
-    match run_inner(user_args).await {
+pub async fn run(user_args: &[String], adapter_flag: Option<&str>) -> i32 {
+    match run_inner(user_args, adapter_flag).await {
         Ok(code) => code,
         Err(err) => {
             eprintln!("{err}");
@@ -712,7 +712,7 @@ pub async fn run(user_args: &[String]) -> i32 {
     }
 }
 
-async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
+async fn run_inner(user_args: &[String], adapter_flag: Option<&str>) -> anyhow::Result<i32> {
     use std::io::IsTerminal;
     let request = match parse(user_args) {
         Ok(request) => request,
@@ -737,17 +737,26 @@ async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
         .unwrap_or(prompt);
     // The model server, found once here and handed to the child, and the model it serves.
     let host = crate::node::session_host(false, false).await?;
-    // Through the launcher's own client: a node at its overlay name is reached under its pin.
-    let client = crate::proxy::direct_client(Duration::from_secs(10))?;
-    let served = crate::served_model(&client, &host).await;
-    if let (Some(asked), Some(served)) = (&request.model, &served)
-        && *asked != served.id
-    {
-        eprintln!("--model {asked} is not served here; the model server serves {}.", served.id);
-        return Ok(2);
-    }
-    let (model, window) = served.map(|m| (m.id, m.max_model_len)).unwrap_or_default();
+    let limit = crate::session_wait_limit(&host, false);
+    let (base, adapters) = crate::wait_for_model_within(&host, limit, Duration::from_secs(1), &|| false).await?;
+    let model = if let Some(asked) = &request.model {
+        if *asked != base.id && !adapters.iter().any(|adapter| adapter.model_id(&base.id) == *asked) {
+            eprintln!("--model {asked} is not served here; the model server serves {}.", base.id);
+            return Ok(2);
+        }
+        asked.clone()
+    } else {
+        let thread_id = match &request.resume {
+            Resume::Id(id) => Some(id.as_str()),
+            _ => None,
+        };
+        let choice = crate::adapter::resolve(adapter_flag, thread_id);
+        crate::adapter::session_model(&choice, &base.id, &adapters).0
+    };
     let mut command = std::process::Command::new(std::env::current_exe()?);
+    if let Some(adapter) = adapter_flag {
+        command.arg(format!("--adapter={adapter}"));
+    }
     command
         .env(crate::compat::ENV, "claude")
         .env("DREAMFERENCE_VLLM_HOST", &host)
@@ -764,7 +773,7 @@ async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
         command.env(crate::compat_permissions::RULES_ENV, crate::compat_permissions::rules_to_env(&request.allowed, &request.disallowed));
     }
     let cwd = std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default();
-    let translator = Translator::new(request.format, &model, &cwd, window, request.max_turns);
+    let translator = Translator::new(request.format, &model, &cwd, base.max_model_len, request.max_turns);
     run_session(command, &request, &prompt, &std::env::temp_dir(), translator, std::io::stdout().lock())
 }
 

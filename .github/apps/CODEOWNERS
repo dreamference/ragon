@@ -2315,3 +2315,7 @@
 /runs/5850.sh @dreamference/agent
 /codex-tests/patches/0030-tests-mcp-auth-recovery.patch @dreamference/agent
 /runs/5854.sh @dreamference/agent
+/runs/5827.sh                                    @dreamference/agent
+/runs/5839.sh                                    @dreamference/messengers
+/runs/5823.sh                                    @dreamference/agent
+/runs/5829.sh                                    @dreamference/web

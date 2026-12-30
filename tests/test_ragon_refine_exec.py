@@ -92,7 +92,9 @@ def server():
     httpd.shutdown()
 
 
-def exec_refined(server, tmp_path) -> subprocess.CompletedProcess:
+def exec_refined(
+    server, tmp_path, prompt_args=(TASK,), *, piped=None
+) -> subprocess.CompletedProcess:
     if not os.access(RAGON, os.X_OK):
         (pytest.fail if REQUIRE else pytest.skip)(f"no built ragon at {RAGON}")
     home, work = tmp_path / "home", tmp_path / "work"
@@ -108,13 +110,14 @@ def exec_refined(server, tmp_path) -> subprocess.CompletedProcess:
         "NO_COLOR": "1",
     }
     return subprocess.run(
-        [RAGON, "exec", "--refine", "--skip-git-repo-check", "-s", "workspace-write", TASK],
+        [RAGON, "exec", "--refine", "--skip-git-repo-check", "-s", "workspace-write", *prompt_args],
         cwd=work,
         env=env,
         capture_output=True,
         text=True,
         timeout=240,
-        stdin=subprocess.DEVNULL,
+        input=piped,
+        stdin=subprocess.DEVNULL if piped is None else None,
     )
 
 
@@ -152,3 +155,22 @@ def test_a_failed_study_still_runs_the_task(server, tmp_path):
     assert TASK in doing
     assert STUDY_INTRO not in doing and REFINED not in doing
     assert run.stdout.strip() == FINAL
+
+
+@pytest.mark.parametrize(
+    "prompt_args", [(), ("-",), ("--", "-")], ids=["implicit", "dash", "literal"]
+)
+def test_hyphen_leading_stdin_reaches_the_doing_session(server, tmp_path, prompt_args):
+    task = "- Keep the first bullet in the prompt.\n"
+    Model.answers = [REFINED, FINAL]
+    run = exec_refined(server, tmp_path, prompt_args, piped=task)
+    assert STUDY_INTRO in said(Model.bodies[0])
+    assert task.strip() in said(Model.bodies[0])
+    assert run.returncode == 0, run.stderr[-3000:]
+    assert len(Model.bodies) == 2, run.stderr[-3000:]
+    assert any(
+        part.get("text", "").startswith(task.strip())
+        for item in Model.bodies[1]["input"]
+        for part in item.get("content") or []
+    )
+    assert REFINED in said(Model.bodies[1])

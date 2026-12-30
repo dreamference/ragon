@@ -1,6 +1,7 @@
 //! `ragon-fetch "https://…" [--max-chars N] [--json]`: print a web page as readable text.
 //! `ragon-fetch --download <file> [--max-bytes N] "https://…"`: save a PDF for `ragon-docs`.
 
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -50,25 +51,32 @@ fn main() -> ExitCode {
     // Before anything is read: this may be the program of another version.
     ragon_update_rollback::hand_over_at_start("ragon-fetch");
     let args = Args::parse();
+    ragon_web::with_stdout("ragon-fetch", |out| run(args, out))
+}
+
+fn run(args: Args, out: &mut impl Write) -> io::Result<ExitCode> {
     if let Some(message) = ragon_web::refusal_now() {
         // As `ragon-search --json`: the level, so a script can tell a refusal from a failure.
         if args.json && args.download.is_none() {
             let level = ragon_web::level().name();
-            print_json(&serde_json::json!({"airgapped": level, "error": message}));
+            print_json(
+                out,
+                &serde_json::json!({"airgapped": level, "error": message}),
+            )?;
         } else {
-            println!("❌ {message}");
+            writeln!(out, "❌ {message}")?;
         }
-        return ExitCode::FAILURE;
+        return Ok(ExitCode::FAILURE);
     }
     if let Some(dest) = &args.download {
         return match fetch::download_pdf(&args.url, dest, args.max_bytes) {
             Ok(saved) => {
-                println!("{}", serde_json::to_string(&saved).unwrap_or_default());
-                ExitCode::SUCCESS
+                writeln!(out, "{}", serde_json::to_string(&saved).unwrap_or_default())?;
+                Ok(ExitCode::SUCCESS)
             }
             Err(error) => {
-                println!("❌ {error}");
-                ExitCode::FAILURE
+                writeln!(out, "❌ {error}")?;
+                Ok(ExitCode::FAILURE)
             }
         };
     }
@@ -84,14 +92,15 @@ fn main() -> ExitCode {
     match fetched {
         Ok(page) => {
             if args.json {
-                println!(
+                writeln!(
+                    out,
                     "{}",
                     serde_json::to_string_pretty(&page).unwrap_or_default()
-                );
+                )?;
             } else {
-                print!("{}", fetch::render_text(&page, args.max_chars));
+                write!(out, "{}", fetch::render_text(&page, args.max_chars))?;
             }
-            ExitCode::SUCCESS
+            Ok(ExitCode::SUCCESS)
         }
         Err(error) => {
             let refused = guard.refused().map(|why| match why {
@@ -100,20 +109,24 @@ fn main() -> ExitCode {
                 Refused::Proxied => "proxied",
             });
             if args.json && refused.is_some() {
-                print_json(&serde_json::json!({"error": error, "refused": refused}));
+                print_json(
+                    out,
+                    &serde_json::json!({"error": error, "refused": refused}),
+                )?;
             } else if args.json {
-                print_json(&serde_json::json!({"error": error}));
+                print_json(out, &serde_json::json!({"error": error}))?;
             } else {
-                println!("❌ {error}");
+                writeln!(out, "❌ {error}")?;
             }
-            ExitCode::FAILURE
+            Ok(ExitCode::FAILURE)
         }
     }
 }
 
-fn print_json(value: &serde_json::Value) {
-    println!(
+fn print_json(out: &mut impl Write, value: &serde_json::Value) -> io::Result<()> {
+    writeln!(
+        out,
         "{}",
         serde_json::to_string_pretty(value).unwrap_or_default()
-    );
+    )
 }

@@ -180,3 +180,23 @@ def test_adapter_command_switches_the_session_and_resume_keeps_it(node, monkeypa
     assert turn(["resume", thread], []) == BASE
     # A new session stays on the base: the choice belongs to the thread.
     assert ask(work, "exec", "--skip-git-repo-check") == BASE
+
+
+@pytest.mark.skipif(os.name == "nt", reason="compatibility mode is unavailable on Windows")
+@pytest.mark.parametrize("selection", [("--adapter", "rust"), ("--model", ADAPTER)])
+def test_print_selects_the_requested_listed_adapter(node, selection):
+    _, work = node
+    result = subprocess.run(
+        [RAGON, "--compat", "claude", *selection, "-p", "--output-format", "json", EXEC],
+        cwd=work,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    output = json.loads(result.stdout)
+    assert output["result"] == "pong"
+    assert Gate.models == [ADAPTER]
+    assert set(output["modelUsage"]) == {ADAPTER}
