@@ -270,6 +270,29 @@ export async function checkRoot(root: unknown): Promise<string> {
   return userFs.realPath(top);
 }
 
+/** What `lstat` says of a file, null when it is certain that there is none; any other failure to look is thrown. */
+export const present = (file: string) => fs.promises.lstat(file).catch((error: NodeJS.ErrnoException) => {
+  if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+  throw error;
+});
+
+/**
+ * The Git operation the checkout is in the middle of: `stash push` drops its state, and no bundle carries it.
+ * Throws when it cannot be told whether there is one.
+ */
+export async function unfinished(root: string): Promise<string | null> {
+  // Each of these is the checkout's own, a linked worktree's too, so all are in its git folder: git is asked once.
+  const folder = path.resolve(root, (await git(root, ["rev-parse", "--absolute-git-dir"])).trim());
+  for (const [marker, operation] of [["MERGE_HEAD", "merge"], ["rebase-merge", "rebase"], ["rebase-apply", "rebase"],
+    ["CHERRY_PICK_HEAD", "cherry-pick"], ["REVERT_HEAD", "revert"], ["sequencer", "cherry-pick or revert"], ["BISECT_LOG", "bisect"]]) {
+    const found = await present(path.join(folder, marker)).catch((error: Error) => {
+      throw new Error(`Ragon could not check whether a ${operation} is unfinished in ${root}: ${error.message}`);
+    });
+    if (found) return operation;
+  }
+  return null;
+}
+
 /** A path inside the repository, relative to its root; anything that would leave it is refused. */
 export function insidePath(root: string, file: unknown): string {
   if (typeof file !== "string" || !file || file.includes("\0")) throw new GitError("a path is needed");

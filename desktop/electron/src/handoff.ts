@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
-import { git } from "./git";
+import { git, present, unfinished } from "./git";
 import { parseToml } from "./toml";
 
 const MAX_FILE = 64 * 1024 * 1024;
@@ -61,29 +61,6 @@ async function project(cwd: string): Promise<Project> {
 
 async function commit(root: string, ref: string): Promise<string | null> {
   return (await git(root, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"]).catch(() => "")).trim() || null;
-}
-
-/** What `lstat` says of a file, null when it is certain that there is none; any other failure to look is thrown. */
-const present = (file: string) => fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
-  if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
-  throw error;
-});
-
-/**
- * The Git operation the checkout is in the middle of: `stash push` drops its state, and no bundle carries it.
- * Throws when it cannot be told whether there is one.
- */
-export async function unfinished(root: string): Promise<string | null> {
-  // Each of these is the checkout's own, a linked worktree's too, so all are in its git folder: git is asked once.
-  const folder = path.resolve(root, (await git(root, ["rev-parse", "--absolute-git-dir"])).trim());
-  for (const [marker, operation] of [["MERGE_HEAD", "merge"], ["rebase-merge", "rebase"], ["rebase-apply", "rebase"],
-    ["CHERRY_PICK_HEAD", "cherry-pick"], ["REVERT_HEAD", "revert"], ["sequencer", "cherry-pick or revert"], ["BISECT_LOG", "bisect"]]) {
-    const found = await present(path.join(folder, marker)).catch((error: Error) => {
-      throw new Error(`Ragon could not check whether a ${operation} is unfinished in ${root}: ${error.message}`);
-    });
-    if (found) return operation;
-  }
-  return null;
 }
 
 async function branch(root: string): Promise<string | null> {
