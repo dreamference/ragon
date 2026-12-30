@@ -35,6 +35,15 @@ use tokio::sync::broadcast;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+// A complete saved thread can arrive in one frame. Use the existing message budget
+// for single-frame and fragmented replies on the local app-server connection.
+const APP_SERVER_REPLY_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+fn app_server_websocket_config() -> WebSocketConfig {
+    WebSocketConfig::default().max_frame_size(Some(APP_SERVER_REPLY_MAX_BYTES)).max_message_size(Some(APP_SERVER_REPLY_MAX_BYTES))
+}
 
 /// The byte stream under a connection to the app-server: its Unix socket.
 #[cfg(unix)]
@@ -217,8 +226,9 @@ pub async fn connect_loopback(endpoint: &Path) -> std::io::Result<WebSocketStrea
         .parse()
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "the token is not a header value"))?;
     request.headers_mut().insert("Authorization", bearer);
-    let (upstream, _) =
-        tokio_tungstenite::client_async(request, stream).await.map_err(|err| std::io::Error::other(err.to_string()))?;
+    let (upstream, _) = tokio_tungstenite::client_async_with_config(request, stream, Some(app_server_websocket_config()))
+        .await
+        .map_err(|err| std::io::Error::other(err.to_string()))?;
     Ok(upstream)
 }
 
@@ -253,7 +263,7 @@ impl AppServer {
     #[cfg(unix)]
     pub async fn connect_once(&self) -> std::io::Result<Upstream> {
         let stream = UnixStream::connect(&self.socket).await?;
-        let (upstream, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
+        let (upstream, _) = tokio_tungstenite::client_async_with_config("ws://localhost/", stream, Some(app_server_websocket_config()))
             .await
             .map_err(|err| std::io::Error::other(err.to_string()))?;
         Ok(upstream)
