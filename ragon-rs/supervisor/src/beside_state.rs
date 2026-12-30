@@ -1576,7 +1576,15 @@ mod tests {
             "icacls",
             &[&named(&root), "/grant", "*S-1-5-32-545:(OI)(CI)M"],
         );
-        assert!(close(&state, &me, &[]).unwrap_err().contains("--state-dir"));
+        // The settings in it took over who may change them, and are refused by their own name.
+        let settings = root.join(SETTINGS_FILE);
+        let why = close(&state, &me, &[]).unwrap_err();
+        assert!(why.contains(&named(&settings)), "{why}");
+        assert!(!web.exists(), "refused before anything was made");
+        // With none there, the folder is what is refused.
+        std::fs::remove_file(&settings).unwrap();
+        let why = close(&state, &me, &[]).unwrap_err();
+        assert!(why.contains("--state-dir"), "{why}");
         assert!(!web.exists(), "refused before anything was made");
         let _ = std::fs::remove_dir_all(&base);
     }

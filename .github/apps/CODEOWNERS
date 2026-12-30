@@ -2487,3 +2487,8 @@
 /runs/6063.sh @dreamference/desktop
 /runs/4661.sh @dreamference/web
 /runs/4632.sh @dreamference/web
+
+/desktop/shared/attachment-limits.ts                    @dreamference/desktop
+/runs/6120.sh                                           @dreamference/desktop
+/runs/6264.sh                                      @dreamference/desktop
+/runs/6265.sh                                      @dreamference/desktop

@@ -45,7 +45,7 @@ The owner's one-to-one chats keep every rule they have today; this spec adds gro
 
 | Role | Who | May |
 |---|---|---|
-| **Owner** | The paired owner account on that messenger (CHAT §4) | Everything a one-to-one chat allows, in the group too; name and remove members; switch the group off |
+| **Owner** | The paired owner account on that messenger (CHAT §4) | ~~Everything a one-to-one chat allows, in the group too~~ (2026-12-30, replaced by 0.1 / Views) Group tasks in the bound folder only. Private sessions, connected apps, secret questions and standing approvals stay private. Name and remove members; switch the group off |
 | **Named member** | A messenger user id the owner has added for that group | Start tasks in the group's folder (§4), answer approvals for the group's tasks, ask |
 | **Anyone else** | Every other member of an allowed group | Ask: answers only (§4.2) |
 
@@ -59,7 +59,7 @@ The owner's one-to-one chats keep every rule they have today; this spec adds gro
 ## 3. The trigger
 
 - **GR-3. A tag is the messenger's own mention of the bot, or a reply to one of the bot's messages** (owner answer Q117 of 2026-12-07: replies count as a tag). A message that is neither is not answered, not stored and, where the messenger allows it, never delivered to the bridge at all (Telegram's privacy mode left on; Discord's Message Content exemption for mentions; §8).
-- **GR-4. One thread per group.** The group's thread holds the tagged messages and the bot's answers only; it is shown in the owner's thread list with the group's name. A test sends an untagged message between two tagged ones and checks the thread holds only the two.
+- **GR-4. One thread per group.** The group's thread holds the tagged messages and the bot's answers only; ~~it is shown in the owner's thread list with the group's name~~ (2026-12-30, replaced by 0.1 / Views). A test sends an untagged message between two tagged ones and checks the thread holds only the two. The group session is reachable only from the group and the app. It stays out of personal lists and private messenger selections ([Views](./DREAMFERENCE_RAGON_CHAT.md#views)).
 - **GR-5. Answers go to the group,** visible to every member. Setup says so in one sentence the owner confirms with a typed `yes`, beside the vendor-reads-your-messages warning of each messenger.
 
 ---

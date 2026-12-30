@@ -17,6 +17,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { GitError, git, gitPatch, printedPath } from "./git";
+import { unfinished } from "./handoff";
 import * as userFs from "./userfs";
 
 export interface ManagedWorktree {
@@ -576,6 +577,8 @@ export async function handOff(direction: "toLocal" | "toWorktree", worktree: str
   if (!(await userFs.samePath(await top(local), sourceRoot))) throw new GitError("the local checkout is not the worktree's source");
   local = sourceRoot;
   const [from, to] = direction === "toLocal" ? [worktree, local] : [local, worktree];
+  const operation = await unfinished(from);
+  if (operation) throw new GitError(`Finish or abort the ${operation} in this project before handing off.`);
   if (!(await clean(to))) {
     throw new GitError(direction === "toLocal"
       ? "the local checkout has uncommitted changes: commit or stash them first"

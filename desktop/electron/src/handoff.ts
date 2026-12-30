@@ -82,7 +82,7 @@ const present = (file: string) => fs.lstat(file).catch((error: NodeJS.ErrnoExcep
  * The Git operation the checkout is in the middle of: `stash push` drops its state, and no bundle carries it.
  * Throws when it cannot be told whether there is one.
  */
-async function unfinished(root: string): Promise<string | null> {
+export async function unfinished(root: string): Promise<string | null> {
   // Each of these is the checkout's own, a linked worktree's too, so all are in its git folder: git is asked once.
   const folder = path.resolve(root, (await git(root, ["rev-parse", "--absolute-git-dir"])).trim());
   for (const [marker, operation] of [["MERGE_HEAD", "merge"], ["rebase-merge", "rebase"], ["rebase-apply", "rebase"],

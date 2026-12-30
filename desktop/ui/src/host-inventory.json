@@ -578,6 +578,13 @@
   {
    "file": "App.tsx",
    "in": "App",
+   "text": "if (bridge.host() === \"electron\") {",
+   "decision": "keep",
+   "note": "The Electron renderer preflights attachment uploads before starting a chat; other hosts skip this check."
+  },
+  {
+   "file": "App.tsx",
+   "in": "App",
    "text": "if (bridge.host() === \"electron\") await bridge.popOut(thread.id);",
    "decision": "keep",
    "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
