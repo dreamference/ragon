@@ -568,3 +568,26 @@ fn incomplete_profile_stream_cannot_count_as_success() {
     }
     assert!(failures.is_empty(), "{failures:?}");
 }
+
+#[test]
+#[ignore = "bug #6007"]
+fn foreign_request_still_running_discards_a_repetition() {
+    for shape in [Shape::OneStream, Shape::FourStreams] {
+        let dir = tmp(shape.name());
+        let count = shape.streams();
+        let server = fake(&dir, move |k| {
+            let metrics = recorded(k);
+            if k == count {
+                metrics.replace("num_running_reqs{model_name=\"m\"} 0", "num_running_reqs{model_name=\"m\"} 1")
+            } else {
+                metrics
+            }
+        }, 1);
+        let mut cfg = config(&server, &dir, shape);
+        cfg.reps = 1;
+        let res = run::run(&cfg).unwrap();
+        assert!(res.state.starts_with("production busy"), "{shape:?}: {}", res.state);
+        assert!(res.requests.is_empty(), "{shape:?} recorded a disturbed repetition");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
