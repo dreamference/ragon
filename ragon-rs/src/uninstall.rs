@@ -142,7 +142,8 @@ fn release_names() -> Vec<&'static str> {
 
 /// The release's file names with this platform's suffix (`.exe` on Windows).
 pub fn release_files(exe_suffix: &str) -> Vec<String> {
-    release_names().into_iter().map(|name| format!("{name}{exe_suffix}")).collect()
+    let advisor = (cfg!(target_os = "linux") && exe_suffix.is_empty()).then_some(crate::update::ADVISOR_COMMAND);
+    release_names().into_iter().chain(advisor).map(|name| format!("{name}{exe_suffix}")).collect()
 }
 
 /// Whether a file in the install folder is the release's: one of `files`, or what an install or an
@@ -2212,7 +2213,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "bug #6211: the recorded advisor binary survives node uninstall"]
     fn uninstall_node_removes_recorded_advisor_binary_on_spark() {
         let (home, bin) = node_home("recorded-advisor", "no such command");
         let dir = bin.parent().unwrap();
