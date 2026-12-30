@@ -632,6 +632,22 @@ impl Agent {
         }
     }
 
+    async fn archive_live_members(&self, thread: &str, family: &BTreeSet<String>, mut locals: Vec<Local>) -> Result<(), String> {
+        let descendants = family.iter().map(String::as_str).filter(|member| *member != thread);
+        let mut members = std::iter::once(thread).chain(descendants).peekable();
+        while let Some(member) = members.next() {
+            if !locals.iter().any(|local| local.thread == member && !local.archived) {
+                continue;
+            }
+            self.codex(&["archive", member]).await.map_err(|err| format!("could not archive {member} here: {err}"))?;
+            // Codex may have archived spawned descendants along with this member.
+            if members.peek().is_some() {
+                locals = self.family_files(thread)?.1;
+            }
+        }
+        Ok(())
+    }
+
     async fn archive_deleted(&mut self, thread: &str, now: &impl Fn() -> u64, report: &mut Report) -> Result<(), String> {
         self.state.deleted.insert(thread.to_owned());
         let (family, locals) = self.family_files(thread)?;
@@ -653,12 +669,12 @@ impl Agent {
             return Err(format!("could not locate {thread} to archive; sync will retry"));
         }
 
-        // Record the evidence before the command. An interrupted handoff can only keep the family.
+        // Record the evidence before the command. Recovery verifies the archive before starting a fresh grace period.
         self.state.archives.insert(thread.to_owned(), ArchivedFamily { archived_at: None, files });
         self.save().map_err(|err| format!("could not record archive intent for {thread}: {err}"))?;
-        if let Err(err) = self.codex(&["archive", thread]).await {
+        if let Err(err) = self.archive_live_members(thread, &family, locals).await {
             self.state.archives.remove(thread);
-            return Err(format!("could not archive {thread} here: {err}"));
+            return Err(err);
         }
         let now = now();
         self.suppress_family(thread, &family);
@@ -700,8 +716,16 @@ impl Agent {
                     return;
                 }
             },
-            (_, Err(err)) => self.keep(thread, &err, report),
-            _ => self.keep(thread, "its archive changed or could not be confirmed", report),
+            (None, Ok(true)) => {
+                self.state.archives.get_mut(thread).expect("recorded archive intent").archived_at = Some(now);
+                self.forget_thread(thread);
+                return;
+            }
+            (_, Err(err)) => {
+                report.errors.push(format!("could not verify archive {thread}: {err}"));
+                return;
+            }
+            (_, Ok(false)) => self.keep(thread, "its archive changed", report),
         }
         self.state.archives.remove(thread);
     }
