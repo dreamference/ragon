@@ -47,7 +47,16 @@ diff --git a/codex-rs/login/src/auth/storage.rs b/codex-rs/login/src/auth/storag
 diff --git a/codex-rs/login/src/auth/manager.rs b/codex-rs/login/src/auth/manager.rs
 --- a/codex-rs/login/src/auth/manager.rs
 +++ b/codex-rs/login/src/auth/manager.rs
-@@ -1498,5 +1498,8 @@
+@@ -1150,5 +1150,8 @@
+     auth_credentials_store_mode: AuthCredentialsStoreMode,
+     keyring_backend_kind: AuthKeyringBackendKind,
+ ) -> std::io::Result<()> {
++    if auth_credentials_store_mode == AuthCredentialsStoreMode::File && !ragon_primary_store::upstream_test_store() {
++        return ragon_primary_store::sign_in(codex_home, &serde_json::to_value(auth)?);
++    }
+     let storage = create_auth_storage(
+         codex_home.to_path_buf(),
+@@ -1498,5 +1501,8 @@
  ) -> std::io::Result<Option<CodexAuth>> {
      // API key via env var takes precedence over any other auth method.
 -    if enable_codex_api_key_env

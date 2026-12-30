@@ -326,13 +326,16 @@ impl Login {
     }
 }
 
+pub(crate) const NOT_A_KEY: &str = "Expected an sk-ragon- key.";
+
+pub(crate) fn is_ragon_key(key: &str) -> bool {
+    key.strip_prefix("sk-ragon-").is_some_and(|rest| !rest.is_empty())
+}
+
 pub(super) async fn key(primary: &Primary, io: &mut Io<'_>) -> anyhow::Result<i32> {
     let value = read_line(io.input)?;
     let key = value.trim();
-    anyhow::ensure!(
-        key.starts_with("sk-ragon-") && key.len() > "sk-ragon-".len(),
-        "Expected an sk-ragon- key."
-    );
+    anyhow::ensure!(is_ragon_key(key), NOT_A_KEY);
     let entry = json!({"auth_mode":"apikey","OPENAI_API_KEY":key});
     let peer = primary.proven()?;
     // A mistyped key must not take the place of a sign-in that works.

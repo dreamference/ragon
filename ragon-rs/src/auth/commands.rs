@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::strings::{self, Key, Lang};
 #[path = "login.rs"]
 mod login;
-pub(crate) use login::{Login, reached};
+pub(crate) use login::{Login, NOT_A_KEY, is_ragon_key, reached};
 
 use super::{Info, pin, prove::{Candidate, Proven}, store};
 
