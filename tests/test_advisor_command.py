@@ -2019,6 +2019,25 @@ def test_a_windows_setup_whose_undo_fails_says_that_the_stage_stays_registered(
 
 
 @pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
+def test_a_windows_setup_whose_last_look_fails_after_a_failed_undo_gives_both_ways_on(
+    windows_box, native_stage, monkeypatch, capsys
+):
+    """#6078: the undo did not get through either, so nothing is known of the registration."""
+    windows_box.fail = "Start-Service"
+    silent = Mock(side_effect=OSError("the service manager does not answer"))
+
+    def undo(manager, stage, **_):
+        monkeypatch.setattr(WindowsServiceManager, "configuration", silent)
+        raise OSError("the service manager does not answer")
+
+    monkeypatch.setattr(WindowsServiceManager, "uninstall", undo)
+    assert native_stage.setup() == 1 and silent.called
+    said = capsys.readouterr().out
+    _says_that_nobody_knows_the_registration(said)
+    assert "Advisor removed" not in said
+
+
+@pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
 def test_a_windows_removal_starts_the_model_server_only_once_the_service_is_gone(
     env, windows_box, native_stage
 ):
@@ -5075,6 +5094,28 @@ def test_failed_first_windows_setup_explains_retained_registration(
         and re.search(r"setup again|retry|rerun", said, re.IGNORECASE)
         and "ragon-admin advisor remove" in said
     ), f"Missing retry and removal instructions for the retained registration:\n{said}"
+
+
+def _says_that_nobody_knows_the_registration(said: str) -> None:
+    assert "could not be confirmed whether the stage is still registered" in said
+    assert "Run the setup again" in said and "ragon-admin advisor remove" in said
+    assert "stays registered on this box" not in said and "No stage is registered" not in said
+
+
+def test_a_windows_setup_whose_last_look_fails_gives_both_ways_on(
+    env, windows_box, windows_setup, monkeypatch, capsys
+):
+    """#6078: the stage was stopped and stays registered, and then the service manager is silent."""
+    stop = WindowsServiceManager.stop
+
+    def stop_then_silence(manager):
+        stop(manager)
+        silent = Mock(side_effect=OSError("the service manager does not answer"))
+        monkeypatch.setattr(WindowsServiceManager, "configuration", silent)
+
+    monkeypatch.setattr(WindowsServiceManager, "stop", stop_then_silence)
+    _fail_first_windows_stage_load(env, windows_box, windows_setup, monkeypatch)
+    _says_that_nobody_knows_the_registration(capsys.readouterr().out)
 
 
 def test_second_windows_setup_reuses_registration_after_first_load_fails(

@@ -86,6 +86,11 @@ STAGE_KEPT: Final = (
     "It stays registered on this box, so no model server can start here. Run the setup again, or "
     f"give the box back to the model server with: {REMOVE_HINT}"
 )
+STAGE_UNCONFIRMED: Final = (
+    "❌ It could not be confirmed whether the stage is still registered on this box: {error} While it "
+    "is, no model server can start here. Run the setup again, or give the box back to the model "
+    f"server with: {REMOVE_HINT}"
+)
 STAGE_GONE: Final = "No stage is registered on this box, so nothing is set up on it."
 STAGE_RUNS: Final = (
     "❌ The stage still runs: {error} Nothing is recorded as set up on this box. Run: "
@@ -1047,9 +1052,11 @@ class AdvisorService:
 
     def _say_what_is_registered(self, manager: WindowsServiceManager) -> None:
         """Says that the stopped stage still keeps the model server off, and both ways on."""
-        with contextlib.suppress(OSError):  # it does not answer; `status` asks again
+        try:
             if OwnStage(self.env.root, manager).registered:
                 self.say(STAGE_KEPT)
+        except OSError as problem:
+            self.say(STAGE_UNCONFIRMED.format(error=problem))
 
     def _stop_own_windows_stage(self, manager: WindowsServiceManager) -> str:
         """Stops the stage of this profile's setup and no other; what the user has to know of it."""
