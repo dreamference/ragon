@@ -208,18 +208,18 @@ const wrapped = new WeakMap<object, unknown>();
  * text when read, nested objects likewise; functions run as written and translate through msg().
  * The exported shape stays the same, so call sites keep `text.name` and `text.sentence(value)`.
  */
-export function localized<T extends object>(source: T): T {
-  const known = wrapped.get(source);
+export function localized<T extends object>(source: T, locale?: AdminLocale): T {
+  const known = locale === undefined ? wrapped.get(source) : undefined;
   if (known) return known as T;
   const proxy = new Proxy(source, {
     get(target, property, receiver) {
       const value: unknown = Reflect.get(target, property, receiver);
-      if (typeof value === "string") return translate(value);
-      if (Array.isArray(value) || (value && Object.getPrototypeOf(value) === Object.prototype)) return localized(value as object);
+      if (typeof value === "string") return translate(value, locale);
+      if (Array.isArray(value) || (value && Object.getPrototypeOf(value) === Object.prototype)) return localized(value as object, locale);
       return value;
     },
   });
-  wrapped.set(source, proxy);
+  if (locale === undefined) wrapped.set(source, proxy);
   return proxy;
 }
 

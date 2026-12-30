@@ -187,7 +187,7 @@ it("restores an archived chat from the second page (bug #5751)", async () => {
   expect(oldRow!.isConnected).toBe(false);
 });
 
-it.fails("uses the new language when opening a project after a live switch (bug #5771)", async () => {
+it("uses the new language when opening a project after a live switch (bug #5771)", async () => {
   localStorage.setItem("ragon.language", "en");
   await start({ answers: { "config/read": { config: { features: { desktop_languages: true } } } } });
   await press(",", { ctrlKey: true });
