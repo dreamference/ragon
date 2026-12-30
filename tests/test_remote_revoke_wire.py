@@ -64,6 +64,7 @@ from dreamference.cli import main as cli_main
 from dreamference.remote import RemoteAccess, RemoteCertificateAuthority, RemoteEnrolment
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_settings import SERVER_IMAGE, RemoteSettings
+from tests.port_claims import claim_port
 
 BOX_DNS: Final[str] = "box.test"
 NODE_ID: Final[str] = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
@@ -1556,7 +1557,6 @@ def _configure_local_revoke_docker_env(owned_root: Path, monkeypatch: pytest.Mon
 
 
 def _exercise_live_netbird_revoke(
-    claim,
     lease: RemoteRevokeFixtureLease,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1578,7 +1578,8 @@ def _exercise_live_netbird_revoke(
 
         node_key = RemoteControlPlane.setup_key(BOX_DNS, token, NODE_PEER_NAME, ephemeral=True)
         assert node_key
-        laptop_key = _enrol_laptop_setup_key(claim(), record, token)
+        with claim_port() as enrol_port:
+            laptop_key = _enrol_laptop_setup_key(enrol_port, record, token)
 
         _join_container_peer(node_c, NODE_PEER_NAME, node_key)
         _join_container_peer(peer_c, "laptop", laptop_key)
@@ -1605,7 +1606,6 @@ def _exercise_live_netbird_revoke(
 
 @pytest.mark.remote_container
 def test_real_netbird_overlay_revoke_refuses_joined_peers_connection_to_node_web_port(
-    claim,
     request: pytest.FixtureRequest,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1639,6 +1639,6 @@ def test_real_netbird_overlay_revoke_refuses_joined_peers_connection_to_node_web
     with register_remote_revoke_fixture(request, lease):
         try:
             _start_overlay_containers(resources)
-            _exercise_live_netbird_revoke(claim, lease, monkeypatch)
+            _exercise_live_netbird_revoke(lease, monkeypatch)
         finally:
             _teardown_revoke_resources(resources)
