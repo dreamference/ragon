@@ -542,6 +542,38 @@ fn run_calls(rig: &Rig, run: &str) -> [(String, u16); 3] {
 }
 
 #[test]
+fn managed_retry_checkout_supports_diff_apply_and_discard() {
+    let (rig, _work, repo, wt) = managed_rig("run-42-a2");
+    let branch = "automation/fix-answer/run-42-a2";
+    git_cmd(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", branch, "HEAD"]);
+    std::fs::write(wt.join("lib.rs"), "changed on retry\n").unwrap();
+
+    let mut rec = finished("run-42", "fix-answer", NOW, true);
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    rec.branch = Some(branch.to_owned());
+    rec.attempts = 3;
+    rig.store.save_run(&rec).unwrap();
+    assert!(run_calls(&rig, "run-42").iter().all(|(_, status)| *status == 409));
+    assert!(wt.is_dir());
+
+    rec.attempts = 2;
+    rig.store.save_run(&rec).unwrap();
+    let diff = call(&rig, "GET", "/api/automations/runs/run-42/diff", &[], Value::Null);
+    assert_eq!(diff.status, 200, "bug #5608: Diff must accept the completed retry: {:?}", diff.body);
+    assert!(diff.body["diff"].as_str().unwrap().contains("+changed on retry"));
+
+    let applied = call(&rig, "POST", "/api/automations/runs/run-42/apply", &[], Value::Null);
+    assert_eq!(applied.status, 200, "{:?}", applied.body);
+    assert_eq!(std::fs::read_to_string(repo.join("lib.rs")).unwrap(), "changed on retry\n");
+
+    let discarded = call(&rig, "POST", "/api/automations/runs/run-42/discard", &[], Value::Null);
+    assert_eq!(discarded.status, 200, "{:?}", discarded.body);
+    assert_eq!(discarded.body["discarded"], true);
+    assert!(!wt.exists());
+    assert!(git_cmd(&repo, &["branch", "--list", branch]).is_empty());
+}
+
+#[test]
 fn a_worktree_outside_the_managed_folder_is_refused_by_apply_discard_and_diff() {
     let (rig, work, repo, _) = managed_rig("run-1");
     let wt = work.path().join("elsewhere");
