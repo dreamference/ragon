@@ -681,7 +681,6 @@ async fn a_rollout_rewritten_shorter_is_refused_and_the_hub_keeps_its_copy() {
 }
 
 #[tokio::test]
-#[ignore = "bug #5798: restoring a device does not keep an actionable conflict"]
 async fn restored_device_rollout_reports_stable_divergence() {
     let scratch = scratch("restore-conflict");
     let hub = hub(&scratch.dir, true).await;
@@ -743,7 +742,8 @@ async fn a_hub_copy_that_is_not_this_devices_file_is_not_continued() {
     write(&path, &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "other version, and longer than the first")));
     let mut fresh = agent(&laptop, &ragon, Settings::default());
     let report = fresh.cycle(&client(&hub, &laptop)).await;
-    assert!(report.errors.iter().any(|err| err.contains("differs")), "{:?}", report.errors);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(fresh.state.conflicts.contains(THREAD));
     fresh.cycle(&client(&hub, &laptop)).await;
     assert_eq!(hub.server.sync_store().unwrap().record(THREAD).unwrap().length as usize, first.len());
 }

@@ -95,6 +95,9 @@ pub struct State {
     pub threads: BTreeMap<String, ThreadState>,
     /// Threads deleted on the hub: never published again from here.
     pub deleted: BTreeSet<String>,
+    /// Same-device divergences held until the user continues in a separate conversation.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub conflicts: BTreeSet<String>,
     pub clock: String,
 }
 
@@ -192,6 +195,9 @@ impl Agent {
 
     async fn publish(&mut self, hub: &HubClient, locals: &[Local], report: &mut Report) {
         for local in locals {
+            if self.state.conflicts.contains(&local.thread) {
+                continue;
+            }
             let entry = self.state.rollouts.entry(local.rollout.clone()).or_insert_with(|| {
                 let meta = scan::session_meta(local).unwrap_or_default();
                 RolloutState {
@@ -305,9 +311,8 @@ impl Agent {
                         recovered.push(&buffer[..count]);
                     }
                     if recovered.len() != length || recovered.digest() != hash {
-                        state.held = Some("the hub's copy differs from this device's file".to_string());
-                        self.state.rollouts.insert(local.rollout.clone(), state);
-                        return Err("the hub's copy differs from this device's file".to_string());
+                        self.state.conflicts.insert(state.thread);
+                        return Ok(());
                     }
                     (state.chain, state.chain_len) = recovered.saved();
                     (state.offset, state.hash) = (length, hash);
@@ -350,6 +355,9 @@ impl Agent {
         let names = scan::names(&self.codex_home);
         let threads: Vec<String> = self.state.threads.keys().cloned().collect();
         for thread in threads {
+            if self.state.conflicts.contains(&thread) {
+                continue;
+            }
             let mine: Vec<&Local> = locals.iter().filter(|local| local.thread == thread).collect();
             let Some(newest) = mine.iter().max_by(|a, b| a.file.cmp(&b.file)) else { continue };
             let Some(state) = self.state.threads.get(&thread).cloned() else { continue };
@@ -386,6 +394,9 @@ impl Agent {
         let present: BTreeSet<&str> = locals.iter().map(|local| local.thread.as_str()).collect();
         let threads: Vec<String> = self.state.threads.keys().cloned().collect();
         for thread in threads {
+            if self.state.conflicts.contains(&thread) {
+                continue;
+            }
             if present.contains(thread.as_str()) {
                 if let Some(state) = self.state.threads.get_mut(&thread) {
                     state.missing = 0;
@@ -430,6 +441,9 @@ impl Agent {
                 continue;
             }
             let Some(thread) = self.local_thread(hub_thread) else { continue };
+            if self.state.conflicts.contains(&thread) {
+                continue;
+            }
             match self.codex(&["delete", "--force", &thread]).await {
                 Ok(()) => report.applied.push(format!("deleted {thread}")),
                 Err(err) => report.errors.push(format!("could not delete {thread} here: {err}")),
@@ -448,6 +462,9 @@ impl Agent {
             }
             let Some(hub_thread) = record.get("thread").and_then(Value::as_str) else { continue };
             let Some(thread) = self.local_thread(hub_thread) else { continue };
+            if self.state.conflicts.contains(&thread) {
+                continue;
+            }
             let Some(reading) = record.get("archived_hlc").and_then(Value::as_str).and_then(Hlc::parse) else { continue };
             let archived = record.get("archived").and_then(Value::as_bool).unwrap_or(false);
             let Some(state) = self.state.threads.get(&thread).cloned() else { continue };
@@ -503,6 +520,7 @@ impl Agent {
     pub fn pending(&self, locals: &[Local]) -> usize {
         locals
             .iter()
+            .filter(|local| !self.state.conflicts.contains(&local.thread))
             .filter(|local| self.state.rollouts.get(&local.rollout).is_none_or(|state| state.held.is_none() && state.stamp != local.stamp))
             .count()
     }
@@ -510,6 +528,9 @@ impl Agent {
     /// What `ragon sync status` reads: written when it changes, and at least every 30 seconds so
     /// its time says the agent is alive.
     pub fn write_status(&mut self, hub: &str, hub_node: Option<&str>, report: &Report, pending: usize) {
+        let conflicts: Vec<_> = self.state.conflicts.iter().map(|thread| {
+            format!("Sync conflict for {thread}: the hub's copy differs from this device's file. Run `ragon fork {thread}` to continue the local history separately.")
+        }).collect();
         let body = json!({
             "hub": hub,
             "hub_node": hub_node,
@@ -518,6 +539,7 @@ impl Agent {
             "published": self.state.threads.len(),
             "pending": pending,
             "errors": report.errors,
+            "conflicts": conflicts,
         });
         let text = body.to_string();
         if text == self.status_written.0 && self.status_written.1.elapsed() < Duration::from_secs(30) {

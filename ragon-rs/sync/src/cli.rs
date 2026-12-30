@@ -367,6 +367,9 @@ fn status(environment: &Environment, as_json: bool) -> i32 {
                 last["pending"].as_u64().unwrap_or(0),
                 last["hub"].as_str().unwrap_or("unknown")
             );
+            for conflict in last["conflicts"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                println!("  {conflict}");
+            }
             for error in last["errors"].as_array().cloned().unwrap_or_default() {
                 println!("  {}", error.as_str().unwrap_or_default());
             }
