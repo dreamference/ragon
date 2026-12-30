@@ -27,7 +27,9 @@ if ($Phase -eq 1) {
     if ($env:RUN_DISPOSABLE_WINDOWS -ne '1') { Write-Output 'missing tool disposable-windows-vm (RUN_DISPOSABLE_WINDOWS=1): this run changes the machine'; exit 75 }
     $Kit = if ($env:RUN_SANDBOX_KIT) { $env:RUN_SANDBOX_KIT } else { $env:RUN_KIT }
     if (-not $Kit -or -not (Test-Path "$Kit\sandbox-nextest.tar.zst")) { Write-Output 'missing tool sandbox-test-kit (runs/5580-kit.ps1)'; exit 75 }
-    New-Item -ItemType Directory -Force "$Root\kit", "$Root\out", "$Root\ws", "$Root\tmp", "$Root\x1", "$Root\x2" | Out-Null
+    New-Item -ItemType Directory -Force "$Root\kit", "$Root\out", "$Root\ws", "$Root\tmp", "$Root\home", "$Root\x1", "$Root\x2" | Out-Null
+    # The sandbox's restricted tokens reach a folder through Users, not only through its owner.
+    & icacls.exe $Root /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null
     Copy-Item "$Kit\*" "$Root\kit" -Recurse -Force
     Copy-Item "$Root\kit\bin\*140*.dll" "$env:SystemRoot\System32" -ErrorAction SilentlyContinue
     $Filters = & python -c "import sys, tomllib; print(' | '.join('(' + ' '.join(e['filter'].split()) + ')' for e in tomllib.load(open(sys.argv[1], 'rb'))['ignored']))" "$Repo\codex-tests\windows-sandbox.toml" 2>$null
@@ -53,10 +55,11 @@ function Set-Helpers($Extracted) {
     }
 }
 $env:INSTA_WORKSPACE_ROOT = "$R\ws"
+$env:HOME = "$R\home"
 $env:INSTA_UPDATE = 'no'
 $env:RAGON_UPSTREAM_TESTS = '1'
 $env:RUST_MIN_STACK = '8388608'
-$env:TEMP = $env:TMP = "$R\tmp"
+$env:TEMP = $env:TMP = $env:TMPDIR = "$R\tmp"
 $Common = @('nextest', 'run', '--archive-file', "$R\kit\sandbox-nextest.tar.zst", '--workspace-remap', "$R\kit\ws", '--no-fail-fast', '--test-threads', '4', '--status-level', 'fail', '--final-status-level', 'fail')
 Set-Helpers "$R\x1"
 & "$R\kit\bin\cargo-nextest.exe" @Common --extract-to "$R\x1" *> "$R\out\active.txt"
