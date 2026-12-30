@@ -83,6 +83,17 @@ describe("the window's preferences", () => {
     expect(prefs.read().shellApprovalDeny).toBe(false);
   });
 
+  it("#6346 keeps a copy of damaged preferences before saving", () => {
+    const folder = scratch();
+    const damaged = "{not JSON";
+    fs.writeFileSync(path.join(folder, "prefs.json"), damaged);
+    const prefs = new Prefs(folder);
+    expect(prefs.write({ followUp: "queue" }).followUp).toBe("queue");
+    expect(prefs.read().followUp).toBe("queue");
+    const backups = fs.readdirSync(folder).filter((name) => name !== "prefs.json");
+    expect(backups.map((name) => fs.readFileSync(path.join(folder, name), "utf8"))).toEqual([damaged]);
+  });
+
   it("keep every readable setting of a file that is not UTF-8, across the next save", () => {
     const folder = scratch();
     const prefs = new Prefs(folder);

@@ -61,6 +61,17 @@ describe("the profile's statistics", () => {
     }
   });
 
+  it("#6350 reports an existing personal file that cannot be read", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-personal-unreadable-"));
+    const file = path.join(home, "AGENTS.md");
+    try {
+      fs.mkdirSync(file);
+      expect(() => readPersonal(home)).toThrow();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("read and write the personal AGENTS.md", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-personal-"));
     expect(readPersonal(home)).toBe("");

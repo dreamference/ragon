@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
+import * as adminForward from "./admin-forward";
 import { RemoteSessions } from "./remote-sessions";
 import { testToken, writeSignIn } from "./test-sign-in";
 
@@ -41,6 +42,30 @@ it("keeps local chats available and refuses every remote operation with the swit
   expect(airgap).not.toHaveBeenCalled();
   expect(local).not.toHaveBeenCalled();
   expect(await local()).toEqual({ result: { status: "local" } });
+});
+
+it("#6350 preserves a paired devices file that cannot be parsed", async () => {
+  const dir = home();
+  const file = path.join(dir, "desktop-paired-devices.json");
+  const damaged = "{not JSON";
+  fs.writeFileSync(file, damaged);
+  fs.writeFileSync(path.join(dir, "config.toml"), "[features]\nremote_sessions = true\n");
+  writeSignIn(dir, {
+    primary: "primary",
+    authority: "-----BEGIN CERTIFICATE-----\nZml4dHVyZQ==\n-----END CERTIFICATE-----",
+    accessToken: testToken({ iss: "https://example.test", sub: "account", "https://ragon.dev/auth": { org: "primary" } }),
+  });
+  const reply = vi.spyOn(adminForward, "pinnedHttps").mockResolvedValue({
+    status: 200, body: JSON.stringify({ server_id: id, client_token: deviceToken }),
+  });
+  try {
+    const desktop = new RemoteSessions(() => dir, async () => {}, vi.fn(), true);
+    await expect(desktop.handle(1, { action: "claim", code })).rejects.toThrow("The paired devices file could not be read");
+    expect(fs.readFileSync(file, "utf8")).toBe(damaged);
+    expect(reply).not.toHaveBeenCalled();
+  } finally {
+    reply.mockRestore();
+  }
 });
 
 // A primary first met at its door shows its machine's own authority, kept beside the pin (tracker #2469).

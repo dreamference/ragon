@@ -582,8 +582,9 @@ export async function main(options: MainOptions): Promise<void> {
     const home = codexHome();
     if (!home) return;
     try {
-      if (prefs.read().recallQuestions === true) enableRecall(home);
-      else if (recallOn(home) || fs.existsSync(path.join(home, "ask-history"))) disableRecall(home);
+      const choice = prefs.recallChoice();
+      if (choice === true) enableRecall(home);
+      else if (choice === false && (recallOn(home) || fs.existsSync(path.join(home, "ask-history")))) disableRecall(home);
     } catch (error) {
       console.error(`ragon-app: earlier questions: ${error instanceof Error ? error.message : String(error)}`);
     }

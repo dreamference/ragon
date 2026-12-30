@@ -6,6 +6,7 @@
 // `~/.ragon/config.toml`, written by the server (`config/value/write`). No Electron here.
 
 import { isUtf8 } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -86,21 +87,31 @@ export class Prefs {
     this.schema = schema;
   }
 
-  read(): Record<string, Json> {
+  private load(): { stored: Record<string, unknown> | null; damaged: boolean } {
     try {
       const bytes = fs.readFileSync(this.file);
-      // A byte that is not UTF-8 damages the value it stands in, not the others: `write` saves what this returns.
       const text = new TextDecoder("utf-8").decode(bytes);
-      const stored: unknown = text.length <= MAX_BYTES ? JSON.parse(text) : null;
-      if (this.schema === SCHEMA && isPlainObject(stored) &&
-          stored.gettingStarted === "done" && !Object.hasOwn(stored, "firstStepsHidden")) {
-        stored.firstStepsHidden = true;
+      const parsed: unknown = text.length <= MAX_BYTES ? JSON.parse(text) : null;
+      if (this.schema === SCHEMA && isPlainObject(parsed) &&
+          parsed.gettingStarted === "done" && !Object.hasOwn(parsed, "firstStepsHidden")) {
+        parsed.firstStepsHidden = true;
       }
-      return withDefaults(stored, this.schema, !isUtf8(bytes));
+      return { stored: isPlainObject(parsed) ? parsed : null, damaged: !isPlainObject(parsed) || !isUtf8(bytes) };
     } catch (error) {
       const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
-      return withDefaults(missing ? {} : null, this.schema);
+      return { stored: missing ? {} : null, damaged: !missing };
     }
+  }
+
+  read(): Record<string, Json> {
+    const { stored, damaged } = this.load();
+    return withDefaults(stored, this.schema, damaged);
+  }
+
+  /** Only a stored choice can authorize creating or deleting earlier-question copies. */
+  recallChoice(): boolean | null {
+    const choice = this.load().stored?.recallQuestions;
+    return typeof choice === "boolean" ? choice : null;
   }
 
   /** Writes `values` over the current preferences; refuses the whole write if any key or value is wrong. */
@@ -110,10 +121,14 @@ export class Prefs {
       const reason = invalid(key, value, this.schema);
       if (reason) throw new Error(reason);
     }
-    const next = { ...this.read(), ...(values as Record<string, Json>) };
-    const text = JSON.stringify(next, null, 2);
+    const { stored, damaged } = this.load();
+    const next = { ...withDefaults(stored, this.schema, damaged), ...(values as Record<string, Json>) };
+    const saved = { ...next };
+    if (typeof stored?.recallQuestions !== "boolean" && !Object.hasOwn(values, "recallQuestions")) delete saved.recallQuestions;
+    const text = JSON.stringify(saved, null, 2);
     if (text.length > MAX_BYTES) throw new Error("the preferences would be too large");
     fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+    if (damaged) fs.copyFileSync(this.file, `${this.file}.${randomUUID()}.bak`, fs.constants.COPYFILE_EXCL);
     const temporary = `${this.file}.${process.pid}.tmp`;
     fs.writeFileSync(temporary, text, { mode: 0o600 });
     fs.renameSync(temporary, this.file);
