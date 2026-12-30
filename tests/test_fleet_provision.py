@@ -8,6 +8,7 @@ import fnmatch
 import gzip
 import hashlib
 import os
+import shlex
 import stat
 import subprocess
 import sys
