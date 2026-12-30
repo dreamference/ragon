@@ -526,6 +526,10 @@ The extension registry (§8.2 option 2) cannot veto: its turn admission sees no 
 
 **Waiting for the owner** (each changes behaviour users rely on, or a decision a study left open): the rest of Night Shift's scheduling model beyond B40–B42 (P §9.5.7: local mode, several projects, model and effort per task); Import's automatic updates, which write into `~/.ragon` unasked, and `tectonic` (about 30 MB, and it fetches its TeX bundle from the network) (P §9.5.9, §7 question 4), both still not approved. **Not proposed:** the vendor's site annotation API (its namespace is the vendor's); spoken answers, screen capture and auto-verify (they need a text-to-speech sidecar or a vision model); free pane arrangement; per-project memory; task chips.
 
+### Connected app sends in 0.9.13
+
+**0.9.13 (2026-12-30).** For connected apps, [Apps §15](DREAMFERENCE_RAGON_APPS.md#15-connect-once-for-every-session-0913-tracker-6398) supersedes §17.3’s blanket refusal for unattended launches and messenger bridges, and the send portion of §17.4 test 2. Replace the specified `desk_send_stays_refused_in_unattended_modes_with_desk_work_default_on` expectation with proof 4: both verbs succeed for verified owner runs, both require a confirmed card in private messenger views, and both refuse generic exec or never-approval without run authority. Keep the independent snapshot assertion.
+
 ## Sources
 
 - **The launch announcement**, [Introducing the Codex app](https://openai.com/index/introducing-the-codex-app/) (2 February 2026; updated 4 March 2026 for Windows). The page answered HTTP 403 to direct requests; it was read from the [Wayback Machine's copy](https://web.archive.org/web/2026/https://openai.com/index/introducing-the-codex-app/). Its videos could not be analysed; their captions are quoted in §2.
