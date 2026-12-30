@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -250,12 +251,33 @@ def test_reopening_a_saved_session_reports_only_user_cli_overrides(
 def test_remote_sessions_reports_only_user_cli_overrides_in_compat_mode(
     ragon, model, user_override
 ):
-    args = ("--compat", "claude")
-    if user_override:
-        args += ("-c", "model_reasoning_effort=low")
-    with started_session(ragon, model, *args, config=REMOTE_SESSIONS) as started:
-        warnings = startup_warnings(started)
-        assert ("command-line configuration overrides" in warnings) == user_override, warnings
+    args = ("-c", "model_reasoning_effort=low") if user_override else ()
+    with tempfile.TemporaryDirectory(prefix="ragon-session-", dir="/var/tmp") as raw:
+        root = Path(raw)
+        saved = root / "home" / ".config" / "dreamference" / "config.toml"
+        saved.parent.mkdir(parents=True)
+        saved.write_text('ragon_compat = "claude"\n', encoding="utf-8")
+        with started_session(ragon, model, *args, root=root, config=REMOTE_SESSIONS) as started:
+            warnings = startup_warnings(started)
+            assert ("command-line configuration overrides" in warnings) == user_override, warnings
+
+
+def test_remote_sessions_does_not_blame_cli_overrides_when_the_daemon_environment_differs(
+    ragon, model
+):
+    with (
+        tempfile.TemporaryDirectory(prefix="ragon-", dir="/var/tmp") as raw,
+        socket.socket(socket.AF_UNIX) as control,
+    ):
+        root = Path(raw).resolve()
+        socket_path = root / "home" / ".ragon" / "app-server-control" / "app-server-control.sock"
+        socket_path.parent.mkdir(parents=True)
+        # A listening control socket with no matching environment record.
+        control.bind(str(socket_path))
+        control.listen()
+        with started_session(ragon, model, root=root, config=REMOTE_SESSIONS) as started:
+            warnings = startup_warnings(started)
+            assert "command-line configuration overrides" not in warnings, warnings
 
 
 def test_the_help_of_the_compat_mode_names_the_commands_it_answers(ragon, model):
