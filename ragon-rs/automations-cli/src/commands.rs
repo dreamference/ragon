@@ -155,6 +155,7 @@ fn cmd_list(env: &Environment, store: &AutomationStore, json_out: bool) -> Outpu
 
     let automatic = env.primary_api_url.is_none();
     let mut warning = None;
+    let mut unavailable = Vec::new();
     let reply = match ApiClient::primary(env) {
         Ok(Some(mut client)) => match client.request("GET", "/api/automations", None) {
             Ok(reply) if automatic && matches!(reply.status, 401 | 403) => {
@@ -170,9 +171,16 @@ fn cmd_list(env: &Environment, store: &AutomationStore, json_out: bool) -> Outpu
         }
         Ok(None) | Err(_) => None,
     };
-    if let Some(reply) = reply
+    if let Some(reply) = &reply
         && let Some(remote_list) = reply.body.get("automations").and_then(Value::as_array)
     {
+        // The computers whose automations the primary could not list.
+        if let Some(owners) = reply.body.get("unavailable_owners").and_then(Value::as_array) {
+            unavailable.extend(owners.iter().filter_map(Value::as_str));
+        }
+        if !unavailable.is_empty() {
+            warning = Some(format!("the list is incomplete; not reachable: {}", unavailable.join(", ")));
+        }
         for remote_item in remote_list {
             let Some(id) = remote_item.get("id").and_then(Value::as_str) else { continue };
             if views.iter().any(|v| v.get("id").and_then(Value::as_str) == Some(id)) {
@@ -197,10 +205,13 @@ fn cmd_list(env: &Environment, store: &AutomationStore, json_out: bool) -> Outpu
         exit_code: 0,
     };
     if json_out {
-        let payload = json!({
+        let mut payload = json!({
             "machine": env.machine,
             "automations": views,
         });
+        if !unavailable.is_empty() {
+            payload["unavailable_owners"] = json!(unavailable);
+        }
         let rendered = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
         return listed(format!("{rendered}\n"));
     }
