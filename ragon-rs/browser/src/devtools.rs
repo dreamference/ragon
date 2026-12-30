@@ -1224,4 +1224,40 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_dismissal_counts_only_when_the_browser_accepts_it() {
+        use std::io::{BufRead, BufReader};
+        let opening = json!({"method": "Page.javascriptDialogOpening", "sessionId": "S1",
+            "params": {"type": "alert", "message": "Fixture alert"}});
+        for (answer, dismissed) in [
+            (json!({"result": {}}), true),
+            (json!({"error": {"code": -32000, "message": "refused"}}), false),
+        ] {
+            let (mut pipe, browser_read, mut browser_write) = scoped(false);
+            pipe.scope_session_for_test("S1", "T1");
+            reply(&mut browser_write, opening.clone());
+            assert_eq!(pipe.receive(deadline()).unwrap()["method"], "Page.javascriptDialogOpening");
+            let mut frame = Vec::new();
+            BufReader::new(browser_read).read_until(0, &mut frame).unwrap();
+            frame.pop();
+            let sent: Value = serde_json::from_slice(&frame).unwrap();
+            let mut message = answer;
+            message["id"] = sent["id"].clone();
+            message["sessionId"] = json!("S1");
+            reply(&mut browser_write, message);
+            let outcome = pipe.receive(deadline()).unwrap();
+            assert_eq!(outcome["method"], "Ragon.dialogAnswered", "{outcome}");
+            assert_eq!(outcome["sessionId"], "S1");
+            assert_eq!(outcome["params"], json!({"type": "alert", "dismissed": dismissed}));
+        }
+        // The command cannot be written at all.
+        let (mut pipe, browser_read, mut browser_write) = scoped(false);
+        pipe.scope_session_for_test("S1", "T1");
+        drop(browser_read);
+        reply(&mut browser_write, opening);
+        let outcome = pipe.receive(deadline()).unwrap();
+        assert_eq!(outcome["method"], "Ragon.dialogAnswered", "{outcome}");
+        assert_eq!(outcome["params"]["dismissed"], false);
+    }
 }
