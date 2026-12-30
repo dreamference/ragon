@@ -114,6 +114,29 @@ test("activation registers the panel view and the editor-tab command", () => {
   expect(() => deactivate()).not.toThrow();
 });
 
+test.fails("new editor threads start in the active file's workspace folder (#6076)", async () => {
+  const { options } = createHarness();
+  const first = Uri.file("/workspace/first");
+  const second = Uri.file("/workspace/second");
+  registered.workspaceFolders = [{ uri: first }, { uri: second }];
+  const editor = new TextEditor(Uri.joinPath(second, "edit.txt"), "fixture");
+  const active = vi.spyOn(window, "activeTextEditor", "get").mockReturnValue(editor);
+  const owning = vi.spyOn(workspace, "getWorkspaceFolder").mockReturnValue({ uri: second });
+  const socket = vi.spyOn(ContextSocket.prototype, "start").mockResolvedValue();
+  try {
+    activate(context, { ...options, workspaceFolder: undefined });
+    registered.commands.get(OPEN_TAB_COMMAND)!();
+    const { bridge } = connectPreload(registered.panels[0].webview);
+    expect(await bridge.sendMessageFromView({ type: "work/target" })).toEqual({ cwd: second.fsPath, thread: null });
+    expect(owning).toHaveBeenCalledWith(editor.document.uri);
+  } finally {
+    for (const sub of subscriptions) sub.dispose();
+    active.mockRestore();
+    owning.mockRestore();
+    socket.mockRestore();
+  }
+});
+
 test("the side-bar view and the editor tab get the same page, with scripts only from media/", () => {
   activate(context, { env: {}, dirExists: () => false });
   const view = { webview: new FakeWebview() };
@@ -2537,6 +2560,35 @@ describe("native IDE diffs and undo", () => {
       const version = editor.document.version;
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(editor.document.version).toBe(version);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test.fails("a thread in the second folder has a native diff and undo (#6076)", async () => {
+    const fixture = withSurface(enabled);
+    try {
+      const second = path.join(fixture.temp, "second");
+      fs.mkdirSync(second);
+      fs.writeFileSync(path.join(second, ".git"), "");
+      registered.workspaceFolders!.push({ uri: Uri.file(second) });
+      const file = path.join(second, "edit.txt");
+      fs.writeFileSync(file, "after\n");
+      const editor = new TextEditor(Uri.file(file), "after\n");
+      registered.editors.push(editor);
+      fixture.start("second-thread", "second-turn", second);
+      fixture.item([update("edit.txt")], true, "second-thread", "second-turn");
+      fixture.finish("completed", "second-thread", "second-turn");
+
+      await registered.commands.get(OPEN_DIFF_COMMAND)?.();
+      const opened = registered.executions.find(({ id }) => id === "vscode.diff");
+      expect(opened).toBeDefined();
+      const [left, right] = opened!.args as Uri[];
+      expect(registered.providers.get(BEFORE_SCHEME)?.provideTextDocumentContent(left)).toBe("before\n");
+      expect(registered.providers.get(PROPOSED_SCHEME)?.provideTextDocumentContent(right)).toBe("after\n");
+      registered.confirm = true;
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(editor.document.getText()).toBe("before\n");
     } finally {
       fixture.dispose();
     }
