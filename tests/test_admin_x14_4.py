@@ -482,4 +482,3 @@ def test_putting_a_saved_file_back_on_a_full_disk_does_not_cut_it_short(
     monkeypatch.undo()
     put_back()
     assert saved.read_bytes() == b"before"
-
