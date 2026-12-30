@@ -70,7 +70,7 @@ fn in_child(name: &str, tag: &str) -> Option<PathBuf> {
     std::fs::create_dir_all(&store).unwrap();
     std::fs::write(store.join("none.pem"), "").unwrap();
     let status = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &format!("signin_area_tests::{name}"), "--nocapture", "--test-threads=1"])
+        .args(["--exact", &format!("signin_area_tests::{name}"), "--include-ignored", "--nocapture", "--test-threads=1"])
         .env("RAGON_SIGNIN_AREA_CHILD", "1")
         .env("HOME", &home)
         // Windows reads the home from USERPROFILE and keeps the node marker under ProgramData.
@@ -1179,6 +1179,55 @@ async fn a_new_address_of_the_same_primary_is_remembered() {
         assert_eq!((kept["node"].as_str(), kept["address"].as_str(), kept["model_port"].as_u64()), (Some("t-first"), Some("localhost"), Some(port)), "{said}: {kept}");
         assert_eq!(store::primary(&codex_home).unwrap(), bound);
     }
+}
+
+/// On a machine of a cluster, its own primary is accepted by its name, its id and every address it has,
+/// and the sign-in then goes where this machine reaches it, never to the address that was named. Another
+/// primary is refused, also one that only says it has the same id: nothing it shows is taken.
+#[test]
+#[ignore = "bug #5561"]
+async fn a_primary_accepts_its_own_name_and_network_address() {
+    use super::auth::store;
+    let Some(dir) = in_child("a_primary_accepts_its_own_name_and_network_address", "own-name") else {
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    let folders = ["own", "other", "liar"].map(|name| dir.join(name));
+    folders.iter().for_each(|folder| std::fs::create_dir_all(folder).unwrap());
+    let served = |folder: &Path, id: &str| {
+        let served = secure_server_named(folder, id, "DNS:localhost,IP:127.0.0.1")?;
+        std::fs::write(folder.join("www/ragon/v1/info"), format!(r#"{{"node_id":"{id}","name":"Own-Box","primary_id":"{id}","accounts":false}}"#)).unwrap();
+        Some(served)
+    };
+    let Some((_own, host, ca)) = served(&folders[0], "t-own") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let (_other, other, _) = served(&folders[1], "t-other").unwrap();
+    let (_liar, liar, liar_ca) = served(&folders[2], "t-own").unwrap();
+    let marker = ragon_node_locator::node_id_file().unwrap();
+    assert!(marker.starts_with(&dir), "HOME is the test's folder");
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(&marker, "t-own\n").unwrap();
+    // SAFETY: the test runs alone in its own child process, on a single-threaded runtime.
+    unsafe { std::env::set_var("DREAMFERENCE_VLLM_HOST", &host) };
+    let by_address = |host: &str| host.replace("localhost", "127.0.0.1");
+    let bare = by_address(&host).replace("https://", "");
+    let fingerprint = |ca: &Path| pin::fingerprint(&std::fs::read_to_string(ca).unwrap());
+    let known = fingerprint(&ca);
+
+    for choice in [host.as_str(), &by_address(&host), &bare, "own-box", "Own-Box.local", "t-own", &by_address(&liar)] {
+        let look = login_command_answers(&format!("--primary {choice} --look --json"), &codex_home).await;
+        assert_eq!((look["id"].as_str(), look["certificate"].as_str()), (Some("t-own"), Some(known.as_str())), "{choice}: {look}");
+    }
+    let refused = login_command_answers(&format!("--primary {} --look --json", by_address(&other)), &codex_home).await;
+    assert!(refused.to_string().contains("signs in only at its own primary"), "{refused}");
+    let refused = login_command_answers(&format!("--primary {} --fingerprint {} --json", by_address(&liar), fingerprint(&liar_ca)), &codex_home).await;
+    assert_eq!((&refused["ok"], store::primary(&codex_home).unwrap()), (&false.into(), None), "{refused}");
+    let done = login_command_answers(&format!("--primary {} --fingerprint {known} --json", by_address(&host)), &codex_home).await;
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(store::primary(&codex_home).unwrap().unwrap().authority_sha256, known);
+    assert!(!ragon_node_locator::node_file().unwrap().exists(), "the address that was named is not kept");
 }
 
 /// A plain HTTP host trusts no CA at all.
