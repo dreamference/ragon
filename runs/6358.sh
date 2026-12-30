@@ -17,5 +17,5 @@ cd "$RUN_REPO"
 if [[ -z ${RUN_PYTHON:-} ]]; then
     prepare_run_python pexpect pyte
 fi
-run_pytest 9 tests/test_migrated_rollout_paths.py
+run_pytest 12 tests/test_migrated_rollout_paths.py
 finish_run
