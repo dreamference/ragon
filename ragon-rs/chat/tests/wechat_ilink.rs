@@ -1817,7 +1817,6 @@ async fn bug_3730_a_yes_written_under_a_question_that_is_gone_needs_the_code_of_
 
 /// The bare code `ragon pair` prints pairs a revoked binder again, as it does one never paired.
 #[tokio::test]
-#[ignore = "bug #6045"]
 async fn a_revoked_binder_pairs_again_with_the_bare_code() {
     use std::sync::atomic::Ordering;
     let (stand, dir, mut poller) = unpaired_poller("bare-again").await;

@@ -1590,7 +1590,6 @@ async fn bug_3729_an_approval_that_wecom_does_not_take_is_reported_to_the_hub() 
 
 /// The bare code `ragon pair` prints pairs a revoked member again, as it does one never paired.
 #[tokio::test]
-#[ignore = "bug #6045"]
 async fn a_revoked_member_pairs_again_with_the_bare_code() {
     use std::sync::atomic::Ordering;
     let (gate, _status, answered) = accounts_service(200).await;

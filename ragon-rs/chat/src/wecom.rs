@@ -873,7 +873,7 @@ impl Handler {
     async fn revoked(&self, message: &Incoming) -> bool {
         let chat = chat_key(&message.from);
         let revoked = self.accounts
-            && crate::bindings::pair_code(&message.text).is_some()
+            && (crate::bindings::pair_code(&message.text).is_some() || crate::bindings::looks_like_code(&message.text))
             && crate::bindings::forget_revoked(&self.dir, &crate::bindings::home_of(&self.dir), "wecom", &message.from).await;
         if revoked {
             let mut shared = lock(&self.shared);
