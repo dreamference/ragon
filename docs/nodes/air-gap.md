@@ -6,7 +6,7 @@ Keep the agent off the internet with one command, and check for yourself what re
 ragon airgapped default on      # every new session starts without network
 ```
 
-Inside a running session on Linux or Windows, type `/airgapped on`. To lift it, `/airgapped off`; only you can, not the agent.
+Inside a running session on Linux or Windows, type `/airgapped on`. On Windows, air gap requires a working elevated sandbox. See [Installation](../get-started/installation.md) for Windows setup. To lift the air gap for the session, enter `/airgapped off` yourself.
 
 ## What "on" does
 

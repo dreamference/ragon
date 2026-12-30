@@ -24,7 +24,7 @@ ragon resume --last
 
 | I want to… | What to use |
 |---|---|
-| See what the agent is allowed to do | Enter `/permissions`. See [Privacy and security](../reference/privacy.md#the-agents-sandbox). |
+| See what the agent is allowed to do | Enter `/status`. See [Privacy and security](../reference/privacy.md#the-agents-sandbox). |
 | Work on a separate checkout | Enter `/worktree on` before starting a new session. See [Commands and flags](commands.md). |
 | See how much of the context window I used | Enter `/usage`. |
 | Keep a preference for next time | Ask Ragon to remember it. See [Memories](memories.md). |

@@ -10,7 +10,11 @@ Ragon runs the shell commands of a task inside a sandbox on your computer: bubbl
 | **Workspace** | Read and write inside the project folder. Writing elsewhere needs your approval. | Everyday work |
 | **Full Access** | Run with no sandbox and no approval questions. | Only on a machine or in a container you can afford to lose |
 
-Choose the mode with `/permissions` inside a session, or with the permission picker in the [desktop app](../apps/desktop/use.md) and the [browser page](../apps/web.md). From the shell, set it when you start:
+The default terminal `/permissions` menu offers **Ask for approval**, which is the Workspace mode, and **Full Access**. On Windows it also offers **Read Only**. If you configure permission profiles, the profiles menu includes **Read Only** on every platform. You can also start Ragon with `ragon -s read-only`.
+
+The permission picker in the [desktop app](../apps/desktop/use.md) and the [browser page](../apps/web.md) offers **Ask for approval**, **Full access** and **Read only**.
+
+From the shell, set the mode when you start:
 
 ```bash
 ragon -s read-only
@@ -30,16 +34,26 @@ network_access = false
 
 ## Air gap
 
-```bash
-ragon
+On Linux and Windows, type this inside a session:
+
+```text
 /airgapped on
 ```
 
-`/airgapped on` gives every command Ragon runs no network at all, enforced by the sandbox. There is then no search, page fetch or package install. Full Access cannot be combined with it.
+On Windows, this requires a working elevated sandbox. See [Installation](../get-started/installation.md) for Windows setup.
+
+On macOS the level is set when `ragon` starts, so `/airgapped on` changes nothing in a running session. Set it first, then start Ragon:
+
+```bash
+ragon airgapped default on
+ragon
+```
+
+With the air gap on, the sandbox blocks network access for the agent's commands. Web search and page fetch are off, and commands cannot download packages. Full Access cannot be combined with it.
 
 ## What the sandbox does not stop
 
-With the air gap off, a command can talk to services on your machine. If your account can use Docker, so can a command, and Docker access is the same as administrator access to the machine, in every mode. If that matters for a project, use `/airgapped on`, which also hides the Docker socket.
+With the air gap off, a command can talk to services on your machine. If your account can use Docker, so can a command, and Docker access is the same as administrator access to the machine, in every mode. If that matters for a project, turn on the [air gap](#air-gap). On Linux it also hides the Docker socket.
 
 Git settings in a repository can name programs to run. Ragon's own `git` calls refuse such settings, but repository hooks in `.git/hooks` still run. Inspect them before you commit in a repository you do not trust.
 

@@ -136,7 +136,7 @@ ragon-admin web public disable --forget   # also delete the certificate and key
 `disable --forget` keeps your acceptance. To be shown the risks and asked again, delete
 `~/.config/dreamference/web-public-accepted`.
 
-`/airgapped on` closes the page at once. It stays off until you run `enable` again.
+Turning on the [air gap](air-gap.md) closes the page. It stays off until you run `enable` again.
 
 To take the page's route off the relay box:
 
