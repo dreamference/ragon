@@ -164,6 +164,11 @@ fn flag_takes_value(flag: &str) -> bool {
 
 /// Reads a print run's command line (the user's arguments, without the program name).
 pub fn parse(user_args: &[String]) -> Result<Request, String> {
+    let mut format = Format::Text;
+    parse_with_format(user_args, &mut format)
+}
+
+fn parse_with_format(user_args: &[String], format: &mut Format) -> Result<Request, String> {
     let mut request = Request {
         prompt: None,
         format: Format::Text,
@@ -204,7 +209,10 @@ pub fn parse(user_args: &[String]) -> Result<Request, String> {
                 break;
             }
             "-p" | "--print" => {}
-            "--output-format" => request.format = Format::parse(&value(name)?)?,
+            "--output-format" => {
+                request.format = Format::parse(&value(name)?)?;
+                *format = request.format;
+            }
             "-c" | "--continue" => request.resume = Resume::Last,
             "-r" | "--resume" => {
                 // A bare `-r` opens a picker in Claude Code; print mode has none to open.
@@ -712,14 +720,24 @@ pub async fn run(user_args: &[String], adapter_flag: Option<&str>) -> i32 {
     }
 }
 
+fn preflight_refusal(format: Format, message: String) -> std::io::Result<i32> {
+    match format {
+        Format::Text => eprintln!("{message}"),
+        Format::Json | Format::StreamJson => {
+            let mut translator = Translator::new(format, "", "", 0, None);
+            translator.errors.push(message);
+            writeln!(std::io::stdout().lock(), "{}", translator.result(Duration::ZERO, None))?;
+        }
+    }
+    Ok(2)
+}
+
 async fn run_inner(user_args: &[String], adapter_flag: Option<&str>) -> anyhow::Result<i32> {
     use std::io::IsTerminal;
-    let request = match parse(user_args) {
+    let mut format = Format::Text;
+    let request = match parse_with_format(user_args, &mut format) {
         Ok(request) => request,
-        Err(message) => {
-            eprintln!("{message}");
-            return Ok(2);
-        }
+        Err(message) => return Ok(preflight_refusal(format, message)?),
     };
     let piped = if std::io::stdin().is_terminal() {
         None
@@ -727,8 +745,10 @@ async fn run_inner(user_args: &[String], adapter_flag: Option<&str>) -> anyhow::
         Some(read_piped_input(std::io::stdin())?)
     };
     let Some(prompt) = prompt_with_input(request.prompt.as_deref(), piped.as_deref()) else {
-        eprintln!("print mode needs a prompt: ragon --compat claude -p \"…\", or pipe it in.");
-        return Ok(2);
+        return Ok(preflight_refusal(
+            request.format,
+            "print mode needs a prompt: ragon --compat claude -p \"…\", or pipe it in.".into(),
+        )?);
     };
     // A custom command or a skill typed as `/name args`, as at Claude Code's prompt (compat_commands.rs).
     let prompt = std::env::current_dir()
@@ -741,8 +761,10 @@ async fn run_inner(user_args: &[String], adapter_flag: Option<&str>) -> anyhow::
     let (base, adapters) = crate::wait_for_model_within(&host, limit, Duration::from_secs(1), &|| false).await?;
     let model = if let Some(asked) = &request.model {
         if *asked != base.id && !adapters.iter().any(|adapter| adapter.model_id(&base.id) == *asked) {
-            eprintln!("--model {asked} is not served here; the model server serves {}.", base.id);
-            return Ok(2);
+            return Ok(preflight_refusal(
+                request.format,
+                format!("--model {asked} is not served here; the model server serves {}.", base.id),
+            )?);
         }
         asked.clone()
     } else {
@@ -879,7 +901,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5831: a preflight refusal leaves JSON stdout empty"]
     fn print_preflight_refusal_keeps_json_and_exit_two() {
         const CHILD_FORMAT: &str = "RAGON_TEST_PRINT_PREFLIGHT_FORMAT";
         if let Ok(format) = std::env::var(CHILD_FORMAT) {
