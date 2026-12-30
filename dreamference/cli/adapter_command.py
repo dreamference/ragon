@@ -13,7 +13,7 @@ import json
 import sys
 import tempfile
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from dreamference.config import DreamferenceConfig
 from dreamference.hardware.adapter_catalog import AdapterCatalog
@@ -125,10 +125,8 @@ class AdapterCommand:
             help="Train on this host instead of locally: ssh://HOST (sends data off the node)",
         )
         train.add_argument("--budget-hours", type=float, default=None, help="GPU hours to spend")
-        train.add_argument("--rank", type=int, default=DEFAULT_RANK, help="LoRA rank")
-        train.add_argument(
-            "--epochs", type=int, default=DEFAULT_EPOCHS, help="Passes over the data"
-        )
+        train.add_argument("--rank", type=int, help="LoRA rank")
+        train.add_argument("--epochs", type=int, help="Passes over the data")
         train.add_argument("--stage", choices=STAGES, default=None, help="Run this stage alone")
         train.add_argument("--resume", action="store_true", help="Continue an existing run")
         train.add_argument(
@@ -384,7 +382,7 @@ class AdapterCommand:
         checked = cls._preflight(args)
         if isinstance(checked, int):
             return checked
-        run, host, repo, training, holdout = checked
+        run, host, repo, training, holdout, options = checked
         stage = args.stage or run.next_stage()
         if args.stage is None and run.state()["done"] and not args.resume:
             print(f"❌ The run {args.name!r} exists: add --resume, or pick another name.")
@@ -394,17 +392,7 @@ class AdapterCommand:
             return 0
         if stage is None:
             return 1
-        run.write_config(
-            {
-                "repo": str(repo),
-                "test_cmd": args.test_cmd,
-                "language": args.language,
-                "trainer": args.trainer,
-                "budget_hours": args.budget_hours,
-                "rank": args.rank,
-                "epochs": args.epochs,
-            }
-        )
+        run.write_config({**options, "repo": str(repo)})
         if stage == STAGE_DATA:
             return cls._write_tasks(run, training, holdout)
         return cls._dispatch(stage, run, host)
@@ -423,8 +411,8 @@ class AdapterCommand:
             checked = cls._preflight(args, Path(scratch))
         if isinstance(checked, int):
             return checked
-        run, host, _, training, holdout = checked
-        return cls._plan(args, run, host, len(training), len(holdout))
+        run, host, _, training, holdout, options = checked
+        return cls._plan(args, run, host, len(training), len(holdout), options)
 
     @classmethod
     def _write_tasks(
@@ -458,7 +446,13 @@ class AdapterCommand:
     @classmethod
     def _preflight(
         cls, args: argparse.Namespace, checkout: Path | None = None
-    ) -> "int | tuple[AdapterTrainRun, str | None, Path, tuple[TaskCandidate, ...], tuple[TaskCandidate, ...]]":
+    ) -> (
+        int
+        | tuple[
+            AdapterTrainRun, str | None, Path, tuple[TaskCandidate, ...],
+            tuple[TaskCandidate, ...], dict[str, Any],
+        ]
+    ):  # fmt: skip
         """Check the arguments, the egress gate and the repository.
 
         Args:
@@ -467,21 +461,36 @@ class AdapterCommand:
 
         Returns:
             An exit code when the run must stop, else the run, the trainer host, the repository
-            and the training and hold-out tasks.
+            the training and hold-out tasks, and the merged training options.
         """
         from dreamference.config.airgapped_resolver import AIRGAPPED_OFF, AirgappedResolver
         from dreamference.forge.forge_repositories import CHECKOUT_PREFIX, ForgeRepositories
 
         try:
-            host = cls._trainer_host(args.trainer)
             run = AdapterTrainRun(args.name)
+            options = run.read_config()
+            defaults = {
+                "test_cmd": None,
+                "language": None,
+                "trainer": None,
+                "budget_hours": None,
+                "rank": DEFAULT_RANK,
+                "epochs": DEFAULT_EPOCHS,
+            }
+            for name, default in defaults.items():
+                supplied = getattr(args, name)
+                if supplied is None:
+                    options.setdefault(name, default)
+                else:
+                    options[name] = supplied
+            host = cls._trainer_host(options["trainer"])
             if args.repo.startswith(CHECKOUT_PREFIX):
                 repo = ForgeRepositories.checkout(args.repo.removeprefix(CHECKOUT_PREFIX), checkout)
             else:
                 repo = Path(args.repo).expanduser()
             if not (repo / ".git").exists():
                 raise ValueError(f"{repo} is not a git repository")
-        except ValueError as error:
+        except (OSError, ValueError) as error:
             print(f"❌ {error}")
             return 2
         if host is not None and AirgappedResolver.level(cwd=repo) != AIRGAPPED_OFF:
@@ -495,7 +504,7 @@ class AdapterCommand:
         except RuntimeError as error:
             print(f"❌ {error}")
             return 1
-        return run, host, repo, training, holdout
+        return run, host, repo, training, holdout, options
 
     @classmethod
     def _consent(cls, run: AdapterTrainRun, host: str) -> bool:
@@ -563,6 +572,7 @@ class AdapterCommand:
         host: str | None,
         training: int,
         holdout: int,
+        options: dict[str, Any],
     ) -> int:
         """Print what a run would do and change nothing.
 
@@ -572,12 +582,14 @@ class AdapterCommand:
             host: The trainer host, None for local.
             training: Candidate tasks outside the hold-out.
             holdout: The hold-out's size.
+            options: The saved settings and current overrides.
 
         Returns:
             int: 0.
         """
+        epochs = options["epochs"]
         estimate = AdapterTrainRun.estimate(
-            training, epochs=args.epochs, budget_hours=args.budget_hours
+            training, epochs=epochs, budget_hours=options["budget_hours"]
         )
         print(f"Plan for {args.name!r} (dry run: nothing is written or sent)")
         print(
@@ -585,7 +597,7 @@ class AdapterCommand:
             "(gradability is known after the generate stage)"
         )
         print(
-            f"  token estimate: {estimate['tokens']:,.0f} over {args.epochs} epochs; "
+            f"  token estimate: {estimate['tokens']:,.0f} over {epochs} epochs; "
             f"GPU hours: {estimate['gpu_hours']:.1f} at "
             f"{estimate['tokens_per_second']:.0f} tokens/s (default rate; a pilot replaces it)"
         )

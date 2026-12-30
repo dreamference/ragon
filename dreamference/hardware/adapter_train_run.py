@@ -138,6 +138,16 @@ class AdapterTrainRun:
         state["left_node"].append({"host": host, "what": what})
         self._write(STATE_FILE, state)
 
+    def read_config(self) -> dict[str, Any]:
+        """Read the saved recipe, or an empty recipe for a new run."""
+        try:
+            config = json.loads((self.directory / CONFIG_FILE).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        if not isinstance(config, dict):
+            raise ValueError(f"{CONFIG_FILE} must contain a JSON object")
+        return config
+
     def write_config(self, config: dict[str, Any]) -> None:
         """Keep the recipe the run was started with.
 

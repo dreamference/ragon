@@ -163,8 +163,6 @@ def test_run_without_hosts_says_what_is_missing(
     assert "eval_hosts" in capsys.readouterr().out
 
 
-
-@pytest.mark.xfail(strict=True, reason="bug #6021: CLI overwrites the saved eval settings")
 def test_eval_stage_receives_saved_hosts_through_cli(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -185,11 +183,11 @@ def test_eval_stage_receives_saved_hosts_through_cli(
         return {"passed": True}
 
     monkeypatch.setattr("dreamference.node.node_identity.NodeIdentity.read", lambda: "node")
-    monkeypatch.setattr("dreamference.cli.adapter_command.AdapterVerifier.served_base", lambda *_: None)
-    monkeypatch.setattr(AdapterTrainEval, "execute", execute)
-    args = parse(
-        run.name, "--repo", str(checkout), "--resume", "--stage", "eval", "--epochs", "2"
+    monkeypatch.setattr(
+        "dreamference.cli.adapter_command.AdapterVerifier.served_base", lambda *_: None
     )
+    monkeypatch.setattr(AdapterTrainEval, "execute", execute)
+    args = parse(run.name, "--repo", str(checkout), "--resume", "--stage", "eval", "--epochs", "2")
     assert AdapterCommand.run(args, CONFIG) == 0  # type: ignore[arg-type]
     assert seen == [hosts]
     saved = json.loads((run.directory / "train-config.json").read_text(encoding="utf-8"))
