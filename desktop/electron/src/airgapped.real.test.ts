@@ -14,7 +14,9 @@ import { describe, expect, it } from "vitest";
 import { airgapped, airgappedLevel, airgappedOn, setDefault } from "./airgapped";
 import { realRagon, realVersion, withCleanHome } from "./real-ragon";
 
-const ragon = realRagon();
+const windowsRelease = process.platform === "win32" && process.env.RAGON_RELEASE_GATE === "1";
+const ragon = realRagon({ allowRagonBin: windowsRelease });
+if (windowsRelease && !ragon) throw new Error("The Windows release tests require the bundled launcher.");
 
 function repo(home: string, name: string, toml: string | null): string {
   const dir = path.join(home, name);
