@@ -1,0 +1,73 @@
+diff --git a/codex-rs/app-server/tests/suite/v2/mcp_server_status.rs b/codex-rs/app-server/tests/suite/v2/mcp_server_status.rs
+--- a/codex-rs/app-server/tests/suite/v2/mcp_server_status.rs
++++ b/codex-rs/app-server/tests/suite/v2/mcp_server_status.rs
+@@ -789,6 +789,69 @@
+ }
+
+ #[tokio::test]
++#[ignore = "bug #5847: thread status starts a second MCP process"]
++async fn mcp_server_status_list_reuses_active_stdio() -> Result<()> {
++    skip_if_remote!(Ok(()), "the stdio executable and PID file are host-local");
++    let server = create_mock_responses_server_sequence_unchecked(Vec::new()).await;
++    let codex_home = TempDir::new()?;
++    let pid_file = codex_home.path().join("mcp.pid");
++    mock_responses_config(&server.uri())
++        .with_extra_config(&format!(
++            r#"[mcp_servers.cached-stdio]
++command = {}
++enabled_tools = ["echo"]
++
++[mcp_servers.cached-stdio.env]
++MCP_TEST_DYNAMIC_SERVER_METADATA = "1"
++MCP_TEST_PID_FILE = {}
++"#,
++            toml::Value::String(stdio_server_bin()?),
++            toml::Value::String(pid_file.to_string_lossy().into_owned()),
++        ))
++        .write(codex_home.path())?;
++    let mut mcp = TestAppServer::builder()
++        .with_codex_home(codex_home.path())
++        .without_auto_env()
++        .build_initialized()
++        .await?;
++    let ThreadStartResponse { thread, .. } = mcp
++        .request(|request_id| ClientRequest::ThreadStart {
++            request_id,
++            params: ThreadStartParams::default(),
++        })
++        .await?;
++    timeout(
++        DEFAULT_READ_TIMEOUT,
++        mcp.read_stream_until_matching_notification("stdio MCP server ready", |notification| {
++            notification.method == "mcpServer/startupStatus/updated"
++                && notification.params.as_ref().is_some_and(|params| {
++                    params["name"] == "cached-stdio" && params["status"] == "ready"
++                })
++        }),
++    )
++    .await??;
++    let pid = wait_for_new_pid(&pid_file, None).await?;
++    let response: ListMcpServerStatusResponse = mcp
++        .request(|request_id| ClientRequest::McpServerStatusList {
++            request_id,
++            params: ListMcpServerStatusParams {
++                cursor: None,
++                limit: None,
++                detail: Some(McpServerStatusDetail::ToolsAndAuthOnly),
++                thread_id: Some(thread.id),
++            },
++        })
++        .await?;
++    assert_eq!(
++        response.data[0].runtime_status,
++        Some(McpServerConnectionStatus::Connected)
++    );
++    assert_dynamic_status(&response, &format!("rmcp-test-process-{pid}"));
++    assert_eq!(std::fs::read_to_string(pid_file)?.trim(), pid);
++    Ok(())
++}
++
++#[tokio::test]
+ async fn mcp_server_status_list_uses_thread_project_local_config() -> Result<()> {
+     let server = create_mock_responses_server_sequence_unchecked(Vec::new()).await;
+     let (mcp_server_url, mcp_server_handle) =
