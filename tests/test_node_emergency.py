@@ -7,6 +7,7 @@ import json
 import os
 import runpy
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -577,7 +578,15 @@ def returning_pair(tmp_path):
     def promote():
         promote_pair(tmp_path, credentials)
 
-    return fixture, source, promote
+    # Bound and never listened on until the test ends: no other program gets the number, and sshd, which
+    # sets SO_REUSEADDR as well, may still listen there.
+    with socket.socket() as held:
+        held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        held.bind(("127.0.0.1", 0))
+        (record,) = (source / ".config/dreamference/nodes").glob("*.json")
+        pairing = json.loads(record.read_text())
+        record.write_text(json.dumps({**pairing, "ssh_port": held.getsockname()[1]}))
+        yield fixture, source, promote
 
 
 def promote_pair(home, credentials):
