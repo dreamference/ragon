@@ -833,12 +833,12 @@ export class ProjectFolderError extends Error {
   }
 }
 
-/** Posts a file to `ragon web`; a connection that ends in the middle of it is told in words, not as the browser's own error. */
-async function postFile(url: string, file: Blob): Promise<Response> {
+/** Posts a file to `ragon web`, with a readable notice if the browser cannot finish sending it. */
+async function postFile(url: string, file: Blob, failure = "The upload broke off: the connection to the page was lost."): Promise<Response> {
   try {
     return await fetch(url, { method: "POST", body: file, credentials: "same-origin" });
   } catch {
-    throw new Error("The upload broke off: the connection to the page was lost.");
+    throw new Error(failure);
   }
 }
 
@@ -1164,7 +1164,10 @@ export async function upload(thread: string, file: Blob & { name?: string }, kin
   }
   if (host() === "ide") throw new Error("Uploads are not in the editor.");
   const query = new URLSearchParams({ thread, name: fileName, kind });
-  const response = await postFile(`/api/upload?${query.toString()}`, file);
+  const response = await postFile(
+    `/api/upload?${query.toString()}`, file,
+    "The upload could not finish. Check your connection. If the local file changed or could not be read, attach it again and retry.",
+  );
   if (!response.ok) throw new Error((await response.text()).trim() || `the upload failed (${response.status})`);
   return (await response.json()) as Uploaded;
 }

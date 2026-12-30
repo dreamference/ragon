@@ -141,16 +141,19 @@ describe("the app's host", () => {
     await expect(projectFolders.write("/p", "a.bin", file, async () => {})).rejects.toThrow(why);
     slow.mockImplementation(async () => { throw new TypeError("Failed to fetch"); });
     const lost = "The upload broke off: the connection to the page was lost.";
-    await expect(upload("thread-1", file, "file", "a.bin")).rejects.toThrow(lost);
     await expect(projectFolders.write("/p", "a.bin", file, async () => {})).rejects.toThrow(lost);
     slow.mockRestore();
   });
 
-  it.fails("#6134 tells the user to reattach a changed or unreadable local file", async () => {
+  it("#6134 tells the user to reattach a changed or unreadable local file", async () => {
     stubWindow(undefined);
-    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new TypeError("Failed to fetch"));
-    await expect(upload("thread-1", new Blob(["data"]), "file", "a.bin"))
-      .rejects.toThrow("If the local file changed or could not be read, attach it again and retry.");
+    const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    try {
+      await expect(upload("thread-1", new Blob(["data"]), "file", "a.bin"))
+        .rejects.toThrow("If the local file changed or could not be read, attach it again and retry.");
+    } finally {
+      fetch.mockRestore();
+    }
   });
 
   it("encodes large files whole", async () => {
