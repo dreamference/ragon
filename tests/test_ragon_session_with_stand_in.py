@@ -193,6 +193,14 @@ def session(ragon, model) -> Iterator[Session]:
         yield started
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5596: launcher settings cause a false startup warning")
+def test_plain_interactive_start_has_no_cli_override_warning(session):
+    if "warning" in session.text().lower():
+        session.child.send("\x1bOQ")  # F2 opens the startup warnings.
+        session.pause(1)
+    assert "command-line configuration overrides" not in session.text(), session.text()
+
+
 def test_the_help_of_the_compat_mode_names_the_commands_it_answers(ragon, model):
     names = [
         "memory",
