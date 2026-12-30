@@ -1852,6 +1852,47 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6114: git_ref compares short and symbolic baselines as raw strings"]
+    fn git_ref_resolves_a_short_hash_and_tag_before_comparing() {
+        let repo = std::env::temp_dir().join(format!("ragon-watch-ref-{}", std::process::id()));
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = ragon_safegit::output(&repo, args).unwrap();
+            assert!(output.status.success(), "git {args:?}: {:?}", output.stderr);
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "--quiet"]);
+        git(&[
+            "-c", "user.name=fixture", "-c", "user.email=fixture@localhost",
+            "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "initial",
+        ]);
+        git(&[
+            "-c", "user.name=fixture", "-c", "user.email=fixture@localhost",
+            "-c", "tag.gpgSign=false", "tag", "-a", "-m", "baseline", "baseline",
+        ]);
+        let full = git(&["rev-parse", "HEAD"]);
+        let short = git(&["rev-parse", "--short", "HEAD"]);
+        let mut outcomes = Vec::new();
+        for from in [short, "baseline".to_string()] {
+            let req = WatchRequest {
+                kind: "git_ref".into(),
+                git_ref: Some("HEAD".into()),
+                from: Some(from),
+                repo: Some(repo.to_string_lossy().into_owned()),
+                timeout_s: Some(1),
+                ..Default::default()
+            };
+            outcomes.push(execute(&req, &mut SystemProbe::new()));
+        }
+        std::fs::remove_dir_all(&repo).unwrap();
+        for outcome in outcomes {
+            let outcome = outcome.unwrap();
+            assert!(!outcome.met, "unchanged revision: {}", outcome.observed);
+            assert!(outcome.observed.contains(&format!("unchanged at {full}")));
+        }
+    }
+
+    #[test]
     fn git_ref_waits_until_revision_moves() {
         let mut probe = FakeProbe::new();
         probe.git_polls.push_back(Ok("1111111".to_string()));
