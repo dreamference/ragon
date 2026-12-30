@@ -16,7 +16,6 @@ import os
 import re
 import secrets
 import shutil
-import socket
 import ssl
 import time
 import urllib.error
@@ -360,7 +359,7 @@ class Stack:
         )
         assert done.returncode == 0, done.stderr[:300]
 
-    def start_keycloak(self) -> Keycloak:
+    def start_keycloak(self, port: int) -> Keycloak:
         folder = self.tmp / "keycloak"
         folder.mkdir()
         ca_pem, certificate, key = make_certificates(folder, "localhost")
@@ -371,9 +370,6 @@ class Stack:
             trust[1].write_text(self.ldap_ca, encoding="utf-8")
         for path in (certificate, key, *trust):
             path.chmod(0o644)
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
         self.base = f"https://localhost:{port}"
         password = secrets.token_urlsafe(24)
         env_file = folder / "keycloak.env"

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / "forge/windows/forgejo"
@@ -112,14 +113,23 @@ def test_the_linux_fixture_refuses_an_unknown_mode(tmp_path):
     assert not (tmp_path / "b").exists()
 
 
-def test_the_linux_fixture_free_port_returns_a_bindable_port():
+def test_the_linux_fixture_free_port_returns_a_bindable_port(claim, monkeypatch):
     import importlib.util
     import socket
 
     spec = importlib.util.spec_from_file_location("linux_fixture", CHECKS / "linux_fixture.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    reserved = claim()
+
+    class TestSocket(socket.socket):
+        def bind(self, address):
+            assert address == ("localhost", 0)
+            super().bind((address[0], reserved))
+
+    monkeypatch.setattr(module, "socket", SimpleNamespace(socket=TestSocket))
     port = module.free_port()
     assert 0 < port < 65536
+    assert port == reserved
     with socket.socket() as sock:
         sock.bind(("localhost", port))
