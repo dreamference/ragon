@@ -1333,11 +1333,13 @@ function MemoryFiles({ notice }: { notice: (error: unknown) => void }) {
             {file.cut ? <p className="dialog-note">{t("memoryTooLong")}</p> : (
               <div className="buttons">
                 <button disabled={!changed} onClick={() => void bridge.memoryFiles.save(file.name, text, file.text).then(async (result) => {
-                  if (result === "changed") notice(new Error("The memory file changed. Your edit was not saved."));
+                  const refused = result === "changed";
+                  if (refused) notice(new Error("The memory file changed. Your edit was not saved; it is still in the box. Undo shows the new text, Save replaces it."));
                   const current = (await bridge.memoryFiles.list()).find((item) => item.name === file.name);
                   // Other drafts keep the versions they were edited from.
-                  setFiles((now) => now?.flatMap((item) => item.name === file.name ? (current ? [current] : []) : [item]) ?? null);
-                  setDrafts(({ [file.name]: _saved, ...rest }) => rest);
+                  setFiles((now) => now?.flatMap((item) => item.name === file.name ? (current ? [current] : refused ? [item] : []) : [item]) ?? null);
+                  // A refused edit stays in the box.
+                  if (!refused) setDrafts(({ [file.name]: _saved, ...rest }) => rest);
                 }).catch(notice)}>{t("save")}</button>
                 <button disabled={!changed} onClick={() => setDrafts(({ [file.name]: _gone, ...rest }) => rest)}>{t("undo")}</button>
               </div>

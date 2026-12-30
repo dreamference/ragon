@@ -1450,7 +1450,8 @@ export function createMessageHandler({
         const home = codexHome();
         if (!home) throw new Error("ragon's home folder is unknown: HOME is not set");
         if (message.type === "memories/files") return listMemoryFiles(home);
-        if (typeof message.expectedText !== "string" || Buffer.byteLength(message.expectedText) > MEMORY_FILE_CAP) {
+        // Characters, not bytes: a byte that is not UTF-8 is shown as a character of three.
+        if (typeof message.expectedText !== "string" || message.expectedText.length > MEMORY_FILE_CAP) {
           throw new Error("Read the memory file before saving it");
         }
         return writeMemoryFile(home, message.name, message.text, message.expectedText);

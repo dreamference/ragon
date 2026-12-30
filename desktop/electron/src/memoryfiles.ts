@@ -66,14 +66,14 @@ export async function writeMemoryFile(codexHome: string, name: unknown, text: un
       await fs.promises.rename(temp, full);
     } else {
       // Keep the comparison and publish together in this process, after the temporary file is ready.
-      const expected = Buffer.from(expectedText);
       const current = fs.lstatSync(full, { throwIfNoEntry: false });
-      if (!current?.isFile() || current.size !== expected.length) return "changed";
+      if (!current?.isFile() || current.size > MEMORY_FILE_CAP) return "changed";
       const file = fs.openSync(full, "r");
       try {
-        const bytes = Buffer.alloc(expected.length + 1);
+        // Compared as listMemoryFiles shows it: bytes that are not UTF-8 read back as U+FFFD in both.
+        const bytes = Buffer.alloc(current.size + 1);
         const count = fs.readSync(file, bytes);
-        if (!expected.equals(bytes.subarray(0, count))) return "changed";
+        if (bytes.toString("utf8", 0, count) !== expectedText) return "changed";
       } finally {
         fs.closeSync(file);
       }
