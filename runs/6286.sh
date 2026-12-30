@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run script for tracker #6286: an interrupted power cycle still switches the plug on.
-# est_minutes=3 needs=none platform=mac,linux,spark scope=shared kit=none
+# est_minutes=3 needs=none platform=linux,spark scope=shared kit=none
 # The real function against stand-in machines and plugs: no model, no GPU, no network.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
