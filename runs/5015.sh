@@ -7,13 +7,9 @@ source "$RUN_REPO/runs/common.bash" || exit 1
 source "$RUN_REPO/runs/ci-result.bash" || exit 1
 start_run 5015 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
+export CHECK_CI_HEAD="$RUN_HEAD" CHECK_CI_BRANCH=next/0.9.12 CHECK_CI_GREEN=0 CHECK_CI_DISPATCH=0
 for tool in python3 curl git; do
-    if ! command -v "$tool" >/dev/null; then
-        rm -rf -- "$fixture" || exit 1
-        trap - EXIT
-        printf 'Hosted evidence pending: %s is unavailable\n' "$tool"
-        exit 75
-    fi
+    command -v "$tool" >/dev/null || block_run "$tool is unavailable"
 done
 
 # Both steps can fail for reasons outside the AppArmor and router check.

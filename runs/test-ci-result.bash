@@ -102,14 +102,15 @@ for record, workflows in (("runs", ("w.yml", "release-dry-run.yml")), ("windows"
         number, head, status, branch, repo, event, attempt = line.split()
         runs.append({"id": int(number), "head_sha": head, "status": status, "head_branch": branch, "event": event,
                      "created_at": f"2026-01-01T00:00:{int(number):02}Z",
-                     "head_repository": None if repo == "gone" else {"full_name": repo}, "run_attempt": int(attempt)})
+                      "head_repository": None if repo == "gone" else {"full_name": repo}, "run_attempt": int(attempt),
+                     "conclusion": {"42": "failure", "43": "cancelled"}.get(number, "success")})
         (stub / "api" / f"runs_{number}").write_text(json.dumps(runs[-1]))
     for workflow in workflows:
         (stub / "api" / f"workflows_{workflow}_runs").write_text(json.dumps({"workflow_runs": runs}))
 PY
     rm -rf "$scratch/evidence"
     PATH="$scratch/bin:$PATH" RUN_REPO="$test_dir/.." RUN_PLATFORM=linux RUN_EVIDENCE="$scratch/evidence" RUN_ISSUE="${issue:-1}" \
-        RUN_HEAD=0123456789012345678901234567890123456789 \
+        RUN_HEAD="${entry_head:-0123456789012345678901234567890123456789}" \
         "$BASH" "${entry:-$scratch/child.bash}" > "$scratch/out" 2>&1 || rc=$?
     local last receipts want=
     last=$(tail -n 1 "$scratch/out")
@@ -117,10 +118,12 @@ PY
     case $expected in 0) want=PASS ;; 1) want=FAIL ;; esac
     if [[ $rc != "$expected" ]] ||
         { [[ -n $want ]] && [[ $receipts != 1 || $last != "RUN-RESULT issue=${issue:-1} result=$want "* ]]; } ||
-        { [[ -z $want ]] && [[ $receipts != 0 || $last != 'Hosted evidence pending: '* ]]; }; then
+        { [[ -z $want ]] && [[ $receipts != 0 || $last != 'Hosted evidence pending: '* && $last != 'BLOCKED: '* ]]; }; then
         printf '%s: expected exit %s, got %s\n' "$scenario" "$expected" "$rc" >&2
         tail -n 6 "$scratch/out" >&2
         failed=1
+    elif [[ ${issue:-1} == 5015 || ${issue:-1} == 5089 || ${issue:-1} == 4968 || -n ${CHECK_CI_HEAD:-} ]]; then
+        printf '%s: exit %s — %s\n' "$scenario" "$rc" "$last"
     fi
     cases=$((cases + 1))
 }
@@ -219,6 +222,121 @@ fresh; expect '689 no hosted run' 75
 fresh; run 1 "$pinned"; windows_job 1 "$pinned" success success 'build / windows / Node engine - windows-gfx1151'
 windows_run 2 "$pinned"; windows_job 2 "$pinned" skipped skipped
 expect '689 newer skipped dispatch beside a dry run proof' 0
+
+issue=1
+entry=$scratch/child.bash
+export CHECK_CI_HEAD=$pinned CHECK_CI_GREEN=1 CHECK_CI_DISPATCH=1
+fresh; run 1 "$pinned" completed next/0.9.12 dreamference/ragon workflow_dispatch
+job 1 "$pinned" success success
+expect 'exact green dispatch' 0
+fresh; run 42 "$pinned" completed next/0.9.12 dreamference/ragon workflow_dispatch
+job 42 "$pinned" success success
+expect 'green selected job cannot rescue a red workflow' 1
+fresh; run 43 "$pinned" completed next/0.9.12 dreamference/ragon workflow_dispatch
+job 43 "$pinned" success success
+expect 'cancelled workflow cannot pass' 75
+fresh; run 1 "$after" completed next/0.9.12 dreamference/ragon workflow_dispatch
+job 1 "$after" success success
+expect 'older green workflow cannot prove exact head' 75
+fresh; run 1 "$pinned"; job 1 "$pinned" success success
+expect 'push cannot prove dispatch inputs' 75
+unset CHECK_CI_HEAD CHECK_CI_GREEN CHECK_CI_DISPATCH
+
+issue=5015
+entry=$scratch/5015.sh
+sed "s/5ef475399b380b706a9de8c83c0ea1d0ab08ea99/$fix/" "$test_dir/5015.sh" > "$entry"
+origin reset --quiet --hard "$after"
+cp "$test_dir/../.github/workflows/"release-{dry-run,build}.yml "$STUB/origin/.github/workflows/"
+origin add -A
+entry_head=$(commit 'AppArmor workflow')
+router_job() {
+    job 1 "$entry_head" success "$1" 'build / ragon' 1 1 ubuntu-24.04-arm 'Test the code index router'
+    python3 - "$STUB/api/runs_1_attempts_1_jobs" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+data = json.loads(path.read_text())
+data["jobs"][0]["steps"].append({
+    "name": "Install the code indexers and their sandbox", "conclusion": "success",
+})
+path.write_text(json.dumps(data))
+PYTHON
+}
+fresh; run 1 "$entry_head"; router_job success
+expect '5015 hosted exact AppArmor/index router' 0
+fresh; run 1 "$entry_head"; router_job skipped
+expect '5015 skipped index router rejects receipt' 75
+
+# Record complete hosted evidence, then let the real entry points stop at their
+# unprovisioned native-input gates. No product binaries are faked.
+cp "$test_dir/../.github/workflows/"{build-clients,windows}.yml "$STUB/origin/.github/workflows/"
+origin add -A
+entry_head=$(commit 'Full release workflows')
+jobs() {
+    python3 - "$STUB/api/runs_1_attempts_1_jobs" "$entry_head" "$@" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+file, head, *specs = sys.argv[1:]
+records = []
+for spec in specs:
+    identity, *steps = spec.split("|")
+    name, _, label = identity.partition("@")
+    records.append({
+        "name": name, "head_sha": head, "run_id": 1, "run_attempt": 1,
+        "status": "completed", "conclusion": "success", "labels": [label],
+        "html_url": f"https://example.invalid/{len(records) + 1}",
+        "steps": [
+            {"name": step.lstrip("!"), "conclusion": "failure" if step.startswith("!") else "success"}
+            for step in steps
+        ],
+    })
+Path(file).write_text(json.dumps({"jobs": records, "total_count": len(records)}))
+PYTHON
+}
+
+issue=5089
+entry=$scratch/5089.sh
+sed "s/6209257db053dc9794a5593d91d6d0230417858a/$fix/" "$test_dir/5089.sh" > "$entry"
+dry_jobs=(
+    "codex-tests|Codex's tests on the patched tree"
+    'e2e-remote|Pairing and revocation against the installed Linux node'
+    'rust-lint / lint-watchdog|Clippy (ragon-rs/watchdog)'
+    'search-service-conformance / conformance|Run the live sidecar gate'
+    'launcher-macos / launcher' 'desk-macos / desk'
+)
+fresh; run 1 "$entry_head"
+jobs 'build / test|Install the programs the remote tests run|Test' "${dry_jobs[@]}"
+expect '5089 matching hosted lanes reach the source preflight' 75
+grep -Fq 'set RUN_BUILD_REPO' "$scratch/out" || failed=1
+fresh; run 1 "$entry_head"
+jobs 'build / test|Install the programs the remote tests run|!Test' "${dry_jobs[@]}"
+expect '5089 required test step failure' 1
+
+issue=4968
+entry=$scratch/4968.sh
+sed "s/73ba3cccab62652f48232b4efb6d9427057d9fd0/$fix/" "$test_dir/4968.sh" > "$entry"
+export RUN_CI_BRANCH=next/0.9.12
+brew='Install this build with Homebrew from a stand-in release'
+scoop='Install this build with Scoop from a stand-in release'
+package_jobs=(
+    'build / test|Test'
+    "build / ragon|Test the built ragon's commands|Test that ragon browser pair pairs with a real Firefox|Test the code index router|Test the local file index|Test adapters against the built ragon"
+    "build / ragon-clients / Homebrew install - aarch64-apple-darwin@macos-15|$brew"
+    "build / ragon-clients / Homebrew install - x86_64-apple-darwin@macos-15-intel|$brew"
+    "build / windows / Install and air gap - x86_64-pc-windows-msvc@windows-latest|$scoop"
+)
+fresh; run 1 "$entry_head"
+jobs "${package_jobs[@]}" "build / windows / Install and air gap - aarch64-pc-windows-msvc@windows-11-arm|$scoop"
+expect '4968 matching hosted lanes reach the built Firefox preflight' 75
+grep -Fq 'stage the built Linux kit' "$scratch/out" || failed=1
+fresh; run 1 "$entry_head"
+jobs "${package_jobs[@]}" "build / windows / Install and air gap - aarch64-pc-windows-msvc@windows-11-arm|!$scoop"
+expect '4968 arm64 Scoop failure' 1
+unset RUN_CI_BRANCH
 
 [[ $failed == 0 ]] || exit 1
 printf '%s hosted cases passed\n' "$cases"

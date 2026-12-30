@@ -76,6 +76,9 @@ end_run() {
     if [[ -n ${fixture:-} ]]; then
         rm -rf -- "$fixture" || rc=1
     fi
+    if [[ $rc == 75 && ${run_blocked:-0} == 1 ]]; then
+        exit 75
+    fi
     if [[ $rc == 0 && $run_done == 1 ]]; then
         result=PASS
     else
@@ -83,6 +86,19 @@ end_run() {
     fi
     printf "$receipt\n" "$issue" "$result" "${RUN_PLATFORM:-unknown}" "${RUN_HEAD:-unknown}"
     exit "$rc"
+}
+
+# A missing prerequisite gets one line and no receipt. The EXIT handler still cleans up.
+block_run() {
+    run_blocked=1
+    printf 'BLOCKED: %s\n' "$*"
+    exit 75
+}
+
+require_throwaway_vm() {
+    [[ ${RUN_DISPOSABLE_GUEST:-} == 1 ]] &&
+        command -v systemd-detect-virt >/dev/null &&
+        systemd-detect-virt --quiet --vm
 }
 
 finish_run() {

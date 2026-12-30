@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import urlencode
 
 fixture, evidence, workflow, fix, *requirements = sys.argv[1:]
 groups = {"": [], "--source": [], "--red": [], "--also-workflow": []}
@@ -37,7 +38,10 @@ for alternative in alternatives:
     workflows.setdefault(filename, []).append(job)
 
 repo = "dreamference/ragon"
-branch = "next/0.9.12"
+exact_head = os.environ.get("CHECK_CI_HEAD")
+branch = os.environ.get("CHECK_CI_BRANCH", "next/0.9.12") if exact_head else "next/0.9.12"
+require_green = exact_head and os.environ.get("CHECK_CI_GREEN") == "1"
+dispatch_only = exact_head and os.environ.get("CHECK_CI_DISPATCH") == "1"
 api = f"https://api.github.com/repos/{repo}/actions"
 # Each run read costs one of the 60 anonymous API requests an address has in an hour.
 MAX_RUNS = 5
@@ -48,7 +52,8 @@ env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_P
 
 
 def pending(message):
-    print(f"Hosted evidence pending: {message}")
+    prefix = "BLOCKED: " if exact_head else "Hosted evidence pending: "
+    print(f"{prefix}{message}")
     sys.exit(75)
 
 
@@ -82,16 +87,24 @@ def check_run():
         for filename, specs in workflows.items()
     ):
         sys.exit("Invalid hosted proof configuration")
+    if exact_head and (not sha.fullmatch(exact_head)
+                       or not re.fullmatch(r"[a-zA-Z0-9._/-]+", branch)
+                       or ".." in branch or "//" in branch):
+        sys.exit("Invalid hosted build head or branch")
     candidates = []
     for filename, specs in workflows.items():
         evidence_name = "workflow-runs.json" if filename == workflow else f"{filename}-runs.json"
-        runs = get(f"/workflows/{filename}/runs?branch=next%2F0.9.12&per_page=30", evidence_name)
+        query = {"branch": branch, "per_page": 30}
+        if exact_head:
+            query["head_sha"] = exact_head
+        runs = get(f"/workflows/{filename}/runs?{urlencode(query)}", evidence_name)
         candidates.extend(
             (run, specs) for run in runs["workflow_runs"]
             if run["head_branch"] == branch
             and (run["head_repository"] or {}).get("full_name") == repo
             and run["event"] in ("push", "workflow_dispatch")
-            and sha.fullmatch(run["head_sha"])
+            and (not dispatch_only or run["event"] == "workflow_dispatch")
+            and (run["head_sha"] == exact_head if exact_head else sha.fullmatch(run["head_sha"]))
         )
     if len(workflows) > 1:
         candidates.sort(key=lambda candidate: (candidate[0]["created_at"], candidate[0]["id"]),
@@ -127,9 +140,11 @@ def check_run():
     for run, specs in qualifying[:MAX_RUNS]:
         reason = judge(run, specs)
         if reason is None:
+            (Path(evidence) / "checked-run.json").write_text(json.dumps(run), encoding="utf-8")
             return
         reasons.append(f"run {run['id']}: {reason}")
-        print(reasons[-1])
+        if not exact_head:
+            print(reasons[-1])
     pending(reasons[0])
 
 
@@ -173,6 +188,10 @@ def judge(run, specs):
     head = run["head_sha"]
     if run["status"] != "completed":
         pending(f"run {run['id']} is still in progress")
+    if require_green and run.get("conclusion") != "success":
+        if run.get("conclusion") in ("failure", "timed_out"):
+            sys.exit(f"release dry run {run['id']} ended {run['conclusion']}")
+        return "the release dry run did not finish successfully"
     lacking = missing_source(head)
     if lacking:
         pending(f"run {run['id']}: {lacking}")
