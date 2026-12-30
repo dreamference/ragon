@@ -1055,6 +1055,25 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6024: concurrent updates share staging paths"]
+    fn a_second_update_cannot_remove_the_first_ones_staged_files() {
+        let (dir, node) = node("mac-concurrent-update");
+        let log = dir.path().join("calls.log");
+        put_script(&node.ragon(), script(&log, 0, "old"));
+        let lock = std::fs::File::open(&node.prefix).unwrap();
+        lock.try_lock().unwrap();
+        std::fs::write(node.staged_ragon(), "first update").unwrap();
+        std::fs::write(node.staged_exporter(), "first exporter").unwrap();
+
+        let result = run_update(&node, script(&log, 0, "second"));
+        assert_eq!(std::fs::read_to_string(node.staged_ragon()).ok().as_deref(), Some("first update"));
+        assert_eq!(std::fs::read_to_string(node.staged_exporter()).ok().as_deref(), Some("first exporter"));
+        assert!(node.staged_engine("0.9.11").join(ENGINE_BIN).is_file());
+        assert!(result.unwrap_err().to_string().contains("another update"));
+        assert!(!log.exists());
+    }
+
+    #[test]
     fn a_real_update_stops_swaps_starts_and_leaves_the_node_on_the_new_release() {
         let (dir, node) = node("mac-real");
         let log = dir.path().join("calls.log");
