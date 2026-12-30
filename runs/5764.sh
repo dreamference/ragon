@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none
+# est_minutes=2 needs=none platform=linux scope=shared kit=none
 set -eu
 
 platform=${RUN_PLATFORM:-unknown}

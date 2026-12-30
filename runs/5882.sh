@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
-# est_minutes=1
-# needs=none
-set -u
-issue=5882
-platform=$(uname -s | tr '[:upper:]' '[:lower:]')
-head=$(git -C "$(dirname "$0")" rev-parse HEAD 2>/dev/null) || head=unknown
-result=FAIL
-finish() {
-  printf 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none\n' "$issue" "$result" "$platform" "$head"
-  [[ "$result" == PASS ]] && exit 0
-  exit 1
-}
-trap finish EXIT
-cd "$(dirname "$0")/../desktop/electron" || exit 1
-npm test -- src/git.test.ts -t "#5882" || exit 1
-result=PASS
+# est_minutes=3 needs=none platform=linux,mac,spark scope=shared kit=none tools=git,npm
+set -euo pipefail
+
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 5882 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+copy_source desktop ragon-rs/web contracts website/src/languages.json
+cd "$fixture/source/desktop/electron"
+install_js >"$RUN_EVIDENCE/npm.log" 2>&1
+selection="#5882"
+npm test -- src/git.test.ts -t "$selection" \
+    --reporter=json --outputFile="$RUN_EVIDENCE/test.json" >"$RUN_EVIDENCE/test.log" 2>&1
+expect_vitest_passes "$RUN_EVIDENCE/test.json" 2 "$selection"
+finish_run
