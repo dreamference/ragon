@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none platform=linux,windows scope=platform-specific kit=none
+# est_minutes=2 needs=none platform=linux,spark scope=platform-specific kit=none tools=pwsh
 set -euo pipefail
 export RUN_REPO=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd -P)}
 export RUN_ISSUE=${RUN_ISSUE:-6216}

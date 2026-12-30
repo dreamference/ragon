@@ -366,9 +366,7 @@ def test_the_sandbox_warning_survives_the_code_page_of_the_administrator_step(
         pytest.skip("PowerShell is required to exercise the sandbox step")
     if sys.platform == "win32":
         pytest.skip("the stand-in for ragon.exe is a shell script")
-    warning = (
-        "⚠️  Could not give the sandbox accounts' new passwords to Zoë; that user runs setup again."
-    )
+    warning = "⚠️  Could not give the sandbox accounts' new passwords to profile-\u00e9; that user runs setup again."
     ragon = tmp_path / "ragon"
     ragon.write_text(f'#!/bin/sh\necho "{warning}" >&2\n', encoding="utf-8")
     ragon.chmod(0o755)
@@ -397,7 +395,7 @@ function Taken([string]$Pattern) {
 $ErrorActionPreference = 'Continue'
 $Values = [pscustomobject]@{ User = 'fixture-user'; CodexHome = 'fixture-home' }
 . ([scriptblock]::Create((Taken '^function Note\(')))
-if ($Fixed -eq 'yes') { . ([scriptblock]::Create((Taken '^\[Console\]::OutputEncoding = '))) }
+if ($Fixed -eq 'yes') { . ([scriptblock]::Create((Taken '^try \{ \[Console\]::OutputEncoding = '))) }
 . ([scriptblock]::Create((Taken '^& \$Ragon sandbox setup --elevated ')))
 Note 'sandbox-setup-exit=0'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
