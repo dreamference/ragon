@@ -383,12 +383,20 @@ fn record_text(earlier: Option<&str>, readings: &Readings, change: &Change, now:
     let earlier = |key: &str| all.get("set").and_then(|set| set.get(key)).cloned().unwrap_or(Value::Null);
     let graphics = change.graphics.map_or_else(|| earlier("graphics_option_mib"), |(_, want)| numbers(Some(want)));
     let page_files = change.page.as_ref().map_or_else(|| earlier("page_files"), |page| Value::Array(page.new.iter().map(Value::str).collect()));
-    if let (Some((have, _)), Some(before)) = (change.graphics, all.get("before"))
-        && before.get("graphics_option_mib").is_none_or(Value::is_null)
-    {
-        // The driver did not answer the run that wrote the old values.
+    if let Some(before) = all.get("before") {
         let mut before = before.clone();
-        before.set("graphics_option_mib", numbers(Some(have)));
+        if let Some((have, _)) = change.graphics
+            && earlier("graphics_option_mib").is_null()
+        {
+            before.set("graphics_option_mib", numbers(Some(have)));
+            before.set("graphics_reported_mib", numbers(readings.dedicated));
+        }
+        if let Some(page) = &change.page
+            && earlier("page_files").is_null()
+        {
+            before.set("page_files", Value::Array(page.old.iter().map(Value::str).collect()));
+            before.set("page_file_active_mib", numbers(Some(page.old_active)));
+        }
         all.set("before", before);
     }
     all.set(

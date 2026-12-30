@@ -315,7 +315,6 @@ fn a_way_back_that_fails_or_cannot_be_known_keeps_the_record() {
 }
 
 #[test]
-#[ignore = "bug #6278: the first change of each setting must record its own old value"]
 fn a_second_run_keeps_the_value_it_replaces() {
     let mut pc = Pc::factory(Some("yes"));
     pc.readings.dedicated = Some(98_128);
