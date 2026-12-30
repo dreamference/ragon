@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# est_minutes=3 needs=none platform=linux,mac scope=shared tools=cargo
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 5981 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+mkdir "$fixture/source"
+cd "$RUN_REPO"
+tar -cf - --exclude='./Cargo.toml' --exclude=target -C ragon-rs . |
+    tar -xf - -C "$fixture/source"
+cargo test --manifest-path "$fixture/source/node-monitor/Cargo.toml" --lib -j "${CARGO_BUILD_JOBS:-4}" \
+    host::tests::a_stalled_volume_does_not_block_other_disk_reads -- --exact |
+    tee "$RUN_EVIDENCE/5981.log"
+expect_cargo_pass "$RUN_EVIDENCE/5981.log" host::tests::a_stalled_volume_does_not_block_other_disk_reads
+finish_run

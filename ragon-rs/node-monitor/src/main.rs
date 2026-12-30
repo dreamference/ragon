@@ -36,6 +36,14 @@ fn main() {
     if first.as_ref().is_some_and(|arg| arg == child_probe::COMMAND) {
         std::process::exit(i32::from(child_probe::worker(args).is_err()));
     }
+    if first
+        .as_ref()
+        .is_some_and(|arg| arg == ragon_node_monitor::host::DISK_PROBE_COMMAND)
+    {
+        std::process::exit(i32::from(
+            ragon_node_monitor::host::disk_probe_worker(args).is_err(),
+        ));
+    }
     if first.is_some_and(|arg| arg == ragon_telemetry_store::COMMAND) {
         std::process::exit(ragon_telemetry_store::main(args));
     }

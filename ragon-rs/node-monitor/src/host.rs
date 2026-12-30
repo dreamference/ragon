@@ -11,7 +11,8 @@ use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// One HTTP answer from a loopback port.
@@ -36,7 +37,7 @@ pub struct CmdOutput {
 }
 
 /// What `statvfs` reports for a path. `avail` is `f_bavail`: what an unprivileged user can write.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct FsStat {
     pub fs_id: u64,
     pub total: u64,
@@ -253,21 +254,23 @@ fn scope_interface(address: SocketAddr) -> io::Result<Option<String>> {
 /// The real machine. `root` is prefixed to every file read, so `--proc-root` can point at a copy.
 pub struct RealHost {
     pub root: PathBuf,
-    backup_probe_exe: Option<PathBuf>,
+    probe_exe: Option<PathBuf>,
+    blocked_disk_probes: Mutex<Vec<(String, Child)>>,
 }
 
 impl RealHost {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
-            backup_probe_exe: None,
+            probe_exe: None,
+            blocked_disk_probes: Mutex::default(),
         }
     }
 
     /// Use the built monitor binary when the current executable is a test harness.
     #[doc(hidden)]
     pub fn with_backup_probe_exe(mut self, executable: PathBuf) -> Self {
-        self.backup_probe_exe = Some(executable);
+        self.probe_exe = Some(executable);
         self
     }
 }
@@ -507,7 +510,7 @@ impl Host for RealHost {
         mount: &str,
         sources: &[Source],
     ) -> io::Result<Box<dyn ProbeChild>> {
-        let executable = match &self.backup_probe_exe {
+        let executable = match &self.probe_exe {
             Some(executable) => executable.clone(),
             None => std::env::current_exe()?,
         };
@@ -601,34 +604,58 @@ impl Host for RealHost {
         request(port, "POST", path, body, timeout)
     }
 
-    #[cfg(unix)]
     fn statvfs(&self, path: &str) -> io::Result<FsStat> {
-        let c_path = std::ffi::CString::new(path)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
-        // SAFETY: `c_path` is a valid C string and `stat` is a zeroed plain-data struct that
-        // statvfs fills in; the result is read only when the call returns 0.
-        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {
-            return Err(io::Error::last_os_error());
+        let mut blocked = self
+            .blocked_disk_probes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        blocked.retain_mut(|(_, child)| !matches!(child.try_wait(), Ok(Some(_))));
+        if blocked.len() >= MAX_BLOCKED_DISK_PROBES || blocked.iter().any(|(name, _)| name == path)
+        {
+            return Err(io::ErrorKind::TimedOut.into());
         }
-        let block = stat.f_frsize as u64;
-        let meta = std::fs::metadata(path)?;
-        use std::os::unix::fs::MetadataExt;
-        Ok(FsStat {
-            fs_id: meta.dev(),
-            total: stat.f_blocks as u64 * block,
-            avail: stat.f_bavail as u64 * block,
-        })
-    }
 
-    #[cfg(windows)]
-    fn statvfs(&self, path: &str) -> io::Result<FsStat> {
-        windows_statvfs(Path::new(path))
-    }
-
-    #[cfg(all(not(unix), not(windows)))]
-    fn statvfs(&self, _path: &str) -> io::Result<FsStat> {
-        Err(io::ErrorKind::Unsupported.into())
+        let executable = match &self.probe_exe {
+            Some(executable) => executable.clone(),
+            None => std::env::current_exe()?,
+        };
+        let mut child = Command::new(executable)
+            .arg(DISK_PROBE_COMMAND)
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let deadline = Instant::now() + DISK_PROBE_TIMEOUT;
+        let error = loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => {
+                    let output = child
+                        .stdout
+                        .take()
+                        .ok_or_else(|| io::Error::other("missing disk probe output"))?;
+                    // The worker writes one small reply and never starts any descendants.
+                    let result: Result<FsStat, i32> = serde_json::from_reader(output.take(256))?;
+                    return result.map_err(|code| {
+                        if code == 0 {
+                            io::Error::other("disk probe failed")
+                        } else {
+                            io::Error::from_raw_os_error(code)
+                        }
+                    });
+                }
+                Ok(Some(_)) => return Err(io::Error::other("disk probe exited unsuccessfully")),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Ok(None) => break io::ErrorKind::TimedOut.into(),
+                Err(error) => break error,
+            }
+        };
+        // A task stuck in a filesystem syscall may survive even a kill until the mount responds.
+        let _ = child.kill();
+        blocked.push((path.to_owned(), child));
+        Err(error)
     }
 
     fn home(&self) -> Option<String> {
@@ -742,13 +769,57 @@ impl Host for RealHost {
     }
 }
 
+pub const DISK_PROBE_COMMAND: &str = "__disk-probe";
+const DISK_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+const MAX_BLOCKED_DISK_PROBES: usize = 16;
+
+pub fn disk_probe_worker(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
+    let path = args.next().ok_or(io::ErrorKind::InvalidInput)?;
+    let path = path.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    if args.next().is_some() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let result = native_statvfs(path).map_err(|error| error.raw_os_error().unwrap_or(0));
+    serde_json::to_writer(io::stdout().lock(), &result)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn native_statvfs(path: &str) -> io::Result<FsStat> {
+    let c_path = std::ffi::CString::new(path)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
+    // SAFETY: `c_path` is a valid C string and `stat` is a zeroed plain-data struct that
+    // statvfs fills in; the result is read only when the call returns 0.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let block = stat.f_frsize as u64;
+    let meta = std::fs::metadata(path)?;
+    use std::os::unix::fs::MetadataExt;
+    Ok(FsStat {
+        fs_id: meta.dev(),
+        total: stat.f_blocks as u64 * block,
+        avail: stat.f_bavail as u64 * block,
+    })
+}
+
+#[cfg(windows)]
+fn native_statvfs(path: &str) -> io::Result<FsStat> {
+    windows_statvfs(Path::new(path))
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn native_statvfs(_path: &str) -> io::Result<FsStat> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     #[cfg(unix)]
-    #[ignore = "bug #5981: disk probes run on the sampler thread"]
     fn a_stalled_volume_does_not_block_other_disk_reads() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1070,7 +1141,7 @@ impl BackupTree for PortableBackupTree<'_> {
             .root
             .to_str()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 path"))?;
-        Ok(self.host.statvfs(path)?.avail)
+        Ok(native_statvfs(path)?.avail)
     }
 }
 
