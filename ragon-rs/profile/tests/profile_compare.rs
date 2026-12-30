@@ -118,7 +118,6 @@ fn baseline_round_trip() {
 }
 
 #[test]
-#[ignore = "bug #6001"]
 fn baseline_rejects_an_external_run_with_a_local_name_collision() {
     let root = tmp("collision-local");
     let other = tmp("collision-external");

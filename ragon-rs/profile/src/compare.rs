@@ -207,8 +207,11 @@ fn locate(root: &Path, arg: &str) -> PathBuf {
 }
 
 fn load(root: &Path, arg: &str) -> Result<(Value, String), String> {
-    let f = locate(root, arg);
-    let text = std::fs::read_to_string(&f).map_err(|e| format!("❌ Cannot read {arg}: {e}"))?;
+    load_path(&locate(root, arg), arg)
+}
+
+fn load_path(f: &Path, arg: &str) -> Result<(Value, String), String> {
+    let text = std::fs::read_to_string(f).map_err(|e| format!("❌ Cannot read {arg}: {e}"))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("❌ {arg} is not a result: {e}"))?;
     let name = f
         .parent()
@@ -227,7 +230,8 @@ pub fn baseline_get(root: &Path, node: &str, shape: &str) -> Option<String> {
 
 /// Records a clean run as the baseline of its node and shape (§7.1).
 pub fn baseline_set(root: &Path, arg: &str) -> Result<String, String> {
-    let (r, name) = load(root, arg)?;
+    let source = locate(root, arg);
+    let (r, name) = load_path(&source, arg)?;
     if state_of(&r) != "clean" {
         return Err(format!(
             "❌ A baseline is only set from a clean run; {name} is \"{}\".",
@@ -236,7 +240,10 @@ pub fn baseline_set(root: &Path, arg: &str) -> Result<String, String> {
     }
     let node = r["machine"]["node"].as_str().unwrap_or("unknown");
     let shape = r["shape"]["name"].as_str().unwrap_or("run");
-    if !runs_dir(root).join(&name).join("result.json").is_file() {
+    let local = runs_dir(root).join(&name).join("result.json");
+    if !local.canonicalize().is_ok_and(|local| {
+        source.canonicalize().is_ok_and(|source| source == local)
+    }) {
         return Err(format!("❌ {name} is not in the results directory {}.", runs_dir(root).display()));
     }
     let path = baseline_path(root, node, shape);
