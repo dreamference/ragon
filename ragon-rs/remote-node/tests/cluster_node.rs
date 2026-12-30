@@ -951,6 +951,62 @@ fn a_node_that_runs_as_a_service_account_answers_its_primary_and_refuses_the_oth
     assert_eq!(doors.engine_port(), None, "detached");
 }
 
+#[cfg(unix)]
+#[test]
+fn installed_mac_jobs_require_the_paired_peer_and_an_active_certificate() {
+    use ragon_supervisor::job_socket::{self, SocketServer};
+    use ragon_supervisor::jobs::Store;
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let node = Installed::new("paired-jobs", administers);
+    let primary = Primary::new();
+    let socket = node.state.0.join(job_socket::SOCKET_NAME);
+    let store = Store::new(node.state.0.join("jobs"));
+    let repo = store.repo_path("probe").unwrap();
+    let mut server = SocketServer::new(store);
+    server.installed_state = Some(node.state.0.clone());
+    let server = Arc::new(server);
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let listener = scope.spawn(|| server.serve(&socket, &stop));
+        let check = std::panic::catch_unwind(|| {
+            let start = std::time::Instant::now();
+            while !socket.exists() {
+                assert!(start.elapsed() < std::time::Duration::from_secs(5));
+                std::thread::yield_now();
+            }
+            let list = || job_socket::request(&socket, "list").and_then(|line|
+                job_socket::parse_lines_answer(&line).map_err(std::io::Error::other));
+            assert!(list().is_err());
+            node.service.keep(&primary.pairing_key(PRIMARY, NODE), || Ok(())).unwrap();
+            assert!(list().is_err(), "pairing is pending");
+            node.serve(INSTALL_OPERATION, &certificate_for(&node, (&primary, PRIMARY), &Authority::new())).unwrap();
+            assert!(list().unwrap().is_empty());
+            let mut client = UnixStream::connect(&socket).unwrap();
+            writeln!(client, "git-receive-pack probe").unwrap();
+            let mut ready = String::new();
+            BufReader::new(&client).read_line(&mut ready).unwrap();
+            assert_eq!(ready, "ok\n");
+            client.write_all(b"0000").unwrap();
+            drop(client);
+            assert!(repo.join("HEAD").is_file(), "the daemon created the bare repository");
+            let binding = node.state.0.join(job_socket::BINDING);
+            let held = fs::read_to_string(&binding).unwrap();
+            let (_, pin) = held.split_once('\n').unwrap();
+            fs::write(&binding, format!("{}\n{pin}", job_socket::current_uid().wrapping_add(1))).unwrap();
+            assert!(list().is_err(), "another peer cannot use the installed queue");
+            fs::write(binding, held).unwrap();
+            node.serve(INSTALL_OPERATION, &primary.package(NODE, "", "")).unwrap();
+            assert!(list().is_err(), "detaching revokes access");
+        });
+        stop.store(true, Ordering::SeqCst);
+        listener.join().unwrap().unwrap();
+        if let Err(panic) = check { std::panic::resume_unwind(panic); }
+    });
+}
+
 /// The package with which the primary installs a certificate for the key that the node holds now.
 #[cfg(unix)]
 fn certificate_for(node: &Installed, (primary, id): (&Primary, &str), authority: &Authority) -> String {

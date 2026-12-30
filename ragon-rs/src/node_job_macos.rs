@@ -129,6 +129,29 @@ fn git_service(service: &str, name: &str, paths: &Paths, err: &mut dyn Write) ->
     }
 }
 
+/// Relay git's full-duplex protocol after the daemon has checked the peer.
+#[cfg(target_os = "macos")]
+fn relay_git(socket: &Path, service: &str, name: &str) -> std::io::Result<()> {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixStream;
+    let mut stream = UnixStream::connect(socket)?;
+    writeln!(stream, "{service} {name}")?;
+    let mut ready = String::new();
+    let mut reader = BufReader::new(stream.try_clone()?);
+    reader.read_line(&mut ready)?;
+    if ready != "ok\n" {
+        return Err(std::io::Error::other(format!("job repository refused: {}", ready.trim_end())));
+    }
+    // sshd may keep stdin open after upload-pack exits. The forced-command process
+    // returns with git's output EOF, even if this input thread still waits on sshd.
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut stream);
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+    });
+    std::io::copy(&mut reader, &mut std::io::stdout().lock())?;
+    Ok(())
+}
+
 /// `job-submit`'s argument: JSON in URL-safe base64 (padded or not).
 pub fn decode_request(encoded: &str) -> Result<Value, String> {
     let bytes = job_cli::base64_url_decode(encoded)?;
@@ -330,7 +353,23 @@ pub fn run_serve_job(args: &[String]) -> i32 {
     // The node's level; the resolver counts a file it cannot read as `on` (AIRGAPPED §6.5), as
     // node_job.py's `node_airgap_level` does.
     let node_on = crate::airgapped::resolve(None).level == crate::airgapped::Level::On;
-    serve(&original, args, &Paths::from_env(), node_on, &mut std::io::stdout(), &mut std::io::stderr())
+    let mut paths = Paths::from_env();
+    if !matches!(parse_operation(&original), Operation::Unpair | Operation::Refused | Operation::NotYet(_)) {
+        match ragon_remote_node::node_account::InstalledNode::find() {
+            Ok(Some(node)) => {
+                paths.socket = node.state.join(SOCKET_NAME);
+                if let Operation::Git(service, name) = parse_operation(&original) {
+                    return match relay_git(&paths.socket, &service, &name) {
+                        Ok(()) => 0,
+                        Err(e) => { eprintln!("could not access the job repository: {e}"); 1 }
+                    };
+                }
+            }
+            Err(e) => { eprintln!("{e}"); return 1; }
+            Ok(None) => {}
+        }
+    }
+    serve(&original, args, &paths, node_on, &mut std::io::stdout(), &mut std::io::stderr())
 }
 
 #[cfg(test)]
