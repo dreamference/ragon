@@ -561,6 +561,8 @@ def test_docs_do_not_call_sglang_the_default_model_engine() -> None:
         if claim in doc:
             problems.append(f"{path}: {claim}")
     assert not problems, "The default model uses ragon-serve. Stale claims:\n" + "\n".join(problems)
+    remote_access = (root / "docs/dev/remote-access.md").read_text(encoding="utf-8")
+    assert "the default model (`qwen3.8-27b-nvfp4-dflash2` on ragon-serve)" in remote_access
 
 
 @pytest.mark.parametrize("explicit", [[], ["--port", "9124"]])
