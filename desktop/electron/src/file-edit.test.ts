@@ -131,7 +131,7 @@ it("failed_save_preserves_original_bytes (bug #5606)", async () => {
   }
 });
 
-it.skipIf(process.platform !== "darwin").fails("mac_save_preserves_extended_attributes (#6438)", async () => {
+it.skipIf(process.platform !== "darwin")("mac_save_preserves_extended_attributes (#6438)", async () => {
   const folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "file-save-")));
   const file = path.join(folder, "note.txt");
   const original = Buffer.from("original bytes");

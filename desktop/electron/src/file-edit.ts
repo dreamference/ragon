@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { constants, type BigIntStats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -77,6 +78,20 @@ async function readBytes(handle: FileHandle): Promise<Buffer> {
   throw new Error("This file exceeds the 1 MiB editing limit.");
 }
 
+/** macOS cp carries extended attributes from the already-validated open file. */
+function copyMacFile(source: FileHandle, target: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("/bin/cp", ["/dev/fd/3", target], {
+      stdio: ["ignore", "ignore", "ignore", source.fd],
+    });
+    child.once("error", reject);
+    child.once("close", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error("Could not preserve the file's extended attributes."));
+    });
+  });
+}
+
 export type FileSave = { saved: true } | { saved: false; current: string };
 
 export class FileEdits {
@@ -102,6 +117,7 @@ export class FileEdits {
     const file = await scopedFile(place, roots);
     if (this.saving.has(file)) throw new Error("A save is already in progress for this file.");
     this.saving.add(file);
+    let staging: string | undefined;
     try {
       const entry = await fs.lstat(file, { bigint: true });
       if (!regular(entry)) throw new Error("Choose an existing, regular text file under 1 MiB.");
@@ -122,39 +138,44 @@ export class FileEdits {
         }
         if (!before.equals(current)) return { saved: false, current: current.toString("base64") };
         textBytes(current);
+        staging = await fs.mkdtemp(path.join(path.dirname(file), ".ragon-save-"));
+        if (process.platform === "darwin") {
+          await copyMacFile(handle, path.join(staging, "replacement"));
+        }
       } finally {
         await handle.close();
       }
 
-      const staging = await fs.mkdtemp(path.join(path.dirname(file), ".ragon-save-"));
       const temporary = path.join(staging, "replacement");
+      const mac = process.platform === "darwin";
+      const output = await fs.open(temporary, mac ? constants.O_WRONLY | constants.O_NOFOLLOW : "wx", 0o600);
       try {
-        const output = await fs.open(temporary, "wx", 0o600);
-        try {
-          await output.writeFile(replacement);
-          if (process.platform !== "win32") {
-            const owner = await output.stat({ bigint: true });
-            if (owner.uid !== opened.uid || owner.gid !== opened.gid) {
-              await output.chown(Number(opened.uid), Number(opened.gid));
-            }
+        await output.writeFile(replacement);
+        if (mac) await output.truncate(replacement.length);
+        if (process.platform !== "win32") {
+          const owner = await output.stat({ bigint: true });
+          if (owner.uid !== opened.uid || owner.gid !== opened.gid) {
+            await output.chown(Number(opened.uid), Number(opened.gid));
           }
-          await output.chmod(Number(opened.mode & 0o777n));
-          await output.sync();
-        } finally {
-          await output.close();
         }
-        const stillScoped = await scopedFile(place, roots);
-        const linked = await fs.lstat(file, { bigint: true });
-        if (stillScoped !== file || !regular(linked) || !sameVersion(opened, linked)) {
-          throw new Error("The file changed while saving. Try again to see the new version.");
-        }
-        await fs.rename(temporary, file);
-        return { saved: true };
+        await output.chmod(Number(opened.mode & 0o777n));
+        await output.sync();
       } finally {
-        await fs.rm(staging, { recursive: true, force: true });
+        await output.close();
       }
+      const stillScoped = await scopedFile(place, roots);
+      const linked = await fs.lstat(file, { bigint: true });
+      if (stillScoped !== file || !regular(linked) || !sameVersion(opened, linked)) {
+        throw new Error("The file changed while saving. Try again to see the new version.");
+      }
+      await fs.rename(temporary, file);
+      return { saved: true };
     } finally {
-      this.saving.delete(file);
+      try {
+        if (staging) await fs.rm(staging, { recursive: true, force: true });
+      } finally {
+        this.saving.delete(file);
+      }
     }
   }
 }
