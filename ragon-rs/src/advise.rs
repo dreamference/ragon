@@ -536,13 +536,12 @@ pub fn register(codex_home: &Path, interactive: bool) {
     let hooks = resolve::hook_registration(resolved.as_ref(), env.level, "ragon", env.hook_timeout_secs());
     let config = codex_home.join("config.toml");
     let has_hooks_json = codex_home.join("hooks.json").is_file();
-    if let Ok(exe) = std::env::current_exe() {
-        let existing = std::fs::read_to_string(&config).unwrap_or_default();
-        if let Ok(updated) = with_advisor_hooks(&existing, &config, &exe, &hooks, !has_hooks_json, cfg!(windows))
-            && updated != existing
-        {
-            let _ = crate::write_atomically(&config, updated.as_bytes());
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Ok(existing) = crate::read_config_for_update(&config)
+        && let Ok(updated) = with_advisor_hooks(&existing, &config, &exe, &hooks, !has_hooks_json, cfg!(windows))
+        && updated != existing
+    {
+        let _ = crate::write_atomically(&config, updated.as_bytes());
     }
     if let Some(resolved) = resolved.filter(|_| interactive) {
         crate::notice::say(&format!("advisor: {} ({} consults)", resolved.peer.name, resolve::level_name(env.level)));
