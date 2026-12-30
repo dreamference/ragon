@@ -542,7 +542,6 @@ fn run_calls(rig: &Rig, run: &str) -> [(String, u16); 3] {
 }
 
 #[test]
-#[ignore = "bug #5759: relocating the source breaks retained worktree actions"]
 fn moved_source_repo_preserves_worktree_result_actions() {
     for action in ["diff", "apply", "discard"] {
         let run = "run-moved";

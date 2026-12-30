@@ -965,6 +965,16 @@ impl Api {
         if validate_automation_id(&record.automation_id).is_err() {
             return refuse("automation id");
         }
+        if let Some(branch) = record.branch.as_deref() {
+            let ok = if record.night_task_id.is_some() {
+                is_night_branch(branch) && self.night_task_branch(record).as_deref() == Some(branch)
+            } else {
+                branch == format!("automation/{}/{}", record.automation_id, record.run_id)
+            };
+            if !ok {
+                return refuse("branch");
+            }
+        }
         if let Some(raw) = record.worktree.as_deref() {
             let sub = match record.night_task_id.as_deref() {
                 Some(task) if validate_automation_id(task).is_ok() => PathBuf::from("night/worktrees").join(task),
@@ -982,6 +992,7 @@ impl Api {
                     if std::fs::canonicalize(wt).ok().as_deref() != Some(expected.as_path()) {
                         return refuse("worktree");
                     }
+                    self.repair_moved_source(record, wt);
                     if linked_only {
                         let linked = git_worktrees(wt).is_some_and(|paths| {
                             paths.into_iter().skip(1).any(|p| std::fs::canonicalize(p).ok().as_ref() == Some(&expected))
@@ -999,17 +1010,58 @@ impl Api {
                 }
             }
         }
-        if let Some(branch) = record.branch.as_deref() {
-            let ok = if record.night_task_id.is_some() {
-                is_night_branch(branch) && self.night_task_branch(record).as_deref() == Some(branch)
-            } else {
-                branch == format!("automation/{}/{}", record.automation_id, record.run_id)
-            };
-            if !ok {
-                return refuse("branch");
+        Ok(())
+    }
+
+    /// Reconnect only the managed checkout whose exact registration moved with its source.
+    /// The caller has already checked the run's expected worktree and branch.
+    fn repair_moved_source(&self, record: &RunRecord, wt: &Path) {
+        if record.night_task_id.is_some()
+            || matches!(record.state, RunState::Starting | RunState::Running | RunState::NeedsApproval)
+        {
+            return;
+        }
+        let Some(branch) = &record.branch else { return };
+        let gitfile = wt.join(".git");
+        let Some(original) = read_git_metadata(&gitfile) else { return };
+        let Some(old_dir) = original.trim_end_matches(['\r', '\n']).strip_prefix("gitdir: ") else { return };
+        let old_dir = wt.join(old_dir);
+        let Some(registration) = old_dir.file_name() else { return };
+        if old_dir.parent().and_then(Path::file_name) != Some(std::ffi::OsStr::new("worktrees"))
+            || !matches!(old_dir.try_exists(), Ok(false))
+        {
+            return;
+        }
+        let Ok(expected_gitfile) = std::fs::canonicalize(&gitfile) else { return };
+        let expected_head = format!("ref: refs/heads/{branch}");
+        let mut registrations = Vec::new();
+        for root in self.candidate_roots(record) {
+            let Ok(common) = git_trimmed(&root, &["rev-parse", "--path-format=absolute", "--git-common-dir"]) else { continue };
+            let common = Path::new(&common);
+            let dir = common.join("worktrees").join(registration);
+            let Ok(canonical_dir) = std::fs::canonicalize(&dir) else { continue };
+            let Ok(canonical_common) = std::fs::canonicalize(common) else { continue };
+            if canonical_dir != canonical_common.join("worktrees").join(registration) {
+                continue;
+            }
+            let backlink = read_git_metadata(&dir.join("gitdir"));
+            let common_link = read_git_metadata(&dir.join("commondir"));
+            let head = read_git_metadata(&dir.join("HEAD"));
+            if backlink.and_then(|path| std::fs::canonicalize(dir.join(path.trim_end_matches(['\r', '\n']))).ok()).as_ref() != Some(&expected_gitfile)
+                || common_link.and_then(|path| std::fs::canonicalize(dir.join(path.trim_end_matches(['\r', '\n']))).ok()).as_ref() != Some(&canonical_common)
+                || head.as_deref().map(str::trim_end) != Some(expected_head.as_str())
+                || !git_ok(&root, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+            {
+                continue;
+            }
+            if !registrations.iter().any(|(known, _)| known == &canonical_dir) {
+                registrations.push((canonical_dir, dir));
             }
         }
-        Ok(())
+        let [(_, dir)] = registrations.as_slice() else { return };
+        if let Some(dir) = dir.to_str() {
+            let _ = replace_gitfile(&gitfile, &original, &format!("gitdir: {dir}\n"));
+        }
     }
 
     fn candidate_roots(&self, record: &RunRecord) -> Vec<PathBuf> {
@@ -1839,6 +1891,31 @@ fn git_trimmed(dir: &Path, args: &[&str]) -> Result<String, String> {
 fn git_toplevel(dir: &Path) -> Option<PathBuf> {
     let top = git_trimmed(dir, &["rev-parse", "--show-toplevel"]).ok()?;
     (!top.is_empty()).then(|| PathBuf::from(top))
+}
+
+fn read_git_metadata(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 64 * 1024 {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+fn replace_gitfile(path: &Path, original: &str, updated: &str) -> std::io::Result<()> {
+    let seq = NEXT_GIT_INDEX.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_extension(format!("ragon-link-{}-{seq}", std::process::id()));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let written = file.write_all(updated.as_bytes()).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| {
+        if read_git_metadata(path).as_deref() == Some(original) {
+            std::fs::rename(&temp, path)
+        } else {
+            Ok(())
+        }
+    });
+    let _ = std::fs::remove_file(temp);
+    result
 }
 
 fn git_worktrees(wt: &Path) -> Option<Vec<PathBuf>> {
