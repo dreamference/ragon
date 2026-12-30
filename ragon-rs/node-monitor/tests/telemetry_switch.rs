@@ -104,8 +104,10 @@ impl Monitor {
         children
     }
 
+    /// Its endpoints are there before it says so, and one that the owner has not heard is still starting: off
+    /// ends it at once.
     fn ready(&mut self) -> u32 {
-        until(
+        let child = until(
             WAIT,
             "running monitor to launch a ready telemetry-store child",
             || {
@@ -115,7 +117,14 @@ impl Monitor {
                     .all(|name| connect(&self.dir, name).is_ok())
                     .then_some(child)
             },
-        )
+        );
+        until(WAIT, "the owner to hear that the store is ready", || {
+            let said = self.owner.errors();
+            let last = said
+                .lines()
+                .rfind(|line| line.starts_with("telemetry: o"))?;
+            last.starts_with("telemetry: on").then_some(child)
+        })
     }
 
     fn off(&mut self) {
