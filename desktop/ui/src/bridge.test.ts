@@ -2,6 +2,7 @@
 // base64 over the one channel, since `app://` has no `/api/upload`; and the app's menu can switch
 // the view. No window: `window` is a stub for the length of each case.
 
+import { openAsBlob } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -88,6 +89,47 @@ describe("the app's host", () => {
     const landed = await upload("thread-1", file, "image", "shot.png");
     expect(landed.path).toMatch(/shot\.png$/);
     expect(sent).toEqual([{ type: "ask/upload", thread: "thread-1", name: "shot.png", kind: "image", data: "iVBO" }]);
+  });
+
+  const attachmentRoutes = [
+    { route: "Ask file", kind: "file", limit: 100, type: "ask/upload" },
+    { route: "Ask image", kind: "image", limit: 20, type: "ask/upload" },
+    { route: "Work file", kind: "file", limit: 100, type: "work/attach" },
+    { route: "Work image", kind: "image", limit: 20, type: "work/attach" },
+  ] as const;
+
+  it.each(attachmentRoutes)("#6120 $route refuses one byte over the cap before reading or IPC", async ({ kind, limit, type, route }) => {
+    const { sent } = stubWindow("electron");
+    const file = new Blob();
+    Object.defineProperty(file, "size", { value: limit * 1024 * 1024 + 1 });
+    const check = async (attachment: Blob) => {
+      const read = vi.spyOn(attachment, "arrayBuffer").mockRejectedValue(new Error("oversized attachment was read"));
+      const result = type === "ask/upload" ? upload("thread-1", attachment, kind) : workAttach(attachment, kind, "sample");
+      await expect(result).rejects.toThrow(new Error(`The limit is ${limit} MB.`));
+      expect(read).not.toHaveBeenCalled();
+      expect(sent).toEqual([]);
+    };
+    await check(file);
+    const fixture = process.env.RAGON_OVERSIZE_ATTACHMENT;
+    if (route === "Ask file" && fixture) {
+      const diskFile = await openAsBlob(fixture);
+      expect(diskFile.size).toBe(200 * 1024 * 1024);
+      await check(diskFile);
+    }
+  });
+
+  it.each(attachmentRoutes)("#6120 $route accepts the cap and an ordinary small file", async ({ kind, limit, type }) => {
+    const { sent } = stubWindow("electron");
+    const small = new Blob(["abc"]);
+    const boundary = new Blob(["abc"]);
+    // Exercise the size boundary without allocating or encoding 100 MiB in a unit test.
+    Object.defineProperty(boundary, "size", { value: limit * 1024 * 1024 });
+    for (const file of [boundary, small]) {
+      if (type === "ask/upload") await upload("thread-1", file, kind, "sample");
+      else await workAttach(file, kind, "sample");
+    }
+    const message = { type, kind, name: "sample", data: "YWJj", ...(type === "ask/upload" ? { thread: "thread-1" } : {}) };
+    expect(sent).toEqual([message, message]);
   });
 
   it("says in the browser why an upload stopped: the node's sentence, or that the connection was lost", async () => {
