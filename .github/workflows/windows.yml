@@ -338,8 +338,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($lib -notcontains "test cli::tests::$button ... ok") { throw "$button did not run" }
       # The files of one user's sandbox setup and another's, between two real accounts that the tests make
-      # and take away: an administrator, so GitHub's runner only. It prints names, results and what a failed
-      # test says, without the accounts' names, numbers and passwords.
+      # and take away: an administrator, so GitHub's runner only. A failed test's text may hold those
+      # accounts' credentials, so the script prints names, results and known reasons, never a line of it.
       - name: Sandbox files of two accounts
         if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
         shell: pwsh
@@ -347,23 +347,30 @@ jobs:
           Set-Location $env:RAGON_EXPORT
           $said = cargo test --release -p ragon-launcher --lib sandbox_share::two_accounts:: -- --ignored 2>&1 | Out-String -Stream
           $code = $LASTEXITCODE
-          $said | Select-String '^(test |error)' | ForEach-Object { $_.Line }
-          if ($code -ne 0) {
-            $failed = $false
-            foreach ($line in $said) {
-              if ($line -match '^failures:') { $failed = $true }
-              if ($failed) { $line -replace 'Aa1![0-9a-f]*', '<password>' -replace 'rg(alice|bob)\d+-\d+', '<$1>' -replace 'S-1-(5-21|12-1)(-\d+)+', '<account>' }
-            }
-            exit $code
-          }
-          if (-not ($said -match "^test result: ok\. 4 passed")) { throw "not all four tests ran" }
+          $said | python "$env:GITHUB_WORKSPACE/.github/scripts/two_account_results.py" $code
+          exit $LASTEXITCODE
       - name: Launcher tests
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           Set-Location $env:RAGON_EXPORT
-          cargo test --release -p ragon-launcher
+          cargo test --release -p ragon-launcher | Tee-Object -Variable launcher
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # cargo is green for tests that are gone or that a filter misses, so those of #6501 are named.
+          foreach ($name in "code_index::tests::a_session_that_already_configures_the_server_gets_no_second_copy",
+                            "code_index::tests::the_index_is_offered_as_an_mcp_server_for_this_session_only",
+                            "docs_index::tests::the_tools_are_offered_only_with_a_collection_and_the_users_setting_wins",
+                            "node_pairing::tests::no_key_is_authorised_while_this_programs_full_path_is_unknown",
+                            "update::tests::the_advisors_program_is_for_a_dgx_spark_and_not_for_every_linux",
+                            "worktree::tests::discard_is_refused_while_the_folder_is_gone_and_the_git_data_has_a_submodule_commit",
+                            "worktree::tests::discard_keeps_the_draft_in_a_submodule_of_a_checkout_renamed_inside_the_session_folder",
+                            "worktree::tests::discarding_a_session_whose_folder_is_gone_leaves_the_git_data_of_another",
+                            "worktree::tests::the_next_start_keeps_a_session_whose_folder_is_gone_while_its_git_data_has_a_submodule_commit",
+                            "worktree::tests::the_next_start_keeps_the_draft_in_a_submodule_of_a_checkout_renamed_inside_the_session_folder",
+                            "worktree::tests::the_refusal_for_a_session_without_its_folder_names_the_git_data_and_its_steps_free_the_session",
+                            "worktree::tests::the_refusal_names_the_folder_and_the_git_data_of_a_submodule_and_its_steps_free_the_session") {
+            if ($launcher -notcontains "test $name ... ok") { throw "$name did not run" }
+          }
           # `ragon server start|status|stop` and the restarts, the supervisor over its stand-in engine.
           # Their folders are beside the checkout: the build leaves C: of GitHub's runner with less than
           # the 10 GB that a node keeps free when it takes in a model (tracker #2268).
@@ -504,8 +511,16 @@ jobs:
           cargo test --release --manifest-path "$env:RAGON_EXPORT/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Undo moves the user's files: its private store and its junction checks run here (#1076).
-          cargo test --release --manifest-path "$env:RAGON_EXPORT/ragon/desk/Cargo.toml" --lib -- undo snapshot
+          cargo test --release --manifest-path "$env:RAGON_EXPORT/ragon/desk/Cargo.toml" --lib -- undo snapshot | Tee-Object -Variable desk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # cargo is green for tests that are gone or that a filter misses, so those of #6501 are named.
+          foreach ($name in "undo::tests::provenance_requires_a_matching_task_creation_receipt_and_live_identity",
+                            "undo::tests::task_draft_provenance_tracks_files_made_in_task",
+                            "undo::tests::task_provenance_fails_closed_on_evicted_baseline_and_dotdot_traversals",
+                            "undo::tests::trusted_draft_stays_private_until_its_parent_is_reverified",
+                            "undo::windows_tests::others_can_no_longer_write_in_the_desk_folder") {
+            if ($desk -notcontains "test $name ... ok") { throw "$name did not run" }
+          }
 
   # install.ps1, the air gap and the egress audit, from the build the ragon job uploaded, on GitHub's
   # runners: they need an administrator (the sandbox's accounts, the firewall rule, ETW), which the

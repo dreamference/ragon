@@ -389,6 +389,7 @@
 /.github/workflows/package-channels.yml          @dreamference/release
 /.github/workflows/windows-signing.yml           @dreamference/release
 /.github/scripts/windows_desktop_step.py         @dreamference/release
+/.github/scripts/two_account_results.py          @dreamference/release
 /tests/test_windows_signing_workflow.py          @dreamference/release
 /tests/test_package_channels_workflow.py         @dreamference/release
 /scripts/package_windows_engine.ps1             @dreamference/release
@@ -2109,3 +2110,4 @@
 /runs/6358.sh                                     @dreamference/agent
 /runs/5950.sh @dreamference/desktop
 /runs/6501.sh                                      @dreamference/release
+/tests/test_windows_named_results.py               @dreamference/release
