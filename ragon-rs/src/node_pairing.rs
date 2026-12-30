@@ -573,10 +573,25 @@ pub fn ensure_key(key: &Path) -> Option<String> {
     public_text(key).or_else(|| make_key(key, folder))
 }
 
-/// The text of the `.pub` file beside a private key that is there; None for a cut one.
+/// The text of the `.pub` file beside a private key that is there; None unless its key is whole.
 fn public_text(key: &Path) -> Option<String> {
     let text = key.is_file().then(|| std::fs::read_to_string(format!("{}.pub", key.display())).ok()).flatten()?;
-    (text.split_whitespace().count() >= 2).then(|| text.trim().to_string())
+    let mut fields = text.split_whitespace();
+    let (kind, data) = (fields.next()?, fields.next()?);
+    whole_key(kind, data).then(|| text.trim().to_string())
+}
+
+/// Whether `data` holds the whole key of type `kind`: an SSH key is a row of strings, each behind its
+/// length, the type first, so a cut one does not add up.
+fn whole_key(kind: &str, data: &str) -> bool {
+    let Ok(data) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data) else { return false };
+    let (mut rest, mut parts) = (data.as_slice(), Vec::new());
+    while let Some((length, more)) = rest.split_first_chunk::<4>() {
+        let Some((part, more)) = more.split_at_checked(u32::from_be_bytes(*length) as usize) else { return false };
+        parts.push(part);
+        rest = more;
+    }
+    rest.is_empty() && parts.len() >= 2 && parts.first() == Some(&kind.as_bytes())
 }
 
 /// Makes what is missing of the pair in a folder of its own and moves it in whole. The caller holds the lock.
@@ -595,7 +610,11 @@ fn make_key(key: &Path, folder: &Path) -> Option<String> {
         };
         std::fs::write(&made_public, format!("{kind} {data} {KEY_COMMENT}\n")).ok()?;
     } else {
-        let _ = std::fs::remove_file(&public);
+        // An old public file that stays would answer for the new key: then no key is made.
+        match std::fs::remove_file(&public) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return None,
+            _ => {}
+        }
         let ok = ragon_safegit::programs::start("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-C", KEY_COMMENT, "-f"])
             .arg(&made_key)

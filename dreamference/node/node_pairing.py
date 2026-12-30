@@ -292,12 +292,31 @@ class NodePairing:
 
     @staticmethod
     def _public_text(key: Path) -> str | None:
-        """The text of the `.pub` file beside a private key that is there; None for a cut one."""
+        """The text of the `.pub` file beside a private key that is there; None unless its key is whole."""
         try:
             text = Path(f"{key}.pub").read_text(encoding="utf-8").strip() if key.is_file() else ""
         except (FileNotFoundError, UnicodeDecodeError):
             return None
-        return text if len(text.split()) >= MIN_KEY_FIELDS else None
+        return text if NodePairing._whole_key(text.split()) else None
+
+    @staticmethod
+    def _whole_key(fields: list[str]) -> bool:
+        """Whether a public key line names its type and holds the whole key: an SSH key is a row of
+        strings, each behind its length, the type first, so a cut one does not add up.
+        """
+        if len(fields) < MIN_KEY_FIELDS:
+            return False
+        try:
+            data = base64.b64decode(fields[1], validate=True)
+        except ValueError:
+            return False
+        parts: list[bytes] = []
+        at = 0
+        while at + 4 <= len(data):
+            end = at + 4 + int.from_bytes(data[at : at + 4], "big")
+            parts.append(data[at + 4 : end])
+            at = end
+        return at == len(data) and len(parts) >= MIN_KEY_FIELDS and parts[0] == fields[0].encode()
 
     @classmethod
     def _make_key(cls, key: Path) -> str | None:
