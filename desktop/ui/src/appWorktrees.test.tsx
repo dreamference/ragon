@@ -4153,6 +4153,35 @@ describe("worktrees", { timeout: 1_200_000 }, () => {
       });
     }
 
+    it.fails("keeps browser Workspace preferences with the confirmed account (bug #5922)", async () => {
+      inBrowser = true;
+      let user = "first-account";
+      vi.stubGlobal("fetch", async (url: unknown) => (String(url).endsWith("/users/me")
+        ? new Response(JSON.stringify({ username: user, role: "user" })) : new Response("{}", { status: 404 })));
+      const switchTo = async (account: string) => {
+        user = account;
+        localStorage.setItem("ragon.account.token", `token-for-${account}`);
+        await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: "ragon.account.token" })); });
+        await settle();
+      };
+      await switchTo(user);
+      await open(4);
+      await settle();
+      await click(host.querySelector(".avatar-button"));
+      await click([...host.querySelectorAll(".avatar-menu button")].find((item) => item.textContent?.startsWith("Settings")));
+      const followUp = () => host.querySelector<HTMLSelectElement>('select[aria-label="Follow-up behaviour"]')!;
+      expect(followUp().value).toBe("steer");
+      await act(async () => {
+        followUp().value = "queue";
+        followUp().dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(followUp().value).toBe("queue");
+      await switchTo("second-account");
+      const second = followUp().value;
+      await switchTo("first-account");
+      expect([second, followUp().value]).toEqual(["steer", "queue"]);
+    });
+
     it("in the browser a message is not another account's either", async () => {
       inBrowser = true;
       let user = "ann";
