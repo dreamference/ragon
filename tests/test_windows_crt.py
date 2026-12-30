@@ -45,16 +45,27 @@ def test_packaged_clients_reject_unshipped_runtime(tmp_path: Path) -> None:
     (tmp_path / "msvcp140_1.dll").touch()
 
     result = subprocess.run(
-        [sys.executable, str(ROOT / "scripts/check_windows_crt.py"), str(tmp_path),
-         "--client-target", target],
+        [
+            sys.executable,
+            str(ROOT / "scripts/check_windows_crt.py"),
+            str(tmp_path),
+            "--client-target",
+            target,
+        ],
         capture_output=True,
         text=True,
         check=False,
     )
     assert result.returncode == 1
     for program in ("ragon-code", "ragon-fetch", "ragon-search"):
-        assert f"{program}.exe: imports VCRUNTIME140.dll but it is not shipped beside it" in result.stderr
-        assert f"{program}.exe: imports mSvCp140_1.DlL but it is not shipped beside it" in result.stderr
+        assert (
+            f"{program}.exe: imports VCRUNTIME140.dll but it is not shipped beside it"
+            in result.stderr
+        )
+        assert (
+            f"{program}.exe: imports mSvCp140_1.DlL but it is not shipped beside it"
+            in result.stderr
+        )
 
 
 def test_malformed_pe_fails_the_check(tmp_path: Path, capsys) -> None:
@@ -78,14 +89,16 @@ ADVISOR_UNUSED_PROGRAMS = (
 
 
 @pytest.fixture
-def advisor_build(tmp_path, monkeypatch):
+def advisor_build(tmp_path, monkeypatch, request):
     # The release-only installer dependency supplies the console launcher and its license.
     license_file = tmp_path / "licenses" / "LICENSE"
     license_file.parent.mkdir()
     license_file.touch()
     pe = FIXTURE.read_bytes()
     launcher = SimpleNamespace(generate=lambda *_: ("ragon-admin.exe", pe))
-    monkeypatch.setitem(sys.modules, "installer.scripts", SimpleNamespace(Script=lambda *_: launcher))
+    monkeypatch.setitem(
+        sys.modules, "installer.scripts", SimpleNamespace(Script=lambda *_: launcher)
+    )
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     spec = importlib.util.spec_from_file_location(
         "package_windows_advisor", ROOT / "scripts/package_windows_advisor.py"
@@ -94,7 +107,9 @@ def advisor_build(tmp_path, monkeypatch):
     spec.loader.exec_module(advisor)
     distribution = SimpleNamespace(files=[license_file], locate_file=lambda path: path)
     monkeypatch.setattr(
-        advisor, "importlib", SimpleNamespace(metadata=SimpleNamespace(distribution=lambda _: distribution))
+        advisor,
+        "importlib",
+        SimpleNamespace(metadata=SimpleNamespace(distribution=lambda _: distribution)),
     )
 
     python = tmp_path / "python"
@@ -107,15 +122,21 @@ def advisor_build(tmp_path, monkeypatch):
         with tarfile.open(work / assets[0]["name"], "w:gz") as archive:
             archive.add(python, arcname="python")
 
+    missing = getattr(request, "param", None)
+
     def pip_run(command, *, check):
         assert check
         if "--target" in command:
             packages = Path(command[command.index("--target") + 1])
             for relative in ADVISOR_UNUSED_PROGRAMS:
+                if relative == missing:
+                    continue
                 program = packages / relative
                 program.parent.mkdir(parents=True, exist_ok=True)
                 program.write_bytes(pe)
-            (packages / "torch/bin/torch.dll").touch()
+            torch_bin = packages / "torch/bin"
+            torch_bin.mkdir(parents=True, exist_ok=True)
+            (torch_bin / "torch.dll").touch()
         else:
             assert "wheel" in command
             work = Path(command[command.index("-w") + 1])
@@ -141,3 +162,13 @@ def test_packed_advisor_passes_windows_crt_check(tmp_path, advisor_build) -> Non
     packages = out / "advisor-runtime/Lib/site-packages"
     assert all(not (packages / relative).exists() for relative in ADVISOR_UNUSED_PROGRAMS)
     assert (packages / "torch/bin/torch.dll").is_file()
+
+
+@pytest.mark.parametrize("advisor_build", ["torch/bin/protoc.exe"], indirect=True)
+def test_packed_advisor_names_missing_program(tmp_path, advisor_build) -> None:
+    with pytest.raises(SystemExit) as exc:
+        advisor_build(tmp_path / "bin")
+    assert (
+        exc.value.code
+        == "Advisor dependency is missing expected unused program: torch/bin/protoc.exe"
+    )

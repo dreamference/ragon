@@ -13,9 +13,9 @@ import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
+from typing import Final
 
 from installer.scripts import Script
-
 from windows_sidecars import ROOT, fetch
 
 PYTHON = {
@@ -27,6 +27,19 @@ PYTHON = {
 }
 REQUIREMENTS = ROOT / ".github/ci-requirements/windows-advisor.txt"
 PIP = [sys.executable, "-m", "pip"]
+
+# setuptools' script-generation stubs and Torch's protobuf compiler are build tools.
+UNUSED_PROGRAMS: Final = (
+    "setuptools/cli.exe",
+    "setuptools/cli-32.exe",
+    "setuptools/cli-64.exe",
+    "setuptools/cli-arm64.exe",
+    "setuptools/gui.exe",
+    "setuptools/gui-32.exe",
+    "setuptools/gui-64.exe",
+    "setuptools/gui-arm64.exe",
+    "torch/bin/protoc.exe",
+)
 
 
 def build(out: Path) -> None:
@@ -50,6 +63,11 @@ def build(out: Path) -> None:
             ],
             check=True,
         )
+        for name in UNUSED_PROGRAMS:
+            try:
+                (packages / name).unlink()
+            except FileNotFoundError:
+                raise SystemExit(f"Advisor dependency is missing expected unused program: {name}") from None
         subprocess.run([*PIP, "wheel", "--no-deps", "-w", str(work), str(ROOT)], check=True)
         (wheel,) = work.glob("dreamference-*.whl")
         with zipfile.ZipFile(wheel) as product:
