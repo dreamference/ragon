@@ -897,7 +897,6 @@ fn a_node_of_a_primary_takes_no_new_task_and_answers_for_the_ones_it_holds() {
 }
 
 #[test]
-#[ignore = "bug #6485"]
 fn prune_removes_the_task_logs() {
     let (_root, places, base) = node("prune-logs");
     assert_eq!(ask(&places, "night-submit", &encoded(&request(ID, &base, "t"))).0, 0);

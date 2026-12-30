@@ -563,7 +563,7 @@ pub fn prune(places: &Places, now: DateTime<Local>) -> Vec<String> {
         let _ = std::fs::remove_file(tasks.join(format!("{id}.lock")));
         if let Ok(entries) = std::fs::read_dir(places.queue.join("logs")) {
             for entry in entries.flatten() {
-                if entry.file_name().to_string_lossy().starts_with(&format!("{id}.")) {
+                if log_of(&entry.file_name().to_string_lossy(), &id) {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
@@ -572,6 +572,13 @@ pub fn prune(places: &Places, now: DateTime<Local>) -> Vec<String> {
         removed.push(id);
     }
     removed
+}
+
+/// Whether the file `name` in `logs/` is task `id`'s: `<id>.…`, or an attempt's `<id>-a<k>.…`.
+fn log_of(name: &str, id: &str) -> bool {
+    let Some(rest) = name.strip_prefix(id) else { return false };
+    let attempt = rest.strip_prefix("-a").and_then(|rest| rest.split_once('.'));
+    rest.starts_with('.') || attempt.is_some_and(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Whether a run is due: tasks to work, inside the window.
