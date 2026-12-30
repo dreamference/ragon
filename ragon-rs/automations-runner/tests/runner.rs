@@ -1151,7 +1151,13 @@ fn a_removed_automation_is_skipped_without_recreating_its_folder_or_worktree() {
         deadline_override: None,
     };
     let rec = run(&input, &FakeHost { airgapped: false, desk_work: false, no_browser: false }, |_, _, _| {
-        fx.store.remove_to_trash("daily-check", 1_800_000_000_000).unwrap();
+        // Simulate an external move while the app-server starts. Store deletion
+        // refuses an active run.
+        std::fs::rename(
+            fx.store.automation_dir("daily-check"),
+            fx.codex_home.join("removed-automation"),
+        )
+        .unwrap();
         Ok(Client::new(transport))
     });
     assert_eq!(rec.state, RunState::Skipped);
