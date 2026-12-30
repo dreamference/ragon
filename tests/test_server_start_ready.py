@@ -115,7 +115,78 @@ def start(monkeypatch):
     return seen
 
 
+REAL_WARM_UP = VLLMServerManager.warm_up
 NVFP4 = ["server", "start", "--no-diffusion", "--model", "qwen3.8-27b-nvfp4-dflash2"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6056: startup probes omit the endpoint credential")
+@pytest.mark.parametrize("gated", [False, True])
+def test_authenticated_start_reports_ready(start, monkeypatch, capsys, gated):
+    from urllib.error import HTTPError
+
+    from dreamference.node.node_settings import NodeSettings
+    from dreamference.node.service_key import ServiceKey
+    from dreamference.vllm_server.model_gate import ModelGate
+
+    credential = "fixture-node-key" if gated else "fixture-engine-key"
+    expected = f"Bearer {credential}"
+    authenticated = []
+
+    class ModelList:
+        def __init__(self, status_code):
+            self.status_code = status_code
+
+        def json(self):
+            return {"data": [{"id": "served/model"}]}
+
+    class ChatAnswer:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    def get(url, headers=None, **_):
+        assert url == "http://localhost:8000/v1/models"
+        return ModelList(200 if (headers or {}).get("Authorization") == expected else 401)
+
+    def complete(request, **_):
+        assert request.full_url == "http://localhost:8000/v1/chat/completions"
+        if request.get_header("Authorization") != expected:
+            raise HTTPError(request.full_url, 401, "Unauthorized", {}, None)
+        authenticated.append("readiness")
+        return ChatAnswer()
+
+    def post(url, headers=None, **_):
+        if (headers or {}).get("Authorization") != expected:
+            return Response(401, "")
+        authenticated.append(url.rsplit("/", 1)[-1])
+        return Response(200, "Hello")
+
+    def launch(manager, **kwargs):
+        manager._take_public_port(["docker", "run"], kwargs, None, gated)
+        start["monitor"].polls = int(not manager.check_health())
+
+    monkeypatch.setattr(ModelGate, "start", lambda *args: gated)
+    monkeypatch.setattr(ModelGate, "write_served", lambda *args: None)
+    monkeypatch.setattr(ModelGate, "remove", lambda *args: None)
+    monkeypatch.setattr(ModelGate, "stop_web", lambda: None)
+    monkeypatch.setattr(NodeSettings, "auth_enforce", lambda: gated)
+    monkeypatch.setattr(ServiceKey, "read", lambda: credential if gated else None)
+    monkeypatch.setattr(VLLMServerManager, "start_server", launch)
+    monkeypatch.setattr(VLLMServerManager, "warm_up", REAL_WARM_UP)
+    monkeypatch.setattr("requests.get", get)
+    monkeypatch.setattr("requests.post", post)
+    monkeypatch.setattr("urllib.request.urlopen", complete)
+
+    args = NVFP4 if gated else [*NVFP4, "--engine", "sglang", "--no-gate", "--api-key", credential]
+    DreamferenceCLIController.run_cli(args)
+
+    assert start["node"][-1] == "on_server_ready"
+    assert authenticated == ["readiness", "completions", "completions"]
+    assert "Canary Passed" in capsys.readouterr().out
 
 
 def test_a_ready_server_is_advertised_ready_and_never_stopped(start, monkeypatch, capsys):
