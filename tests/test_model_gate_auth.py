@@ -600,7 +600,6 @@ def lists_a_model(self):
     self.wfile.write(body)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6160: the readiness check sends no key")
 def test_readiness_check_succeeds_with_sign_in_required(live, monkeypatch):
     monkeypatch.setattr(Engine, "do_GET", lists_a_model)
     Engine.release.set()
@@ -611,6 +610,9 @@ def test_readiness_check_succeeds_with_sign_in_required(live, monkeypatch):
     assert manager.check_health(timeout=10)
     enforce(live, True)
     assert manager.check_health(timeout=10)
+    # The key is for a gate on this machine that asked for it.
+    assert manager._key_after(200) is None
+    assert VLLMServerManager("http://box.invalid:8000")._key_after(401) is None
 
 
 @pytest.mark.parametrize("mode", [False, True])

@@ -63,6 +63,8 @@ from dreamference.vllm_server.vllm_log_streamer import VLLMLogStreamer
 from dreamference.vllm_server.vllm_server_status import VLLMServerStatus
 
 if TYPE_CHECKING:
+    import urllib.request
+
     from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
 
 _T = TypeVar("_T")
@@ -97,6 +99,7 @@ _NO_SUCH_CONTAINER = "no such container"
 
 # Comparison values named for readability (PLR2004).
 HTTP_OK: Final[int] = 200
+HTTP_UNAUTHORIZED: Final[int] = 401
 HTTP_UNAVAILABLE: Final[int] = 503
 MODEL_ID_KEY: Final[str] = "id"
 # The waits of one status report. A busy engine shows its next progress within
@@ -381,8 +384,7 @@ class VLLMServerManager:
                 if options:
                     answer = requests.post(chat_url, json=payload, timeout=timeout, **options)
                     return answer.status_code == HTTP_OK
-                with urllib.request.urlopen(req, timeout=timeout) as chat_resp:
-                    return chat_resp.status == HTTP_OK
+                return self._answers(req, timeout)
             except OSError as error:
                 # A wait for the connection arrives wrapped, a wait for the answer as itself.
                 reason = getattr(error, "reason", error)
@@ -390,6 +392,37 @@ class VLLMServerManager:
                 return False
         except (OSError, ValueError, http.client.HTTPException):
             return False
+
+    def _answers(self, req: "urllib.request.Request", timeout: float) -> bool:
+        """Whether a request gets HTTP 200, with the node's key once a gate here asks for a sign-in.
+
+        Raises:
+            OSError: The server does not answer in time or refuses the key.
+        """
+        import urllib.error
+        import urllib.request
+
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as answer:
+                return answer.status == HTTP_OK
+        except urllib.error.HTTPError as refusal:
+            refusal.close()
+            key = self._key_after(refusal.code)
+        if key is None:
+            return False
+        # The node's key goes to this machine only: past any proxy, and not on with a redirect.
+        req.add_unredirected_header("Authorization", f"Bearer {key}")
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with direct.open(req, timeout=timeout) as answer:
+            return answer.status == HTTP_OK
+
+    def _key_after(self, status: int) -> str | None:
+        """The node's service key for a gate on this machine that asked for a sign-in, else None."""
+        from dreamference.node.service_key import ServiceKey
+
+        if status != HTTP_UNAUTHORIZED or not ServiceKey.local_endpoint(self.host):
+            return None
+        return ServiceKey.read()
 
     def _engine_metrics(self) -> list[tuple[str, float]]:
         """The engine's counters and gauges by name; empty when it does not say."""
