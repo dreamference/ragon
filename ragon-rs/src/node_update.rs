@@ -266,7 +266,11 @@ pub fn refuse_busy(host: &dyn NodeHost) -> anyhow::Result<()> {
 
 /// `refuse_busy` against the installed node's own `ragon server job list`.
 pub fn refuse_busy_node(install: &NodeInstall) -> anyhow::Result<()> {
-    refuse_busy(&CommandHost { install, wait_s: wait_seconds() })
+    preflight_node(install, &CommandHost { install, wait_s: wait_seconds() })
+}
+
+fn preflight_node(_install: &NodeInstall, host: &dyn NodeHost) -> anyhow::Result<()> {
+    refuse_busy(host)
 }
 
 pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow::Result<Outcome> {
@@ -1053,6 +1057,7 @@ mod tests {
         failing_stop: bool,
         /// Renames that fail, by call number (1-based).
         failing_renames: Vec<usize>,
+        interrupt_after_rename: Option<usize>,
         renames: RefCell<usize>,
         calls: RefCell<Vec<String>>,
         /// The model hooks, run for real against the install's store when `real_models`.
@@ -1204,7 +1209,11 @@ mod tests {
             if self.failing_renames.contains(&self.renames.borrow()) {
                 return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "in use"));
             }
-            std::fs::rename(from, to)
+            std::fs::rename(from, to)?;
+            if self.interrupt_after_rename == Some(*self.renames.borrow()) {
+                std::panic::resume_unwind(Box::new("fixture interrupted the swap"));
+            }
+            Ok(())
         }
         fn models_in(&self) -> anyhow::Result<()> {
             self.model_calls.borrow_mut().push("in");
@@ -1271,6 +1280,7 @@ mod tests {
             failing_starts: failing.to_vec(),
             failing_stop: false,
             failing_renames: Vec::new(),
+            interrupt_after_rename: None,
             renames: RefCell::new(0),
             calls: RefCell::new(Vec::new()),
             real_models: false,
@@ -1287,6 +1297,32 @@ mod tests {
             advisor_next: RefCell::default(),
             told: RefCell::default(),
             page_calls: RefCell::default(),
+        }
+    }
+
+    #[test]
+    #[ignore = "bug #5743: the node preflight does not recover an interrupted swap"]
+    fn retry_recovers_interrupted_swap_before_refuse_busy() {
+        let cases = [("interrupted-first-rename", 1), ("interrupted-publication", 2)];
+        let receipts: Vec<_> = cases.into_iter().map(|(name, cut)| {
+            let install = node(name);
+            let mut updating = host(&install, 0, &[]);
+            updating.interrupt_after_rename = Some(cut);
+            let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| swap(&install, &updating, "v0.9.10")));
+            assert_eq!(interrupted.unwrap_err().downcast_ref::<&str>(), Some(&"fixture interrupted the swap"));
+            assert_eq!(std::fs::read(install.previous().join("bin/ragon.exe")).unwrap(), b"old");
+            let retry = host(&install, 0, &[]);
+            preflight_node(&install, &retry).unwrap();
+            let version = std::fs::read(install.ragon()).ok();
+            let calls = retry.calls.into_inner();
+            std::fs::remove_dir_all(install.root.parent().unwrap()).unwrap();
+            (cut, version, calls)
+        }).collect();
+
+        for (cut, version, calls) in receipts {
+            assert_eq!(version.as_deref(), Some(&b"old"[..]), "last healthy tree restored after rename {cut}");
+            assert_eq!(calls.last().map(String::as_str), Some("jobs"));
+            assert!(calls.contains(&"start old".to_string()));
         }
     }
 
