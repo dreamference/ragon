@@ -38,5 +38,5 @@ if ! HOME="$fixture/home" PYTHONPATH="$RUN_REPO" python3 runs/5708.py > "$RUN_EV
     tail -n 20 "$RUN_EVIDENCE/5708.log"
     exit 1
 fi
-grep -E '^(public|relay):' "$RUN_EVIDENCE/5708.log"
+grep -E '^(public|relay) at' "$RUN_EVIDENCE/5708.log"
 finish_run

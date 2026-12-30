@@ -23,7 +23,9 @@ NAMES = {
     "public": ("box.example.test", "ragon-node"),
     "relay": ("relay.example.test", "ragon-relay"),
 }
-DAYS = 20  # inside PUBLIC_RENEW_DAYS: every run renews, with or without ARI
+# What is left on each certificate the stand-in signs. Its renewal window is always open, so lego
+# renews at both: above PUBLIC_RENEW_DAYS by the CA's information alone, below it either way.
+LIFETIMES = (45, 20)
 REFUSAL = (
     "Could not validate ARI replaces field: requester account did not request the certificate "
     "being replaced by this order"
@@ -41,6 +43,7 @@ def unpad(text):
 class Authority:
     def __init__(self, folder):
         self.folder, self.accounts, self.orders = folder, {}, []
+        self.days = LIFETIMES[0]
         self.issued = {}  # serial's ARI half → the account that got it
         self.seen = []  # (account, carried `replaces`, accepted)
         openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=stand-in CA",
@@ -56,7 +59,7 @@ class Authority:
         extensions.write_text(f"subjectAltName=DNS:{name}\nauthorityKeyIdentifier=keyid\n")
         serial = len(self.issued) + 1
         openssl("x509", "-req", "-inform", "DER", "-in", str(request), "-CA", str(self.folder / "ca.crt"),
-                "-CAkey", str(self.folder / "ca.key"), "-set_serial", str(serial), "-days", str(DAYS),
+                "-CAkey", str(self.folder / "ca.key"), "-set_serial", str(serial), "-days", str(self.days),
                 "-extfile", str(extensions), "-out", str(leaf))  # fmt: skip
         self.issued[base64.urlsafe_b64encode(bytes([serial])).decode().rstrip("=")] = account
         return leaf.read_bytes() + (self.folder / "ca.crt").read_bytes()
@@ -184,8 +187,10 @@ def main():
         # lego names an account's folder host_port; Let's Encrypt's URL has no port, this one has.
         RemotePublicCertificate.account_url = classmethod(account_url)
         try:
-            for case, (name, account) in NAMES.items():
-                run_case(authority, case, name, account)
+            for days in LIFETIMES:
+                authority.days = days
+                for case, (name, account) in NAMES.items():
+                    run_case(authority, f"{case} at {days} days", f"d{days}.{name}", account)
         finally:
             server.shutdown()
 
