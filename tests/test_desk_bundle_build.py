@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -55,18 +56,36 @@ def _tar_gz(members: dict[str, bytes], links: dict[str, str] | None = None) -> b
     return buffer.getvalue()
 
 
-def _wheel(name: str) -> bytes:
+def _wheel(name: str, extra: dict[str, bytes] | None = None) -> bytes:
     buffer = io.BytesIO()
     module = name.replace("-", "_")
     with zipfile.ZipFile(buffer, "w") as bundle:
         bundle.writestr(f"{module}/__init__.py", f"NAME = {name!r}\n")
         bundle.writestr(f"{module}-1.0.dist-info/METADATA", f"Name: {name}\nVersion: 1.0\n")
+        for member, data in (extra or {}).items():
+            bundle.writestr(member, data)
     return buffer.getvalue()
 
 
 def _mk(path: Path) -> Path:
     path.mkdir()
     return path
+
+
+def _macho(major: int, minor: int = 0, *, legacy: bool = False) -> bytes:
+    version = (major << 16) | (minor << 8)
+    command = (
+        struct.pack("<IIII", 0x24, 16, version, 0)
+        if legacy
+        else struct.pack("<IIIIII", 0x32, 24, 1, version, 0, 0)
+    )
+    return struct.pack("<8I", 0xFEEDFACF, 0x01000007, 3, 6, 1, len(command), 0, 0) + command
+
+
+def _universal(first: bytes, second: bytes) -> bytes:
+    header = struct.pack(">7I", 0xCAFEBABE, 2, 0x01000007, 3, 48, len(first), 0)
+    header += struct.pack(">5I", 0x0100000C, 0, 48 + len(first), len(second), 0)
+    return header + first + second
 
 
 def make_fixtures(tmp: Path, target: str) -> tuple[Path, Path]:
@@ -88,7 +107,8 @@ def make_fixtures(tmp: Path, target: str) -> tuple[Path, Path]:
         python["python/bin/pip3"] = b"pip3"
     cpython = _tar_gz(python)
     node_files = {"node-v24/LICENSE": b"Node licence text"}
-    node_files["node-v24/node.exe" if windows else "node-v24/bin/node"] = b"node"
+    node_binary = _macho(12) if target.endswith("-apple-darwin") else b"node"
+    node_files["node-v24/node.exe" if windows else "node-v24/bin/node"] = node_binary
     if windows:
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as bundle:
@@ -134,6 +154,104 @@ def _stage(tmp: Path, target: str) -> Path:
     pins, offline = make_fixtures(tmp, target)
     source = B.Source(offline, tmp / "cache")
     return B.stage_bundle(target, pins, source, tmp / "stage", "unused-cc")
+
+
+def test_darwin_wheel_platforms_do_not_exceed_macos_12_floor() -> None:
+    """Reject wheel tags whose minimum system exceeds the Mac client floor."""
+    for target in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
+        platforms = B.WHEEL_PLATFORMS[target]
+        assert platforms, target
+        for platform in platforms:
+            _, major, minor, _ = platform.split("_", 3)
+            assert (int(major), int(minor)) <= (12, 0), (target, platform)
+
+
+def test_macos_floor_reads_every_slice_even_without_a_binary_suffix(tmp_path: Path) -> None:
+    """Check thin and universal Mach-O load commands under arbitrary file names."""
+    (tmp_path / "node").write_bytes(_macho(12))
+    extension = tmp_path / "extension"
+    extension.write_bytes(_universal(_macho(10, 15, legacy=True), _macho(12)))
+    assert B.verify_macos_floor(tmp_path) == 2
+
+    extension.write_bytes(_universal(_macho(10, 15, legacy=True), _macho(12, 1)))
+    with pytest.raises(B.GateError, match=r"extension: Mach-O requires macOS 12\.1\.0"):
+        B.verify_macos_floor(tmp_path)
+
+    extension.write_bytes(_macho(12)[:40])
+    with pytest.raises(B.GateError, match=r"extension: truncated Mach-O load commands"):
+        B.verify_macos_floor(tmp_path)
+
+
+def test_mac_build_refuses_a_native_npm_module_above_the_floor(tmp_path: Path) -> None:
+    """Refuse the bundle before publishing even when wheel platform tags are allowed."""
+    target = "aarch64-apple-darwin"
+    pins, offline = make_fixtures(tmp_path, target)
+    addon = offline / "node_modules" / "jszip" / "addon.node"
+    addon.write_bytes(_macho(13))
+    out = tmp_path / "out"
+    with pytest.raises(B.GateError, match=r"addon\.node: Mach-O requires macOS 13\.0\.0"):
+        B.build(target, out, pins, offline, "unused-cc", None)
+    assert not list(out.iterdir())
+
+
+def test_macos_floor_refuses_x86_64_wheel_and_invalid_load_commands(tmp_path: Path) -> None:
+    """Reject out-of-floor wheel slices on x86_64 Mac and slices without a macOS version."""
+    no_version = tmp_path / "bare"
+    no_version.write_bytes(struct.pack("<8I", 0xFEEDFACF, 0x01000007, 3, 6, 0, 0, 0, 0))
+    with pytest.raises(B.GateError, match="bare: Mach-O slice has no macOS deployment target"):
+        B.verify_macos_floor(tmp_path)
+
+    ios_command = struct.pack("<IIIIII", 0x32, 24, 2, 12 << 16, 0, 0)
+    ios_header = struct.pack("<8I", 0xFEEDFACF, 0x01000007, 3, 6, 1, len(ios_command), 0, 0)
+    no_version.write_bytes(ios_header + ios_command)
+    with pytest.raises(B.GateError, match="bare: Mach-O platform 2 is not macOS"):
+        B.verify_macos_floor(tmp_path)
+
+    target = "x86_64-apple-darwin"
+    work = _mk(tmp_path / "x86")
+    pins, offline = make_fixtures(work, target)
+    old_digest = _sha(_wheel("python-docx"))
+    bad_wheel = _wheel("python-docx", {"docx/_ext.cpython-312-darwin.so": _macho(13)})
+    bad_digest = _sha(bad_wheel)
+    (offline / bad_digest).write_bytes(bad_wheel)
+    req_file = pins / f"python-{target}.txt"
+    req_text = req_file.read_text(encoding="utf-8").replace(old_digest, bad_digest, 1)
+    req_file.write_text(req_text, encoding="utf-8")
+    out = work / "out"
+    pattern = r"_ext\.cpython-312-darwin\.so: Mach-O requires macOS 13\.0\.0"
+    with pytest.raises(B.GateError, match=pattern):
+        B.build(target, out, pins, offline, "unused-cc", None)
+    assert not list(out.iterdir())
+
+
+def test_run_5279_script_keeps_the_mac_run_contract() -> None:
+    """Require valid coord-run header fields, declared tools and syntax for runs/5279.sh."""
+    script = ROOT / "runs" / "5279.sh"
+    text = script.read_text(encoding="utf-8")
+    header: dict[str, str] = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not stripped.startswith("#"):
+            break
+        for key, sep, value in (part.partition("=") for part in stripped.lstrip("#").split()):
+            if sep:
+                header[key] = value
+    allowed_platforms = {"spark", "mac", "windows", "linux", "android"}
+    assert set(header["platform"].split(",")) <= allowed_platforms, header
+    assert header["platform"] == "mac"
+    assert header["needs"] == "none"
+    assert header["scope"] == "platform-specific"
+    assert header["kit"] == "none"
+    assert 1 <= int(header["est_minutes"]) <= 240
+    assert {"python3.11", "zstd"} <= set(header.get("tools", "").split(","))
+    assert "RUN_PYTHON" in text
+    assert "RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none" in text
+    codeowners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text(encoding="utf-8")
+    assert "/runs/5279.sh" in codeowners
+    if sys.platform != "win32" and shutil.which("bash"):
+        subprocess.run(["bash", "-n", str(script)], check=True)
 
 
 @pytest.mark.parametrize("target", TARGETS)

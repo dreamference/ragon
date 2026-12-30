@@ -4,7 +4,11 @@
 release build can use `pip download --require-hashes --only-binary=:all:`
 with the file for its target, then install from the downloaded wheelhouse
 with `--no-index --require-hashes`. The chosen wheels use glibc 2.28 as the
-Linux compatibility baseline and macOS 14 for the macOS targets.
+Linux compatibility baseline and macOS 12.0 for the macOS targets. The bundle build checks the deployment
+target of every Mach-O slice, including Node and native npm modules.
+Mac pins use pypdfium2 5.11.0 because later wheels through 5.15.2 require
+macOS 13 or later. pdfplumber 0.11.10 is the nearest compatible
+version because 0.11.11 requires pypdfium2 5.15.2 or newer.
 The Windows preview includes only x86-64. The Windows arm64 release target
 is outside the desk asset matrix.
 Use the same requirements files to get the distribution names for the
@@ -20,20 +24,20 @@ distribution licenses from wheel metadata or license files.
 wheel contents by SHA-256. A `pending` or unknown status fails the pin
 test, so the release stays fail-closed.
 
-The Linux and Windows NumPy wheels bundle the GCC runtime in OpenBLAS
-(`GPL-3.0-or-later WITH GCC-exception-3.1`). The selected macOS NumPy
-wheels use Accelerate. The ReportLab wheel on all five targets includes
+The selected NumPy wheels bundle the GCC runtime in OpenBLAS
+(`GPL-3.0-or-later WITH GCC-exception-3.1`). The ReportLab wheel on all five targets includes
 seven DarkGarden font files under GPL-2.0-or-later with a
 document-embedding exception. The owner ruled on 2026-12-07 that these
-four wheels are approved exceptions to the no-copyleft rule, recorded as
+components are approved exceptions to the no-copyleft rule, recorded as
 `approved_exception` and listed with their licences and excepted parts in
 `THIRD_PARTY_NOTICES.md`, which the desk archive ships. The rule stands for
 everything else, and only NumPy and ReportLab may carry that status.
 [NumPy wheel artifacts](https://pypi.org/project/numpy/2.5.5/#files),
 [ReportLab wheel artifact](https://pypi.org/project/reportlab/5.1.2/#files).
 
-`node.json` pins the five runtime archives from the 24.x LTS release and
-records the publisher's SHA-256 manifest. Use `npm ci --ignore-scripts`
+`node.json` pins Node 24.x LTS on Linux and Windows. The macOS archives
+use Node 22.x LTS, whose official binaries target macOS 11.0. The file
+records the publisher's SHA-256 manifests. Use `npm ci --ignore-scripts`
 with `package.json` and `package-lock.json` in the same directory.
 Keep optional dependencies enabled so the matching native `@skia-canvas`
 package is installed from its integrity-checked registry tarball. Use the

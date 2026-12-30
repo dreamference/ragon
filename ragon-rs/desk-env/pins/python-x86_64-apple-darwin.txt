@@ -10,18 +10,18 @@ fonttools==4.69.1 --hash=sha256:ddd3fe4dbcfad028944eabf123fa848780180bd5c52381a7
 kiwisolver==1.5.1 --hash=sha256:0ebdef3eae5336568147c39a55be6a2036ffde53faa9ca2d978989ae7c2da12c # license: BSD-3-Clause
 lxml==6.2.0 --hash=sha256:a7233ef2058c949b9e8f0ce6faceb10909bd5733d30b0ee99d2bf73a32624c76 # license: BSD-3-Clause
 matplotlib==3.11.2 --hash=sha256:ef752769cd962f39ea0b6ffc82d1ea43a0012c5a6157c7a075212fa509cfcff2 # license: LicenseRef-Matplotlib
-numpy==2.5.5 --hash=sha256:f5e8603f0892d1b848e12124863b5b29af72383ee9b25ddc6fe4967d4c1ee6ef # license: BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0
+numpy==2.5.5 --hash=sha256:7da9a248f149cfbb220c6da964a59c8d051d516704f7758acfb81eb382a05d97 # license: BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0
 openpyxl==3.1.5 --hash=sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2 # license: MIT
 packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2 # license: Apache-2.0 OR BSD-2-Clause
 pandas==3.1.1 --hash=sha256:4ac114c27f10b8783a9c3bbf1b08a08494e1fafb17c2a0c8db54e06180874c01 # license: BSD-3-Clause
 pdf2image==1.17.1 --hash=sha256:d6afb16cf8558f494ec92142ab6ca03dff4f646faca5d7951af3412aa5c731f8 # license: MIT
 pdfminer-six==20260107 --hash=sha256:366585ba97e80dffa8f00cebe303d2f381884d8637af4ce422f1df3ef38111a9 # license: MIT
-pdfplumber==0.11.11 --hash=sha256:81fd7c493ac69a0645a68da49320e4e2cace05d99824439accc7b5b3d955f3bc # license: MIT
+pdfplumber==0.11.10 --hash=sha256:7741ea81bf165b474b153e6789d10d18e06b6ddcf3ec84289c3ef2fed6802580 # license: MIT
 pillow==13.0.0 --hash=sha256:67c8d44ad89fa7eb88de5d6ef6199b1e03dd24974f85a67639fc8badb801fe79 # license: MIT-CMU
 pycparser==3.12 --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e # license: BSD-3-Clause
 pyparsing==3.3.3 --hash=sha256:ece8c00a69cf01b45d0b1dedabb469c90d8caf996d4fda40f147627a122849a4 # license: MIT
 pypdf==7.2.0 --hash=sha256:5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1 # license: BSD-3-Clause
-pypdfium2==5.15.2 --hash=sha256:7f296a298074d76fb7c3d1ecb80d7097a96778bf0ad9c5c48a0170e56e2c6821 # license: BSD-3-Clause AND Apache-2.0
+pypdfium2==5.11.0 --hash=sha256:badb4f4df98e25fb1b58301911c98fa18da60de98b0223a6ffa91717be068b96 # license: BSD-3-Clause AND Apache-2.0
 python-dateutil==4.0.0 --hash=sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c # license: BSD-3-Clause
 python-docx==1.2.0 --hash=sha256:3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7 # license: MIT
 python-pptx==1.0.2 --hash=sha256:160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba # license: MIT

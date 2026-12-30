@@ -6,6 +6,13 @@
     "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
     "release_status": "approved_exception"
   },
+  "7da9a248f149cfbb220c6da964a59c8d051d516704f7758acfb81eb382a05d97": {
+    "bundled_component": "GCC runtime library (libgfortran, libquadmath, libgcc) linked into bundled OpenBLAS",
+    "distribution": "numpy",
+    "exception_notice": "ragon-rs/desk-env/pins/THIRD_PARTY_NOTICES.md",
+    "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+    "release_status": "approved_exception"
+  },
   "8ec602de18aff4db94f3b5846f877e66edbcb42969c4100b2ae5dd69a7f3e84e": {
     "bundled_component": "DarkGarden Type 1 fonts (seven files: binaries, AFM metrics and source)",
     "distribution": "reportlab",
@@ -27,16 +34,11 @@
     "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
     "release_status": "approved_exception"
   },
-  "a3856a97e48ed8371c680fb04120b99fbcc29f2076ebe6dc3deb34f77947c5ca": {
-    "bundled_component": null,
+  "b96e9ee49ccbdb5676359f852a4497f7a9c5df6c377d8877f5330d6fd3ff42e4": {
+    "bundled_component": "GCC runtime library (libgfortran, libquadmath, libgcc) linked into bundled OpenBLAS",
     "distribution": "numpy",
-    "license": null,
-    "release_status": "clear"
-  },
-  "f5e8603f0892d1b848e12124863b5b29af72383ee9b25ddc6fe4967d4c1ee6ef": {
-    "bundled_component": null,
-    "distribution": "numpy",
-    "license": null,
-    "release_status": "clear"
+    "exception_notice": "ragon-rs/desk-env/pins/THIRD_PARTY_NOTICES.md",
+    "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+    "release_status": "approved_exception"
   }
 }

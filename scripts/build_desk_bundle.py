@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -30,7 +31,7 @@ import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Final
+from typing import BinaryIO, Final
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[1]
 DESK_ENV: Final[Path] = REPO_ROOT / "ragon-rs" / "desk-env"
@@ -78,13 +79,14 @@ REQUIREMENT: Final[re.Pattern[str]] = re.compile(
     r" --hash=sha256:(?P<digest>[a-f0-9]{64}) # license: (?P<license>\S.+)"
 )
 SHA256: Final[re.Pattern[str]] = re.compile(r"[a-f0-9]{64}")
+MACOS_FLOOR: Final[tuple[int, int, int]] = (12, 0, 0)
 WHEEL_PLATFORMS: Final[dict[str, tuple[str, ...]]] = {
-    "aarch64-apple-darwin": tuple(f"macosx_{m}_0_arm64" for m in range(11, 28)),
+    "aarch64-apple-darwin": tuple(f"macosx_{m}_0_arm64" for m in range(11, MACOS_FLOOR[0] + 1)),
     "x86_64-apple-darwin": (
         "macosx_10_9_x86_64",
         "macosx_10_13_x86_64",
         "macosx_10_15_x86_64",
-        *(f"macosx_{m}_0_x86_64" for m in range(11, 28)),
+        *(f"macosx_{m}_0_x86_64" for m in range(11, MACOS_FLOOR[0] + 1)),
     ),
     "aarch64-unknown-linux-gnu": (
         "manylinux2014_aarch64",
@@ -534,6 +536,125 @@ def verify_layout(root: Path, target: str) -> None:
             raise GateError(f"bin/{command} is missing")
 
 
+# Mach-O uses either byte order and may contain several architecture slices.
+# Read headers directly because the release cross-builds macOS archives on Linux.
+MACHO_MAGIC: Final[dict[bytes, tuple[str, int]]] = {
+    b"\xce\xfa\xed\xfe": ("<", 28),
+    b"\xcf\xfa\xed\xfe": ("<", 32),
+    b"\xfe\xed\xfa\xce": (">", 28),
+    b"\xfe\xed\xfa\xcf": (">", 32),
+}
+FAT_MAGIC: Final[dict[bytes, str]] = {
+    b"\xca\xfe\xba\xbe": ">IIIII",
+    b"\xca\xfe\xba\xbf": ">IIQQII",
+    b"\xbe\xba\xfe\xca": "<IIIII",
+    b"\xbf\xba\xfe\xca": "<IIQQII",
+}
+MACHO_MAGIC_SIZE: Final[int] = 4
+LOAD_COMMAND_HEADER_SIZE: Final[int] = 8
+BUILD_VERSION_SIZE: Final[int] = 24
+VERSION_MIN_SIZE: Final[int] = 16
+LC_BUILD_VERSION: Final[int] = 0x32
+LC_VERSION_MIN_MACOSX: Final[int] = 0x24
+PLATFORM_MACOS: Final[int] = 1
+
+
+def _macho_slices(handle: BinaryIO, size: int) -> list[tuple[int, int]]:
+    """Locate thin or universal Mach-O slices, or return no slices for ordinary files."""
+    magic = handle.read(MACHO_MAGIC_SIZE)
+    if magic in MACHO_MAGIC:
+        return [(0, size)]
+    if magic not in FAT_MAGIC:
+        return []
+    record = struct.Struct(FAT_MAGIC[magic])
+    (count,) = struct.unpack(f"{record.format[0]}I", handle.read(4))
+    table_end = 8 + count * record.size
+    if not count or table_end > size:
+        raise GateError("invalid universal Mach-O architecture table")
+    slices = []
+    for _ in range(count):
+        _, _, offset, length, *_ = record.unpack(handle.read(record.size))
+        if offset < table_end or length < MACHO_MAGIC_SIZE or offset + length > size:
+            raise GateError("invalid universal Mach-O slice range")
+        slices.append((offset, length))
+    return slices
+
+
+def _command_minos(handle: BinaryIO, endian: str, command: int, length: int) -> int | None:
+    """Read the deployment target from a macOS version load command."""
+    if command == LC_BUILD_VERSION:
+        if length < BUILD_VERSION_SIZE:
+            raise GateError("truncated LC_BUILD_VERSION")
+        platform, version = struct.unpack(f"{endian}II", handle.read(8))
+        if platform != PLATFORM_MACOS:
+            raise GateError(f"Mach-O platform {platform} is not macOS")
+        return version
+    if command == LC_VERSION_MIN_MACOSX:
+        if length < VERSION_MIN_SIZE:
+            raise GateError("truncated LC_VERSION_MIN_MACOSX")
+        (version,) = struct.unpack(f"{endian}I", handle.read(4))
+        return version
+    return None
+
+
+def _macho_minos(handle: BinaryIO, offset: int, size: int) -> int:
+    """Return one slice's encoded macOS deployment target."""
+    handle.seek(offset)
+    magic = handle.read(MACHO_MAGIC_SIZE)
+    if magic not in MACHO_MAGIC:
+        raise GateError("invalid Mach-O slice magic")
+    endian, header_size = MACHO_MAGIC[magic]
+    if size < header_size:
+        raise GateError("truncated Mach-O header")
+    _, _, _, count, command_bytes = struct.unpack(f"{endian}5I", handle.read(20))
+    position = offset + header_size
+    end = position + command_bytes
+    if end > offset + size:
+        raise GateError("truncated Mach-O load commands")
+    versions = []
+    for _ in range(count):
+        handle.seek(position)
+        command, length = struct.unpack(f"{endian}II", handle.read(LOAD_COMMAND_HEADER_SIZE))
+        if length < LOAD_COMMAND_HEADER_SIZE or position + length > end:
+            raise GateError("invalid Mach-O load command size")
+        version = _command_minos(handle, endian, command, length)
+        if version is not None:
+            versions.append(version)
+        position += length
+    if not versions or not all(versions):
+        raise GateError("Mach-O slice has no macOS deployment target")
+    return max(versions)
+
+
+def _check_macho_file(path: Path) -> bool:
+    """Check all slices in a file and report whether it is Mach-O."""
+    with path.open("rb") as handle:
+        slices = _macho_slices(handle, path.stat().st_size)
+        for offset, size in slices:
+            encoded = _macho_minos(handle, offset, size)
+            version = (encoded >> 16, (encoded >> 8) & 0xFF, encoded & 0xFF)
+            if version > MACOS_FLOOR:
+                actual = ".".join(map(str, version))
+                floor = ".".join(map(str, MACOS_FLOOR))
+                raise GateError(f"Mach-O requires macOS {actual}; bundle floor is {floor}")
+    return bool(slices)
+
+
+def verify_macos_floor(root: Path) -> int:
+    """Check every Mach-O slice in the bundle and return the number of Mach-O files."""
+    found = 0
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            found += _check_macho_file(path)
+        except (GateError, struct.error) as error:
+            raise GateError(f"{path.relative_to(root)}: {error}") from error
+    if not found:
+        raise GateError("no Mach-O files found in Mac desk bundle")
+    return found
+
+
 def stage_bundle(target: str, pins: Path, source: Source, work: Path, compiler: str) -> Path:
     """Assemble the bundle tree of ``target`` under ``work`` and return its root."""
     wheels = check_gate(pins, target)
@@ -555,6 +676,8 @@ def stage_bundle(target: str, pins: Path, source: Source, work: Path, compiler: 
     notices = (pins / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
     (root / "THIRD_PARTY_NOTICES.md").write_text(notices + license_texts(root), encoding="utf-8")
     verify_layout(root, target)
+    if target.endswith("-apple-darwin"):
+        verify_macos_floor(root)
     return root
 
 
