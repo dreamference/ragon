@@ -413,6 +413,32 @@ def test_non_text_assistant_prefill_returns_invalid_request(gate):
         "invalid_request_error",
     )
     assert len(gate.engine.generated) == before
+@pytest.mark.parametrize("content", ["", []])
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5899: empty prefill is dropped")
+def test_empty_final_assistant_prefill_reaches_the_engine(gate, content):
+    gate.engine.server.owner = "sglang"
+    turns = [*ASK["messages"], {"role": "assistant", "content": content}]
+    asked, compat = gate.sent(messages=turns)
+    assert asked["messages"][-1] == {"role": "assistant", "content": ""}
+    assert asked["continue_final_message"] is True
+    assert compat == "mapped=prefill"
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5899: thinking-only turn is dropped")
+def test_verified_thinking_only_assistant_turn_reaches_the_engine(gate):
+    gate.engine.queue(completion({"reasoning_content": "The earlier plan"}))
+    status, _, answer = gate.ask()
+    assert status == 200 and answer["content"][0]["type"] == "thinking"
+    turns = [
+        *ASK["messages"],
+        {"role": "assistant", "content": [answer["content"][0]]},
+        {"role": "user", "content": "Go on"},
+    ]
+    asked, compat = gate.sent(messages=turns)
+    assert asked["messages"][1:-1] == [
+        {"role": "assistant", "content": "", "reasoning_content": "The earlier plan"}
+    ]
+    assert compat == ""
 
 
 def test_a_started_answer_is_not_called_continued_on_an_older_ragon_serve(gate):
