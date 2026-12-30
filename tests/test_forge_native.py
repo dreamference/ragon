@@ -149,20 +149,7 @@ def test_the_build_plan_checks_the_pin_and_applies_every_patch(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="build.sh is a POSIX bash release-build script")
-@pytest.mark.parametrize(
-    "cut",
-    [
-        pytest.param(
-            2,
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="bug #5601: the checksum stub leaves stdin unread",
-            ),
-        ),
-        9,
-    ],
-)
+@pytest.mark.parametrize("cut", [2, 9])
 def test_the_build_clones_again_when_the_server_cuts_the_connection(tmp_path, cut):
     """Tracker #5333: HTTP/2 CANCEL ended the build. A git that never answers still ends it."""
     bin_dir, work = tmp_path / "bin", tmp_path / "w"
@@ -178,7 +165,7 @@ mkdir "$last"; echo clone >> "{tmp_path}/calls"
 [ "$(wc -l < "{tmp_path}/calls")" -gt {cut} ] || {{ echo "error: RPC failed; CANCEL (err 8)" >&2; exit 128; }}
 """,
         "curl": 'for last; do :; done; : > "$last"',
-        "sha256sum": "exit 0",
+        "sha256sum": "cat >/dev/null",
         "tar": "exit 0",
         "sleep": "exit 0",
     }
