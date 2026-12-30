@@ -40,6 +40,10 @@ def _run_install(
     bin_dir, home, setup = tmp_path / "bin", tmp_path / "home", tmp_path / "setup.txt"
     (home / ".cargo/bin").mkdir(parents=True)
     bin_dir.mkdir()
+    # Sandbox setup is exercised by test_ci_bubblewrap_permission.py.
+    helper = tmp_path / "scripts/ci/userns_profiles.sh"
+    helper.parent.mkdir(parents=True)
+    helper.write_text("exit 0\n")
     stubs = {bin_dir / "curl": "true"}
     # Both take piped text: one that ends unread breaks the pipe, and the step stops there with 141 (tracker #4471).
     stubs |= {bin_dir / name: "cat >/dev/null" for name in ("sudo", "sha256sum")}
@@ -54,6 +58,7 @@ def _run_install(
     )["run"]
     done = subprocess.run(
         ["bash", "-e", "-c", script or run],
+        cwd=tmp_path,
         stdin=subprocess.DEVNULL,
         env={
             "PATH": f"{bin_dir}:/usr/bin:/bin",
