@@ -319,3 +319,23 @@ it("bug #5760: Stop all interrupts an active child without a locally loaded turn
   const interrupts = app.of("work/send").flatMap(({ message }) => message?.method === "turn/interrupt" ? [message.params] : []);
   expect(interrupts).toEqual([{ threadId: child.id, turnId: "child-turn" }]);
 });
+
+it.fails("bug #5762: restores recorded children when a parent chat is reopened", async () => {
+  const child = { ...THREAD, id: "saved-child", parentThreadId: THREAD.id, name: "Saved child", agentNickname: "Saved child" };
+  const sibling = { ...child, id: "another-child", agentNickname: "Another child" };
+  await start({
+    answers: {
+      "thread/list": ({ parentThreadId, sourceKinds, cursor }) => {
+        if (parentThreadId !== THREAD.id || !Array.isArray(sourceKinds) || !sourceKinds.includes("subAgentThreadSpawn")) {
+          return { data: [THREAD], nextCursor: null };
+        }
+        return cursor === "children-2"
+          ? { data: [sibling], nextCursor: null }
+          : { data: [child], nextCursor: "children-2" };
+      },
+    },
+  });
+  const panel = host.querySelector('[aria-label="Subagents"]');
+  expect([...panel?.querySelectorAll(".subagent-name") ?? []].map((row) => row.textContent)).toEqual(["Saved child", "Another child"]);
+  expect(host.querySelector(".thread-row[data-thread-id='saved-child']")).toBeNull();
+});
