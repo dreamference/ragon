@@ -351,6 +351,7 @@ type Browse = (String, Instant, Option<PrimaryPage>);
 #[derive(Default)]
 pub struct Primary {
     home: OnceLock<PathBuf>,
+    node_id: OnceLock<PathBuf>,
     /// Another way than this machine's to find the installed node.
     installed: OnceLock<fn() -> Installed>,
     last: tokio::sync::Mutex<Option<Browse>>,
@@ -370,6 +371,16 @@ impl Primary {
         self.follow(home);
     }
 
+    /// Follow an isolated node whose identity file is independent of the installed node.
+    pub fn follow_with_node_id(&self, home: &Path, node_id: PathBuf) {
+        let _ = self.node_id.set(node_id);
+        self.follow_beside(home, || Ok(None));
+    }
+
+    fn node_id_file(&self, home: &Path) -> Option<PathBuf> {
+        self.node_id.get().cloned().or_else(|| crate::bound_sign_in::node_id_file(home))
+    }
+
     fn node_primary(&self, home: &Path) -> Option<String> {
         node_primary(home, self.installed.get().copied().unwrap_or(installed_now))
     }
@@ -382,7 +393,8 @@ impl Primary {
     /// The primary that answers on this machine's loopback, read now; None for a server that was told
     /// no home.
     pub(crate) fn here(&self, codex_home: &Path) -> Option<crate::bound_sign_in::Here> {
-        crate::bound_sign_in::Here::of(&self.role(), self.home.get()?, codex_home)
+        let home = self.home.get()?;
+        crate::bound_sign_in::Here::of(&self.role(), home, codex_home, self.node_id_file(home).as_deref())
     }
 
     /// The authority this machine answers for ([`crate::bound_sign_in::authority_named`]), read now.
@@ -392,7 +404,7 @@ impl Primary {
 
     /// Whether this machine is a node, also one whose id cannot be read.
     pub(crate) fn is_node(&self) -> bool {
-        let id = self.home.get().and_then(|home| crate::bound_sign_in::node_id_file(home));
+        let id = self.home.get().and_then(|home| self.node_id_file(home));
         self.role() != Role::Single || id.is_some_and(|file| file.symlink_metadata().is_ok())
     }
 

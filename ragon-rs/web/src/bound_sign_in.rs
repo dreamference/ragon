@@ -70,7 +70,7 @@ pub(crate) struct Here {
 
 impl Here {
     /// None for a computer that is no node, and for one that waits for its primary.
-    pub(crate) fn of(role: &Role, home: &Path, codex_home: &Path) -> Option<Here> {
+    pub(crate) fn of(role: &Role, home: &Path, codex_home: &Path, node_id: Option<&Path>) -> Option<Here> {
         let cluster = home.join(CLUSTER_AUTHORITY);
         match role {
             Role::Unpaired => None,
@@ -80,7 +80,7 @@ impl Here {
                 Some(Here { id: id.clone(), authorities, gate: None }).filter(|here| !here.id.is_empty())
             }
             Role::Single | Role::Primary => {
-                let id = std::fs::read_to_string(node_id_file(home)?).ok()?.trim().to_string();
+                let id = std::fs::read_to_string(node_id?).ok()?.trim().to_string();
                 let machine = home.join(crate::tls::TLS_DIR).join("ca.pem");
                 (!id.is_empty()).then(|| Here { id, authorities: vec![machine.clone(), cluster], gate: Some(machine) })
             }

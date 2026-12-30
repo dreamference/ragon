@@ -27,7 +27,7 @@ pub fn machine(dir: &Path) {
 /// Tells `server` that it runs on the machine at `dir`.
 pub fn runs_on(server: &Server, dir: &Path) {
     machine(dir);
-    server.primary.follow(dir);
+    server.primary.follow_with_node_id(dir, dir.join(".config/dreamference/node-id"));
 }
 
 /// What the gate of the machine at `dir` accepts connections with.
