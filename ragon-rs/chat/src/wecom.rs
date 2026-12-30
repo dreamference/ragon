@@ -1096,6 +1096,10 @@ impl Renderer {
                 }
                 let request = Callback::new(&chat, request, self.accounts, &self.shared);
                 if let Some(route) = self.requests.get_mut(&chat) {
+                    // The revoked turn is over, so a member who is allowed again may be asked things.
+                    if route.access == TurnAccess::RevokedEnded && request.allowed(&self.dir, WecomConfig::load(&self.dir).as_ref()) {
+                        route.access = TurnAccess::Open;
+                    }
                     route.latest = Some(request);
                 } else if self.requests.len() < MAX_CHATS {
                     self.requests.insert(chat, Route { latest: Some(request), access: TurnAccess::Open });
@@ -1249,7 +1253,6 @@ mod tests {
 
     /// `/night add` asks for approval without starting a model turn.
     #[tokio::test]
-    #[ignore = "bug #6049: after access is given back, approvals are declined until a model turn runs"]
     async fn a_new_callback_after_a_revocation_can_show_an_approval() {
         let chat = chat_key("member");
         let dir = tempfile::tempdir().unwrap();
