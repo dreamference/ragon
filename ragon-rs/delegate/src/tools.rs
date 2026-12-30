@@ -594,6 +594,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6113: cargo reports success when the filter selects no tests"]
+    fn cargo_run_test_with_zero_tests_run_is_not_passed() {
+        let dir = scratch_worktree("rt-cargo-empty");
+        let empty = "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out\n";
+        let ran = "running 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out\n";
+        let s = Script::new(vec![
+            ("-- true", 0, String::new()),
+            ("missing_filter", 0, format!("{empty}{empty}")),
+            ("matching_filter", 0, format!("{empty}{ran}{empty}")),
+        ]);
+
+        let result = run_test(&req(&dir, "cargo", "missing_filter"), &s, "ragon").unwrap();
+        assert!(!result.passed, "an unmatched Cargo filter is not a passing test");
+        assert_eq!(result.exit_code, Some(0));
+        assert_eq!(result.summary, "cargo ran zero tests");
+        assert!(run_test(&req(&dir, "cargo", "matching_filter"), &s, "ragon").unwrap().passed);
+    }
+
+    #[test]
     fn run_test_refuses_when_the_sandbox_does_not_start_and_never_runs_on_the_host() {
         let dir = scratch_worktree("rt-nosbx");
         let s = Script::new(vec![
