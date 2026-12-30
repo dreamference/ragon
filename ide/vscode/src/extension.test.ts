@@ -3228,6 +3228,31 @@ describe("IE-5: [features] ide_version_check gates work/start", () => {
     expect(harness.children).toHaveLength(1);
   });
 
+  // bug #5905
+  test.fails("server_exit_reconnects_through_compatibility_check", async () => {
+    const harness = gated(ON, async () => ({ level: "ok", message: null }));
+    activate(context, { ...harness.options, restart: { max: 2, delayMs: 1 } });
+    const view = openSidebarView();
+    const { bridge, events } = connectPreload(view.webview);
+    const start = () => bridge.sendMessageFromView({ type: "work/start" });
+    await expect(start()).resolves.toMatchObject({ started: true });
+
+    harness.children[0]!.exit(1);
+    await vi.waitFor(() => expect(events).toContainEqual({ channel: "work://restart", payload: null }));
+    expect(harness.children).toHaveLength(1);
+    await expect(start()).resolves.toMatchObject({ started: true });
+    expect(harness.compatibility).toHaveBeenCalledTimes(2);
+    expect(harness.children).toHaveLength(2);
+
+    harness.compatibility.mockResolvedValueOnce({ level: "refuse", message: "Update ragon." });
+    events.length = 0;
+    harness.children[1]!.exit(1);
+    await vi.waitFor(() => expect(events).toContainEqual({ channel: "work://restart", payload: null }));
+    await expect(start()).rejects.toThrow("Update ragon.");
+    expect(harness.compatibility).toHaveBeenCalledTimes(3);
+    expect(harness.children).toHaveLength(2);
+  });
+
   test("on: a second start joins the probe in flight, and a stop cancels both", async () => {
     let answer!: (result: { level: "ok"; message: null }) => void;
     const harness = gated(ON, () => new Promise((resolve) => { answer = resolve; }));
