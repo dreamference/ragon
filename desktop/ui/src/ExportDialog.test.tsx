@@ -98,14 +98,14 @@ describe("ExportDialog", () => {
     expect(request.mock.calls[1][1]).toMatchObject({ cursor: "c1" });
   });
 
-  it("reports a load failure through notice and enables Save with an empty chat", async () => {
+  it("reports a load failure through notice and leaves Save disabled", async () => {
     const failure = new Error("boom");
     await mount(async () => { throw failure; });
     expect(notice).toHaveBeenCalledWith(failure);
-    expect(button("Save…").disabled).toBe(false);
+    expect(button("Save…").disabled).toBe(true);
   });
 
-  it.fails("keeps Save disabled after a transcript page fails, and saves after a retry (#6431)", async () => {
+  it("keeps Save disabled after a transcript page fails, and saves after a retry (#6431)", async () => {
     const pages = [
       async () => ({ data: [], nextCursor: "c1" }),
       async () => { throw new Error("the agent's server is not running"); },

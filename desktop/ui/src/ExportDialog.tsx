@@ -52,10 +52,15 @@ export function ExportDialog(props: { client: RpcClient; thread: Thread; title: 
       }
     }
   };
+  /** Why the chat could not be read; nothing is saved until it has been. */
+  const [failed, setFailed] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    allTurns(client, thread.id).then(setTurns).catch((error) => { setTurns([]); notice(error); });
-  }, [client, thread.id, notice]);
+    allTurns(client, thread.id)
+      .then((read) => { setFailed(null); setTurns(read); })
+      .catch((error) => { setTurns(null); setFailed(error instanceof Error ? error.message : String(error)); notice(error); });
+  }, [client, thread.id, notice, attempt]);
 
   const source: ExportSource | null = turns ? { title: props.title, cwd: thread.cwd, home: props.home, turns } : null;
   const text = useMemo(() => (source ? (options.format === "html" ? threadHtml(source, options) : threadMarkdown(source, options)) : ""), [source, options]);
@@ -105,7 +110,11 @@ export function ExportDialog(props: { client: RpcClient; thread: Thread; title: 
           {check("includeCommands", "Include the commands and their output")}
           {check("includeReasoning", "Include the agent's thinking")}
         </div>
-        <pre className="export-preview" aria-label="What will be saved">{turns === null ? "Reading the chat…" : text}</pre>
+        {failed === null ? <pre className="export-preview" aria-label="What will be saved">{turns === null ? "Reading the chat…" : text}</pre> : (
+          <p className="dialog-note warning" role="alert">
+            The chat could not be read: {failed} <button onClick={() => { setFailed(null); setAttempt((count) => count + 1); }}>Try again</button>
+          </p>
+        )}
         <div className="buttons">
           <button className="primary" disabled={turns === null} onClick={() => void save()}>Save…</button>
           <button onClick={props.onClose}>Close</button>
