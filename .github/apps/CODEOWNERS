@@ -2470,3 +2470,4 @@
 /tests/test_run_4463.py                          @dreamference/quality
 /runs/5593.sh                                    @dreamference/agent
 /runs/4474.sh                                    @dreamference/nodes
+/runs/5744.sh                                    @dreamference/release
