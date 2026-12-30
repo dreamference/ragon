@@ -78,6 +78,10 @@ class AdapterCommand:
         listing.add_argument("--json", action="store_true", help="Print JSON")
         install = commands.add_parser(
             "install",
+            usage=(
+                "%(prog)s NAME [--hf-token TOKEN]\n"
+                "       %(prog)s --repo <org>/<repo>@<commit> [--third-party] [--hf-token TOKEN]"
+            ),
             help="Download, verify and install an adapter (the only adapter step that uses the network)",
         )
         install.add_argument(

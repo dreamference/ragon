@@ -27,9 +27,6 @@ def test_every_parser_group_is_listed_in_the_cli_notes() -> None:
     assert not missing, f"docs/dev/cli.md does not list: {missing}"
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #4532: the synopsis permits NAME with --repo"
-)
 def test_adapter_install_synopsis_presents_name_and_repo_as_alternatives(capsys) -> None:
     """The CLI accepts exactly one adapter source selector."""
     spec = CLI_DOC.parents[2] / "specs" / "DREAMFERENCE_CLI.md"

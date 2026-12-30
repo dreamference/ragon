@@ -1611,6 +1611,11 @@ Show the installed adapters (no network).
 
 Download, verify and install an adapter (the only adapter step that uses the network).
 
+```bash
+ragon-admin adapter install NAME [--hf-token TOKEN]
+ragon-admin adapter install --repo <org>/<repo>@<commit> [--third-party] [--hf-token TOKEN]
+```
+
 | Option | Description |
 |---|---|
 | `name` | A catalogued adapter, as <name> or <name>@<version>. |

@@ -86,6 +86,11 @@ def render(parser: argparse.ArgumentParser, path: list[str], depth: int, out: li
                 )
             if aliases:
                 out.append(f"Alias: {', '.join(f'`{a}`' for a in aliases)}.\n")
+            if sub.usage:
+                usage = sub.format_usage().removeprefix("usage: ")
+                out.append(
+                    "```bash\n" + "\n".join(line.strip() for line in usage.splitlines()) + "\n```\n"
+                )
             rows = option_rows(sub)
             if rows:
                 out.append("| Option | Description |\n|---|---|")
