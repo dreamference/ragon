@@ -1113,6 +1113,10 @@ mod on_windows {
             // Closing ends no handle, and one that may only change the list shows nowhere. A folder that
             // was made here just now has none.
             if !made {
+                // A folder in which something is open cannot be moved, and Windows does not say what it is.
+                for place in places(&settings, false)?.iter().chain(&places(&web, true)?) {
+                    win::nobody_has_open(place, false)?;
+                }
                 renew_root(root, here)?;
             }
         }
