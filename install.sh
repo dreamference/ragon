@@ -1152,13 +1152,18 @@ mac_program() {
 mac_label_text() { case "$MAC_MODE" in older) echo "$MAC_OLDER_LABEL" ;; *) echo "$MAC_SLOWER_LABEL" ;; esac; }
 mac_mode_label() { [ "$MAC_MODE" = standard ] || say "  ⚠️  $(mac_label_text) ($MAC_MODE)"; }
 # The mode's settings for `ragon server install` (sudo passes no environment, so they go on its line;
-# the service keeps them in its command line): nothing for standard.
+# the service keeps them in its command line): nothing for standard with no engine setting. The
+# engine settings are passed only with a value it takes, so that each stays one word.
 mac_mode_env() {
+    local mode="" proj="" ane=""
+    case "${RAGON_METAL_PROJ:-}" in q4 | fp8) proj="RAGON_METAL_PROJ=$RAGON_METAL_PROJ" ;; esac
+    case "${RAGON_METAL_ANE:-}" in 0 | 1) ane="RAGON_METAL_ANE=$RAGON_METAL_ANE" ;; esac
     case "$MAC_MODE" in
-        older) echo "RAGON_MAC_MODE=older" ;;
-        slower) echo "RAGON_MAC_MODE=slower" ;;
-        slower-fp8) echo "RAGON_MAC_MODE=slower RAGON_METAL_PROJ=fp8" ;;
+        older) mode="RAGON_MAC_MODE=older" ;;
+        slower) mode="RAGON_MAC_MODE=slower" ;;
+        slower-fp8) mode="RAGON_MAC_MODE=slower" proj="RAGON_METAL_PROJ=fp8" ;;
     esac
+    echo $mode $proj $ane
 }
 # The state folder belongs to the role account (0750): this user reads its files through sudo.
 mac_size() { $SUDO sh -c '[ -f "$1" ] && wc -c < "$1" | tr -d " "' sh "$1" 2>/dev/null < /dev/null || true; }

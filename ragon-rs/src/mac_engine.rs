@@ -216,18 +216,33 @@ pub const ANE_ENV: &str = "RAGON_METAL_ANE";
 /// # Errors
 /// A value the engine does not take.
 pub fn with_ane(typed: &[String], args: Vec<String>, ane: Option<&str>) -> Result<Vec<String>, String> {
-    let _ = (typed, ane);
+    let mut args = args;
+    // An engine that was typed keeps its own command, and an empty value is no setting.
+    let Some(ane) = ane.filter(|value| !value.is_empty() && args != typed) else { return Ok(args) };
+    if !["0", "1"].contains(&ane) {
+        return Err(format!("{ANE_ENV}={ane}: the engine takes 0 or 1"));
+    }
+    // After `--`, `env` and the projection setting: before the engine it sets them for.
+    if let Some(at) = args.iter().position(|a| a == "--") {
+        args.insert(at + 3, format!("{ANE_ENV}={ane}"));
+    }
     Ok(args)
 }
 
 /// The supervisor's options for `args`, which [`with_engine`] made of `typed`: a command it names
 /// repeats `typed`, so that an engine found here is looked for again where that command runs (under
-/// `sudo`, for the service's folder), and sets `proj` and `mode` again when the engine was added.
+/// `sudo`, for the service's folder), and sets `proj`, `mode` and `ane` again when the engine was added.
 ///
 /// # Errors
 /// What the supervisor says of an option it does not take.
-pub fn options(typed: &[String], args: &[String], proj: Option<&str>, mode: Option<&str>) -> Result<ragon_supervisor::cli::Options, String> {
-    let set = [(MODE_ENV, mode), (PROJ_ENV, proj)];
+pub fn options(
+    typed: &[String],
+    args: &[String],
+    proj: Option<&str>,
+    mode: Option<&str>,
+    ane: Option<&str>,
+) -> Result<ragon_supervisor::cli::Options, String> {
+    let set = [(MODE_ENV, mode), (PROJ_ENV, proj), (ANE_ENV, ane.filter(|value| !value.is_empty()))];
     let env: Vec<String> = set
         .iter()
         .filter(|_| args != typed)
@@ -405,13 +420,18 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6202"]
     fn the_neural_engine_setting_is_written_into_the_engine_command() {
         let typed = s(&["install", "--state-dir", "/n"]);
         let added = with_engine(&typed, || Some(128), None, None, |_| false, present(&NODE)).unwrap();
         let out = with_ane(&typed, added, Some("0")).unwrap();
         let engine = ragon_supervisor::cli::parse(&out).unwrap().engine;
         assert_eq!(&engine[..4], ["/usr/bin/env", "RAGON_METAL_PROJ=q4", "RAGON_METAL_ANE=0", "/n/engine/bin/ragon-serve"]);
+        // Unset, the command is as it was; an engine that was typed is not touched.
+        let added = with_engine(&typed, || Some(128), None, None, |_| false, present(&NODE)).unwrap();
+        assert_eq!(with_ane(&typed, added.clone(), None).unwrap(), added);
+        let own = s(&["install", "--", "/x/serve"]);
+        assert_eq!(with_ane(&own, own.clone(), Some("0")).unwrap(), own);
+        assert!(with_ane(&typed, added, Some("off")).unwrap_err().contains("RAGON_METAL_ANE=off"));
     }
 
     /// #1946: what is to be typed under sudo has none of the login's engine in it.
@@ -419,14 +439,14 @@ mod tests {
     fn a_command_it_names_repeats_what_was_typed_and_not_the_engine_added_here() {
         let typed = s(&["install", "--state-dir", "/n"]);
         let added = with_engine(&typed, || Some(128), Some("q4"), Some("slower"), |_| false, present(&NODE)).unwrap();
-        let opts = options(&typed, &added, None, Some("slower")).unwrap();
+        let opts = options(&typed, &added, None, Some("slower"), Some("0")).unwrap();
         assert!(!opts.engine.is_empty(), "what is run has the engine");
         // The mode the engine was made from is set again: `sudo` drops the environment.
         let again = ragon_supervisor::cli::server_command(&opts, "install");
-        assert_eq!(again, "RAGON_MAC_MODE=slower ragon server install --state-dir /n");
+        assert_eq!(again, "RAGON_MAC_MODE=slower RAGON_METAL_ANE=0 ragon server install --state-dir /n");
         // An engine that was typed stays, and what it was not made from is not repeated.
         let typed = s(&["install", "--", "/x/serve"]);
-        let opts = options(&typed, &typed, Some("fp8"), Some("older")).unwrap();
+        let opts = options(&typed, &typed, Some("fp8"), Some("older"), Some("0")).unwrap();
         assert_eq!(ragon_supervisor::cli::server_command(&opts, "install"), "ragon server install -- /x/serve");
         assert!(opts.typed_env.is_empty());
     }

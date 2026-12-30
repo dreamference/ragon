@@ -479,7 +479,6 @@ def test_the_mode_reaches_the_service_through_sudo(tmp_path, release_server, mod
     assert f"(ragon server install, mode {mode})" in result.stdout
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6202: sudo drops the engine settings")
 def test_the_engine_settings_reach_the_service_through_sudo(tmp_path, release_server):
     result = installed(
         tmp_path,

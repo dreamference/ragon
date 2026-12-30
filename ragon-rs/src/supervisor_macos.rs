@@ -26,6 +26,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         };
         let proj = std::env::var(crate::mac_engine::PROJ_ENV).ok();
         let mode = std::env::var(crate::mac_engine::MODE_ENV).ok();
+        let ane = std::env::var(crate::mac_engine::ANE_ENV).ok();
         let typed = args;
         let args = match crate::mac_engine::with_engine(
             args,
@@ -34,7 +35,9 @@ pub fn run_cli(args: &[String]) -> i32 {
             mode.as_deref(),
             installed,
             |p| p.exists(),
-        ) {
+        )
+        .and_then(|added| crate::mac_engine::with_ane(typed, added, ane.as_deref()))
+        {
             Ok(args) => args,
             // `start` goes on without one: a supervisor already running is reported as such.
             Err(why) if args.first().is_some_and(|c| c == "start") => {
@@ -47,7 +50,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             }
         };
         // A command the supervisor names repeats what was typed, not the engine added above.
-        match crate::mac_engine::options(typed, &args, proj.as_deref(), mode.as_deref()) {
+        match crate::mac_engine::options(typed, &args, proj.as_deref(), mode.as_deref(), ane.as_deref()) {
             Ok(opts) if opts.command == "run" => {
                 // Making the hooks opens the pairing socket anew, also under a daemon that runs.
                 ragon_supervisor::cli::serve_if_allowed(&opts, || {
