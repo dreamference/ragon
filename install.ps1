@@ -1231,6 +1231,20 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
         if ($SshPrior) {
             Invoke-NodeSshConsent $SshPrior $SshdConfig $Tools.Sshd $Paths.SshConsent $Hooks.SshControl $CreatedJobUser
         }
+        if ($ModelsPending) {
+            # A fresh install can need engine weights before its first healthy start. Keep the
+            # added models after setup succeeds if there are no old models to protect.
+            $SidecarModelJournal = $null
+            try {
+                $SidecarModelJournal = Get-Content -Raw -LiteralPath (Join-Path $Paths.Models ".rollback/journal.json") -ErrorAction Stop |
+                    ConvertFrom-Json -ErrorAction Stop
+            } catch {
+                # An unreadable journal must stay pending.
+            }
+            if ($SidecarModelJournal.replaced -is [array] -and $SidecarModelJournal.replaced.Count -eq 0 -and $SidecarModelJournal.added -is [array]) {
+                Invoke-NodeTool $Tools.Ragon @("sidecars", "commit-models", "--models", $Paths.Models) | Out-Null
+            }
+        }
         return $Healthy
     } catch {
         $Message = $_.Exception.Message

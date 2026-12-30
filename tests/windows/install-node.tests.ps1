@@ -7,7 +7,7 @@
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
 param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly,
-      [switch]$FreshSidecarsOnly, [switch]$ForceFreshSidecarFailure)
+      [switch]$FreshSidecarsOnly)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -889,11 +889,7 @@ function Test-FreshSidecarJournal {
             Check "$Case install still reports that the engine is offline" (Install-RagonNode $Paths "v0.9.13" @() $Zip $Tools $Hooks @() @() "" 8000 1 $Expect) $false
             Check "$Case install leaves the live model in place" ([IO.File]::ReadAllText($Model)) "sidecar model"
             $Pending = Test-Path -LiteralPath $Journal
-            if ($Case -eq "fresh" -and -not $ForceFreshSidecarFailure) {
-                Check "bug #6455: XFAIL (strict), fresh model journal remains pending" $Pending $true
-            } else {
-                Check "$Case install has the expected rollback journal state" $Pending ($Case -ne "fresh")
-            }
+            Check "$Case install has the expected rollback journal state" $Pending ($Case -ne "fresh")
         }
     } finally { Remove-Item -LiteralPath $Temp -Recurse -Force }
 }
