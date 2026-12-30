@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none
+# est_minutes=2 needs=none platform=linux scope=platform-specific kit=none
 set -eu
 
 platform=${RUN_PLATFORM:-unknown}
@@ -24,6 +24,11 @@ if [ -z "${RUN_PLATFORM:-}" ]; then
         MINGW*|MSYS*|CYGWIN*) platform=windows ;;
         *) exit 1 ;;
     esac
+fi
+
+if [ "$platform" != linux ] || [ "$(uname -s)" != Linux ]; then
+    printf '%s\n' 'This proof requires a Linux cluster primary.'
+    exit 1
 fi
 
 fixture=$(mktemp -d)
