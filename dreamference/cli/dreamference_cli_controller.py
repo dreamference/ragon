@@ -2475,9 +2475,9 @@ class DreamferenceCLIController:
             help="Launch the local model server optimized for DGX Spark unified memory",
             description=(
                 "Launch the local model server. On a DGX Spark ragon-serve starts with three sessions, "
-                "without paging and without grammars (response_format and tool_choice are read, not "
-                "enforced). For one start, DREAMFERENCE_RAGON_PAGING=1 gives the ten paged sessions "
-                "and RAGON_STRUCTURED=1 the grammars."
+                "without paging, and enforces the response_format and tool_choice a request asks for. "
+                "For one start, DREAMFERENCE_RAGON_PAGING=1 gives the ten paged sessions and "
+                "RAGON_STRUCTURED=0 turns that enforcement off."
             ),
         )
         # default=None, resolved to the *configured* model in the handler. A concrete default

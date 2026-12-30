@@ -79,6 +79,12 @@ HTTP_OK: Final[int] = 200
 PEM_END: Final[str] = "-----END CERTIFICATE-----"
 SECRET_WORD: Final[str] = "token"
 LEGO_NAME: Final[str] = "lego"
+# The CA's 403 when the hint lego sends with a renewal (ARI `replaces`) names a certificate that
+# another ACME account got; only this refusal is ordered once more without the hint.
+ARI_NOT_OURS: Final[str] = (
+    "Could not validate ARI replaces field: requester account did not request the certificate "
+    "being replaced by this order"
+)
 NOT_AFTER: Final[str] = "notAfter"
 ISSUER_FIELDS: Final[tuple[str, str]] = ("organizationName", "commonName")
 
@@ -492,8 +498,24 @@ class RemotePublicCertificate:
         command = ["run", "--dns", "cloudflare", "--domains", dns_name]
         command += ["--renew-days", str(PUBLIC_RENEW_DAYS), "--no-random-sleep"]
         result = cls._run(cls.lego_argv(binary, command, staging, account_id), env=cls.lego_env())
-        if result.returncode != 0 or not cls.files(dns_name, staging)[0].is_file():
-            LOG.error(f"❌ lego could not get the certificate: {cls._tail(result)}")
+        certificate = cls.files(dns_name, staging)[0]
+        unchanged = False
+        if result.returncode != 0 and ARI_NOT_OURS in f"{result.stderr}{result.stdout}":
+            LOG.warning(
+                "⚠️  The CA refused the renewal hint (another ACME account got the certificate in "
+                "use): ordering once more without the hint."
+            )
+            # Forced: the CA's renewal information may have asked for this order with more than
+            # `--renew-days` left, and without it lego would exit 0 and place none.
+            command += ["--ari-disable", "--renew-force"]
+            old = certificate.read_bytes() if certificate.is_file() else None
+            argv = cls.lego_argv(binary, command, staging, account_id)
+            result = cls._run(argv, env=cls.lego_env())
+            unchanged = certificate.is_file() and certificate.read_bytes() == old
+        if result.returncode != 0 or unchanged or not certificate.is_file():
+            facts = cls.describe(certificate) if certificate.is_file() else None
+            left = f" (the certificate in use has {facts['days']} days left)" if facts else ""
+            LOG.error(f"❌ lego could not get the certificate{left}: {cls._tail(result)}")
             return False
         return True
 
@@ -727,12 +749,16 @@ class RemotePublicCertificate:
     # -- the renewal timer ------------------------------------------------------------------------
 
     @classmethod
-    def timer_units(cls) -> dict[str, str]:
+    def timer_units(cls, days_left: str = "") -> dict[str, str]:
         """The renewal's user units: daily, run in the batch slice, with an alert on failure.
+
+        Args:
+            days_left: What the alert's notice says about the certificates in use, if known.
 
         Returns:
             Dict[str, str]: Unit file name → text.
         """
+        said = f" ({days_left})" if days_left else ""
         header = "# Written by `ragon-admin remote certificate issue` (REMOTE_ACCESS §15).\n"
         service = (
             header
@@ -753,7 +779,7 @@ class RemotePublicCertificate:
             + UnitLogDirectives.block("remote")
             + "Type=oneshot\nSlice=ragon-batch.slice\nNice=10\n"
             + "ExecStart=%h/.local/bin/owner-notify 'Remote access: the public certificate renewal "
-            + "failed. See: journalctl --user -u ragon-remote-certificate.service; "
+            + f"failed{said}. See: journalctl --user -u ragon-remote-certificate.service; "
             + "ragon-admin remote status shows the days left.'\n"
         )
         timer = (
@@ -767,6 +793,38 @@ class RemotePublicCertificate:
             CERTIFICATE_ALERT_UNIT: alert,
             CERTIFICATE_TIMER_UNIT: timer,
         }
+
+    @classmethod
+    def refresh_alert(cls, names: dict[str, str]) -> None:
+        """Puts the days left into the notice that `OnFailure=` sends, before a renewal runs.
+
+        Only an alert unit that `issue` already installed is rewritten. A failure here is said in one
+        line and nothing else: the renewal matters more than the number in its notice.
+
+        Args:
+            names: What the notice calls each certificate → the name it is for.
+        """
+        path = RemoteControlPlane.unit_dir() / CERTIFICATE_ALERT_UNIT
+        stale = "⚠️  The failure notice could not be updated with the days left"
+        try:
+            if not path.is_file():
+                return
+            days = []
+            for label, name in names.items():
+                certificate = cls.files(name)[0]
+                facts = cls.describe(certificate) if certificate.is_file() else None
+                if facts:
+                    days.append(f"{label} certificate: {facts['days']} days left")
+            text = cls.timer_units("; ".join(days))[CERTIFICATE_ALERT_UNIT]
+            if text == path.read_text():
+                return
+            path.write_text(text)
+        except (OSError, ValueError) as error:
+            LOG.warning(f"{stale}: {error}")
+            return
+        reload = cls._run(["systemctl", "--user", "daemon-reload"], timeout=60)
+        if reload.returncode != 0:
+            LOG.warning(f"{stale}: daemon-reload: {cls._tail(reload)}")
 
     @classmethod
     def install_timer(cls) -> bool:

@@ -838,3 +838,54 @@ fn large_rollout_within_service_budget() {
         assert!(peak_kib < 160 * 1024, "{format} backlog peak {peak_kib} KiB");
     });
 }
+
+/// The running agent re-reads its pairing: once the pairing is removed it ends and sends nothing more.
+#[tokio::test]
+async fn sync_rereads_its_pairing() {
+    let scratch = scratch("pairing");
+    let dir = scratch.dir.as_path();
+    let hub = hub(dir, true).await;
+    let (codex_home, ragon) = device(dir, &hub, "laptop");
+    let home = dir.join("home");
+    let authority = |id: &str| ragon_primary_store::Primary {
+        primary_id: id.into(), primary_name: id.into(), authority_sha256: "a".repeat(64),
+        machine_sha256: None, kind: None, generation: None, key_mark: None,
+    };
+    let entry = serde_json::json!({"OPENAI_API_KEY": "fixture"});
+    let first = ragon_primary_store::replace(&codex_home, None, authority("first"), &entry, false).unwrap();
+    let mut device = DeviceFile::load(&codex_home).unwrap();
+    device.local = true;
+    device.port = hub.base.rsplit(':').next().unwrap().parse().unwrap();
+    device.save(&codex_home).unwrap();
+
+    let write_thread = |id: &str, marker: &str| {
+        write(&rollout_path(&codex_home, id), &format!("{}{}", meta_line(id, "cli", "/work/project"), said("UserMessage", marker)));
+    };
+    let on_hub = |marker: &str| {
+        files_under(&dir.join("node")).iter().any(|file| {
+            std::fs::read(file).is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains(marker))
+        })
+    };
+    write_thread(THREAD, "marker-before-replacement");
+    let environment = ragon_sync::Environment {
+        codex_home: codex_home.clone(), home, ragon, is_node: false,
+        resolve_node: Arc::new(|_| Err("unused".to_string())),
+    };
+    let running = tokio::spawn(async move { ragon_sync::run_cli(&["agent".to_string()], environment).await });
+    let begun = Instant::now();
+    while !on_hub("marker-before-replacement") {
+        assert!(begun.elapsed() < Duration::from_secs(30), "control: the first thread never reached the hub");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    ragon_primary_store::replace(&codex_home, Some(&first), authority("second"), &entry, true).unwrap();
+    assert!(!codex_home.join("sync/device.toml").exists(), "control: the replacement removes the pairing");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    write_thread("01501d9e-35a4-7942-99ae-c3151dc1aaaa", "marker-after-replacement");
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let sent = on_hub("marker-after-replacement");
+    let ended = running.is_finished();
+    running.abort();
+    assert!(!sent, "a thread written after the pairing was removed reached the hub (agent ended: {ended})");
+    assert!(ended, "the agent is still running without its pairing");
+}

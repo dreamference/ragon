@@ -7,7 +7,7 @@
       "ragon": {
         "batch": 8,
         "container_headroom_gb": 24.0,
-        "docker_image": "ghcr.io/dreamference/ragon-serve@sha256:e5eec3326dff22f04a86467b62b7726fcb93e9369c9455a7378c30a7edc25a41",
+        "docker_image": "ghcr.io/dreamference/ragon-serve@sha256:db7750eeba4681d8bbff67669fbe97ef839c9ef13dc2ef1dadf59006337dacae",
         "engine": "ragon",
         "engine_assets": [
           {
@@ -18,7 +18,7 @@
             "revision": "models-2026-11-01"
           }
         ],
-        "engine_commit": "242c6dde6bea2b5109533d5bc8df8a0d813cb55c",
+        "engine_commit": "56c8d07cd8a24f55fe6be603b587198612ec76ac",
         "engine_features": [
           "kv-pages",
           "sparse-head",
@@ -36,8 +36,8 @@
         "flat_sessions": 4,
         "gpu_memory_utilization": 0.5,
         "images": {
-          "gb10": "ghcr.io/dreamference/ragon-serve@sha256:e5eec3326dff22f04a86467b62b7726fcb93e9369c9455a7378c30a7edc25a41",
-          "strix-halo-linux": "ghcr.io/dreamference/ragon-serve-hip@sha256:be4b11d345227ec7802939ae6a77652ce6352a74fc7caff5ec78807ab778691f"
+          "gb10": "ghcr.io/dreamference/ragon-serve@sha256:db7750eeba4681d8bbff67669fbe97ef839c9ef13dc2ef1dadf59006337dacae",
+          "strix-halo-linux": "ghcr.io/dreamference/ragon-serve-hip@sha256:76999a2f50bdc67aa290902ccba8d7afadfeb95ad71d067103af4e6dc614204a"
         },
         "kv_pages": true,
         "kv_pool_mb": 32768,

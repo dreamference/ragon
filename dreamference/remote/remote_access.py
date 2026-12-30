@@ -1089,6 +1089,14 @@ class RemoteAccess:
                     "(ragon-admin remote certificate issue)."
                 )
                 return 0
+            names = {}
+            if record.get("public_certificate"):
+                names["public"] = record["dns_name"]
+            if record.get("relay_name"):
+                names["relay"] = RemoteSettings.relay_name(record["dns_name"])
+            if record.get("hooks_name"):
+                names["hooks"] = record["hooks_name"]
+            RemotePublicCertificate.refresh_alert(names)
             if record.get("public_certificate"):
                 failed |= not cls._renew_control_plane(record["dns_name"])
             if record.get("relay_name"):

@@ -158,7 +158,7 @@ async fn resolve_hub(device: &DeviceFile, environment: &Environment) -> Result<H
     } else {
         resolve_remote(device.port, environment).await?
     };
-    HubClient::with_endpoint(&endpoint, &device.secret)
+    HubClient::with_endpoint(&endpoint, &device.secret).map(|hub| hub.bound_to(&environment.codex_home, device))
 }
 
 fn unit_path(home: &Path) -> PathBuf {
@@ -500,10 +500,29 @@ async fn run_agent(environment: &Environment, once: bool) -> i32 {
     let mut hub: Option<HubClient> = None;
     // The agent as a host (live.rs), one per hub address: started when the hub is found, and
     // started again when the hub is found somewhere else.
-    let mut host: Option<tokio::task::JoinHandle<()>> = None;
+    let mut host = tokio::task::JoinSet::new();
     let mut failures = 0u32;
     let mut terminate = terminate_signal();
+    let mut pause = std::time::Duration::ZERO;
     loop {
+        tokio::select! {
+            _ = tokio::time::sleep(pause) => {}
+            _ = tokio::signal::ctrl_c() => return 0,
+            _ = async { match terminate.as_mut() { Some(signal) => { signal.recv().await; } None => std::future::pending::<()>().await } } => return 0,
+        }
+        pause = agent::INTERVAL;
+        match agent.device.is_current(&environment.codex_home) {
+            Ok(true) => {}
+            Ok(false) => return 0,
+            Err(err) => {
+                if once {
+                    eprintln!("Sync pairing could not be read: {err}");
+                    return 1;
+                }
+                host.shutdown().await;
+                continue;
+            }
+        }
         // Mid-edit or broken, the file keeps the last settings that read.
         if let Ok(settings) = Settings::load_checked() {
             agent.settings = settings;
@@ -523,9 +542,9 @@ async fn run_agent(environment: &Environment, once: bool) -> i32 {
         }
         if let Some(client) = &hub
             && !once
-            && host.is_none()
+            && host.is_empty()
         {
-            host = Some(tokio::spawn(crate::live::run(environment.codex_home.clone(), Arc::new(client.clone()))));
+            host.spawn(crate::live::run(environment.codex_home.clone(), Arc::new(client.clone())));
         }
         if let Some(client) = &hub {
             let report = agent.cycle(client).await;
@@ -535,9 +554,7 @@ async fn run_agent(environment: &Environment, once: bool) -> i32 {
                 failures += 1;
                 if failures >= 5 {
                     hub = None;
-                    if let Some(task) = host.take() {
-                        task.abort();
-                    }
+                    host.shutdown().await;
                     failures = 0;
                 }
             } else {
@@ -550,11 +567,8 @@ async fn run_agent(environment: &Environment, once: bool) -> i32 {
                 return i32::from(!report.errors.is_empty());
             }
         }
-        let pause = if hub.is_some() { agent::INTERVAL } else { std::time::Duration::from_secs(30) };
-        tokio::select! {
-            _ = tokio::time::sleep(pause) => {}
-            _ = tokio::signal::ctrl_c() => return 0,
-            _ = async { match terminate.as_mut() { Some(signal) => { signal.recv().await; } None => std::future::pending::<()>().await } } => return 0,
+        if hub.is_none() {
+            pause = std::time::Duration::from_secs(30);
         }
     }
 }
@@ -590,6 +604,65 @@ mod tests {
             resolve_node: Arc::new(|_| Err("no node found".to_string())),
         };
         assert_eq!(resolve_hub(&device, &environment).await.unwrap().base(), "http://127.0.0.1:3101");
+    }
+
+    #[tokio::test]
+    async fn live_host_rechecks_the_pairing_before_each_poll() {
+        let home = std::env::temp_dir().join(format!("sync-live-pairing-{}", ragon_web_server::auth::random_hex(8)));
+        let device = DeviceFile { device: "fixture".into(), name: "node".into(), secret: "first".into(), port: 0, local: true };
+        let environment = Environment {
+            codex_home: home.clone(), home: home.clone(), ragon: home.join("ragon"), is_node: true,
+            resolve_node: Arc::new(|_| Err("unused".into())),
+        };
+        device.save(&home).unwrap();
+        let hub = resolve_hub(&device, &environment).await.unwrap();
+        let (host, _events) = crate::live::Host::new(&home);
+        // Port zero has no listener. An unchanged pairing reaches the transport check.
+        let poll = || host.wait_for_commands(&hub, 0);
+        assert!(poll().await.unwrap_err().contains("could not reach the hub"));
+        let path = config::device_path(&home);
+        std::fs::write(&path, "broken = [").unwrap();
+        assert!(poll().await.unwrap_err().contains("pairing"));
+        device.save(&home).unwrap();
+        assert!(poll().await.unwrap_err().contains("could not reach the hub"));
+        DeviceFile { secret: "second".into(), ..device.clone() }.save(&home).unwrap();
+        assert!(poll().await.unwrap_err().contains("pairing"));
+        std::fs::remove_file(path).unwrap();
+        assert!(poll().await.unwrap_err().contains("pairing"));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn agent_rechecks_its_pairing_each_cycle() {
+        for replace in [false, true] {
+            let home = std::env::temp_dir().join(format!("sync-agent-pairing-{}", ragon_web_server::auth::random_hex(8)));
+            let device = DeviceFile { device: "fixture".into(), name: "node".into(), secret: "first".into(), port: 0, local: true };
+            device.save(&home).unwrap();
+            let environment = Environment {
+                codex_home: home.clone(), home: home.clone(), ragon: home.join("ragon"), is_node: true,
+                resolve_node: Arc::new(|_| Err("unused".into())),
+            };
+            let task = tokio::spawn(async move { run_agent(&environment, false).await });
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !agent::status_path(&home).exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }).await.unwrap();
+            let path = config::device_path(&home);
+            std::fs::write(&path, "broken = [").unwrap();
+            tokio::time::sleep(agent::INTERVAL * 2).await;
+            assert!(!task.is_finished());
+            device.save(&home).unwrap();
+            tokio::time::sleep(agent::INTERVAL * 2).await;
+            assert!(!task.is_finished());
+            if replace {
+                DeviceFile { secret: "second".into(), ..device }.save(&home).unwrap();
+            } else {
+                std::fs::remove_file(path).unwrap();
+            }
+            assert_eq!(tokio::time::timeout(agent::INTERVAL * 3, task).await.unwrap().unwrap(), 0);
+            std::fs::remove_dir_all(home).unwrap();
+        }
     }
 
     #[test]

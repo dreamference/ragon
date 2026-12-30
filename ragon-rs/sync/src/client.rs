@@ -37,6 +37,7 @@ pub struct HubClient {
     node: Option<String>,
     secret: String,
     http: reqwest::Client,
+    pairing: Option<(std::path::PathBuf, crate::config::DeviceFile)>,
 }
 
 /// A validated destination for pairing and for the existing sync agent.
@@ -67,7 +68,9 @@ impl HubEndpoint {
         let sockets = if addresses.is_empty() {
             (host, port).to_socket_addrs().map_err(|err| format!("Could not resolve the sync hub: {err}"))?.collect()
         } else {
-            addresses.iter().map(|ip| SocketAddr::new(*ip, port)).collect::<Vec<_>>()
+            // Discovery names every address of the node, a global IPv6 one beside the private IPv4 one: only the
+            // own-network ones are ever dialled.
+            addresses.iter().filter(|ip| ragon_airgapped::private_ip(ip.to_canonical())).map(|ip| SocketAddr::new(*ip, port)).collect::<Vec<_>>()
         };
         if sockets.is_empty() || sockets.iter().any(|socket| !ragon_airgapped::private_ip(socket.ip().to_canonical())) {
             return Err("The sync hub must be on your own network".to_string());
@@ -153,7 +156,24 @@ impl HubClient {
             node: endpoint.tls.as_ref().and_then(|(_, _, trust)| trust.node.clone()),
             secret: secret.to_string(),
             http: endpoint.client(Duration::from_secs(60))?,
+            pairing: None,
         })
+    }
+
+    pub(crate) fn bound_to(mut self, home: &std::path::Path, device: &crate::config::DeviceFile) -> Self {
+        self.pairing = Some((home.to_path_buf(), device.clone()));
+        self
+    }
+
+    pub(crate) fn check_pairing(&self) -> Result<(), String> {
+        if let Some((home, device)) = &self.pairing {
+            match device.is_current(home) {
+                Ok(true) => {}
+                Ok(false) => return Err("sync pairing ended".into()),
+                Err(_) => return Err("sync pairing could not be read".into()),
+            }
+        }
+        Ok(())
     }
 
     pub fn base(&self) -> &str {
@@ -169,6 +189,7 @@ impl HubClient {
     }
 
     async fn send(&self, builder: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
+        self.check_pairing()?;
         builder.send().await.map_err(|err| format!("could not reach the hub at {}: {err}", self.base))
     }
 
@@ -272,6 +293,97 @@ mod tests {
     use super::*;
 
     const SECRET: &str = "not-a-secret";
+    const HUB_PORT: u16 = 3100;
+    const PRIVATE_V4: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 50, 10));
+    const PUBLIC_V4: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 10));
+    const GLOBAL_V6: IpAddr = IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 10));
+
+    fn assert_only_private_ipv4_is_pinned(addresses: &[IpAddr]) {
+        let endpoint = HubEndpoint::remote("hub.test", HUB_PORT, addresses, "fixture", b"")
+            .expect("discovery with a private IPv4 address should produce a sync endpoint");
+        let (host, sockets, _) = endpoint.tls.expect("a remote hub must use pinned TLS");
+        // These are the only sockets handed to the HTTP client's resolver for this host.
+        assert_eq!(host, "hub.test");
+        assert_eq!(sockets, [SocketAddr::new(PRIVATE_V4, HUB_PORT)]);
+    }
+
+    #[test]
+    fn discovered_hub_uses_private_ipv4_when_global_ipv6_is_also_advertised() {
+        assert_only_private_ipv4_is_pinned(&[PRIVATE_V4, GLOBAL_V6]);
+    }
+
+    #[test]
+    fn discovered_hub_uses_private_ipv4_when_global_ipv6_is_advertised_first() {
+        assert_only_private_ipv4_is_pinned(&[GLOBAL_V6, PRIVATE_V4]);
+    }
+
+    fn assert_off_network_refusal(host: &str, addresses: &[IpAddr]) {
+        assert_eq!(
+            HubEndpoint::remote(host, HUB_PORT, addresses, "fixture", b"").err().as_deref(),
+            Some("The sync hub must be on your own network"),
+        );
+    }
+
+    #[test]
+    fn discovered_hub_with_only_public_addresses_is_refused() {
+        assert_off_network_refusal("hub.test", &[PUBLIC_V4, GLOBAL_V6]);
+    }
+
+    #[test]
+    fn public_literal_hub_is_refused_even_with_a_private_advertised_address() {
+        assert_off_network_refusal(&PUBLIC_V4.to_string(), &[PRIVATE_V4]);
+    }
+
+    // Run the two DNS guards in a network namespace with a private hosts file:
+    // public-hub.test maps to PUBLIC_V4, mixed-hub.test to PUBLIC_V4 and PRIVATE_V4.
+    // Neither test should use the machine's live DNS.
+    fn assert_fixture_dns_refusal(host: &str, expected: &[IpAddr]) {
+        let mut resolved: Vec<_> = (host, HUB_PORT)
+            .to_socket_addrs()
+            .expect("the isolated hosts fixture must resolve")
+            .map(|socket| socket.ip())
+            .collect();
+        resolved.sort_unstable();
+        resolved.dedup();
+        assert_eq!(resolved, expected, "the resolver must use the isolated hosts fixture");
+        assert_off_network_refusal(host, &[]);
+    }
+
+    #[test]
+    #[ignore = "requires an isolated hosts fixture; see the DNS guard setup above"]
+    fn dns_hub_resolving_only_to_public_addresses_is_refused() {
+        assert_fixture_dns_refusal("public-hub.test", &[PUBLIC_V4]);
+    }
+
+    #[test]
+    #[ignore = "requires an isolated hosts fixture; see the DNS guard setup above"]
+    fn dns_hub_resolving_to_both_private_and_public_addresses_is_refused() {
+        assert_fixture_dns_refusal("mixed-hub.test", &[PUBLIC_V4, PRIVATE_V4]);
+    }
+
+    #[test]
+    fn discovered_hub_keeps_other_own_network_address_ranges() {
+        let own_network = [
+            IpAddr::V6(std::net::Ipv6Addr::new(0xfd12, 0, 0, 0, 0, 0, 0, 1)),
+            IpAddr::V6(std::net::Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1)),
+            IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+            IpAddr::V4(std::net::Ipv4Addr::new(100, 64, 0, 1)),
+        ];
+        let endpoint = HubEndpoint::remote("hub.test", HUB_PORT, &own_network, "fixture", b"")
+            .expect("the sync endpoint must keep accepting local and overlay address ranges");
+        let (_, sockets, _) = endpoint.tls.expect("a remote hub must pin its addresses");
+        assert_eq!(sockets, own_network.map(|ip| SocketAddr::new(ip, HUB_PORT)));
+    }
+
+    #[test]
+    fn empty_advertised_addresses_fall_back_to_resolving_the_host() {
+        let loopback = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        let endpoint = HubEndpoint::remote(&loopback.to_string(), HUB_PORT, &[], "fixture", b"")
+            .expect("an empty advertisement should still allow an own-network host");
+        let (_, sockets, _) = endpoint.tls.expect("a remote hub must pin its addresses");
+        assert_eq!(sockets, [SocketAddr::new(loopback, HUB_PORT)]);
+    }
 
     /// A stand-in hub on loopback: one canned answer, resolving to the request it was asked.
     async fn stand_in(status: &str, body: &str) -> (String, JoinHandle<String>) {

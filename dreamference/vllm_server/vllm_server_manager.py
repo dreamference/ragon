@@ -1106,7 +1106,7 @@ class VLLMServerManager:
                 )
             # No HuggingFace token: the weights are fetched on the host before the launch, and the
             # engine never reaches the Hub.
-            switched = RagonServeLaunchBuilder.with_grammar_switch(recipe)
+            switched = RagonServeLaunchBuilder.with_grammar_switch(recipe, docker_image)
             cmd = self._docker_run_prefix(port, gpu_memory_utilization, switched, None)
             telemetry = (
                 ModelGate.telemetry_volumes()

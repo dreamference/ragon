@@ -28,6 +28,7 @@ from dreamference.remote import (
     RemoteAccess,
     RemoteControlPlane,
     RemotePublicCertificate,
+    RemoteRelayCertificate,
     RemoteSettings,
 )
 from dreamference.remote import remote_public_certificate as module
@@ -440,6 +441,160 @@ def test_a_lego_run_that_fails_or_leaves_no_certificate_is_false(monkeypatch):
     RemotePublicCertificate.files(BOX)[0].parent.mkdir(parents=True)
     RemotePublicCertificate.files(BOX)[0].write_text("crt", encoding="utf-8")
     assert RemotePublicCertificate.obtain(BOX) is True
+
+
+# -- a refused renewal hint (dreamference/ragon-tracker#5708)
+
+ARI_REFUSAL = (
+    "acme: error: 403 :: POST :: https://ca.example/acme/new-order :: "
+    "urn:ietf:params:acme:error:unauthorized :: Could not validate ARI replaces field: requester "
+    "account did not request the certificate being replaced by this order"
+)
+
+
+def _refusing_lego(monkeypatch, dns_name, first=ARI_REFUSAL, second=None):
+    """A lego that refuses the order while the hint is sent, and (by default) accepts it without.
+
+    Like lego with more than `--renew-days` left, a second try that is not forced exits 0 and
+    places no order.
+    """
+    _obtain_ready(monkeypatch)
+    certificate = RemotePublicCertificate.files(dns_name)[0]
+    certificate.parent.mkdir(parents=True, exist_ok=True)
+    certificate.write_text("crt", encoding="utf-8")
+    monkeypatch.setattr(
+        RemotePublicCertificate,
+        "describe",
+        classmethod(lambda cls, path: {"issuer": "x", "days": 27}),
+    )
+    calls = []
+
+    def fake(cls, argv, env=None, timeout=0):
+        calls.append(argv)
+        error = second if "--ari-disable" in argv else first
+        if not error and "--renew-force" in argv:
+            Path(argv[argv.index("--path") + 1], "certificates").mkdir(parents=True, exist_ok=True)
+            name = argv[argv.index("--domains") + 1]
+            RemotePublicCertificate.files(name)[0].write_text("new crt", encoding="utf-8")
+        return _done(argv, err=error, code=1) if error else _done(argv)
+
+    monkeypatch.setattr(RemotePublicCertificate, "_run", classmethod(fake))
+    return calls
+
+
+@pytest.mark.parametrize(
+    "dns_name, account",
+    [(BOX, module.ACCOUNT_ID), ("relay.example.org", "ragon-relay")],
+    ids=["public", "relay"],
+)
+def test_a_refused_renewal_hint_is_tried_once_more_without_it(
+    monkeypatch, caplog, dns_name, account
+):
+    calls = _refusing_lego(monkeypatch, dns_name)
+    with caplog.at_level("WARNING"):
+        if account == module.ACCOUNT_ID:
+            assert RemotePublicCertificate.obtain(dns_name) is True
+        else:
+            assert RemoteRelayCertificate.obtain(dns_name) is True
+    assert ["--ari-disable" in argv for argv in calls] == [False, True]
+    assert all(argv[argv.index("--account-id") + 1] == account for argv in calls)
+    added = ("--ari-disable", "--renew-force")
+    assert [argv for argv in calls[1] if argv not in added] == calls[0]
+    assert "--renew-force" in calls[1] and "--renew-force" not in calls[0]
+    assert RemotePublicCertificate.files(dns_name)[0].read_text(encoding="utf-8") == "new crt"
+    assert "without the hint" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "acme: error: 403 :: urn:ietf:params:acme:error:unauthorized :: account is deactivated",
+        "acme: error: 403 :: urn:ietf:params:acme:error:caa :: CAA record forbids issuance",
+    ],
+)
+def test_any_other_refusal_gets_no_second_try(monkeypatch, caplog, error):
+    calls = _refusing_lego(monkeypatch, BOX, first=error)
+    with caplog.at_level("ERROR"):
+        assert RemotePublicCertificate.obtain(BOX) is False
+    assert len(calls) == 1
+    assert error in caplog.text
+
+
+def test_a_second_try_that_fails_says_why_and_how_long_is_left(monkeypatch, caplog):
+    calls = _refusing_lego(monkeypatch, BOX, second="the CA is down")
+    with caplog.at_level("ERROR"):
+        assert RemotePublicCertificate.obtain(BOX) is False
+    assert len(calls) == 2
+    assert "the CA is down" in caplog.text and "27 days left" in caplog.text
+
+
+def test_a_second_try_that_leaves_the_old_certificate_is_not_a_success(monkeypatch, caplog):
+    _refusing_lego(monkeypatch, BOX)
+    refusing = RemotePublicCertificate._run
+
+    def no_order(cls, argv, env=None, timeout=0):
+        if "--ari-disable" in argv:
+            return _done(argv)
+        return refusing(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(RemotePublicCertificate, "_run", classmethod(no_order))
+    with caplog.at_level("ERROR"):
+        assert RemotePublicCertificate.obtain(BOX) is False
+    assert "27 days left" in caplog.text
+
+
+def test_a_normal_renewal_keeps_the_hint(monkeypatch):
+    calls = _refusing_lego(monkeypatch, BOX, first=None)
+    assert RemotePublicCertificate.obtain(BOX) is True
+    assert len(calls) == 1
+    assert "--ari-disable" not in calls[0] and "--renew-force" not in calls[0]
+
+
+@pytest.mark.parametrize("fault", ["read-only unit", "daemon-reload"])
+def test_a_notice_that_cannot_be_updated_stops_no_renewal(monkeypatch, caplog, fault):
+    RemoteSettings.write(
+        {"dns_name": BOX, "public_certificate": True, "relay_name": "relay.example.org"}
+    )
+    _commands(monkeypatch)
+    assert RemotePublicCertificate.install_timer() is True
+    calls = _refusing_lego(monkeypatch, BOX, first=None)
+    lego = RemotePublicCertificate._run
+    # What follows an order (the control plane's copy, the push to the box) is not the subject.
+    monkeypatch.setattr(RemotePublicCertificate, "due", classmethod(lambda cls, name: False))
+    monkeypatch.setattr(RemoteRelayCertificate, "pushed", classmethod(lambda cls, r, n: True))
+
+    def run(cls, argv, env=None, timeout=0):
+        if fault == "daemon-reload" and "daemon-reload" in argv:
+            return _done(argv, err="Failed to connect to bus", code=1)
+        return lego(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(RemotePublicCertificate, "_run", classmethod(run))
+    relay = RemotePublicCertificate.files("relay.example.org")[0]
+    relay.write_text("crt", encoding="utf-8")
+    alert = RemoteControlPlane.unit_dir() / module.CERTIFICATE_ALERT_UNIT
+    if fault == "read-only unit":
+        alert.chmod(0o400)
+    with caplog.at_level("WARNING"):
+        RemoteAccess.certificate_renew()
+    ordered = [argv[argv.index("--domains") + 1] for argv in calls if "--domains" in argv]
+    assert ordered == [BOX, "relay.example.org"]
+    said = [r.getMessage() for r in caplog.records if "failure notice" in r.getMessage()]
+    assert len(said) == 1 and "\n" not in said[0]
+
+
+def test_the_notice_of_a_failed_renewal_names_the_days_left(monkeypatch):
+    RemoteSettings.write(
+        {"dns_name": BOX, "public_certificate": True, "relay_name": "relay.example.org"}
+    )
+    _commands(monkeypatch)
+    assert RemotePublicCertificate.install_timer() is True
+    _refusing_lego(monkeypatch, BOX, second="the CA is down")
+    relay = RemotePublicCertificate.files("relay.example.org")[0]
+    relay.write_text("crt", encoding="utf-8")
+    assert RemoteAccess.certificate_renew() == 1
+    alert = (RemoteControlPlane.unit_dir() / module.CERTIFICATE_ALERT_UNIT).read_text()
+    assert "public certificate: 27 days left" in alert
+    assert "relay certificate: 27 days left" in alert
 
 
 # -- CAA

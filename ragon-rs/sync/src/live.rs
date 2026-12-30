@@ -492,6 +492,7 @@ impl Host {
         }
         let mut acks = Vec::new();
         for command in &commands {
+            hub.check_pairing()?;
             let id = command.get("id").cloned().unwrap_or(Value::Null);
             let thread = command.get("thread").and_then(Value::as_str);
             let cwd = command.get("cwd").and_then(Value::as_str);

@@ -95,8 +95,8 @@ def test_the_image_is_pinned_by_digest_and_the_engine_commit_is_a_full_hash():
         "lora-adapters",
         "telemetry",
     ]
-    # A DGX Spark starts flat, three sessions, no grammars; the paged layout stays for PAGING=1.
-    assert recipe["kv_pages"] is False and recipe["structured_output"] is False
+    # A DGX Spark starts flat, three sessions; the paged layout stays for PAGING=1.
+    assert recipe["kv_pages"] is False and "structured_output" not in recipe
     assert (recipe["flat_sessions"], recipe["flat_batch"]) == (3, 3)
     assert (recipe["sessions"], recipe["batch"]) == (10, 8)
     assert re.fullmatch(r"[0-9a-f]{40}", QWEN38_RAGON_ENGINE_COMMIT)

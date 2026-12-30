@@ -4197,9 +4197,13 @@ def test_one_pairing_with_a_node_goes_on_at_a_time(pair_as, attempt, monkeypatch
         one = pool.submit(pair_as, attempt, "owner")
         assert began.wait(10)
         other = pool.submit(pair_as, attempt, "owner")
+        said, ends = "", time.monotonic() + 10
+        while "Waiting for it to end" not in said and not other.done() and time.monotonic() < ends:
+            time.sleep(0.01)
+            said += "".join(capsys.readouterr())
+        waits = "Waiting for it to end" in said
         with pytest.raises(TimeoutError):
             other.result(timeout=0.5)
-        waits = "Waiting for it to end" in "".join(capsys.readouterr())
         go_on.set()
         assert one.result(10) and other.result(10)
     assert waits and NodePairing.stored(NODE)["wipe_token"] == "second"

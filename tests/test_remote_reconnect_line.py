@@ -59,6 +59,9 @@ class Primary(BaseHTTPRequestHandler):
             self.reply(401, b"{}")
         elif self.path == "/ragon/v1/ca.pem":
             self.reply(200, self.server.ca)
+        elif self.path == "/ragon/v1/users/me":
+            status = 200 if self.headers.get("Authorization") == f"Bearer {KEY}" else 401
+            self.reply(status, b"{}")
         elif self.path in answers:
             self.reply(200, json.dumps(answers[self.path]).encode())
         else:
@@ -96,12 +99,20 @@ def paste(primary, folder, address, switch):
     settings = home / ".ragon/config.toml"
     settings.parent.mkdir(parents=True)
     settings.write_text(f"[features]\nremote_default = {str(switch).lower()}\n")
-    pin = settings.parent / "nodes" / NODE / "ca.pem"  # kept since this user's first sign-in
-    pin.parent.mkdir(parents=True)
-    pin.write_bytes(primary.ca)
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "TERM": "xterm", "LANG": "C.UTF-8"}
     env["DREAMFERENCE_VLLM_HOST"] = f"https://localhost:{primary.server_port}"
-    env["RAGON_API_KEY"] = KEY  # the sign-in of this user
+    fingerprint = ModelGateTls.fingerprint(primary.ca)
+    login = subprocess.run(
+        [RAGON, "login", "--with-api-key", "--fingerprint", fingerprint],
+        cwd=home,
+        env=env,
+        input=KEY + "\n",
+        capture_output=True,
+        text=True,
+        timeout=SECONDS,
+        check=False,
+    )
+    assert login.returncode == 0, login.stdout + login.stderr
     line = ["--remote", address, "--remote-auth-token-env", VARIABLE, "resume", str(uuid.uuid4())]
     master, slave = pty.openpty()
     client = subprocess.Popen(

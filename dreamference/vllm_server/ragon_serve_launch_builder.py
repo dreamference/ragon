@@ -10,6 +10,7 @@ score, the mounts and the PSI watchdog -- so this class produces only what follo
 import os
 from typing import Any, Final
 
+from dreamference.hardware.gpu_platform import PLATFORM_GB10, current_platform
 from dreamference.hardware.model_matrix_registry import (
     ENGINE_RAGON,
     QWEN38_RAGON_IMAGE_TAKES_TELEMETRY,
@@ -50,8 +51,9 @@ PAGING_ENV: Final[str] = "DREAMFERENCE_RAGON_PAGING"
 FAIR_PAIRING_ENV: Final[str] = "DREAMFERENCE_RAGON_FAIR_PAIRING"
 
 # The engine's own variable for the grammars of structured output, read inside the container, where
-# only "0" turns them off. A recipe that says `structured_output` has it written into its container,
-# and the same variable around `server start` wins; any other recipe leaves the engine its default.
+# only "0" turns them off. No recipe sets it: the default of the pinned engine holds. On a DGX Spark the
+# same variable around `server start` goes into the container, for that launch, and any other image
+# (`--docker-image`) gets "0": an engine before the pin holds ordinary tool calls to a grammar.
 STRUCTURED_ENV: Final[str] = "RAGON_STRUCTURED"
 
 # ragon-serve's switch for image input (`--vision on|off`, on by default), which an engine with
@@ -121,25 +123,30 @@ class RagonServeLaunchBuilder:
         return value if isinstance(value, bool) else default
 
     @classmethod
-    def with_grammar_switch(cls, recipe: dict[str, Any]) -> dict[str, Any]:
-        """Settles the engine's grammar variable in the recipe's `env`, once.
+    def with_grammar_switch(cls, recipe: dict[str, Any], image: str) -> dict[str, Any]:
+        """Settles the grammar variable of a DGX Spark's container, once.
 
-        The variable around `server start` wins, then the recipe's own `env`, then its
-        `structured_output`. A value goes in as it is: the engine alone reads it.
+        The variable around `server start` wins over the recipe's own `env`. The value goes in as it
+        is: the engine alone reads it. With neither, the recipe's own image keeps its engine's default and
+        any other image gets "0".
 
         Args:
             recipe: The model's launch recipe (`engine: ragon`).
+            image: The container image this launch runs.
 
         Returns:
-            dict[str, Any]: A copy with the variable, or the recipe itself when it says no
-                `structured_output`.
+            dict[str, Any]: A copy with the variable, or the recipe itself when nothing is to be set or
+                the platform is another one.
         """
-        on = recipe.get("structured_output")
-        if not isinstance(on, bool):
+        if current_platform() != PLATFORM_GB10:
             return recipe
-        env = {STRUCTURED_ENV: SWITCH_ON if on else SWITCH_OFF, **(recipe.get("env") or {})}
-        env[STRUCTURED_ENV] = os.environ.get(STRUCTURED_ENV, env[STRUCTURED_ENV])
-        return {**recipe, "env": env}
+        env = recipe.get("env") or {}
+        value = os.environ.get(STRUCTURED_ENV, env.get(STRUCTURED_ENV))
+        if value is None and image != recipe.get("docker_image"):
+            value = SWITCH_OFF
+        if value is None:
+            return recipe
+        return {**recipe, "env": {**env, STRUCTURED_ENV: value}}
 
     @classmethod
     def sessions_and_batch(cls, recipe: dict[str, Any]) -> tuple[int | None, int | None]:

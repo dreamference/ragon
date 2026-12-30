@@ -36,8 +36,25 @@ pub struct DeviceFile {
 
 impl DeviceFile {
     pub fn load(codex_home: &Path) -> Option<DeviceFile> {
-        let text = std::fs::read_to_string(device_path(codex_home)).ok()?;
-        let table: toml::Table = toml::from_str(&text).ok()?;
+        Self::read(codex_home).ok()
+    }
+
+    fn read(codex_home: &Path) -> std::io::Result<DeviceFile> {
+        let text = std::fs::read_to_string(device_path(codex_home))?;
+        Self::parse(&text).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid sync pairing"))
+    }
+
+    /// Missing or replaced ends this pairing. Other read errors may be temporary.
+    pub(crate) fn is_current(&self, codex_home: &Path) -> std::io::Result<bool> {
+        match Self::read(codex_home) {
+            Ok(current) => Ok(*self == current),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn parse(text: &str) -> Option<DeviceFile> {
+        let table: toml::Table = toml::from_str(text).ok()?;
         let text_of = |key: &str| table.get(key).and_then(toml::Value::as_str).map(str::to_string);
         Some(DeviceFile {
             device: text_of("device")?,

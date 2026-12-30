@@ -1,5 +1,8 @@
 """Which ragon-serve flags a recipe's fields turn on."""
 
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 from test_ragon_serve_engine import _cut_setup, _engine_plan, flag
 
@@ -15,6 +18,7 @@ from dreamference.hardware.model_matrix_registry import (
     DEFAULT_MODEL_ALIAS,
     ENGINE_RAGON,
     ENGINE_SGLANG,
+    QWEN38_RAGON_HIP_IMAGE,
 )
 from dreamference.vllm_server.adapter_serving import AdapterServing
 from dreamference.vllm_server.model_gate import ModelGate
@@ -76,12 +80,13 @@ SPARK_COMMAND = (
     "--sparse-head-dir /root/.cache/huggingface/hub/models--dreamference--qwen3.8-27b-sparse-head/"
     "snapshots/models-2026-11-01 --graphs --pdl"
 )
-SPARK_ENV = {"VLLM_NO_USAGE_STATS=1", "DO_NOT_TRACK=1", "RAGON_STRUCTURED=0"}
+CONTAINER_ENV = ("VLLM_NO_USAGE_STATS=1", "DO_NOT_TRACK=1")
 FLAT = "--sessions 3 --batch 3 --no-kv-pages"
 PAGED = "--sessions 10 --batch 8 --kv-pages --kv-pool-mb 32768"
+STRIX_COMMAND = SPARK_COMMAND.replace("--vision on", "--vision off")
 
 
-def _command(monkeypatch, platform, engine=ENGINE_RAGON, **env):
+def _command(monkeypatch, platform, engine=ENGINE_RAGON, docker_image=None, **env):
     """The `docker run` words of a start behind the gate, `env` around it."""
     monkeypatch.setenv(PLATFORM_ENV, platform)
     for name in (
@@ -96,7 +101,7 @@ def _command(monkeypatch, platform, engine=ENGINE_RAGON, **env):
     monkeypatch.setattr(AdapterServing, "launch_adapters", lambda model: [])
     monkeypatch.setattr(ModelGate, "telemetry_volumes", list)
     return VLLMServerManager().build_launch_command(
-        model=DEFAULT_MODEL_ALIAS, engine=engine, gate=True
+        model=DEFAULT_MODEL_ALIAS, engine=engine, docker_image=docker_image, gate=True
     )
 
 
@@ -105,30 +110,51 @@ def _start(monkeypatch, platform, engine=ENGINE_RAGON, **env):
     cmd = _command(monkeypatch, platform, engine, **env)
     image = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, engine)["docker_image"]
     at = cmd.index(image)
-    return {cmd[i + 1] for i in range(at) if cmd[i] == "-e"}, cmd[at + 1 :]
+    return tuple(cmd[i + 1] for i in range(at) if cmd[i] == "-e"), cmd[at + 1 :]
 
 
-def test_a_dgx_spark_starts_flat_with_three_sessions_and_no_grammars(monkeypatch):
-    assert _start(monkeypatch, PLATFORM_GB10) == (SPARK_ENV, SPARK_COMMAND.split())
+def test_a_dgx_spark_starts_flat_with_three_sessions_and_engine_grammar_defaults(monkeypatch):
+    # A previous launch's operator override must not become the next launch's default.
+    _start(monkeypatch, PLATFORM_GB10, RAGON_STRUCTURED="1")
+    assert _start(monkeypatch, PLATFORM_GB10) == (CONTAINER_ENV, SPARK_COMMAND.split())
 
 
-def test_the_environment_turns_paging_and_the_grammars_back_on_each_for_itself(monkeypatch):
-    paged = " ".join(SPARK_COMMAND.split()).replace(FLAT, PAGED).split()
-    grammars = SPARK_ENV - {"RAGON_STRUCTURED=0"} | {"RAGON_STRUCTURED=1"}
-    paging, structured = {"DREAMFERENCE_RAGON_PAGING": "1"}, {"RAGON_STRUCTURED": "1"}
-    assert _start(monkeypatch, PLATFORM_GB10, **paging) == (SPARK_ENV, paged)
-    assert _start(monkeypatch, PLATFORM_GB10, **structured) == (grammars, SPARK_COMMAND.split())
-    assert _start(monkeypatch, PLATFORM_GB10, **paging, **structured) == (grammars, paged)
-    # For paging any value but "0" and "1" is no answer. The grammar variable is the engine's own, and
-    # it takes only "0" for off: the container gets the operator's value as it is.
-    for value in ("0", "yes", ""):
-        env = {"DREAMFERENCE_RAGON_PAGING": value, "RAGON_STRUCTURED": value}
-        got = SPARK_ENV - {"RAGON_STRUCTURED=0"} | {f"RAGON_STRUCTURED={value}"}
-        assert _start(monkeypatch, PLATFORM_GB10, **env) == (got, SPARK_COMMAND.split())
+def test_the_spark_grammar_default_matches_the_pinned_engine(monkeypatch):
+    env, _ = _start(monkeypatch, PLATFORM_GB10)
+    recipe = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
+    # These are the two reviewed pin/default pairs. Git hashes have no chronological ordering.
+    expected = {
+        "242c6dde6bea2b5109533d5bc8df8a0d813cb55c": ("RAGON_STRUCTURED=0",),
+        "56c8d07cd8a24f55fe6be603b587198612ec76ac": (),
+    }
+    assert (
+        tuple(e for e in env if e.partition("=")[0] == "RAGON_STRUCTURED")
+        == expected[recipe["engine_commit"]]
+    )
+
+
+@pytest.mark.parametrize("paging", ["0", "1", "yes", ""])
+def test_the_spark_paging_switch_leaves_grammar_selection_to_the_engine(monkeypatch, paging):
+    env = {"DREAMFERENCE_RAGON_PAGING": paging}
+    command = SPARK_COMMAND.replace(FLAT, PAGED) if paging == "1" else SPARK_COMMAND
+    assert _start(monkeypatch, PLATFORM_GB10, **env) == (CONTAINER_ENV, command.split())
+
+
+@pytest.mark.parametrize("value", ["0", "1", "yes", ""])
+@pytest.mark.parametrize("paging", ["0", "1"])
+def test_the_spark_passes_the_operators_grammar_value_for_one_launch(monkeypatch, value, paging):
+    command = SPARK_COMMAND.replace(FLAT, PAGED) if paging == "1" else SPARK_COMMAND
+    env = {"DREAMFERENCE_RAGON_PAGING": paging, "RAGON_STRUCTURED": value}
+    assert _start(monkeypatch, PLATFORM_GB10, **env) == (
+        (*CONTAINER_ENV, f"RAGON_STRUCTURED={value}"),
+        command.split(),
+    )
 
 
 @pytest.mark.parametrize(("around", "want"), [(None, "1"), ("0", "0"), ("yes", "yes")])
-def test_a_recipes_own_grammar_variable_beats_the_dgx_sparks_default(monkeypatch, around, want):
+def test_the_spark_uses_the_recipes_grammar_value_unless_the_operator_sets_one(
+    monkeypatch, around, want
+):
     recipe = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
     recipe["env"] = {**recipe.get("env", {}), "RAGON_STRUCTURED": "1"}
     monkeypatch.setattr(
@@ -141,42 +167,133 @@ def test_a_recipes_own_grammar_variable_beats_the_dgx_sparks_default(monkeypatch
     assert said == [f"RAGON_STRUCTURED={want}"]
 
 
-def test_the_compatibility_note_and_the_help_name_the_default_and_both_ways_back(
-    monkeypatch, capsys
+# The image pinned before engine 56c8d07c: its engine holds every request that offers tools to a
+# grammar unless told not to. The other one stands for any image a user names.
+PREVIOUS_IMAGE = (
+    "ghcr.io/dreamference/ragon-serve@sha256:"
+    "e5eec3326dff22f04a86467b62b7726fcb93e9369c9455a7378c30a7edc25a41"
+)
+ANOTHER_IMAGE = "ghcr.io/example/ragon-serve:local"
+
+
+def _grammar_words(monkeypatch, platform, image, **env):
+    """The grammar variables a start with `--docker-image` puts into the container."""
+    cmd = _command(monkeypatch, platform, docker_image=image, **env)
+    before = cmd[: cmd.index(image)]
+    return [w for w in before if w.startswith("RAGON_STRUCTURED=")]
+
+
+@pytest.mark.parametrize("image", [PREVIOUS_IMAGE, ANOTHER_IMAGE])
+@pytest.mark.parametrize(
+    ("own", "around", "want"),
+    [(None, None, "0"), ("1", None, "1"), (None, "1", "1"), ("1", "0", "0"), (None, "", "")],
+)
+def test_the_spark_starts_an_image_of_another_engine_without_grammars(
+    monkeypatch, image, own, around, want
 ):
-    # A DGX Spark's memory: a machine too small for the model gets a refusal in place of the note.
-    spark = HardwareTelemetry(
-        is_gb10=True,
-        gpu_name="NVIDIA GB10",
-        driver_version="0",
-        arch="aarch64",
-        total_unified_memory_gb=128.0,
-        available_memory_gb=110.0,
-        used_memory_gb=18.0,
-        vram_gb=0.0,
+    if own is not None:
+        recipe = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
+        recipe["env"] = {**recipe.get("env", {}), "RAGON_STRUCTURED": own}
+        monkeypatch.setattr(
+            "dreamference.hardware.get_model_launch_overrides", lambda *a, **k: dict(recipe)
+        )
+    env = {} if around is None else {"RAGON_STRUCTURED": around}
+    assert _grammar_words(monkeypatch, PLATFORM_GB10, image, **env) == [f"RAGON_STRUCTURED={want}"]
+
+
+def test_the_pinned_image_named_by_hand_starts_on_a_spark_as_without_the_option(monkeypatch):
+    pinned = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)["docker_image"]
+    assert _grammar_words(monkeypatch, PLATFORM_GB10, pinned) == []
+    assert _command(monkeypatch, PLATFORM_GB10, docker_image=pinned) == _command(
+        monkeypatch, PLATFORM_GB10
     )
-    monkeypatch.setenv(PLATFORM_ENV, PLATFORM_GB10)
-    monkeypatch.setattr(HardwareManager, "detect_gb10_hardware", classmethod(lambda cls: spark))
-    note = HardwareManager.check_model_compatibility(DEFAULT_MODEL_ALIAS)[1]
-    with pytest.raises(SystemExit):
-        DreamferenceCLIController.build_parser().parse_args(["server", "start", "--help"])
-    for text in (note, capsys.readouterr().out):
-        words = " ".join(text.split())
-        assert "three sessions" in words
-        assert "DREAMFERENCE_RAGON_PAGING=1" in words and "RAGON_STRUCTURED=1" in words
 
 
-@pytest.mark.parametrize("structured", ["", "0", "1"])
-def test_no_other_platform_or_engine_gets_the_dgx_sparks_defaults(monkeypatch, structured):
-    # A Strix Halo whose memory holds all ten sessions, so that nothing but the recipe decides.
+@pytest.mark.parametrize("image", [PREVIOUS_IMAGE, ANOTHER_IMAGE])
+def test_a_strix_halo_gets_no_grammar_variable_for_a_named_image(monkeypatch, image):
+    assert _grammar_words(monkeypatch, PLATFORM_STRIX_HALO_LINUX, image) == []
+
+
+@pytest.mark.parametrize("source", ["help", "compatibility note"])
+def test_spark_start_guidance_keeps_the_paging_switch_and_explicit_grammars(
+    monkeypatch, capsys, source
+):
+    if source == "help":
+        with pytest.raises(SystemExit) as result:
+            DreamferenceCLIController.build_parser().parse_args(["server", "start", "--help"])
+        assert result.value.code == 0
+        text = capsys.readouterr().out
+    else:
+        # A DGX Spark's memory: a machine too small for the model gets a refusal in place of the note.
+        spark = HardwareTelemetry(
+            is_gb10=True,
+            gpu_name="NVIDIA GB10",
+            driver_version="0",
+            arch="aarch64",
+            total_unified_memory_gb=128.0,
+            available_memory_gb=110.0,
+            used_memory_gb=18.0,
+            vram_gb=0.0,
+        )
+        monkeypatch.setenv(PLATFORM_ENV, PLATFORM_GB10)
+        monkeypatch.setattr(HardwareManager, "detect_gb10_hardware", classmethod(lambda cls: spark))
+        text = HardwareManager.check_model_compatibility(DEFAULT_MODEL_ALIAS)[1]
+    words = " ".join(text.split())
+    assert "three sessions" in words and "DREAMFERENCE_RAGON_PAGING=1" in words
+    assert "RAGON_STRUCTURED=0" in words
+    for stale in ("not enforced", "without grammars", "no grammars"):
+        assert stale not in words.lower()
+
+
+@pytest.mark.parametrize("structured", [None, "", "0", "1"])
+def test_strix_keeps_its_paged_command_byte_for_byte(monkeypatch, tmp_path, structured):
+    # Hold the box-dependent inputs fixed. The release pin supplies the image.
+    monkeypatch.setattr("os.cpu_count", lambda: 10)
+    monkeypatch.setattr(
+        HardwareManager,
+        "detect_gb10_hardware",
+        lambda: SimpleNamespace(total_unified_memory_gb=128.0),
+    )
     monkeypatch.setattr(gpu_platform, "strix_usable_gpu_gb", lambda: 110.0)
-    env, server = _start(monkeypatch, PLATFORM_STRIX_HALO_LINUX, RAGON_STRUCTURED=structured)
-    assert PAGED in " ".join(server) and not any(e.startswith("RAGON_") for e in env)
-    off = {"DREAMFERENCE_RAGON_PAGING": "0"}
-    _, server = _start(monkeypatch, PLATFORM_STRIX_HALO_LINUX, **off)
-    assert "--sessions 4 --batch 4 --no-kv-pages" in " ".join(server)
-    env, _ = _start(monkeypatch, PLATFORM_GB10, ENGINE_SGLANG, RAGON_STRUCTURED=structured)
-    assert not any(e.startswith("RAGON_") for e in env)
+    monkeypatch.setattr("dreamference.config.container_restart.STATE", tmp_path)
+    monkeypatch.setenv("HF_HOME", str(tmp_path))
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    env = {} if structured is None else {"RAGON_STRUCTURED": structured}
+    command = _command(monkeypatch, PLATFORM_STRIX_HALO_LINUX, **env)
+    prefix = (
+        "docker run --log-driver json-file --log-opt max-size=20m --log-opt max-file=5 "
+        "--log-opt compress=true --ulimit core=0 --label ragon.component=engine --ipc=host "
+        "--network host --restart unless-stopped --name dreamference-vllm-8000 "
+        "--device /dev/kfd --device /dev/dri --group-add video --group-add render "
+        "--security-opt seccomp=unconfined --ipc=host --ulimit memlock=-1 --cpus=7.0 "
+        "--memory=88g --memory-swap=88g --oom-score-adj=800"
+    )
+    assert command == [
+        *prefix.split(),
+        "-v",
+        f"{tmp_path}:/root/.cache/huggingface",
+        "-v",
+        f"{Path.home()}/.cache/dreamference:/root/.cache/dreamference",
+        "-e",
+        "VLLM_NO_USAGE_STATS=1",
+        "-e",
+        "DO_NOT_TRACK=1",
+        QWEN38_RAGON_HIP_IMAGE,
+        *STRIX_COMMAND.replace(FLAT, PAGED).split(),
+    ]
+
+
+def test_strix_paging_off_keeps_four_flat_sessions(monkeypatch):
+    monkeypatch.setattr(gpu_platform, "strix_usable_gpu_gb", lambda: 110.0)
+    _, server = _start(monkeypatch, PLATFORM_STRIX_HALO_LINUX, DREAMFERENCE_RAGON_PAGING="0")
+    assert server == STRIX_COMMAND.replace(FLAT, "--sessions 4 --batch 4 --no-kv-pages").split()
+
+
+@pytest.mark.parametrize("value", ["", "0", "1"])
+def test_sglang_ignores_the_spark_grammar_switch(monkeypatch, value):
+    assert _command(monkeypatch, PLATFORM_GB10, ENGINE_SGLANG, RAGON_STRUCTURED=value) == _command(
+        monkeypatch, PLATFORM_GB10, ENGINE_SGLANG
+    )
 
 
 @pytest.mark.parametrize(

@@ -499,10 +499,10 @@ ENGINE_RAGON: Final[str] = "ragon"
 # pool is the engine's default since P4e, so the launch says `--no-kv-pages` (an alias of `--kv-flat`) and
 # `--fair-pairing 0`. The image's binary was built from that commit under neutral paths with the grammar
 # library (-DRAGON_GRAMMAR=ON, scripts/build_ragon_serve_image.sh), so structured output (response_format,
-# tool_choice, parallel_tool_calls) is enforced unless the container has RAGON_STRUCTURED=0, which a
-# DGX Spark's has by default (QWEN38_RAGON_GB10_LAUNCH).
+# tool_choice, parallel_tool_calls) is enforced unless the container has RAGON_STRUCTURED=0. An
+# ordinary request that only offers tools (tool_choice auto) runs without a grammar.
 # scripts/pin_ragon_serve_image.py rewrites this, the features and the image digest together.
-QWEN38_RAGON_ENGINE_COMMIT: Final[str] = "242c6dde6bea2b5109533d5bc8df8a0d813cb55c"
+QWEN38_RAGON_ENGINE_COMMIT: Final[str] = "56c8d07cd8a24f55fe6be603b587198612ec76ac"
 
 # What the engine at that commit has that an asset or a launch may depend on, so the runtime asks
 # a list rather than git: "sparse-head" (the drafter's sparse head, read from a file beside the
@@ -576,15 +576,16 @@ QWEN38_RAGON_FLAT_CONTEXT: Final[int] = 196608
 QWEN38_RAGON_KV_POOL_MB: Final[int] = 32768
 
 # What a DGX Spark's launch has instead of the recipe's own values: flat, three sessions, a batch of
-# three, no grammars. Three and not QWEN38_RAGON_FLAT_SESSIONS, because the four of the flat layout
+# three. Three and not QWEN38_RAGON_FLAT_SESSIONS, because the four of the flat layout
 # did not fit beside the reserve on any DGX Spark in eight starts, and every one was cut to three. The
-# paged layout stays in the recipe, so DREAMFERENCE_RAGON_PAGING=1 gives the ten paged sessions and
-# RAGON_STRUCTURED=1 the grammars, each for one launch.
+# paged layout stays in the recipe, so DREAMFERENCE_RAGON_PAGING=1 gives the ten paged sessions for one
+# launch. Nothing here about grammars: the pinned engine's own default holds, RAGON_STRUCTURED around
+# `server start` reaches the container, and an image of another engine starts with them off
+# (RagonServeLaunchBuilder.with_grammar_switch).
 QWEN38_RAGON_GB10_LAUNCH: Final[dict[str, Any]] = {
     "kv_pages": False,
     "flat_sessions": 3,
     "flat_batch": 3,
-    "structured_output": False,
 }
 
 
@@ -624,17 +625,17 @@ QWEN38_DEFAULT_ENGINE: Final[str] = ENGINE_RAGON
 # ragon-serve's image (docker/ragon-serve/Dockerfile, built by scripts/build_ragon_serve_image.sh on an
 # aarch64 machine from QWEN38_RAGON_ENGINE_COMMIT), pinned by the digest GHCR gave the push (linux/arm64).
 QWEN38_RAGON_IMAGE: Final[str] = (
-    "ghcr.io/dreamference/ragon-serve@sha256:e5eec3326dff22f04a86467b62b7726fcb93e9369c9455a7378c30a7edc25a41"
+    "ghcr.io/dreamference/ragon-serve@sha256:db7750eeba4681d8bbff67669fbe97ef839c9ef13dc2ef1dadf59006337dacae"
 )
 
 # HIP build for the Strix Halo's gfx1151 GPU, built from QWEN38_RAGON_HIP_ENGINE_COMMIT and pinned by its
 # GHCR manifest digest.
 QWEN38_RAGON_HIP_IMAGE: Final[str] = (
-    "ghcr.io/dreamference/ragon-serve-hip@sha256:be4b11d345227ec7802939ae6a77652ce6352a74fc7caff5ec78807ab778691f"
+    "ghcr.io/dreamference/ragon-serve-hip@sha256:76999a2f50bdc67aa290902ccba8d7afadfeb95ad71d067103af4e6dc614204a"
 )
 # The published engine commit with the HIP image's source tree, and whether that engine takes
 # `--telemetry`. scripts/pin_ragon_serve_image.py --platform strix-halo-linux rewrites both with the digest.
-QWEN38_RAGON_HIP_ENGINE_COMMIT: Final[str] = "242c6dde6bea2b5109533d5bc8df8a0d813cb55c"
+QWEN38_RAGON_HIP_ENGINE_COMMIT: Final[str] = "56c8d07cd8a24f55fe6be603b587198612ec76ac"
 QWEN38_RAGON_HIP_TELEMETRY: Final[bool] = True
 
 # Whether each pinned image's engine takes `--telemetry`. The two pins move apart, and a user can name
@@ -807,9 +808,9 @@ class ModelMatrixRegistry:
             compatible_platforms=frozenset({PLATFORM_GB10, PLATFORM_STRIX_HALO_LINUX}),
             notes=(
                 "Served by ragon-engine's ragon-serve since 0.9.0 (QWEN38_RAGON_RECIPE). A DGX Spark "
-                "starts flat with three sessions and no grammars; around `server start`, "
+                "starts flat with three sessions; around `server start`, "
                 "DREAMFERENCE_RAGON_PAGING=1 gives ten sessions in a KV page pool, every other "
-                "platform's default, and RAGON_STRUCTURED=1 the grammars. SGLang is one flag "
+                "platform's default, and RAGON_STRUCTURED=0 turns the grammars off. SGLang is one flag "
                 "away (`server start --engine sglang`), the fallback for LoRA adapters. Not vLLM, because "
                 "the speed is in the drafter: DFlash2 is a block-diffusion drafter vLLM supports "
                 "only through an unmerged pull request. The measurements below are SGLang's.\n\n"
