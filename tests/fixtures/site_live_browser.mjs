@@ -102,6 +102,7 @@ export async function checkLivePage({send, evaluate, navigate, point, text, visi
     picture.loading = "eager";
     if (picture.complete) done();
   })`);
+  await evaluate("document.fonts.ready.then(() => null)");
   const before = requests.length;
   const visited = new Set();
   async function act(selector) {
@@ -155,6 +156,6 @@ export async function checkLivePage({send, evaluate, navigate, point, text, visi
   }
   const covered = [...visited].map(s => "document.querySelector("+JSON.stringify(s)+")").join(",");
   assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("[data-product-view]:not([data-product-view=workspace]) :is(button,input,a)")).filter(el=>!['+covered+'].includes(el)).map(el=>el.outerHTML)'), []);
-  assert.equal(requests.length, before, "product controls must operate offline");
+  assert.deepEqual(requests.slice(before), [], "product controls must operate offline");
   assert.deepEqual(errors, []);
 }

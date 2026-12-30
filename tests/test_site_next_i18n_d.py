@@ -85,6 +85,7 @@ BRANDS = (
 # Characters that mark a value as a command, path, URL or setting rather than prose.
 # Keys pinned to their English text by tests/test_site_next_build.py.
 PINNED_ENGLISH = {
+    "hero-demo.work",
     "features.agent1",
     "features.agent2",
     "features.agent3",

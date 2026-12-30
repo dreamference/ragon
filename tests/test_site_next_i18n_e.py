@@ -18,6 +18,7 @@ SECTIONS = sorted(p.name for p in NEXT_DIR.iterdir() if (p / "en.json").is_file(
 
 # Brand, product and place names that stay as written in every language.
 NAMES = {
+    "Night Shift",
     "Ask and Work",
     "Ragon",
     "SGLang",
@@ -73,6 +74,7 @@ NAMES = {
 }
 # Keys pinned to their English text by tests/test_site_next_build.py.
 PINNED_ENGLISH = {
+    "hero-demo.work",
     "features.agent1",
     "features.agent2",
     "features.agent3",
@@ -234,7 +236,7 @@ def test_tr_review_e_reviewed_wording_stays_fixed():
     fixed = {
         ("hero", "ur"): "آپ کے اپنے ہارڈ ویئر پر",
         ("proof", "ur"): "باہر جانے والے کنکشنز کی جانچ، یعنی audit egress",
-        ("features", "vi"): "không bao giờ phải trả tiền theo token.",
+        ("features", "vi"): "Mỗi tác tử có phiên riêng.",
         ("faq", "vi"): "một bộ dự đoán nhỏ gọi là drafter",
     }
     for (section, lang), phrase in fixed.items():
