@@ -86,7 +86,6 @@ def silent_ssh_relay(sshd, config, receiver_ready, relay_expired):
 
 
 @pytest.mark.loopback_ssh
-@pytest.mark.xfail(strict=True, raises=TimeoutError, reason="bug #5768: SSH never times out")
 def test_established_copy_reports_unresponsive_ssh_peer(monkeypatch, tmp_path, capsys):
     sshd = shutil.which("sshd") or "/usr/sbin/sshd"
     if os.name != "posix" or not Path(sshd).is_file() or not shutil.which("ssh-keygen"):

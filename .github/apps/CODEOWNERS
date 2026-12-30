@@ -2160,5 +2160,6 @@
 /runs/5471.ps1                                     @dreamference/nodes
 /runs/5471.py                                      @dreamference/nodes
 /runs/5052.sh                                    @dreamference/quality
+/runs/5768.sh @dreamference/nodes
 /runs/5772.sh @dreamference/nodes
 /runs/5773.sh @dreamference/nodes

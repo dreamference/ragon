@@ -977,6 +977,9 @@ class NodePairing:
                 f"browse carries its id, so no address was tried."
             )
         options = cls.ssh_options(record, known_hosts=known_hosts)
+        if request.partition(" ")[0] in ("model-receive", "model-sync-v2", "adapter-receive"):
+            # Detect a lost SSH transport without imposing a deadline on a healthy copy.
+            options.extend(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"])
         return ["ssh", *options, f"{record['user']}@{address}", request]
 
     @classmethod
