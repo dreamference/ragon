@@ -475,6 +475,15 @@ fn a_node_that_does_not_report_is_unknown_and_no_incident() {
         node.miss(miss);
         assert_eq!(node.health(), Health::Unknown);
         assert_eq!(node.state().incident.is_some(), ill, "{miss:?}");
+        let reason = match miss {
+            Miss::NoReport => Some("the node does not report its health"),
+            // A Windows peer of this release answers so too: it is not too old.
+            Miss::Unsupported => Some("the node's Ragon does not support health reporting"),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            assert_eq!(node.state().reason, reason);
+        }
     }
 }
 
