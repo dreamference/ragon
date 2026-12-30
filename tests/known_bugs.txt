@@ -18,7 +18,6 @@
 4458 tests/test_engine_chat_workflow.py::test_hand_run_refuses_contract_python_without_pytest_before_running
 4474 tests/test_node.py::test_a_peer_prefers_the_wired_address_and_falls_back_to_wifi
 4509 desktop/ui/src/AppSend.test.tsx::sends the Quick Entry question when it opens the first Ask window (bug #4509)
-4532 tests/test_cli_docs_listing.py::test_adapter_install_synopsis_presents_name_and_repo_as_alternatives
 4601 ragon-rs/web/src/admin/runtime.rs::the_board_reports_why_a_local_job_cannot_be_cancelled
 4665 tests/test_install_mac_node.py::test_a_refused_mac_does_not_get_the_small_memory_start_warning
 4758 tests/test_release_install.py::test_install_stops_before_a_download_when_the_shared_update_lock_is_held
