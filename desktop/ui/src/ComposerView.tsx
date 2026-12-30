@@ -443,9 +443,19 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
   const recent = props.recentModels
     .map((id) => entries.find((entry) => entry.model.id === id))
     .filter((entry): entry is ModelEntry => Boolean(entry));
+  const chip = useRef<HTMLButtonElement>(null);
+  // The row that has the keyboard goes with the menu: it is handed back to the chip that opened it.
+  const close = () => {
+    props.setPicker("closed");
+    chip.current?.focus();
+  };
+  const pick = (model: string, chosen: string | null) => {
+    props.onPick(model, chosen);
+    chip.current?.focus();
+  };
   const row = (entry: ModelEntry) => (
     <button key={entry.model.id} role="menuitemradio" aria-checked={entry.model.id === current?.id} autoFocus={props.picker === "open" && entry.model.id === current?.id}
-      title={[entry.thirdParty ? THIRD_PARTY_ADAPTER_WARNING : "", entry.model.description].filter(Boolean).join("\n") || undefined} onClick={() => props.onPick(entry.model.id, props.effort)}>
+      title={[entry.thirdParty ? THIRD_PARTY_ADAPTER_WARNING : "", entry.model.description].filter(Boolean).join("\n") || undefined} onClick={() => pick(entry.model.id, props.effort)}>
       <span className="picker-text">
         <span className="picker-name">{entry.label}{entry.thirdParty ? <span className="picker-badge">third-party</span> : null}</span>
       </span>
@@ -454,18 +464,18 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
   );
   return (
     <span className="picker-anchor">
-      <button className="chip model-chip" aria-label={`${text("modelAndEffort")}: ${label}`} title={`${text("modelAndEffort")} (${shortcutLabel("modelPicker")})`} aria-haspopup="menu" aria-expanded={props.picker !== "closed"}
+      <button ref={chip} className="chip model-chip" aria-label={`${text("modelAndEffort")}: ${label}`} title={`${text("modelAndEffort")} (${shortcutLabel("modelPicker")})`} aria-haspopup="menu" aria-expanded={props.picker !== "closed"}
         onClick={() => props.setPicker(props.picker === "closed" ? "open" : "closed")}>
         <span className="chip-label"><span className="model-name">{name}</span>{inUse ? <> <span className="model-effort">{inUse}</span></> : null}</span><Icon name="chevronDown" size={12} />
       </button>
       {props.picker !== "closed" ? (
-        <div className="picker model-menu" role="menu" aria-label={text("modelAndEffort")} onKeyDown={(event) => event.key === "Escape" && props.setPicker("closed")}>
+        <div className="picker model-menu" role="menu" aria-label={text("modelAndEffort")} onKeyDown={(event) => event.key === "Escape" && close()}>
           {props.picker === "recent" && recent.length > 0 ? (
             <>
               <h3>Recent</h3>
               {recent.map(({ model, thirdParty }) => (
                 <button key={`recent-${model.id}`} role="menuitemradio" aria-checked={model.id === current?.id} autoFocus={model.id === recent[0].model.id}
-                  title={thirdParty ? THIRD_PARTY_ADAPTER_WARNING : undefined} onClick={() => props.onPick(model.id, props.effort)}>{model.displayName || model.id}<PickerCheck on={model.id === current?.id} /></button>
+                  title={thirdParty ? THIRD_PARTY_ADAPTER_WARNING : undefined} onClick={() => pick(model.id, props.effort)}>{model.displayName || model.id}<PickerCheck on={model.id === current?.id} /></button>
               ))}
             </>
           ) : null}
@@ -479,7 +489,7 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
               <h3>Reasoning effort</h3>
               {efforts.map((effort) => (
                 <button key={effort} role="menuitemradio" aria-checked={(props.effort ?? preferred) === effort}
-                  onClick={() => current && props.onPick(current.id, effort)}>{effortWord(effort)}{effort === preferred ? " (default)" : ""}<PickerCheck on={(props.effort ?? preferred) === effort} /></button>
+                  onClick={() => current && pick(current.id, effort)}>{effortWord(effort)}{effort === preferred ? " (default)" : ""}<PickerCheck on={(props.effort ?? preferred) === effort} /></button>
               ))}
             </>
           ) : null}

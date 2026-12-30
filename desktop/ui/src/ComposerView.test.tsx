@@ -217,7 +217,7 @@ describe("the model and effort menu", () => {
     return <ModelPicker models={models} model="base" effort={null} recentModels={[]} picker={picker} setPicker={setPicker} onPick={() => setPicker("closed")} />;
   }
 
-  it.fails.each(["Escape", "a selection"])("gives focus back to its button when %s closes it (#6468)", (how) => {
+  it.each(["Escape", "a selection"])("gives focus back to its button when %s closes it (#6468)", (how) => {
     act(() => root.render(<Picker />));
     const chip = host.querySelector<HTMLButtonElement>(".model-chip")!;
     act(() => { chip.focus(); chip.click(); });
