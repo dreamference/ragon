@@ -288,7 +288,8 @@ it("bug #5750: startup recall keeps copies beyond the first twenty pages", async
   const app = await start({
     prefs: { recallQuestions: true },
     answers: {
-      "thread/list": ({ cursor }) => {
+      "thread/list": ({ cursor, parentThreadId }) => {
+        if (parentThreadId) return { data: [], nextCursor: null };
         if (cursor === undefined) return { data: [THREAD], nextCursor: null };
         const page = cursor === null ? 0 : Number(cursor);
         return page === 20
@@ -320,7 +321,7 @@ it("bug #5760: Stop all interrupts an active child without a locally loaded turn
   expect(interrupts).toEqual([{ threadId: child.id, turnId: "child-turn" }]);
 });
 
-it.fails("bug #5762: restores recorded children when a parent chat is reopened", async () => {
+it("bug #5762: restores recorded children when a parent chat is reopened", async () => {
   const child = { ...THREAD, id: "saved-child", parentThreadId: THREAD.id, name: "Saved child", agentNickname: "Saved child" };
   const sibling = { ...child, id: "another-child", agentNickname: "Another child" };
   await start({

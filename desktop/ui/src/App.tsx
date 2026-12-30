@@ -1457,6 +1457,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!bridge.windows.available() || state.server !== "ready" || (POPOUT && shownThread === null)) return;
     bridge.windows.showing(view, shownThread).then(setWindowsState).catch(() => {});
   }, [view, shownThread, state.server]);
+  useEffect(() => {
+    if (!shownThread || state.server !== "ready") return;
+    let stopped = false;
+    // The startup list contains interactive chats. Previously spawned children have their own source.
+    void readThreadPages(
+      (cursor) => client.request("thread/list", { cursor, limit: 200, parentThreadId: shownThread, sourceKinds: ["subAgentThreadSpawn"] }),
+      (page) => {
+        const children = page.filter((thread) => thread.parentThreadId === shownThread);
+        if (children.length) dispatch({ type: "threads", list: children });
+      },
+      THREAD_PAGES,
+      () => stopped,
+    ).catch((error: unknown) => { if (!stopped) notice(error); });
+    return () => { stopped = true; };
+  }, [client, notice, shownThread, state.server]);
   /** Whether this window sends for the thread in front, or mirrors it read-only while another window holds its composer. */
   const composerHere = composerOf(windowsState, shownThread) === "here";
   // An incognito question in front (DESKTOP_PARITY_CLAUDE §4.3): an ephemeral Ask thread. Leaving it, to
