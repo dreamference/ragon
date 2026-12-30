@@ -12,7 +12,7 @@ use crate::config::{Access, BrowserConfig};
 use crate::origins::{ValidatedUrl, validate_navigation_url};
 use crate::policy::{CategoryPolicy, MutationPolicy};
 use rustix::fs::AtFlags;
-use rustix::fs::{Mode, OFlags, RenameFlags, fchmod, fstat, linkat, mkdirat, openat, renameat_with, unlinkat};
+use rustix::fs::{Mode, OFlags, RenameFlags, fchmod, fstat, linkat, mkdirat, openat, renameat, renameat_with, unlinkat};
 use rustix::io::Errno;
 use std::fs::File;
 use std::io::{self, Write};
@@ -451,7 +451,7 @@ impl DownloadSink {
     fn finish_with(
         self,
         rename_new: impl Fn(&OwnedFd, &str, &str) -> Result<(), Errno>,
-        _link: impl Fn(&OwnedFd, &str, &str) -> Result<(), Errno>,
+        link: impl Fn(&OwnedFd, &str, &str) -> Result<(), Errno>,
     ) -> io::Result<PathBuf> {
         self.file.sync_all()?;
         for attempt in 0..=MAX_COLLISIONS {
@@ -459,8 +459,30 @@ impl DownloadSink {
             match rename_new(&self.dir, &self.stage, &name) {
                 Ok(()) => return Ok(self.path.with_file_name(name)),
                 Err(Errno::EXIST) => continue,
+                // NFS, SMB and exFAT can lack rename flags. (`NOTSUP` and `OPNOTSUPP` are one
+                // number on Linux and two on macOS.)
+                Err(err) if [Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS].contains(&err) => {}
                 Err(err) => return Err(err.into()),
             }
+            // A hard link never replaces either; `drop` then removes the staging name.
+            match link(&self.dir, &self.stage, &name) {
+                Ok(()) => return Ok(self.path.with_file_name(name)),
+                Err(Errno::EXIST) => continue,
+                Err(_) => {}
+            }
+            // No hard links either: take the name with an empty file of our own, then move the
+            // finished download over it.
+            let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            match openat(&self.dir, name.as_str(), flags, Mode::from_bits_truncate(0o600)) {
+                Ok(_) => {}
+                Err(Errno::EXIST) => continue,
+                Err(err) => return Err(err.into()),
+            }
+            if let Err(err) = renameat(&self.dir, self.stage.as_str(), &self.dir, name.as_str()) {
+                let _ = unlinkat(&self.dir, name.as_str(), AtFlags::empty());
+                return Err(err.into());
+            }
+            return Ok(self.path.with_file_name(name));
         }
         Err(io::Error::other("too many files with this name"))
     }
