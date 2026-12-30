@@ -5,6 +5,8 @@ import os
 import re
 import shutil
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -147,3 +149,53 @@ def test_the_fields_the_tools_hand_back_are_the_ones_the_programs_document():
     fields = {name.strip() for name in documented.group(1).split(",")}
     assert fields == {"url", "final_url", "status", "content_type", "title", "text", "truncated"}
     assert "source" in (web_tools.__doc__ or "") and "source" in WebTools.fetch.__doc__
+
+
+def _under_an_ansi_locale(tmp_path, program: str, code: str) -> str:
+    """Runs `code` in an interpreter whose locale encoding is not UTF-8, beside a program that prints UTF-8.
+
+    `argv[1]` of the code is the folder that holds the program; its name is `program`.
+    """
+    (tmp_path / "bin").mkdir()
+    stand_in = tmp_path / "bin" / program
+    body = '{"text": "K\\303\\266ln \\342\\200\\223 \\346\\235\\261", "rows": [{"detail": "fn K\\303\\266ln"}]}'
+    stand_in.write_text(f"#!/bin/sh\nprintf '{body}'\n", encoding="ascii")
+    stand_in.chmod(stand_in.stat().st_mode | stat.S_IXUSR)
+    env = {
+        **os.environ,
+        "LC_ALL": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+        "PYTHONPATH": str(REPO),
+        "PATH": str(tmp_path / "bin") + os.pathsep + os.environ.get("PATH", ""),
+    }
+    guard = "import locale, sys\nassert 'utf' not in locale.getpreferredencoding(False).lower()\n"
+    done = subprocess.run(
+        [sys.executable, "-c", guard + code, str(tmp_path)], env=env, capture_output=True, check=False
+    )
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    return done.stdout.decode("ascii")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in program is a shell script")
+@pytest.mark.xfail(strict=True, reason="bug #6232: web results are read in the locale encoding")
+def test_utf8_output_survives_an_ansi_locale(tmp_path):
+    code = (
+        "from dreamference.mcp_server.web_tools import WebTools\n"
+        "print(ascii(WebTools._run('ragon-fetch', [], {})['text']))\n"
+    )
+    out = _under_an_ansi_locale(tmp_path, "ragon-fetch", code)
+    assert out.strip() == ascii("K\u00f6ln \u2013 \u6771")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in program is a shell script")
+@pytest.mark.xfail(strict=True, reason="bug #6232: code search results are read in the locale encoding")
+def test_code_search_output_survives_an_ansi_locale(tmp_path):
+    code = (
+        "from dreamference.mcp_server import code_index_search\n"
+        "code_index_search.INSTALL_DIR = sys.argv[1]\n"
+        "rows = code_index_search.CodeIndexSearch.search('loader')\n"
+        "print(ascii([row['symbol'] for row in rows or []]))\n"
+    )
+    out = _under_an_ansi_locale(tmp_path, "ragon-code", code)
+    assert out.strip() == ascii(["K\u00f6ln"])
