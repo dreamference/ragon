@@ -8,6 +8,7 @@ import http.client
 import json
 import socket
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -265,6 +266,36 @@ def test_an_engine_that_says_nothing_at_all_is_not_waited_for(gate, monkeypatch)
     monkeypatch.setattr(route, "PING_S", 0.05)
     gate.engine.queue(None, 0)
     assert first_events(gate, 3) == ["message_start", "ping", "ping"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5756: stream starts before engine acceptance")
+def test_no_stream_head_before_engine_acceptance(gate, monkeypatch):
+    monkeypatch.setattr(route, "ACCEPT_WAIT_S", 0.05, raising=False)
+    waiting = threading.Event()
+    release = threading.Event()
+
+    def delayed_reply(_body):
+        waiting.set()
+        release.wait(5)
+        return chunks({"content": "accepted"})
+
+    gate.engine.server.chat = delayed_reply
+    client = http.client.HTTPConnection("127.0.0.1", gate.port, timeout=5)
+    try:
+        client.request("POST", "/v1/messages", json.dumps({**ASK, "stream": True}), OLD)
+        assert waiting.wait(5)
+        assert client.sock is not None
+        client.sock.settimeout(0.25)
+        with pytest.raises(TimeoutError):
+            client.sock.recv(1, socket.MSG_PEEK)
+        release.set()
+        client.sock.settimeout(5)
+        answer = client.getresponse()
+        assert answer.status == 200
+        assert kinds(events_of(answer.read()))[0] == "message_start"
+    finally:
+        release.set()
+        client.close()
 
 
 def test_a_silence_inside_the_answer_is_filled_with_pings(gate, monkeypatch):
