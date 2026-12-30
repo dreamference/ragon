@@ -29,7 +29,6 @@ from conftest import (
 )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4798: the Windows simulation allows POSIX imports")
 @pytest.mark.skipif(sys.platform != "linux", reason="the Windows simulation runs on Linux")
 def test_windows_simulation_rejects_posix_import_during_collection(
     tmp_path: pathlib.Path,

@@ -19,4 +19,3 @@
 4867 tests/test_native_service_port_conflicts.py::test_relay_unwinds_on_port_conflict
 4867 tests/test_service_port_conflicts.py::test_occupied_second_port
 4867 tests/test_service_port_conflicts.py::test_occupied_service_port
-4798 tests/test_conftest_guards.py::test_windows_simulation_rejects_posix_import_during_collection

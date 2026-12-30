@@ -9,6 +9,7 @@ Below: no real `docker` command that changes something, no sudo and no systemd u
 import atexit
 import contextlib
 import functools
+import importlib.abc
 import ipaddress
 import os
 import re
@@ -3930,6 +3931,23 @@ def pytest_collection_modifyitems(config, items):
 # Linux with those modules blocked (and applies the source-group skips), which is how the collection
 # fix was proved without a box.
 _POSIX_ONLY_MODULES = ("fcntl", "pwd", "grp", "termios", "resource", "pty", "tty", "syslog")
+
+
+class _WindowsSimulationImports(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None) -> None:
+        if fullname in _POSIX_ONLY_MODULES:
+            raise ModuleNotFoundError(f"No module named {fullname!r}", name=fullname)
+
+
+def _block_posix_imports(config: pytest.Config) -> None:
+    patch = pytest.MonkeyPatch()
+    config.add_cleanup(patch.undo)
+    # Pytest and its plugins may already have loaded some of these modules.
+    for name in _POSIX_ONLY_MODULES:
+        patch.delitem(sys.modules, name, raising=False)
+    patch.setattr(sys, "meta_path", [_WindowsSimulationImports(), *sys.meta_path])
+
+
 _WINDOWS_ONLY_TEST_GROUPS = (
     (
         "user and group ids (os.getuid/chown/pwd/grp) do not exist on Windows",
@@ -4217,8 +4235,10 @@ def pytest_configure(config):
 
     The per-user temp folder of a Mac is ~100 characters, which with a test's folder passes the 104
     bytes of a Unix socket's path; a loopback bind that asks DNS for its own name stalls for 35 s.
-    Linux runs are untouched.
+    On Linux, block POSIX-only imports when the Windows simulation is enabled.
     """
+    if sys.platform == "linux" and _windows_like():
+        _block_posix_imports(config)
     if sys.platform == "win32":
         _home_is_the_profile()
         _a_test_links_where_its_account_may()
