@@ -880,7 +880,7 @@ describe("a git that fails is not an answer of none", () => {
     const { root, subA, file } = setup();
     const source = appServer(root, "home-a", subA);
     write(subA, "code.txt", "pending\n");
-    gitFault.failing = (args) => args[0] === "rev-parse" && args.includes("refs/stash^{commit}");
+    gitFault.failing = (args) => args[0] === "stash" && args[1] === "list";
     await expect(send(source.home, source.request, source.id(), subA, file)).rejects.toThrow("Synthetic git failure");
     expect(fs.existsSync(file)).toBe(false);
   });

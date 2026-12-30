@@ -72,6 +72,13 @@ async function commit(root: string, ref: string): Promise<string | null> {
   return lookup(root, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"]);
 }
 
+/** The stash made with `label`, found by it: every linked worktree of a repository pushes onto the same list. */
+async function labelledStash(root: string, label: string): Promise<string | null> {
+  const lines = (await git(root, ["stash", "list", "--format=%H %gs"])).split("\n");
+  const line = lines.find((each) => each.endsWith(": " + label));
+  return line ? line.slice(0, line.indexOf(" ")) : null;
+}
+
 async function branch(root: string): Promise<string | null> {
   return lookup(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
 }
@@ -328,7 +335,6 @@ export async function send(home: string, request: Request, threadId: string, cwd
   const name = await branch(root);
   const dirty = await status(root);
   const temp = await fs.mkdtemp(path.join(home, "handoff-"));
-  const before = await commit(root, "refs/stash");
   const label = "Ragon handoff " + randomUUID();
   let stash: string | null = null;
   let failed = false;
@@ -338,8 +344,8 @@ export async function send(home: string, request: Request, threadId: string, cwd
       `If ${file} is missing, hand the chat off again.`);
     if (dirty) {
       await git(root, ["stash", "push", "--include-untracked", "--message", label]);
-      stash = await commit(root, "refs/stash");
-      if (!stash || stash === before) throw new Error("Git could not save the pending changes.");
+      stash = await labelledStash(root, label);
+      if (!stash) throw new Error("Git could not save the pending changes.");
     }
     if (await status(root) || await commit(root, "HEAD") !== head || await branch(root) !== name ||
         (stash && await commit(root, stash + "^1") !== head)) {
@@ -350,7 +356,7 @@ export async function send(home: string, request: Request, threadId: string, cwd
       head, branch: name, stash, bundle, rollout: history });
   } catch (error) {
     failed = true;
-    if (stash && stash !== before) {
+    if (stash) {
       try {
         await git(root, ["stash", "apply", "--index", stash]);
       } catch {

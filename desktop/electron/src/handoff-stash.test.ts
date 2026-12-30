@@ -31,7 +31,7 @@ afterEach(() => {
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
 describe("a handoff beside a linked worktree", () => {
-  it.fails("carries its own stash when another worktree stashes right after it (#5937)", async () => {
+  it("carries its own stash when another worktree stashes right after it (#5937)", async () => {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-handoff-stash-")));
     cleanup.push(root);
     const project = path.join(root, "project");
