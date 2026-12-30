@@ -4,15 +4,44 @@
 
 use crate::host::Host;
 use crate::{Item, State, Weight};
-use serde_json::json;
+use serde_json::{Value, json};
+use std::path::Path;
 
 const GIB: u64 = 1 << 30;
+const MAX_DAEMON_CONFIG_BYTES: usize = 64 * 1024;
+
+fn docker_data_root(host: &dyn Host) -> String {
+    #[cfg(windows)]
+    let (config, default_root) = {
+        let data = host
+            .env("ProgramData")
+            .unwrap_or_else(|| "C:/ProgramData".into());
+        (
+            format!("{data}/docker/config/daemon.json"),
+            format!("{data}/docker"),
+        )
+    };
+    #[cfg(not(windows))]
+    let (config, default_root) = (
+        "/etc/docker/daemon.json".to_string(),
+        "/var/lib/docker".into(),
+    );
+
+    host.read_regular_file(&config, MAX_DAEMON_CONFIG_BYTES)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|settings| {
+            let path = settings.get("data-root")?.as_str()?;
+            Path::new(path).is_absolute().then(|| path.to_owned())
+        })
+        .unwrap_or(default_root)
+}
 
 /// A watched path and whether its filesystem may make the node `down` (the model cache and `~`).
-fn watched(home: &str) -> Vec<(String, bool)> {
+fn watched(home: &str, docker_root: String) -> Vec<(String, bool)> {
     vec![
         ("/".into(), false),
-        ("/var/lib/docker".into(), false),
+        (docker_root, false),
         (format!("{home}/.cache/huggingface"), true),
         (format!("{home}/.local/share/dreamference"), true),
         (format!("{home}/.ragon"), false),
@@ -39,7 +68,7 @@ pub fn probe(host: &dyn Host) -> Vec<Item> {
     };
     let mut volumes: Vec<Volume> = Vec::new();
     let mut items = Vec::new();
-    for (path, holds_node) in watched(&home) {
+    for (path, holds_node) in watched(&home, docker_data_root(host)) {
         match host.statvfs(&path) {
             Ok(stat) => match volumes.iter_mut().find(|v| v.fs_id == stat.fs_id) {
                 Some(v) => {
@@ -159,16 +188,20 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    #[ignore = "bug #5982: configured Docker data root is not sampled"]
     fn the_configured_docker_data_root_is_watched() {
         let h = host()
-            .file("/etc/docker/daemon.json", r#"{"data-root": "/volumes/docker"}"#)
+            .file(
+                "/etc/docker/daemon.json",
+                r#"{"data-root": "/volumes/docker"}"#,
+            )
             .volume("/", 1, 900, 400)
             .volume("/var/lib/docker", 1, 900, 400)
             .volume("/volumes/docker", 2, 900, 20);
 
         let items = probe(&h);
-        let docker = items.iter().find(|item| item.name == "disk:/volumes/docker");
+        let docker = items
+            .iter()
+            .find(|item| item.name == "disk:/volumes/docker");
         assert_eq!(docker.map(|item| item.state), Some(State::Degraded));
     }
 
