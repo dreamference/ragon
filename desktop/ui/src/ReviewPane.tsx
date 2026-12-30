@@ -70,12 +70,25 @@ export interface ReviewPaneProps {
   initialDiff?: string;
 }
 
-interface Draft {
-  path: string;
-  line: number;
-  side: "new" | "old";
-  quote: string;
-  text: string;
+interface AnchoredComment extends ReviewComment {
+  base: string | null;
+  fingerprint: string;
+  unique: boolean;
+}
+
+function matchingCommentLines(file: FileDiff, side: ReviewComment["side"], quote: string): number[] {
+  return file.hunks.flatMap((hunk) => hunk.lines)
+    .filter((line) => (line.newNo === null ? "old" : "new") === side && line.text === quote)
+    .map((line) => line.newNo ?? line.oldNo)
+    .filter((line) => line !== null);
+}
+
+function commentLine(comment: AnchoredComment, file: FileDiff | undefined): number | null {
+  if (!file) return null;
+  if (comment.fingerprint === fingerprint(file)) return comment.line;
+  if (!comment.unique) return null;
+  const matches = matchingCommentLines(file, comment.side, comment.quote);
+  return matches.length === 1 ? matches[0] : null;
 }
 
 export function ReviewPane(props: ReviewPaneProps) {
@@ -94,8 +107,8 @@ export function ReviewPane(props: ReviewPaneProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const [viewed, setViewed] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const [comments, setComments] = useState<ReviewComment[]>([]);
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [comments, setComments] = useState<AnchoredComment[]>([]);
+  const [draft, setDraft] = useState<AnchoredComment | null>(null);
   const [message, setMessage] = useState("");
   /** A hunk being edited in place (item 16): its file, its index and the text so far. */
   const [editing, setEditing] = useState<{ path: string; index: number; text: string } | null>(null);
@@ -120,7 +133,7 @@ export function ReviewPane(props: ReviewPaneProps) {
   // own comments, draft, viewed and folded files and commit message, put away when the pane shows
   // another and given back on return, so thread A's comments never go to thread B's composer nor A's
   // message into B's commit (§9.3).
-  const kept = useRef(new Map<string, { comments: ReviewComment[]; draft: Draft | null; viewed: Set<string>; collapsed: Set<string>; message: string }>());
+  const kept = useRef(new Map<string, { comments: AnchoredComment[]; draft: AnchoredComment | null; viewed: Set<string>; collapsed: Set<string>; message: string }>());
   const current = useRef({ comments, draft, viewed, collapsed, message });
   current.current = { comments, draft, viewed, collapsed, message };
   const owner = `${props.threadId ?? ""}\n${props.cwd ?? ""}`;
@@ -257,6 +270,18 @@ export function ReviewPane(props: ReviewPaneProps) {
   /** Where the shown diff's paths start: Last turn's from the server's display root (turnBase), the others from the repository. */
   const pathBase = scope === "turn" ? turnBase(props.cwd, repos, root) : root ?? props.cwd;
 
+  const anchor = (comment: AnchoredComment) => comment.base === pathBase
+    ? commentLine(comment, files.find((file) => file.path === comment.path)) : null;
+  const commentLines = new Map(comments.map((comment) => [comment, anchor(comment)]));
+  const draftLine = draft && anchor(draft);
+  const removeComment = (comment: AnchoredComment) => setComments((list) => list.filter((entry) => entry !== comment));
+  const commentBody = (comment: AnchoredComment) => (
+    <>
+      <span>{comment.text}</span>
+      <button className="icon" aria-label="Remove the comment" onClick={() => removeComment(comment)}><Icon name="x" size={12} /></button>
+    </>
+  );
+
   /** Runs a git step, then reads the repository again. */
   const step = async (label: string, action: () => Promise<unknown>) => {
     setBusy(label);
@@ -273,6 +298,8 @@ export function ReviewPane(props: ReviewPaneProps) {
 
   const confirmRevert = (what: string) => window.confirm(`Throw away ${what}? This cannot be undone from here.`);
 
+  const stagedPaths = (file: FileDiff) => file.status === "renamed" && file.oldPath ? [file.oldPath, file.path] : [file.path];
+
   const fileActions = (file: FileDiff) => {
     if (currentHost !== "electron" || !root || scope === "turn" || scope === "commit" || scope === "branch" || scope === "uncommitted") return null;
     if (scope === "unstaged") {
@@ -283,7 +310,7 @@ export function ReviewPane(props: ReviewPaneProps) {
         </>
       );
     }
-    return <button className="link-button" onClick={() => void step("unstage", () => bridge.git.unstage(root, [file.path]))}>Unstage</button>;
+    return <button className="link-button" onClick={() => void step("unstage", () => bridge.git.unstage(root, stagedPaths(file)))}>Unstage</button>;
   };
 
   const hunkActions = (file: FileDiff, index: number) => {
@@ -321,7 +348,11 @@ export function ReviewPane(props: ReviewPaneProps) {
   const startComment = (file: FileDiff, line: DiffLine) => {
     const number = line.newNo ?? line.oldNo;
     if (number === null) return;
-    setDraft({ path: file.path, line: number, side: line.newNo === null ? "old" : "new", quote: line.text, text: "" });
+    const side = line.newNo === null ? "old" : "new";
+    setDraft({
+      base: pathBase, fingerprint: fingerprint(file), unique: matchingCommentLines(file, side, line.text).length === 1,
+      path: file.path, line: number, side, quote: line.text, text: "",
+    });
   };
 
   const lineCells = (file: FileDiff, line: DiffLine | null, side: "both" | "left" | "right") => {
@@ -340,7 +371,7 @@ export function ReviewPane(props: ReviewPaneProps) {
   };
 
   // Review findings (DESKTOP §16 B12): each on the first line of its range the diff shows, folded on a click.
-  const findingBase = root ?? props.cwd;
+  const findingBase = pathBase;
   const findingKey = (finding: Finding) => `${finding.path}:${finding.start}:${finding.title}`;
   const [foldedFindings, setFoldedFindings] = useState<Set<string>>(new Set());
   const findingsAt = (file: FileDiff, line: DiffLine | null): Finding[] => {
@@ -382,16 +413,16 @@ export function ReviewPane(props: ReviewPaneProps) {
   };
 
   const commentsAt = (file: FileDiff, line: DiffLine | null) => {
-    if (!line) return [];
+    if (!line || line.kind === "note") return [];
     const number = line.newNo ?? line.oldNo;
     const side = line.newNo === null ? "old" : "new";
-    return comments.filter((comment) => comment.path === file.path && comment.line === number && comment.side === side);
+    return comments.filter((comment) => comment.path === file.path && commentLines.get(comment) === number && comment.side === side);
   };
 
   const commentRows = (file: FileDiff, lines: (DiffLine | null)[], span: number) => {
     const here = lines.flatMap((line) => commentsAt(file, line));
     const noted = [...new Set(lines.flatMap((line) => findingsAt(file, line)))];
-    const drafting = draft && draft.path === file.path && lines.some((line) => line && (line.newNo ?? line.oldNo) === draft.line && (line.newNo === null ? "old" : "new") === draft.side);
+    const drafting = draft && draft.path === file.path && lines.some((line) => line && line.kind !== "note" && (line.newNo ?? line.oldNo) === draftLine && (line.newNo === null ? "old" : "new") === draft.side);
     if (here.length === 0 && noted.length === 0 && !drafting) return null;
     return (
       <tr className="comment-row">
@@ -399,8 +430,7 @@ export function ReviewPane(props: ReviewPaneProps) {
           {noted.map((finding) => findingCard(finding, file.path))}
           {here.map((comment, index) => (
             <div key={index} className="review-comment">
-              <span>{comment.text}</span>
-              <button className="icon" aria-label="Remove the comment" onClick={() => setComments((list) => list.filter((entry) => entry !== comment))}><Icon name="x" size={12} /></button>
+              {commentBody(comment)}
             </div>
           ))}
           {drafting && draft ? (
@@ -439,7 +469,7 @@ export function ReviewPane(props: ReviewPaneProps) {
       <section key={file.path} className={`review-file${isViewed ? " viewed" : ""}`}>
         <header onClick={(event) => event.target === event.currentTarget && toggle()}>
           <button className="icon" aria-label={isCollapsed ? "Expand" : "Collapse"} onClick={toggle}><Icon name={isCollapsed ? "chevronRight" : "chevronDown"} size={14} /></button>
-          <button className="file-name" title={windowGit ? "Open in the editor" : file.path} onClick={() => open(file, null)} data-path={pathBase ? `${pathBase.replace(/\/+$/, "")}/${file.path}` : undefined}>{file.path}</button>
+          <button className="file-name" title={windowGit ? "Open in the editor" : file.path} onClick={() => open(file, null)} data-path={pathBase ? `${pathBase.replace(/\/+$/, "")}/${file.path}` : undefined}>{file.status === "renamed" && file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}</button>
           {props.onOpenFile && pathBase && file.status !== "deleted" ? (
             <button className="icon" title="Open in a tab" aria-label={`Open ${file.path} in a tab`} onClick={() => props.onOpenFile?.(`${pathBase.replace(/\/+$/, "")}/${file.path}`, null)}><Icon name="file" size={14} /></button>
           ) : null}
@@ -456,7 +486,7 @@ export function ReviewPane(props: ReviewPaneProps) {
             })} />Viewed
           </label>
         </header>
-        {isCollapsed ? null : file.binary ? <p className="empty small">A binary file.</p> : file.hunks.map((hunk, index) => (
+        {isCollapsed ? null : file.omission ? <p className="empty small">Preview omitted: {file.omission}.</p> : file.binary ? <p className="empty small">A binary file.</p> : file.hunks.map((hunk, index) => (
           <div key={index} className="review-hunk">
             <div className="hunk-header"><code>{hunk.header}</code><span className="spacer" />{hunkActions(file, index)}</div>
             {editing && editing.path === file.path && editing.index === index && scope === "unstaged" && root ? (
@@ -527,6 +557,12 @@ export function ReviewPane(props: ReviewPaneProps) {
     }
   };
 
+  const unmatched = comments.filter((comment) => commentLines.get(comment) === null);
+  const anchored = comments.flatMap((comment) => {
+    const line = commentLines.get(comment);
+    return line == null ? [] : [{ ...comment, line }];
+  });
+
   return (
     <div className="review-body">
       <header className="review-tools">
@@ -580,7 +616,7 @@ export function ReviewPane(props: ReviewPaneProps) {
               <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, files.map((file) => file.path)))} title="Accept every changed file">Accept all</button>
               <button className="link-button danger" onClick={() => confirmRevert("every unstaged change") && void step("revert", () => bridge.git.discard(root, files.map((file) => file.path)))} title="Undo every unstaged change">Undo all</button>
             </>
-          ) : <button className="link-button" onClick={() => void step("unstage", () => bridge.git.unstage(root, files.map((file) => file.path)))}>Unstage all</button>}
+          ) : <button className="link-button" onClick={() => void step("unstage", () => bridge.git.unstage(root, files.flatMap(stagedPaths)))}>Unstage all</button>}
         </div>
       ) : null}
       {currentHost === "electron" && scope === "turn" && props.onRevertTurn && files.length > 0 ? (
@@ -605,10 +641,21 @@ export function ReviewPane(props: ReviewPaneProps) {
           </div>
         ) : null) : files.map(fileBlock)}
       </div>
+      {unmatched.length > 0 ? (
+        <section className="review-findings-elsewhere" aria-label="Comments outside this diff">
+          <h4>Comments outside this diff</h4>
+          {unmatched.map((comment, index) => (
+            <div className="review-comment" key={index}>
+              <code>{comment.path} · {comment.quote}</code>
+              {commentBody(comment)}
+            </div>
+          ))}
+        </section>
+      ) : null}
       {comments.length > 0 ? (
         <div className="review-send">
           <span>{comments.length} comment{comments.length > 1 ? "s" : ""}</span>
-          <button className="primary" onClick={() => { props.onComments(commentsMessage(comments)); setComments([]); }}>Send to the composer</button>
+          <button className="primary" disabled={anchored.length === 0} onClick={() => { props.onComments(commentsMessage(anchored)); setComments(unmatched); }}>Send to the composer</button>
           <button className="link-button" onClick={() => setComments([])}>Discard</button>
         </div>
       ) : null}

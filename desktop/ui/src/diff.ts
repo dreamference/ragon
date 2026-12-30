@@ -29,12 +29,26 @@ export interface FileDiff {
   added: number;
   removed: number;
   binary: boolean;
+  omission?: string;
 }
 
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
+/** Git quotes tabs, quotes and non-ASCII path bytes in its diff headers. */
+function gitPath(name: string): string {
+  const field = name.replace(/\t.*$/, "");
+  if (!field.startsWith('"') || !field.endsWith('"')) return field;
+  const escapes: Record<string, string> = { a: "\x07", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
+  const path = field.slice(1, -1).replace(/(?:\\[0-7]{3})+|\\./g, (escaped) => {
+    if (escaped.length === 2) return escapes[escaped[1]] ?? escaped[1];
+    const octal = escaped.match(/[0-7]{3}/g) ?? [];
+    return new TextDecoder().decode(Uint8Array.from(octal, (byte) => parseInt(byte, 8)));
+  });
+  return path;
+}
+
 function stripPrefix(name: string): string {
-  return name.replace(/^"|"$/g, "").replace(/^[ab]\//, "").replace(/\t.*$/, "");
+  return gitPath(name).replace(/^[ab]\//, "");
 }
 
 /** Parses a unified diff of one or more files (git's, or `---`/`+++` pairs without `diff --git`). */
@@ -93,8 +107,9 @@ export function parseDiff(text: string): FileDiff[] {
       else if (line.startsWith("deleted file mode")) file.status = "deleted";
       else if (line.startsWith("rename from ")) {
         file.status = "renamed";
-        file.oldPath = line.slice(12);
-      } else if (line.startsWith("rename to ")) file.path = line.slice(10);
+        file.oldPath = gitPath(line.slice(12));
+      } else if (line.startsWith("rename to ")) file.path = gitPath(line.slice(10));
+      else if (line.startsWith("Preview omitted: ")) file.omission = line.slice("Preview omitted: ".length);
       else if (line.startsWith("Binary files ") || line === "GIT binary patch") file.binary = true;
       continue;
     }
@@ -129,6 +144,14 @@ function hunkText(hunk: Hunk): string {
 
 /** One hunk as a patch git can apply alone (it recounts the header: `git apply --recount`). */
 export function hunkPatch(file: FileDiff, index: number): string {
+  if (file.status === "renamed") {
+    // A single hunk changes the destination's text without undoing the rename itself.
+    const destination = file.header.find((line) => line.startsWith("+++ "));
+    if (destination) {
+      const field = destination.slice(4);
+      return `--- ${field.replace(/^("?)b\//, "$1a/")}\n${destination}\n${hunkText(file.hunks[index])}\n`;
+    }
+  }
   const header = file.header.length ? file.header : [`--- a/${file.oldPath ?? file.path}`, `+++ b/${file.path}`];
   return [...header, hunkText(file.hunks[index])].join("\n") + "\n";
 }
@@ -282,6 +305,8 @@ export function underDirectory(diff: string, directory: string): string {
     if (line.startsWith("@@")) header = false;
     const side = header ? /^(---|\+\+\+) ([ab])\/(.+)$/.exec(line) : null;
     if (side) return `${side[1]} ${side[2]}/${dir}/${side[3]}`;
+    const moved = header ? /^((?:rename|copy) (?:from|to) )("?)(.+)$/.exec(line) : null;
+    if (moved) return `${moved[1]}${moved[2]}${dir}/${moved[3]}`;
     return line;
   }).join("\n");
 }

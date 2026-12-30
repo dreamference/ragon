@@ -225,3 +225,75 @@ describe("Push and the Force box", { timeout: 60_000 }, () => {
   });
 });
 
+
+it("#5880 offers only file actions for an omitted large-file preview", async () => {
+  const dir = scratch(repo());
+  const file = "large.txt";
+  const original = "a real line\n".repeat(100_000);
+  fs.writeFileSync(path.join(dir, file), original);
+  await show(dir);
+  const card = host.querySelector(".review-file")!;
+  expect(card.textContent).toContain("larger than 1 MB");
+  expect(buttons("Stage hunk", card)).toHaveLength(0);
+  expect(buttons("Edit", card)).toHaveLength(0);
+  expect(buttons("Revert hunk", card)).toHaveLength(0);
+  await press(buttons("Accept", card)[0]);
+  expect(await realGit.git(dir, ["show", `:${file}`])).toBe(original);
+});
+
+it("#5883 unstages both paths of a recognized rename", async () => {
+  const dir = scratch(repo());
+  const destination = "new café.txt";
+  run(dir, "mv", "a.txt", destination);
+  const original = LINES.join("\n") + "\n";
+  const edited = original.replace("line 2\n", "line 2 edited\n");
+  fs.writeFileSync(path.join(dir, destination), edited);
+  run(dir, "add", destination);
+  await show(dir);
+  await press(buttons("Staged")[0]);
+  const cards = host.querySelectorAll(".review-file");
+  expect(cards).toHaveLength(1);
+  expect(cards[0].querySelector(".file-name")?.textContent).toBe(`a.txt → ${destination}`);
+  await press(buttons("Unstage hunk", cards[0])[0]);
+  expect(run(dir, "show", `:${destination}`)).toBe(original);
+  expect(run(dir, "diff", "--cached", "--name-status", "-M")).toContain("R100");
+  await press(buttons("Unstage", host.querySelector(".review-file")!)[0]);
+  expect(run(dir, "diff", "--cached", "--name-only")).toBe("");
+  expect(read(dir, destination)).toBe(edited);
+});
+
+it("#5885 keeps an inline comment with its code after a hunk edit", async () => {
+  const dir = scratch(repo());
+  fs.writeFileSync(path.join(dir, "a.txt"), LINES.map((line, index) => index === 1 ? "comment target" : line).join("\n") + "\n");
+  const onComments = vi.fn();
+  await show(dir, noop, { onComments });
+  const code = [...host.querySelectorAll(".code.add")].find((cell) => cell.textContent?.endsWith("comment target"))!;
+  await press(code.querySelector<HTMLButtonElement>(".add-comment")!, false);
+  const type = async (field: HTMLTextAreaElement, value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  await type(host.querySelector(".comment-draft textarea")!, "Please explain");
+  await press(buttons("Add comment")[0], false);
+
+  const editHunk = async (replace: (text: string) => string) => {
+    await press(buttons("Edit")[0], false);
+    const field = host.querySelector<HTMLTextAreaElement>(".hunk-editor textarea")!;
+    await type(field, replace(field.value));
+    await press(buttons("Save")[0]);
+  };
+  await editHunk((text) => text.replace("comment target", "inserted before\ncomment target"));
+  const inline = host.querySelector(".review-file .review-comment");
+  expect(inline?.closest("tr")?.previousElementSibling?.textContent).toContain("comment target");
+  expect(inline?.textContent).toContain("Please explain");
+
+  await editHunk((text) => text.replace("comment target", "different code"));
+  const orphan = host.querySelector('[aria-label="Comments outside this diff"] .review-comment');
+  expect(orphan?.textContent).toContain("Please explain");
+  expect(buttons("Send to the composer")[0].disabled).toBe(true);
+  await press(orphan?.querySelector<HTMLButtonElement>('button[aria-label="Remove the comment"]') ?? undefined, false);
+  expect(host.querySelector(".review-send")).toBeNull();
+  expect(onComments).not.toHaveBeenCalled();
+});

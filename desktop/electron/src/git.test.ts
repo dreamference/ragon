@@ -10,7 +10,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { findEditors, execProgram, openCommand, openOrReveal, systemDataDirs, terminalCommand, whyNotOpened } from "./editors";
-import { hunkPatch, parseDiff } from "../../ui/src/diff";
+import { hunkPatch, parseDiff, underDirectory } from "../../ui/src/diff";
 import * as git from "./git";
 import { programOnPath } from "./platform";
 import { nodeScript } from "./test-ragon";
@@ -57,6 +57,44 @@ function hunkPatches(diff: string): string[] {
 }
 
 describe("window-side git", () => {
+
+  it("#5882 reverses an empty-file patch without a text hunk", async () => {
+    const root = repo();
+    const file = path.join(root, "empty.txt");
+    try {
+      fs.writeFileSync(file, "");
+      run(root, "add", "empty.txt");
+      const patch = run(root, "diff", "--cached");
+      run(root, "reset", "-q", "--", "empty.txt");
+      expect(patch).toContain("new file mode");
+      expect(patch).not.toContain("@@");
+      await git.apply(root, patch, { reverse: true });
+      expect(fs.existsSync(file)).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("#5882 reverses a hunk-free rename relative to the thread folder", async () => {
+    const root = repo();
+    try {
+      fs.mkdirSync(path.join(root, "nested"));
+      fs.writeFileSync(path.join(root, "nested", "before.txt"), "unchanged\n");
+      run(root, "add", "nested/before.txt");
+      run(root, "commit", "-qm", "add original");
+      run(root, "mv", "nested/before.txt", "nested/after.txt");
+      const patch = run(root, "diff", "--cached", "--relative=nested", "-M");
+      expect(patch).toContain("rename from before.txt");
+      expect(patch).not.toContain("@@");
+      run(root, "reset", "-q", "--", "nested");
+      await git.apply(root, underDirectory(patch, "nested"), { reverse: true });
+      expect(fs.readFileSync(path.join(root, "nested", "before.txt"), "utf8")).toBe("unchanged\n");
+      expect(fs.existsSync(path.join(root, "nested", "after.txt"))).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("stages the exact bytes of a mixed-encoding hunk (#4770)", async () => {
     const root = repo();
     const file = "mixed.txt";

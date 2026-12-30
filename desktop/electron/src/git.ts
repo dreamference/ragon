@@ -431,9 +431,9 @@ export async function baseBranch(root: string): Promise<string | null> {
   return null;
 }
 
-/** A new file too large (or too odd) to show, as a one-line stand-in diff. */
+/** Metadata for a new file whose contents cannot be shown in Review. */
 function notShown(file: string, why: string): string {
-  return `diff --git a/${file} b/${file}\nnew file mode 100644\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1 @@\n+(not shown: ${why})\n`;
+  return `diff --git a/${file} b/${file}\nnew file mode 100644\nPreview omitted: ${why}\n`;
 }
 
 /** `git diff --no-index` exits 1 on a difference; this runs it and keeps the output. */
@@ -472,7 +472,7 @@ export async function diff(root: string, scope: Scope, commit?: string | null): 
       return { scope, diff: tracked + added.join(""), against: "the index" };
     }
     case "staged":
-      return { scope, diff: patchText(await gitPatch(root, ["diff", "--cached", ...DIFF_FLAGS])), against: "HEAD" };
+      return { scope, diff: patchText(await gitPatch(root, ["diff", "--cached", ...DIFF_FLAGS, "--find-renames"])), against: "HEAD" };
     case "commit": {
       const sha = typeof commit === "string" && /^[0-9a-fA-F]{4,64}$/.test(commit) ? commit : "HEAD";
       return { scope, diff: patchText(await gitPatch(root, ["show", "--format=", ...DIFF_FLAGS, sha, "--"])), against: sha };
@@ -532,11 +532,13 @@ export function patchPaths(patch: string): string[] {
 }
 
 /**
- * Applies a patch the page built from one hunk: to the index (stage), reversed to the index
+ * Applies a Git patch or a patch the page built from one hunk: to the index (stage), reversed to the index
  * (unstage), reversed to the work tree (revert), or reversed to both (revert a staged hunk).
  */
 export async function apply(root: string, patch: unknown, options: { cached?: boolean; reverse?: boolean; index?: boolean; zeroContext?: boolean }): Promise<void> {
-  if (typeof patch !== "string" || !patch.includes("@@") || patch.length > MAX_OUTPUT) throw new GitError("not a patch");
+  if (typeof patch !== "string" || patch.length > MAX_OUTPUT || !/^(?:diff --git |@@ )/m.test(patch)) throw new GitError("not a patch");
+  // Git validates paths from its extended headers (including metadata-only patches).
+  // Keep the explicit containment check for unified diff headers as well.
   for (const file of patchPaths(patch)) insidePath(root, file);
   const args = ["apply", "--whitespace=nowarn", "--recount"];
   if (options.cached) args.push("--cached");
