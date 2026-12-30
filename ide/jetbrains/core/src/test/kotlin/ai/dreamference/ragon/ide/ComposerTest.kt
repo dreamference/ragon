@@ -7,6 +7,8 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import org.testng.annotations.Test as TestNg
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -69,6 +71,25 @@ class ComposerTest {
         assertEquals("thread-1", second["threadId"])
         assertEquals("# Context from my IDE setup:\n\n## Active file: src/a.kt\n\n## Active selection of the file:\nabc\n## My request for Codex:\nfirst", text(first))
         assertEquals("second", text(second))
+    }
+
+    @TestNg(expectedExceptions = [AssertionError::class], expectedExceptionsMessageRegExp = ".*bug #6473.*")
+    fun stopInterruptsOnlyTheRunningTurn() {
+        val s = open("composer")
+        val conversation = Conversation(s, s.approvalGeneration!!)
+        assertNull(conversation.submit("first", null))
+        awaitUntil("turn started") { seen("turn/started").isNotEmpty() }
+
+        // Expected failure, bug #6473: the running conversation has no Stop action.
+        val stop = assertNotNull(
+            conversation.javaClass.methods.singleOrNull { it.name == "interruptTurn" },
+            "the running conversation has no Stop action (bug #6473)",
+        )
+        val event = conversation.javaClass.getMethod("acceptTurnEvent", Map::class.java)
+        event.invoke(conversation, messages.single { it["method"] == "turn/started" })
+        stop.invoke(conversation, "turn-1")
+        awaitUntil("interrupt request") { seen("stand-in/interrupt").isNotEmpty() }
+        assertEquals(mapOf("threadId" to "thread-1", "turnId" to "turn-1"), seen("stand-in/interrupt").single())
     }
 
     @Test fun aRefusedThreadSendsNoTurnAndTheRetryWorks() {
