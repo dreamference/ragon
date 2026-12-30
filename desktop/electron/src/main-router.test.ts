@@ -1048,12 +1048,24 @@ const cases = {
     })];
   },
   "worktree/restore": (f) => {
-    const { result, stdin } = stubWorktreeCreate(f, `${sha}^`,
-      [["diff", "--binary", `${sha}^`, sha], patch],
-      [["apply", "--binary", "--whitespace=nowarn", "-"], ""],
+    let patchFile = "";
+    const { result } = stubWorktreeCreate(f, `${sha}^`,
+      [["diff", "--binary", "*", `${sha}^`, sha], (_cwd, args) => {
+        const output = args.at(-3)!;
+        expect(output).toMatch(/^--output=/);
+        patchFile = output.slice("--output=".length);
+        fs.writeFileSync(patchFile, patch);
+        return "";
+      }],
+      [["apply", "--binary", "--whitespace=nowarn", "--", "*"], (_cwd, args) => {
+        expect(args.at(-1)).toBe(patchFile);
+        expect(fs.readFileSync(patchFile, "utf8")).toBe(patch);
+        return "";
+      }],
     );
     return [{ sourceCwd: f.home, root: null, snapshot: sha }, value(result, () => {
-      expect(stdin.end).toHaveBeenCalledExactlyOnceWith(Buffer.from(patch));
+      expect(patchFile).not.toBe("");
+      expect(fs.existsSync(patchFile)).toBe(false);
     })];
   },
   "worktree/branch": (f) => {

@@ -334,7 +334,7 @@ describe("managed worktrees", () => {
     await expect(worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: "relative" })).rejects.toThrow("absolute");
   }, 45_000);
 
-  it.fails("restores a binary snapshot larger than the diff display buffer (bug #6183)", async () => {
+  it("restores a binary snapshot larger than the diff display buffer (bug #6183)", async () => {
     const { source, root } = repo();
     const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
     const bytes = randomBytes(16 * 1024 * 1024);
@@ -345,7 +345,7 @@ describe("managed worktrees", () => {
     expect(fs.readFileSync(path.join(restored.root, "large.bin")).equals(bytes)).toBe(true);
   }, 45_000);
 
-  it.fails("removes the unpublished checkout when snapshot application fails (bug #6183)", async () => {
+  it("removes the unpublished checkout when snapshot application fails (bug #6183)", async () => {
     const { source, root } = repo();
     const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
     // The source's .worktreeinclude supplies an ignored .env to each new checkout.

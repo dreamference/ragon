@@ -12,7 +12,8 @@
 
 import crypto from "node:crypto";
 import type { Dirent } from "node:fs";
-import { devNull } from "node:os";
+import fsp from "node:fs/promises";
+import { devNull, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -206,8 +207,16 @@ async function checkSnapshotApplicable(from: string, to: string, snapshotSha: st
 
 /** Applies `snapshotSha`'s changes against its parent to `checkout`'s work tree (the index untouched). */
 async function applySnapshot(checkout: string, snapshotSha: string): Promise<void> {
-  const patch = await gitPatch(checkout, ["diff", "--binary", `${snapshotSha}^`, snapshotSha]);
-  if (patch.length) await git(checkout, ["apply", "--binary", "--whitespace=nowarn", "-"], patch);
+  const scratch = await fsp.mkdtemp(path.join(tmpdir(), "ragon-snapshot-"));
+  const patch = path.join(scratch, "snapshot.patch");
+  try {
+    await git(checkout, ["diff", "--binary", `--output=${patch}`, `${snapshotSha}^`, snapshotSha]);
+    if ((await fsp.stat(patch)).size) {
+      await git(checkout, ["apply", "--binary", "--whitespace=nowarn", "--", patch]);
+    }
+  } finally {
+    await fsp.rm(scratch, { recursive: true, force: true });
+  }
 }
 
 export interface CreateOptions {
