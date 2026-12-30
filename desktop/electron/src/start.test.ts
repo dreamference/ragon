@@ -170,7 +170,7 @@ describe.skipIf(windows)("a start on Windows", () => {
     expect(holder.told()).toHaveLength(1);
   }, 20_000);
 
-  it.fails("refuses a long Windows batch path before starting a command (bug #5648)", async () => {
+  it("refuses a long Windows batch path before starting a command (bug #5648)", async () => {
     const longDir = path.join(dir, ...Array(5).fill("a".repeat(55)));
     fs.mkdirSync(longDir, { recursive: true });
     const batch = shellStandIn(longDir, "launcher", "process.exit(0);");
