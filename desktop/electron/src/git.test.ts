@@ -14,6 +14,7 @@ import { hunkPatch, parseDiff } from "../../ui/src/diff";
 import * as git from "./git";
 import { programOnPath } from "./platform";
 import { nodeScript } from "./test-ragon";
+import { setUserFs } from "./userfs";
 
 const scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-git-home-"));
 const saved = { HOME: process.env.HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM };
@@ -187,6 +188,36 @@ describe("window-side git", () => {
     expect(fs.existsSync(path.join(root, "new.txt"))).toBe(false);
     await expect(git.stage(root, ["../escape"])).rejects.toThrow("outside the repository");
     await expect(git.apply(root, "--- a/../x\n+++ b/../x\n@@ -1 +1 @@\n-a\n+b\n", { cached: true })).rejects.toThrow("outside the repository");
+  });
+
+  it.fails("discard_refuses_a_tracked_case_alias (bug #6449)", async () => {
+    const root = repo();
+    const upper = "CaseProbe.txt";
+    const lower = "caseprobe.txt";
+    const upperPath = path.join(root, upper);
+    const lowerPath = path.join(root, lower);
+    try {
+      fs.writeFileSync(upperPath, "upper baseline\n");
+      run(root, "add", "--", upper);
+      fs.writeFileSync(lowerPath, "lower baseline\n");
+      const lowerBlob = run(root, "hash-object", "-w", "--", lower).trim();
+      run(root, "-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", "100644", lowerBlob, lower);
+      run(root, "commit", "-qm", "case variants");
+      fs.writeFileSync(upperPath, "unsaved work\n");
+      if (fs.statSync(upperPath).ino !== fs.statSync(lowerPath).ino) {
+        // On a case-sensitive build host, emulate only the filesystem lookup.
+        fs.writeFileSync(lowerPath, "unsaved work\n");
+        setUserFs({ lstat: (file) => fs.promises.lstat(file === lowerPath ? upperPath : file) });
+      }
+      const before = await git.status(root);
+      expect(before.files.some((file) => file.path === lower && file.unstaged === "M")).toBe(true);
+      await expect(git.discard(root, [lower])).rejects.toThrow(/caseprobe\.txt.*CaseProbe\.txt/);
+      expect(fs.readFileSync(upperPath, "utf8")).toBe("unsaved work\n");
+      expect(await git.status(root)).toEqual(before);
+    } finally {
+      setUserFs(null);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it.skipIf(process.platform === "win32")("takes a file's name as written, not as a pattern for others", async () => {
