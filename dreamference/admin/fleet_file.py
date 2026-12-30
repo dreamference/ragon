@@ -236,12 +236,14 @@ class FleetFile:
         passphrase: str,
         appliers: Mapping[str, Applier],
         checkers: Mapping[str, Applier] | None = None,
+        savers: Mapping[str, Callable[[], Callable[[], None]]] | None = None,
     ) -> list[str]:
         """Rebuild the setup from a file (``fleet.import``, RQ-54.2).
 
         The file is decrypted and checked whole, and every section passes its checker, before the
         first section is applied, so a wrong passphrase, a damaged file or a section that would be
-        refused changes nothing.
+        refused changes nothing. A section that fails all the same while it is applied has what was
+        applied put back by the savers.
 
         Args:
             blob: The file's bytes.
@@ -249,6 +251,8 @@ class FleetFile:
             appliers: Section name to a callable that writes its content.
             checkers: Section name to a callable that raises `ValueError`, writing nothing, when
                 its applier would refuse the content.
+            savers: Section name to a callable that notes what its applier will write and returns
+                the callable that puts it back.
 
         Returns:
             The sections applied, in order.
@@ -260,8 +264,16 @@ class FleetFile:
             if name in sections and checkers and name in checkers:
                 checkers[name](sections[name])
         done: list[str] = []
-        for name in APPLY_ORDER:
-            if name in sections:
-                appliers[name](sections[name])
-                done.append(name)
+        undo: list[Callable[[], None]] = []
+        try:
+            for name in APPLY_ORDER:
+                if name in sections:
+                    if savers and name in savers:
+                        undo.append(savers[name]())
+                    appliers[name](sections[name])
+                    done.append(name)
+        except BaseException:
+            for put_back in reversed(undo):
+                put_back()
+            raise
         return done

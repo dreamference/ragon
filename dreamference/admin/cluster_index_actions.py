@@ -48,7 +48,7 @@ from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.vllm_server.model_gate_placement import MAINTENANCE_FILE, PLACEMENT_FILE
-from dreamference.vllm_server.model_gate_settings import GateSettings
+from dreamference.vllm_server.model_gate_settings import SETTINGS_FILE, GateSettings
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
 
@@ -1012,6 +1012,32 @@ class AdminClusterIndexActions:
             MovePrimary.node_accounts_take({"accounts": payload}, Path(work) / "accounts.db")
 
     @classmethod
+    def _save_files(cls, paths: list[Path]) -> Callable[[], None]:
+        """Notes these files as they are; the result puts them back, removing the new ones."""
+        before = {path: path.read_bytes() if path.is_file() else None for path in paths}
+
+        def put_back() -> None:
+            for path, data in before.items():
+                if data is None:
+                    path.unlink(missing_ok=True)
+                elif not path.is_file() or path.read_bytes() != data:
+                    path.write_bytes(data)
+
+        return put_back
+
+    @classmethod
+    def _save_nodes(cls) -> Callable[[], None]:
+        """An import only adds node records, so putting back removes those that were not there."""
+        nodes_dir = NodePairing.nodes_dir()
+        before = set(nodes_dir.glob("*.json"))
+
+        def put_back() -> None:
+            for path in set(nodes_dir.glob("*.json")) - before:
+                path.unlink(missing_ok=True)
+
+        return put_back
+
+    @classmethod
     def fleet_import(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`fleet.import`: decrypts and restores settings, nodes, placement rules and accounts."""
         if not AdminAccounts().owns_primary():
@@ -1035,8 +1061,18 @@ class AdminClusterIndexActions:
                     "placement": cls._check_placement,
                     ACCOUNTS: cls._check_accounts,
                 },
+                {
+                    "settings": lambda: cls._save_files([ConfigPathResolver.user_path()]),
+                    "nodes": cls._save_nodes,
+                    "placement": lambda: cls._save_files(
+                        [
+                            GateSettings().gate_dir / name
+                            for name in (SETTINGS_FILE, PLACEMENT_FILE)
+                        ]
+                    ),
+                },
             )
-        except ValueError as err:
+        except (OSError, ValueError) as err:
             return cls._refused(str(err))
         return {
             "ok": True,
