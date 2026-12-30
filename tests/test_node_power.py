@@ -5,6 +5,7 @@ pairing through `NodePairing.run`/`find`, both replaced.
 """
 
 import json
+import os
 import signal
 import subprocess
 import sys
