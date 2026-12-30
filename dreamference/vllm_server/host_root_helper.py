@@ -721,7 +721,12 @@ case "$verb" in
         chmod 600 "$f"
         mkswap "$f"
         swapon "$f"
-        grep -q "^$f[[:space:]]" @FSTAB@ || echo "$f none swap sw 0 0" >> @FSTAB@
+        if ! grep -q "^$f[[:space:]]" @FSTAB@; then
+            {
+                if [ -n "$(tail -c 1 @FSTAB@)" ]; then printf '\n'; fi
+                printf '%s\n' "$f none swap sw 0 0"
+            } >> @FSTAB@
+        fi
         ;;
     sysctl)
         name=$1

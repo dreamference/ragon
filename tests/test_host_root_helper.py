@@ -62,7 +62,6 @@ def helper(tmp_path):
     return run
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6035: appending joins the final fstab record")
 @pytest.mark.parametrize("route", ["host-setup", "root-helper"])
 def test_swap_append_preserves_unterminated_fstab_record(tmp_path, monkeypatch, machine, route):
     fstab = tmp_path / "fstab"

@@ -854,7 +854,8 @@ class HostSafetySetup:
                 "sh",
                 "-c",
                 f"grep -q '^{SWAP_FILE}[[:space:]]' {FSTAB} || "
-                f"echo '{SWAP_FILE} none swap sw 0 0' >> {FSTAB}",
+                f"{{ if [ -n \"$(tail -c 1 {FSTAB})\" ]; then printf '\\n'; fi; "
+                f"printf '%s\\n' '{SWAP_FILE} none swap sw 0 0'; }} >> {FSTAB}",
             ],
         ]
         only_the_swap_file = (
