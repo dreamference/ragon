@@ -3161,6 +3161,31 @@ mod tests {
     use super::*;
     use job_process::tests::Running;
 
+    #[test]
+    #[ignore = "bug #5579: native fleet actions use a different file"]
+    fn native_fleet_tags_share_the_admin_state_file() {
+        let home = tempfile::tempdir().unwrap();
+        let state = state_dir(home.path());
+        let canonical = state.join("admin-fleet-tags.json");
+        let legacy = state.join("fleet-tags.json");
+        atomic_write_json(&canonical, &json!({"node-a":["existing"]})).unwrap();
+        atomic_write_json(&legacy, &json!({"node-a":["obsolete"],"node-b":["legacy"]})).unwrap();
+
+        let answer = run_one(home.path(), &json!({
+            "action":"fleet.tag.set", "inputs":{"node":"node-a","tag":"native"}
+        }));
+        assert_eq!(answer["ok"], true, "{answer}");
+        let admin_tags = |node| super::super::ask_actions::node_tags_in(&canonical, node).unwrap();
+        assert_eq!(admin_tags("node-a"), ["existing", "native"]);
+        assert_eq!(admin_tags("node-b"), ["legacy"]);
+
+        // The dashboard and placement reader both see changes by the canonical writer.
+        atomic_write_json(&canonical, &json!({"node-a":["from-admin"]})).unwrap();
+        assert_eq!(admin_tags("node-a"), ["from-admin"]);
+        let answer = run_one(home.path(), &json!({"action":"dashboard.summary"}));
+        assert_eq!(answer["fields"]["fleetTags"], json!({"node-a":["from-admin"]}));
+    }
+
     /// An empty model folder is a list without models; one that cannot be listed is an error
     /// (tracker #4273).
     #[cfg(unix)]
