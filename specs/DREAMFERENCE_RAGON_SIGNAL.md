@@ -38,10 +38,10 @@ For 0.9.13, shared sessions, commands, approvals and delivery follow [Views](./D
 9. **Text first.** Phase 1:
    - carries text both ways;
    - takes images and files *in* through `/api/upload`;
-   - relays approvals as yes/no questions.
+   - ~~relays approvals as yes/no questions~~ (2026-12-30, replaced by 0.1 / Views) relays approvals with the choices of §8.
 
    Voice notes (through the speech sidecar), files *out* and Work threads on repositories are Phase 2.
-10. **Where it runs:** gx10-1a2b, the node with `ragon web` and the model (the user's decision). Approvals are answered from the phone with YES or NO, as designed (§8).
+10. **Where it runs:** gx10-1a2b, the node with `ragon web` and the model (the user's decision). ~~Approvals are answered from the phone with YES or NO, as designed (§8).~~ (2026-12-30, replaced by 0.1 / Views)
 
 ---
 
@@ -352,7 +352,7 @@ The bridge holds one WebSocket to `ragon web` (`/ws`) with the bridge envelope t
 - **The answer:** the text of `item/agentMessage/delta` for that thread, until `turn/completed`. Several agent messages in one turn are kept as paragraphs.
 - **Interrupt:** `turn/interrupt {threadId, turnId}`.
 
-**Approvals:** for 0.9.13, in the paired private Note to Self view, offer all the app’s approval choices under [Views](./DREAMFERENCE_RAGON_CHAT.md#views). In a group only GR-7 group-task requests may be answered, under the sender’s group role.
+**Approvals:** for 0.9.13, in the paired private view (Note to Self, or the owner’s chat with a dedicated number), offer all the app’s approval choices under [Views](./DREAMFERENCE_RAGON_CHAT.md#views). In a group only GR-7 group-task requests may be answered, under the sender’s group role.
 - ~~**Which requests:** `item/commandExecution/requestApproval` and `item/fileChange/requestApproval` from the app-server.~~ (2026-12-30, replaced by 0.1 / Views)
 - ~~**How they reach the owner:** one Signal message, "⚠️ Ragon wants to run: `<command>` in `<folder>`. Reply YES or NO."~~ (2026-12-30, replaced by 0.1 / Views)
 - ~~**Answers:** YES answers `{decision: "accept"}` and NO answers `{decision: "decline"}`, both through `ragon web` (the policy only lets a pending request be answered).~~ (2026-12-30, replaced by 0.1 / Views)
@@ -479,7 +479,7 @@ All without Signal, without a network, without `ragon web` running, and without 
   - a changed fingerprint is dropped and counted once;
   - a stale or duplicate timestamp is handled as specified;
   - the pairing code binds the first sender only, and only within its window.
-- **Commands (§5.2):** every command, and YES/NO only while an approval is pending.
+- **Commands (§5.2):** every command, and ~~YES/NO~~ (2026-12-30, replaced by 0.1 / Views) an approval reply only while an approval is pending.
 - **Formatter (§9):**
   - each Markdown form;
   - ranges in UTF-16 units, emoji and CJK included;
@@ -511,7 +511,7 @@ All without Signal, without a network, without `ragon web` running, and without 
 ## 15. The user's answers
 
 1. **Number:** no new number. The bridge is linked to the owner's own account and talks in Note to Self (§4.2).
-2. **Approvals:** YES or NO from the phone, as designed (§8).
+2. **Approvals:** ~~YES or NO from the phone, as designed (§8).~~ (2026-12-30, replaced by 0.1 / Views) From the phone, as in §8.
 3. **Machine:** gx10-1a2b.
 4. **Disappearing messages:** one week, the default. In Note to Self that timer also covers the owner's own notes, so setup asks first (§4.2).
 
@@ -886,6 +886,8 @@ On one morning the owner's Note to Self thread gave useless answers. What the ro
 | ~~`command_seconds`~~ (2026-12-30, replaced by 0.1 / Views) | ~~60~~ (2026-12-30, replaced by 0.1 / Views) | ~~the same, for one command still running~~ (2026-12-30, replaced by 0.1 / Views) |
 
   ~~Thirty seconds after that "answer now", a turn still running is interrupted (`turn/interrupt`), the owner is told in one line ("This is taking too long (…), so I asked for an answer with what was found so far."), and a **final turn** asks for the answer from what was found, without tools. The final turn has 90 seconds; past them it is interrupted and the owner gets what it wrote and "No answer came in time, so I stopped it. Ask again, maybe more narrowly." `/stop` still stops everything, with no final turn. 0 switches a bound off.~~ (2026-12-30, replaced by 0.1 / Views)
+
+  Retiring these bounds on Signal too is proposed ([Views](./DREAMFERENCE_RAGON_CHAT.md#views)); the owner's answer is awaited, 2026-12-30.
 - ~~**The phone prompt, `chat`:** the bridges open threads with `thread/start {prompt: "chat"}`, `ask` plus `ragon-rs/prompts/chat.md`: answer within minutes, `ragon-search` and `ragon-fetch` first, never a search engine's result page with curl, never sleep-and-retry, `timeout` on a command that could hang, no clarifying question (the most likely reading, typos included, said in one short line, then the whole answer; "it" with nothing to point at is what the user last named, never an earlier topic), a question only before something destructive or costly, through the approval flow, no mention of an attachment the message does not carry, and what `[Screenshot text: …]` and `[Attached and saved in this thread's folder: …]` are. `ragon web`'s policy names it (`namedPrompts`, `scratchPrompts`, a conformance case); a `ragon web` that refuses it gets `ask`.~~ (2026-12-30, replaced by 0.1 / Views)
 - ~~**How a phone thread is recognised:** its scratch folder is `ask/chat-<hex>` instead of `ask/q-<hex>` (`ask::folder_prefix`), so the model gate's extension gives a phone's thread its own output-token cap from the folder alone; nothing extra reaches the model. The desktop app counts both as Ask threads.~~ (2026-12-30, replaced by 0.1 / Views)
 - **Cave mode (§19, item 6; removed).** On one morning ultra applied to phone threads by design (it was the user-level default). Its "answer every question first" did not make the wrong answer: the empty message did, and the model answered the thread's last question. The cave texts are not changed (they are the benchmark's, byte for byte); the phone prompt said instead to ask back about anything referred to but not visible, and says to take the most likely reading and never answer about an earlier topic in its place. Since the cave-mode study of the same day (branch `cave/default-study`) the phone started at `lite` and `/cavemode` worked from the phone until cave mode and `/cavemode` were removed across the launcher, `ragon web` and the bridges (`ragon-rs/signal/src/command.rs`, `tests/test_removed_cave_settings.py`).
