@@ -575,6 +575,92 @@ mod tests {
     use super::*;
     use crate::Category;
 
+    #[tokio::test]
+    #[ignore = "bug #5987: the retry times out waiting for the provider's next slot"]
+    async fn a_fast_science_error_still_sends_its_paced_retry() {
+        use crate::{Query, RawResult, async_trait, core::router};
+        use axum::{Router, http::StatusCode, routing::get};
+        use std::{net::Ipv4Addr, sync::atomic::AtomicUsize};
+        use tokio::net::TcpListener;
+
+        struct LoopbackCrossref(String);
+
+        #[async_trait]
+        impl Engine for LoopbackCrossref {
+            fn id(&self) -> &'static str {
+                "crossref"
+            }
+
+            fn categories(&self) -> &'static [Category] {
+                &[Category::Science]
+            }
+
+            fn needs_key(&self) -> bool {
+                false
+            }
+
+            async fn search(&self, _: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
+                send_checked(ctx, self.id(), ctx.get(&self.0), ExpectedEnvelope::Json).await?;
+                Ok(vec![RawResult::new(
+                    &self.0,
+                    "Paper",
+                    "",
+                    self.id(),
+                    Category::Science,
+                )])
+            }
+        }
+
+        let provider = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let endpoint = format!("http://{}", provider.local_addr().unwrap());
+        let replies = Arc::new(AtomicUsize::new(0));
+        let provider_app = Router::new().route(
+            "/",
+            get({
+                let replies = Arc::clone(&replies);
+                move || {
+                    let replies = Arc::clone(&replies);
+                    async move {
+                        if replies.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (StatusCode::SERVICE_UNAVAILABLE, "")
+                        } else {
+                            (StatusCode::OK, "{}")
+                        }
+                    }
+                }
+            }),
+        );
+        let provider_task = tokio::spawn(async move { axum::serve(provider, provider_app).await });
+        let app = router(
+            vec![Box::new(LoopbackCrossref(endpoint))],
+            EngineCtx::new(Default::default()).unwrap(),
+        )
+        .unwrap();
+        let service = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let url = format!("http://{}/search", service.local_addr().unwrap());
+        let service_task = tokio::spawn(async move { axum::serve(service, app).await });
+        let body: serde_json::Value = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(22))
+            .build()
+            .unwrap()
+            .get(url)
+            .query(&[("q", "test"), ("format", "json"), ("categories", "science")])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        service_task.abort();
+        provider_task.abort();
+
+        assert_eq!(replies.load(Ordering::SeqCst), 2, "{body}");
+        assert_eq!(body["results"][0]["title"], "Paper");
+    }
+
     #[test]
     fn registers_all_five_science_engines() {
         let list = engines();
