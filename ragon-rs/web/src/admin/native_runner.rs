@@ -2946,11 +2946,16 @@ fn cancel_job(
     let Some(mut rec) = read_json_file(&rec_path) else {
         return refused(NO_JOB_MSG, "no_job");
     };
+    let local_refusal = |summary: &str, code: &str| {
+        let mut answer = refused(summary, code);
+        answer["local"] = json!(true);
+        answer
+    };
     let mut did = "The job has ended.".to_string();
     if is_open(&rec) {
         let mut ending = match end() {
             Ok(ending) => ending,
-            Err(why) => return refused(&why, "cancel"),
+            Err(why) => return local_refusal(&why, "cancel"),
         };
         // No runner has begun (one that is just starting, or one of a version before): nothing is
         // stopped or called cancelled unless the recorded process is held first.
@@ -2962,14 +2967,14 @@ fn cancel_job(
                 held(one)
             });
             if let Err(why) = ended {
-                return refused(why, "not_stopped");
+                return local_refusal(why, "not_stopped");
             }
             ending.outcome = if stopped { job_runner::Outcome::Ended } else { job_runner::Outcome::Gone };
         }
         did = ending.outcome.did();
         // It may have finished just before.
         let Some(latest) = read_json_file(&rec_path) else {
-            return refused(&format!("{did} The record of the job could not be read again, so the job is not marked as cancelled."), "cancel");
+            return local_refusal(&format!("{did} The record of the job could not be read again, so the job is not marked as cancelled."), "cancel");
         };
         rec = latest;
         if is_open(&rec) {
@@ -2984,7 +2989,7 @@ fn cancel_job(
                 _ => Err(std::io::Error::other("it does not read back")),
             });
             if let Err(err) = marked {
-                return refused(&format!("{did} The job could not be marked as cancelled ({err}), so it is still shown as running. Cancel it again."), "cancel");
+                return local_refusal(&format!("{did} The job could not be marked as cancelled ({err}), so it is still shown as running. Cancel it again."), "cancel");
             }
         }
         ending.marked();
@@ -2993,7 +2998,7 @@ fn cancel_job(
     if listed.is_none_or(|row| row["state"] != rec["state"])
         && let Err(err) = upsert_index_entry(home, &rec)
     {
-        return refused(&format!("{did} The job has ended, but the list of jobs could not be updated ({err}). Cancel it again."), "cancel");
+        return local_refusal(&format!("{did} The job has ended, but the list of jobs could not be updated ({err}). Cancel it again."), "cancel");
     }
     json!({ "ok": true, "local": true, "record": scrub_job_record(rec) })
 }
