@@ -312,7 +312,7 @@ test.describe("Work window Stop and Revert on the packaged app and real ragon", 
     await expect(edited).toBeVisible({ timeout: 90_000 });
     expect(fs.readFileSync(repo.notesPath, "utf8")).toBe(editedContent);
 
-    const revertButton = page.locator(".turn").last().getByRole("button", { name: "Revert" });
+    const revertButton = page.locator(".turn").last().getByRole("button", { name: "Revert", exact: true });
     await expect(revertButton).toBeVisible({ timeout: 15_000 });
 
     // When Revert does nothing (cancelled/no-op), the disk-restore check must fail.

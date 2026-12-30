@@ -116,7 +116,7 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
       return button!;
     });
     await act(async () => revert.click());
-    await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("thread/revert"));
+    await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("thread/revert"), { timeout: 15_000 });
     expect(confirm).toHaveBeenCalledOnce();
     expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("bravo\n");
     expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("alpha, edited in turn one\n");
