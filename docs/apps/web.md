@@ -6,6 +6,8 @@ Open Ask and Work in a browser to use Ragon on your computer or another device.
 
 ## Open Ragon {#ragon-web-ask-and-work-in-a-browser}
 
+On a [standalone Mac node](../nodes/mac.md#mac-node-limitations), use `ragon` in a terminal because the node has no accounts service for browser sign-in. If the Mac belongs to a cluster, open the primary's web UI.
+
 On the computer running Ragon, open the browser from a terminal:
 
 ```bash

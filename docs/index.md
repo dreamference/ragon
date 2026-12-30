@@ -44,6 +44,7 @@ Your own AI coding agent. On your desk. Ragon turns a supported machine into a p
 
     Ask, Work and Admin in a browser (`ragon web`): questions with web search, image search and dictation, and
     agent sessions on your projects, all answered by the same local model.
+    Browser sign-in needs an accounts service. With a [Mac node](nodes/mac.md#mac-node-limitations), use the primary's web UI if the Mac is paired.
 
 -   <samp class="card-sample">ragon-app<br>Ask  ·  Work  ·  Admin</samp>
 

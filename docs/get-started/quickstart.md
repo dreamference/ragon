@@ -55,6 +55,7 @@ Next, follow [Your first coding task](first-task.md) to make a small change and 
     ---
 
     Ask, Work and Admin with `ragon web` or `ragon-app`, or ask from your phone.
+    For browser access with a Mac node, open the primary's web UI. A [standalone Mac node](../nodes/mac.md#mac-node-limitations) has no browser sign-in.
 
 -   **[Connect from another computer](../nodes/connect.md)**
 
