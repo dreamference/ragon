@@ -5,6 +5,7 @@ Indexing runs beside a resident model server, so its memory is a safety property
 not compared with the constants they would change together with.
 """
 
+import errno
 import os
 import sqlite3
 import subprocess
@@ -87,6 +88,22 @@ def test_a_nul_in_the_first_8_kib_marks_a_file_binary_and_a_later_one_does_not(
     engine = ContextEngine(workspace_root=str(tmp_path))
     engine.index_workspace(force_reindex=True)
     assert set(engine.indexed_files) == {"late.txt"}
+
+
+@pytest.mark.usefixtures("keyword_only")
+@pytest.mark.skipif(os.name == "nt", reason="Windows filenames use Unicode")
+@pytest.mark.xfail(strict=True, raises=UnicodeEncodeError, reason="bug #6226: SQLite path encoding")
+def test_an_undecodable_filename_does_not_abort_indexing(tmp_path: Path) -> None:
+    try:
+        (tmp_path / os.fsdecode(b"bad-\xff.py")).write_bytes(b"x = 1\n")
+    except OSError as error:
+        if error.errno == errno.EILSEQ:
+            pytest.skip("Filesystem requires UTF-8 filenames")
+        raise
+    (tmp_path / "good.py").write_text("y = 2\n", encoding="utf-8")
+    engine = ContextEngine(workspace_root=str(tmp_path))
+    engine.index_workspace(force_reindex=True)
+    assert set(engine.indexed_files) == {"good.py"}
 
 
 @pytest.mark.usefixtures("keyword_only")
