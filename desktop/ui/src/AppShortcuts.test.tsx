@@ -14,6 +14,8 @@ import { minimum, ratio, tokens } from "./admin/palette/contrast";
 vi.hoisted(() => {
   window.ragonWindowType = "electron";
 });
+// Nothing on this page has a size, and a terminal starts at its pane's first fitted one (#5904).
+vi.mock("./TerminalView", () => ({ TerminalView: () => null }));
 import { App } from "./App";
 import { desktopMessages } from "./i18n/desktopMessages";
 
@@ -309,6 +311,26 @@ describe("the window's keys", () => {
       await press(String(place), { ctrlKey: true });
       expect(front(), `after Ctrl+${place}`).toBe(tabs[place - 1]);
     }
+  });
+});
+
+describe("the environment action's key", () => {
+  it("shows the panel it runs in, in a plain folder whose details are hidden (#5904)", async () => {
+    const app = desktop({ prefs: { folderViews: { [FOLDER]: "files" }, bottomPanel: false } });
+    const bridge = window.electronBridge as unknown as { sendMessageFromView: (message: Sent) => Promise<unknown> };
+    const send = bridge.sendMessageFromView;
+    bridge.sendMessageFromView = async (message) => {
+      const answer = await send(message);
+      return message.type === "env/list"
+        ? { found: [{ file: "environment.toml", folder: ".", name: "Project", setup: "", actions: [{ name: "Check", icon: "run", script: "make check" }] }], problems: [] }
+        : answer;
+    };
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(app.of("env/list")).not.toEqual([]));
+    await vi.waitFor(() => expect(host.querySelector(".desk-details-toggle")).not.toBeNull());
+    expect(host.querySelector(".bottom-panel")).toBeNull();
+    await press("D", { metaKey: true, shiftKey: true });
+    expect([...host.querySelectorAll(".bottom-panel [role='tab'][aria-selected='true']")].map((tab) => tab.textContent)).toEqual(["Check"]);
   });
 });
 
