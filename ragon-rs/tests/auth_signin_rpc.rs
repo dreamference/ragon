@@ -19,7 +19,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -80,6 +80,10 @@ struct Stub {
     grants: Arc<Mutex<(String, String)>>,
     /// While set, nothing answers at the primary's address.
     away: Arc<AtomicBool>,
+    /// While set, the primary knows `KEY` no longer.
+    revoked: Arc<AtomicBool>,
+    /// How often users/me was asked about `KEY`.
+    asked: Arc<AtomicUsize>,
 }
 
 fn field(body: &str, name: &str) -> String {
@@ -109,7 +113,9 @@ impl Stub {
         let plain = format!("http://{}", listener.local_addr().unwrap());
         let grants = Arc::new(Mutex::new(("ann".to_string(), "p1".to_string())));
         let away = Arc::new(AtomicBool::new(false));
+        let (revoked, asked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
         let (next, silent) = (grants.clone(), away.clone());
+        let (ended, count) = (revoked.clone(), asked.clone());
         std::thread::spawn(move || {
             for (turn, stream) in listener.incoming().enumerate() {
                 let Ok(mut stream) = stream else { break };
@@ -144,6 +150,9 @@ impl Stub {
                 let path = request.split_whitespace().nth(1).unwrap_or_default();
                 let (user, org) = next.lock().unwrap().clone();
                 let grant = field(&body, "grant_type");
+                if path == "/ragon/v1/users/me" && bearer == KEY {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
                 let (status, answer) = match path {
                     "/ragon/v1/info" => (200, json!({"node_id": "p1", "node_name": "box", "primary_id": "p1", "primary_name": "main-box", "accounts": true, "follows": null})),
                     "/ragon/v1/setup" => (200, json!({"setup": false, "accounts": true, "password_login": true, "local": false, "node": "main-box", "company": true})),
@@ -160,7 +169,7 @@ impl Stub {
                     // A key that says how it is answered, the one key that is known, and no other.
                     "/ragon/v1/users/me" => match bearer.strip_prefix("sk-ragon-answers-") {
                         Some(status) => (status.parse().unwrap(), json!({})),
-                        None if bearer == KEY => (200, json!({"username": "bot", "role": "user"})),
+                        None if bearer == KEY && !ended.load(Ordering::SeqCst) => (200, json!({"username": "bot", "role": "user"})),
                         None if bearer.starts_with("at.") => (200, json!({"username": user, "role": "user"})),
                         None => (401, json!({"error": "invalid_token"})),
                     },
@@ -178,7 +187,7 @@ impl Stub {
         let front = tls_gate::TlsGate::before(&plain);
         // SAFETY: each test runs in a process of its own. The app-servers it starts inherit this.
         unsafe { std::env::set_var("RAGON_CLUSTER_FINGERPRINT", pin::fingerprint(&front.ca_pem)) };
-        Self { gate: front.gate, grants, away }
+        Self { gate: front.gate, grants, away, revoked, asked }
     }
 
     fn grant(&self, user: &str, org: &str) {
@@ -543,4 +552,47 @@ fn a_key_is_not_stored_while_the_primary_does_not_answer() {
     assert_eq!(app.account(false), "");
     assert_eq!(app.api_key(KEY), Ok(()));
     assert_eq!(app.account(false), "key");
+}
+
+/// An app that is signed in with `KEY`, and the files of that sign-in.
+fn signed_in_with_key(stub: &Stub) -> (tempfile::TempDir, App, [Option<Vec<u8>>; 2]) {
+    let home = home(stub);
+    let mut app = App::open(stub, home.path());
+    assert_eq!(app.api_key(KEY), Ok(()));
+    assert_eq!(app.account(false), "key");
+    let before = files(home.path());
+    assert!(before.iter().all(Option::is_some));
+    (home, app, before)
+}
+
+/// The primary knew the key when it was stored and does not know it now.
+#[test]
+fn the_stored_key_entered_again_is_refused_once_the_primary_does_not_accept_it() {
+    let stub = Stub::start();
+    let (home, mut app, before) = signed_in_with_key(&stub);
+    stub.revoked.store(true, Ordering::SeqCst);
+    let earlier = stub.asked.load(Ordering::SeqCst);
+    let answer = app.api_key(KEY);
+    let asked = stub.asked.load(Ordering::SeqCst) - earlier;
+    let refused = "main-box did not accept this key (401). Nothing was changed.";
+    assert!(asked == 1 && answer.as_ref().is_err_and(|text| text.contains(refused) && !text.contains('\n')), "asked {asked} times: {answer:?}");
+    assert_eq!(files(home.path()), before);
+
+    // Accepted again, it is the same sign-in as before.
+    stub.revoked.store(false, Ordering::SeqCst);
+    assert_eq!(app.api_key(KEY), Ok(()));
+    assert_eq!((app.account(false).as_str(), &files(home.path())[0]), ("key", &before[0]));
+}
+
+#[test]
+fn the_stored_key_entered_again_is_refused_while_the_primary_does_not_answer() {
+    let stub = Stub::start();
+    let (home, mut app, before) = signed_in_with_key(&stub);
+    stub.away.store(true, Ordering::SeqCst);
+    let answer = app.api_key(KEY);
+    assert!(answer.as_ref().is_err_and(|text| text.contains("The primary did not answer.") && !text.contains('\n')), "{answer:?}");
+    assert_eq!(files(home.path()), before);
+    stub.away.store(false, Ordering::SeqCst);
+    assert_eq!(app.api_key(KEY), Ok(()));
+    assert_eq!((app.account(false).as_str(), &files(home.path())[0]), ("key", &before[0]));
 }
