@@ -422,8 +422,8 @@ record_put() {
 # too (`flock`). It ends with this process, however that ends. 1: somebody else has it, also after that many
 # seconds; 2: it cannot be taken here. A Mac has no flock, but perl; lockf is the BSDs' own.
 #
-# The order: first `bin/.install.lock` of the client's folder, given back when its files are in place; after
-# that the Mac node's `install.flock` or the virtualenv's folder. Nobody holds one while waiting for another.
+# Hold the client's `bin/.install.lock` until its VERSION is published. A Linux node also tries the
+# virtualenv's folder without waiting. The Mac node's `install.flock` is separate.
 take_lock() {
     local left="$2" got
     while :; do
@@ -2007,6 +2007,22 @@ for name in $INSTALLED; do
         || fail "$INSTALL_DIR/bin/$name is a folder, and a program of Ragon's goes there. Nothing was installed; move it away, or set RAGON_INSTALL_DIR, and run this again."
 done
 
+if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
+    wheel="$(awk -F'\t' '$1 ~ /^dreamference-.*\.whl$/ {print $1; exit}' "$WORK/assets.tsv")"
+    [ -n "$wheel" ] || fail "release $TAG has no Python wheel, so the node cannot be installed from it."
+    fetch "$wheel" || fail "${FETCH_ERR:+$FETCH_ERR: }could not download $wheel."
+    # The wheel is checked like the binaries, against the release-wide SHA256SUMS (signed, and
+    # already checked above); a release without one is said rather than skipped silently.
+    if [ -f "$WORK/SHA256SUMS" ] || fetch SHA256SUMS; then
+        wanted="$(awk -v file="$wheel" '{ f = $2; sub(/^\*/, "", f); if (f == file) { print $1; exit } }' "$WORK/SHA256SUMS")"
+        [ -n "$wanted" ] || fail "SHA256SUMS has no checksum for $wheel; nothing was installed."
+        [ "$(sha256 "$WORK/$wheel")" = "$wanted" ] \
+            || fail "$wheel does not match its checksum in SHA256SUMS; nothing was installed."
+    else
+        say "⚠️  Release $TAG has no SHA256SUMS, so $wheel is installed without a checksum check."
+    fi
+fi
+
 # Everything is checked before anything is placed. Each file is renamed over the old one, so a
 # running session keeps its binary and a new one never sees a half-written file.
 mkdir -p "$INSTALL_DIR/bin" "$LINK_DIR"
@@ -2083,10 +2099,15 @@ if [ -n "$PLUGIN_MIRROR" ]; then
     install -m 0644 "$WORK/$PLUGIN_MIRROR" "$INSTALL_DIR/.$PLUGIN_MIRROR.new"
     mv -f "$INSTALL_DIR/.$PLUGIN_MIRROR.new" "$INSTALL_DIR/$PLUGIN_MIRROR"
 fi
-if [ "$OWN_VERSION" = 1 ]; then record_put "$INSTALL_DIR/VERSION" < "$WORK/VERSION"; fi
-exec 7>&-
-# An Admin update that could not be undone holds up the next one; every program is new now.
-rm -f "$HOME/.local/share/dreamference/admin/update-pending.json"
+finish_client_install() {
+    if [ "$OWN_VERSION" = 1 ]; then record_put "$INSTALL_DIR/VERSION" < "$WORK/VERSION"; fi
+    exec 7>&-
+    # An Admin update that could not be undone holds up the next one; every program is new now.
+    rm -f "$HOME/.local/share/dreamference/admin/update-pending.json"
+}
+if [ "$ROLE" != "node" ] || [ "$MAC_NODE" != 0 ]; then
+    finish_client_install
+fi
 say "✅ Installed$INSTALLED in $INSTALL_DIR/bin"
 step done "Ragon $TAG installed:$INSTALLED"
 
@@ -2306,20 +2327,6 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     command -v docker >/dev/null 2>&1 \
         || say "⚠️  docker was not found. The model server runs in Docker; install it before \`ragon-admin server start\`."
 
-    wheel="$(awk -F'\t' '$1 ~ /^dreamference-.*\.whl$/ {print $1; exit}' "$WORK/assets.tsv")"
-    [ -n "$wheel" ] || fail "release $TAG has no Python wheel, so the node cannot be installed from it."
-    fetch "$wheel" || fail "${FETCH_ERR:+$FETCH_ERR: }could not download $wheel."
-    # The wheel is checked like the binaries, against the release-wide SHA256SUMS (signed, and
-    # already checked above); a release without one is said rather than skipped silently.
-    if [ -f "$WORK/SHA256SUMS" ] || fetch SHA256SUMS; then
-        wanted="$(awk -v file="$wheel" '{ f = $2; sub(/^\*/, "", f); if (f == file) { print $1; exit } }' "$WORK/SHA256SUMS")"
-        [ -n "$wanted" ] || fail "SHA256SUMS has no checksum for $wheel; nothing was installed."
-        [ "$(sha256 "$WORK/$wheel")" = "$wanted" ] \
-            || fail "$wheel does not match its checksum in SHA256SUMS; nothing was installed."
-    else
-        say "⚠️  Release $TAG has no SHA256SUMS, so $wheel is installed without a checksum check."
-    fi
-
     # Whether the virtualenv's own python and pip run: a python3 the system replaced, or an install
     # killed while pip was put in, leaves a folder that only looks like one.
     venv_whole() {
@@ -2410,6 +2417,8 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     "$VENV_DIR/bin/python" -m pip install --quiet --force-reinstall --no-deps ${pip_index[@]+"${pip_index[@]}"} "$WORK/$wheel"
     exec 6<&-
     link "$VENV_DIR/bin/ragon-admin" ragon-admin
+    # Provision retries while VERSION still names the previous complete node release.
+    finish_client_install
     say "✅ Installed ragon-admin $TAG in $VENV_DIR"
     step done "ragon-admin $TAG installed in $VENV_DIR"
 
