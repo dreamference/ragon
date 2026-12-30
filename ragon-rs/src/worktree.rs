@@ -385,7 +385,10 @@ fn create(codex_home: &Path, dir: &Path) -> Result<(Session, PathBuf, bool), Str
         created: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
         applied: None,
     };
-    session.write().map_err(|err| format!("the session record could not be written ({err})"))?;
+    if let Err(err) = session.write() {
+        remove(&session);
+        return Err(format!("the session record could not be written ({err})"));
+    }
     let dirty = git_text(&source, &["status", "--porcelain"]).is_some_and(|status| !status.is_empty());
     let cwd = checkout.join(relative);
     Ok((session, if cwd.is_dir() { cwd } else { checkout }, dirty))
@@ -932,7 +935,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5617"]
     fn record_write_failure_does_not_orphan_worktree() {
         let fixture = Fixture::new("record-write");
         // The real Git checkout and the session record would occupy the same path.
@@ -941,7 +943,8 @@ mod tests {
         let worktrees_before = git_text(&repo, &["worktree", "list", "--porcelain"]).unwrap();
         let branches_before = git_text(&repo, &["for-each-ref", "refs/heads/"]).unwrap();
 
-        assert!(create(&fixture.home(), &repo).is_err());
+        let error = create(&fixture.home(), &repo).err().expect("writing the session record should fail");
+        assert!(error.contains("the session record could not be written"), "{error}");
 
         assert_eq!(
             git_text(&repo, &["worktree", "list", "--porcelain"]).unwrap(),
