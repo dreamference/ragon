@@ -121,14 +121,32 @@ export async function writeProjectFile(codexHome: string, account: string, asked
   }
   const extension = path.extname(file) && path.extname(file) !== file ? path.extname(file) : "";
   const stem = extension ? file.slice(0, -extension.length) : file;
-  for (let count = 1; ; count++) {
-    const name = count === 1 ? file : `${stem} (${count})${extension}`;
-    try {
-      // `wx` never follows a link put there nor overwrites a file.
-      await fs.writeFile(path.join(place, name), bytes, { flag: "wx" });
-      return [...parts, name].join("/");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  const directory = await fs.lstat(place, { bigint: true });
+  const resolved = await fs.realpath(place);
+  const inside = path.relative(folder, resolved);
+  if (!directory.isDirectory() || inside === ".." || inside.startsWith(".." + path.sep) || path.isAbsolute(inside)) {
+    throw new Refusal("bad-path", `${relative} cannot be added to the project.`);
+  }
+  const staging = await fs.mkdtemp(path.join(place, ".ragon-upload-"));
+  const temporary = path.join(staging, "upload");
+  try {
+    await fs.writeFile(temporary, bytes, { flag: "wx" });
+    for (let count = 1; ; count++) {
+      const current = await fs.lstat(place, { bigint: true });
+      if (!current.isDirectory() || directory.dev !== current.dev || directory.ino !== current.ino ||
+          await fs.realpath(place) !== resolved) {
+        throw new Refusal("bad-path", `${relative} cannot be added to the project.`);
+      }
+      const name = count === 1 ? file : `${stem} (${count})${extension}`;
+      try {
+        // Publish only the complete file, without replacing an entry already at this name.
+        await fs.link(temporary, path.join(place, name));
+        return [...parts, name].join("/");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
     }
+  } finally {
+    await fs.rm(staging, { recursive: true, force: true });
   }
 }

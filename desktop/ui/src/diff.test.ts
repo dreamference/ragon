@@ -1,5 +1,9 @@
 // The review pane's diff reader (DESKTOP_PARITY §2.5): files, hunks and line numbers; one hunk as a
 // patch; the split view's rows; the comments sent to the composer.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { changeDiff, commentsMessage, editPatch, editable, zeroContext, filePatch, fingerprint, hunkNewText, hunkPatch, parseDiff, revertQuestion, splitRows, underDirectory, wellFormed } from "./diff";
@@ -252,4 +256,32 @@ describe("legacy bytes and CRLF files (#4770)", () => {
     expect(message).not.toContain("\udce9");
     expect(wellFormed("\ud83d\ude00 \udce9")).toBe("\ud83d\ude00 \ufffd");
   });
+});
+
+it("quoted_git_names_round_trip_through_review_and_hunk_edit (bug #5629)", () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "review-path-"));
+  const file = "caf\u00e9 notes.txt";
+  const git = (...args: string[]) => execFileSync(
+    "git", ["-c", "core.quotePath=true", "-c", "core.autocrlf=false", ...args], { cwd, encoding: "utf8" },
+  );
+  try {
+    git("init", "-q");
+    fs.writeFileSync(path.join(cwd, file), "first\nold\nlast\n");
+    git("add", "--", file);
+    fs.writeFileSync(path.join(cwd, file), "first\nchanged\nlast\n");
+    const [review] = parseDiff(git("diff", "--no-ext-diff", "--no-color", "--", file));
+    expect(review.path).toBe(file);
+    const patch = editPatch(review, 0, "first\nedited\nlast");
+    expect(patch).not.toBeNull();
+    execFileSync("git", ["apply", "--recount"], { cwd, input: patch! });
+    expect(fs.readFileSync(path.join(cwd, file), "utf8")).toBe("first\nedited\nlast\n");
+    const [renamed] = parseDiff(String.raw`diff --git "a/a\\b" "b/a\"b"
+rename from "a\\b"
+rename to "a\"b"
+`);
+    expect(renamed.oldPath).toBe("a\\b");
+    expect(renamed.path).toBe('a"b');
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
 });

@@ -100,8 +100,9 @@ export class FileEdits {
       // Open the existing inode without creating or truncating it. Validate the handle before writing.
       const flags = constants.O_RDWR | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK);
       const handle = await fs.open(file, flags);
+      let opened: BigIntStats;
       try {
-        const opened = await handle.stat({ bigint: true });
+        opened = await handle.stat({ bigint: true });
         if (!regular(opened) || !sameFile(entry, opened)) throw new Error("The file was replaced. Open it again.");
         const current = await readBytes(handle);
         const stillScoped = await scopedFile(place, roots);
@@ -113,12 +114,36 @@ export class FileEdits {
         }
         if (!before.equals(current)) return { saved: false, current: current.toString("base64") };
         textBytes(current);
-        // No positional reads moved the handle offset. Write first, then trim any old suffix.
-        await handle.writeFile(replacement);
-        await handle.truncate(replacement.length);
-        return { saved: true };
       } finally {
         await handle.close();
+      }
+
+      const staging = await fs.mkdtemp(path.join(path.dirname(file), ".ragon-save-"));
+      const temporary = path.join(staging, "replacement");
+      try {
+        const output = await fs.open(temporary, "wx", 0o600);
+        try {
+          await output.writeFile(replacement);
+          if (process.platform !== "win32") {
+            const owner = await output.stat({ bigint: true });
+            if (owner.uid !== opened.uid || owner.gid !== opened.gid) {
+              await output.chown(Number(opened.uid), Number(opened.gid));
+            }
+          }
+          await output.chmod(Number(opened.mode & 0o777n));
+          await output.sync();
+        } finally {
+          await output.close();
+        }
+        const stillScoped = await scopedFile(place, roots);
+        const linked = await fs.lstat(file, { bigint: true });
+        if (stillScoped !== file || !regular(linked) || !sameVersion(opened, linked)) {
+          throw new Error("The file changed while saving. Try again to see the new version.");
+        }
+        await fs.rename(temporary, file);
+        return { saved: true };
+      } finally {
+        await fs.rm(staging, { recursive: true, force: true });
       }
     } finally {
       this.saving.delete(file);
