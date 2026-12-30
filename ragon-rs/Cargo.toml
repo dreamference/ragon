@@ -205,6 +205,9 @@ ferrisetw = "1.2"
 
 [dev-dependencies]
 ragon-test-home-macros = { path = "test-home-macros" }
+# tests/auth_signin_rpc.rs: the real app-server after the launcher's own start.
+codex-app-server = { workspace = true }
+codex-arg0 = { workspace = true }
 core_test_support = { workspace = true }
 wiremock = { workspace = true }
 codex-utils-path-uri = { workspace = true }
