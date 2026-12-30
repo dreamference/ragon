@@ -34,6 +34,16 @@ describe("a project's knowledge files", () => {
     expect((await removeKnowledge(home, "p-1", "style.md")).map((file) => file.name)).toEqual(["style (2).md"]);
   });
 
+  it.fails("copy nothing when one of the chosen files is refused (#5947)", async () => {
+    const home = folder();
+    const source = folder();
+    fs.writeFileSync(path.join(source, "small.txt"), "x");
+    fs.writeFileSync(path.join(source, "big.bin"), "");
+    fs.truncateSync(path.join(source, "big.bin"), 26 * 1024 * 1024);
+    await expect(addKnowledge(home, "p", [path.join(source, "small.txt"), path.join(source, "big.bin")])).rejects.toThrow(/big.bin is larger than/);
+    expect(await listKnowledge(home, "p")).toEqual([]);
+  });
+
   it("refuse a folder, a link, a name with a folder in it and a project id that is not one", async (context) => {
     const home = folder();
     const source = folder();
