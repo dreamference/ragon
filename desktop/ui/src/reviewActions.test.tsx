@@ -240,3 +240,24 @@ it("#5880 offers only file actions for an omitted large-file preview", async () 
   await press(buttons("Accept", card)[0]);
   expect(await realGit.git(dir, ["show", `:${file}`])).toBe(original);
 });
+
+it.fails("#5883 unstages both paths of a recognized rename", async () => {
+  const dir = scratch(repo());
+  const destination = "new café.txt";
+  run(dir, "mv", "a.txt", destination);
+  const original = LINES.join("\n") + "\n";
+  const edited = original.replace("line 2\n", "line 2 edited\n");
+  fs.writeFileSync(path.join(dir, destination), edited);
+  run(dir, "add", destination);
+  await show(dir);
+  await press(buttons("Staged")[0]);
+  const cards = host.querySelectorAll(".review-file");
+  expect(cards).toHaveLength(1);
+  expect(cards[0].querySelector(".file-name")?.textContent).toBe(`a.txt → ${destination}`);
+  await press(buttons("Unstage hunk", cards[0])[0]);
+  expect(run(dir, "show", `:${destination}`)).toBe(original);
+  expect(run(dir, "diff", "--cached", "--name-status", "-M")).toContain("R100");
+  await press(buttons("Unstage", host.querySelector(".review-file")!)[0]);
+  expect(run(dir, "diff", "--cached", "--name-only")).toBe("");
+  expect(read(dir, destination)).toBe(edited);
+});
