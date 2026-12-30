@@ -24,6 +24,7 @@ use std::process::Stdio;
 pub fn binary() -> Option<PathBuf> {
     let path = match std::env::var_os("RAGON_DOCS_BIN") {
         Some(path) => ragon_safegit::programs::chosen(&path, std::path::Path::new(".")).ok()?,
+        None if cfg!(target_os = "linux") => crate::code_index::bundled_index("ragon-docs")?,
         None => ragon_node_locator::home_dir()?.join(".local/share/dreamference/ragon/bin/ragon-docs"),
     };
     path.is_file().then_some(path)

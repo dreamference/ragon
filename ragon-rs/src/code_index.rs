@@ -32,9 +32,18 @@ pub fn binary() -> Option<PathBuf> {
         // On Windows `ragon.exe` is not a link but the installed file itself (install.ps1 puts
         // its folder on PATH), so `ragon-code.exe` is its sibling.
         None if cfg!(windows) => std::env::current_exe().ok()?.with_file_name("ragon-code.exe"),
-        None => ragon_node_locator::home_dir()?.join(".local/share/dreamference/ragon/bin/ragon-code"),
+        None => bundled_index("ragon-code")?,
     };
     path.is_file().then_some(path)
+}
+
+/// A bundled Unix index, with the build-managed path as a fallback.
+pub(crate) fn bundled_index(name: &str) -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .map(|exe| crate::uninstall::resolved_exe(&exe).with_file_name(name))
+        .filter(|sibling| sibling.is_file())
+        .or_else(|| ragon_node_locator::home_dir().map(|home| home.join(".local/share/dreamference/ragon/bin").join(name)))
 }
 
 /// The name of the MCP server in Codex's configuration. Its tools reach the model under their own
@@ -247,7 +256,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #5630"]
     fn custom_release_install_finds_index_siblings() {
         use std::{fs, os::unix::fs::symlink, process::Command};
 
