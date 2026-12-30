@@ -868,7 +868,7 @@ describe("local environments", () => {
     expect(fs.existsSync(path.join(source, ".ragon", "environments", "default.toml"))).toBe(true);
     const after = (await environments(source, "linux")).found;
     expect(after.map((entry) => [entry.folder, entry.name])).toEqual([[".ragon", "Mine"], [".codex", "Shared"]]);
-    expect(after[0].actions).toEqual([{ name: "Serve", icon: "globe", script: "uv run serve" }]);
+    expect(after[0].actions).toEqual([{ sourceIndex: 0, name: "Serve", icon: "globe", script: "uv run serve" }]);
     // The .codex file is never rewritten.
     expect(fs.readFileSync(path.join(source, ".codex", "environments", "environment.toml"), "utf8")).toContain('name = "Shared"');
     fs.writeFileSync(path.join(source, ".ragon", "environment.toml"), "not = [toml");
