@@ -994,6 +994,13 @@ fn installed_mac_jobs_require_the_paired_peer_and_an_active_certificate() {
             assert!(repo.join("HEAD").is_file(), "the daemon created the bare repository");
             let binding = job_socket::binding_path(&node.state.0);
             let held = fs::read_to_string(&binding).unwrap();
+            let saved = binding.with_extension("saved");
+            fs::rename(&binding, &saved).unwrap();
+            let refusal = list().unwrap_err().to_string();
+            assert!(refusal.contains("remove the node from the primary and pair it again"), "{refusal}");
+            let refusal = job_socket::relay_git(&socket, "git-upload-pack", "probe", std::io::empty(), std::io::sink()).unwrap_err();
+            assert!(refusal.to_string().contains("pair it again"), "{refusal}");
+            fs::rename(saved, &binding).unwrap();
             let (_, pin) = held.split_once('\n').unwrap();
             fs::write(&binding, format!("{}\n{pin}", job_socket::current_uid().wrapping_add(1))).unwrap();
             assert!(list().is_err(), "another peer cannot use the installed queue");
