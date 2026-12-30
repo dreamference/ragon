@@ -612,6 +612,31 @@ GRAPHICS_MEMORY = "ragon-graphics-memory.exe"
 
 
 @needs_pwsh
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6310: graphics memory program is optional"
+)
+@pytest.mark.parametrize("entry", ["packager", "workflow"])
+def test_packaging_fails_without_the_graphics_memory_program(tmp_path, entry):
+    runner = Runner(tmp_path)
+    if entry == "workflow":
+        code, said = runner.run("0.9.13-rc.1", "0.9.13")
+        assert code != 0 and f"does not name {GRAPHICS_MEMORY}" in said, said
+    else:
+        done = subprocess.run(
+            [
+                PWSH, "-NoProfile", "-NonInteractive", "-File", str(PACKAGER),
+                "-BuildDir", str(runner.staged), "-Version", "0.9.13",
+                "-OutDir", str(tmp_path / "dist"),
+            ],
+            env={**os.environ, "SystemRoot": str(tmp_path / "windows")},
+            capture_output=True, text=True, timeout=120, check=False,
+        )  # fmt: skip
+        said = done.stdout + done.stderr
+        assert done.returncode != 0 and f"no {runner.staged / GRAPHICS_MEMORY}" in said, said
+    assert no_archive(tmp_path)
+
+
+@needs_pwsh
 def test_the_zip_has_the_program_that_sets_the_graphics_memory(tmp_path):
     """Tracker #4440. No import table names it, so the packager has to."""
     runner = Runner(tmp_path)
