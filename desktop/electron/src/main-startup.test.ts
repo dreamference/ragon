@@ -53,6 +53,7 @@ vi.mock("node:child_process", () => {
 });
 
 import { main } from "./main";
+import { enableRecall, HISTORY_DIR, writeRecall } from "./recall";
 
 describe("what the app says when it starts", () => {
   beforeEach(() => {
@@ -68,6 +69,15 @@ describe("what the app says when it starts", () => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
     fs.rmSync(desktop.home, { recursive: true, force: true });
+  });
+
+  it.fails("#6346 preserves earlier questions when preferences cannot be parsed", async () => {
+    const home = path.join(desktop.home, ".ragon");
+    enableRecall(home);
+    writeRecall(home, "thread-1", 42, "An earlier question");
+    fs.writeFileSync(path.join(desktop.home, "prefs.json"), "{not JSON");
+    await main({ work: null, audit: null });
+    expect(fs.readFileSync(path.join(home, HISTORY_DIR, "thread-1.md"), "utf8")).toBe("An earlier question");
   });
 
   it("warns about a requirements file it cannot read", async () => {
