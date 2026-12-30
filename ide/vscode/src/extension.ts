@@ -23,7 +23,7 @@ import {
 import { diffPathKey, DiffDocuments, DiffSession, diffSystem, type DiffSystem, nativeDiffsEnabled, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND } from "./diff";
 import { ApprovalSession, registerApprovals } from "./approvals";
 import { requirementsFault } from "../../../desktop/electron/src/ask";
-import { devContainersEnabled, offerInstall, placement } from "./container";
+import { devContainersEnabled, INSTALL_COMMAND, offerInstall, placement } from "./container";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { startContextSocket, type IpcEditorApi } from "./ipc";
 import { extensionReleaseVersion, sessionCompatibility, versionCheckEnabled } from "./session";
@@ -106,13 +106,13 @@ function statDirectory(dir: string): DirectoryIdentity | null {
 }
 
 /** Points a webview at the extension's `media/` folder and fills it with the bundle's page. */
-function fill(webview: vscode.Webview, extensionUri: vscode.Uri, enableScripts = true): void {
+function fill(webview: vscode.Webview, extensionUri: vscode.Uri, install?: { language: string | undefined; command: string }): void {
   const media = vscode.Uri.joinPath(extensionUri, MEDIA_DIR);
-  webview.options = { enableScripts, localResourceRoots: [media] };
+  webview.options = { enableScripts: true, localResourceRoots: [media] };
   const script = webview.asWebviewUri(vscode.Uri.joinPath(media, SCRIPT_FILE)).toString();
   const style = webview.asWebviewUri(vscode.Uri.joinPath(media, STYLE_FILE)).toString();
   const preload = webview.asWebviewUri(vscode.Uri.joinPath(media, PRELOAD_FILE)).toString();
-  webview.html = webviewHtml(webview.cspSource, script, style, vscode.env.language, enableScripts ? preload : undefined);
+  webview.html = webviewHtml(webview.cspSource, script, style, install?.language ?? vscode.env.language, preload, install?.command);
 }
 
 /** Attaches one panel or editor-tab window: its `AppServer`, `PolicyFilter`, `AccountGate`, and `watchAuth`. */
@@ -565,17 +565,40 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
     context.extension?.packageJSON?.version as string | undefined,
   );
 
+  function openSurface(surface: WebviewSurface, onDisposed: () => void): vscode.Disposable {
+    const connect = () => attachSurface(surface, context.extensionUri, options, documents, onDisposed, ownVersion, context.globalState);
+    if (!missingInContainer()) return connect();
+
+    fill(surface.webview, context.extensionUri, { language: options.locale?.() ?? vscode.env?.language, command: INSTALL_COMMAND });
+    let session: vscode.Disposable | undefined;
+    const waiting = {
+      dispose() {
+        if (session) return session.dispose();
+        detach();
+        onDisposed();
+      },
+    };
+    const close = surface.onDidDispose?.(() => waiting.dispose());
+    const retry = surface.webview.onDidReceiveMessage((message: unknown) => {
+      if (!isRecord(message) || message.type !== "container/retry" || missingInContainer()) return;
+      detach();
+      session = connect();
+    });
+    function detach(): void {
+      close?.dispose();
+      retry.dispose();
+      activeSessions.delete(waiting);
+    }
+    activeSessions.add(waiting);
+    return waiting;
+  }
+
   const provider: vscode.WebviewViewProvider = {
     resolveWebviewView(view) {
       viewSession?.dispose();
-      if (missingInContainer()) {
+      viewSession = openSurface(view, () => {
         viewSession = null;
-        fill(view.webview, context.extensionUri, false);
-        return;
-      }
-      viewSession = attachSurface(view, context.extensionUri, options, documents, () => {
-        viewSession = null;
-      }, ownVersion, context.globalState);
+      });
     },
   };
 
@@ -587,13 +610,9 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
       enableScripts: true,
       retainContextWhenHidden: true,
     });
-    if (missingInContainer()) {
-      fill(panel.webview, context.extensionUri, false);
-      return;
-    }
-    const tabSession = attachSurface(panel, context.extensionUri, options, documents, () => {
+    const tabSession = openSurface(panel, () => {
       tabSessions.delete(tabSession);
-    }, ownVersion, context.globalState);
+    });
     tabSessions.add(tabSession);
   });
 

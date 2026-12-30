@@ -30,6 +30,12 @@
     },
   };
 
+  window.addEventListener("click", function (event) {
+    if (event.target && event.target.id === "ragon-container-retry") {
+      vscode.postMessage({ type: "container/retry" });
+    }
+  });
+
   window.addEventListener("message", function (event) {
     var data = event.data;
     if (!data || typeof data !== "object" || typeof data.ragonReply !== "number") return;

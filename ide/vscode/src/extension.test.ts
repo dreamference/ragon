@@ -238,10 +238,11 @@ test.skipIf(process.platform === "win32")("the panel lists the clusters on the n
 /** Connects the real `media/preload.js` bridge inside a VM context to a `FakeWebview`. */
 function connectPreload(webview: FakeWebview) {
   const events: unknown[] = [];
-  const listeners: ((event: { data: unknown }) => void)[] = [];
+  type PageEvent = { data?: unknown; target?: { id: string } };
+  const listeners = new Map<string, (event: PageEvent) => void>();
   const windowObj: Record<string, unknown> = {
-    addEventListener: (_name: string, listener: (event: { data: unknown }) => void) => {
-      listeners.push(listener);
+    addEventListener: (name: string, listener: (event: PageEvent) => void) => {
+      listeners.set(name, listener);
     },
   };
   let seen = webview.posted.length;
@@ -253,7 +254,7 @@ function connectPreload(webview: FakeWebview) {
       if (next && typeof next === "object" && "channel" in (next as Record<string, unknown>)) {
         events.push(next);
       }
-      for (const listener of listeners) listener({ data: next });
+      listeners.get("message")?.({ data: next });
     }
     return p;
   };
@@ -262,7 +263,8 @@ function connectPreload(webview: FakeWebview) {
     acquireVsCodeApi: () => ({ postMessage: (msg: unknown) => webview.receive(msg) }),
   });
   const bridge = windowObj.electronBridge as { sendMessageFromView(msg: unknown): Promise<unknown> };
-  return { bridge, events };
+  const click = (id: string) => listeners.get("click")?.({ target: { id } });
+  return { bridge, events, click };
 }
 
 interface StandInChild {
@@ -3066,8 +3068,7 @@ describe("dev containers (IE-3), behind [features] ide_dev_containers", () => {
     return { harness, view };
   };
 
-  // bug #5906
-  test.fails.each([false, true])("container_panel_explains_missing_binary_and_retries (tab=%s)", async (tab) => {
+  test.each([false, true])("container_panel_explains_missing_binary_and_retries (tab=%s)", async (tab) => {
     let installed: string | null = null;
     const { harness, view } = open(true, "dev-container", () => installed);
     await vi.waitFor(() => expect(registered.clipboard).toEqual([INSTALL_COMMAND]));
@@ -3078,14 +3079,15 @@ describe("dev containers (IE-3), behind [features] ide_dev_containers", () => {
     expect(surface.webview.html).toContain('id="ragon-container-retry"');
     expect(surface.webview.html).not.toContain("main.js");
 
+    const { click } = connectPreload(surface.webview);
     surface.webview.receive({ ragonRequest: 1, message: { type: "work/start" } });
-    surface.webview.receive({ type: "container/retry" });
+    click("ragon-container-retry");
     expect(harness.children).toHaveLength(0);
     expect(harness.runs).toHaveLength(0);
     expect(surface.webview.html).not.toContain("main.js");
 
     installed = "/usr/bin/ragon";
-    surface.webview.receive({ type: "container/retry" });
+    click("ragon-container-retry");
     expect(surface.webview.html).toContain("main.js");
     const { bridge } = connectPreload(surface.webview);
     await expect(bridge.sendMessageFromView({ type: "work/start" })).resolves.toMatchObject({ started: true });
