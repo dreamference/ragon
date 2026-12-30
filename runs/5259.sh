@@ -13,7 +13,12 @@ printf '%s\n' "$RUN_HEAD" > input
 git add input
 git -c user.name=fixture -c user.email=fixture@example.invalid commit -qm fixture
 ragon-admin node run "$RUN_MAC_NODE" -- /bin/sh -ec \
-    'test "$(uname -s)" = Darwin && cp input result' | tee "$RUN_EVIDENCE/job.log"
+    'test "$(uname -s)" = Darwin
+     plist=/Library/LaunchDaemons/ai.dreamference.ragon-node.plist
+     test "$(/usr/bin/plutil -extract UserName raw "$plist")" = _ragon
+     test "$(id -un)" = _ragon
+     /usr/bin/plutil -extract ProgramArguments xml1 -o - "$plist" | grep -Fq "<string>--jobs-dir</string>"
+     cp input result' | tee "$RUN_EVIDENCE/job.log"
 branch=$(git for-each-ref --format='%(refname:short)' refs/heads/job/)
 [[ $branch == job/* ]]
 [[ $(git show "$branch:result") == "$RUN_HEAD" ]]
