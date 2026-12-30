@@ -9,6 +9,15 @@ use std::time::Duration;
 
 const USAGE: &str = "usage: ragon profile run <one-stream|four-streams|fanout-32> [--reps N] [--url URL] [--log FILE] [--model ID] [--node ID] [--out DIR] [--lock FILE] [--pid PID] [--no-gpu] [--json] [--yes]";
 
+pub(crate) fn default_node() -> String {
+    std::env::var("RAGON_NODE_ID")
+        .ok()
+        .or_else(|| std::fs::read_to_string(ragon_node_locator::node_id_file()?).ok())
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| "unknown".into())
+}
+
 pub fn run(args: &[String]) -> i32 {
     if matches!(
         args.first().map(String::as_str),
@@ -42,7 +51,7 @@ pub fn run(args: &[String]) -> i32 {
         reps: 3,
         log: None,
         model: None,
-        node: std::env::var("RAGON_NODE_ID").unwrap_or_else(|_| "unknown".into()),
+        node: default_node(),
         version: std::env::var("RAGON_VERSION").unwrap_or_else(|_| "unknown".into()),
         lock_path: home.as_ref().map(|h| h.join(".ragon-gpu.lock")),
         sources: Sources::none(),

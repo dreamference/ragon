@@ -120,16 +120,27 @@ fn state_of(r: &Value) -> &str {
     r["state"].as_str().unwrap_or("unknown")
 }
 
+fn recorded_node<'a>(result: &'a Value, name: &str) -> Result<&'a str, String> {
+    result["machine"]["node"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty() && id.trim() != "unknown")
+        .ok_or_else(|| format!("❌ Not comparable: the node identity is missing for {name}; pass --node when running the profile."))
+}
+
 /// Compares two parsed results. `Err` when they are not comparable (different shape, workload or node).
 pub fn compare(a: &Value, b: &Value, a_name: &str, b_name: &str) -> Result<Outcome, String> {
     for (what, x, y) in [
         ("shape", &a["shape"]["name"], &b["shape"]["name"]),
         ("workload", &a["workload_sha256"], &b["workload_sha256"]),
-        ("node", &a["machine"]["node"], &b["machine"]["node"]),
     ] {
         if x != y {
             return Err(format!("❌ Not comparable: the {what} differs ({x} vs {y})."));
         }
+    }
+    let a_node = recorded_node(a, a_name)?;
+    let b_node = recorded_node(b, b_name)?;
+    if a_node != b_node {
+        return Err(format!("❌ Not comparable: the node differs ({a_node} vs {b_node})."));
     }
     let shape = a["shape"]["name"].as_str().unwrap_or("n/a");
     for (n, r) in [(a_name, a), (b_name, b)] {
@@ -238,7 +249,7 @@ pub fn baseline_set(root: &Path, arg: &str) -> Result<String, String> {
             state_of(&r)
         ));
     }
-    let node = r["machine"]["node"].as_str().unwrap_or("unknown");
+    let node = recorded_node(&r, &name)?;
     let shape = r["shape"]["name"].as_str().unwrap_or("run");
     let local = runs_dir(root).join(&name).join("result.json");
     if !local.canonicalize().is_ok_and(|local| {
@@ -274,7 +285,7 @@ const USAGE: &str = "usage: ragon profile compare <base> <candidate> [--out DIR]
 pub fn run(args: &[String]) -> i32 {
     let mut pos: Vec<&str> = vec![];
     let mut out = crate::output::default_root();
-    let (mut node, mut shape) = (std::env::var("RAGON_NODE_ID").unwrap_or_else(|_| "unknown".into()), None);
+    let (mut node, mut shape) = (crate::cli::default_node(), None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned();
@@ -299,12 +310,10 @@ pub fn run(args: &[String]) -> i32 {
                 if x != "baseline" {
                     return load(&root, x);
                 }
-                let (o, _) = load(&root, other)?;
-                let (n, s) = (
-                    o["machine"]["node"].as_str().unwrap_or("unknown").to_string(),
-                    o["shape"]["name"].as_str().unwrap_or("run").to_string(),
-                );
-                let name = baseline_get(&root, &n, &s)
+                let (o, other_name) = load(&root, other)?;
+                let n = recorded_node(&o, &other_name)?;
+                let s = o["shape"]["name"].as_str().unwrap_or("run");
+                let name = baseline_get(&root, n, s)
                     .ok_or_else(|| format!("❌ No baseline for {n} / {s}; set one with `baseline set <run>`."))?;
                 load(&root, &name)
             };

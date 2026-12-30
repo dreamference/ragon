@@ -137,7 +137,6 @@ fn baseline_rejects_an_external_run_with_a_local_name_collision() {
 }
 
 #[test]
-#[ignore = "bug #6002"]
 fn compare_refuses_two_unknown_node_ids() {
     let root = tmp("unknown-nodes");
     fixture(&root, "a", 100.0, 1.0, 0.3, "clean");
@@ -163,4 +162,28 @@ fn compare_refuses_two_unknown_node_ids() {
         );
         assert!(String::from_utf8_lossy(&output.stderr).contains("node identity is missing"));
     }
+}
+
+#[test]
+fn baseline_cli_defaults_to_the_installed_node_id() {
+    let root = tmp("installed-node");
+    let id_file = if cfg!(windows) {
+        root.join("Ragon/node-id")
+    } else {
+        root.join(".config/dreamference/node-id")
+    };
+    std::fs::create_dir_all(id_file.parent().unwrap()).unwrap();
+    std::fs::write(&id_file, "n1\n").unwrap();
+    fixture(&root, "a", 100.0, 1.0, 0.3, "clean");
+    compare::baseline_set(&root, "a").unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-profile"))
+        .args(["baseline", "show", "--out"])
+        .arg(&root)
+        .env("HOME", &root)
+        .env("ProgramData", &root)
+        .env_remove("RAGON_NODE_ID")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("n1 / one-stream: a"));
 }
