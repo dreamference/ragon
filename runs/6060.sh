@@ -5,6 +5,8 @@ set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 6060 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source ragon-rs contracts specs .github
+# The launcher manifest requires the parent Codex workspace.
+rm "$fixture/source/ragon-rs/Cargo.toml"
 cd "$fixture/source"
 name=offline_uncached_owner_preserves_local_index
 log="$RUN_EVIDENCE/test.log"
