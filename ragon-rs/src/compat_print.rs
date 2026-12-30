@@ -908,7 +908,7 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap()
-                .block_on(run(&strings(&["-p", "--output-format", &format])));
+                .block_on(run(&strings(&["-p", "--output-format", &format]), None));
             std::process::exit(code);
         }
 
