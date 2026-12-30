@@ -136,6 +136,16 @@ def _stage(tmp: Path, target: str) -> Path:
     return B.stage_bundle(target, pins, source, tmp / "stage", "unused-cc")
 
 
+def test_darwin_wheel_platforms_do_not_exceed_macos_12_floor() -> None:
+    """Reject wheel tags whose minimum system exceeds the Mac client floor."""
+    for target in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
+        platforms = B.WHEEL_PLATFORMS[target]
+        assert platforms, target
+        for platform in platforms:
+            _, major, minor, _ = platform.split("_", 3)
+            assert (int(major), int(minor)) <= (12, 0), (target, platform)
+
+
 @pytest.mark.parametrize("target", TARGETS)
 def test_real_pins_pass_the_gate(target: str) -> None:
     """The committed pins hold 29 reviewed wheels for every target."""
