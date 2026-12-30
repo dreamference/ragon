@@ -80,6 +80,7 @@ export class SshProject {
   private openRequest: string | null = null;
   private readonly lists = new Set<string>();
   private readonly threads = new Set<string>();
+  private readonly subagents = new Set<string>();
   /** What each waiting approval asks, by id. */
   private readonly approvals = new Map<string, Record<string, unknown>>();
   /** What each of them asks for: what an answer is held to as it is written. */
@@ -223,6 +224,7 @@ export class SshProject {
     this.openRequest = null;
     this.lists.clear();
     this.threads.clear();
+    this.subagents.clear();
     this.approvals.clear();
     this.asked.clear();
     this.failOpen?.(new Error(detail));
@@ -248,6 +250,10 @@ export class SshProject {
     if (!this.child?.write(message)) throw new Error("The SSH project is disconnected.");
   }
 
+  private includesThread(id: unknown): boolean {
+    return typeof id === "string" && (id === this.thread || this.subagents.has(id));
+  }
+
   private receive(line: string): void {
     let value: unknown;
     try {
@@ -261,19 +267,42 @@ export class SshProject {
     // What a request ends is over, whether or not this project can answer the newer one.
     for (const { id, thread } of this.asked.take(message)) {
       this.approvals.delete(JSON.stringify(id));
-      if (thread === this.thread) this.message({ method: "serverRequest/resolved", params: { threadId: thread, requestId: id } });
+      if (this.includesThread(thread)) this.message({ method: "serverRequest/resolved", params: { threadId: thread, requestId: id } });
     }
     if (typeof message.method === "string") {
       const current = this.thread !== null && params.threadId === this.thread;
+      const inProject = this.includesThread(params.threadId);
       if ("id" in message) {
-        if (!current || !approvalMethods.has(message.method)) {
+        if (!inProject || !approvalMethods.has(message.method)) {
           this.child?.write({ id: message.id, error: { code: -32601, message: "This SSH project cannot answer that request." } });
           return;
         }
         this.approvals.set(key, params);
       } else {
-        if (!current) return;
-        if (message.method === "serverRequest/resolved") this.approvals.delete(JSON.stringify(params.requestId));
+        if (message.method === "thread/started") {
+          const thread = record(params.thread);
+          if (this.includesThread(thread.parentThreadId) && typeof thread.id === "string") this.subagents.add(thread.id);
+        }
+        const item = record(params.item);
+        const itemNotice = message.method === "item/started" || message.method === "item/completed";
+        if (inProject && itemNotice && item.type === "collabAgentToolCall" && item.tool === "spawnAgent" &&
+            item.senderThreadId === params.threadId && Array.isArray(item.receiverThreadIds)) {
+          for (const id of item.receiverThreadIds) if (typeof id === "string") this.subagents.add(id);
+        }
+        if (inProject && message.method === "serverRequest/resolved") {
+          this.approvals.delete(JSON.stringify(params.requestId));
+        }
+        if (inProject && !current && (message.method === "turn/started" || message.method === "turn/completed")) {
+          for (const [approval, pending] of this.approvals) {
+            if (pending.threadId !== params.threadId || this.asked.seen(JSON.parse(approval))) continue;
+            this.approvals.delete(approval);
+            this.message({ method: "serverRequest/resolved", params: { threadId: pending.threadId, requestId: JSON.parse(approval) } });
+          }
+        }
+        // The child can contribute approval evidence without changing the project's visible turn.
+        const evidence = itemNotice && (item.type === "commandExecution" || item.type === "fileChange");
+        if (!current && !(inProject && (evidence || message.method === "item/fileChange/patchUpdated" ||
+            message.method === "serverRequest/resolved"))) return;
       }
     } else {
       const result = record(message.result);

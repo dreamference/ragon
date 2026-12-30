@@ -41,7 +41,7 @@ it("takes every alias OpenSSH does, never an option", () => {
   }
 });
 
-it.skipIf(process.platform === "win32").fails("routes only project subagent approvals (bug #6368)", async () => {
+it.skipIf(process.platform === "win32")("routes only project subagent approvals (bug #6368)", async () => {
   const home = await folder();
   await fs.writeFile(path.join(home, "config.toml"), "[features]\nremote_sessions = true\n");
   const server = http.createServer();
