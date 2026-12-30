@@ -7,6 +7,9 @@ import { parseToml } from "./toml";
 
 export const FILE_EDIT_LIMIT = 1024 * 1024;
 const decoder = new TextDecoder("utf-8", { fatal: true });
+const WINDOWS_DRIVE = /^[a-z]:[\\/]/i;
+const WINDOWS_SHARE = /^(?:[\\/]{2}(?![?.][\\/])|[\\/]{2}\?[\\/]UNC[\\/])/i;
+const SHARE_REFUSAL = "Editing files on a network share is not supported here.";
 
 /** Only user settings can enable desktop file editing. */
 export async function desktopFileEdit(config: string): Promise<boolean> {
@@ -19,9 +22,10 @@ export async function desktopFileEdit(config: string): Promise<boolean> {
 }
 
 function normalFile(place: unknown): place is string {
-  if (typeof place !== "string" || !path.isAbsolute(place) || place.includes("\0")) return false;
-  if (process.platform === "win32" && !/^[a-z]:[\\/]/i.test(place)) return false;
-  const rest = place.slice(path.parse(place).root.length);
+  const paths = process.platform === "win32" ? path.win32 : path;
+  if (typeof place !== "string" || !paths.isAbsolute(place) || place.includes("\0")) return false;
+  if (process.platform === "win32" && !WINDOWS_DRIVE.test(place)) return false;
+  const rest = place.slice(paths.parse(place).root.length);
   const parts = rest.split(process.platform === "win32" ? /[\\/]/ : "/");
   return !parts.some((part) => part.toLowerCase() === ".git" ||
     (process.platform === "win32" && (part.includes(":") || /[ .]$/.test(part))));
@@ -40,8 +44,12 @@ function sameVersion(a: BigIntStats, b: BigIntStats): boolean {
 }
 
 async function scopedFile(place: unknown, roots: string[]): Promise<string> {
+  const windows = process.platform === "win32";
+  if (windows && typeof place === "string" && WINDOWS_SHARE.test(place)) throw new Error(SHARE_REFUSAL);
   if (!normalFile(place)) throw new Error("Choose a file outside Git metadata.");
+  // A mapped drive resolves to its share.
   const found = await userFs.realPath(place);
+  if (windows && WINDOWS_SHARE.test(found)) throw new Error(SHARE_REFUSAL);
   if (!normalFile(found)) throw new Error("Choose a file outside Git metadata.");
   for (const root of roots) {
     if (!normalFile(root)) continue;

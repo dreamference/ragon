@@ -1,9 +1,97 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
+import * as server from "../../shared/server";
 import { FileEdits } from "./file-edit";
+import * as userFs from "./userfs";
+
+const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+const sep = Object.getOwnPropertyDescriptor(path, "sep")!;
+function restore(): void {
+  Object.defineProperty(process, "platform", platform);
+  Object.defineProperty(path, "sep", sep);
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+}
+afterEach(restore);
+
+it("refuses direct Windows network shares before editing (bug #5641)", async () => {
+  Object.defineProperty(process, "platform", { value: "win32" });
+  const editor = new FileEdits();
+  const project = String.raw`\\share.example\project`;
+  const file = project + String.raw`\notes.txt`;
+  expect(await editor.canEdit(file, [project])).toBe(false);
+  await expect(editor.save(file, [project], "", "updated"))
+    .rejects.toThrow("Editing files on a network share is not supported here.");
+});
+
+const LOCAL = String.raw`C:\project`;
+
+/** The Windows paths of these tests. What is under `LOCAL` is in the test machine's own `folder`. */
+function windowsFiles(folder: string, resolved: (place: string) => string): void {
+  Object.defineProperty(process, "platform", { value: "win32" });
+  vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
+  vi.spyOn(userFs, "realPath").mockImplementation(async (place) => resolved(String(place)));
+  Object.defineProperty(path, "sep", { ...sep, value: "\\" });
+  vi.spyOn(path, "dirname").mockImplementation(path.win32.dirname);
+  vi.spyOn(path, "join").mockImplementation(path.win32.join);
+  const here = (place: unknown) => String(place).replace(LOCAL, folder).replaceAll("\\", "/");
+  const { lstat, mkdtemp, open, rename, rm } = fs;
+  vi.spyOn(fs, "lstat").mockImplementation(((place: string, options: object) => lstat(here(place), options)) as typeof fs.lstat);
+  vi.spyOn(fs, "open").mockImplementation((place, flags, mode) => open(here(place), flags, mode));
+  vi.spyOn(fs, "mkdtemp").mockImplementation((async (prefix: string) =>
+    (await mkdtemp(here(prefix))).replace(folder, LOCAL).replaceAll("/", "\\")) as typeof fs.mkdtemp);
+  vi.spyOn(fs, "rename").mockImplementation((from, to) => rename(here(from), here(to)));
+  vi.spyOn(fs, "rm").mockImplementation((place, options) => rm(here(place), options));
+}
+
+it("refuses a mapped Windows network drive by the share it resolves to (bug #5641)", async () => {
+  windowsFiles("", (place) => place.replace("X:", String.raw`\\share.example\team`));
+  const project = String.raw`X:\project`;
+  const file = project + String.raw`\notes.txt`;
+  const editor = new FileEdits();
+  expect(await editor.canEdit(file, [project])).toBe(false);
+  await expect(editor.save(file, [project], "", "updated"))
+    .rejects.toThrow("Editing files on a network share is not supported here.");
+});
+
+it.skipIf(process.platform !== "win32" || !process.env.RUN_5641_MAPPED_FILE)("refuses a native mapped Windows share (bug #5641)", async () => {
+  const file = process.env.RUN_5641_MAPPED_FILE;
+  expect(file, "the native run requires its mapped-drive fixture").toBeTruthy();
+  if (!file) throw new Error("Missing mapped-drive fixture");
+  expect(path.win32.parse(file).root).toMatch(/^[A-Z]:\\$/i);
+  expect(await userFs.realPath(file)).toMatch(/^\\\\/);
+  const editor = new FileEdits();
+  const roots = [path.dirname(file)];
+  expect(await editor.canEdit(file, roots)).toBe(false);
+  await expect(editor.save(file, roots, "", "updated"))
+    .rejects.toThrow("Editing files on a network share is not supported here.");
+});
+
+it("edits a file on a local Windows drive without starting a program (bug #5641)", async () => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), "file-edit-"));
+  try {
+    const real = path.join(folder, "notes.txt");
+    await fs.writeFile(real, "before");
+    const started = vi.spyOn(server, "runProgram").mockImplementation((_file, _args, _options, callback) => {
+      callback(new Error("PowerShell is blocked here"), "", "");
+    });
+    windowsFiles(folder, (place) => place);
+    const project = LOCAL;
+    const file = project + String.raw`\notes.txt`;
+    const editor = new FileEdits();
+    expect(await editor.canEdit(file, [project])).toBe(true);
+    expect(await editor.save(file, [project], Buffer.from("before").toString("base64"), "after")).toEqual({ saved: true });
+    expect(await fs.readFile(real, "utf8")).toBe("after");
+    expect(started).not.toHaveBeenCalled();
+  } finally {
+    // The folder is removed by the test machine's own rules.
+    restore();
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
 
 it("failed_save_preserves_original_bytes (bug #5606)", async () => {
   const folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "file-save-")));
