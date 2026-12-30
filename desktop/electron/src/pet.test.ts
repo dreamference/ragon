@@ -1,7 +1,11 @@
 // The pet (DESKTOP_PARITY Phase 3 item 6): what it shows, followed from the server's messages.
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
 
-import { PetStatus, petBounds, petImage } from "./pet";
+import { PetStatus, keepPetCorner, petBounds, petImage } from "./pet";
+import { Prefs } from "./prefs";
 
 describe("the pet's state", () => {
   it("follows turns, requests for the user, and what finished since it was last looked at", () => {
@@ -63,3 +67,27 @@ describe("the pet's state", () => {
   });
 });
 
+
+
+it.fails("bug #6357: a failed pet corner save is reported without escaping the timer", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-pet-corner-"));
+  vi.useFakeTimers();
+  const report = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const prefs = new Prefs(home);
+    const later = keepPetCorner(() => ({ isDestroyed: () => false, getBounds: () => ({ x: 10, y: 20, width: 40, height: 40 }) }), prefs);
+    later();
+    vi.advanceTimersByTime(400);
+    expect(prefs.read().petCorner).toEqual({ right: 50, bottom: 60 });
+
+    // A real write failure on every host, even if the test account can bypass file permissions.
+    fs.mkdirSync(path.join(home, `prefs.json.${process.pid}.tmp`));
+    later();
+    expect(() => vi.advanceTimersByTime(400)).not.toThrow();
+    expect(report).toHaveBeenCalledWith("Could not save the pet's position:", expect.any(Error));
+  } finally {
+    report.mockRestore();
+    vi.useRealTimers();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

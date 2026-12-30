@@ -84,7 +84,7 @@ import { SyncHost } from "./sync-host";
 import { transcribe } from "./voice";
 import { Previews } from "./preview";
 import { disableRecall, enableRecall, pruneRecall, recallIndex, recallOn, writeRecall } from "./recall";
-import { PetStatus, fitPet, openPet, petImage, type PetSize, type PetState } from "./pet";
+import { PetStatus, fitPet, keepPetCorner, openPet, petImage, type PetSize, type PetState } from "./pet";
 import { DEFAULT_SHORTCUT, RecentQuestions, accelerator, openQuick, placeQuick, quickProblem, quickPrompt, quickSize, shortcutsWork, type QuickStatus } from "./quick";
 import type { SiteChoice } from "./preview-rules";
 import { openWork } from "./work";
@@ -456,7 +456,7 @@ export async function main(options: MainOptions): Promise<void> {
     }
   };
   /** What the pet's window may ask for; nothing else of the app's channel answers it. */
-  let petCornerTimer: ReturnType<typeof setTimeout> | null = null;
+  const keepCorner = keepPetCorner(() => pet, prefs);
   const handlePet = (message: { type?: string; open?: boolean; dx?: number; dy?: number; prompt?: string; thread?: unknown }): unknown => {
     switch (message.type) {
       case "pet/state":
@@ -472,13 +472,7 @@ export async function main(options: MainOptions): Promise<void> {
         if (!pet || pet.isDestroyed()) return null;
         const [x, y] = pet.getPosition();
         pet.setPosition(Math.round(x + Number(message.dx || 0)), Math.round(y + Number(message.dy || 0)));
-        // Its place is kept (DESKTOP §16 B18): the bottom right corner, a moment after the drag stops.
-        if (petCornerTimer) clearTimeout(petCornerTimer);
-        petCornerTimer = setTimeout(() => {
-          if (!pet || pet.isDestroyed()) return;
-          const bounds = pet.getBounds();
-          prefs.write({ petCorner: { right: bounds.x + bounds.width, bottom: bounds.y + bounds.height } });
-        }, 400);
+        keepCorner();
         return null;
       }
       case "pet/thread": {

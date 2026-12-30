@@ -8,8 +8,26 @@ import fs from "node:fs";
 import path from "node:path";
 import { BrowserWindow, app, screen } from "electron";
 
+import type { Prefs } from "./prefs";
 import { WORK_URL } from "./app-protocol";
 import { themeArgument, type Theme } from "./theme";
+
+/** Keeps the pet's bottom-right corner a moment after the drag stops (DESKTOP §16 B18). */
+export function keepPetCorner(
+  currentPet: () => Pick<BrowserWindow, "getBounds" | "isDestroyed"> | null,
+  prefs: Pick<Prefs, "write">,
+): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  return () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      const pet = currentPet();
+      if (!pet || pet.isDestroyed()) return;
+      const bounds = pet.getBounds();
+      prefs.write({ petCorner: { right: bounds.x + bounds.width, bottom: bounds.y + bounds.height } });
+    }, 400);
+  };
+}
 
 export type PetSize = "small" | "medium" | "large";
 
