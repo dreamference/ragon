@@ -314,12 +314,12 @@ class Spark(Kit):
 def command(pid: int) -> str:
     """The command line of a process; empty when it has ended."""
     with suppress(OSError):
-        return Path(f"/proc/{pid}/cmdline").read_text().split("\0")[1]
+        argv = Path(f"/proc/{pid}/cmdline").read_text().split("\0")
+        return argv[1] if len(argv) > 1 else ""
     return ""
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the rig reads Linux /proc")
-@pytest.mark.xfail(strict=True, raises=IndexError, reason="bug #5599: an exited process has no argv")
 def test_command_is_empty_for_an_exited_process() -> None:
     with subprocess.Popen([sys.executable, "-c", "pass"]) as process:
         os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
