@@ -1,9 +1,8 @@
 diff --git a/codex-rs/tui/src/terminal_probe.rs b/codex-rs/tui/src/terminal_probe.rs
 --- a/codex-rs/tui/src/terminal_probe.rs
 +++ b/codex-rs/tui/src/terminal_probe.rs
-@@ -741,2 +741,30 @@
+@@ -741,2 +741,29 @@
          #[test]
-+        #[ignore = "bug #5903"]
 +        fn delayed_inline_cursor_reply_does_not_overwrite_scrollback() {
 +            let (reader, mut writer) = UnixStream::pair().expect("create terminal input pair");
 +            writer

@@ -1,0 +1,46 @@
+diff --git a/codex-rs/tui/src/terminal_probe.rs b/codex-rs/tui/src/terminal_probe.rs
+--- a/codex-rs/tui/src/terminal_probe.rs
++++ b/codex-rs/tui/src/terminal_probe.rs
+@@ -345,3 +345,4 @@
+     ) -> io::Result<StartupProbe> {
+-        let deadline = Instant::now() + timeout;
++        let mut deadline = Instant::now() + timeout;
++        let mut waiting_for_cursor = false;
+         let mut probe = StartupProbe {
+@@ -364,12 +365,19 @@
+             }
+-            let now = Instant::now();
+-            if now >= deadline || buffer.len() >= MAX_STARTUP_PROBE_BYTES {
+-                finish_startup_probe(&mut probe, keyboard_probe, saw_supported_keyboard);
+-                return Ok(probe);
++            if buffer.len() >= MAX_STARTUP_PROBE_BYTES {
++                break;
+             }
+-            if !tty.poll_readable(deadline.saturating_duration_since(now))? {
+-                finish_startup_probe(&mut probe, keyboard_probe, saw_supported_keyboard);
+-                return Ok(probe);
++            let remaining = deadline.saturating_duration_since(Instant::now());
++            if !remaining.is_zero() && tty.poll_readable(remaining)? {
++                continue;
++            }
++            if waiting_for_cursor || probe.cursor_position.is_some() {
++                break;
+             }
++            // Give an in-flight cursor reply one more bounded window. Keep the same
++            // input buffer for replay and do not send another query.
++            waiting_for_cursor = true;
++            deadline += super::DEFAULT_TIMEOUT;
+         }
++        finish_startup_probe(&mut probe, keyboard_probe, saw_supported_keyboard);
++        Ok(probe)
+     }
+diff --git a/codex-rs/tui/src/tui.rs b/codex-rs/tui/src/tui.rs
+--- a/codex-rs/tui/src/tui.rs
++++ b/codex-rs/tui/src/tui.rs
+@@ -493,4 +493,4 @@
+         None => {
+-            tracing::warn!("initial cursor position probe timed out; defaulting to origin");
+-            Position { x: 0, y: 0 }
++            tracing::warn!("initial cursor position unavailable; starting at the bottom of the terminal");
++            Position { x: 0, y: backend.size()?.height.saturating_sub(1) }
+         }
