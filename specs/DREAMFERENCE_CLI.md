@@ -273,7 +273,8 @@ Forwards its arguments, unparsed, to `ragon-profile` (installed beside `ragon`; 
 
 stdio JSON-RPC MCP server (`serverInfo.name` `dreamference-mcp-server`) for JetBrains and VS Code. Its tools (`mcp_tool_registry.py`):
 
-- `ide_get_active_editor`, `ide_get_diagnostics`, `ide_get_open_files`, `ide_open_file`: these read and write the in-process `IDEState`, which is empty unless an IDE companion populates it.
+- `ide_get_active_editor`, `ide_get_diagnostics`, `ide_get_open_files`: these read the in-process `IDEState`, which is empty unless an IDE companion populates it.
+- `ide_open_file`: always answers `status: not_opened` and changes no editor state: no IDE companion opens files.
 - `ide_apply_diff`: always answers `status: not_applied` and tells the agent to edit the file directly. Nothing in the server writes files. Originally it answered `success`, so an agent carried on as though its edit had landed.
 - `web_search`, `web_fetch`: `WebTools`, through the local SearXNG instance and direct HTTP.
 - `workspace_search_code`: `CodeIndexSearch.search` (`ragon-code`) when `ragon-code` is installed and the workspace is indexed, falling back to `ContextEngine.search_code`.

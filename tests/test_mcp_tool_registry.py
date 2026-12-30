@@ -178,12 +178,10 @@ def test_registered_ide_tools_dispatch_to_shared_ide_state(
         {"file_path": "src/a.py", "line": 14, "column": 6},
         req_id=2,
     )
-    assert opened == {"status": "success", "message": "Opened src/a.py at line 14:6"}
-    assert (state.active_file, state.cursor_line, state.cursor_column) == ("src/a.py", 14, 6)
+    assert opened["status"] == "not_opened" and "src/a.py was not opened" in opened["message"]
 
     updated_editor = _call_tool(server, "ide_get_active_editor", {}, req_id=3)
-    assert updated_editor["active_file"] == "src/a.py"
-    assert (updated_editor["line"], updated_editor["column"]) == (14, 6)
+    assert updated_editor["active_file"] == "No active file"
 
     assert _call_tool(server, "ide_get_diagnostics", {"file_path": "src/b.py"}, req_id=4) == [
         {"file": "src/b.py", "message": "type mismatch"}

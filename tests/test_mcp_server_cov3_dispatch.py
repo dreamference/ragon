@@ -46,8 +46,8 @@ def test_open_files_and_open_file_report_the_state(ide):
     server = MCPServer()
     assert server.execute_tool("ide_get_open_files", {}) == {"open_files": ["a.py", "b.py"]}
     outcome = server.execute_tool("ide_open_file", {"file_path": "x.py", "line": 7})
-    ide.set_active_editor.assert_called_once_with("x.py", 7, 1)
-    assert outcome["status"] == "success"
+    ide.set_active_editor.assert_not_called()
+    assert outcome["status"] == "not_opened"
 
 
 def test_apply_diff_never_claims_an_edit_landed():

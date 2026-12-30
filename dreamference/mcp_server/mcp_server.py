@@ -183,10 +183,11 @@ class MCPServer:
 
         if tool_name == IDE_OPEN_FILE:
             path: str = str(args.get("file_path", ""))
-            line: int = int(args.get("line", 1))
-            col: int = int(args.get("column", 1))
-            global_ide_state.set_active_editor(path, line, col)
-            return {"status": "success", "message": f"Opened {path} at line {line}:{col}"}
+            # No IDE companion opens files: like the diff below, this must not claim it happened.
+            return {
+                "status": "not_opened",
+                "message": f"No IDE companion is connected to open files; {path} was not opened.",
+            }
 
         diff_path: str = str(args.get("file_path", ""))
         # Nothing here writes files, and no IDE companion applies the diff. This used to answer

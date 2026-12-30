@@ -3,8 +3,6 @@ import os
 import shutil
 from pathlib import Path
 
-import pytest
-
 from dreamference.mcp_server import MCPServer
 
 
@@ -41,10 +39,9 @@ def test_mcp_call_tool():
     resp = server.handle_request(req)
     assert "result" in resp
     content = json.loads(resp["result"]["content"][0]["text"])
-    assert content["status"] == "success"
+    assert content["status"] == "not_opened"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6230: ide_open_file claims a file was opened")
 def test_open_file_without_a_companion_is_not_reported_as_opened():
     server = MCPServer()
     outcome = server.execute_tool("ide_open_file", {"file_path": "nowhere_6230.py"})
