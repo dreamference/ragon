@@ -316,6 +316,34 @@ def test_monitor_status_returns_structured_check_items(
     assert [row["id"] for row in adapted["items"]] == ["engine_health", "disk_space"]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6259: monitor status reads the wrong state field")
+@pytest.mark.parametrize(
+    ("node", "state"),
+    [({"state": "degraded"}, "degraded"), ({}, "unknown")],
+)
+def test_monitor_status_reports_native_node_state(monkeypatch, node, state):
+    monkeypatch.setattr(
+        MonitorCommand, "executable", classmethod(lambda _cls: "/usr/bin/ragon-node-monitor")
+    )
+    body = json.dumps(
+        {
+            "node": node,
+            "items": [{"name": "disk_space", "state": "degraded", "detail": "low space"}],
+        }
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout=body, stderr=""),
+    )
+
+    status = AdminRunner.run(
+        {"action": "monitor.status", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert status["fields"]["state"] == state
+    assert status["summary"] == f"Node monitor state: {state} (1 check(s))."
+
+
 def test_monitor_history_returns_structured_samples(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
