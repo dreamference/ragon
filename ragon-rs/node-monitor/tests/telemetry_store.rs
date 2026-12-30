@@ -648,6 +648,7 @@ mod linux_sockets {
     pub(super) struct LiveSender {
         pub(super) child: Child,
         stdin: Option<ChildStdin>,
+        _stdout: BufReader<ChildStdout>,
     }
 
     impl LiveSender {
@@ -714,9 +715,13 @@ mod linux_sockets {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        wait_connected(&mut child);
+        let stdout = wait_connected(&mut child);
         let stdin = child.stdin.take();
-        LiveSender { child, stdin }
+        LiveSender {
+            child,
+            stdin,
+            _stdout: stdout,
+        }
     }
 
     pub(super) fn maybe_spawn_python_sender(dir: &Path) -> Option<LiveSender> {
@@ -748,19 +753,23 @@ mod linux_sockets {
             .stderr(Stdio::piped())
             .spawn()
             .ok()?;
-        wait_connected(&mut child);
+        let stdout = wait_connected(&mut child);
         let stdin = child.stdin.take();
-        Some(LiveSender { child, stdin })
+        Some(LiveSender {
+            child,
+            stdin,
+            _stdout: stdout,
+        })
     }
 
-    fn wait_connected(child: &mut Child) {
+    fn wait_connected(child: &mut Child) -> BufReader<ChildStdout> {
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let mut seen = String::new();
         loop {
             let mut line = String::new();
             let n = out.read_line(&mut line).unwrap();
             if line.trim() == "connected" {
-                return;
+                return out;
             }
             seen.push_str(&line);
             if n == 0 {
