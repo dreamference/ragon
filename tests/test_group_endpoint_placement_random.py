@@ -209,13 +209,18 @@ class Reference:
         self.rules["expired"] += len(over)
         return sorted(r.a for r in over)
 
-    def positions(self) -> dict[int, int]:
-        """The order of leaving if each could be sent when its turn comes."""
+    def positions(self) -> dict[int, int | None]:
+        """The order of leaving if each could be sent when its turn comes (R28).
+
+        A request held back by the user cap or by the wait for its home competes for no seat and
+        has no place.
+        """
         waiting, served, counter = list(self.waiting), dict(self.last_served), self.counter
         places = {}
         while self.waiting:
             r = self.order()[0]
-            places[r.a] = len(places) + 1
+            held = self.running_sessions(r) >= self.K or self.waits_for_home(r)
+            places[r.a] = None if held else 1 + sum(p is not None for p in places.values())
             self.waiting.remove(r)
             self.counter += 1
             self.last_served[r.u] = self.counter
