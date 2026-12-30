@@ -1,0 +1,96 @@
+--- a/codex-rs/codex-mcp/src/connection_manager_tests.rs
++++ b/codex-rs/codex-mcp/src/connection_manager_tests.rs
+@@ -4832,17 +4832,57 @@
+     let display = mcp_init_error_display(server_name, Some(&config), &err, /*reason*/ None);
+ 
+     let expected = format!(
+-        "GitHub MCP does not support OAuth. Log in by adding a personal access token (https://github.com/settings/personal-access-tokens) to your environment and config.toml:\n[mcp_servers.{server_name}]\nbearer_token_env_var = CODEX_GITHUB_PERSONAL_ACCESS_TOKEN"
++        "GitHub MCP does not support OAuth. Log in by adding a personal access token (https://github.com/settings/personal-access-tokens) to your environment and config.toml:\n[mcp_servers.{server_name}]\nbearer_token_env_var = \"CODEX_GITHUB_PERSONAL_ACCESS_TOKEN\""
+     );
+ 
+     assert_eq!(expected, display);
++}
++
++#[tokio::test]
++async fn ragon_mcp_auth_recovery_hints_are_usable() {
++    let local: McpServerConfig = serde_json::from_value(serde_json::json!({
++        "url": "https://example.com/mcp",
++    }))
++    .expect("local MCP configuration should deserialize");
++    let github: McpServerConfig = serde_json::from_value(serde_json::json!({
++        "url": "https://api.githubcopilot.com/mcp/",
++    }))
++    .expect("GitHub MCP configuration should deserialize");
++    let error = StartupOutcomeError::Failed {
++        error: "authentication required".to_string(),
++        is_authentication_required: true,
++    };
++    let login = mcp_init_error_display("example", Some(&local), &error, None);
++    let bearer = mcp_init_error_display("server.name", Some(&github), &error, None);
++    let (_, snippet) = bearer.split_once('\n').expect("message includes a TOML snippet");
++    let home = tempfile::tempdir().expect("temporary config directory");
++    std::fs::write(
++        home.path().join("config.toml"),
++        format!("{snippet}\nurl = \"https://api.githubcopilot.com/mcp/\"\n"),
++    )
++    .expect("write the recovery snippet with the existing server URL");
++    let parsed = codex_config::load_global_mcp_servers(home.path()).await;
++    let token_variable = parsed.as_ref().ok().and_then(|servers| {
++        match &servers.get("server.name")?.transport {
++            codex_config::McpServerTransportConfig::StreamableHttp {
++                bearer_token_env_var,
++                ..
++            } => bearer_token_env_var.as_deref(),
++            _ => None,
++        }
++    });
++    assert_eq!(
++        (login.contains("Run `ragon mcp login example`."), token_variable),
++        (true, Some("CODEX_GITHUB_PERSONAL_ACCESS_TOKEN")),
++        "OAuth hint: {login}\nTOML parse: {parsed:?}"
++    );
+ }
+ 
+ #[test]
+ fn mcp_init_error_display_prompts_for_login_when_auth_required() {
+     let server_name = "example";
+     let expected = format!(
+-        "The {server_name} MCP server is not logged in. Run `codex mcp login {server_name}`."
++        "The {server_name} MCP server is not logged in. Run `ragon mcp login {server_name}`."
+     );
+     let executor_config: McpServerConfig = serde_json::from_value(serde_json::json!({
+         "url": "https://example.com/mcp",
+@@ -4894,7 +4934,7 @@
+     .expect("executor MCP configuration should deserialize");
+ 
+     for (config, recovery_hint) in [
+-        (None, "Run `codex mcp login example`."),
++        (None, "Run `ragon mcp login example`."),
+         (
+             Some(&executor_config),
+             "Use your client's MCP OAuth sign-in flow.",
+@@ -5016,7 +5056,23 @@
+             ));
+         }
+     }
+-    insta::assert_snapshot!(displays.join("\n\n"));
++    insta::assert_snapshot!(displays.join("\n\n"), @r#"
++        MCP client for `npm:@scope/package.name` timed out after 30 seconds. Add or adjust `startup_timeout_sec` in your config.toml:
++        [mcp_servers."npm:@scope/package.name"]
++        startup_timeout_sec = XX
++
++        GitHub MCP does not support OAuth. Log in by adding a personal access token (https://github.com/settings/personal-access-tokens) to your environment and config.toml:
++        [mcp_servers."npm:@scope/package.name"]
++        bearer_token_env_var = "CODEX_GITHUB_PERSONAL_ACCESS_TOKEN"
++
++        MCP client for `server.name` timed out after 30 seconds. Add or adjust `startup_timeout_sec` in your config.toml:
++        [mcp_servers."server.name"]
++        startup_timeout_sec = XX
++
++        GitHub MCP does not support OAuth. Log in by adding a personal access token (https://github.com/settings/personal-access-tokens) to your environment and config.toml:
++        [mcp_servers."server.name"]
++        bearer_token_env_var = "CODEX_GITHUB_PERSONAL_ACCESS_TOKEN"
++    "#);
+ }
+ 
+ #[test]

@@ -111,9 +111,21 @@ pub fn flatten_with(tools: Vec<Value>, exec_as_function: bool, custom_tools_drop
             if function["type"] != "function" {
                 continue;
             }
-            // The map outlives the request: a name another session's server already holds is taken too.
-            let held = map.get(&name).is_some_and(|owner| owner.0 != namespace || owner.1 != name);
-            let shown = if taken.contains(&name) || held { format!("{namespace}__{name}") } else { name.clone() };
+            // The map outlives the request: reserve aliases another session still uses.
+            let available = |candidate: &str| {
+                !taken.contains(candidate)
+                    && map.get(candidate).is_none_or(|owner| owner.0 == namespace && owner.1 == name)
+            };
+            let mut shown = name.clone();
+            if !available(&shown) {
+                let qualified = format!("{namespace}__{name}");
+                shown = qualified.clone();
+                let mut suffix = 2;
+                while !available(&shown) {
+                    shown = format!("{qualified}__{suffix}");
+                    suffix += 1;
+                }
+            }
             if let Some(description) = function["description"].as_str()
                 && let Some(end) = description.find(CODE_MODE_SUFFIX)
             {
@@ -228,6 +240,30 @@ mod tests {
         assert_eq!(flatten(tools("mcp__first"))[0]["name"], "shared_lookup");
         assert_eq!(resolve(None, "shared_lookup".to_string()), (Some("mcp__first".to_string()), "shared_lookup".to_string()));
         assert_eq!(resolve(None, "mcp__second__shared_lookup".to_string()), (Some("mcp__second".to_string()), "shared_lookup".to_string()));
+    }
+
+    #[test]
+    fn flatten_uses_unique_names_when_the_fallback_is_taken() {
+        let request = vec![
+            json!({"type": "namespace", "name": "mcp__collision_first", "tools": [
+                {"type": "function", "name": "collision_lookup"},
+                {"type": "function", "name": "mcp__collision_second__collision_lookup"},
+            ]}),
+            json!({"type": "namespace", "name": "mcp__collision_second", "tools": [
+                {"type": "function", "name": "collision_lookup"},
+            ]}),
+        ];
+        let flat = flatten(request.clone());
+        let shown = flat.iter().map(|tool| tool["name"].as_str().unwrap()).collect::<Vec<_>>();
+        assert_eq!(shown.iter().copied().collect::<HashSet<_>>().len(), shown.len());
+        assert_eq!(flatten(request), flat);
+        for (alias, (server, tool)) in shown.into_iter().zip([
+            ("mcp__collision_first", "collision_lookup"),
+            ("mcp__collision_first", "mcp__collision_second__collision_lookup"),
+            ("mcp__collision_second", "collision_lookup"),
+        ]) {
+            assert_eq!(resolve(None, alias.to_owned()), (Some(server.to_owned()), tool.to_owned()));
+        }
     }
 
     #[test]

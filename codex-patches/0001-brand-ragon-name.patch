@@ -248,3 +248,19 @@ diff --git a/codex-rs/cloud-tasks/src/lib.rs b/codex-rs/cloud-tasks/src/lib.rs
 +            "Cloud tasks require a Ragon account. Run 'ragon login --primary <address>'."
          );
          std::process::exit(1);
+--- a/codex-rs/codex-mcp/src/connection_manager/startup.rs
++++ b/codex-rs/codex-mcp/src/connection_manager/startup.rs
+@@ -99,5 +99,5 @@
+     {
+         format!(
+-            "GitHub MCP does not support OAuth. Log in by adding a personal access token (https://github.com/settings/personal-access-tokens) to your environment and config.toml:\n[mcp_servers.{server_key}]\nbearer_token_env_var = CODEX_GITHUB_PERSONAL_ACCESS_TOKEN"
++            "GitHub MCP does not support OAuth. Log in by adding a personal access token (https://github.com/settings/personal-access-tokens) to your environment and config.toml:\n[mcp_servers.{server_key}]\nbearer_token_env_var = \"CODEX_GITHUB_PERSONAL_ACCESS_TOKEN\""
+         )
+     } else if error.is_authentication_required() {
+@@ -105,5 +105,5 @@
+             "Use your client's MCP OAuth sign-in flow.".to_string()
+         } else {
+-            format!("Run `codex mcp login {server_name}`.")
++            format!("Run `ragon mcp login {server_name}`.")
+         };
+         let auth_status = match reason {
