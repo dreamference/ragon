@@ -166,8 +166,15 @@ pub fn private_dir(path: &Path) -> std::io::Result<()> {
 
 /// Writes a file readable only by the user, replacing it whole.
 pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    let staging = stage_private(path, text)?;
-    std::fs::rename(&staging, path)
+    replace_private(stage_private(path, text)?, path)
+}
+
+fn replace_private(staging: PathBuf, path: &Path) -> std::io::Result<()> {
+    let result = std::fs::rename(&staging, path);
+    if result.is_err() {
+        let _ = std::fs::remove_file(staging);
+    }
+    result
 }
 
 /// `text` in a private file beside `path`, under a name unique to this call: two threads of one
@@ -180,13 +187,17 @@ fn stage_private(path: &Path, text: &str) -> std::io::Result<PathBuf> {
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
     use std::io::Write;
     let mut file = options.open(&staging)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
+    let result = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&staging);
+        return Err(error);
+    }
     Ok(staging)
 }
 
@@ -214,7 +225,7 @@ pub fn owner_token(state: &Path) -> std::io::Result<String> {
                     Ok(text.trim().to_string())
                 }
                 // An empty file (an earlier write cut short) is replaced.
-                _ => std::fs::rename(&staging, &path).map(|()| token),
+                _ => replace_private(staging, &path).map(|()| token),
             }
         }
         Err(err) => {
@@ -673,7 +684,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #5852: failed private writes leave staging files"]
     fn failed_private_write_removes_its_staging_file() {
         const CHILD_DIR: &str = "RAGON_TEST_PRIVATE_WRITE_DIR";
         if let Some(dir) = std::env::var_os(CHILD_DIR) {
