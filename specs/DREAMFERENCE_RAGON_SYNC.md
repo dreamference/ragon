@@ -155,7 +155,7 @@ Codex projects rollouts into `state_5.sqlite` and `thread_history_1.sqlite`. **M
 
 ### 5.4 Deletion
 
-Deleting a thread on any device with `control` writes a tombstone. Every device deletes its copy (both directories, its names entries via `remove_thread_name_entries`' format). The hub keeps the tombstone for 90 days, so a device that was off for a month still learns of it.
+Deleting a thread on any device with `control` writes a tombstone. A device that holds unsent turns in the conversation or any spawned sub-agent keeps the conversation locally and names it in `ragon sync status`. Its rollouts and spawned descendants stay private across restarts. A conversation the user forks from it is new and syncs under its own ID. An incomplete inventory defers deletion until a later scan. The hub keeps the tombstone for 90 days, so a device that was off for a month still learns of it.
 
 ---
 
@@ -402,7 +402,7 @@ Off until `ragon sync enable`, per device; with it never run there is no unit, n
 - **Uploads** are whole lines only, by offset and prefix hash, at most 8 MiB a request; a compressed rollout is read through zstd. An agent that lost its state resumes where the hub is, after checking that the hub holds this file's own bytes.
 - **What stays on the device:** `ragon exec` sessions (`[sync] exec = true` publishes them), threads that ran under a folder in `[sync] exclude` (`ragon sync exclude <folder>`). A thread published before its folder was excluded is **withdrawn**: a tombstone that every other device obeys and the owner ignores, so it leaves the hub and stays on the device.
 - **Archive state** is where the thread's newest rollout lies; **names** come from `session_index.jsonl`; both go up with the agent's clock reading and are last writer wins on the hub (§8).
-- **Deletion:** a thread none of whose rollouts this device has seen for two scans in a row was deleted here, and is deleted on the hub. A deletion decided on another device reaches the owner through the manifest, and its agent runs `ragon delete --force <thread>`; an archive state decided elsewhere runs `ragon archive` or `ragon unarchive`. Codex's own commands, never a file moved by hand (§16.1). A deleted thread is never published again.
+- **Deletion:** a thread none of whose rollouts this device has seen for two scans in a row was deleted here, and is deleted on the hub. A deletion decided on another device reaches the owner through the manifest, and its agent checks the complete spawn family against the acknowledged rollout bytes before applying it (§5.4); an archive state decided elsewhere runs `ragon archive` or `ragon unarchive`. Codex's own commands, never a file moved by hand (§16.1). A deleted thread is never published again.
 - **Not applied on the owner in Phase 1:** a name set on another device. The hub takes it from a device with `control` and shows it everywhere else, but no page offers renaming yet, and the owner's next rename wins; `thread/name/set` through the owner's app-server is Phase 2's forwarded command.
 - **Split brain (§8):** a second device publishing an id another device owns is told so, and publishes its rollout under an id derived from the original and its own device id, as "<title> (continued on <device>)" with `fork_of` pointing back; two transcripts are never merged. Without `replicate` a device has no copy of another's thread, so this needs a rollout copied by hand.
 
