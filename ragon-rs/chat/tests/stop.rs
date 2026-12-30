@@ -30,7 +30,7 @@ mod unix {
         // SAFETY: this binary has this one test and sets PATH before anything else runs.
         unsafe { std::env::set_var("PATH", &bin) };
         let environment = Environment {
-            codex_home: scratch.0.join("codex-home"),
+            codex_home: scratch.0.join("home/.ragon"),
             home: scratch.0.join("home"),
             ragon: scratch.0.join("bin/ragon"),
             accounts: None,
