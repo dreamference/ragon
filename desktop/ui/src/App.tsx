@@ -4018,6 +4018,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const threadRequests = state.requests.filter((request) => request.threadId === null || request.threadId === selected?.thread.id);
+  const waitingCommands = new Set(threadRequests.flatMap(({ method, params }) =>
+    method === "item/commandExecution/requestApproval" && "itemId" in params ? [params.itemId] : []
+  ));
 
   // What this render's cards show: news that came since is in `asked` alone.
   const drawn = new Map(state.requests.map((request) => {
@@ -5411,7 +5414,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             />
           ) : null}
           {!known && incognitoShown ? null : selected ? selected.turns.map((turn, index) => (
-            <Turn key={turn.id} turn={turn} last={index === selected.turns.length - 1} commandOutput={plainWork && detailsOpen ? "running" : prefs.commandOutput} plain={plainWork && !detailsOpen}
+            <Turn key={turn.id} turn={turn} waitingCommands={waitingCommands} last={index === selected.turns.length - 1} commandOutput={plainWork && detailsOpen ? "running" : prefs.commandOutput} plain={plainWork && !detailsOpen}
               onFork={selected.thread.ephemeral ? null : (where) => void forkFrom(turn, where)}
               onRevert={composerHere ? () => void revertTurn(turn).catch(notice) : null}
               onEdit={!selected.activeTurnId && index === selected.turns.length - 1 ? () => void editPrevious() : null}
@@ -6095,7 +6098,7 @@ function NodePicker({ onPick, elsewhere = false }: { onPick: (choice: string) =>
 }
 
 /** One turn of a chat: the message, what the agent did, the answer and its buttons. */
-export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert: (() => void) | null; onEdit: (() => void) | null; onFork: ((where: "through" | "before") => void) | null; onOpenOutput?: (itemId: string) => void; commandOutput: Prefs["commandOutput"]; versions?: MessageVersions | null; onVersion?: (threadId: string) => void }) {
+export function Turn(props: { turn: TurnView; waitingCommands?: ReadonlySet<string>; plain?: boolean; last: boolean; onRevert: (() => void) | null; onEdit: (() => void) | null; onFork: ((where: "through" | "before") => void) | null; onOpenOutput?: (itemId: string) => void; commandOutput: Prefs["commandOutput"]; versions?: MessageVersions | null; onVersion?: (threadId: string) => void }) {
   const { locale } = useDesktopText();
   const { turn } = props;
   const firstMessage = turn.items.find((item) => item.type === "userMessage")?.id;
@@ -6113,7 +6116,7 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
   const silent = (block: Block) => block.kind === "item" && block.item.type === "reasoning" && !block.item.summary.length && !block.item.content.length;
   const drawn = (block: Block): ReactNode[] => {
     if (silent(block)) return [];
-    if (block.kind === "steps") return props.plain || props.commandOutput === "hidden" ? [] : [<Steps key={block.id} items={block.items} folded={props.commandOutput === "collapsed"} onOpenOutput={props.onOpenOutput} />];
+    if (block.kind === "steps") return props.plain || props.commandOutput === "hidden" ? [] : [<Steps key={block.id} items={block.items} waitingCommands={props.waitingCommands} folded={props.commandOutput === "collapsed"} onOpenOutput={props.onOpenOutput} />];
     const item = block.item;
     if (props.plain && item.type !== "userMessage" && item.type !== "agentMessage") return [];
     return [
@@ -6195,9 +6198,10 @@ function PauseLine({ view }: { view: ThreadView | undefined }) {
   return <div className={line.retrying ? "thread-paused" : "turn-error"} role="status">{line.message}</div>;
 }
 
-function Steps(props: { items: Extract<ThreadItem, { type: "commandExecution" }>[]; folded: boolean; onOpenOutput?: (itemId: string) => void }) {
+function Steps(props: { waitingCommands?: ReadonlySet<string>; items: Extract<ThreadItem, { type: "commandExecution" }>[]; folded: boolean; onOpenOutput?: (itemId: string) => void }) {
   const [open, setOpen] = useState(false);
-  const label = stepsLabel(props.items);
+  const label = stepsLabel(props.items.map((item) => props.waitingCommands?.has(item.id) && item.status === "inProgress"
+    ? { ...item, status: "waitingForApproval" } : item));
   return (
     <div className="item steps">
       <button type="button" className="steps-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>

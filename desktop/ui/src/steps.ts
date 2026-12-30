@@ -44,6 +44,8 @@ export const isResult = (block: Block): boolean => block.kind === "item" && RESU
 export function stepsLabel(items: { command: string; status: string }[]): { text: string; command: string | null } {
   const running = items.filter((item) => item.status === "inProgress");
   if (running.length) return { text: items.length > 1 ? `Running commands (${items.length})` : "Running", command: running[running.length - 1].command };
+  const waiting = items.find((item) => item.status === "waitingForApproval");
+  if (waiting) return { text: "Waiting for approval", command: waiting.command };
   return { text: items.length === 1 ? "Ran a command" : `Ran ${items.length} commands`, command: null };
 }
 
