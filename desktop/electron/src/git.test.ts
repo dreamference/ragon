@@ -57,8 +57,7 @@ function hunkPatches(diff: string): string[] {
 }
 
 describe("window-side git", () => {
-  // Expected failure, bug #6141.
-  it.fails("reports untracked files omitted from the Review preview (#6141)", async () => {
+  it("reports untracked files omitted from the Review preview (#6141)", async () => {
     const root = repo();
     fs.rmSync(path.join(root, "new.txt"));
     for (let index = 0; index < 201; index++) {

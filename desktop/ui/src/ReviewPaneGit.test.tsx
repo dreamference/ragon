@@ -135,8 +135,7 @@ async function comment(line: string, text: string) {
 }
 
 describe("the review pane over the window's git", () => {
-  // Expected failure, bug #6141.
-  it.fails("limits Undo all to the visible files when some untracked files are omitted (#6141)", async () => {
+  it("limits Undo all to the visible files when some untracked files are omitted (#6141)", async () => {
     const git = windowGit();
     const bridge = window.electronBridge!;
     const send = bridge.sendMessageFromView.bind(bridge);

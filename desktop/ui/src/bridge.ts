@@ -403,8 +403,8 @@ export const git = {
       })),
     };
   },
-  diff: async (root: string, scope: GitScope, commit: string | null = null): Promise<{ scope: GitScope; diff: string; against: string | null }> => {
-    if (host() === "electron") return send<{ scope: GitScope; diff: string; against: string | null }>({ type: "git/diff", root, scope, commit });
+  diff: async (root: string, scope: GitScope, commit: string | null = null): Promise<{ scope: GitScope; diff: string; against: string | null; omittedUntracked?: number }> => {
+    if (host() === "electron") return send<{ scope: GitScope; diff: string; against: string | null; omittedUntracked?: number }>({ type: "git/diff", root, scope, commit });
     const thread = webRepoThread(root);
     if (!thread) throw new Error("This folder is not a checked-out repository.");
     const repoScope: "uncommitted" | "branch" = scope === "branch" ? "branch" : "uncommitted";

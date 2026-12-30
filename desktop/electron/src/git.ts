@@ -450,6 +450,7 @@ function diffNoIndex(root: string, file: string): Promise<string> {
 }
 
 export interface DiffAnswer {
+  omittedUntracked?: number;
   scope: Scope;
   diff: string;
   /** What the diff is against, in words: the base branch, the commit. */
@@ -461,15 +462,16 @@ export async function diff(root: string, scope: Scope, commit?: string | null): 
   switch (scope) {
     case "unstaged": {
       const tracked = patchText(await gitPatch(root, ["diff", ...DIFF_FLAGS]));
-      const untracked = (await status(root)).files.filter((file) => file.unstaged === "?").slice(0, 200);
+      const untracked = (await status(root)).files.filter((file) => file.unstaged === "?");
+      const preview = untracked.slice(0, 200);
       const added: string[] = [];
-      for (const file of untracked) {
+      for (const file of preview) {
         const stat = await userFs.statOrNull(path.join(root, file.path));
         if (!stat || !stat.isFile()) added.push(notShown(file.path, "not a regular file"));
         else if (stat.size > 1024 * 1024) added.push(notShown(file.path, "larger than 1 MB"));
         else added.push(await diffNoIndex(root, file.path));
       }
-      return { scope, diff: tracked + added.join(""), against: "the index" };
+      return { scope, diff: tracked + added.join(""), against: "the index", omittedUntracked: untracked.length - preview.length };
     }
     case "staged":
       return { scope, diff: patchText(await gitPatch(root, ["diff", "--cached", ...DIFF_FLAGS])), against: "HEAD" };

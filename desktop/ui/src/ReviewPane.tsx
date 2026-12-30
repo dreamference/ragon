@@ -111,6 +111,7 @@ export function ReviewPane(props: ReviewPaneProps) {
   const [repoLines, setRepoLines] = useState<Record<string, Lines>>({});
   const [linesTick, setLinesTick] = useState(0);
   /** The folder and repository the diff and status on screen were read for. */
+  const [omittedUntracked, setOmittedUntracked] = useState(0);
   const [shown, setShown] = useState<{ cwd: string | null; root: string | null; scope: ReviewScope; commit: string | null } | null>(null);
   const { notice } = props;
   const cwdRef = useRef(props.cwd);
@@ -220,6 +221,7 @@ export function ReviewPane(props: ReviewPaneProps) {
       setStatus(null);
       setAgainst(null);
       setCommits([]);
+      setOmittedUntracked(0);
       setShown({ cwd, root: null, scope, commit });
       return;
     }
@@ -234,10 +236,12 @@ export function ReviewPane(props: ReviewPaneProps) {
       setDiff(answer.diff);
       setAgainst(answer.against);
       setStatus(now);
+      setOmittedUntracked(answer.omittedUntracked ?? 0);
       setShown({ cwd, root, scope, commit });
       if (log) setCommits(log);
     } catch (failure) {
       if (loads.current !== ask) return;
+      setOmittedUntracked(0);
       setDiff("");
       setError(failure instanceof Error ? failure.message : String(failure));
     }
@@ -574,12 +578,15 @@ export function ReviewPane(props: ReviewPaneProps) {
         ) : !windowGit ? null : root ? "…" : gitMissing ? "Git is unavailable on this machine." : !props.cwd ? "Name the project folder to see its changes." : "This folder is not in a git repository."}
       </div>
       {gitMissing && scope !== "turn" ? <div className="notice">{gitMissing}</div> : error ? <div className="notice">{error}</div> : null}
+      {ready && scope === "unstaged" && omittedUntracked > 0 ? (
+        <div className="notice">{omittedUntracked === 1 ? "1 untracked file is" : `${omittedUntracked} untracked files are`} outside this preview.</div>
+      ) : null}
       {currentHost === "electron" && files.length > 0 && root && ready && (scope === "unstaged" || scope === "staged") ? (
         <div className="review-all">
           {scope === "unstaged" ? (
             <>
-              <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, files.map((file) => file.path)))} title="Accept every changed file">Accept all</button>
-              <button className="link-button danger" onClick={() => confirmRevert("every unstaged change") && void step("revert", () => bridge.git.discard(root, files.map((file) => file.path)))} title="Undo every unstaged change">Undo all</button>
+              <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, files.map((file) => file.path)))} title={omittedUntracked ? "Accept every shown file" : "Accept every changed file"}>{omittedUntracked ? "Accept shown files" : "Accept all"}</button>
+              <button className="link-button danger" onClick={() => confirmRevert(omittedUntracked ? "every shown unstaged change" : "every unstaged change") && void step("revert", () => bridge.git.discard(root, files.map((file) => file.path)))} title={omittedUntracked ? "Undo every shown unstaged change" : "Undo every unstaged change"}>{omittedUntracked ? "Undo shown files" : "Undo all"}</button>
             </>
           ) : <button className="link-button" onClick={() => void step("unstage", () => bridge.git.unstage(root, files.map((file) => file.path)))}>Unstage all</button>}
         </div>
