@@ -123,7 +123,11 @@ fn put(path: &Path, bytes: &[u8], rights: impl FnOnce(&Path) -> io::Result<()>) 
     rights(&new)?;
     file.sync_all()?;
     drop(file);
-    os::replace(&new, path)
+    if let Err(error) = os::replace(&new, path) {
+        let _ = fs::remove_file(&new);
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub(crate) fn hash_file(path: &Path) -> io::Result<String> {

@@ -856,7 +856,7 @@ mod windows {
     use std::path::PathBuf;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_NO_MORE_ITEMS, ERROR_SERVICE_ALREADY_RUNNING,
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_NO_MORE_ITEMS, ERROR_SERVICE_ALREADY_RUNNING,
         ERROR_SERVICE_NEVER_STARTED, ERROR_SERVICE_NOT_ACTIVE, ERROR_SHARING_VIOLATION,
         HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, NO_ERROR, SetHandleInformation,
     };
@@ -924,14 +924,26 @@ mod windows {
 
     pub(crate) fn rename(new: &Path, path: &Path) -> io::Result<()> {
         let (new, path) = (wide(new.as_os_str()), wide(path.as_os_str()));
-        // SAFETY: both names end with a zero and live through the call.
-        done(unsafe {
-            MoveFileExW(
-                new.as_ptr(),
-                path.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        })
+        let rename = || {
+            // SAFETY: both names end with a zero and live through the call.
+            done(unsafe {
+                MoveFileExW(
+                    new.as_ptr(),
+                    path.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            })
+        };
+        // A concurrent reader or scanner can briefly deny deletion on Windows.
+        for _ in 0..40 {
+            match rename() {
+                Err(error) if is_error(&error, ERROR_ACCESS_DENIED) || is_in_use(&error) => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                result => return result,
+            }
+        }
+        rename()
     }
 
     /// Windows has no flush for a folder: NTFS journals its names, and [`rename`] writes through.

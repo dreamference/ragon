@@ -21,7 +21,6 @@ use windows::{
 };
 
 #[test]
-#[ignore = "bug #6091: a reader briefly prevents the record being replaced"]
 fn atomic_write_succeeds_when_record_json_is_briefly_held_open() {
     use std::os::windows::fs::OpenOptionsExt as _;
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
