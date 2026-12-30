@@ -863,3 +863,18 @@ def test_askpass_ask_fails_on_an_empty_reply(monkeypatch, capsys, tmp_path):
         thread.join(5)
         server.close()
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6321: asking a hung node has no time limit")
+def test_asking_a_node_has_a_time_limit(monkeypatch):
+    limits = []
+
+    def run(cls, record, request, **kwargs):
+        limits.append(kwargs.get("timeout"))
+        return subprocess.CompletedProcess([], 0, '{"on": true}\n', "")
+
+    monkeypatch.setattr(NodePairing, "find", classmethod(lambda cls, name, browse=True: {}))
+    monkeypatch.setattr(NodePairing, "run", classmethod(run))
+    NodePowerCycle._answers("house-1")
+    NodePowerCycle._plug("house-1", "p1", "house-2", "status")
+    assert len(limits) == 2 and all(limit and limit > 0 for limit in limits)
