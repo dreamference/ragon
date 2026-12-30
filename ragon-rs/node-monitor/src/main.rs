@@ -1,3 +1,4 @@
+use ragon_log::telemetry;
 use ragon_node_monitor::fleet_alerts::{BROADCAST, Event, Notice};
 use ragon_node_monitor::{
     Config, child_probe, collect,
@@ -12,11 +13,13 @@ use ragon_node_monitor::{
     status_json, status_text,
     store::Store,
 };
+use ragon_telemetry_store::Keeper;
 use std::ffi::OsStr;
 use std::io;
 #[cfg(unix)]
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
+use std::time::Instant;
 
 const USAGE: &str =
     "usage: ragon-node-monitor status [--json] [--port N] [--engine-port N] [--root DIR]
@@ -427,6 +430,7 @@ fn run_sampler(args: Vec<String>) -> i32 {
         .parent()
         .filter(|_| health_worker.is_some())
         .map(|dir| Reporter::new(dir, format!("{}-{}", now(), std::process::id())));
+    let mut telemetry = telemetry_store();
     loop {
         for worker in [
             &mut fleet_worker,
@@ -459,11 +463,29 @@ fn run_sampler(args: Vec<String>) -> i32 {
             }
             Err(e) => eprintln!("sample not stored: {e}"),
         }
+        if let Some((config, store)) = &mut telemetry {
+            let on = telemetry::enabled_in(config);
+            store.tick(on, Instant::now(), &|line| eprintln!("{line}"));
+            // Only the supervisor has an exporter to give them to.
+            store.take_lines();
+        }
         if let Some(socket) = &notifier {
             let _ = socket.send(b"WATCHDOG=1");
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
+}
+
+/// The switch's file and the telemetry store of this account. The supervisor owns the one of a Mac and of a
+/// Windows machine.
+fn telemetry_store() -> Option<(PathBuf, Keeper)> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    // Asked once: the name of a program that an update has replaced no longer leads to it.
+    let program = std::env::current_exe().ok()?;
+    let store = Keeper::new(program, telemetry::default_dir()?);
+    Some((telemetry::default_config()?, store))
 }
 
 fn check_fleet_worker(

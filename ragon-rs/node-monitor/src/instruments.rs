@@ -43,7 +43,7 @@ impl Extra {
     }
 }
 
-/// `[features] telemetry` in the configuration file of the user, as the telemetry writer reads it.
+/// `[features] telemetry` in the configuration file of the user, as every sender of telemetry reads it.
 pub fn switched_on(host: &dyn Host) -> bool {
     let home = host.env("CODEX_HOME").filter(|dir| !dir.is_empty());
     home.or_else(|| Some(format!("{}/.ragon", host.home()?)))
