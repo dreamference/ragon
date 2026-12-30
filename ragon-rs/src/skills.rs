@@ -758,6 +758,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6428"]
+    async fn search_reports_unavailable_when_all_catalogues_fail() {
+        // Bound and dropped, so the port refuses connections.
+        let port = TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr()).map(|address| address.port()).unwrap_or_default();
+        let base = format!("http://127.0.0.1:{port}");
+        let github = GitHub { api: base.clone(), codeload: base.clone(), token: None, clawhub: base };
+        let machine = scratch_machine("search-unreachable");
+
+        let (code, message) = run(&machine, request(&["search", "pdf"]), &github, Level::Off).await.expect_err("nothing was searched");
+        assert_eq!(code, 1);
+        assert_eq!(message.matches("Not searched: ").count(), CATALOGUES.len() + 1, "{message}");
+        assert!(!message.contains("No skill"), "{message}");
+    }
+
+    #[test]
     async fn search_reads_every_catalogue() {
         let (github, _) = stand_in(anthropic);
         let machine = scratch_machine("search");
