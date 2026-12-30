@@ -118,6 +118,7 @@ function Get-NodePaths([string]$ProgramFiles, [string]$ProgramData, [string]$Lin
         Engine = (Join-Path $Root "current\engine"); Record = (Join-Path $Root "node-install")
         State = $State; NodeState = (Join-Path $State "node"); Models = (Join-Path $State "models")
         Advert = (Join-Path $State "advert"); Jobs = (Join-Path $State "jobs"); NodeId = (Join-Path $State "node-id")
+        RetainedNodeId = (Join-Path $State "node-id.retained")
         Rescue = (Join-Path $ProgramFiles "Ragon-Generations\ragon-rescue.exe")
         UpdateRecord = (Join-Path $ProgramData "Ragon-Update\record.json")
         MemoryRecord = (Join-Path $ProgramFiles "Ragon-Node-Settings\memory.json")
@@ -931,13 +932,16 @@ function Remove-NodeTree([string]$Path) {
     }
 }
 
-# The node id: kept when the file is there, a new GUID otherwise (the file marks the machine as a node).
+# The active node-id marks the machine as a node. Reuse the id retained by an uninstall.
 function Get-NodeId($Paths) {
     if (Test-Path $Paths.NodeId) {
         $Id = (Get-Content -Path $Paths.NodeId -TotalCount 1).Trim()
         if ($Id) { return $Id }
     }
-    $Id = [Guid]::NewGuid().ToString()
+    $Id = if (Test-Path -LiteralPath $Paths.RetainedNodeId) {
+        (Get-Content -LiteralPath $Paths.RetainedNodeId -TotalCount 1).Trim()
+    }
+    if (-not $Id) { $Id = [Guid]::NewGuid().ToString() }
     [IO.File]::WriteAllText($Paths.NodeId, $Id + "`n")
     return $Id
 }
@@ -1710,6 +1714,9 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Remove-NodeLinks $Paths.State
         foreach ($Dir in @($Paths.Jobs, $Paths.State)) { if (Test-Path -LiteralPath $Dir) { Close-NodeDir $Dir $Tools } }
         Remove-NodeLinks $Paths.State
+        if (Test-Path -LiteralPath $Paths.NodeId) {
+            Move-Item -Force -LiteralPath $Paths.NodeId -Destination $Paths.RetainedNodeId
+        }
         Invoke-NodeNative $Tools.Icacls @($Paths.State, "/setowner", "*S-1-5-32-544", "/T", "/Q") | Out-Null
     }
     if ($Created -like "*user:$NodeJobAccount*") { & $Hooks.RemoveUser $NodeJobAccount; $Removed += "user" }

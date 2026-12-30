@@ -6,7 +6,7 @@
 # service manager, icacls and ragon are fake .cmd files that append their arguments to a log; the
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
-param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [int]$Regression, [switch]$RunKnownFailures)
+param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [int]$Regression)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -859,11 +859,7 @@ function Test-KeepDataUninstall {
         Check "uninstall keeps the model weights" ([IO.File]::ReadAllText($Weight)) "weights"
         Check "uninstall clears the service state" (Test-Path -LiteralPath $Paths.NodeState) $false
         $Active = (Test-Path -LiteralPath $Paths.NodeId) -and [bool]([IO.File]::ReadAllText($Paths.NodeId).Trim())
-        if ($RunKnownFailures) {
-            Check "kept data does not mark the machine as an active node" $Active $false
-        } else {
-            Check "strict xfail bug #5609: kept data still marks the machine as an active node" $Active $true
-        }
+        Check "kept data does not mark the machine as an active node" $Active $false
         Check "reinstall restores the same node identity" (Get-NodeId $Paths) $Id
     } finally {
         Remove-Item -Recurse -Force -LiteralPath $Temp
