@@ -3399,7 +3399,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (HOST !== "electron" || !selected || !selectedLink || selectedLink.location !== "worktree" || !bridge.git.available()) return;
     let current = true;
     bridge.worktrees.list(selectedLink.sourceCwd, wtSettings.root)
-      .then((listed) => current && !listed.some((entry) => entry.root === selectedLink.checkout) && setMissingWorktree(selected.thread.id))
+      .then(async (listed) => {
+        if (!current || listed.some((entry) => entry.root === selectedLink.checkout)) return;
+        const roots = listed.map((entry) => entry.root);
+        const same = roots.length ? await bridge.sameFolders(selectedLink.checkout, roots) : [];
+        if (current && !same.length) setMissingWorktree(selected.thread.id);
+      })
       .catch(() => {});
     return () => {
       current = false;
