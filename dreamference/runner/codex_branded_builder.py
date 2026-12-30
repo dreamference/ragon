@@ -1131,7 +1131,7 @@ class CodexBrandedBuilder:
         # another, so Cargo rewrites those entries. Every third-party version stays as
         # CODEX_LOCKFILE pins it, ragon-rs's crates included.
         command = [
-            "cargo",
+            cls._cargo(environment),
             "build",
             "--release",
             "--target-dir",
@@ -1305,7 +1305,7 @@ class CodexBrandedBuilder:
             ),
         }
         sibling_command = [
-            "cargo",
+            cls._cargo(environment),
             "build",
             "--release",
             "--manifest-path",
@@ -1523,7 +1523,7 @@ class CodexBrandedBuilder:
         cached = cls.compiler_cache_environment(environment)
         environment.update(cached)
         command = [
-            "cargo",
+            cls._cargo(environment),
             "build",
             "--release",
             "--locked",
@@ -1567,6 +1567,21 @@ class CodexBrandedBuilder:
             bool: True if no rebuild is needed.
         """
         return cls.crate_is_current(WEB_CRATE_DIR, WEB_BUILD_STAMP_NAME, WEB_BIN_NAMES)
+
+    @classmethod
+    def _cargo(cls, environment: dict) -> str:
+        """Finds `cargo` on the PATH the build runs with.
+
+        Windows looks a bare name up on this process's PATH, not the child's, so a rustup
+        installed during this run would not be found.
+
+        Args:
+            environment (dict): The build's environment.
+
+        Returns:
+            str: Its full path, or `cargo` where that PATH has none.
+        """
+        return shutil.which("cargo", path=environment.get("PATH")) or "cargo"
 
     @classmethod
     def indexes_are_current(cls) -> bool:

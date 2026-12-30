@@ -3092,7 +3092,6 @@ def test_the_docs_name_the_copy_a_move_keeps_as_the_crate_makes_it():
     assert "keep a copy beside the file (`.ragon-<pid>-<count>`)" in move
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6169: cargo is looked up on the parent's PATH")
 def test_cargo_is_resolved_on_the_build_environments_path(monkeypatch, tmp_path):
     """A rustup installed during this run is on the build's PATH only, not on the parent's."""
     from dreamference.chat import desktop_runner
