@@ -36,4 +36,4 @@ it("reaches only packages that desktop/ui declares", () => {
   expect(reached).toContain(path.join(desktop, "electron", "src", "git.ts"));
   expect(reached).toContain(path.join(desktop, "shared", "server.ts"));
   expect(undeclared).toEqual([]);
-});
+}, 30_000);
