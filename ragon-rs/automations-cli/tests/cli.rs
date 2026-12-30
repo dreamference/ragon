@@ -1722,6 +1722,58 @@ fn an_https_primary_is_trusted_through_the_join_pin_alone() {
     assert_eq!(fixture_json(&mut cli)["automations"][0]["id"], "tls-only-job");
 }
 
+#[test]
+#[ignore = "bug #6111: a recorded primary is ignored without a URL override"]
+fn automations_use_the_bound_primary_and_explain_missing_web_pairing() {
+    let mut h = Harness::new();
+    let ca = fixture_ca();
+    let pin = h.env.codex_home.join("nodes/primary-node");
+    std::fs::create_dir_all(&pin).unwrap();
+    std::fs::write(pin.join("ca.pem"), ca.pem()).unwrap();
+    bind_to(&h.env.codex_home, "primary-node", &ca);
+
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let node = ragon_node_locator::Node {
+        node: "primary-node".into(),
+        address: listener.local_addr().unwrap().ip().to_string(),
+        web_port: Some(listener.local_addr().unwrap().port()),
+        ..Default::default()
+    };
+    let node_file = h.env.codex_home.join(ragon_node_locator::NODE_FILE);
+    std::fs::write(&node_file, node.render()).unwrap();
+
+    let list = h.run(&["list", "--json"]);
+    assert_eq!(list.exit_code, 0, "{}", list.stderr);
+    assert_eq!(serde_json::from_str::<Value>(&list.stdout).unwrap()["automations"], json!([]));
+    assert!(list.stderr.contains("RAGON_AUTOMATIONS_COOKIE"), "{}", list.stderr);
+    let add = h.run(&[
+        "add", "--node", "primary-node", "--id", "check", "--name", "Check",
+        "--rrule", "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "--cwd", ".", "--prompt", "check",
+    ]);
+    assert_eq!(add.exit_code, 1, "{}", add.stdout);
+    assert!(add.stderr.contains("RAGON_AUTOMATIONS_COOKIE"), "{}", add.stderr);
+
+    h.env.api_cookie = Some("ragon_device=synthetic-fixture".into());
+    let wrong = ragon_node_locator::Node { node: "other-node".into(), ..node.clone() };
+    std::fs::write(&node_file, wrong.render()).unwrap();
+    let refused = h.run(&["list", "--json"]);
+    assert!(refused.stderr.contains("ragon login --primary"), "{}", refused.stderr);
+    std::fs::write(&node_file, node.render()).unwrap();
+
+    let config = tls_config_of(
+        &ca,
+        "ragon-primary",
+        vec![node.address, "primary-node.node.ragon.internal".into()],
+    );
+    let request = serve_tls_once(listener, config);
+    let list = h.run(&["list", "--json"]);
+    assert_eq!(list.exit_code, 0, "{}", list.stderr);
+    assert_eq!(serde_json::from_str::<Value>(&list.stdout).unwrap()["automations"][0]["id"], "tls-only-job");
+    let headers = request.recv_timeout(std::time::Duration::from_secs(2)).unwrap().unwrap();
+    assert!(headers.starts_with("GET /api/automations "));
+    assert!(headers.contains("Cookie: ragon_device=synthetic-fixture"));
+}
+
 /// The TLS of the machine `node` of a cluster that is or was its primary, at this machine's address.
 fn cluster_tls_config(ca: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>, node: &str) -> rustls::ServerConfig {
     tls_config_of(ca, "ragon-primary", vec![lan_ip().to_string(), format!("{node}.node.ragon.internal")])
