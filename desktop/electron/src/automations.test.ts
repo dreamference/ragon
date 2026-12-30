@@ -167,6 +167,29 @@ describe("desktop automations bridge", () => {
     }
   });
 
+  it.fails("does not publish an automation when its sidecar cannot be saved (bug #5939)", () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const id = "unpublished";
+    const sidecars = path.join(codexHome, "ragon-automations");
+    fs.mkdirSync(sidecars);
+    fs.writeFileSync(path.join(sidecars, id), "obstruct the sidecar directory");
+    try {
+      expect(() => localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+        id,
+        kind: "cron",
+        name: "Unpublished",
+        prompt: "Check alerts.",
+        status: "ACTIVE",
+        rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=30",
+        cwds: ["/work/repo"],
+        sidecar: { max_minutes: 5 },
+      })).toThrow(/EEXIST|ENOTDIR/);
+      expect(fs.existsSync(path.join(codexHome, "automations", id, "automation.toml"))).toBe(false);
+    } finally {
+      cleanup();
+    }
+  });
+
   it.skipIf(!hasOpenSsl)("forwards to local ragon web when it is running and signed in via a one-time code", async () => {
     const { home, codexHome, cleanup } = tempHome();
     const webDir = privateWebDir(codexHome);
