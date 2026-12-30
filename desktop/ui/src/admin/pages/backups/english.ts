@@ -3,6 +3,7 @@ import { localized, msg } from "../../../i18n";
 export const backupsText = localized({
   scheduleHeading: "Destination and schedule",
   title: "Backups", loading: "Reading the backup state.", unreadable: "The backup state could not be read.",
+  linuxRequired: "Backups from this page require a Linux node in this version.",
   unavailable: "This node offers no backups.",
   destination: "Destination", noDestination: "No destination is set yet.", choose: "Choose a destination",
   keyNote: "Every backup is encrypted with a key made from the backup passphrase. The node keeps the key, never the passphrase; restoring with the passphrase on a node with no key keeps the derived key.",

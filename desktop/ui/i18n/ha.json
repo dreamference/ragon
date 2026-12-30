@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "Ba za a karanta binciken ba.",
   "admin.audit.auditText.exported": "An adana layukan {n} cikin {name}.",
   "admin.audit.auditText.retention": "Layuka masu tsadar da rana 90 an cire su.",
+  "admin.backups.backupsText.linuxRequired": "A wannan sigar, sai da kumburin Linux za a iya yin ajiyar bayanai daga wannan shafin.",
   "admin.backups.backupsText.loading": "Ana karanta yanayin bari.",
   "admin.backups.backupsText.unreadable": "Ba za a karanta yanayin bari ba.",
   "admin.backups.backupsText.unavailable": "Node ɗin ba ya bayar da bari.",

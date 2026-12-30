@@ -52,6 +52,22 @@ const settle = async () => { await act(async () => { await new Promise(done => s
 const control = (name: string) => document.querySelector<HTMLButtonElement>(`[data-admin-control="${name}"]`)!;
 
 describe("the Backups page buttons (tracker #3478)", () => {
+  it("shows why native backups are unavailable without offering changes or showing an error", async () => {
+    const { transport } = fakeNode();
+    const reason = "Backups from this page require a Linux node in this version.";
+    transport.catalogue = () => ["backup.now", "backup.set", "backup.destination", "backup.restore"].map(id => ({ ...backupNow, id }));
+    transport.run = async request => {
+      if (request.action !== "backup.status") throw new Error("unexpected request");
+      return { summary: "", fields: { destination: "", next: "", fingerprint: "", backups: [], unavailableReason: reason } };
+    };
+    await act(async () => { root.render(<BackupsPage node={nodes[0]} session={session} transport={transport} />); });
+    await settle();
+    expect(host.textContent).toContain(reason);
+    expect(host.textContent).not.toContain(backupsText.unreadable);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.querySelector('form, [data-admin-control], [role="dialog"]')).toBeNull();
+  });
+
   it("Back up all nodes asks the primary for the whole fleet and shows its answer", async () => {
     const { transport, runs } = fakeNode();
     await act(async () => { root.render(<BackupsPage node={{ ...nodes[0], hasSource: false }} session={session} transport={transport} />); });

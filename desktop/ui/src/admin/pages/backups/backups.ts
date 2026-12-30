@@ -9,6 +9,7 @@ const FILE = /^ragon-backup-\d{8}T\d{6}Z(?:-[0-9a-f]{8,32})?\.bak$/;
 export interface LastResult { at: string; ok: boolean; message: string; scheduled?: boolean }
 export interface BackupEntry { file: string; createdAt: string; verified?: boolean; needsPassphrase?: boolean }
 export interface BackupStatus {
+  unavailableReason?: string;
   destination: string;
   schedule?: { every: Every; at: string };
   timezone?: string;
@@ -67,7 +68,7 @@ export function parseStatus(answer: Result | StepUpRequired): BackupStatus | und
       backups.push(entry);
     }
   }
-  return { destination, schedule, timezone, next, last, fingerprint, backups };
+  return { destination, schedule, timezone, next, last, fingerprint, backups, unavailableReason: text(fields.unavailableReason) };
 }
 
 /** A list answer (`backup.destinations`): the plain names the node offers. */
