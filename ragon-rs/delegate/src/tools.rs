@@ -897,7 +897,7 @@ pub(crate) mod tests {
         for (cwd, leads) in folders {
             let s = Script::new(vec![
                 ("-- true", 0, String::new()),
-                ("cargo", 0, "ok\n".into()),
+                ("cargo", 0, "test result: ok. 1 passed; 0 failed\n".into()),
             ]);
             let mut r = req(&dir, "cargo", "x");
             r.cwd = Some(cwd.into());
