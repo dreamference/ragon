@@ -117,10 +117,13 @@ pub fn advertised_web(home: &Path) -> bool {
 /// Why `--lan` is refused on a machine that is not an advertised node, and what to do. Windows has
 /// no `ragon-admin`: there a user's own `ragon web` is sent to the node install, not to a step it
 /// cannot run, and then starts the page itself (no service of the node serves it); the
-/// installer (`install.ps1 -Role node`) writes the same file this reads.
+/// installer (`install.ps1 -Role node`) writes the same file this reads. The Mac node's LAN page
+/// belongs to the installed node service and follows that service's web-sharing settings.
 pub fn lan_refusal(os: &str) -> &'static str {
     if os == "windows" {
         "--lan serves the web UI to the network, which on Windows only an advertised node does: install the node (install.ps1 -Role node), then run `ragon web start --lan` (the node's service does not serve the web UI by itself), or set \"advertise\": true in .config\\dreamference\\node-advertise.json in your user folder."
+    } else if os == "macos" {
+        "--lan is unavailable for this Mac login. Run `ragon server status` to check the installed node service. Use the node's advertised web address if web sharing is enabled, or run `ragon web start` for local access."
     } else {
         "--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first."
     }
@@ -2504,7 +2507,6 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
     }
 
     #[test]
-    #[ignore = "bug #5610: LAN refusal gives a Linux command on macOS"]
     fn mac_lan_refusal_names_the_installed_service() {
         let refusal = lan_refusal("macos");
         assert!(refusal.contains("`ragon server status`"), "{refusal}");
