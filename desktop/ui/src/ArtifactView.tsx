@@ -319,9 +319,19 @@ function DocumentArtifact(props: ArtifactViewProps & { data: Uint8Array<ArrayBuf
 /** A CSV or TSV file as a table (DESKTOP §16 B27): the first row as its header, capped at TABLE_ROWS × TABLE_COLUMNS. */
 function TableArtifact(props: { data: Uint8Array; path: string }) {
   const table = useMemo(() => {
-    const text = new TextDecoder().decode(props.data);
+    const [first, second] = props.data;
+    let encoding = "utf-8";
+    if (first === 0xff && second === 0xfe) encoding = "utf-16le";
+    if (first === 0xfe && second === 0xff) encoding = "utf-16be";
+    let text: string;
+    try {
+      text = new TextDecoder(encoding, { fatal: true }).decode(props.data);
+    } catch {
+      return null;
+    }
     return parseTable(text, tableSeparator(props.path, text));
   }, [props.data, props.path]);
+  if (!table) return <p className="artifact-note" role="alert">Invalid table encoding. Use UTF-8 or UTF-16 with a byte order mark.</p>;
   const [head, ...body] = table.rows;
   const cut = table.totalRows > TABLE_ROWS || table.totalColumns > TABLE_COLUMNS;
   if (!head) return <p className="empty small">An empty table.</p>;

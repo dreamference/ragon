@@ -66,13 +66,13 @@ describe("a table's encoding", () => {
   };
   const expectedCells = ["Köln", "12", "Québec", "31"];
 
-  it.fails("renders UTF-16LE with a BOM (#6508)", async () => {
+  it("renders UTF-16LE with a BOM (#6508)", async () => {
     await showEncodedTable(utf16(true));
     expect(cells()).toEqual(expectedCells);
     expect(host.querySelectorAll("table tr")).toHaveLength(3);
   });
 
-  it.fails("renders UTF-16BE with a BOM (#6508)", async () => {
+  it("renders UTF-16BE with a BOM (#6508)", async () => {
     await showEncodedTable(utf16(false));
     expect(cells()).toEqual(expectedCells);
     expect(host.querySelectorAll("table tr")).toHaveLength(3);
@@ -84,7 +84,7 @@ describe("a table's encoding", () => {
     expect(host.querySelectorAll("table tr")).toHaveLength(3);
   });
 
-  it.fails("reports an invalid table encoding instead of rendering replacement text (#6508)", async () => {
+  it("reports an invalid table encoding instead of rendering replacement text (#6508)", async () => {
     await showEncodedTable([0xff, 0xfe, 0x61]);
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("table encoding");
     expect(host.querySelector("table")).toBeNull();
