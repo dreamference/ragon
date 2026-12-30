@@ -19,7 +19,7 @@ const source: ExportSource = {
 };
 
 describe("a thread's export", () => {
-  it.fails("keeps the full command output in both formats (bug #5783)", () => {
+  it("keeps the full command output in both formats (bug #5783)", () => {
     const command = source.turns[0].items.find((item) => item.type === "commandExecution")!;
     const aggregatedOutput = "first line\n" + "middle line\n".repeat(800) + "last line";
     const long = { ...source, turns: [{ ...source.turns[0], items: [{ ...command, aggregatedOutput }] }] };
@@ -28,7 +28,7 @@ describe("a thread's export", () => {
     expect(threadHtml(long, options)).toContain(aggregatedOutput);
   });
 
-  it.fails("exports a diff with many separate backtick runs (bug #5783)", () => {
+  it("exports a diff with many separate backtick runs (bug #5783)", () => {
     const diff = "+ `x` ````y````\n" + "+ `x`\n".repeat(150_000);
     const item = { type: "fileChange", id: "diff", status: "completed", changes: [{ path: "notes.md", kind: { type: "update", move_path: null }, diff }] };
     const large = { ...source, turns: [{ items: [item] } as never] };
