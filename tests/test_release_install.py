@@ -673,6 +673,66 @@ def logged(home, name):
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the update state mount uses Linux namespaces")
+@pytest.mark.xfail(strict=True, reason="bug #4758: installer ignores the shared update lock")
+def test_install_stops_before_a_download_when_the_shared_update_lock_is_held(
+    tmp_path, release_server
+):
+    """Run the real installer with the system update directory mapped to a disposable directory."""
+    import fcntl
+
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        pytest.skip("bubblewrap is required to isolate the system update directory")
+    state = tmp_path / "update-state"
+    state.mkdir()
+    sandbox = [
+        bwrap,
+        "--ro-bind",
+        "/",
+        "/",
+        "--bind",
+        str(tmp_path),
+        str(tmp_path),
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/var/lib",
+        "--bind",
+        str(state),
+        "/var/lib/ragon-update",
+        "--",
+    ]
+    probe = subprocess.run([*sandbox, "/usr/bin/true"], capture_output=True, text=True, timeout=10)
+    if probe.returncode:
+        pytest.skip(f"cannot isolate the system update directory: {probe.stderr.strip()}")
+    wrapper = tmp_path / "install-in-namespace.sh"
+    wrapper.write_text(
+        f'export TMPDIR="$HOME"\nexec {shlex.join([*sandbox, "bash", str(KEYS["installer"])])} "$@"\n',
+        encoding="utf-8",
+    )
+    server = release_server(node_release())
+    with (state / "update.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = run_install(
+            tmp_path,
+            server,
+            "--role",
+            "node",
+            "--no-app",
+            "--no-model",
+            "--no-advertise",
+            gpu="NVIDIA GB10",
+            env_extra={"FAKE_GROUPS": "tester docker"},
+            installer=wrapper,
+        )
+
+    output = result.stdout + result.stderr
+    assert server.requests == [], output
+    assert result.returncode != 0, output
+    assert "another update or rollback is running" in output.lower(), output
+
+
 def test_the_client_is_installed_from_the_release_checked_and_linked(tmp_path, release_server):
     server = release_server(binaries())
     result = run_install(tmp_path, server, "--role", "client")
