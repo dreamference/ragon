@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -38,6 +39,7 @@ from test_advisor_command import (
 )
 from test_model_gate import _quiet_start
 
+import dreamference.advisor.rename_new as model_rename
 from dreamference.advisor import (
     AdvisorEnv,
     AdvisorState,
@@ -210,6 +212,8 @@ class Box:
 @pytest.fixture
 def box(tmp_path, monkeypatch):
     NodeIdentity.ensure()
+    # The simulated Linux node still renames files on the real host filesystem.
+    monkeypatch.setattr(model_rename, "sys", SimpleNamespace(platform=sys.platform))
     monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.setattr(WindowsServiceManager, "here", staticmethod(lambda: False))
     monkeypatch.setattr(Cli, "_is_airgapped", classmethod(lambda cls: False))
@@ -251,7 +255,22 @@ def advisor(box, capsys):
 # -- becoming an advisor machine -----------------------------------------------------------------------
 
 
-def test_setup_turns_the_five_services_off_before_the_model_loads(box, monkeypatch, capsys):
+@pytest.fixture
+def native_rename_used(tmp_path):
+    """Run a native rename as an earlier test on this worker could have done."""
+    model_rename._native.cache_clear()
+    try:
+        source = tmp_path / "before"
+        source.touch()
+        model_rename.rename_new(str(source), str(tmp_path / "after"))
+        yield
+    finally:
+        model_rename._native.cache_clear()
+
+
+def test_setup_turns_the_five_services_off_before_the_model_loads(
+    native_rename_used, box, monkeypatch, capsys
+):
     seen = {}
     load = box.engine.load
 
@@ -1228,8 +1247,10 @@ def test_a_setup_that_a_signal_cuts_off_is_undone(box, monkeypatch, cut):
     box.set_containers({SERVER: "running"})
     ignored = box.asked.with_name("ignored")
     program = Path.home() / ".local/bin/ragon-admin"
+    disposition = f"import signal; print(signal.getsignal({cut.number}) == signal.SIG_IGN)"
+    probe = shlex.join([sys.executable, "-c", disposition])
     program.write_text(
-        f'#!/bin/sh\ngrep SigIgn /proc/$$/status > "{ignored}"\necho "$*" >> "{box.asked}"\n'
+        f'#!/bin/sh\n{probe} > {shlex.quote(str(ignored))} && echo "$*" >> "{box.asked}"\n'
     )
     monkeypatch.setattr(box.engine, "load", cut.send)
     monkeypatch.setattr(box.engine, "unload", unload := Mock())
@@ -1242,8 +1263,7 @@ def test_a_setup_that_a_signal_cuts_off_is_undone(box, monkeypatch, cut):
     assert not AdvisorServeOnly.on()
     cut.kept.assert_not_called()
     assert signal.getsignal(cut.number) is cut.kept
-    mask = int(ignored.read_text().split()[1], 16)
-    assert not mask & 1 << cut.number - 1  # the model server can still be ended
+    assert ignored.read_text().strip() == "False"  # the model server can still be ended
 
 
 def test_a_signal_does_not_cut_the_undo_off(box, monkeypatch, cut):
