@@ -823,7 +823,7 @@ pub fn provenance(skill_dir: &Path) -> Provenance {
     }
 }
 
-/// Moves a staged skill to `skills_root/<name>` and writes its record. Refuses to replace a skill
+/// Writes a staged skill's record and moves it to `skills_root/<name>`. Refuses to replace a skill
 /// that is already there: every change of a skill's text goes through `remove` and `add` again.
 pub fn commit(staged: &Staged, skills_root: &Path, mut origin: Origin) -> Result<PathBuf, String> {
     let destination = skills_root.join(&staged.name);
@@ -835,9 +835,9 @@ pub fn commit(staged: &Staged, skills_root: &Path, mut origin: Origin) -> Result
             staged.name
         ));
     }
+    origin.files = file_hashes(&staged.dir);
+    origin.write(&staged.dir).map_err(|error| format!("could not write the skill record: {error}"))?;
     std::fs::rename(&staged.dir, &destination).map_err(|error| format!("could not install {}: {error}", staged.name))?;
-    origin.files = file_hashes(&destination);
-    origin.write(&destination).map_err(|error| format!("installed, but its record could not be written: {error}"))?;
     Ok(destination)
 }
 
@@ -1312,7 +1312,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6237: a failed origin write publishes the staged skill"]
     fn failed_origin_write_does_not_publish_skill() {
         let root = scratch("failed-origin-write");
         let skills = root.join("skills");
