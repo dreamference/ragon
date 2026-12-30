@@ -318,6 +318,15 @@ def command(pid: int) -> str:
     return ""
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the rig reads Linux /proc")
+@pytest.mark.xfail(strict=True, raises=IndexError, reason="bug #5599: an exited process has no argv")
+def test_command_is_empty_for_an_exited_process() -> None:
+    with subprocess.Popen([sys.executable, "-c", "pass"]) as process:
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+        assert Path(f"/proc/{process.pid}/cmdline").read_bytes() == b""
+        assert command(process.pid) == ""
+
+
 def booked(minutes: float) -> str:
     return f"{datetime.now(UTC) + timedelta(minutes=minutes):%Y-%m-%dT%H:%M:%SZ}"
 
