@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "ఆడిట్‌ను చదవడం సాధ్యం కాలేదు.",
   "admin.audit.auditText.exported": "{n} వరుసలను {name} లో భద్రపరిచాం.",
   "admin.audit.auditText.retention": "90 రోజుల కంటే పురాతనమైన వరుసలు తొలగించబడతాయి.",
+  "admin.backups.backupsText.linuxRequired": "ఈ వెర్షన్‌లో ఈ పేజీ నుంచి బ్యాకప్ తీసుకోవడానికి Linux నోడ్ అవసరం.",
   "admin.backups.backupsText.loading": "బ్యాకప్ స్థితిని చదువుతోంది.",
   "admin.backups.backupsText.unreadable": "బ్యాకప్ స్థితిని చదవలేదు.",
   "admin.backups.backupsText.unavailable": "ఈ నోడ్ బ్యాకప్‌లను అందించదు.",

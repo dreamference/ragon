@@ -118,6 +118,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
   const load = useCallback(() => runCheck(async () => {
     const status = await readStatus(transport, node.id);
     if (!status) throw new Error(text.unreadable);
+    if (status.unavailableReason) return { status, places: [], entries: [] };
     const places = transport.fetchPicks
       ? await transport.fetchPicks(node.id, "backup.destinations")
       : parseNames(await transport.run(destinationsRequest(node.id)));
@@ -156,6 +157,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
   }
   if (!check.value) return checkStatus;
   const { status, places, entries } = check.value;
+  if (status.unavailableReason) return <>{checkStatus}<p>{text.linuxRequired}</p></>;
   const form = (id: string) => find(id) !== undefined;
   const files = entries.map(entry => entry.file);
   return <>
