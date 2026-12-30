@@ -52,5 +52,5 @@ the generation. The first read establishes the cursor without sending notices.
 1. On the node: `ragon web start --lan` (an advertised node), then `ragon sync enable`.
 2. On the node: `ragon web pair`, which shows a code for a sync agent only while the hub is on; on the laptop: `ragon sync enable` and type the code (or `--code`). A browser or a phone takes no code: it signs in with the account's username and password.
 3. Start a thread in the laptop's app; within a few seconds it is under **Other devices** in the node's `ragon web`, in the node's browser and on the phone's.
-4. `ragon sync status` on either; `ragon-admin audit egress --sync` on the node.
+4. `ragon sync status` on either; `ragon-admin audit egress --sync` on the node. If a restored device has a conversation that differs from the hub’s copy, status shows one conflict for that conversation. Use the displayed `ragon fork <session-id>` command on that device to continue its local history in a separate conversation. Sync continues for other conversations.
 5. `ragon sync disable` stops it and keeps everything; `ragon sync forget` deletes the hub's store (node) or the pairing (device).
