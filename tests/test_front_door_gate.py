@@ -641,6 +641,58 @@ def test_hosted_tool_filter_never_forwards_a_dangling_choice(machines, choice):
     assert front.engine.bodies == []
 
 
+HOSTED = {"type": "web_search"}
+LOOK = {"type": "function", "name": "look", "parameters": {}}
+CHAT_LOOK = {"type": "function", "function": {"name": "look", "parameters": {}}}
+
+
+def allowed(path, mode, *tools):
+    """An `allowed_tools` choice in the form of the route: nested for chat, flat for Responses."""
+    rule = {"mode": mode, "tools": list(tools)}
+    if path == CHAT:
+        return {"type": "allowed_tools", "allowed_tools": rule}
+    return {"type": "allowed_tools", **rule}
+
+
+def forwarded(front, *others, path, **fields):
+    """The status of one request, and the tools and the choice that a node got with it."""
+    text = {"messages": [{"role": "user", "content": "hi"}]} if path == CHAT else {"input": "hi"}
+    answer = front.post({"model": "m", **text, **fields}, path=path)
+    assert front.engine.bodies == []
+    bodies = [json.loads(body) for node in others for body in node.engine.bodies]
+    return int(answer.split()[1]), [
+        {k: b[k] for k in ("tools", "tool_choice") if k in b} for b in bodies
+    ]
+
+
+@pytest.mark.parametrize("mode", ["auto", "required"])
+@pytest.mark.parametrize(("path", "tool"), [(RESPONSES, LOOK), (CHAT, CHAT_LOOK)])
+def test_an_allowed_tools_choice_of_a_kept_tool_is_forwarded(machines, path, tool, mode):
+    """#5897: the choice was refused because a hosted tool stood beside the chosen one."""
+    named = {k: v for k, v in tool.items() if k != "parameters"}
+    sent = forwarded(
+        *machines, path=path, tools=[HOSTED, tool], tool_choice=allowed(path, mode, HOSTED, named)
+    )
+    assert sent == (200, [{"tools": [tool], "tool_choice": allowed(path, mode, named)}])
+
+
+@pytest.mark.parametrize("path", [RESPONSES, CHAT])
+def test_an_allowed_tools_choice_of_hosted_tools_only(machines, path):
+    tool = CHAT_LOOK if path == CHAT else LOOK
+    offered = {"path": path, "tools": [HOSTED, tool]}
+    sent = forwarded(*machines, **offered, tool_choice=allowed(path, "required", HOSTED))
+    assert sent == (400, []), "it must use a tool that no node has"
+    sent = forwarded(*machines, **offered, tool_choice=allowed(path, "auto", HOSTED))
+    assert sent == (200, [{"tools": [tool], "tool_choice": "none"}])
+
+
+@pytest.mark.parametrize("choice", ["auto", "none", allowed(RESPONSES, "auto", HOSTED)])
+def test_no_choice_is_forwarded_without_tools(machines, choice):
+    """#5897: an engine refuses a `tool_choice` beside an empty list."""
+    sent = forwarded(*machines, path=RESPONSES, tools=[HOSTED], tool_choice=choice)
+    assert sent == (200, [{}])
+
+
 def link(node, path=RESPONSES, model="m"):
     """The raw answer of a node's own port to its primary."""
     body = json.dumps({"model": model, "input": "hi"}).encode()

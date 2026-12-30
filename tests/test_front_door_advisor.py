@@ -197,6 +197,21 @@ def test_an_advisor_call_reaches_the_advisor_through_the_primary_and_no_other_wa
     assert (front.engine.bodies, coder.engine.bodies) == ([], []), "no coder gets the question"
 
 
+def test_an_advisor_question_that_selects_a_hosted_tool_gets_its_refusal(cluster):
+    """#5897: the error left the connection's task, and the client got no answer at all."""
+    front, _, advisor = cluster
+    hosted = {"type": "web_search"}
+    status, body = ask(front, "POST", CHAT, {**QUESTION, "tools": [hosted], "tool_choice": hosted})
+    error = json.loads(body)["error"]
+    assert (status, error["type"], error["code"]) == (
+        400,
+        "invalid_request_error",
+        "invalid_request",
+    )
+    assert "tool_choice" in error["message"]
+    assert advisor.bodies == []
+
+
 def test_a_streamed_answer_comes_through(cluster):
     front, _, _ = cluster
     status, body = ask(front, "POST", CHAT, {**QUESTION, "stream": True})
