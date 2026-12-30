@@ -6,7 +6,9 @@ import os
 import pwd
 import re
 import signal
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -30,6 +32,7 @@ SIGNAL = "ragon-signal"
 CACHE_ACTION = "removal of caches"
 WEB_HEALTHY = "<li>web: passing</li>"
 DISK_HEALTHY = "<li>disk: passing</li>"
+LOOPBACK = socket.inet_ntoa(struct.pack("!I", socket.INADDR_LOOPBACK))
 WATCHDOG = "ragon-primary-watchdog"
 WATCHDOG_DATA = Path("/var/lib/ragon-primary-watchdog")
 GIB = 1024**3
@@ -105,7 +108,7 @@ def _page():
     try:
         # Never route a loopback status request through a caller's proxy.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open("http://127.0.0.1:3197/", timeout=3) as response:
+        with opener.open(f"http://{LOOPBACK}:3197/", timeout=3) as response:
             return response.read(64 * 1024).decode()
     except (OSError, urllib.error.URLError):
         return ""
@@ -279,7 +282,7 @@ def _exercise(program, home, account, inventory, config, evidence):
         setup = {
             "sender": {
                 "id": "drill",
-                "homeserver": "http://127.0.0.1:9",
+                "homeserver": f"http://{LOOPBACK}:9",
                 "access_token": "fixture",
                 "expires_at": expiry,
             },
