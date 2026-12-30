@@ -1869,6 +1869,36 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6123: file_line cannot scan past invalid UTF-8 or outside the initial window"]
+    fn file_line_matches_after_non_utf8_and_the_initial_read_cap() {
+        use std::io::{Seek, SeekFrom};
+
+        let path = std::env::temp_dir().join(format!("ragon-watch-lines-{}", std::process::id()));
+        let mut file = File::create(&path).unwrap();
+        file.write_all(b"bad \xff byte\r\nREADY\r\n").unwrap();
+        let req = WatchRequest {
+            kind: "file_line".into(),
+            path: Some(path.to_string_lossy().into_owned()),
+            pattern: Some("^READY$".into()),
+            regex: true,
+            timeout_s: Some(2),
+            ..Default::default()
+        };
+        let short = execute(&req, &mut SystemProbe::new());
+        file.set_len(0).unwrap();
+        file.seek(SeekFrom::Start(MAX_FILE_BYTES + 1)).unwrap();
+        file.write_all(b"\nREADY\n").unwrap();
+        drop(file);
+        let long = execute(&req, &mut SystemProbe::new());
+        std::fs::remove_file(&path).unwrap();
+        for outcome in [short, long] {
+            let outcome = outcome.unwrap();
+            assert!(outcome.met, "matching line missed: {}", outcome.observed);
+            assert!(outcome.observed.ends_with(":2: READY"), "{}", outcome.observed);
+        }
+    }
+
+    #[test]
     fn git_ref_resolves_a_short_hash_and_tag_before_comparing() {
         let repo = std::env::temp_dir().join(format!("ragon-watch-ref-{}", std::process::id()));
         std::fs::create_dir(&repo).unwrap();
