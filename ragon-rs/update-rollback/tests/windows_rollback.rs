@@ -20,6 +20,36 @@ use windows::{
     wait_for, whoami,
 };
 
+#[test]
+#[ignore = "bug #6091: a reader briefly prevents the record being replaced"]
+fn atomic_write_succeeds_when_record_json_is_briefly_held_open() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let folder = tempfile::tempdir().unwrap();
+    let record = folder.path().join("record.json");
+    fs::write(&record, b"old").unwrap();
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&record)
+        .unwrap();
+    let (begin, wait) = std::sync::mpsc::channel();
+    let close = std::thread::spawn(move || {
+        wait.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(350));
+        drop(reader);
+    });
+
+    begin.send(()).unwrap();
+    let written = atomic_write(&record, b"new");
+    close.join().unwrap();
+
+    written.unwrap();
+    assert_eq!(fs::read(&record).unwrap(), b"new");
+    assert!(!record.with_extension("json.new").exists());
+}
+
 const NODE: &str = "ragon-node";
 const SEARCH: &str = "ragon-search";
 const OLD: &str = "0.9.12";
