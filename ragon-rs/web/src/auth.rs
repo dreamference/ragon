@@ -671,6 +671,53 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #5852: failed private writes leave staging files"]
+    fn failed_private_write_removes_its_staging_file() {
+        const CHILD_DIR: &str = "RAGON_TEST_PRIVATE_WRITE_DIR";
+        if let Some(dir) = std::env::var_os(CHILD_DIR) {
+            let path = PathBuf::from(dir).join("state.json");
+            // SAFETY: this child runs only this test. Oversized files return EFBIG.
+            unsafe {
+                let mut limit = std::mem::zeroed::<libc::rlimit>();
+                assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
+                limit.rlim_cur = 1024;
+                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            }
+            for _ in 0..2 {
+                let error = write_private(&path, &"x".repeat(4096)).unwrap_err();
+                assert_eq!(error.raw_os_error(), Some(libc::EFBIG));
+            }
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        write_private(&path, "original").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "auth::tests::failed_private_write_removes_its_staging_file",
+                   "--include-ignored"])
+            .env(CHILD_DIR, dir.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "original");
+
+        let blocked = dir.path().join("blocked.json");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(write_private(&blocked, "replacement").is_err());
+        assert!(blocked.is_dir());
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["blocked.json", "state.json"]);
+    }
+
     #[test]
     fn a_stale_claimed_file_is_swept_at_the_next_take() {
         let dir = scratch("sweeptaken");
