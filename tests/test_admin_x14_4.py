@@ -25,6 +25,7 @@ from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.vllm_server.model_gate_placement import LOCAL, REFUSE, GatePlacement
+from dreamference.vllm_server.model_gate_settings import GateSettings
 from tests.test_accounts_enterprise import Node
 
 LOCAL_NODE = "11111111-1111-4111-8111-111111111111"
@@ -381,3 +382,39 @@ def test_an_unreadable_workspace_entry_does_not_hide_the_others(
 
     monkeypatch.setattr(Path, "read_bytes", broken)
     assert AdminClusterIndexActions._registered_context_roots() == [second]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6315: a refused import has already written settings")
+@pytest.mark.parametrize("broken", ["accounts", "settings", "placement"])
+def test_refused_fleet_import_leaves_settings_nodes_and_placement_unchanged(
+    fleet_accounts_backup: tuple[dict[str, Any], str], fleet_restore_home: Path, broken: str
+) -> None:
+    upload, _ = fleet_accounts_backup
+    sections = FleetFile.open(base64.b64decode(upload["data"]), PASSPHRASE)
+    good = {"nightShift": {"bestOf": 3}}
+    sections["settings"] = good
+    sections["nodes"] = [{"node": "a" * 32, "name": "house-9"}]
+    sections["placement"] = {"rules": {"a" * 32: {"accepts": False}}}
+    if broken == "accounts":
+        sections["accounts"] = base64.b64encode(b"SQLite format 3\x00" + bytes(4096)).decode()
+    elif broken == "placement":
+        # This node's saved gate settings cannot be read, so the rules are refused.
+        saved = GateSettings().gate_dir
+        saved.mkdir(parents=True)
+        (saved / "node-settings.json").write_text("{", encoding="utf-8")
+    else:
+        sections["settings"] = {**good, "server": {"numSpeculativeTokens": 999}}
+    sealed = FleetFile.seal(sections, PASSPHRASE)
+    bad = {**upload, "size": len(sealed), "data": base64.b64encode(sealed).decode("ascii")}
+
+    def on_disk() -> dict[str, bytes]:
+        return {
+            str(p): p.read_bytes()
+            for p in fleet_restore_home.rglob("*")
+            if p.is_file() and p.suffix in {".toml", ".json", ".db"}
+        }
+
+    before = on_disk()
+    restored = _run("fleet.import", {"file": bad, "passphrase": PASSPHRASE})
+    assert restored["ok"] is False
+    assert on_disk() == before
