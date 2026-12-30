@@ -1907,7 +1907,7 @@ mod tests {
     }
 
     #[test]
-    async fn installed_app_prefers_the_executable_over_the_bundle() {
+    fn installed_app_prefers_the_executable_over_the_bundle() {
         let (exe, bundle) = (PathBuf::from("/opt/ragon-app"), PathBuf::from("/Applications/Ragon.app/Contents/MacOS/Ragon"));
         assert_eq!(installed_app(|| Some(exe.clone()), || Some(bundle.clone())), Some(exe));
         assert_eq!(installed_app(|| None, || Some(bundle.clone())), Some(bundle));
