@@ -19,3 +19,4 @@
 4867 tests/test_native_service_port_conflicts.py::test_relay_unwinds_on_port_conflict
 4867 tests/test_service_port_conflicts.py::test_occupied_second_port
 4867 tests/test_service_port_conflicts.py::test_occupied_service_port
+5555 tests/test_egress_audit.py::test_json_help_lists_every_supported_session_suffix

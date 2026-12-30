@@ -32,6 +32,20 @@ FIXTURES = os.fspath(Path(__file__).resolve().parent / "fixtures" / "egress")
 ALLOWED = EgressAudit.allowed_ports("http://localhost:8000")
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5555: JSON help omits two session suffixes")
+def test_json_help_lists_every_supported_session_suffix(capsys):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    parser = DreamferenceCLIController.build_parser()
+    with pytest.raises(SystemExit) as exit_info:
+        parser.parse_args(["audit", "egress", "--help"])
+    assert exit_info.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    suffixes = help_text.split("<timestamp>-<session>.json (the session is ", 1)[1]
+    suffixes = suffixes.split(")", 1)[0].replace(",", "").split()
+    assert set(suffixes) - {"or"} == {"exec", "tui", "app", "web", "docs", "sync", "claude", "ide"}
+
+
 @pytest.fixture(autouse=True)
 def _no_node_of_this_machine(monkeypatch, tmp_path):
     """A node installed here is not the test's: Windows looks for one in `%ProgramData%` (#3479)."""
