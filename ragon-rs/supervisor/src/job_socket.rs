@@ -276,18 +276,22 @@ impl SocketServer {
         let Some((service, name)) = line.trim_end().split_once(' ') else {
             return stream.write_all(&answer_error("invalid git request"));
         };
-        if !matches!(service, "git-receive-pack" | "git-upload-pack") || !jobs::is_slug(name) {
+        let subcommand = match service {
+            "git-receive-pack" => "receive-pack",
+            "git-upload-pack" => "upload-pack",
+            _ => return stream.write_all(&answer_error("invalid git request")),
+        };
+        let Ok(repo) = self.store.repo_path(name) else {
             return stream.write_all(&answer_error("invalid job repository"));
-        }
-        let repo = self.store.repo_path(name).map_err(io::Error::other)?;
-        if service == "git-receive-pack" && !repo.is_dir() {
+        };
+        if subcommand == "receive-pack" && !repo.is_dir() {
             fs::create_dir_all(&repo)?;
             if !job_exec::git_command().args(["init", "--quiet", "--bare"]).arg(&repo).status()?.success() {
                 return stream.write_all(&answer_error("could not create the job repository"));
             }
         }
-        let mut git = ragon_safegit::programs::given(service)?;
-        git.arg(&repo).stdin(OwnedFd::from(stream.try_clone()?)).stdout(std::process::Stdio::piped());
+        let mut git = job_exec::git_command();
+        git.arg(subcommand).arg(&repo).stdin(OwnedFd::from(stream.try_clone()?)).stdout(std::process::Stdio::piped());
         let mut child = git.spawn()?;
         let mut output = child.stdout.take().ok_or_else(|| io::Error::other("no git output"))?;
         let sent = (|| {
