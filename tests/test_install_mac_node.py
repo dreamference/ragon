@@ -170,7 +170,10 @@ if [ -n "$as" ]; then
     exec "$@"
 fi
 echo "$*" >> "$log"
-if [ "$reset_home" = 1 ]; then export HOME="${FAKE_ROOT_HOME:-$HOME/root-home}"; fi
+if [ "$reset_home" = 1 ]; then
+    export HOME="${FAKE_ROOT_HOME:-$HOME/root-home}"
+    mkdir -p "$HOME" || exit 1
+fi
 exec "$@"
 """
 
@@ -236,6 +239,7 @@ def prepare(home, **env):
         (bin_dir / name).write_text(f"#!/bin/bash\n{script.strip()}\n", encoding="utf-8")
         (bin_dir / name).chmod(0o755)
     return {
+        "FAKE_LAUNCHER_LOG": str(Path(home) / "launcher-calls"),
         "RAGON_MAC_STATE": str(Path(home) / "mac/state-root"),
         "RAGON_MAC_PREFIX": str(Path(home) / "mac/lib"),
         # The stand-ins, where the installer looks for the system's own tools.
@@ -1914,11 +1918,11 @@ def test_a_refused_remote_login_change_leaves_the_finished_install_a_success(
 
 # Stands in for the launcher: what the installer asked it, and what it was answered on the terminal.
 PAIRING_LAUNCHER = b"""#!/bin/bash
-echo "$*" >> "$HOME/launcher-calls"
+echo "$*" >> "$FAKE_LAUNCHER_LOG"
 if [ "$1 $2" = "node request" ]; then
     printf 'Request pairing with an existing primary? [y/N] '
     read -r answer
-    [ -t 0 ] && [ -t 1 ] && echo "answered $answer" >> "$HOME/launcher-calls"
+    [ -t 0 ] && [ -t 1 ] && echo "answered $answer" >> "$FAKE_LAUNCHER_LOG"
     echo "Comparison code: ABCD-EFGH-JKMN-PQRS"
     exit "${FAKE_REQUEST_EXIT:-0}"
 fi
@@ -1995,7 +1999,7 @@ def test_mac_node_install_asks_for_no_pairing(
 WORDS = json.loads((REPO_ROOT / "contracts/install-question.json").read_text(encoding="utf-8"))
 # Stands in for `ragon node request --join`; with 0 it keeps the primary's key, as a paired Mac does.
 JOIN_LAUNCHER = b"""#!/bin/bash
-echo "$*" >> "$HOME/launcher-calls"
+echo "$*" >> "$FAKE_LAUNCHER_LOG"
 if [ "$1 $2" = "node request" ]; then
     [ -t 0 ] && [ -t 1 ] || exit 1
     echo "Comparison code: ABCD-EFGH-JKMN-PQRS"
