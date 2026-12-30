@@ -43,6 +43,7 @@ unicode-normalization = "0.1"
 libc = "0.2.182"
 
 [target.'cfg(windows)'.dependencies]
+junction = "1.2"
 # Files opened, moved and removed relative to a folder that is held open (`folder.rs`).
 windows-sys = { version = "0.52", features = [
     "Wdk_Foundation",

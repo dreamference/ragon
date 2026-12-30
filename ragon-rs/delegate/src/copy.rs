@@ -387,21 +387,34 @@ fn write(root: &Path, changes: &[Change]) -> Result<(), String> {
 }
 
 /// Copies the folder `from` with all it holds; a link stays a link.
-fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+fn copy_folder(from: &Path, to: &Path, roots: (&Path, &Path)) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let (kind, to) = (entry.file_type()?, to.join(entry.file_name()));
         if kind.is_symlink() {
-            let folder = std::fs::metadata(entry.path()).is_ok_and(|kind| kind.is_dir());
-            make_link(&std::fs::read_link(entry.path())?, &to, folder)?;
+            copy_package_link(&entry.path(), &to, roots)?;
         } else if kind.is_dir() {
-            copy_folder(&entry.path(), &to)?;
+            copy_folder(&entry.path(), &to, roots)?;
         } else if kind.is_file() {
             std::fs::copy(entry.path(), &to)?;
         }
     }
     Ok(())
+}
+
+fn copy_package_link(from: &Path, to: &Path, _roots: (&Path, &Path)) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if let Ok(target) = junction::get_target(from)
+        && let Ok(target) = target.canonicalize()
+        && let Ok(relative) = target.strip_prefix(_roots.0.canonicalize()?)
+    {
+        // An npm workspace junction names an absolute path. Retarget it into the disposable copy.
+        return junction::create(_roots.1.join(relative), to);
+    }
+
+    let folder = std::fs::metadata(from).is_ok_and(|kind| kind.is_dir());
+    make_link(&std::fs::read_link(from)?, to, folder)
 }
 
 /// A name in a folder, as text.
@@ -455,8 +468,12 @@ impl Copy<'_> {
             self.base.insert(as_kept(path), (path.clone(), what));
         }
         for path in &self.source.packages {
-            copy_folder(&at(self.source.worktree, path), &at(&self.path, path))
-                .map_err(|e| format!("{path} cannot be copied: {e}"))?;
+            copy_folder(
+                &at(self.source.worktree, path),
+                &at(&self.path, path),
+                (self.source.worktree, &self.path),
+            )
+            .map_err(|e| format!("{path} cannot be copied: {e}"))?;
         }
         Ok(())
     }
@@ -699,7 +716,6 @@ mod tests {
     use std::fs;
 
     #[test]
-    #[ignore = "bug #6244"]
     fn npm_workspace_junction_points_into_the_copy() {
         let root = std::env::temp_dir().join(format!("ragon-copy-junction-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
@@ -720,11 +736,19 @@ mod tests {
         fs::create_dir_all(source.join("node_modules")).unwrap();
         crate::tools::tests::link_folder(&original_package, &source.join("node_modules/example"));
 
-        copy_folder(&source.join("node_modules"), &copy.join("node_modules")).unwrap();
+        copy_folder(
+            &source.join("node_modules"),
+            &copy.join("node_modules"),
+            (&source, &copy),
+        )
+        .unwrap();
 
         let copied_junction = copy.join("node_modules/example");
         let target = fs::read_link(&copied_junction).unwrap();
-        assert_eq!(target.canonicalize().unwrap(), copied_package.canonicalize().unwrap());
+        assert_eq!(
+            target.canonicalize().unwrap(),
+            copied_package.canonicalize().unwrap()
+        );
         fs::remove_dir_all(&copy).unwrap();
         assert_eq!(fs::read(original_package.join("original")).unwrap(), b"keep");
     }

@@ -13049,6 +13049,7 @@ name = "ragon-delegate"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "junction",
  "libc",
  "ragon-airgapped",
  "ragon-safegit",
