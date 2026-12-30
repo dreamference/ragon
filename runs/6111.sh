@@ -5,6 +5,8 @@ set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 6111 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source ragon-rs contracts specs .github
+# The launcher manifest requires the parent Codex workspace.
+rm "$fixture/source/ragon-rs/Cargo.toml"
 cd "$fixture/source"
 name=automations_use_the_bound_primary_and_explain_missing_web_pairing
 log="$RUN_EVIDENCE/test.log"
