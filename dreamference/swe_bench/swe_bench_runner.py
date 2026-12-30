@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any, BinaryIO, Final, Optional
 from urllib.parse import urlparse
 
-from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 from dreamference.night_shift.night_shift_host import NightShiftHost
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
@@ -44,6 +43,7 @@ from dreamference.swe_bench.swe_bench_instance_run import (
     TURN_END_KEY as TURN_END_KEY,
 )
 from dreamference.swe_bench.swe_bench_name_stripper import SweBenchNameStripper
+from dreamference.swe_bench.swe_bench_node_route import SweBenchNodeRoute
 from dreamference.swe_bench.swe_bench_relay import SweBenchRelay
 from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
 from dreamference.swe_bench.swe_bench_runtime import SweBenchRuntime
@@ -815,6 +815,9 @@ class SweBenchRunner:
             # another machine (`vllm_host` naming it) has no gate of this machine's in front of it, so this
             # machine's gate is left open and the run waits for other requests there as it would without one.
             remote = cls.remote_server(vllm_host)
+            route = cls._route(gateway, vllm_host, remote)
+            if route is None:
+                return 1
             subnet = None if remote else SweBenchDocker.subnet(swe_bench_settings.NETWORK_NAME)
             with cls.gate_hold(store, vllm_host, subnet, label) as hold:
                 reason = cls._admission_refusal(
@@ -861,6 +864,7 @@ class SweBenchRunner:
                     gateway,
                     vllm_host,
                     remote,
+                    route,
                     ragon_bin,
                     served,
                     runtime_hash,
@@ -1185,6 +1189,17 @@ class SweBenchRunner:
             )
 
     @classmethod
+    def _route(cls, gateway: str, vllm_host: str, remote: bool) -> SweBenchNodeRoute | None:
+        """How the containers reach the server; None, said on the screen, when they cannot."""
+        if remote:
+            return SweBenchNodeRoute(vllm_host)
+        try:
+            return SweBenchNodeRoute.local(gateway, SweBenchNodeRoute.port_of(vllm_host))
+        except OSError as error:
+            _say(f"❌ This node's certificate authority cannot be read ({error}); no task started.")
+            return None
+
+    @classmethod
     def _run_instances(  # noqa: PLR0913
         cls,
         store: SweBenchRunStore,
@@ -1194,6 +1209,7 @@ class SweBenchRunner:
         gateway: str,
         vllm_host: str,
         remote: bool,
+        route: SweBenchNodeRoute,
         ragon_bin: str,
         served: tuple[str, int],
         runtime_hash: str,
@@ -1208,9 +1224,10 @@ class SweBenchRunner:
         Returns:
             int: 0 when it did what it could, 1 when an index could not be built, 130 when interrupted.
         """
-        model_url = f"http://{gateway}:{urlparse(vllm_host).port or DEFAULT_MODEL_PORT}"
+        model_url = route.url
         run_prompt = str(manifest.get("prompt") or DEFAULT_RUN_PROMPT)
         lanes, lane_notes = cls.lanes(vllm_host, served, settings, parallel)
+        lanes[0]["fingerprint"] = route.fingerprint
         relays = cls.lane_relays(gateway, lanes, model_url, vllm_host if remote else None)
         for note in lane_notes:
             _say(f"   {note}")
@@ -1519,8 +1536,9 @@ class SweBenchRunner:
         relays = []
         for lane in lanes:
             target = urlparse(lane["host"])
-            relay = SweBenchRelay(gateway, (target.hostname, target.port or DEFAULT_MODEL_PORT))
-            lane["model_url"] = f"http://{gateway}:{relay.start()}"
+            port = SweBenchNodeRoute.port_of(lane["host"])
+            relay = SweBenchRelay(gateway, (target.hostname, port))
+            lane["model_url"] = SweBenchNodeRoute.relayed(gateway, relay.start(), lane["host"])
             relays.append(relay)
         return relays
 
@@ -1715,6 +1733,7 @@ class SweBenchRunner:
             exec_tool=str(manifest.get("exec_tool") or AUTO_EXEC_TOOL),
         )
         run.lane_host = lane["host"]
+        run.node_fingerprint = lane.get("fingerprint")
         if lane.get("node"):
             run.notes.append(f"model server: {lane['name']} (a replica of this machine's model)")
         thread = threading.Thread(
