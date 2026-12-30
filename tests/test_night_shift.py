@@ -2311,6 +2311,41 @@ def test_window_end_is_the_wall_clock_time_on_a_night_the_clocks_change(start, m
         time.tzset()
 
 
+@pytest.fixture
+def eastern_local_time(monkeypatch):
+    if not hasattr(time, "tzset"):
+        pytest.skip("Changing a test process's local zone requires time.tzset")
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        yield
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5795: repeated hour ends on the next day")
+def test_window_end_uses_second_occurrence_on_fall_back(eastern_local_time):
+    now = datetime(2026, 11, 1, 6, 10, tzinfo=UTC).astimezone()
+    end = NightShiftRunner.window_end(now, "01:40", None, "01:00-07:00")
+    assert end.astimezone(UTC) == datetime(2026, 11, 1, 6, 40, tzinfo=UTC)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5795: fallback uses the current UTC offset")
+def test_next_night_start_uses_tomorrows_utc_offset(eastern_local_time, tmp_path, monkeypatch):
+    from dreamference.night_shift import night_shift_scheduler
+
+    class BeforeFallBack(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 10, 31, 20, 0).astimezone(tz)
+
+    monkeypatch.setattr(night_shift_scheduler, "datetime", BeforeFallBack)
+    assert NightShiftScheduler._next_automation_run(tmp_path, "06:00-07:00") == (
+        "Sun 2026-11-01 11:00:00 UTC"
+    )
+
+
 def test_an_outside_request_or_session_blocks_the_next_start(fake_host):
     settings = NightShiftSettings({})
     FakeHost.samples = [{"running": 1.0, "served": 1.0, "kv_pool": 1.0}]
