@@ -110,13 +110,13 @@ pub fn engine_asset(tag: &str) -> String {
 }
 
 /// Refuses when `exe` is the node's own `bin/ragon`: it must not replace itself (the daemon's copy
-/// is updated from the client's `ragon`, with `sudo ragon update`).
+/// is updated from the client's `ragon`, with `sudo -H ragon update`).
 pub fn refuse_node_own(exe: &Path, node: &MacNode) -> anyhow::Result<()> {
     let resolved = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     if resolved(exe).starts_with(resolved(&node.prefix)) {
         bail!(
             "this ragon ({}) is the node daemon's own copy; nothing was changed. Update with the client's: \
-             sudo ragon update (the one your shell finds, installed for your user)",
+             sudo -H ragon update (the one your shell finds, installed for your user)",
             exe.display()
         );
     }
@@ -521,7 +521,7 @@ fn write_program(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Updates the node to release `tag`: the engine tarball is checked against the release's signed
 /// `SHA256SUMS` (`all_sums`), `binaries` are the release's own command binaries for this machine
 /// (downloaded and checked by the caller; the first is `ragon`), both are staged beside the live
-/// tree, and [`swap`] does the rest. Needs a root shell (`sudo ragon update`).
+/// tree, and [`swap`] does the rest. Needs a root shell (`sudo -H ragon update`).
 pub async fn update<F, Fut>(
     node: &MacNode,
     tag: &str,
@@ -552,7 +552,7 @@ where
     let tar_path = node.prefix.join(".engine.new.tar.gz");
     let staged = (|| -> anyhow::Result<()> {
         std::fs::write(&tar_path, &tarball).with_context(|| {
-            format!("could not write under {}: run `sudo ragon update` (the node's files are root-owned)", node.prefix.display())
+            format!("could not write under {}: run `sudo -H ragon update` (the node's files are root-owned)", node.prefix.display())
         })?;
         extract_engine(&tar_path, &staged_engine, &node.owner)?;
         write_program(&staged_ragon, ragon)?;

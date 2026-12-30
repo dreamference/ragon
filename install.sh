@@ -858,6 +858,13 @@ mac_note_settings() {
 # Every change outside the home folder goes through "$SUDO" (asked for once), logged.
 mac_root() { $SUDO "$@" >> "$LOG" 2>&1 < /dev/null; }
 
+mac_install_daemon() {
+    # The launcher sets up its Ragon home before it dispatches the server command.
+    local root_home=(env -u CODEX_HOME HOME=~root)
+    [ -z "$SUDO" ] || root_home=(-H env -u CODEX_HOME)
+    mac_root "${root_home[@]}" $(mac_mode_env) "$MAC_PREFIX/bin/ragon" server install
+}
+
 # Root's own folders: nobody but root may be able to change one, or put another in its place, so every
 # folder from / down is root's, closed to others and no link. What cannot be read is a no. A folder where
 # all may add but only the owner removes (/tmp's) is good on the way to one that is there, not at the end.
@@ -2626,11 +2633,19 @@ if [ "$MAC_NODE" = 1 ]; then
         step off "firewall: macOS's firewall is on; allow incoming connections for ragon-serve when macOS asks, or in System Settings > Network > Firewall > Options, so clients reach the model on port 8000"
     fi
 
+    # An earlier installer could have initialized this directory as root. Leave ownership changes
+    # to the user and name only this directory, without following symlinks.
+    if [ -d "$HOME/.ragon" ] && [ ! -L "$HOME/.ragon" ] \
+        && [ "$(stat -f %u "$HOME/.ragon" 2>/dev/null)" = 0 ]; then
+        printf -v repair_home '%q' "$HOME/.ragon"
+        say "⚠️  An earlier install left $HOME/.ragon owned by root. Run \`sudo chown -hRP $(id -u):$(id -g) $repair_home\` to use Ragon from this account."
+    fi
+
     # The daemon: the release's own ragon writes and loads its LaunchDaemon, as the role account.
     if [ -n "$MAC_BROKEN" ]; then
         step failed "node daemon: not installed, a step before it failed ($MAC_BROKEN); run this again"
     elif mac_note daemon "$MAC_LABEL" "$MAC_STATE/node" \
-        && mac_root env $(mac_mode_env) "$MAC_PREFIX/bin/ragon" server install; then
+        && mac_install_daemon; then
         step done "node daemon $MAC_LABEL (ragon server install, mode $MAC_MODE), started at every boot as $MAC_ROLE_USER"
     else
         step failed "node daemon: \`ragon server install\` failed (this release's ragon may not have it), see $LOG"
