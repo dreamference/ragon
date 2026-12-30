@@ -629,7 +629,8 @@ fn shorten(text: &str, max: usize) -> String {
     while !stem.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}{ext}", &stem[..end])
+    // A cut may land behind a space or a dot, which ordinary Windows tools cannot open.
+    format!("{}{ext}", stem[..end].trim_end_matches([' ', '.']))
 }
 
 /// Creates `name` in `folder`, or `name (1)`, `name (2)`… when it exists: never replaces a file.
@@ -1181,7 +1182,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6162: a cut long name can end in a space or a dot"]
     fn a_long_name_cut_never_ends_in_a_space_or_a_dot() {
         let head = "a".repeat(199);
         for name in [format!("{head} tail"), format!("{head}.abcdefghijklmnopqrstuvwxyz"), format!("{} {}.txt", "a".repeat(195), "b".repeat(10))] {
