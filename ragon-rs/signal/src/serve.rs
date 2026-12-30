@@ -904,16 +904,21 @@ impl Daemon {
     /// A tag of someone who may only get answers (GR-9). It never reaches `group_turns` or the
     /// bridge's own link: neither the group's thread nor a named member's later turn holds it (GR-10).
     async fn on_stranger(&mut self, group: &str, sender: &str, text: &str) {
-        if text.trim().eq_ignore_ascii_case("/stop") {
+        if !self.answers_allowed(group) {
             return;
         }
-        if self.answers_allowed(group) {
-            let next = self.strangers.message(group, sender, text, now_ms());
-            if let Some(kind) = self.strangers.refusal_line(group, sender, now_ms()) {
+        let now = now_ms();
+        if crate::group_turns::is_group_stop(text) {
+            if let Some(kind) = self.strangers.limit_refusal_line("refused-stop", group, sender, now) {
                 groups::log_refusal(&self.state_dir, kind, group, Some(sender), "answers-only");
             }
-            self.next_answer(group, next).await;
+            return;
         }
+        let next = self.strangers.message(group, sender, text, now);
+        if let Some(kind) = self.strangers.refusal_line(group, sender, now) {
+            groups::log_refusal(&self.state_dir, kind, group, Some(sender), "answers-only");
+        }
+        self.next_answer(group, next).await;
     }
 
     async fn next_answer(&mut self, group: &str, next: strangers::Next) {

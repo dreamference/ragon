@@ -19,6 +19,11 @@ use crate::format;
 use crate::format::Styled;
 use crate::groups::PREFIX;
 
+/// Matches Stop after the envelope removes Signal's mention marker.
+pub(crate) fn is_group_stop(text: &str) -> bool {
+    text.split_whitespace().next().is_some_and(|word| word.eq_ignore_ascii_case("/stop"))
+}
+
 /// How many messages may wait behind a group's running turn.
 pub const WAITING: usize = 4;
 /// The most answer text kept for one turn, in characters.
@@ -138,7 +143,7 @@ impl GroupTurns {
 
     /// A tagged message of an allowed group.
     pub fn message(&mut self, group: &str, sender: &str, text: &str) -> Vec<Do> {
-        if text.trim().eq_ignore_ascii_case("/stop") {
+        if is_group_stop(text) {
             let Some(state) = self.groups.get_mut(group) else { return Vec::new() };
             state.waiting.clear();
             if state.running.is_some() && !state.stop_pending {

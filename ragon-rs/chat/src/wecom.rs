@@ -837,7 +837,7 @@ impl Handler {
         match read_approval_reply(&self.shared, &chat, &text) {
             Reading::Forward(text) => {
                 let inbound = if group_of(&chat).is_some() {
-                    let input = if text == "/stop" { WecomGroupInput::Stop } else { WecomGroupInput::Text(text) };
+                    let input = if crate::hub::is_group_stop(&text) { WecomGroupInput::Stop } else { WecomGroupInput::Text(text) };
                     Inbound::WecomGroup { chat, request, input }
                 } else {
                     Inbound::WecomText { chat, request, text }

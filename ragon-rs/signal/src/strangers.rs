@@ -105,7 +105,7 @@ impl Strangers {
                         state.logged_rest.insert(group.to_string(), at);
                     }
                 }
-                Some("refused-rate-user" | "refused-rate-group" | "refused-capacity") => {
+                Some("refused-rate-user" | "refused-rate-group" | "refused-capacity" | "refused-stop") => {
                     restore_window(&mut state.logged_users, user, at, USER_PER_HOUR);
                     restore_window(&mut state.logged_groups, group, at, GROUP_PER_HOUR);
                 }
@@ -165,6 +165,11 @@ impl Strangers {
     /// stands for the rest.
     pub fn refusal_line(&mut self, group: &str, sender: &str, now: u64) -> Option<&'static str> {
         let kind = self.refused.take()?;
+        self.limit_refusal_line(kind, group, sender, now)
+    }
+
+    /// Shares the same audit limit for refusals that never enter the question queue.
+    pub(crate) fn limit_refusal_line(&mut self, kind: &'static str, group: &str, sender: &str, now: u64) -> Option<&'static str> {
         for windows in [&mut self.logged_users, &mut self.logged_groups] {
             windows.retain(|_, window| within(window, now));
         }

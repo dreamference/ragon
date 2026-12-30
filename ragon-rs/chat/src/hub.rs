@@ -269,6 +269,11 @@ fn place(key: String) -> (String, String) {
     (base_of(&key).to_string(), key)
 }
 
+/// Matches Stop after the adapter removes its native bot mention.
+pub(crate) fn is_group_stop(text: &str) -> bool {
+    text.split_whitespace().next().is_some_and(|word| word.eq_ignore_ascii_case("/stop"))
+}
+
 /// A chat key without its topic.
 pub fn base_of(chat: &str) -> &str {
     match topic_of(chat) {
@@ -1713,8 +1718,8 @@ impl Hub {
                 }
                 match input {
                     WecomGroupInput::Text(text) => self.group_message(&chat, &chat, &sender, true, &text).await,
-                    WecomGroupInput::Stop if !self.airgapped => self.stop(&chat, &chat).await,
-                    WecomGroupInput::Stop | WecomGroupInput::Answer { .. } => {}
+                    WecomGroupInput::Stop => self.stop_group(&chat, &chat).await,
+                    WecomGroupInput::Answer { .. } => {}
                 }
             }
             Inbound::Text { chat, text } => self.on_text(chat, text).await,
@@ -1814,7 +1819,7 @@ impl Hub {
             return;
         }
         self.confirm_owner(chat, sender).await;
-        if text.eq_ignore_ascii_case("/stop") {
+        if is_group_stop(text) {
             if self.group_role(chat, sender) == Role::Member {
                 self.stop_group(chat, to).await;
             } else {
@@ -2359,11 +2364,13 @@ impl Hub {
     }
 
     async fn stop_group(&mut self, chat: &str, to: &str) {
-        let Some(thread) = self.current(chat) else { return };
-        if let Some(waiting) = self.group_queue.get_mut(&thread) {
-            waiting.retain(|(_, destination, _, _)| destination != to);
+        if !self.config.messenger_groups || (crate::wecom::group_of(chat).is_some() && self.airgapped) {
+            return;
         }
-        let Some(turn) = self.turns.get_mut(&thread).filter(|turn| turn.to == to && turn.role == Some(Role::Member)) else {
+        let Some(thread) = self.current(chat) else { return };
+        // A group has one thread. Topics are reply destinations, so its queue spans all of them.
+        self.group_queue.remove(&thread);
+        let Some(turn) = self.turns.get_mut(&thread).filter(|turn| turn.role != Some(Role::AnswersOnly)) else {
             return;
         };
         if turn.stopped {
