@@ -195,6 +195,33 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5966"]
+    fn a_file_without_a_row_is_collected() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let orphan = "https://example.test/orphan.png";
+        store.db().execute_batch(
+            "CREATE TRIGGER reject_insert BEFORE INSERT ON images BEGIN SELECT RAISE(FAIL, 'fixture'); END;",
+        ).unwrap();
+        assert!(store.persist(orphan, &png(), "orphan", None).is_err());
+        let orphan_path = store.path(&file_id(orphan));
+        assert!(store.lookup_source(orphan).is_none());
+        assert_eq!(store.collect_garbage(now() + 100.0, 60.0, u64::MAX), 1);
+        assert!(!orphan_path.exists());
+
+        store.db().execute_batch("DROP TRIGGER reject_insert").unwrap();
+        let id = store.persist("https://example.test/retry.png", &png(), "retry", None).unwrap();
+        let path = store.path(&id);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(store.collect_garbage(now() + 100.0, 60.0, 0), 0);
+        assert!(store.lookup_id(&id).is_some());
+        std::fs::remove_dir(&path).unwrap();
+        assert_eq!(store.collect_garbage(now() + 100.0, 60.0, 0), 1);
+        assert!(store.lookup_id(&id).is_none());
+    }
+
+    #[test]
     fn the_id_is_the_source_urls_sha256_prefix() {
         // Python: hashlib.sha256(b"https://example.test/a.jpg").hexdigest()[:16]
         assert_eq!(file_id("https://example.test/a.jpg"), file_id("https://example.test/a.jpg"));
