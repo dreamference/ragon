@@ -1461,15 +1461,15 @@ def test_netns_fence_opt_in_skips_by_default_and_fails_closed_when_gated() -> No
 
 
 def test_netns_fence_probe_separates_connect_refusal_from_post_connect_and_arg_errors() -> None:
-    with socket.socket() as closed_sock:
-        closed_sock.bind(("127.0.0.1", 0))
-        closed_port = closed_sock.getsockname()[1]
-
     with (
+        socket.socket() as closed_sock,
         _tcp_listener("127.0.0.1", b"gate\n") as gate_port,
         _tcp_listener("127.0.0.1", b"other\n") as other_port,
         _tcp_listener("127.0.0.1", None) as silent_port,
     ):
+        # Bound and never listening: it refuses, and no other test can get its number.
+        closed_sock.bind(("127.0.0.1", 0))
+        closed_port = closed_sock.getsockname()[1]
         # Connect-only against a silent client-speaks-first server succeeds (0), never false-3.
         assert _run_probe(None, "127.0.0.1", silent_port) == (0, "")
         assert _run_probe(None, "127.0.0.1", gate_port, "gate") == (0, "gate")
