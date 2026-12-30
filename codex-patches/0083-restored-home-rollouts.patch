@@ -1,0 +1,25 @@
+--- a/codex-rs/thread-store/src/local/thread_rollout_resolver.rs
++++ b/codex-rs/thread-store/src/local/thread_rollout_resolver.rs
+@@ -19,2 +19,6 @@
+ 
++#[path = "../../../ragon/relocated_rollouts.rs"]
++mod relocated_rollouts;
++pub(super) use relocated_rollouts::recover_relocated_rollout;
++
+ /// One thread resolved to the concrete rollout file it currently uses.
+@@ -105,2 +109,4 @@
+                     }
++                } else if let Some(path) = recover_relocated_rollout(store, &metadata).await {
++                    return resolve_path_in_scope(store, thread_id, path, scope).await;
+                 }
+--- a/codex-rs/thread-store/src/local/read_thread.rs
++++ b/codex-rs/thread-store/src/local/read_thread.rs
+@@ -319,4 +319,7 @@
+     store: &LocalThreadStore,
+-    metadata: ThreadMetadata,
++    mut metadata: ThreadMetadata,
+ ) -> ThreadStoreResult<StoredThread> {
++    if let Some(path) = thread_rollout_resolver::recover_relocated_rollout(store, &metadata).await {
++        metadata.rollout_path = path;
++    }
+     let session_meta = match read_required_session_meta_line(metadata.rollout_path.as_path()).await
