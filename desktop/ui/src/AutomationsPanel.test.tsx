@@ -118,6 +118,45 @@ describe("the automations", () => {
 });
 
 describe("the runs", () => {
+  it.fails("refreshes the completed Run now result while Scheduled stays open (bug #6395)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    try {
+      await show({}, []);
+      const runNow = vi.spyOn(bridge.automations, "runNow").mockResolvedValue({ accepted: true, run_id: "manual" });
+      await click("Run now");
+      expect(runNow).toHaveBeenCalledWith("daily", { machine: "node-a", owner: "node-a" });
+      await click("All runs (0)");
+      expect(box.textContent).not.toContain("Manual run finished.");
+      const completed = sampleRun({ run_id: "manual", findings: false, final_message: null });
+      vi.mocked(bridge.automations.runs).mockResolvedValue({ runs: [completed], latest: null });
+      await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+      expect(box.textContent).toContain("All runs (1)");
+      expect(box.textContent).toContain("Completed with no findings");
+      expect(box.textContent).not.toContain("No automation has run yet.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a wait and a real three-skip alert separately (bug #6396)", async () => {
+    const waiting = sampleRun({
+      run_id: "wait", automation_id: "capacity", state: "skipped", thread_id: null, findings: false,
+      skip_reason: "waiting: the model server did not say how many sessions it has",
+    });
+    const streak = sampleRun({
+      run_id: "streak", automation_id: "streak", state: "skipped", thread_id: null, findings: false,
+      error: "skipped 3 times in a row; the last reason: model down",
+    });
+    await show({}, [waiting, streak]);
+    const rows = [...box.querySelectorAll("tr.night-run")];
+    const waitRow = rows.find((row) => row.textContent?.includes("capacity:"));
+    const streakRow = rows.find((row) => row.textContent?.includes("streak:"));
+    expect(streakRow?.querySelector(".automation-tag")?.textContent).toBe("Skipped 3 times in a row");
+    expect(waitRow?.textContent).toContain("the model server did not say how many sessions it has");
+    expect(waitRow?.querySelector(".automation-tag")).toBeNull();
+    expect(waitRow?.querySelector("td:nth-child(3)")?.textContent).toBe("waiting");
+  });
+
   it("shows those to look at, then all, and gives the badge its runs", async () => {
     const props = await show();
     expect(box.textContent).toContain("Updated vulnerable crate versions.");
