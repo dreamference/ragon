@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "terminal" / "commands.md"
 LIB = ROOT / "ragon-rs" / "src" / "lib.rs"
@@ -71,6 +73,16 @@ def test_commands_page_lists_the_everyday_commands() -> None:
     assert "`ragon browser clear`" in text
     server = next(line for line in text.splitlines() if "`ragon server" in line)
     assert "Mac" in server, "ragon server runs on the Mac node too"
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6423: explicit worktree management is undocumented")
+def test_explicit_worktree_flag_explains_how_to_find_the_checkout() -> None:
+    text = DOC.read_text(encoding="utf-8")
+    options = text.split("## Choose where and how a task runs", 1)[1].split("\n## ", 1)[0]
+    flag_row = next(line for line in options.splitlines() if line.startswith("| `--worktree`"))
+    assert "`git worktree list`" in flag_row
+    assert "`ragon worktree list`" in flag_row
+    assert "`ragon worktree on`" in flag_row
 
 
 def _launcher_source() -> str:
