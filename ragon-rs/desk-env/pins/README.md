@@ -7,7 +7,8 @@ with `--no-index --require-hashes`. The chosen wheels use glibc 2.28 as the
 Linux compatibility baseline and macOS 12.0 for the macOS targets. The bundle build checks the deployment
 target of every Mach-O slice, including Node and native npm modules.
 Mac pins use pypdfium2 5.11.0 because later wheels through 5.15.2 require
-macOS 13 or later.
+macOS 13 or later. pdfplumber 0.11.10 is the nearest compatible
+version because 0.11.11 requires pypdfium2 5.15.2 or newer.
 The Windows preview includes only x86-64. The Windows arm64 release target
 is outside the desk asset matrix.
 Use the same requirements files to get the distribution names for the
