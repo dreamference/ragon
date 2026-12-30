@@ -1657,6 +1657,7 @@ async fn change_password(
         resp.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(1u64));
         return resp;
     };
+    svc.take_unlock(&view.account);
     let now = svc.now();
     if let Decision::Refuse(r) = lock(&svc.limiter).check_signin(addr, &view.account, now) {
         let mut resp = json_body(StatusCode::from_u16(r.public_status()).unwrap_or(StatusCode::TOO_MANY_REQUESTS), json!({ "error": "refused" }));

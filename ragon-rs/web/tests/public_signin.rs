@@ -655,7 +655,6 @@ async fn unlock_clears_a_lockout() {
 }
 
 #[tokio::test]
-#[ignore = "bug #6330"]
 async fn an_unlock_also_lifts_a_lockout_at_the_password_change() {
     let r = rig();
     let folder = tempfile::tempdir().unwrap();
