@@ -129,6 +129,49 @@ describe("SyncedView", () => {
     expect(title.getAttribute("aria-expanded")).toBe("false");
   });
 
+  for (const action of ["Start", "Send"]) {
+    it.fails(`keeps the message when the hub forgets a ${action} command (bug #6149)`, async () => {
+      vi.useFakeTimers();
+      try {
+        const answered = globalThis.fetch;
+        const device = { id: "laptop", name: "Laptop", kind: "sync", scope: "control", online: true, last_seen: NOW, projects: ["/work/proj"], models: [] };
+        vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url === "/api/sync/status") return reply({ ...status("control"), devices: [device] });
+          if (url.startsWith("/api/sync/live/")) return new Promise(() => {});
+          if (url === "/api/sync/commands") {
+            const ask = JSON.parse(String(init?.body));
+            return reply({ command: { ...ask, id: 5, state: "queued" } });
+          }
+          if (url === "/api/sync/commands/5") {
+            calls.push({ url, init });
+            return Promise.resolve(new Response(JSON.stringify({ error: "command not found" }), { status: 404 }));
+          }
+          return answered(input, init);
+        });
+        await render("control");
+        if (action === "Send") {
+          await act(async () => { buttons("Fix the build")[0].click(); });
+        }
+        const field = host.querySelector<HTMLTextAreaElement>(action === "Start" ? ".synced-start textarea" : ".synced-composer textarea")!;
+        const text = "Keep the complete message in the editor even when it takes more than sixty characters.";
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        const button = buttons(action)[0];
+        await act(async () => { button.click(); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+        expect(calls.some(({ url }) => url === "/api/sync/commands/5")).toBe(true);
+        expect(host.textContent).toContain("The hub no longer has this command");
+        expect(field.value).toBe(text);
+        expect(button.disabled).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  }
+
   it("says once why Ragon stopped the turn it follows, also when the transcript has taken the turn over", async () => {
     const reason = "The turn was stopped: box sent nothing for 15 minutes. When it is back: ragon resume t1";
     const events = [
