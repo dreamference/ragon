@@ -367,7 +367,10 @@ fn peak_rss_kb() -> u64 {
 
 /// One check: read, check, alert, summarise, save. Returns a one-line account.
 pub fn check(config: &Config, zone: &Zone, now: i64, probe: &dyn Probe, dry_run: bool) -> Result<String, String> {
-    let started = Instant::now();
+    check_started(config, zone, now, probe, dry_run, Instant::now())
+}
+
+fn check_started(config: &Config, zone: &Zone, now: i64, probe: &dyn Probe, dry_run: bool, started: Instant) -> Result<String, String> {
     // Keep the lock file in place: removing it would let another process lock a different file.
     let _state_lock = if dry_run {
         None
@@ -730,6 +733,36 @@ mod tests {
         assert!(serde_json::from_str::<serde_json::Value>(&json).unwrap().is_object());
         assert_eq!(overlap.0, Err(RecvTimeoutError::Timeout), "second check finished while the first was sending");
         assert!(overlap.1.is_empty(), "second check sent {:?}", overlap.1);
+    }
+
+    #[test]
+    #[ignore = "bug #6014: the check still sends after its notification budget expires"]
+    fn slow_notifications_do_not_stop_the_check_from_saving() {
+        let root = std::env::temp_dir().join(format!("ragon-monitor-notify-budget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join(".claude/projects/p");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut config = Config::defaults(&root);
+        config.notify_command = Some("/bin/true".into());
+        let zone = Zone::fixed("Europe/Lisbon", 0);
+        let probe = FakeProbe { sent: RefCell::new(Vec::new()), log: String::new() };
+        check(&config, &zone, ts("2015-10-27T10:00:00Z"), &probe, false).unwrap();
+        write_limit(&project.join("session.jsonl"), "2015-10-27T10:01:00Z");
+        let now = ts("2015-10-27T10:02:00Z");
+        let started = Instant::now() - Duration::from_secs(90);
+
+        check_started(&config, &zone, now, &probe, false, started).unwrap();
+        let sent_after_deadline = probe.sent.borrow().len();
+        let state = load_state(&config.state_dir.join("state.json")).unwrap();
+        let summary = std::fs::read_to_string(config.state_dir.join("summary.md")).unwrap();
+        check(&config, &zone, now + 60, &probe, false).unwrap();
+        let sent_on_retry = probe.sent.borrow().len();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(sent_after_deadline, 0, "a notification ran after the check's send budget expired");
+        assert_eq!(state.last_check, now);
+        assert!(summary.contains("usage limit (session) hit"), "{summary}");
+        assert_eq!(sent_on_retry, 1, "the deferred alert was not retried");
     }
 
     #[test]
