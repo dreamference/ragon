@@ -33,8 +33,8 @@ For O-A and O-B, require the build team to record before/after bytes for matched
 
 **0.9.13 requirement (#5568).** The profiler already reads engine
 `/metrics` and `/spec_stats` (`ragon-rs/profile/src/run.rs:173–177`).
-The model gate currently includes `/metrics` in its model-facing route
-table and dispatches a service response there
+The model gate currently passes the engine's `/metrics` through its public
+port and adds the node id header
 (`dreamference/vllm_server/model_gate_service.py:276–291,3562–3563`).
 SWE-bench keeps a run manifest
 (`dreamference/swe_bench/swe_bench_run_store.py:6,97`).

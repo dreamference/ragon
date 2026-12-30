@@ -50,6 +50,10 @@ ask staff to resolve it before retrying.
 | Enterprise, other or unspecified | 4 hours |
 | Unverified plan | Private triage with no promise displayed until verified |
 
+An Enterprise problem is serious when nobody can use the node: the model
+does not answer, or people cannot sign in (owner, 2026-12-24 and
+2026-12-25; the public terms in README.md say the same).
+
 Count from original receipt, including delays in ingestion. Count only
 Monday through Friday, 09:00 inclusive to 17:00 exclusive UTC, skipping the
 union of the published Portugal and United States holiday calendars. Start

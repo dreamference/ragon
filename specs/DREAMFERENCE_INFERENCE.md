@@ -319,9 +319,13 @@ both denominators and pass counts, per-task transitions, paired delta and
 spread. Never pool the sets into one score. Keep task outcomes, recipe pins
 and local counter artifacts with each run. After approval, an arm with
 missing, duplicate, mismatched or failed-to-grade rows has no valid
-comparison and cannot satisfy the release gate. Use the paired Verified
-method as the default decision rule on the second set as well, with the
-declared margin and confidence level fixed before the first gate run.
+comparison. Compare the two releases by
+the paired Verified method, with the margin and confidence level fixed
+before the first run. The owner ruled on 2026-12-15 that DeepSWE is for
+information only, one run per release, never a gate. If DeepSWE is the
+chosen set, its paired row is reported and holds no release unless the
+owner lifts that ruling. For another set the default is also report only
+until the owner approves its hold bar.
 An incomplete trial remains visible as incomplete.
 
 **Tests to write first.**
