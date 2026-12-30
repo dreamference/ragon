@@ -720,7 +720,8 @@ jobs:
             if ($after -eq $before) { throw "the other user's passwords file was not updated" }
             if ($after -ne (Get-Content -Raw (Join-Path $home1 $files[1]))) { throw "the other user's passwords file differs from this user's" }
             $rights = (Get-Acl $secrets).GetSecurityDescriptorSddlForm("Owner, Access")
-            if ($rights -ne "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$($account.SID.Value))") { throw "the other user's passwords file has other rights than its setup gives" }
+            # `AI` only says that Windows' own call wrote the list; `P` and the entries are the rights.
+            if ($rights.Replace("D:PAI(", "D:P(") -ne "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$($account.SID.Value))") { throw "the other user's passwords file has other rights than its setup gives" }
             $echo = & $ragon sandbox -- cmd.exe /c echo shared 2>&1 | Out-String
             if ($echo -notmatch "shared") { throw "this user's sandbox did not run after the setup: $echo" }
           } finally {
