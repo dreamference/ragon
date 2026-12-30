@@ -358,13 +358,16 @@ class GoogleWorkspaceReader:
         return [item["id"] for item in body.get("items", []) if item.get("id")], None
 
     @classmethod
-    def _event(cls, account: Account, calendar: str, item: dict[str, Any]) -> dict[str, Any]:
+    def _event(
+        cls, account: Account, calendar: str, item: dict[str, Any], *, include_description: bool
+    ) -> dict[str, Any]:
         """Flattens one event to the columns the tools show.
 
         Args:
             account (Account): The account it came from.
             calendar (str): Its calendar id.
             item (Dict[str, Any]): Google's event resource.
+            include_description (bool): Include the description for a single-event read.
 
         Returns:
             Dict[str, Any]: id, account, calendar, start, end, title, location, organiser,
@@ -386,7 +389,7 @@ class GoogleWorkspaceReader:
             "organiser": (item.get("organizer") or {}).get("email", ""),
             "attendees": len(item.get("attendees") or []),
         }
-        if item.get("description"):
+        if include_description and item.get("description"):
             event["description"] = item["description"][:MAX_TEXT_CHARACTERS]
         return event
 
@@ -477,7 +480,8 @@ class GoogleWorkspaceReader:
                     )
                     continue
                 events.extend(
-                    cls._event(account, calendar_id, item) for item in body.get("items", [])
+                    cls._event(account, calendar_id, item, include_description=False)
+                    for item in body.get("items", [])
                 )
         events.sort(key=lambda event: cls._moment(event["start"]))
         answer: dict[str, Any] = {"events": events[:limit]}
@@ -509,4 +513,4 @@ class GoogleWorkspaceReader:
         status, body = cls._get(url, account["access_token"])
         if status != HTTP_OK:
             return {"error": body.get("error", f"HTTP {status}")}
-        return cls._event(account, calendar_id, body)
+        return cls._event(account, calendar_id, body, include_description=True)

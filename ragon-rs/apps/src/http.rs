@@ -47,7 +47,10 @@ pub enum DownloadError {
 /// Args: `secret` goes in [`AUTH_HEADER`] when given; `timeout` bounds the connect, each read and
 /// each write.
 pub fn get(addr: &str, path: &str, secret: Option<&str>, timeout: Duration) -> Result<(u16, String), String> {
-    let raw = fetch(addr, path, secret, timeout, MAX_RESPONSE_BYTES)?;
+    let raw = fetch(addr, path, secret, timeout, MAX_RESPONSE_BYTES + 1)?;
+    if raw.len() > MAX_RESPONSE_BYTES {
+        return Err("reply too large".into());
+    }
     parse_response(&raw)
 }
 
@@ -468,7 +471,6 @@ X-Ragon-File-Name: %C3%9Cbersicht%20%E6%BC%A2%E5%AD%97%20100%25.pdf\r\nX-Ragon-F
     }
 
     #[test]
-    #[ignore = "bug #5830"]
     fn oversized_get_reports_reply_size() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
