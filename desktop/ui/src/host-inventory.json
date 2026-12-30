@@ -568,16 +568,16 @@
   {
    "file": "App.tsx",
    "in": "App",
-   "text": "const front = bridge.host() === \"electron\" ? destination.watch() : destination.asks();",
+   "text": "if (bridge.host() === \"electron\") {",
    "decision": "keep",
-   "note": "Goes with the next one: only where the recap opens in this window does it give way to a chat chosen meanwhile"
+   "note": "The Electron renderer preflights attachment uploads before starting a chat; other hosts skip this check."
   },
   {
    "file": "App.tsx",
    "in": "App",
-   "text": "if (bridge.host() === \"electron\") {",
+   "text": "const front = bridge.host() === \"electron\" ? destination.watch() : destination.asks();",
    "decision": "keep",
-   "note": "The Electron renderer preflights attachment uploads before starting a chat; other hosts skip this check."
+   "note": "Goes with the next one: only where the recap opens in this window does it give way to a chat chosen meanwhile"
   },
   {
    "file": "App.tsx",
