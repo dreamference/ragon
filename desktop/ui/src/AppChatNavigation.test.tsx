@@ -293,7 +293,7 @@ describe("chat actions (#3621)", () => {
     expect(server.of("turn/start")[0].params).toMatchObject({ threadId: "secret-1", input: [{ type: "text", text: "do not keep this" }] });
   }, 20_000);
 
-  it.fails("reuses Work project membership while an answer streams (bug #5781)", async () => {
+  it("reuses Work project membership while an answer streams (bug #5781)", async () => {
     const projects = Array.from({ length: 24 }, (_, position) => ({
       id: `project-${position}`, name: `Group ${position}`, position, metadata: {}, roots: [{ path: FOLDER }],
     }));
