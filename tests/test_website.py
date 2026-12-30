@@ -117,7 +117,6 @@ def test_committed_page_is_current(code: str) -> None:
         assert (WEBSITE / "old" / "index.html").read_text(encoding="utf-8") == old, hint
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5556: legacy English Mac eligibility is stale")
 def test_legacy_english_hardware_uses_current_mac_node_eligibility() -> None:
     language = next(lang for lang in LANGUAGES if lang["code"] == "en")
     page = BUILDER.render(language, LANGUAGES)
