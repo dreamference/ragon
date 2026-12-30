@@ -201,7 +201,7 @@ impl ImageSearch {
                 continue;
             }
             let Some(Ok(Some(payload))) = pending[index].as_ref().map(mpsc::Receiver::recv) else { continue };
-            if let Ok(id) = self.store.persist(&cand.image_url, &payload, &cand.title, phash_bytes(thumb)) {
+            if let Ok(id) = self.store.persist_image(&cand.image_url, &payload, &cand.title, phash_bytes(thumb)) {
                 winners.push((id, cand.title.clone()));
             }
         }
@@ -282,7 +282,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5968"]
     fn a_full_image_that_does_not_decode_is_not_a_winner() {
         let dir = tempfile::tempdir().unwrap();
         let search = ImageSearch {

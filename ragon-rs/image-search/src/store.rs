@@ -115,11 +115,22 @@ impl Store {
     /// stored as SQLite's signed 64-bit integer (two's complement): the Linux service hands Python's
     /// unsigned value to sqlite3, which refuses any hash with the top bit set.
     pub fn persist(&self, source_url: &str, payload: &[u8], title: &str, phash: Option<u64>) -> std::io::Result<String> {
-        let id = file_id(source_url);
         let bytes = to_jpeg(payload, JPEG_QUALITY).unwrap_or_else(|| payload.to_vec());
+        self.persist_bytes(source_url, &bytes, title, phash)
+    }
+
+    /// Stores a new search result only if its full payload decodes.
+    pub(crate) fn persist_image(&self, source_url: &str, payload: &[u8], title: &str, phash: Option<u64>) -> std::io::Result<String> {
+        let bytes = to_jpeg(payload, JPEG_QUALITY)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "full image cannot be decoded"))?;
+        self.persist_bytes(source_url, &bytes, title, phash)
+    }
+
+    fn persist_bytes(&self, source_url: &str, bytes: &[u8], title: &str, phash: Option<u64>) -> std::io::Result<String> {
+        let id = file_id(source_url);
         let target = self.path(&id);
         let temporary = target.with_file_name(format!("{id}.jpg.{}.{:?}.tmp", std::process::id(), std::thread::current().id()));
-        let written = std::fs::write(&temporary, &bytes).and_then(|()| std::fs::rename(&temporary, &target));
+        let written = std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, &target));
         let _ = std::fs::remove_file(&temporary);
         written?;
         self.db()

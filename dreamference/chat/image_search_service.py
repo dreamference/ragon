@@ -395,6 +395,10 @@ def hamming(a: int, b: int) -> int:
     return bin(a ^ b).count("1")
 
 
+class UndecodableImageError(ValueError):
+    """The full payload cannot be decoded as an image."""
+
+
 class ImageStore:
     """The sidecar's persistence: image files on disk, dedupe metadata in SQLite.
 
@@ -472,7 +476,15 @@ class ImageStore:
             ).fetchone()
         return {"source_url": row[0], "title": row[1]} if row else None
 
-    def persist(self, source_url: str, payload: bytes, title: str, phash: int | None) -> str:
+    def persist(
+        self,
+        source_url: str,
+        payload: bytes,
+        title: str,
+        phash: int | None,
+        *,
+        require_decodable: bool = False,
+    ) -> str:
         """Writes an image to disk and records its metadata.
 
         Args:
@@ -481,6 +493,7 @@ class ImageStore:
                 also normalises the format and strips any non-image payload.
             title (str): Human title for the markdown alt text.
             phash (Optional[int]): Perceptual hash, if one was computed.
+            require_decodable (bool): Refuse invalid image bytes when Pillow is available.
 
         Returns:
             str: The new file id.
@@ -492,8 +505,9 @@ class ImageStore:
                 out = io.BytesIO()
                 decoded.save(out, format="JPEG", quality=90)
                 payload = out.getvalue()
-            except Exception:  # noqa: BLE001, S110 - any decode failure keeps the original bytes
-                pass
+            except Exception as exc:
+                if require_decodable:
+                    raise UndecodableImageError("full image cannot be decoded") from exc
         # The new file replaces the old in one step, so a reader is never served half an image.
         target = pathlib.Path(self.path(file_id))
         temporary = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -1009,9 +1023,16 @@ class ImageSearchService:
             payload = futures[id(cand)].result()
             if payload is None:
                 continue
-            file_id = self.store.persist(
-                cand["image_url"], payload, cand["title"], self._thumb_hash(thumb)
-            )
+            try:
+                file_id = self.store.persist(
+                    cand["image_url"],
+                    payload,
+                    cand["title"],
+                    self._thumb_hash(thumb),
+                    require_decodable=True,
+                )
+            except UndecodableImageError:
+                continue
             winners.append({FILE_ID_KEY: file_id, "title": cand["title"]})
         return winners, chosen
 
