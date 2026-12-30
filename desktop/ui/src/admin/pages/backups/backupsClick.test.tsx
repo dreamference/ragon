@@ -93,7 +93,7 @@ describe("the Backups page buttons (tracker #3478)", () => {
     expect(runs.filter(request => request.action === "backup.now")).toEqual([{ node: "member", action: "backup.now", inputs: { nodes: ["member"] } }]);
   });
 
-  it.fails("a started backup opens its job and reads the status again when the job ends", async () => {
+  it("a started backup opens its job and reads the status again when the job ends", async () => {
     const { transport, runs } = fakeNode();
     const answer = transport.run;
     transport.run = async request => request.action === "backup.now"

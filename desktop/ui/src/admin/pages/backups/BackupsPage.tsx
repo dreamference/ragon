@@ -1,5 +1,5 @@
 import { askAnchor } from "../../ask/anchors";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckStatus, useCheck } from "../../CheckStatus";
 import { Confirmation, submit } from "../../ActionForm";
 import type { Action, AdminTransport, NodeInfo, Request, Session } from "../../transport";
@@ -105,7 +105,24 @@ export type BackupTarget = "node" | "fleet";
 
 type Pending = { request: Request; action: Action; target?: BackupTarget };
 
-export function BackupsPage({ node, session, transport }: { node: NodeInfo; session: Session; transport: AdminTransport }) {
+const unfinished = ["queued", "running", "cancelling"];
+const JOB_READ_MS = 1000;
+
+/** Waits for the job to end, however long a backup takes, while the page is shown. */
+async function jobEnd(transport: AdminTransport, id: string, shown: () => boolean): Promise<void> {
+  while (transport.readJob && shown()) {
+    // A read that fails says nothing about the job: ask again.
+    const job = await transport.readJob(id).catch(() => undefined);
+    if (job === null || (job && !unfinished.includes(job.state))) return;
+    await new Promise(done => setTimeout(done, JOB_READ_MS));
+  }
+}
+
+export function BackupsPage({ node, session, transport, openJob }: {
+  node: NodeInfo; session: Session; transport: AdminTransport; openJob?(id: string): void;
+}) {
+  const shown = useRef(true);
+  useEffect(() => { shown.current = true; return () => { shown.current = false; }; }, []);
   const { check, run: runCheck } = useCheck<{ status: BackupStatus; places: string[]; entries: BackupEntry[] }>("pending");
   const [pending, setPending] = useState<Pending>();
   const [required, setRequired] = useState(false);
@@ -144,6 +161,11 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
         return;
       }
       setMessage(answer.summary);
+      if (answer.job) {
+        // The drawer shows progress, Cancel and a failure; the figures here change when the job ends.
+        openJob?.(answer.job);
+        await jobEnd(transport, answer.job, () => shown.current);
+      }
       await load();
     } catch { setMessage(text.failed); }
     finally { setBusy(false); setRunning(undefined); }

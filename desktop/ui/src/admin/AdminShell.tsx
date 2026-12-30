@@ -304,7 +304,7 @@ export function AdminPage({
     : node.state === "offline" ? unavailable
     : area === "backups" ? actions.some(action => action.id === "backup.status")
       && actions.some(action => action.id === "backup.destinations")
-      ? <BackupsPage key={drawnFor} {...{ node, session, transport }} /> : unavailable
+      ? <BackupsPage key={drawnFor} {...{ node, session, transport, openJob }} /> : unavailable
     : area === "energy" ? <EnergyPage key={node.id} transport={transport} node={node.id} />
     : area === "forge" ? actions.some(action => action.id === "forge.status")
       && actions.some(action => action.id === "forge.storage")
