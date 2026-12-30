@@ -12,11 +12,18 @@
   - **Matrix, private.** A Matrix homeserver runs on the node, and the phone reaches it over a Tailscale VPN. Messages and answers never leave the user's machines.
   - **Telegram, less private.** It is for users who accept that their messages and answers pass through Telegram's servers, where bot chats are not end-to-end encrypted. It is off until the user turns it on, and turning it on says exactly that and asks for a yes.
 - **One bridge, two adapters.** `ragon chat` is one process with a Matrix adapter and a Telegram adapter. Everything that is not messenger-specific is shared and tested once: threads, approvals, commands, rendering, splitting and access control.
-- **A chat is an Ask thread** (RAGON_ASK §3): no repository, a scratch folder (`ask/chat-<hex>` since §16.3), the `chat` prompt (`ragon-rs/prompts/chat.md`, falling back to `ask`; §16.3), and the same sandbox as an Ask thread in the browser. Threads started from a phone appear in the web UI and the desktop app, because they live in the same `ragon app-server`.
+- ~~**A chat is an Ask thread** (RAGON_ASK §3): no repository, a scratch folder (`ask/chat-<hex>` since §16.3), the `chat` prompt (`ragon-rs/prompts/chat.md`, falling back to `ask`; §16.3), and the same sandbox as an Ask thread in the browser. Threads started from a phone appear in the web UI and the desktop app, because they live in the same `ragon app-server`.~~ (2026-12-30, replaced by 0.1 / Views)
 - **The bridge is a client of `ragon web`, never of the app-server directly.** Every message it sends passes the same bridge policy as a browser tab: allow-lists, dropped fields, named prompts and Ask folders. The policy stays in one place.
 - **The bridge is a separate process, not part of `ragon web`.** `ragon web` promises it "calls nothing on any network". The Telegram adapter must reach `api.telegram.org`, so it lives elsewhere, and a crash in a messenger adapter cannot take the web UI down.
 - **No open port for Telegram.** The adapter long-polls `getUpdates`, so no webhook and nothing reachable from the internet.
 - **The private homeserver cannot reach the internet at all.** It runs on an internal Docker network (§5.2). This is enforced, not configured: no federation, no URL previews, no push gateway, because no route exists.
+
+### 0.1 Messengers are views of one thing
+
+> Make the default session the same for all messengers starting from 0.9.13 same with threads they should be shared. Messengers are just different views of the same thing. make this a law.
+
+Each paired messenger opens the same Home and can continue the account’s other threads. See [Views](#views).
+
 
 ## 1. What the user gets
 
@@ -27,9 +34,9 @@ From the phone, in Element X (Matrix) or Telegram, a private chat with **Ragon**
 
 | Command | What it does |
 |---|---|
-| `/new` | The next message starts a new Ask thread. Without it, messages continue the current one. |
+| `/new` | ~~The next message starts a new Ask thread. Without it, messages continue the current one.~~ (2026-12-30, replaced by 0.1 / Views) |
 | `/stop` | Interrupts the running turn (`turn/interrupt`). Telegram's stop button on a streaming answer does the same. |
-| `/threads` | The last 10 threads started from this chat, numbered, with their names. |
+| `/threads` | ~~The last 10 threads started from this chat, numbered, with their names.~~ (2026-12-30, replaced by 0.1 / Views) |
 | `/use <n>` | Continues thread `n` from that list. |
 | `/status` | Model server, air-gap level, the current thread, and whether a turn is running. |
 | `/night add <task>` \| `/night status` | Queues a task for Night Shift tonight (with the thread's last exchange, confirmed before queueing) or shows the queue (§16.8). |
@@ -38,8 +45,8 @@ From the phone, in Element X (Matrix) or Telegram, a private chat with **Ragon**
 | `/pair <code>` | Telegram only: pairs this Telegram account (§4.1). |
 | `/app` | Telegram only: opens `ragon web` as a Telegram Mini App when `[chat] telegram_mini_app_url` is set ([TELEGRAM_MOONSHOT §15](./DREAMFERENCE_RAGON_TELEGRAM_MOONSHOT.md)). |
 
-- **Approvals on the phone.** When the agent or the bridge asks for something (since phone threads run with `approval_policy = "never"`, §16.3, so command escalations are refused and rerun sandboxed without asking; approvals are used for `/night add`, sending files back, and Mini App launch pairing), the chat shows the request with **Approve** and **Decline**: buttons in Telegram, ✅/❌ reactions or replying `yes`/`no` in Matrix. Nothing is approved by silence: after 10 minutes the bridge declines and says so.
-- **A message during a running turn** steers it (`turn/steer` with `expectedTurnId` set to the running turn), as typing into a running session does. If the server refuses the steer, for example because the turn just ended, the message starts the next turn instead.
+- ~~**Approvals on the phone.** When the agent or the bridge asks for something (since phone threads run with `approval_policy = "never"`, §16.3, so command escalations are refused and rerun sandboxed without asking; approvals are used for `/night add`, sending files back, and Mini App launch pairing), the chat shows the request with **Approve** and **Decline**: buttons in Telegram, ✅/❌ reactions or replying `yes`/`no` in Matrix. Nothing is approved by silence: after 10 minutes the bridge declines and says so.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**A message during a running turn** steers it (`turn/steer` with `expectedTurnId` set to the running turn), as typing into a running session does. If the server refuses the steer, for example because the turn just ended, the message starts the next turn instead.~~ (2026-12-30, replaced by 0.1 / Views)
 
 **Not in Phase 1** (§13): photos, files and voice messages, and queuing Night Shift tasks (all built in Phase 2, §16.1, §16.6–§16.8); Work threads on a repository (built for the Mini App and `ragon web` in [CHAT_REPOS](./DREAMFERENCE_RAGON_CHAT_REPOS.md)); group chats; end-to-end encryption inside Matrix (§5.4 says why it is not needed for privacy).
 
@@ -69,8 +76,8 @@ From the phone, in Element X (Matrix) or Telegram, a private chat with **Ragon**
 
 ## 3. The conversation model (shared by both adapters)
 
-- **State.** `~/.ragon/chat/threads.json` maps each chat (`telegram:<chat id>` or `matrix:<room id>`) to its current thread and its last 10 threads. It is replaced whole, written via a temporary file and a rename.
-- **A new thread** is `thread/start` with `{"prompt": "ask"}`. The policy makes it an Ask thread with its own scratch folder. The bridge names it from the first message's first 60 characters (`thread/name/set`).
+- ~~**State.** `~/.ragon/chat/threads.json` maps each chat (`telegram:<chat id>` or `matrix:<room id>`) to its current thread and its last 10 threads. It is replaced whole, written via a temporary file and a rename.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**A new thread** is `thread/start` with `{"prompt": "ask"}`. The policy makes it an Ask thread with its own scratch folder. The bridge names it from the first message's first 60 characters (`thread/name/set`).~~ (2026-12-30, replaced by 0.1 / Views)
 - **A turn** is `turn/start` with the message text. The answer is the concatenation of `item/agentMessage/delta` for the thread, until `turn/completed`. An `error` notification without `willRetry` ends the turn and is reported to the chat in one line.
 - **Rendering.** The model writes Markdown. A small renderer turns it into each messenger's format:
   - **What it renders:** bold, italic, inline code, code blocks, links, and headings rendered as bold. Everything else is escaped.
@@ -81,8 +88,8 @@ From the phone, in Element X (Matrix) or Telegram, a private chat with **Ragon**
 - **Approvals.**
   - **What is relayed:** a server request on the chat's thread becomes a chat message showing what is asked (the command, the reason, the files), cut to 1,000 characters.
   - **How it is answered:** the answer is the JSON-RPC response to that request, sent back through `ragon web`. `ragon web` accepts an answer only to a request it has seen and not yet answered (the policy's pending set).
-  - **Who can answer:** only the paired user, in that chat.
-  - **No choice in 10 minutes:** the bridge sends the decline payload and says so in the chat.
+  - ~~**Who can answer:** only the paired user, in that chat.~~ (2026-12-30, replaced by 0.1 / Views)
+  - ~~**No choice in 10 minutes:** the bridge sends the decline payload and says so in the chat.~~ (2026-12-30, replaced by 0.1 / Views)
   - **The payloads,** from the pinned protocol (`app-server-protocol/src/protocol/v2/item.rs` and `permissions.rs`):
 
 | Request | Shown | Approve sends | Decline sends |
@@ -92,11 +99,11 @@ From the phone, in Element X (Matrix) or Telegram, a private chat with **Ragon**
 | `item/permissions/requestApproval` | `reason`, `permissions` (network, file system) | `{"permissions": <the requested profile>, "scope": "turn"}` | `{"permissions": {}, "scope": "turn"}` |
 | `item/tool/requestUserInput` | each question's `header`, `question` and `options` | `{"answers": {"<question id>": {"answers": ["<chosen label or typed text>"]}}}` | the same with empty `answers` |
 
-  - **Approve means once.** "For this session" (`acceptForSession`) and policy amendments are not offered from a phone. A question marked `isSecret` is refused with a line telling the user to answer it at a computer, because a secret typed into a messenger stays in its history.
+  - ~~**Approve means once.** "For this session" (`acceptForSession`) and policy amendments are not offered from a phone. A question marked `isSecret` is refused with a line telling the user to answer it at a computer, because a secret typed into a messenger stays in its history.~~ (2026-12-30, replaced by 0.1 / Views)
 - **Air gap.** The bridge reads the user-level air-gap level (`ragon-airgapped`, the user's config file, not a repository's) every minute and at every message:
   - **At `on`,** the Telegram adapter stops relaying: incoming messages are answered with one line saying why, and nothing is sent to the agent. Matrix keeps working, because the whole path stays on the machine.
   - **Turned on while an answer is written,** nothing more of that answer goes to a messenger off the machine: no draft, final text, file or request. The chat gets one line saying so, and the answer stays in its thread. It stays withheld when the air gap goes off again before it ends. What the messenger already has cannot be taken back.
-  - **One thread at `on`** (SIGNAL §11): Telegram and Discord do not use a thread whose own level, its folder's or the user's is `on`, asked through `GET /api/airgapped?thread=<id>` before `/use N` switches to it and before every message or attachment goes to the current thread. `/use` answers "Not switched: …"; a message is not sent, the thread is left and the next message starts a new one. No answer naming the thread refuses too, keeping the thread. Matrix is not asked, as at the user's `on`. During a turn the thread's level is asked every two seconds and once more at its end; at `on` the rest of the answer is withheld as above, and without an answer naming the thread the end is not sent.
+  - **One thread at `on`** (SIGNAL §11): Telegram and Discord do not use a thread whose own level, its folder's or the user's is `on`, asked through `GET /api/airgapped?thread=<id>` before `/use N` switches to it and before every message or attachment goes to the current thread. `/use` answers "Not switched: …"; a message is not sent, ~~the thread is left and the next message starts a new one~~ (2026-12-30, replaced by 0.1 / Views for Home). No answer naming the thread refuses too, keeping the thread. Matrix is not asked, as at the user's `on`. During a turn the thread's level is asked every two seconds and once more at its end; at `on` the rest of the answer is withheld as above, and without an answer naming the thread the end is not sent.
   - **What the agent sees:** Ask threads follow the air gap as usual, so at `on` the agent has no web search, whichever messenger asked.
 
 ## 4. Telegram
@@ -209,7 +216,7 @@ From the phone, in Element X (Matrix) or Telegram, a private chat with **Ragon**
 | `matrix.json` | the homeserver URL, the server name, the bot's user id and access token, and the allow-list (written by `ragon-admin matrix`) |
 | `matrix-admin.json` | the server name chosen once, the registration token, and whether push is on (`ragon-admin matrix` only) |
 | `matrix-state.json` | the bridge's `next_batch` and the room it opened for each user |
-| `threads.json` | the chat → thread map |
+| `threads.json` | ~~the chat → thread map~~ (2026-12-30, replaced by 0.1 / Views) |
 | `pairing/` | pending code hashes |
 
 The registration token in `matrix-admin.json` lets anyone who can reach the homeserver create an account. Only the node and the tailnet can reach it, and an account is useless to them: the bridge answers allow-listed users only.
@@ -259,16 +266,16 @@ ragon-admin matrix start | stop | status | add-user <name> | push on|off | remov
 | `approval_timeout_s` | 600 | when an unanswered approval is declined |
 | `telegram_draft_interval_ms` | 1000 | minimum gap between draft updates |
 | `max_threads_listed` | 10 | `/threads` |
-| `answer_seconds` | 180 | an answer's time, then "answer now" (§16.3) |
-| `tool_calls` | 25 | an answer's tool calls, the same |
-| `command_seconds` | 60 | one command's time, the same |
+| `answer_seconds` | 180 | ~~an answer's time, then "answer now" (§16.3)~~ (2026-12-30, replaced by 0.1 / Views) |
+| `tool_calls` | 25 | ~~an answer's tool calls, the same~~ (2026-12-30, replaced by 0.1 / Views) |
+| `command_seconds` | 60 | ~~one command's time, the same~~ (2026-12-30, replaced by 0.1 / Views) |
 | `telegram_topics` | true | topics as threads when the bot has them (MOONSHOT §14) |
 | `telegram_rich` | false | rich messages built from blocks, until Phase 0 (MOONSHOT §14) |
 | `night_repos` | [] | repositories `/night add` may queue in, besides every one already queued in (§16.8). **Being retired:** `/night add` now queues in the chat's current forge repository (specs/DREAMFERENCE_RAGON_CHAT_REPOS.md §11.2) |
-| `night_report_to` | ["signal", "matrix"] | which messengers get Night Shift's morning report; Telegram only when named (§16.8) |
+| `night_report_to` | ["signal", "matrix"] | ~~which messengers get Night Shift's morning report; Telegram only when named (§16.8)~~ (2026-12-30, replaced by 0.1 / Views) |
 | `sync_notices_to` | ["signal", "matrix"] | which messengers pass on sync's notices ([RAGON_SYNC §18.3](./DREAMFERENCE_RAGON_SYNC.md)); Telegram only when named (`chat_settings.rs`) |
 | `telegram_mini_app_url` | *(unset)* | plain `https://` URL of `ragon web` on the user's network, offered as Telegram's Mini App menu button and `/app` ([TELEGRAM_MOONSHOT §15](./DREAMFERENCE_RAGON_TELEGRAM_MOONSHOT.md), `telegram_app.rs`) |
-| `new_thread_after_hours` | 4 | a message after this long a silence starts a new thread; 0: never (§16.2; Signal reads it too, through `ragon web`) |
+| `new_thread_after_hours` | 4 | ~~a message after this long a silence starts a new thread; 0: never (§16.2; Signal reads it too, through `ragon web`)~~ (2026-12-30, replaced by 0.1 / Views) |
 
 ## 11. Phase 0, measured before relying on it
 
@@ -334,7 +341,7 @@ All tests use stand-ins. None reaches Telegram, a homeserver, `ragon web` or Doc
   - `/night add <task>` and `/night status` (§16.8);
   - push opt-in verified on iOS *(not yet run)*.
 - **Phase 3:**
-  - Work threads on a repository chosen from the phone, with approvals: superseded by and built under specs/DREAMFERENCE_RAGON_CHAT_REPOS.md (every forge repository, a worktree per thread on `phone/<thread>`, repo work on Telegram and Discord only inside the Mini App or the `ragon web` link; `ragon-rs/web/src/chat_repos.rs`, `ragon-rs/chat/src/repo_notice.rs`);
+  - Work threads on a repository chosen from the phone, with approvals: superseded by and built under specs/DREAMFERENCE_RAGON_CHAT_REPOS.md (every forge repository, a worktree per thread on `phone/<thread>`, ~~repo work on Telegram and Discord only inside the Mini App or the `ragon web` link~~ (2026-12-30, replaced by 0.1 / Views); `ragon-rs/web/src/chat_repos.rs`, `ragon-rs/chat/src/repo_notice.rs`);
   - other messengers: Signal shipped in `ragon-rs/signal/` ([RAGON_SIGNAL](./DREAMFERENCE_RAGON_SIGNAL.md)); Discord specified in [RAGON_DISCORD](./DREAMFERENCE_RAGON_DISCORD.md).
 
 ## 14. What was built (Phase 1, branch `chat/messengers`,; merged with §15)
@@ -355,7 +362,7 @@ All tests use stand-ins. None reaches Telegram, a homeserver, `ragon web` or Doc
 - **The loopback proxy is decided:** two user units with `systemd-socket-proxyd` (§5.2), not a forwarder inside the bridge, so the homeserver stays reachable from the phone whether or not the bridge runs.
 - **The image is pinned by digest:** tuwunel `v1.9.3@sha256:678b7f53…`, a multi-architecture index with arm64 and amd64.
 - **A message that cannot steer a running turn** is queued and starts the next turn, with a one-line notice ("Noted: this goes in as soon as the current answer is done").
-- **`requestUserInput` with several questions or a secret** is answered empty, and the chat says to answer it at a computer.
+- ~~**`requestUserInput` with several questions or a secret** is answered empty, and the chat says to answer it at a computer.~~ (2026-12-30, replaced by 0.1 / Views)
 - **`ragon chat status` does not list running turns,** which needs the bridge's own state. It names the messengers, the paired users and whether the unit runs.
 - **The `[chat]` settings of §10 are read** from the user-level config file's `[chat]` table.
 - **Telegram starts even when Telegram does not answer at boot.** The poller backs off and retries, and only a refused token (`Unauthorized`) is reported as needing `ragon chat telegram setup`.
@@ -427,17 +434,17 @@ The owner's Signal thread (specs/DREAMFERENCE_RAGON_SIGNAL.md §19) showed what 
 
 - **Telegram:** a photo (its largest size) or a document is downloaded with `getFile` (the Bot API's limit is 20 MB), its caption taken as the text. Voice and audio, video, video messages, animations, stickers, locations, contacts and polls are not taken, and the bridge says so in one line ("I can't take a voice message here, so it was dropped; …").
 - **Matrix:** `m.image` and `m.file` are downloaded from the homeserver's authenticated media endpoint (`/_matrix/client/v1/media/download`, then the older `/_matrix/media/v3/download`), with the Matrix 1.10 caption (`body` beside a `filename`) as the text; `m.audio`, `m.video`, `m.location` and anything else are named as dropped.
-- **The hub** (`attachments.rs`) uploads each file into the thread's Ask folder through the link (`AgentCommand::Upload`, `/api/upload?read=1` with the link's cookie, over HTTP beside the socket), then builds the turn as the Signal bridge does: an image as `localImage` when the served model takes images, its text as `[Screenshot text: …]`, a file named; with nothing usable, "I can't read this image; describe it or paste the text." and no turn. Queued inputs are merged into one turn (their texts joined, then their images).
+- **The hub** (`attachments.rs`) uploads each file into the thread's Ask folder through the link (`AgentCommand::Upload`, `/api/upload?read=1` with the link's cookie, over HTTP beside the socket), then builds the turn as the Signal bridge does: an image as `localImage` when the served model takes images, its text as `[Screenshot text: …]`, a file named; with nothing usable, "I can't read this image; describe it or paste the text." and no turn. ~~Queued inputs are merged into one turn (their texts joined, then their images).~~ (2026-12-30, replaced by 0.1 / Views)
 - **`ragon web`** reads an image's text with Tesseract (`ocr.rs`) and says whether the served model takes images (`vision`, from the catalog's `input_modalities`, which the launcher writes from the model server's `/model_info`). `ragon chat start` says how to install Tesseract when it is missing.
 
 ### 16.2 A new thread after a long silence (branch `chat/fresh-thread`)
 
-A message after `new_thread_after_hours` (default 4) without the conversation moving (the user's last message or the last answer, `last` per chat in `threads.json`) starts a new thread, with one line: "New thread (the last message was … ago); /use 2 to go back." Never while a turn runs or messages wait for one; `/use` counts as moving. The `[chat]` settings are read again every minute (`ragon_web_server::chat_settings`, shared with `ragon web`'s `/api/chat/settings`, which the Signal bridge asks).
+~~A message after `new_thread_after_hours` (default 4) without the conversation moving (the user's last message or the last answer, `last` per chat in `threads.json`) starts a new thread, with one line: "New thread (the last message was … ago); /use 2 to go back." Never while a turn runs or messages wait for one; `/use` counts as moving. The `[chat]` settings are read again every minute (`ragon_web_server::chat_settings`, shared with `ragon web`'s `/api/chat/settings`, which the Signal bridge asks).~~ (2026-12-30, replaced by 0.1 / Views)
 
 ### 16.3 An answer's bounds, the phone prompt, and the answer the phone gets (branch `chat/bounds`)
 
-- **Bounds and the final turn:** as the Signal bridge (specs/DREAMFERENCE_RAGON_SIGNAL.md §19.3), the hub watches each turn (`limits.rs`, from `item/started` and `item/completed`) every 250 ms: past a bound it steers "answer now", 30 s later it interrupts and starts a final turn without tools, and a final turn past 90 s ends with what it wrote and one line.
-- **The phone prompt:** threads start with `prompt: "chat"` (falling back to `ask` on a `ragon web` that refuses it), in a scratch folder named `ask/chat-<hex>`. Their config (`promptThreadConfig.chat` in `ragon-rs/web/policy.json`) sets `approval_policy = "never"`: an approval would hold a phone answer until the owner replies, and the sandbox already has the network unless `/airgapped on` (an escalated `curl` for the weather became a YES/NO on Signal). The prompt puts `ragon-search --read` first for anything dated and forbids `require_escalated` for the network.
+- ~~**Bounds and the final turn:** as the Signal bridge (specs/DREAMFERENCE_RAGON_SIGNAL.md §19.3), the hub watches each turn (`limits.rs`, from `item/started` and `item/completed`) every 250 ms: past a bound it steers "answer now", 30 s later it interrupts and starts a final turn without tools, and a final turn past 90 s ends with what it wrote and one line.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**The phone prompt:** threads start with `prompt: "chat"` (falling back to `ask` on a `ragon web` that refuses it), in a scratch folder named `ask/chat-<hex>`. Their config (`promptThreadConfig.chat` in `ragon-rs/web/policy.json`) sets `approval_policy = "never"`: an approval would hold a phone answer until the owner replies, and the sandbox already has the network unless `/airgapped on` (an escalated `curl` for the weather became a YES/NO on Signal). The prompt puts `ragon-search --read` first for anything dated and forbids `require_escalated` for the network.~~ (2026-12-30, replaced by 0.1 / Views)
 - **The answer:** the turn's final message, or its last; a short last word after a longer earlier message ("The answer above stands.") brings that message with it, because the phone shows only the answer (2 of 56 Ask turns ended so).
 
 ### 16.4 Quick follow-ups (branch `chat/merge-quick`)
@@ -475,23 +482,23 @@ Owner decision 2026-11-06: when the user talks to Ragon through Telegram, Signal
 
 1. **Every inbound message has a channel**, one of `terminal`, `web`, `desktop`, `telegram`, `signal`, `matrix`, `discord`. The set is closed; a new bridge adds a name here first.
 2. **The bridge, not the model, names the channel.** The agent never infers it from the text. A message cannot change its own channel.
-3. **The channel reaches the agent as one fixed line** (§17.2), put in the thread's context when the thread starts, so it is in every later turn without being repeated.
-4. **The channel is recorded with the session** (§17.3): the thread keeps it for resume and for the record.
+3. ~~**The channel reaches the agent as one fixed line** (§17.2), put in the thread's context when the thread starts, so it is in every later turn without being repeated.~~ (2026-12-30, replaced by 0.1 / Views)
+4. ~~**The channel is recorded with the session** (§17.3): the thread keeps it for resume and for the record.~~ (2026-12-30, replaced by 0.1 / Views)
 5. **Reply rules per channel are one table** (§17.4), shared by the prompt, the formatters and the tests. The prompt carries the short form; the bridge's formatter enforces the hard limits whatever the model wrote.
 6. **The channel line is a fact about delivery, not a grant.** It never widens what the agent may do; a stricter table row narrows the reply, not the policy (sandbox, approvals and `/airgapped` stay as they are).
 
 ### 17.2 The line the agent sees
 
-A fixed template, one line, filled from the table; the same words for every thread on that channel, so the prompt cache stays warm:
+~~A fixed template, one line, filled from the table; the same words for every thread on that channel, so the prompt cache stays warm:~~ (2026-12-30, replaced by 0.1 / Views)
 
-`This conversation is on <Channel>; <rules>.`
+~~`This conversation is on <Channel>; <rules>.`~~ (2026-12-30, replaced by 0.1 / Views)
 
-For example, Telegram: "This conversation is on Telegram; reply in short plain-text messages, no tables, no long code; the user cannot run commands from here." The line is carried by the system prompt's channel slot when the prompt is `chat`/`chat-work` (the named prompts in `docs/dev/prompt.md`), and by the first user line (`[channel: telegram]` followed by the message) for a thread whose prompt has no slot. `terminal`, `web` and `desktop` threads get a one-word line (no rules) or none; their text is unchanged. A thread resumed on another channel gets a new line at its next turn ("This conversation moved to Signal; …"), because the old rules no longer apply.
+~~For example, Telegram: "This conversation is on Telegram; reply in short plain-text messages, no tables, no long code; the user cannot run commands from here." The line is carried by the system prompt's channel slot when the prompt is `chat`/`chat-work` (the named prompts in `docs/dev/prompt.md`), and by the first user line (`[channel: telegram]` followed by the message) for a thread whose prompt has no slot. `terminal`, `web` and `desktop` threads get a one-word line (no rules) or none; their text is unchanged. A thread resumed on another channel gets a new line at its next turn ("This conversation moved to Signal; …"), because the old rules no longer apply.~~ (2026-12-30, replaced by 0.1 / Views)
 
 ### 17.3 Recorded with the session
 
-- **Bridge state.** `threads.json` (§3) and the Signal bridge's state keep `channel` beside each chat's thread ids; it is written when the thread is created and when it moves.
-- **Thread metadata.** `thread/start` takes `channel` (next to `prompt`); the app server stores it in the thread's metadata, so `thread/resume`, the rollout's session header, Night Shift reports and the web UI's thread list show where the conversation happens.
+- ~~**Bridge state.** `threads.json` (§3) and the Signal bridge's state keep `channel` beside each chat's thread ids; it is written when the thread is created and when it moves.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**Thread metadata.** `thread/start` takes `channel` (next to `prompt`); the app server stores it in the thread's metadata, so `thread/resume`, the rollout's session header, Night Shift reports and the web UI's thread list show where the conversation happens.~~ (2026-12-30, replaced by 0.1 / Views)
 - **Turns.** Each `turn/start` from a bridge carries the channel too, so a thread used from two places records which turn came from which.
 - **Not recorded:** the chat id, number or username. The record names the messenger, never the person's account on it.
 
@@ -524,10 +531,10 @@ A title containing `<`, `&` or `_` must come out as the same visible text on eve
 
 ### 17.5 What changes in code (the 1.0 backlog)
 
-1. **Bridges tag messages:** `ragon-rs/chat` (Telegram, Matrix, Discord) and `ragon-rs/signal` set `channel` on `thread/start` and `turn/start` (`hub.rs:774`, `bridge.rs:264`) and in their state files.
-2. **Launcher / app server:** a `--channel <name>` flag, or `DREAMFERENCE_RAGON_CHANNEL`, which the bridges set for a thread they open; validated against the closed set; stored in the thread's metadata and the rollout header. Terminal, web and desktop set theirs by default.
-3. **Prompt:** the channel line (§17.2) as a slot in `ragon-rs/prompts/chat.md` and `chat-work.md`, filled from one table in `ragon-rs/src/prompt.rs`; `docs/dev/prompt.md` names it.
-4. **Tests:** one per bridge (an inbound message opens a thread carrying its channel and the line reaches the prompt), one for the launcher (flag and env, an unknown name refused), and one comparing §17.4's limits with the bridges' constants.
+1. ~~**Bridges tag messages:** `ragon-rs/chat` (Telegram, Matrix, Discord) and `ragon-rs/signal` set `channel` on `thread/start` and `turn/start` (`hub.rs:774`, `bridge.rs:264`) and in their state files.~~ (2026-12-30, replaced by 0.1 / Views)
+2. ~~**Launcher / app server:** a `--channel <name>` flag, or `DREAMFERENCE_RAGON_CHANNEL`, which the bridges set for a thread they open; validated against the closed set; stored in the thread's metadata and the rollout header. Terminal, web and desktop set theirs by default.~~ (2026-12-30, replaced by 0.1 / Views)
+3. ~~**Prompt:** the channel line (§17.2) as a slot in `ragon-rs/prompts/chat.md` and `chat-work.md`, filled from one table in `ragon-rs/src/prompt.rs`; `docs/dev/prompt.md` names it.~~ (2026-12-30, replaced by 0.1 / Views)
+4. ~~**Tests:** one per bridge (an inbound message opens a thread carrying its channel and the line reaches the prompt), one for the launcher (flag and env, an unknown name refused), and one comparing §17.4's limits with the bridges' constants.~~ (2026-12-30, replaced by 0.1 / Views)
 5. **Citations as links:** each bridge's formatter converts `[n] title` + URL into the channel's form (the table under §17.4); one test per bridge for the conversion and one for escaping a title containing `<`, `&` or `_`.
 6. **Docs:** `docs/dev/messengers.md` one line; `AGENTS.md` no change.
 
@@ -595,3 +602,93 @@ One golden test per block per bridge (`ragon-rs/chat` for Telegram, Matrix and D
 9. **Buttons** for `choice` and the §17.9 actions on Telegram and Discord; reply numbers elsewhere.
 10. **Photos** (`sendPhoto`, `m.image`, a Discord attachment) for `image`, with the caption.
 11. **The 28 goldens** and the degrade tests of §17.10.
+
+## Views
+
+### Home and its views
+
+Every account has one permanent Ask session named **Home**, number **0**. Pairing a private chat links it to exactly one account. Every paired messenger starts on Home. There is no per-messenger opt-out. When accounts are off, each operating-system user owns a separate Home and list. Two bridges run by the same user share them. A second person on the node has a separate conversation.
+
+The account store in `ragon web` on the primary node owns the session list, the session each view shows, activity, unread counts, history, files, turn queue and approvals. Bridges hold no conversation state. Signal keeps only its keys. A second node reads through the primary and keeps no copy. Home alone is exempt from S22 placement. An ordinary primary move carries the account data and preserves the numbers. If the primary is busy or down, show one line offering a retry or `/new` for a temporary session on another node. Leave the question unanswered.
+
+Home is a regular Ask session. It uses the account's ordinary model, advisor, memory, web search, tools and approvals. The air gap governs tool access. Every Work session has its own branch and belongs to one repository and account. It appears in the shared list. On any view, `/repo` opens that same Work session. Code may be shown on every messenger. Telegram and Discord store code and any passwords typed there on their servers.
+
+The app and web pin Home first, mark it as the messenger conversation and mark each message with its source. Writing there starts an ordinary turn. Each keeps its usual startup behavior. The terminal starts as usual. On request, `ragon threads` lists Home as 0 and `ragon resume 0` opens it. Remote attachment follows S23. Only the account itself may drive or read Home. An administrator sees only its existence and size.
+
+### What gets delivered
+
+Send the answer, even a late one, only to the view that asked. Show typing indicators and the approval prompt there too. When someone writes from a returning view, show one short count line before the answer, for example “4 messages elsewhere since you were here.” Never summarize the intervening messages. On first pairing, send one welcome line with the count. Show past messages on request. Unpairing removes the view and leaves the sessions intact. Where supported, the unpair command may ask the messenger to delete its copies.
+
+Tag each incoming message with its view. Keep the session's opening text free of messenger names. Use phone style for phone input. Answer without asking clarifying questions. Use app style for app input. Each adapter formats, splits and renders within its own limits. Edits replace queued text until its turn starts. After that, ignore the edit and say so in one line. Messenger deletions leave node history intact. Reactions and read marks stay outside session history.
+
+Each thread has one queue with room for five waiting messages across views. Serve them in arrival order. Give a waiting view one line. Return each answer to its own asking view. Any view of the account can stop the running turn. Tell the asking view “stopped from <view>.” Ask approvals on the originating view. Accept the first answer from any of the account's views. Offer all the app's choices, including once and for this session. At ten minutes decline an unanswered request and say so where it was asked. Every messenger accepts secret questions.
+
+Files belong to the session. Deliver a generated file only where requested. Other views get its name and can request it by number. Voice notes and photos contribute their text and file to the same session. A messenger without voice support says so.
+
+Night Shift results, automation results and node alerts go once to every messenger of the account. Record each as a note in Home. It starts no turn and leaves every view on its chosen session. At air gap `on`, only Matrix and the app receive these notices. Deliver deferred notices with their original times when the gap goes off. Keep the existing per-messenger air-gap checks. At `on`, a messenger that leaves the machine gets no shared content, including the catch-up line. Matrix keeps working. If Home becomes air-gapped while selected on an off-machine messenger, say so in one line and wait on Home.
+
+### Commands on every messenger
+
+| Command | Result |
+|---|---|
+| `/home` | Switch this view to Home. After four hours without a message on this messenger, return it to Home with one line. Set `[chat] home_after_hours` to change this interval or to 0 to disable it. |
+| `/new`, `/use N` | Create and select a session, or select an existing one, on this messenger alone. Other views keep their selection. Prefix every answer outside Home with its session number. |
+| `/threads` | List the account's ten most recently used phone and app threads, including Ask threads from the web. Show their fixed short numbers and last-used views. Each number identifies the same session everywhere and is never reused. |
+| `/history N` | Show the last N messages of this session verbatim with view and time. Default 5, maximum 20. |
+| `/find` | Search the account's own sessions. The agent can also search this session's old turns through a tool. |
+| `/file N` | Retrieve the numbered session file on the requesting view. |
+| `/forget` | From any view of Home, ask the user to type `FORGET`. Erase Home's contents and its on-node history file. Keep the same empty Home. |
+| `/delete N` | Delete a session other than Home after typed confirmation. Retire its number forever. Return each affected messenger to Home with one line. |
+| `/approvals` | List and clear approvals. |
+| `/name` | Rename a session other than Home. Its initial name comes from its first message. Home's name is fixed. |
+| `/status` | Show this view's session number and name, the running turn and originating view, the queue length and air-gap level. |
+| `/stop`, `/night` | Stop the running turn from any view, or queue Night Shift work for the account. |
+| `/help` | List the commands in at most two short messages. |
+
+### Groups and messenger details
+
+A group owns a separate session. Reach it only from that group and the app. It stays out of personal lists and private `/use` selections. Signal uses Note to Self and keeps the 🐦 marker. Explain during setup that a disappearing timer clears the phone's copy while the node retains history. Matrix keeps one room per user. Discord uses direct messages only. KakaoTalk, WeChat and WeCom follow the law when they ship. A WeCom team bot is a group.
+
+Each Telegram topic binds to one shared session by fixed number. Creating a topic creates a session. Closing the topic leaves the session in the list. The main chat outside topics shows the shared default session.
+
+### Retention and upgrade
+
+Create Home with the account. Only confirmed removal of the account removes Home along with its data. Back up and restore Home and the list with their numbers. Only the account itself can export the full history with `ragon threads export 0`. Use one permanent Ask folder. Move files older than 90 days that no later turn used into its archive subfolder. Never delete them automatically. Use ordinary Ask compaction and notify the triggering view in one line. The full history stays scrollable in the app and searchable on the node.
+
+At the first 0.9.13 start, promote the most recently used thread to number 0. Move the other messengers to it. Keep older threads and assign fixed numbers in order of last use. Tell each messenger once in one line. Read the old `threads.json` and Signal state once. Keep them as `.pre-views` backups and cease writing the old tables. Read a saved `new_thread_after_hours` once as `home_after_hours` (#6267). Silence returns a view home. It never creates a session.
+
+Refuse a 0.9.12 bridge on a 0.9.13 node with one line asking for an update. On rollback the backups restore the old per-chat tables. Sessions created since the upgrade remain in the app's list.
+
+### Acceptance and release
+
+Every future messenger must pass the same contract before it ships. Fail an adapter crate that depends on the thread store or keeps its own conversation state. Drive every adapter through Home, `/new`, `/use`, `/home`, `/threads` and `/history`. Compare the resulting states.
+
+Prove Signal and Telegram with real test accounts and Matrix on the node. Use stand-ins for Discord, KakaoTalk and WeChat until live test accounts are available, then repeat live. In each proof ask on one view and continue on another, answer the first view's approval on the second, and use a file there that was sent on the first. Turn the air gap on with an off-machine view and local Matrix. Prove that a second person on the node cannot see the first person's conversation.
+
+Measure message latency before and after against the per-chat thread. The shared Home median may increase by at most 0.5 seconds. Count cached prompt tokens across a messenger switch and verify that the switch does not reread session history.
+
+Start with the spec, followed by the account store in `ragon web`, Signal and Telegram views, migration, remaining adapters, app and web pin, docs. Use a strong model for the store and migration. Use the cheapest model that passes for adapters and tests. Publish one user page, “One conversation on every messenger,” with the commands. Remove the thread sections from individual messenger pages. Add one line to the site's messenger section only after shipment.
+
+The final December 30 ruling makes Views required scope for 0.9.13. Retain the old-path switch during development. The earlier conditional release default was explicitly replaced. Decision 0.1 lives in this chat spec alone.
+
+### Open points
+
+- Session IDs are global across views (9). Each account has a private list, and every Home is number 0 (1, 27). The round does not say whether fixed nonzero display numbers must also be unique across accounts.
+- Migration selects the most recently used thread (19, 81). Home must be Ask (6), and groups must stay separate (17, 49). The round does not specify the selection when a Work or group thread was most recent.
+- Silence returns this messenger to Home (14, 54). A Telegram topic stays bound to one session (4, 69). The round does not specify what a message inside an idle topic selects. Likewise, the main chat shows Home (4), while a messenger may switch away with `/use` or `/new` (9, 13).
+- The conformance run covers every adapter (85). The release proof names live or stand-in coverage for six messengers (86). It leaves the WeCom release-proof environment unspecified.
+
+### Adapter audit before 0.9.13
+
+The current hub owns a per-chat thread map and silence clock. Signal has its own clock and thread selection. Telegram also selects topics before the hub sees an incoming message. The other five inbound paths below use the hub for thread selection. Transport credentials, platform addresses and formatting serve delivery. The authoritative conversation state moves to the account store.
+
+| Messenger | Current code and state to move |
+|---|---|
+| Shared hub (all except Signal) | `ragon-rs/chat/src/hub.rs` (`ensure_thread`, `ensure_group_thread`, `save_threads`, `fresh_after_silence`) and `ragon-rs/chat/src/store.rs` (`Threads::started`, `save_keeping_topics`) own per-chat selection, activity, recent lists and persistence. Move these decisions and records into the account store. |
+| Signal | `ragon-rs/signal/src/bridge.rs` (`on_message`, `fresh_after_silence`, `threads_text`) owns selection, recent threads, waiting turns and the silence decision. `state.rs` (`Conversation::load`, `save`) persists the selection, recent list, activity and notification cursors. `group_turns.rs` (`thread`) holds separate group threads. Move these conversation records and decisions. |
+| Telegram | `ragon-rs/chat/src/telegram.rs` (`open_topic`, `new_topic`, `resolve_topic`, `resolve_repo_topic`) creates or selects topics and remembers the last topic. Move the session and repository bindings. Retire the last-topic fallback. `hub.rs` (`fresh_after_silence`) currently exempts topics. |
+| Matrix | `ragon-rs/chat/src/matrix.rs` (`handle`, `group_events`, `reacted`) sends room input and approval replies to the hub. Move room-to-session selection, recent history and pending decisions from the hub. Keep Matrix reaction rendering with the adapter. |
+| Discord | `ragon-rs/chat/src/discord.rs` (`on_message`, `on_group_message`) routes input by channel. Move the hub's channel-keyed session, queue and approvals. The private Views surface is the DM. |
+| KakaoTalk | `ragon-rs/chat/src/kakao.rs` (`route`, `started`) tracks each chat's outbox and displayed approval choices. Move the pending answer and approval state along with the hub's session selection. Callback delivery remains platform-specific. |
+| WeChat | `ragon-rs/chat/src/wechat_ilink.rs` (`handle`, `read_approval_reply`) maps chat-local open approval codes to choices and passes input to the hub. Move pending decisions and the hub's private-session state. |
+| WeCom | `ragon-rs/chat/src/wecom.rs` (`handle`, `read_approval_reply`, `send_to_hub`) distinguishes group and private input and maps open approval codes. Move session bindings and pending decisions, keeping the group isolated. |

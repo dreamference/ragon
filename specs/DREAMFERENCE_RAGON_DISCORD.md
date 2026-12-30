@@ -1,5 +1,7 @@
 # Ragon on Discord: a third adapter for `ragon chat`
 
+For 0.9.13, shared sessions, commands, approvals and delivery follow [Views](./DREAMFERENCE_RAGON_CHAT.md#views) in the chat spec.
+
 **Status:** Proposed; decided by the owner, every proposal of §0.1 accepted; the Discord adapter (`ragon-rs/chat/src/discord.rs`, `discord_gateway.rs`) was built, before Phase 0, which still has to run on a throwaway application (§15 records what was built and where it differs) (the shared Phase 2 items of D9 — voice, Night Shift and files back — have since landed in `ragon-rs/chat/src/hub.rs`). The owner asked that day for a Discord integration "at least as private as our Telegram implementation". Discord's platform was read from its own pages (sources in §14); anything a primary source did not confirm is marked **unverified**, and what can only be learnt with a real Discord application is Phase 0 (§10), which the owner runs. No Discord application or account was created for this spec.
 
 **Spec owner:** the owner. **Depends on:** [RAGON_CHAT](./DREAMFERENCE_RAGON_CHAT.md) (the bridge, its hub and §16's fixes), [RAGON_TELEGRAM_MOONSHOT](./DREAMFERENCE_RAGON_TELEGRAM_MOONSHOT.md) (approvals with nonces, the partial kept, `blocks.rs`, the Mini App of §15), [RAGON_SIGNAL](./DREAMFERENCE_RAGON_SIGNAL.md) §19 (images, the gap rule, bounds, the phone prompt, quick follow-ups), [RAGON_ASK](./DREAMFERENCE_RAGON_ASK.md) (Ask threads, `ragon web`, the bridge policy), [RAGON_REMOTE_ACCESS](./DREAMFERENCE_RAGON_REMOTE_ACCESS.md) (the HTTPS front for the browser link), [RAGON_EGRESS](./DREAMFERENCE_RAGON_EGRESS.md).
@@ -177,10 +179,10 @@ Who can read what, with each bridge as built (Signal in linked mode, Matrix on t
 ### 3.5 The conversation, from the shared core
 
 Nothing here is new; it is the hub as it is (CHAT §3, §16; SIGNAL §19; MOONSHOT §14):
-- threads open with `prompt: "chat"` in `ask/chat-<hex>`, so the model gate gives them the phone surface's cap (4,096 tokens per response, `docs/dev/loop-guard.md`) and the loop detector;
-- the bounds of `limits.rs` (`answer_seconds` 180, `tool_calls` 25, `command_seconds` 60), "answer now", the interrupt 30 s later and the final turn without tools;
-- quick follow-ups steered into the running turn or merged into one question;
-- the gap rule (`new_thread_after_hours`, default 4);
+- ~~threads open with `prompt: "chat"` in `ask/chat-<hex>`, so the model gate gives them the phone surface's cap (4,096 tokens per response, `docs/dev/loop-guard.md`) and the loop detector;~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~the bounds of `limits.rs` (`answer_seconds` 180, `tool_calls` 25, `command_seconds` 60), "answer now", the interrupt 30 s later and the final turn without tools;~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~quick follow-ups steered into the running turn or merged into one question;~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~the gap rule (`new_thread_after_hours`, default 4);~~ (2026-12-30, replaced by 0.1 / Views)
 - `/threads` and `/use`, since a DM has no threads (§1.1); Signal works the same way;
 - the partial answer kept on `/stop`, the Stop button and a time-out, sent as a message ending "(stopped)" or "(cut off: …)";
 - approvals with random nonces (§3.6).
@@ -220,7 +222,7 @@ Exactly Telegram's (CHAT §3): at `/airgapped on` the adapter relays nothing and
 - write first, or in any channel but a paired user's DM (and §3.12's server, if built);
 - accept a command from a server or another person's DM (`contexts: [1]`);
 - ask for a privileged intent, presence, or the member list;
-- read a channel's history (it keeps what it needs in `threads.json`); `GET /channels/{id}/messages` is never called;
+- ~~read a channel's history (it keeps what it needs in `threads.json`); `GET /channels/{id}/messages` is never called;~~ (2026-12-30, replaced by 0.1 / Views)
 - put a button, link-login or Activity launcher from model text into a message;
 - launch an Activity.
 
@@ -312,7 +314,7 @@ As CHAT §6 says of Telegram's token: **these files are readable by any command 
 | `discord_identify_limit` | 100 | identifies in 24 hours before the adapter stops (§3.2) |
 | `discord_home_server` | unset | a server id the bot does not leave, shared with it only so the owner can message it (D3's fallback); messages in it are still ignored. Added in the build (§15) |
 
-The shared keys (`approval_timeout_s`, `answer_seconds`, `tool_calls`, `command_seconds`, `new_thread_after_hours`, `max_threads_listed`) apply unchanged.
+~~The shared keys (`approval_timeout_s`, `answer_seconds`, `tool_calls`, `command_seconds`, `new_thread_after_hours`, `max_threads_listed`) apply unchanged.~~ (2026-12-30, replaced by 0.1 / Views)
 
 ## 9. Coexisting with Telegram, Signal and Matrix
 
