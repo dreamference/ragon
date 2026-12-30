@@ -869,7 +869,7 @@ Each answer of the owner is one or more requirements, numbered RQ-<answer>.<n>. 
 | RQ-39.1 | Each node keeps 30 days of history: sessions, tokens per second, memory, temperature, disk, watts; older samples are dropped. | A7 |
 | RQ-39.2 | Small charts per node and for the fleet; the history never leaves the fleet. | A26, A7, A65 |
 | RQ-20.1 | Alerts for node down, disk nearly full, memory pressure, failed backup and failed update show on the dashboard. | A36, A26 |
-| RQ-20.2 | The admin picks which alerts also go to their paired phone and sets **phone quiet hours** in which none are sent. | A36, A37 |
+| RQ-20.2 | The admin picks which alert kinds also go to their paired phone and sets **phone quiet hours**. Eligible node-down, memory-down and disk-down alerts can still reach the phone during those hours ([FLEET_MONITORING](./DREAMFERENCE_FLEET_MONITORING.md) §8.2, §8.3, FQ7). Other component alerts follow §8.3 for release after quiet hours and morning-message grouping. The bridge poll respects the monitor's disposition and never advances its cursor past an item still held for delivery. Service-repair notices follow [NODE_HEALTH](./DREAMFERENCE_NODE_HEALTH.md) N5 (#5791). | A36, A37 |
 | RQ-62.1 | Per node watts and temperature now and over time, and an estimate of energy per day. | A7, A56 |
 | RQ-62.2 | **Background quiet hours** per node: indexing, Night Shift and benchmarks do not start inside them (not the phone quiet hours of RQ-20.2). | A56 |
 
@@ -1093,7 +1093,7 @@ Where two answers pull against each other, both texts are kept and nothing is de
 9. **Answer 13: what roll back covers.** Default: **the signed binary release only; the Python package and system parts of a full update stay a manual step, as §7.7 says** (RQ-13.2, row A38).
 10. **The release date.** The brief's target is 12-10; the owner's later ruling (11-29 12:47Z) keeps everything in 0.9.10 and moves the date, with 0.9.10 and 0.9.11 merged around 12-18. Default: **12-18 is the Admin date, and §16 plans for it** (§16.1).
 
-Two quiet hours are different settings: **phone quiet hours** (answer 20, no alerts to the phone) and **background quiet hours** (answer 62, no indexing, Night Shift or benchmarks). They have separate forms and separate names in every language.
+Two quiet hours are different settings: **phone quiet hours** (answer 20, phone delivery follows RQ-20.2) and **background quiet hours** (answer 62, no indexing, Night Shift or benchmarks). They have separate forms and separate names in every language.
 
 ## 15. Work rows
 
