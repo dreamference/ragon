@@ -566,7 +566,6 @@ fn apply_config_matches_python_duration_rules() {
 /// without write access) is named in the report; the attempt's own outcome stands.
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #5980"]
 fn reports_pending_cleanup_for_a_checkout_that_stays() {
     use std::os::unix::fs::PermissionsExt as _;
     let (repo, dir, fake) = setup("held", &["held", "nothing"]);

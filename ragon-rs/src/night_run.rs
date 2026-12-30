@@ -1340,6 +1340,10 @@ fn best_of_record(dir: &Path, task: &Value, n: u32, attempts: &[Attempt], choice
             if let Some(diff) = &a.diff {
                 entry["diff"] = json!(diff.to_string_lossy());
             }
+            // The chosen attempt that could not be committed keeps its checkout on purpose.
+            if a.worktree.exists() && choice.is_none_or(|c| c.chosen != a.k) {
+                entry["cleanup_pending"] = json!(a.worktree.to_string_lossy());
+            }
             if let Some(log) = &a.test_log {
                 entry["test_log"] = json!(log.to_string_lossy());
             }
@@ -1623,6 +1627,9 @@ fn best_of_lines(best: &Value) -> Vec<String> {
         }
         if let Some(hint) = entry["hint"].as_str() {
             parts.push(format!("hint: {hint}"));
+        }
+        if let Some(path) = entry["cleanup_pending"].as_str() {
+            parts.push(format!("its checkout `{path}` could not be removed (close what holds it, then delete the folder)"));
         }
         lines.push(format!("  - Attempt {}: {}", entry["attempt"], parts.join(", ")));
     }
