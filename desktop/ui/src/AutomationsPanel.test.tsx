@@ -99,6 +99,19 @@ describe("the automations", () => {
     expect(box.textContent).toContain("Task daily");
   });
 
+  it.fails("withholds the UTC preview when the scheduler zone is unknown (bug #6387)", async () => {
+    const peer = sampleAutomation({ id: "peer", owner: "node-b", foreign: true });
+    await show({ openCreate: true }, [], [peer]);
+    const preview = () => box.querySelector(".automation-rrule-preview")?.textContent;
+    expect(preview()).toContain("The scheduler’s time zone is unavailable.");
+    expect(preview()).not.toContain("runs (UTC)");
+    await click("Cancel");
+    await click("Edit");
+    expect(preview()).toContain("The scheduler’s time zone is unavailable.");
+    expect(preview()).not.toContain("runs (UTC)");
+    expect(buttons("Save automation")[0]?.hasAttribute("disabled")).toBe(false);
+  });
+
   it("opens on the form for ragon://automations, and closes it", async () => {
     await show({ openCreate: true });
     expect(box.querySelector('[aria-label="New automation"]')).not.toBeNull();
