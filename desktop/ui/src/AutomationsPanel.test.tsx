@@ -118,7 +118,7 @@ describe("the automations", () => {
 });
 
 describe("the runs", () => {
-  it.fails("refreshes the completed Run now result while Scheduled stays open (bug #6395)", async () => {
+  it("refreshes the completed Run now result while Scheduled stays open (bug #6395)", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     try {
       await show({}, []);

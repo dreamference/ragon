@@ -214,6 +214,7 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
   const [machine, setMachine] = useState<string | null>(null);
   const [automations, setAutomations] = useState<AutomationView[]>([]);
   const [runs, setRuns] = useState<AutomationRun[]>([]);
+  const [pendingRuns, setPendingRuns] = useState<string[]>([]);
   /** Why nothing on this computer runs its automations (`not_run_here`). */
   const [notRun, setNotRun] = useState<string | null>(null);
   /** The computers whose automations are missing from the list. */
@@ -238,6 +239,28 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
     setRefused(failed ? said(failed.reason) : null);
   }, []);
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (!pendingRuns.length) return;
+    let closed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      const answer = await bridge.automations.runs().catch(() => null);
+      if (closed) return;
+      const matching = new Map(answer?.runs.filter((run) => pendingRuns.includes(run.run_id))
+        .map((run) => [run.run_id, run]));
+      if (matching.size) {
+        setRuns((all) => [...matching.values(), ...all.filter((run) => !matching.has(run.run_id))]);
+      }
+      const finished = [...matching.values()].filter((run) => run.state !== "starting" && run.state !== "running");
+      if (finished.length) {
+        setPendingRuns((all) => all.filter((id) => !finished.some((run) => run.run_id === id)));
+      } else {
+        timer = setTimeout(refresh, 5_000);
+      }
+    };
+    timer = setTimeout(refresh, 5_000);
+    return () => { closed = true; clearTimeout(timer); };
+  }, [pendingRuns]);
   useEffect(() => { onRuns?.(runs); }, [runs, onRuns]);
   useEffect(() => { if (props.openCreate) setForm({ editing: null }); }, [props.openCreate]);
 
@@ -278,7 +301,10 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
       <AutomationsList
         automations={automations} notRun={notRun !== null}
         onEdit={(editing) => setForm({ editing })}
-        onRunNow={(item) => change(bridge.automations.runNow(item.id, at(item)).then(() => `${nameOf(item)} starts now.`))}
+        onRunNow={(item) => change(bridge.automations.runNow(item.id, at(item)).then(({ accepted, run_id }) => {
+          if (accepted && run_id) setPendingRuns((all) => [...all, run_id]);
+          return `${nameOf(item)} starts now.`;
+        }))}
         onToggleStatus={(item) => {
           const status = item.file?.status === "ACTIVE" ? "PAUSED" : "ACTIVE";
           change(bridge.automations.patch(item.id, { status }, at(item)).then(() => `${nameOf(item)} is ${status === "ACTIVE" ? "active" : "paused"}.`));
