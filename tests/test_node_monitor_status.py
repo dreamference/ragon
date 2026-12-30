@@ -65,7 +65,6 @@ def test_linux_supports_descriptor_traversal():
     assert status_module.SUPPORTS_DIR_FD
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5983: unsupported peers look like missing reports")
 @pytest.mark.parametrize("with_additions", [False, True])
 def test_monitor_status_fails_closed_without_descriptor_traversal(
     monkeypatch, capsys, with_additions
