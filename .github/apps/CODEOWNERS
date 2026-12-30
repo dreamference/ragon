@@ -2063,3 +2063,5 @@
 /tests/test_windows_crt.py @dreamference/release
 
 /tests/fixtures/windows-crt-imports.pe @dreamference/release
+
+/ragon-web-rs/.cargo/config.toml @dreamference/web
