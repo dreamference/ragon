@@ -183,7 +183,7 @@ A recipe can pin its own image in `launch_overrides["docker_image"]`, and name i
 
 | Model | Image | Built from |
 | --- | --- | --- |
-| `qwen3.8-27b-nvfp4-dflash2` (SGLang, default; also `qwen3.8-27b-minima-nvfp4-dflash2`) | `lmsysorg/sglang@sha256:b1259f3ea327…` (v0.5.21, pinned by digest) | Pulled from the registry, not built |
+| `qwen3.8-27b-nvfp4-dflash2` (SGLang fallback; also `qwen3.8-27b-minima-nvfp4-dflash2`) | `lmsysorg/sglang@sha256:b1259f3ea327…` (v0.5.21, pinned by digest) | Pulled from the registry, not built |
 | `qwen3.8-27b-nvfp4-dflash2` (`ragon-serve`, the default since 0.9.0, via `launch_overrides`) | `ghcr.io/dreamference/ragon-serve@sha256:7bff4e37e731…` (pinned by digest) | Built by `scripts/build_ragon_serve_image.sh` (`docker/ragon-serve/Dockerfile`) and pulled from GHCR |
 | `qwen3.8-flash-next-nvfp4-mtp` (vLLM trial candidate) | `vllm/vllm-openai@sha256:1ff6716fe240…` (nightly, pinned by digest) | Pulled from the registry, not built |
 

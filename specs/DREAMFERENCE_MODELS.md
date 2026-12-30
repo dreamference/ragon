@@ -39,7 +39,7 @@ Aliases, HF repos and launch recipes are defined in `ModelMatrixRegistry.MATRIX`
 - `local-inference-lab/Qwen3.8-Flash-Next-NVFP4`: the Flash-Next trial, pinned to revision `c7905098…`;
 - `dllm-collection/Qwen2.5-Coder-0.5B-Instruct-diffusion-bd3lm-v0.1`: the diffusion model.
 
-**The recipe (`qwen3.8-27b-nvfp4-dflash2`)** runs on SGLang from `lmsysorg/sglang` pinned by digest (v0.5.21, after `docs/dev/sglang-probe.md`), with `QWEN38_RAGON_RECIPE` (`engine: ragon`, `ghcr.io/dreamference/ragon-serve@sha256:7bff4e37…`) in `engine_recipes["ragon"]`:
+**The SGLang fallback recipe (`qwen3.8-27b-nvfp4-dflash2`)** lives in `engine_recipes["sglang"]` and uses `lmsysorg/sglang` pinned by digest (v0.5.21, after `docs/dev/sglang-probe.md`). The default launch uses `QWEN38_RAGON_RECIPE` (`engine: ragon`) in `launch_overrides`. The SGLang recipe sets:
 - context 262,144 tokens (`max_model_len`); `gpu_memory_utilization` 0.50; `container_headroom_gb` 24;
 - tool calls `qwen3_coder`, reasoning parser `qwen3`;
 - DFlash2 drafter (`method: DFLASH`, `quantization: modelopt_fp4`) with 12 speculative tokens (lowered from 16 after 12 did better on the replay set);
@@ -59,7 +59,7 @@ See `DREAMFERENCE_INFERENCE.md` and `DREAMFERENCE_CODEBASE.md` §5 for the full 
 
 Decode speed on GB10 is bounded by memory bandwidth, not compute. That favours speculative decoding, which turns one bandwidth-bound step into several accepted tokens, and small weights.
 
-**`qwen3.8-27b-nvfp4-dflash2`**, the main model, is Qwen3.8-27B in NVFP4 with the DFlash2 drafter. DFlash2 runs only in SGLang (vLLM supports it only through an unmerged pull request), which is why this entry names its engine. Its first boot compiles with torch.compile and takes minutes. It has a 262K context and about 20 GB of weights. `DREAMFERENCE_INFERENCE.md` records the four traps its recipe handles.
+**`qwen3.8-27b-nvfp4-dflash2`**, the main model, is Qwen3.8-27B in NVFP4 with the DFlash2 drafter. The default engine is ragon-serve. The SGLang fallback compiles with torch.compile on first boot and takes minutes. It has a 262K context and about 20 GB of weights. `DREAMFERENCE_INFERENCE.md` records the four traps its recipe handles.
 
 **History.** From the default was `qwen3.5-122b-a10b-hybrid-dflash`: Intel's AutoRound INT4 checkpoint of Qwen 3.5 122B-A10B with the z-lab DFlash drafter (12 speculative tokens) and the dense-bandwidth stack from `github.com/Entrpi/qwen3.5-122B-A10B-on-spark` in a pinned image, served by vLLM at 32K context and `gpu_memory_utilization` 0.7. Two upstream defaults were deliberately not used there and the lessons still hold for any vLLM recipe: 0.82 memory utilisation (it assumes a headless machine; this one froze at 0.80) and `fastsafetensors` loading (without GPUDirect Storage it is a double-residency load peak).
 

@@ -90,7 +90,7 @@ What the guide says matters for an inference engine:
 
 ### 1.3 What the default model needs
 
-The default model, `qwen3.8-27b-nvfp4-dflash2`, is served by SGLang with `--mem-fraction-static 0.50` plus a 24 GB container headroom (`hardware/model_matrix_registry.py`). On the GB10 that is about 60 GiB plus headroom, and leaves about 38.7 GB of host memory free while serving. Its weights are about 20 GB. On a 128 GB RTX Spark, a GPU budget of 102–112 GB holds it with the same context. A 64 GB machine would hold the weights and a shorter context. A 32 GB machine is a client (§6).
+The default model, `qwen3.8-27b-nvfp4-dflash2`, uses ragon-serve by default. The sizing below uses the SGLang fallback with `--mem-fraction-static 0.50` plus a 24 GB container headroom (`hardware/model_matrix_registry.py`). On the GB10 that is about 60 GiB plus headroom, and leaves about 38.7 GB of host memory free while serving. Its weights are about 20 GB. On a 128 GB RTX Spark, a GPU budget of 102–112 GB holds it with the same context. A 64 GB machine would hold the weights and a shorter context. A 32 GB machine is a client (§6).
 
 ---
 

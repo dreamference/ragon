@@ -66,7 +66,7 @@ Ragon 0.9.13 removed the Cline, Continue and OpenHands runners (tracker #5069), 
 2. the model's `get_model_launch_overrides(model, engine)["tool_call_parser"]` (from the selected engine's recipe under `engine_recipes[engine]` when given, else `launch_overrides`);
 3. a guess from the name: `mistral` → `mistral`, otherwise `hermes`.
 
-The parser is not a per-family constant. Qwen 2.5 emits Hermes-style `<tool_call>` blocks, while Qwen 3.5/3.6 emit XML. The default model `qwen3.8-27b-nvfp4-dflash2` (served by SGLang by default, or `ragon-serve` with `--engine ragon`; the matrix also holds two trial candidates, `qwen3.8-27b-minima-nvfp4-dflash2` and `qwen3.8-flash-next-nvfp4-mtp`) resolves to `qwen3_coder` with reasoning parser `qwen3`; the removed 122B and 35B vLLM recipes used `qwen3_xml`, and a Qwen 2.5 Coder name outside the matrix resolves to `hermes`.
+The parser is not a per-family constant. Qwen 2.5 emits Hermes-style `<tool_call>` blocks, while Qwen 3.5/3.6 emit XML. The default model `qwen3.8-27b-nvfp4-dflash2` (served by `ragon-serve` by default, with SGLang available through `--engine sglang`; the matrix also holds two trial candidates, `qwen3.8-27b-minima-nvfp4-dflash2` and `qwen3.8-flash-next-nvfp4-mtp`) resolves to `qwen3_coder` with reasoning parser `qwen3`; the removed 122B and 35B vLLM recipes used `qwen3_xml`, and a Qwen 2.5 Coder name outside the matrix resolves to `hermes`.
 
 
 ## 5. Failure Modes

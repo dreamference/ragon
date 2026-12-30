@@ -123,7 +123,7 @@ All read. The DGX Spark documentation pages carry a last-updated date; none is r
 | Other tools present | `rsync` 3.2.7, `rrsync`, `zstd`, `python3-venv`, `fwupd`. Not present: `sshpass`, `pigz`, `ansible` |
 | NVIDIA's telemetry | `nvidia-dgx-telemetry` (7.3) is active and enabled. Its journal lines mention an "OOBE event" being sent |
 | Network | This machine is on **Wi-Fi** (`wlP9s9`). The 10GbE port (`enP7s7`, Realtek 8127) has no carrier. **No ConnectX device appears on `lspci`.** `dgx-spark-mlnx-hotplug` is installed and its udev rule handles hot-plug, so the QSFP NIC is probably absent until a cable is in; that is unverified |
-| Sizes a new node needs (default model) | SGLang image (digest-pinned) **49.4 GB** on disk (14.8 GB to download). RadixArk Qwen3.8-27B-NVFP4 **21 GB**. DFlash2 drafter 1.5 GB. Diffusion model 1.2 GB. nomic embedding model 0.6 GB. About **74 GB**, plus the `ragon-admin` virtualenv (5.8 GB, mostly PyTorch; SETUP §3.2). The fallback's locally built DFlash images are **40.7 GB each** and cannot be pulled from anywhere; its weights are 72 GB |
+| Sizes for the default model with its SGLang fallback | SGLang image (digest-pinned) **49.4 GB** on disk (14.8 GB to download). RadixArk Qwen3.8-27B-NVFP4 **21 GB**. DFlash2 drafter 1.5 GB. Diffusion model 1.2 GB. nomic embedding model 0.6 GB. About **74 GB**, plus the `ragon-admin` virtualenv (5.8 GB, mostly PyTorch; SETUP §3.2). The fallback's locally built DFlash images are **40.7 GB each** and cannot be pulled from anywhere; its weights are 72 GB |
 | Disk | `/` is 916 GB, 292 GB free |
 | `sudo` | Asks for a password (`sudo -n true` fails). `/etc/sudoers.d/` holds only its README |
 

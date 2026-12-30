@@ -410,7 +410,7 @@ __all__ = ["DreamferenceConfig", "ConfigPathResolver", ...]
 
 ### 5.1. `qwen3.8-27b-nvfp4-dflash2` (SGLang)
 
-The output of `VLLMServerManager.build_launch_command("qwen3.8-27b-nvfp4-dflash2")` on this machine, with default config (updated for the current recipe in `hardware/model_matrix_registry.py`; `ragon-serve` is opt-in beside it via `server start --engine ragon` and `RagonServeLaunchBuilder`):
+The launch command below is for the SGLang recipe selected by `server start --engine sglang`. The default engine is `ragon-serve`, whose command is built by `RagonServeLaunchBuilder` (INFERENCE §5).
 
 | Parameter / Flag | Value | Source |
 | :--- | :--- | :--- |
