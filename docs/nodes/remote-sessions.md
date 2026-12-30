@@ -47,7 +47,7 @@ An **administrator** may *watch* another account's linked host, read-only, to he
 ragon --remote <primary address> --watch <host id>
 ```
 
-A watch is read-only: the administrator sees the account's threads and progress but cannot change anything. Each watch writes an audit line on the primary.
+The administrator can see the account's threads and progress in a read-only watch. In 0.9.13 that includes Coordinator, the account's home session. Each watch writes an audit line on the primary.
 
 ### What the `remote_sessions` switch covers
 

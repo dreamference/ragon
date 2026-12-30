@@ -1,6 +1,6 @@
 # Phone messengers: `ragon signal`, `ragon chat`, `ragon-admin matrix`
 
-For 0.9.13, the account store in `ragon web` owns Coordinatr (the home session) as session 0 and manages thread selection, queues and approvals. Every paired private messenger opens the same Coordinatr. The store routes each answer to the view that asked. See the [Views design and command table](../../specs/DREAMFERENCE_RAGON_CHAT.md#views).
+For 0.9.13, the account store in `ragon web` owns Coordinator (the home session) as session 0 and manages thread selection, queues and approvals. Every paired private messenger opens the same Coordinator. The store routes each answer to the view that asked. Administrators can watch Coordinator under the same read-only rules as other sessions. See the [Views design and command table](../../specs/DREAMFERENCE_RAGON_CHAT.md#views).
 
 Specs: `specs/DREAMFERENCE_RAGON_SIGNAL.md` (§16–§17) and `specs/DREAMFERENCE_RAGON_CHAT.md` (§14–§15) record what was built and verified. The user page is `docs/messengers.md`.
 
