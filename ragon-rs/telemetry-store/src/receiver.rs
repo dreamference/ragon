@@ -530,3 +530,55 @@ mod tests {
         assert!(intake.lost().here.is_empty());
     }
 }
+
+#[cfg(all(test, windows))]
+#[tokio::test]
+async fn stop_drains_writes_before_the_pipe_completion_is_dispatched() {
+    use ragon_log::telemetry::{Limits, pipe_name};
+    use std::task::{Context, Waker};
+
+    let home = tempfile::tempdir().unwrap();
+    let config = Config {
+        dir: home.path().to_owned(),
+        limits: Limits::default(),
+        engine_peer_root: false,
+    };
+    let mut endpoint = Endpoint::bind(&config, "app").unwrap();
+    let mut peer = OpenOptions::new()
+        .write(true)
+        .open(pipe_name(home.path(), "app"))
+        .unwrap();
+    let conn = endpoint.accept().await.unwrap().unwrap();
+    let operation = Operation::registered("app", "desktop.send").unwrap();
+    let payload = encode(&Message::Record(Record::event(
+        operation,
+        Severity::Info,
+        1,
+    )));
+    let length = u32::try_from(payload.len()).unwrap().to_be_bytes();
+    let frame = [&length[..], payload.as_bytes()].concat();
+    let records = 8;
+    peer.write_all(&frame.repeat(records)).unwrap();
+
+    let (_stop, stopping) = watch::channel(true);
+    let intake = Arc::new(Intake {
+        queue: Queue::new(WAITING_MAX_BYTES, WAITING_MAX_RECORDS),
+        lost: Mutex::default(),
+        stopping,
+    });
+    let mut drain = Box::pin(intake.clone().read("app", conn));
+    // The writes have returned, but this thread has not dispatched their completion.
+    // Poll through the receiver's initial yield before letting the I/O driver run.
+    let mut cx = Context::from_waker(Waker::noop());
+    if drain.as_mut().poll(&mut cx).is_pending() && drain.as_mut().poll(&mut cx).is_pending() {
+        tokio::time::timeout(Duration::from_secs(2), drain)
+            .await
+            .unwrap();
+    }
+    intake.queue.close();
+    let mut taken = 0;
+    while let Some(batch) = intake.queue.next_batch().await {
+        taken += batch.records.len();
+    }
+    assert_eq!(taken, records);
+}
