@@ -221,12 +221,16 @@ pub fn is_launcher_subcommand(word: &str) -> bool {
 }
 
 /// Words of [`LAUNCHER_SUBCOMMANDS`] that Ragon runs on itself and a person never types.
-const INTERNAL_SUBCOMMANDS: &[&str] = &["content-debug", "ide-bridge", "relay-forward", "admin-exec"];
+const INTERNAL_SUBCOMMANDS: &[&str] = &["ide-bridge", "relay-forward", "admin-exec", "ledger", "notice", "guard"];
+
+fn is_public_launcher_subcommand(word: &str) -> bool {
+    is_launcher_subcommand(word) && !INTERNAL_SUBCOMMANDS.contains(&word)
+}
 
 /// The branded command tree for help and completion, including public launcher commands.
 pub fn with_own_commands(mut command: Command) -> Command {
     for &word in LAUNCHER_SUBCOMMANDS {
-        if is_launcher_subcommand(word) && !INTERNAL_SUBCOMMANDS.contains(&word) && command.find_subcommand(word).is_none() {
+        if is_public_launcher_subcommand(word) && command.find_subcommand(word).is_none() {
             command = command.subcommand(Command::new(word));
         }
     }
@@ -562,7 +566,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // A bare `--remote` goes to the primary (remote_default.rs; REMOTE_SESSIONS §3.4, A5, D12). It
     // holds a placeholder from here, so the word after it is not read as its value; the address,
     // the CA and the token are set after the account start below.
-    let (args, bare_remote, reconnect) = if std::env::var_os(UPSTREAM_TESTS_ENV).is_none() {
+    let (mut args, bare_remote, reconnect) = if std::env::var_os(UPSTREAM_TESTS_ENV).is_none() {
         let switch = remote_default::switch();
         let token_set = std::env::var_os(remote_default::TOKEN_ENV).is_some();
         let reconnect = if switch { remote_default::reconnect_address(command, &user_args, token_set) } else { None };
@@ -571,6 +575,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     } else {
         (args, None, None)
     };
+    // The launcher dispatches these commands before Clap, so their handlers own the help too.
+    if let [_, help, word] = args.as_mut_slice()
+        && help.as_os_str() == "help"
+        && word.to_str().is_some_and(is_public_launcher_subcommand)
+    {
+        std::mem::swap(help, word);
+        *word = OsString::from("--help");
+    }
     let user_args: Vec<String> = args
         .iter()
         .skip(1)
@@ -653,7 +665,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     }
     let doctor_text = subcommand.is_some_and(|index| {
         user_args[index] == "doctor"
-            && !user_args[index + 1..].iter().any(|arg| {
+            && !user_args.iter().any(|arg| {
                 matches!(arg.as_str(), "--json" | "--help" | "-h" | "--version" | "-V")
             })
     });
