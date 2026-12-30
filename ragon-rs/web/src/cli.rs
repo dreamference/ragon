@@ -324,7 +324,16 @@ pub fn lan_names() -> Vec<String> {
         }
     }
     #[cfg(windows)]
-    names.extend(windows_lan_address());
+    names.extend(windows_lan_ipv4_names(
+        if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|interface| interface.is_oper_up())
+            .filter_map(|interface| match interface.ip() {
+                std::net::IpAddr::V4(ip) => Some(ip),
+                std::net::IpAddr::V6(_) => None,
+            }),
+    ));
     // The label the node advertises and its certificate covers, not the raw NetBIOS name.
     #[cfg(windows)]
     {
@@ -438,16 +447,13 @@ fn macos_host_candidates() -> Vec<String> {
     candidates
 }
 
-/// The address Windows routes LAN traffic from: a UDP socket "connected" to the mDNS group, which
-/// sends nothing, names the interface a device on the LAN reaches.
-#[cfg(windows)]
-fn windows_lan_address() -> Option<String> {
-    let socket = std::net::UdpSocket::bind(("0.0.0.0", 0)).ok()?;
-    socket.connect((std::net::Ipv4Addr::new(224, 0, 0, 251), 5353)).ok()?;
-    match socket.local_addr().ok()?.ip() {
-        std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip.to_string()),
-        _ => None,
-    }
+/// Every usable IPv4 address on the Windows machine, regardless of the multicast route.
+#[cfg(any(windows, test))]
+fn windows_lan_ipv4_names(interfaces: impl IntoIterator<Item = std::net::Ipv4Addr>) -> impl Iterator<Item = String> {
+    interfaces
+        .into_iter()
+        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+        .map(|ip| ip.to_string())
 }
 
 fn server_file(state: &Path) -> PathBuf {
@@ -2147,6 +2153,16 @@ fn ago(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_lan_names_include_each_interface_when_multicast_uses_loopback() {
+        use std::net::Ipv4Addr;
+        let wired = Ipv4Addr::new(192, 0, 2, 4);
+        let wireless = Ipv4Addr::new(198, 51, 100, 8);
+        let interfaces = [Ipv4Addr::LOCALHOST, wired, wireless, Ipv4Addr::UNSPECIFIED];
+        let names: Vec<_> = windows_lan_ipv4_names(interfaces).collect();
+        assert_eq!(names, [wired.to_string(), wireless.to_string()]);
+    }
 
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ragon-web-cli-{tag}-{}", std::process::id()));

@@ -196,6 +196,14 @@ fn read_json_file(path: &Path) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
+/// A state object that will be written back. An absent file can start empty.
+fn state_object_to_change(path: &Path) -> Option<serde_json::Map<String, Value>> {
+    match ragon_airgapped::read_file(path) {
+        None => Some(serde_json::Map::new()),
+        Some(text) => serde_json::from_str(&text.ok()?).ok(),
+    }
+}
+
 pub(super) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -1930,9 +1938,9 @@ fn action_alerts_set(home: &Path, inputs: &Value) -> Value {
         return refused("quietFrom and quietTo must be provided together.", "inputs");
     }
     let path = state_dir(home).join("admin-alerts.json");
-    let mut stored = read_json_file(&path)
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    let Some(mut stored) = state_object_to_change(&path) else {
+        return refused("Could not read alert settings.", "config_unwritable");
+    };
     for (field, kind) in ALERT_KINDS {
         if let Some(val) = inputs.get(*field).and_then(Value::as_str) {
             stored.insert((*kind).to_string(), json!(val));
@@ -3877,6 +3885,34 @@ mod tests {
             assert_not_stopped(dir.path(), &job_cancel_op(dir.path(), &request), &format!("{text:?}"));
         }
         assert!(process.alive());
+    }
+
+    #[test]
+    fn admin_setters_refuse_invalid_state_without_changing_its_bytes() {
+        let home = tempfile::tempdir().unwrap();
+        let node = "11111111-1111-4111-8111-111111111111";
+        std::fs::create_dir_all(config_dir(home.path())).unwrap();
+        std::fs::write(config_dir(home.path()).join("node-id"), node).unwrap();
+        let state = state_dir(home.path());
+        std::fs::create_dir_all(&state).unwrap();
+        let mut outcomes = Vec::new();
+        for (action, file, inputs) in [
+            ("fleet.tag.set", "fleet-tags.json", json!({ "node": node, "tag": "batch" })),
+            ("alerts.set", "admin-alerts.json", json!({ "quietFrom": "22:00", "quietTo": "07:00" })),
+        ] {
+            let path = state.join(file);
+            let reply = dispatch_native_action(home.path(), action, &inputs);
+            assert_eq!(reply["ok"], true, "{action} must accept a missing file: {reply}");
+            for original in [b"{broken".as_slice(), b"\xff", b"[]"] {
+                std::fs::write(&path, original).unwrap();
+                let reply = dispatch_native_action(home.path(), action, &inputs);
+                let preserved = std::fs::read(&path).unwrap() == original;
+                if reply["ok"] != false || !preserved {
+                    outcomes.push((action, original, reply["ok"].clone(), preserved));
+                }
+            }
+        }
+        assert!(outcomes.is_empty(), "expected each setter to refuse and preserve bytes: {outcomes:?}");
     }
 
     #[test]
