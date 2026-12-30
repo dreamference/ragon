@@ -329,6 +329,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn incomplete_first_copy_preserves_source_row() -> Result<()> {
+        // Run the real repair in a child to count its user-facing notices over two starts.
+        const FIXTURE: &str = "RAGON_TEST_FIRST_COPY";
+        if let Some(root) = std::env::var_os(FIXTURE) {
+            let root = PathBuf::from(root);
+            let old = root.join("old");
+            let stage = root.join("stage");
+            let published = root.join("new");
+            repair(&old, &stage, &published);
+            fs::rename(stage, &published)?;
+            repair(&old, &published, &published);
+            return Ok(());
+        }
+        let mut failures = Vec::new();
+        for growing in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let old = temp.path().join("old");
+            let stage = temp.path().join("stage");
+            let id = ThreadId::new().to_string();
+            let relative = PathBuf::from("sessions").join(format!("rollout-{id}.jsonl"));
+            let source = old.join(&relative);
+            let local = stage.join(&relative);
+            fs::create_dir_all(source.parent().unwrap())?;
+            fs::create_dir_all(local.parent().unwrap())?;
+            let header = format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\"}}}}\n");
+            let turn = b"{\"type\":\"event_msg\"}\n";
+            fs::write(&source, &header)?;
+            if growing {
+                fs::copy(&source, &local)?;
+                OpenOptions::new().append(true).open(&source)?.write_all(turn)?;
+            } else {
+                OpenOptions::new().append(true).open(&source)?.write_all(turn)?;
+                let mut dest = File::create(&local)?;
+                io::copy(&mut File::open(&source)?.take(header.len() as u64 + 4), &mut dest)?;
+            }
+            let original = fs::read(&source)?;
+            let partial = fs::read(&local)?;
+            let db = Connection::open(stage.join("state_5.sqlite"))?;
+            db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY, title TEXT, rollout_path TEXT)")?;
+            db.execute("INSERT INTO threads VALUES(?1,'partial copy',?2)", params![id, source.to_str()])?;
+            drop(db);
+            fs::write(stage.join(super::super::MIGRATION_MARKER), format!("from {}\nstate_5.sqlite\n", old.display()))?;
+            let output = std::process::Command::new(std::env::current_exe()?)
+                .args(["incomplete_first_copy_preserves_source_row", "--nocapture"])
+                .env(FIXTURE, temp.path()).output()?;
+            assert!(output.status.success());
+            let notice = String::from_utf8(output.stderr)?;
+            let published = temp.path().join("new");
+            let db = Connection::open(published.join("state_5.sqlite"))?;
+            let row: String = db.query_row("SELECT rollout_path FROM threads", [], |r| r.get(0))?;
+            if Path::new(&row) != source || notice.matches(&id).count() != 1
+                || !notice.contains("partial copy") || !notice.contains(old.to_str().unwrap())
+                || fs::read(&source)? != original || fs::read(published.join(&relative))? != partial {
+                failures.push((growing, row, notice));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+        Ok(())
+    }
+
+    #[test]
     fn archived_compressed_rollout_survives_a_failed_database_commit() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let old = temp.path().join("old");
