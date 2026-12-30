@@ -1197,7 +1197,7 @@ async fn a_queued_turn_tells_its_place_once() {
     });
     rig.inbound.send(text(CHAT, "a queued question")).unwrap();
     settle().await;
-    rig.inbound.send(text("kakao:alice", "another one")).unwrap();
+    rig.inbound.send(text("kakao:fixture-sender", "another one")).unwrap();
     settle().await;
     for (thread, turn, place) in [("th1", "tu1", 4), ("th1", "tu1", 2), ("th1", "old", 9), ("th2", "tu1", 5)] {
         rig.events.send(placed(thread, turn, Some(place))).unwrap();
