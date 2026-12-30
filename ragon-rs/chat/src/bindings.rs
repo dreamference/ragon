@@ -61,17 +61,18 @@ fn path(dir: &Path) -> PathBuf {
     dir.join("bindings.json")
 }
 
-/// Writes `text` to `path` readable by the owner only.
+/// Writes `text` to `path` readable by the owner only. The file is replaced by a rename, so an
+/// interrupted write leaves the old content and never a part of the new one.
 pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    file.write_all(text.as_bytes())?;
-    #[cfg(unix)]
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    // A symbolic link stays: what it names is replaced.
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let dir = target.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    // Owner only from its creation on Unix.
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    temporary.write_all(text.as_bytes())?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(&target)?;
     Ok(())
 }
 
@@ -859,7 +860,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "bug #6135: the bot token files are rewritten in place"]
     fn write_private_replaces_the_file_atomically() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("discord.json");
