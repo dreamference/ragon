@@ -440,8 +440,8 @@ def test_night_autofill_cli_dry_run_and_fill_on_scratch_git_repo_with_todo_and_f
     queued_tasks = NightShiftQueue.tasks(night_dir)
     assert len(queued_tasks) == 2
     assert {t["test"] for t in queued_tasks} == {
-        ".venv/bin/python -m pytest tests/test_calc.py::test_total_with_tax -q",
-        ".venv/bin/python -m pytest tests/ -q",
+        "python3 -m pytest tests/test_calc.py::test_total_with_tax -q",
+        "python3 -m pytest tests/ -q",
     }
     assert len(json.loads((night_dir / "autofill.json").read_text(encoding="utf-8"))) == 2
 

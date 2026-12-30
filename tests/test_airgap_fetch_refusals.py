@@ -76,10 +76,10 @@ def test_each_package_the_refusal_joins_loads_on_its_own(package):
 def test_the_weights_are_downloaded_only_without_the_air_gap(level, monkeypatch):
     monkeypatch.setattr(ModelMatrixRegistry, "resolve_hf_repo", classmethod(lambda c, k: "o/m"))
     monkeypatch.setattr(ModelMatrixRegistry, "get_release_source", classmethod(lambda c, k: None))
-    monkeypatch.setattr(
-        ModelDownloader, "is_model_downloaded", classmethod(lambda c, k, r=None: False)
-    )
     asked = []
+    monkeypatch.setattr(
+        ModelDownloader, "is_model_downloaded", classmethod(lambda c, k, r=None: bool(asked))
+    )
     import huggingface_hub
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda **kw: asked.append(kw))
@@ -378,7 +378,9 @@ def test_server_start_refused_by_the_air_gap_never_changes_the_engine(level, mon
 
     handed = []
     monkeypatch.setattr(C, "_may_fall_back", classmethod(lambda cls, *a, **k: True))
-    monkeypatch.setattr(C, "_fall_back_to_sglang", classmethod(lambda cls, *a: handed.append(a)))
+    monkeypatch.setattr(
+        C, "_fall_back_to_sglang", classmethod(lambda cls, *a, **k: handed.append(a))
+    )
 
     def start_server(self, **kwargs):
         if level == "on":

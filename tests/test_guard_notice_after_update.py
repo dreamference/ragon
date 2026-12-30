@@ -268,7 +268,7 @@ if "ragon-admin server start" in words:
     Server.ragon_serve_plan = lambda self, *args: None
     Server._evict_model_page_cache = staticmethod(lambda model: 0.0)
     Server.build_launch_command = lambda self, **kwargs: ["docker", "run", DEFAULT_VLLM_IMAGE]
-    Cli._prepare_model_load = classmethod(lambda cls, *args: (None, ready))
+    Cli._prepare_model_load = classmethod(lambda cls, *args: (None, ready, None))
     Cli._wait_for_model_server = classmethod(lambda cls, *args: None)
     Cli._after_server_ready = classmethod(lambda cls, *args: None)
 '''
