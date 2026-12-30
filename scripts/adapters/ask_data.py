@@ -114,10 +114,11 @@ def dashboard_fixture():
 
 
 def fleet_readings():
-    # The first dashboard rendering case supplies different status readings on two nodes.
+    # The case that mounts the dashboard supplies different status readings on two nodes.
     """Read the two distinct node readings used by the dashboard fixture."""
     source = (ROOT / "desktop/ui/src/admin/pages/dashboard/dashboard.test.ts").read_text(encoding="utf-8")
-    fixture = source.split("const { transport } = mockFleet(3, {", 1)[1].split("});", 1)[0]
+    case = source.split('it("mounts Dashboard first in AdminShell', 1)[1]
+    fixture = case.split("const { transport } = mockFleet(3, {", 1)[1].split("});", 1)[0]
     nodes = []
     for index in (0, 1):
         line = re.search(rf"^\s*{index}: \{{([^\n]+)", fixture, re.MULTILINE).group(1)
