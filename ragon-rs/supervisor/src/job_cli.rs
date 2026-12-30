@@ -355,7 +355,7 @@ fn runner(store: Store, opts: &JobOptions, airgapped: Option<AirgapReader>) -> i
     let stop = AtomicBool::new(false);
     #[cfg(unix)]
     {
-        run_with_socket(&mut runner, store, opts.socket.clone(), opts.job_uid, opts.xcode_select.clone(), &stop)
+        run_with_socket(&mut runner, store, opts.socket.clone(), opts.job_uid, None, opts.xcode_select.clone(), &stop)
     }
     #[cfg(not(unix))]
     {
@@ -371,6 +371,7 @@ fn run_with_socket(
     store: Store,
     explicit_socket: Option<PathBuf>,
     job_uid: Option<u32>,
+    installed_state: Option<PathBuf>,
     xcode_select: Option<PathBuf>,
     stop: &AtomicBool,
 ) -> i32 {
@@ -385,6 +386,7 @@ fn run_with_socket(
     }
     let mut server = SocketServer::new(store);
     server.job_uid = job_uid;
+    server.installed_state = installed_state;
     if xcode_select.is_some() {
         server.xcode_select = xcode_select;
     }
@@ -412,6 +414,7 @@ fn run_with_socket(
 pub fn spawn_runner_thread<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     jobs_dir: PathBuf,
+    installed_state: Option<PathBuf>,
     stop: &'scope AtomicBool,
 ) -> Option<std::thread::ScopedJoinHandle<'scope, ()>> {
     if let Err(e) = std::fs::create_dir_all(&jobs_dir) {
@@ -425,7 +428,8 @@ pub fn spawn_runner_thread<'scope>(
         let mut runner = Runner::new(store.clone(), ProcessSpawner, job_runner::exec_prefix(exe), sandbox);
         #[cfg(unix)]
         {
-            let _ = run_with_socket(&mut runner, store, None, None, None, stop);
+            let socket = installed_state.as_ref().map(|state| state.join(crate::job_socket::SOCKET_NAME));
+            let _ = run_with_socket(&mut runner, store, socket, None, installed_state, None, stop);
         }
         #[cfg(not(unix))]
         runner.run(stop);

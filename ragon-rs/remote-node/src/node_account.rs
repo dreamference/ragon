@@ -205,7 +205,7 @@ impl NodeKeeper {
         let accept = move || {
             loop {
                 // One at a time: a pairing asks one thing after the other.
-                if listener.serve_next(REQUEST, |caller| self.reply(caller)).is_err() {
+                if listener.serve_next(REQUEST, |caller| self.reply_from(caller, None)).is_err() {
                     std::thread::sleep(PAUSE);
                 }
             }
@@ -241,18 +241,18 @@ impl NodeKeeper {
         stream.set_read_timeout(Some(REQUEST))?;
         stream.set_write_timeout(Some(REQUEST))?;
         // Asked before a byte is read: a stranger holds nobody up.
-        if peer_uid(stream).is_some_and(self.admits) {
-            return self.reply(&mut stream);
+        if let Some(uid) = peer_uid(stream).filter(|uid| (self.admits)(*uid)) {
+            return self.reply_from(&mut stream, Some(uid));
         }
         writeln!(stream, "1 {} {}", encode(""), encode(STRANGER))
     }
 
     /// Reads one request and answers it.
-    fn reply(&self, stream: &mut (impl Read + Write)) -> io::Result<()> {
+    fn reply_from(&self, stream: &mut (impl Read + Write), uid: Option<u32>) -> io::Result<()> {
         let mut line = String::new();
         BufReader::new((&mut *stream).take(LINE_MAX)).read_line(&mut line)?;
         let (what, input) = line.trim_end_matches('\n').split_once(' ').unwrap_or_default();
-        let (code, out, err) = self.answer(what, &decode(input));
+        let (code, out, err) = self.answer_from(what, &decode(input), uid);
         stream.write_all(format!("{code} {} {}\n", encode(&out), encode(&err)).as_bytes())
     }
 
@@ -260,10 +260,26 @@ impl NodeKeeper {
     /// before this answers. A certificate is written only once that file says that the node is
     /// closed ([`ClusterNode::told_in`]), so whatever fails here leaves at most a node that is
     /// closed until the service's next look.
-    fn answer(&self, what: &str, input: &str) -> (i32, String, String) {
+    fn answer_from(&self, what: &str, input: &str, uid: Option<u32>) -> (i32, String, String) {
         let held = turn();
         let was_open = primary(&self.home).is_none();
+        #[cfg(unix)]
+        if uid.is_some() && what == FOLLOW && !primary_pin::path(&self.home).try_exists().unwrap_or(true) {
+            let path = ragon_supervisor::job_socket::binding_path(&self.home);
+            if let Err(e) = fs::remove_file(path) && e.kind() != io::ErrorKind::NotFound {
+                return (1, String::new(), format!("could not clear the former job account: {e}"));
+            }
+        }
         let answer = self.done(what, input);
+        #[cfg(unix)]
+        if let Some(uid) = uid && what == FOLLOW && answer.0 == 0 && answer.1 == NEW {
+            if let Err(e) = ragon_supervisor::job_socket::bind_uid(&self.home, uid) {
+                let _ = self.done(UNFOLLOW, input);
+                return (1, String::new(), format!("could not record the paired job account: {e}"));
+            }
+        }
+        #[cfg(windows)]
+        let _ = uid;
         let _ = tell(&self.home, &self.told);
         let closes = was_open && primary(&self.home).is_some();
         drop(held);
@@ -719,7 +735,7 @@ mod files_tests {
         let keeper = NodeKeeper::new(&home, &home.join("node-id"));
         let ask = |line: String| {
             let mut stream = Both(io::Cursor::new(line.into_bytes()), Vec::new());
-            keeper.reply(&mut stream).unwrap();
+            keeper.reply_from(&mut stream, None).unwrap();
             String::from_utf8(stream.1).unwrap()
         };
         assert_eq!(ask(format!("{FOLLOWS} \n")), "0  \n");
@@ -751,7 +767,7 @@ mod files_tests {
         let places = Places::only(&home);
         let threads = [
             std::thread::spawn(move || look.send(drop(doors.told_in(places))).unwrap()),
-            std::thread::spawn(move || done.send(drop(keeper.answer(FOLLOWS, ""))).unwrap()),
+            std::thread::spawn(move || done.send(drop(keeper.answer_from(FOLLOWS, "", None))).unwrap()),
         ];
         assert!(ended.recv_timeout(Duration::from_millis(300)).is_err(), "one of them did not wait");
         assert!(!home.join(crate::primary_only::FACT_FILE).exists());
@@ -773,7 +789,7 @@ mod files_tests {
         #[cfg(windows)]
         let keeper = NodeKeeper::new(&home, &home.join("node-id"));
         let own = |id: &str| files.unfollow(id).unwrap();
-        let service = |id: &str| assert_eq!(keeper.answer(UNFOLLOW, id).0, 0);
+        let service = |id: &str| assert_eq!(keeper.answer_from(UNFOLLOW, id, None).0, 0);
         for unfollow in [&own as &dyn Fn(&str), &service] {
             pin(&home, &held);
             unfollow("another-primary");

@@ -330,7 +330,23 @@ pub fn run_serve_job(args: &[String]) -> i32 {
     // The node's level; the resolver counts a file it cannot read as `on` (AIRGAPPED §6.5), as
     // node_job.py's `node_airgap_level` does.
     let node_on = crate::airgapped::resolve(None).level == crate::airgapped::Level::On;
-    serve(&original, args, &Paths::from_env(), node_on, &mut std::io::stdout(), &mut std::io::stderr())
+    let mut paths = Paths::from_env();
+    if !matches!(parse_operation(&original), Operation::Unpair | Operation::Refused | Operation::NotYet(_)) {
+        match ragon_remote_node::node_account::InstalledNode::find() {
+            Ok(Some(node)) => {
+                paths.socket = node.state.join(SOCKET_NAME);
+                if let Operation::Git(service, name) = parse_operation(&original) {
+                    return match job_socket::relay_git(&paths.socket, &service, &name, std::io::stdin(), std::io::stdout().lock()) {
+                        Ok(code) => code,
+                        Err(e) => { eprintln!("could not access the job repository: {e}"); 1 }
+                    };
+                }
+            }
+            Err(e) => { eprintln!("{e}"); return 1; }
+            Ok(None) => {}
+        }
+    }
+    serve(&original, args, &paths, node_on, &mut std::io::stdout(), &mut std::io::stderr())
 }
 
 #[cfg(test)]

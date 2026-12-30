@@ -539,7 +539,10 @@ fn spawn_jobs<'scope>(
     #[cfg(not(windows))]
     {
         let _ = (opts, airgap);
-        crate::job_cli::spawn_runner_thread(scope, jobs_dir, stop)
+        let installed_state = (cfg!(target_os = "macos")
+            && std::env::var_os("HOME").as_deref() == Some(std::ffi::OsStr::new(crate::macos_launchd::NODE_HOME)))
+            .then(|| opts.state_dir.clone());
+        crate::job_cli::spawn_runner_thread(scope, jobs_dir, installed_state, stop)
     }
 }
 

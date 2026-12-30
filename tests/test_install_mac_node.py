@@ -824,7 +824,7 @@ def test_root_service_install_uses_root_home(tmp_path, release_server, existing_
         initial = installed(tmp_path, release_server, "--no-model")
         assert initial.returncode == 0, initial.stdout + initial.stderr
     launcher = b"""#!/bin/sh
-if [ "$*" = "server install" ]; then
+if [ "$1 $2" = "server install" ]; then
     mkdir -p "${CODEX_HOME:-$HOME/.ragon}"
     printf '%s\n' "$HOME" > "$FAKE_SERVICE_HOME_LOG"
 fi
@@ -886,6 +886,14 @@ def test_an_old_root_owned_ragon_home_gets_a_scoped_repair_command(
     assert f"sudo chown -hRP {os.getuid() or 1000}:" in result.stdout
     assert f" {shlex.quote(str(ragon_home))}" in result.stdout
     assert str(ragon_home) not in logged(tmp_path, "chown.log")
+
+
+def test_installed_mac_service_enables_the_paired_job_queue(tmp_path, release_server):
+    result = installed(tmp_path, release_server, "--no-model")
+    assert result.returncode == 0, result.stdout + result.stderr
+    jobs = tmp_path / "mac/state-root/jobs"
+    daemon = tmp_path / "mac/lib/bin/ragon"
+    assert f"{daemon} server install --jobs-dir {jobs}" in logged(tmp_path, "sudo.log")
 
 
 def test_the_engine_is_unpacked_root_owned_and_the_daemon_installed(tmp_path, release_server):

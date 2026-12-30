@@ -951,6 +951,69 @@ fn a_node_that_runs_as_a_service_account_answers_its_primary_and_refuses_the_oth
     assert_eq!(doors.engine_port(), None, "detached");
 }
 
+#[cfg(unix)]
+#[test]
+fn installed_mac_jobs_require_the_paired_peer_and_an_active_certificate() {
+    use ragon_supervisor::job_socket::{self, SocketServer};
+    use ragon_supervisor::jobs::Store;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::os::unix::fs::PermissionsExt;
+    let node = Installed::new("paired-jobs", administers);
+    fs::set_permissions(&node.state.0, fs::Permissions::from_mode(0o755)).unwrap();
+    let primary = Primary::new();
+    let socket = node.state.0.join(job_socket::SOCKET_NAME);
+    let store = Store::new(node.state.0.join("jobs"));
+    let repo = store.repo_path("probe").unwrap();
+    let mut server = SocketServer::new(store);
+    server.installed_state = Some(node.state.0.clone());
+    let server = Arc::new(server);
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let listener = scope.spawn(|| server.serve(&socket, &stop));
+        let check = std::panic::catch_unwind(|| {
+            let start = std::time::Instant::now();
+            while !socket.exists() {
+                assert!(start.elapsed() < std::time::Duration::from_secs(5));
+                std::thread::yield_now();
+            }
+            let list = || job_socket::request(&socket, "list").and_then(|line|
+                job_socket::parse_lines_answer(&line).map_err(std::io::Error::other));
+            assert!(list().is_err());
+            node.service.keep(&primary.pairing_key(PRIMARY, NODE), || Ok(())).unwrap();
+            assert!(list().is_err(), "pairing is pending");
+            assert_eq!(fs::metadata(&node.state.0).unwrap().permissions().mode() & 0o777, 0o755);
+            node.serve(INSTALL_OPERATION, &certificate_for(&node, (&primary, PRIMARY), &Authority::new())).unwrap();
+            assert!(list().unwrap().is_empty());
+            let mut advertisement = Vec::new();
+            let status = job_socket::relay_git(&socket, "git-receive-pack", "probe", &b"0000"[..], &mut advertisement).unwrap();
+            assert_eq!(status, 0);
+            assert!(!advertisement.is_empty());
+            let missing = job_socket::relay_git(&socket, "git-upload-pack", "missing", std::io::empty(), std::io::sink()).unwrap();
+            assert_ne!(missing, 0);
+            assert!(repo.join("HEAD").is_file(), "the daemon created the bare repository");
+            let binding = job_socket::binding_path(&node.state.0);
+            let held = fs::read_to_string(&binding).unwrap();
+            let saved = binding.with_extension("saved");
+            fs::rename(&binding, &saved).unwrap();
+            let refusal = list().unwrap_err().to_string();
+            assert!(refusal.contains("remove the node from the primary and pair it again"), "{refusal}");
+            let refusal = job_socket::relay_git(&socket, "git-upload-pack", "probe", std::io::empty(), std::io::sink()).unwrap_err();
+            assert!(refusal.to_string().contains("pair it again"), "{refusal}");
+            fs::rename(saved, &binding).unwrap();
+            let (_, pin) = held.split_once('\n').unwrap();
+            fs::write(&binding, format!("{}\n{pin}", job_socket::current_uid().wrapping_add(1))).unwrap();
+            assert!(list().is_err(), "another peer cannot use the installed queue");
+            fs::write(binding, held).unwrap();
+            node.serve(INSTALL_OPERATION, &primary.package(NODE, "", "")).unwrap();
+            assert!(list().is_err(), "detaching revokes access");
+        });
+        stop.store(true, Ordering::SeqCst);
+        listener.join().unwrap().unwrap();
+        if let Err(panic) = check { std::panic::resume_unwind(panic); }
+    });
+}
+
 /// The package with which the primary installs a certificate for the key that the node holds now.
 #[cfg(unix)]
 fn certificate_for(node: &Installed, (primary, id): (&Primary, &str), authority: &Authority) -> String {

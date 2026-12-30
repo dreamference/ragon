@@ -231,6 +231,10 @@ When the node runs as an installed service, the command can end with "The pairin
 service takes its certificate only from the primary, which sends it within a day. To send it at once, run
 `ragon-admin node certificates --renew` on the primary, then `ragon node request` again on the node.
 
+If the Mac was already paired when you updated from an installer without a job queue,
+remove it from the primary and pair it again from the intended Mac account. The new
+pairing records which local account may submit jobs.
+
 The installer can also switch SSH on for you, which the pairing needs. It asks first, and the answer is no
 unless you agree; saying no leaves your SSH settings as they are.
 

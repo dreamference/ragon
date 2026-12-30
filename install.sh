@@ -832,7 +832,7 @@ MAC_RECORD="$MAC_PREFIX/ragon-install-record"
 MAC_RECORDED=0  # 1: it has Ragon's header, so lines may go into it
 # What the daemon and the pairing write in the node's folder, and in the two folders of settings.
 MAC_NODE_DATA="launchd.log engine.log supervisor.log status.txt status.txt.tmp stop sidecars.txt pmset-before.txt follows.json"
-MAC_NODE_CONFIG="node-id node-advertise.json node-power.json joins-cluster primary-jwt.pub.pem service-key follows.json"
+MAC_NODE_CONFIG="node-id node-advertise.json node-power.json joins-cluster primary-jwt.pub.pem paired-job-user service-key follows.json"
 MAC_NODE_TLS="node.pem primary.pem trust.pem"
 mac_absent() { [ "$($SUDO sh -c '[ -e "$1" ] || [ -L "$1" ] || echo absent' sh "$1" 2>/dev/null < /dev/null)" = absent ]; }
 mac_note() {  # <kind> <value> <path>
@@ -880,7 +880,7 @@ mac_note_state() {
     for tls in "$MAC_STATE/.local/share/dreamference/cluster-tls" "$node/.local/share/dreamference/cluster-tls"; do
         for name in $MAC_NODE_TLS; do data+=("$tls/$name"); done
     done
-    mac_note_new dir "$MAC_STATE" "$node" "$node/logs" \
+    mac_note_new dir "$MAC_STATE" "$node" "$node/logs" "$MAC_STATE/jobs" \
         && mac_note_dirs "$MAC_STATE" "$MAC_STATE/.config/dreamference" \
         && mac_note_dirs "$MAC_STATE" "$MAC_STATE/.local/share/dreamference/cluster-tls" \
         && mac_note_dirs "$node" "$node/.config/dreamference" \
@@ -924,7 +924,7 @@ mac_install_daemon() {
     local root_account_home=~root
     local root_home=(env -u CODEX_HOME "HOME=$root_account_home")
     [ -z "$SUDO" ] || root_home=(-H env -u CODEX_HOME)
-    mac_root "${root_home[@]}" $(mac_mode_env) "$MAC_PREFIX/bin/ragon" server install
+    mac_root "${root_home[@]}" $(mac_mode_env) "$MAC_PREFIX/bin/ragon" server install --jobs-dir "$MAC_STATE/jobs"
 }
 
 # Root's own folders: nobody but root may be able to change one, or put another in its place, so every
@@ -1041,6 +1041,16 @@ case "$do" in
         && curl -fL --retry 3 -C - -o "$path.part" "$5" ;;
     keep) [ ! -d "$path" ] && mv -f "$path.part" "$path" ;;
 esac'
+# Root creates the private queue only below its own state root. On reinstall the
+# role checks the existing directory before root touches it, including Mac ACLs.
+mac_jobs_folder() {
+    local jobs="$MAC_STATE/jobs"
+    if ! mac_absent "$jobs"; then
+        mac_role sh -c "$MAC_SOUND" sh "$jobs" >> "$LOG" 2>&1 || return 1
+    fi
+    mac_root install -d -m 0700 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$jobs"
+}
+
 # mac_file <node or .config> <what> <path in it> [<text or address>]: as the role account, through no link.
 mac_file() {
     local mask=027
@@ -2750,6 +2760,7 @@ if [ "$MAC_NODE" = 1 ]; then
         && mac_note_state \
         && mac_folder "$MAC_STATE" \
         && mac_root install -d -m 0750 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/node" \
+        && mac_jobs_folder \
         && mac_file node folder logs/x && mac_adopt; then
         step done "account $MAC_ROLE_USER (hidden, no password, no shell) and $MAC_STATE"
     else

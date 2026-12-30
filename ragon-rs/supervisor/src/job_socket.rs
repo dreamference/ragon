@@ -31,6 +31,32 @@ fn answer_error(reason: &str) -> Vec<u8> {
     format!("error {}\n", encode(reason)).into_bytes()
 }
 
+/// The installed daemon owns both the binding and the queue. A new primary
+/// pairing establishes the SSH account's uid.
+pub fn binding_path(state: &Path) -> PathBuf {
+    crate::followed_primary::pin_path(state).with_file_name("paired-job-user")
+}
+
+fn bound_uid(state: &Path) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    let path = binding_path(state);
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.uid() != current_uid() || meta.mode() & 0o077 != 0 { return None; }
+    let binding = fs::read_to_string(path).ok()?;
+    let (uid, saved_pin) = binding.split_once('\n')?;
+    let pin = fs::read_to_string(crate::followed_primary::pin_path(state)).ok()?;
+    if pin.is_empty() || pin != saved_pin { return None; }
+    uid.parse().ok()
+}
+
+pub fn bind_uid(state: &Path, uid: u32) -> io::Result<()> {
+    let pin = fs::read_to_string(crate::followed_primary::pin_path(state))?;
+    if pin.is_empty() || bound_uid(state).is_some_and(|held| held != uid) {
+        return Err(io::Error::other("the node is bound to another job user; unpair it first"));
+    }
+    crate::private_file::write(&binding_path(state), format!("{uid}\n{pin}").as_bytes())
+}
+
 /// Wakes the job runner as soon as a submission or cancel arrives on the socket.
 #[derive(Default)]
 pub struct Wake {
@@ -61,6 +87,7 @@ pub struct SocketServer {
     pub store: Store,
     /// The only uid served on the socket; None serves the supervisor's own uid.
     pub job_uid: Option<u32>,
+    pub installed_state: Option<PathBuf>,
     /// `xcode-select` checked before accepting a job; defaults to [`NodePolicy::default`]'s.
     pub xcode_select: Option<PathBuf>,
     pub wake: Arc<Wake>,
@@ -71,6 +98,7 @@ impl SocketServer {
         Self {
             store,
             job_uid: None,
+            installed_state: None,
             xcode_select: NodePolicy::default().xcode_select,
             wake: Arc::new(Wake::default()),
         }
@@ -181,7 +209,7 @@ impl SocketServer {
         out
     }
 
-    /// Binds `socket` (mode 0660) and serves requests until `stop` is set.
+    /// The installed socket is reachable from the SSH account. Every request still requires its peer UID.
     pub fn serve(self: &Arc<Self>, socket: &Path, stop: &AtomicBool) -> io::Result<()> {
         if let Some(parent) = socket.parent() {
             fs::create_dir_all(parent)?;
@@ -189,15 +217,19 @@ impl SocketServer {
         let _ = fs::remove_file(socket);
         let listener = UnixListener::bind(socket)?;
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(socket, fs::Permissions::from_mode(0o660))?;
+        fs::set_permissions(socket, fs::Permissions::from_mode(if self.installed_state.is_some() { 0o666 } else { 0o660 }))?;
         listener.set_nonblocking(true)?;
-        let allowed = self.job_uid.unwrap_or_else(current_uid);
+
         while !stop.load(Ordering::SeqCst) {
             match listener.accept() {
-                Ok((stream, _)) => {
+                Ok((mut stream, _)) => {
+                    if let Err(reason) = self.authorize(&stream) {
+                        let _ = stream.write_all(&answer_error(reason));
+                        continue;
+                    }
                     let server = Arc::clone(self);
                     std::thread::spawn(move || {
-                        let _ = server.serve_one(stream, allowed);
+                        let _ = server.serve_one(stream);
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -213,25 +245,127 @@ impl SocketServer {
         Ok(())
     }
 
-    fn serve_one(&self, mut stream: UnixStream, allowed: u32) -> io::Result<()> {
+    fn authorize(&self, stream: &UnixStream) -> Result<(), &'static str> {
+        const DENIED: &str = "this socket serves the node's job user only";
+        let peer = peer_uid(stream).ok_or(DENIED)?;
+        let expected = if let Some(state) = &self.installed_state {
+            let tls = state.join(".local/share/dreamference/cluster-tls");
+            if !tls.join("node.pem").is_file() || !tls.join("trust.pem").is_file() {
+                return Err(DENIED);
+            }
+            bound_uid(state).ok_or("no verified local job account; remove the node from the primary and pair it again from the intended Mac account")?
+        } else {
+            self.job_uid.unwrap_or_else(current_uid)
+        };
+        (expected == peer).then_some(()).ok_or(DENIED)
+    }
+
+    fn serve_one(&self, mut stream: UnixStream) -> io::Result<()> {
         stream.set_nonblocking(false)?;
         let mut line = String::new();
         BufReader::new(stream.try_clone()?).take(1 << 20).read_line(&mut line)?;
-        if peer_uid(&stream) != Some(allowed) {
-            return stream.write_all(&answer_error("this socket serves the node's job user only"));
+        // The pairing can be removed between connecting and sending a request.
+        if self.installed_state.is_some() && let Err(reason) = self.authorize(&stream) {
+            return stream.write_all(&answer_error(reason));
+        }
+        if self.installed_state.is_some() && line.starts_with("git-") {
+            return self.git(&line, stream);
         }
         stream.write_all(&self.handle(line.trim_end()))
+    }
+    // The SSH account has no file access to the daemon's queue or bare repositories.
+    // Wait for the ready line before sending git bytes so the header reader cannot buffer them.
+    fn git(&self, line: &str, mut stream: UnixStream) -> io::Result<()> {
+        use std::os::fd::OwnedFd;
+        let Some((service, name)) = line.trim_end().split_once(' ') else {
+            return stream.write_all(&answer_error("invalid git request"));
+        };
+        let subcommand = match service {
+            "git-receive-pack" => "receive-pack",
+            "git-upload-pack" => "upload-pack",
+            _ => return stream.write_all(&answer_error("invalid git request")),
+        };
+        let Ok(repo) = self.store.repo_path(name) else {
+            return stream.write_all(&answer_error("invalid job repository"));
+        };
+        if subcommand == "receive-pack" && !repo.is_dir() {
+            fs::create_dir_all(&repo)?;
+            if !job_exec::git_command().args(["init", "--quiet", "--bare"]).arg(&repo).status()?.success() {
+                return stream.write_all(&answer_error("could not create the job repository"));
+            }
+        }
+        let mut git = job_exec::git_command();
+        git.arg(subcommand).arg(&repo).stdin(OwnedFd::from(stream.try_clone()?)).stdout(std::process::Stdio::piped());
+        let mut child = git.spawn()?;
+        let mut output = child.stdout.take().ok_or_else(|| io::Error::other("no git output"))?;
+        let sent = (|| {
+            stream.write_all(b"ok\n")?;
+            let mut chunk = [0; 32 * 1024];
+            loop {
+                let n = output.read(&mut chunk)?;
+                if n == 0 { return Ok::<(), io::Error>(()); }
+                stream.write_all(&(n as u32).to_be_bytes())?;
+                stream.write_all(&chunk[..n])?;
+            }
+        })();
+        drop(output);
+        if sent.is_err() { let _ = child.kill(); }
+        let status = child.wait()?;
+        sent?;
+        stream.write_all(&0u32.to_be_bytes())?;
+        stream.write_all(&status.code().unwrap_or(1).to_be_bytes())
+    }
+
+}
+
+/// Relay git's full-duplex protocol after the daemon has checked the peer.
+pub fn relay_git(socket: &Path, service: &str, name: &str, mut input: impl Read + Send + 'static, mut output: impl Write) -> std::io::Result<i32> {
+    let mut stream = UnixStream::connect(socket)?;
+    let sent = writeln!(stream, "{service} {name}");
+    let mut ready = String::new();
+    let mut reader = BufReader::new(stream.try_clone()?);
+    reader.read_line(&mut ready)?;
+    if ready.is_empty() { sent?; }
+    if let Some(reason) = ready.trim_end().strip_prefix("error ") {
+        return Err(io::Error::other(decode(reason)));
+    }
+    if ready != "ok\n" {
+        return Err(std::io::Error::other(format!("job repository refused: {}", ready.trim_end())));
+    }
+    // sshd may keep stdin open after upload-pack exits. The forced-command process
+    // returns with git's output EOF, even if this input thread still waits on sshd.
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut input, &mut stream);
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+    });
+    let mut word = [0; 4];
+    loop {
+        reader.read_exact(&mut word)?;
+        let size = u32::from_be_bytes(word) as u64;
+        if size == 0 {
+            reader.read_exact(&mut word)?;
+            return Ok(i32::from_be_bytes(word));
+        }
+        if std::io::copy(&mut reader.by_ref().take(size), &mut output)? != size {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        output.flush()?;
     }
 }
 
 /// Sends one line over `socket` and reads the full answer.
 pub fn request(socket: &Path, line: &str) -> io::Result<Vec<u8>> {
     let mut stream = UnixStream::connect(socket)?;
-    stream.write_all(line.as_bytes())?;
-    stream.write_all(b"\n")?;
-    stream.shutdown(std::net::Shutdown::Write)?;
+    let sent = writeln!(stream, "{line}").and_then(|_| stream.shutdown(std::net::Shutdown::Write));
     let mut out = Vec::new();
-    stream.read_to_end(&mut out)?;
+    let mut reader = BufReader::new(stream);
+    reader.read_until(b'\n', &mut out)?;
+    if out.is_empty() { sent?; }
+    // A denial is one line. Closing with unread request bytes may reset the socket
+    // after that line has arrived; only a successful answer has a trailing body.
+    if !(out.starts_with(b"error ") && out.ends_with(b"\n")) {
+        reader.read_to_end(&mut out)?;
+    }
     Ok(out)
 }
 
