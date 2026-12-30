@@ -81,6 +81,7 @@ interface Draft {
 export function ReviewPane(props: ReviewPaneProps) {
   const currentHost = bridge.host();
   const windowGit = bridge.git.available(props.cwd);
+  const editorAvailable = currentHost !== "web" && windowGit;
   const shownScopes = reviewScopesFor(currentHost, windowGit);
   const defaultScope: ReviewScope = !windowGit ? "turn" : currentHost === "web" ? "uncommitted" : "unstaged";
   const [repos, setRepos] = useState<string[]>(() => (props.initialDiff !== undefined && props.cwd ? [props.cwd] : []));
@@ -310,7 +311,7 @@ export function ReviewPane(props: ReviewPaneProps) {
 
   const open = (file: FileDiff, line: number | null) => {
     const base = pathBase;
-    if (!base || !windowGit) return;
+    if (!base || !editorAvailable) return;
     bridge.openInEditor(base, file.path, line, props.editor).catch(notice);
   };
 
@@ -331,7 +332,7 @@ export function ReviewPane(props: ReviewPaneProps) {
       <>
         {side !== "right" ? <td className="ln">{side === "both" ? line.oldNo ?? "" : line.oldNo ?? line.newNo ?? ""}</td> : <td className="ln">{line.newNo ?? ""}</td>}
         {side === "both" ? <td className="ln">{line.newNo ?? ""}</td> : null}
-        <td className={`code ${line.kind}`} onClick={(event) => onLineClick(event, file, line)} title={`${keyLabel("Ctrl+click")} to open the file at this line`}>
+        <td className={`code ${line.kind}`} onClick={(event) => onLineClick(event, file, line)} title={editorAvailable ? `${keyLabel("Ctrl+click")} to open the file at this line` : undefined}>
           {line.kind !== "note" ? <button className="add-comment" aria-label="Comment on this line" onClick={(event) => { event.stopPropagation(); startComment(file, line); }}>+</button> : null}
           <span className="sign">{sign}</span>{line.text}
         </td>
@@ -427,6 +428,7 @@ export function ReviewPane(props: ReviewPaneProps) {
 
   const fileBlock = (file: FileDiff) => {
     const key = fingerprint(file);
+    const fullPath = pathBase ? `${pathBase.replace(/\/+$/, "")}/${file.path}` : undefined;
     const isViewed = viewed.has(key);
     const isCollapsed = collapsed.has(file.path) || isViewed;
     const toggle = () => setCollapsed((set) => {
@@ -439,7 +441,9 @@ export function ReviewPane(props: ReviewPaneProps) {
       <section key={file.path} className={`review-file${isViewed ? " viewed" : ""}`}>
         <header onClick={(event) => event.target === event.currentTarget && toggle()}>
           <button className="icon" aria-label={isCollapsed ? "Expand" : "Collapse"} onClick={toggle}><Icon name={isCollapsed ? "chevronRight" : "chevronDown"} size={14} /></button>
-          <button className="file-name" title={windowGit ? "Open in the editor" : file.path} onClick={() => open(file, null)} data-path={pathBase ? `${pathBase.replace(/\/+$/, "")}/${file.path}` : undefined}>{file.path}</button>
+          {editorAvailable ? (
+            <button className="file-name" title="Open in the editor" onClick={() => open(file, null)} data-path={fullPath}>{file.path}</button>
+          ) : <span className="file-name" title={file.path} data-path={fullPath}>{file.path}</span>}
           {props.onOpenFile && pathBase && file.status !== "deleted" ? (
             <button className="icon" title="Open in a tab" aria-label={`Open ${file.path} in a tab`} onClick={() => props.onOpenFile?.(`${pathBase.replace(/\/+$/, "")}/${file.path}`, null)}><Icon name="file" size={14} /></button>
           ) : null}

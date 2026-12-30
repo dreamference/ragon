@@ -141,7 +141,7 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
     expect(sent.filter((message) => message.type === "git/apply").map((message) => message.reverse)).toEqual([true]);
   });
 
-  it.fails.each([false, true])("browser Git projects do not promise unsupported file undo (checkout: %s, bug #5873)", async (chatRepo) => {
+  it.each([false, true])("browser Git projects do not promise unsupported file undo (checkout: %s, bug #5873)", async (chatRepo) => {
     const requests = await showChangedTurn(true, chatRepo);
     const confirm = vi.fn(() => true);
     window.confirm = confirm;
@@ -154,7 +154,7 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
     expect(host.textContent).toContain("Undoing a turn's file changes is unavailable in the browser.");
   });
 
-  it.fails("browser checkout Review does not offer a desktop editor action (bug #5873)", async () => {
+  it("browser checkout Review does not offer a desktop editor action (bug #5873)", async () => {
     await showChangedTurn(true, true);
     await act(async () => host.querySelector<HTMLButtonElement>('button.bar-action[aria-label^="Review"]')!.click());
     const lastTurn = await vi.waitFor(() => {

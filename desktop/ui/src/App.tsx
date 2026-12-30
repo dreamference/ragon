@@ -1675,6 +1675,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!selected) return;
     const thread = selected.thread;
     const diff = turn.diff?.trim() ? turn.diff : null;
+    if (diff && HOST === "web") {
+      throw new Error("Undoing a turn's file changes is unavailable in the browser.");
+    }
     // What shell commands changed is in no diff: the question says so when the turns ran any.
     if (!window.confirm(revertQuestion(selected.turns, selected.turns.findIndex((entry) => entry.id === turn.id)))) return;
     if (diff) {
