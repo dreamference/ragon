@@ -1,0 +1,34 @@
+diff --git a/codex-rs/exec/src/lib.rs b/codex-rs/exec/src/lib.rs
+index ffff207..9cace56 100644
+--- a/codex-rs/exec/src/lib.rs
++++ b/codex-rs/exec/src/lib.rs
+@@ -971,6 +971,9 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
+             )
+         }
+     };
++    if let InitialOperation::UserTurn { items, .. } = &initial_operation {
++        warn_about_rejected_images(items);
++    }
+ 
+     // When --yolo (dangerously_bypass_approvals_and_sandbox) is set, also skip the git repo check
+     // since the user is explicitly running in an externally sandboxed environment.
+@@ -2140,6 +2143,19 @@ async fn handle_server_request(
+     }
+ }
+ 
++/// Says which attached images the turn cannot carry. The turn still runs, and the model is told in
++/// their place, but without this the caller learns nothing.
++#[allow(clippy::print_stderr)]
++fn warn_about_rejected_images(items: &[UserInput]) {
++    for item in items {
++        if let UserInput::LocalImage { path, .. } = item
++            && let Err(err) = codex_protocol::local_media::snapshot_local_user_input(&mut item.clone())
++        {
++            eprintln!("warning: image {} was not attached: {err}", path.display());
++        }
++    }
++}
++
+ fn load_output_schema(path: Option<PathBuf>) -> Option<Value> {
+     let path = path?;
+ 
