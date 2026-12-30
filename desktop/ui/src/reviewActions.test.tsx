@@ -261,3 +261,39 @@ it("#5883 unstages both paths of a recognized rename", async () => {
   expect(run(dir, "diff", "--cached", "--name-only")).toBe("");
   expect(read(dir, destination)).toBe(edited);
 });
+
+it.fails("#5885 keeps an inline comment with its code after a hunk edit", async () => {
+  const dir = scratch(repo());
+  fs.writeFileSync(path.join(dir, "a.txt"), LINES.map((line, index) => index === 1 ? "comment target" : line).join("\n") + "\n");
+  const onComments = vi.fn();
+  await show(dir, noop, { onComments });
+  const code = [...host.querySelectorAll(".code.add")].find((cell) => cell.textContent?.endsWith("comment target"))!;
+  await press(code.querySelector<HTMLButtonElement>(".add-comment")!, false);
+  const type = async (field: HTMLTextAreaElement, value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  await type(host.querySelector(".comment-draft textarea")!, "Please explain");
+  await press(buttons("Add comment")[0], false);
+
+  const editHunk = async (replace: (text: string) => string) => {
+    await press(buttons("Edit")[0], false);
+    const field = host.querySelector<HTMLTextAreaElement>(".hunk-editor textarea")!;
+    await type(field, replace(field.value));
+    await press(buttons("Save")[0]);
+  };
+  await editHunk((text) => text.replace("comment target", "inserted before\ncomment target"));
+  const inline = host.querySelector(".review-file .review-comment");
+  expect(inline?.closest("tr")?.previousElementSibling?.textContent).toContain("comment target");
+  expect(inline?.textContent).toContain("Please explain");
+
+  await editHunk((text) => text.replace("comment target", "different code"));
+  const orphan = host.querySelector('[aria-label="Comments outside this diff"] .review-comment');
+  expect(orphan?.textContent).toContain("Please explain");
+  expect(buttons("Send to the composer")[0].disabled).toBe(true);
+  await press(orphan?.querySelector<HTMLButtonElement>('button[aria-label="Remove the comment"]') ?? undefined, false);
+  expect(host.querySelector(".review-send")).toBeNull();
+  expect(onComments).not.toHaveBeenCalled();
+});
