@@ -22,7 +22,7 @@ FIT_TABLE='
 "families": [
 {"id": "nvidia-gb10", "match": {"os": "linux", "gpu_pci": "10de:2e12", "gpu_name": "GB10"}, "engine": true},
 {"id": "apple-m5", "match": {"os": "macos", "cpu_brand_re": "^Apple M([5-9]|[1-9][0-9])"}, "engine": true, "min_os": "27.2", "speed": "full", "warn_memory_gb": 48},
-{"id": "apple-silicon", "match": {"os": "macos", "cpu_brand_re": "^Apple M[234]"}, "engine": true, "min_os": "27.2", "speed": "slower", "untested": true, "min_memory_gb": 48, "warn_memory_gb": 48},
+{"id": "apple-silicon", "match": {"os": "macos", "cpu_brand_re": "^Apple M[234]([^0-9]|$)"}, "engine": true, "min_os": "27.2", "speed": "slower", "min_memory_gb": 48, "warn_memory_gb": 48},
 {"id": "apple-m1", "match": {"os": "macos", "cpu_brand_re": "^Apple M1"}, "engine": false, "reason": "needs_m2"},
 {"id": "amd-gfx1151", "match": {"cpu_brand_re": "Ryzen AI Max\\+? 395"}, "engine": true}
 ],
@@ -187,8 +187,6 @@ load_table() {
 # A Mac of a family's warn_memory_gb is a node with this warning; install.sh prints the same words
 # (a test keeps them equal).
 MAC_TIGHT_WARNING="This Mac has 48 GB of memory: the model fits, but there is little room for a long conversation."
-# install.sh says the same for an M2, M3 or M4 (a test keeps the two equal).
-MAC_UNTESTED_NOTE="Untested chip: Ragon's model server has not been tested on M2, M3 and M4 Macs (M5 is tested). It may be slow, give wrong answers or not start."
 
 # -- the rule -----------------------------------------------------------------------------
 
@@ -268,7 +266,7 @@ find_row() { # the row for this family and nominal memory; sets ROW
 }
 
 decide() { # sets TIER, REASON, and ROW
-    TIER=client; REASON=; ROW=; SPEED=; UNTESTED=; MEM_FLOOR=; TIGHT=0
+    TIER=client; REASON=; ROW=; SPEED=; MEM_FLOOR=; TIGHT=0
     mem_tier=client
     if [ "$MEM_GB" -gt 0 ]; then mem_tier=$(tier_for_gb "$MEM_GB"); fi
     family_of
@@ -328,7 +326,6 @@ decide() { # sets TIER, REASON, and ROW
     fi
     TIER=$mem_tier
     REASON=fc.$mem_tier
-    UNTESTED=$(jbool untested "$FAM")
     if [ "$TIGHT" = 1 ]; then REASON=fc.entry_48; fi
     find_row
 }
@@ -351,7 +348,6 @@ print_json() {
     printf ' "expect": {"read_tps": %s, "write_tps": %s,\n' "$(json_cell "$E_READ")" "$(json_cell "$E_WRITE")"
     printf '            "first_token_2k_s": %s, "conversations": %s},\n' "$(json_cell "$E_FIRST")" "$(json_cell "$E_CONV")"
     if [ "$TIER" != client ] && [ -n "$SPEED" ]; then printf ' "speed": "%s",\n' "$SPEED"; fi
-    if [ "$UNTESTED" = true ]; then printf ' "untested": true,\n'; fi
     if [ -n "$WARNING" ]; then printf ' "warning": "%s",\n' "$WARNING"; fi
     printf ' "next_key": "%s", "disk_short_gb": %s}\n' "$NEXT_KEY" "$DISK_SHORT"
 }
@@ -413,9 +409,6 @@ print_text() {
     # install.sh --role node takes it with a note (MAC_CLIENT_NOTE), so the two give one answer.
     if [ "$OS" = macos ] && [ "$REASON" = fc.client_memory ] && [ -z "$MEM_FLOOR" ] && [ "$MEM_GB" -ge 32 ]; then
         printf '  This Mac can still be installed as a node by hand (install.sh --role node), for one short conversation at a time.\n\n'
-    fi
-    if [ "$UNTESTED" = true ]; then
-        printf '  %s The installer asks you to confirm it.\n\n' "$MAC_UNTESTED_NOTE"
     fi
     if [ "$TIER" != client ]; then
         date=$(jstr date "$ROW")
