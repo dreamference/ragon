@@ -96,7 +96,6 @@ fn files_named(under: &Path, name: &str) -> usize {
 }
 
 #[test]
-#[ignore = "bug #4834"]
 fn secondary_status_names_primary() {
     let home = Home::new();
     let role = home.0.path().join(".config/dreamference/node-advertise.json");

@@ -533,6 +533,29 @@ pub fn check_primary_role_in(
     }
 }
 
+/// The status of phone bridges on a secondary, before inspecting any local service.
+pub fn secondary_status_line(
+    args: &[String],
+    home: &Path,
+    browse: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Option<String> {
+    if args != ["status"] {
+        return None;
+    }
+    let service = ragon_node_locator::this_service_home();
+    let primary_id = [Some(home), service.as_deref()]
+        .into_iter()
+        .flatten()
+        .find_map(|home| match ragon_node_locator::node_role(home) {
+            ragon_node_locator::NodeRole::Secondary { primary_id } => Some(primary_id),
+            _ => None,
+        })?;
+    let name = browse(&primary_id)
+        .and_then(|raw| ragon_node_locator::clean_display_node_name(&raw))
+        .unwrap_or_else(|| ragon_node_locator::short_node_id(&primary_id));
+    Some(format!("Phone bridges run on the primary {name}."))
+}
+
 pub async fn run_cli(args: &[String], environment: Environment) -> i32 {
     run_cli_supervised(args, environment, SupervisedDirs::default()).await
 }
@@ -637,7 +660,13 @@ pub async fn run_cli_with_browse_supervised(
         Some("start") => start(&environment, &dirs),
         // Disabled as well as stopped, so it stays off across a reboot until `ragon chat start`.
         Some("stop") => stop(&environment, &dirs),
-        Some("status") => status(&environment, &dirs),
+        Some("status") => {
+            if let Some(line) = secondary_status_line(args, &environment.home, browse) {
+                println!("{line}");
+                return 0;
+            }
+            status(&environment, &dirs)
+        }
         Some("telegram") => match args.get(1).map(String::as_str) {
             Some("serve") => crate::sidecar::run_cli(&args[2..], &environment, &dirs).await,
             Some("setup") => {
