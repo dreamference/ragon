@@ -67,6 +67,7 @@
   "patchAddedFileModified": "జోడించిన తర్వాత ఫైల్ మారింది",
   "patchDeletedFileRecreated": "తొలగించిన తర్వాత ఫైల్ మళ్లీ సృష్టించబడింది",
   "patchUpdatedFileMissing": "అప్‌డేట్ చేసిన ఫైల్ డిస్క్‌లో లేదు",
+  "stopTurn": "ఆపండి",
   "send": "పంపించు",
   "editorContext": "ఎడిటర్ సందర్భం",
   "contextUnreadable": "ఎడిటర్ సందర్భాన్ని చదవలేకపోయాం; సందేశం అది లేకుండానే వెళ్తుంది.",

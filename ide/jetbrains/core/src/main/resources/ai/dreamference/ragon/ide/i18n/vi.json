@@ -67,6 +67,7 @@
   "patchAddedFileModified": "tệp đã bị sửa sau khi được thêm",
   "patchDeletedFileRecreated": "tệp đã được tạo lại sau khi bị xóa",
   "patchUpdatedFileMissing": "tệp đã cập nhật không có trên đĩa",
+  "stopTurn": "Dừng",
   "send": "Gửi",
   "editorContext": "Ngữ cảnh trình soạn thảo",
   "contextUnreadable": "Không đọc được ngữ cảnh trình soạn thảo; tin nhắn được gửi mà không kèm ngữ cảnh.",

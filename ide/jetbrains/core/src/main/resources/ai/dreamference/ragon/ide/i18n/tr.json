@@ -67,6 +67,7 @@
   "patchAddedFileModified": "dosya eklendikten sonra değiştirilmiş",
   "patchDeletedFileRecreated": "dosya silindikten sonra yeniden oluşturulmuş",
   "patchUpdatedFileMissing": "güncellenen dosya diskte bulunamadı",
+  "stopTurn": "Durdur",
   "send": "Gönder",
   "editorContext": "Düzenleyici bağlamı",
   "contextUnreadable": "Düzenleyici bağlamı okunamadı; mesaj onsuz gönderiliyor.",

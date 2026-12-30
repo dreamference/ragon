@@ -60,8 +60,20 @@ object StandInServer {
                 }
                 message["method"] == "turn/start" -> {
                     if (composer) println(Json.stringify(obj("method" to "stand-in/turn", "params" to message["params"])))
+                    if (composer) {
+                        val threadId = Json.asObject(message["params"])?.get("threadId")
+                        println(Json.stringify(obj("method" to "turn/started", "params" to obj("threadId" to threadId, "turn" to obj("id" to "turn-1")))))
+                    }
                     println(Json.stringify(obj("id" to id, "result" to obj("turn" to obj("id" to "turn-1")))))
                     println(Json.stringify(obj("id" to "approve-1", "method" to "item/commandExecution/requestApproval", "params" to obj("threadId" to "t1"))))
+                }
+                composer && message["method"] == "turn/interrupt" -> {
+                    val params = Json.asObject(message["params"])
+                    println(Json.stringify(obj("method" to "stand-in/interrupt", "params" to params)))
+                    println(Json.stringify(obj("id" to id, "result" to obj())))
+                    println(Json.stringify(obj("method" to "turn/completed", "params" to obj(
+                        "threadId" to params?.get("threadId"), "turn" to obj("id" to params?.get("turnId")),
+                    ))))
                 }
                 message["method"] == null && id == "approve-1" -> println(Json.stringify(obj("method" to "stand-in/approval-answered", "params" to obj("result" to message["result"]))))
                 else -> println(Json.stringify(obj("id" to id, "result" to obj("ok" to true))))

@@ -282,6 +282,44 @@ describe("window-side git", () => {
     expect(fs.statSync(path.join(root, "two")).isDirectory()).toBe(true);
   });
 
+  it("discard_refuses_a_tracked_case_alias (bug #6449)", async () => {
+    const root = repo();
+    const upper = "CaseProbe.txt";
+    const lower = "caseprobe.txt";
+    const upperPath = path.join(root, upper);
+    const lowerPath = path.join(root, lower);
+    try {
+      fs.writeFileSync(upperPath, "upper baseline\n");
+      run(root, "add", "--", upper);
+      fs.writeFileSync(lowerPath, "lower baseline\n");
+      const lowerBlob = run(root, "hash-object", "-w", "--", lower).trim();
+      run(root, "-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", "100644", lowerBlob, lower);
+      run(root, "commit", "-qm", "case variants");
+      fs.writeFileSync(upperPath, "unsaved work\n");
+      const caseSensitive = fs.statSync(upperPath).ino !== fs.statSync(lowerPath).ino;
+      if (caseSensitive) {
+        // On a case-sensitive build host, emulate only the filesystem lookup.
+        fs.writeFileSync(lowerPath, "unsaved work\n");
+        setUserFs({ lstat: (file) => fs.promises.lstat(file === lowerPath ? upperPath : file) });
+      }
+      const before = await git.status(root);
+      expect(before.files.some((file) => file.path === lower && file.unstaged === "M")).toBe(true);
+      const shown = (await git.diff(root, "unstaged")).diff;
+      await expect(git.discard(root, [lower], shown)).rejects.toThrow(/caseprobe\.txt.*CaseProbe\.txt/);
+      expect(fs.readFileSync(upperPath, "utf8")).toBe("unsaved work\n");
+      expect(await git.status(root)).toEqual(before);
+      if (caseSensitive) {
+        setUserFs(null);
+        await git.discard(root, [lower], (await git.diff(root, "unstaged")).diff);
+        expect(fs.readFileSync(lowerPath, "utf8")).toBe("lower baseline\n");
+        expect(fs.readFileSync(upperPath, "utf8")).toBe("unsaved work\n");
+      }
+    } finally {
+      setUserFs(null);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(process.platform === "win32")("takes a file's name as written, not as a pattern for others", async () => {
     const root = repo();
     for (const name of ["[ab].txt", "b.txt"]) fs.writeFileSync(path.join(root, name), "x\n");

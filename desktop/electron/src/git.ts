@@ -605,9 +605,39 @@ async function checkUnstaged(root: string, list: string[], expectedDiff: unknown
   return { tracked, gone };
 }
 
+/** Git can track spellings that the worktree filesystem resolves to one entry. */
+async function refuseTrackedCaseAliases(root: string, selected: string[]): Promise<void> {
+  const fold = (file: string) => file.normalize("NFD").toUpperCase();
+  const names = new Map<string, Set<string>>();
+  for (const file of selected) names.set(fold(file), new Set());
+  const indexed = await git(root, ["ls-files", "-z"]);
+  for (const file of indexed.split("\0").filter(Boolean).map((file) => path.normalize(file))) {
+    names.get(fold(file))?.add(file);
+  }
+  for (const file of selected) {
+    const others = names.get(fold(file))!;
+    if (others.size < 2) continue;
+    const target = path.join(root, file);
+    const entry = await userFs.lstatOrNull(target);
+    if (!entry) continue;
+    for (const other of others) {
+      if (other === file) continue;
+      const alternate = path.join(root, other);
+      const alias = await userFs.lstatOrNull(alternate);
+      if (!alias || alias.dev !== entry.dev || alias.ino !== entry.ino) continue;
+      // Separate hard links on a case-sensitive filesystem have the same inode.
+      if (entry.nlink > 1 && await userFs.realPath(target) !== await userFs.realPath(alternate)) continue;
+      throw new GitError(`cannot discard ${file}: it shares a worktree entry with ${other}`);
+    }
+  }
+}
+
 /** Throws away the unstaged changes shown in Review; an untracked file is deleted. */
 export async function discard(root: string, files: unknown, expectedDiff: unknown): Promise<void> {
-  const { tracked, gone } = await checkUnstaged(root, paths(root, files), expectedDiff);
+  const list = paths(root, files);
+  // Before the diff check, which has to stay the last read.
+  await refuseTrackedCaseAliases(root, list);
+  const { tracked, gone } = await checkUnstaged(root, list, expectedDiff);
   if (tracked.length) await git(root, ["restore", "--worktree", "--", ...tracked], undefined, undefined, LITERAL);
   if (gone.length) await git(root, ["clean", "-f", "-q", "--", ...gone], undefined, undefined, LITERAL);
 }

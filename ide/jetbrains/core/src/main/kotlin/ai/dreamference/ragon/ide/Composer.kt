@@ -1,5 +1,6 @@
 package ai.dreamference.ragon.ide
 
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -22,6 +23,28 @@ class Conversation(
     /** The conversation's thread, once the first send started it. */
     @Volatile var threadId: String? = null
         private set
+
+    @Volatile var runningTurnId: String? = null
+        private set
+
+    /** Tracks the running turn of this conversation from ordered bridge notifications. */
+    fun acceptTurnEvent(message: Map<String, Any?>): Boolean {
+        val method = message["method"]
+        if (method != "turn/started" && method != "turn/completed") return false
+        val params = Json.asObject(message["params"]) ?: return false
+        if (threadId == null || params["threadId"] != threadId) return false
+        val id = Json.asObject(params["turn"])?.get("id") as? String ?: return false
+        if (method == "turn/completed" && id != runningTurnId) return false
+        runningTurnId = if (method == "turn/started") id else null
+        return true
+    }
+
+    /** Stops the turn the user selected, provided it is still running. Called off the UI thread. */
+    fun interruptTurn(turnId: String): CompletableFuture<Map<String, Any?>>? {
+        val thread = threadId ?: return null
+        if (runningTurnId != turnId) return null
+        return session.request("turn/interrupt", mapOf("threadId" to thread, "turnId" to turnId), generation)
+    }
 
     /**
      * Sends [text] with [context] in front of it; the first send starts the thread. Returns null when

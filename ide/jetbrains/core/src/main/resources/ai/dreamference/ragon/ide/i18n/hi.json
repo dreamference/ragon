@@ -67,6 +67,7 @@
   "patchAddedFileModified": "फ़ाइल जोड़े जाने के बाद बदली गई है",
   "patchDeletedFileRecreated": "फ़ाइल हटाए जाने के बाद फिर बनाई गई है",
   "patchUpdatedFileMissing": "अपडेट की गई फ़ाइल डिस्क पर नहीं मिली",
+  "stopTurn": "रोकें",
   "send": "भेजें",
   "editorContext": "एडिटर का संदर्भ",
   "contextUnreadable": "एडिटर का संदर्भ पढ़ा नहीं जा सका; संदेश उसके बिना जाएगा।",

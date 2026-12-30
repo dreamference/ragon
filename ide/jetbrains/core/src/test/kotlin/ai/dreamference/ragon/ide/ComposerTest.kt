@@ -7,6 +7,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -69,6 +70,24 @@ class ComposerTest {
         assertEquals("thread-1", second["threadId"])
         assertEquals("# Context from my IDE setup:\n\n## Active file: src/a.kt\n\n## Active selection of the file:\nabc\n## My request for Codex:\nfirst", text(first))
         assertEquals("second", text(second))
+    }
+
+    @Test fun stopInterruptsOnlyTheRunningTurn() {
+        val s = open("composer")
+        val conversation = Conversation(s, s.approvalGeneration!!)
+        assertNull(conversation.interruptTurn("turn-1"))
+        assertNull(conversation.submit("first", null))
+        awaitUntil("turn started") { seen("turn/started").isNotEmpty() }
+
+        assertTrue(conversation.acceptTurnEvent(messages.single { it["method"] == "turn/started" }))
+        assertNull(conversation.interruptTurn("stale-turn"))
+        val reply = assertNotNull(conversation.interruptTurn("turn-1")).get(10, TimeUnit.SECONDS)
+        assertTrue(reply.containsKey("result"))
+        assertEquals(mapOf("threadId" to "thread-1", "turnId" to "turn-1"), seen("stand-in/interrupt").single())
+
+        awaitUntil("turn completed") { seen("turn/completed").isNotEmpty() }
+        assertTrue(conversation.acceptTurnEvent(messages.single { it["method"] == "turn/completed" }))
+        assertNull(conversation.interruptTurn("turn-1"))
     }
 
     @Test fun aRefusedThreadSendsNoTurnAndTheRetryWorks() {

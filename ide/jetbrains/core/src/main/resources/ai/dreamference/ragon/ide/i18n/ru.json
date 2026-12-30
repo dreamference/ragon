@@ -67,6 +67,7 @@
   "patchAddedFileModified": "файл был изменён после добавления",
   "patchDeletedFileRecreated": "файл был создан заново после удаления",
   "patchUpdatedFileMissing": "обновлённый файл отсутствует на диске",
+  "stopTurn": "Остановить",
   "send": "Отправить",
   "editorContext": "Контекст редактора",
   "contextUnreadable": "Не удалось прочитать контекст редактора; сообщение уйдёт без него.",

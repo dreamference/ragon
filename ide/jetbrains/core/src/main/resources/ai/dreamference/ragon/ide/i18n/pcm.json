@@ -67,6 +67,7 @@
   "patchAddedFileModified": "dem don change di file since dem add am",
   "patchDeletedFileRecreated": "dem don create di file again since dem delete am",
   "patchUpdatedFileMissing": "di file wey dem update no dey for disk",
+  "stopTurn": "Stop am",
   "send": "Send am",
   "editorContext": "Wetin dey di editor",
   "contextUnreadable": "E no fit read wetin dey di editor; di message go go without am.",
