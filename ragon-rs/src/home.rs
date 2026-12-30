@@ -89,6 +89,13 @@ fn set_codex_home() {
     let explicit = raw_codex_home.as_ref().is_some_and(|value| !value.is_empty());
     CODEX_HOME_WAS_EXPLICIT.store(explicit, Ordering::SeqCst);
     CODEX_HOME_SETTLED.store(true, Ordering::SeqCst);
+    if let Some(path) = raw_codex_home.as_deref().filter(|value| !value.is_empty()) {
+        let path = Path::new(path);
+        if !path.exists() {
+            let _ = create_private_dir(path);
+        }
+        return;
+    }
     let Some(home) = ragon_node_locator::home_dir() else {
         return;
     };
@@ -295,7 +302,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5590"]
     fn explicit_codex_home_is_created_when_missing() {
         const CHILD: &str = "RAGON_TEST_CREATE_CODEX_HOME";
         if std::env::var_os(CHILD).is_some() {
