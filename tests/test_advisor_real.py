@@ -1689,6 +1689,64 @@ def test_the_question_to_the_peer_is_the_links_hello_and_never_takes_its_link(bo
     assert not list(one.root.glob(".hello-*"))  # the key's copy for ssl is gone
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6170: peer discovery runs past the question deadline")
+def test_offline_peer_question_ends_within_its_limit(monkeypatch, tmp_path):
+    from dreamference.advisor.pair import AdvisorPair
+    from dreamference.advisor.ssh_peer_status import SshPeerStatus
+    from dreamference.node import node_pairing
+    from dreamference.node.node_pairing import NodePairing
+
+    _far_half_1(tmp_path, tmp_path, monkeypatch)
+    elapsed = 0.0
+    browsed = []
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def browse(node_id):
+        browsed.append(node_id)
+
+    # Advance only the resolver's clock. Its real retry loop runs without browsing the LAN.
+    monkeypatch.setattr(
+        node_pairing, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)
+    )
+    monkeypatch.setattr(NodePairing, "_resolved", {})
+    monkeypatch.setattr(NodePairing, "resolve_wait_s", 60.0)
+    monkeypatch.setattr(NodePairing, "_advertised", staticmethod(browse))
+    timeout = 0.25
+
+    assert SshPeerStatus(AdvisorPair()).record("peer", timeout) is None
+    assert browsed, "The question never tried to find the paired peer"
+    assert elapsed <= timeout, f"Peer discovery used {elapsed:g}s of a {timeout:g}s question"
+
+
+def test_peer_question_ends_when_ssh_never_answers(monkeypatch, tmp_path):
+    from dreamference.advisor.pair import AdvisorPair
+    from dreamference.advisor.ssh_peer_status import SshPeerStatus
+    from dreamference.node.node_pairing import NodePairing
+
+    _far_half_1(tmp_path, tmp_path, monkeypatch)
+    monkeypatch.setattr(NodePairing, "_resolved", {})
+    monkeypatch.setattr(
+        NodePairing, "_advertised", staticmethod(lambda _: {"address": PROBE_HOST, "name": "peer"})
+    )
+    real_popen = subprocess.Popen
+    asked = []
+
+    def silent_ssh(argv, *args, **kwargs):
+        assert argv[0] == "ssh" and argv[-1] == "advisor-record"
+        child = real_popen([sys.executable, "-c", "import time; time.sleep(5)"], *args, **kwargs)
+        asked.append(child)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", silent_ssh)
+    began = time.monotonic()
+    assert SshPeerStatus(AdvisorPair()).record("peer", timeout=0.25) is None
+    assert len(asked) == 1 and asked[0].poll() is not None
+    assert time.monotonic() - began < 3, "The question waited for the silent SSH child to exit"
+
+
 def test_half_1_asks_half_0_whether_the_pair_answers(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd
 ) -> None:
