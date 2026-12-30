@@ -78,6 +78,8 @@ Only changes that cannot be made from outside are patches, and each is a one-lin
 | `tui/src/onboarding/welcome.rs`, `tui/src/onboarding/trust_directory.rs` | The welcome line (`Ragon, your local coding agent`) and the trust-folder question name Ragon |
 | `tui/src/bottom_pane/command_popup.rs` | Slash-command descriptions shown with `Codex` replaced by `Ragon` |
 | `tui/src/chatwidget/permissions_menu.rs` | The Full Access warning names Ragon |
+| `tui/src/bottom_pane/memories_settings_view.rs`, `tui/src/chatwidget.rs` | The `/memories` settings modal names Ragon ("Choose how Ragon uses and creates memories"). Omit the upstream `MEMORIES_DOC_URL` link from the modal and from the prompt shown when Memories is disabled. Preserve the controls and what they save (#5600) |
+| `tui/src/history_cell/approvals.rs` | The history line after an approved command names Ragon ("You approved Ragon to run …"). The approval overlay calls this formatter (#5600) |
 
 ### `0002-ragon-launcher-hook.patch` (the hook)
 
@@ -350,10 +352,10 @@ Run them in the **export** directory, never in `codex/`: `cargo test --release -
 
 > **Out of date:** the "vendor-hosted features" bullet predates `/apps`: (patch `0022`) Gmail, Google Drive and Google Calendar are Ragon's own read-only MCP tools served by `ragon apps serve`, not the vendor's connectors. `/pets` is also hidden now (`0010`). The current source is `ragon-rs/src/apps.rs` and `codex-patches/0022-ragon-apps.patch`.
 
-- **Most "Codex" strings in the TUI** (about 365 in `tui/src`): tips, onboarding, approval wording. Only the identity the user sees on every screen (the header, status card, banner, `--version` and usage lines) and the CLI's help text (via `help.rs`) are renamed. More TUI strings can be added to `0001`, one line each.
+- **Most "Codex" strings in the TUI** (about 365 in `tui/src`): tips, onboarding, approval wording. Only the identity the user sees on every screen (the header, status card, banner, `--version` and usage lines), the CLI's help text (via `help.rs`) and the strings listed under `0001` (the `/memories` modal and the approval confirmation line among them) are renamed. More TUI strings can be added to `0001`, one line each.
 - **`codex-code-mode-host`**, crate names and the `CODEX_HOME` variable name: renaming them would break lookups inside Codex. The *folder* it points at is Ragon's own (§4).
 - **The vendor-hosted features.** Gmail and the other connectors (`codex_apps`) need the vendor's sign-in and run on the upstream vendor's servers, so they never activate in an `--oss` session. Local mail access is `ragon-admin gmail` (`DREAMFERENCE_RAGON_GMAIL.md`). Upstream's `app` is replaced by the launcher (§4, step 2).
-- **Still visible and unchanged:** `/model` (lists the base model plus any verified LoRA adapters from `adapter.rs`), `/memories`, `/ide`, `/daemon`, and the `plugin` / `doctor` subcommands (`/import` was hidden in patch `0012`; `plugin` has vendor sync and curated marketplace disabled by `0015`, `0030` and `plugins.rs`; `doctor` has network checks disabled by `0016` and Windows checks adjusted by `0034`). These were reviewed and updated as noted above.
+- **Still visible and unchanged:** `/model` (lists the base model plus any verified LoRA adapters from `adapter.rs`), `/memories` (its controls; its text names Ragon and links no upstream page, `0001`), `/ide`, `/daemon`, and the `plugin` / `doctor` subcommands (`/import` was hidden in patch `0012`; `plugin` has vendor sync and curated marketplace disabled by `0015`, `0030` and `plugins.rs`; `doctor` has network checks disabled by `0016` and Windows checks adjusted by `0034`). These were reviewed and updated as noted above.
 - **`ragon-admin gmail`**, the agent's mail command, is still Python: it is a thin client of the Google service on `127.0.0.1:8767` (`ragon-admin google start`, `dreamference/chat/google_service.py`). The web commands became Rust (§4.1).
 
 ---
