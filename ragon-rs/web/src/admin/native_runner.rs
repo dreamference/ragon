@@ -196,6 +196,14 @@ fn read_json_file(path: &Path) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
+/// A state object that will be written back. An absent file can start empty.
+fn state_object_to_change(path: &Path) -> Option<serde_json::Map<String, Value>> {
+    match ragon_airgapped::read_file(path) {
+        None => Some(serde_json::Map::new()),
+        Some(text) => serde_json::from_str(&text.ok()?).ok(),
+    }
+}
+
 pub(super) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -1610,7 +1618,9 @@ fn action_fleet_tag(home: &Path, action: &str, inputs: &Value) -> Value {
         return refused("Missing tag.", "inputs");
     };
     let path = state_dir(home).join("fleet-tags.json");
-    let mut map = read_fleet_tags(home);
+    let Some(mut map) = state_object_to_change(&path) else {
+        return refused("Could not read fleet tags.", "config_unwritable");
+    };
     let mut list: Vec<String> = map
         .get(node)
         .and_then(Value::as_array)
@@ -1991,9 +2001,9 @@ fn action_alerts_set(home: &Path, inputs: &Value) -> Value {
         return refused("quietFrom and quietTo must be provided together.", "inputs");
     }
     let path = state_dir(home).join("admin-alerts.json");
-    let mut stored = read_json_file(&path)
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    let Some(mut stored) = state_object_to_change(&path) else {
+        return refused("Could not read alert settings.", "config_unwritable");
+    };
     for (field, kind) in ALERT_KINDS {
         if let Some(val) = inputs.get(*field).and_then(Value::as_str) {
             stored.insert((*kind).to_string(), json!(val));
@@ -2095,9 +2105,9 @@ fn action_placement_set(home: &Path, inputs: &Value) -> Value {
         Value::Null
     };
     let path = state_dir(home).join("admin-placement.json");
-    let mut root = read_json_file(&path)
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    let Some(mut root) = state_object_to_change(&path) else {
+        return refused("Could not read placement rules.", "config_unwritable");
+    };
     let mut nodes = root
         .get("nodes")
         .and_then(Value::as_object)
@@ -3955,7 +3965,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #4661"]
     fn admin_setters_refuse_invalid_state_without_changing_its_bytes() {
         let home = tempfile::tempdir().unwrap();
         let node = "11111111-1111-4111-8111-111111111111";
