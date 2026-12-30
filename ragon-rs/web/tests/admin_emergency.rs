@@ -596,3 +596,65 @@ async fn browser_restart_replaces_the_model() {
     );
     print!("{}", String::from_utf8_lossy(&output.stdout));
 }
+
+/// Tracker #6153: a page that is closed or loaded again while its node becomes the primary must not
+/// kill the takeover half-way, and a second one must not run beside it.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "bug #6153"]
+async fn a_promote_whose_page_is_closed_runs_to_its_end_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let executable = home.join("ragon-admin");
+    std::fs::write(
+        &executable,
+        "#!/bin/sh\ncat >/dev/null\necho started >>marker\nsleep 1.5\necho finished >>marker\necho '{\"ok\":true,\"summary\":\"promoted\"}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let marked = || std::fs::read_to_string(home.join("marker")).unwrap_or_default();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = Server::new(Config::for_test(dir.path(), home.join(".ragon"), addr.port())).unwrap();
+    let command = ragon_web_server::admin::emergency::AdminCommand { home: home.clone(), executable };
+    server.admin.set_parts(move |parts| {
+        parts.emergency = Arc::new(command);
+        parts.fleet = Arc::new(Fleetish {
+            nodes: vec![NodeInfo { id: MEMBER.into(), name: "attic".into() }],
+            primary: Some(PRIMARY.into()),
+        });
+    });
+    let app = server::router(server).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let promote = async || {
+        let body = r#"{"code":"12345678","passphrase":"sample"}"#;
+        let mut page = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let request = format!(
+            "POST /api/emergency/promote HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        page.write_all(request.as_bytes()).await.unwrap();
+        page
+    };
+
+    let page = promote().await;
+    let begun = std::time::Instant::now();
+    while marked().is_empty() {
+        assert!(begun.elapsed().as_secs() < 30, "the promote never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    drop(page);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut second = String::new();
+    promote().await.read_to_string(&mut second).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    assert_eq!(marked(), "started\nfinished\n", "the first takeover alone, to its end");
+    assert!(second.contains(r#""ok":false"#) && second.contains("still running"), "{second}");
+}
