@@ -157,11 +157,29 @@ export interface ParsedTable {
   totalColumns: number;
 }
 
-/** The separator a table file uses: a tab for `.tsv`; for `.csv` a comma, or a semicolon when its first line has more of those. */
+/** For CSV, count separators outside quoted cells in the first record. TSV always uses tabs. */
 export function tableSeparator(path: string, text: string): string {
   if (extension(path) === "tsv") return "\t";
-  const first = text.slice(0, text.search(/\r?\n/) >= 0 ? text.search(/\r?\n/) : text.length);
-  return (first.match(/;/g)?.length ?? 0) > (first.match(/,/g)?.length ?? 0) ? ";" : ",";
+  let commas = 0;
+  let semicolons = 0;
+  let quoted = false;
+  let atCellStart = true;
+  for (let index = text.charCodeAt(0) === 0xfeff ? 1 : 0; index < text.length; index++) {
+    const char = text[index];
+    if (quoted) {
+      if (char === '"' && text[index + 1] === '"') index++;
+      else if (char === '"') quoted = false;
+    } else if (char === "\r" || char === "\n") break;
+    else if (char === '"' && atCellStart) {
+      quoted = true;
+      atCellStart = false;
+    } else {
+      if (char === ",") commas++;
+      if (char === ";") semicolons++;
+      atCellStart = char === "," || char === ";";
+    }
+  }
+  return semicolons > commas ? ";" : ",";
 }
 
 /** Splits delimited text into rows of cells, RFC 4180 quoting included (a quoted cell may hold the separator, a doubled quote and line breaks). */

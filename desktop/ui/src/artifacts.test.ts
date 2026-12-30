@@ -82,7 +82,7 @@ describe("CSV and TSV tabs (DESKTOP §16 B27)", () => {
     expect(tableSeparator("a.csv", "a,b\n")).toBe(",");
   });
 
-  it.fails("counts separators outside quoted headers in the first logical record (#6502)", () => {
+  it("counts separators outside quoted headers in the first logical record (#6502)", () => {
     const fixtures = [
       ['"Region, market";Amount\r\nNorth;12\r\nSouth;31', "Region, market"],
       ['"Region; market; zone",Amount\nNorth,12\nSouth,31', "Region; market; zone"],
