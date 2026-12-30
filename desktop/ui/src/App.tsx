@@ -2167,6 +2167,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    */
   const onFiles = (files: File[], asImages: boolean) => {
     if (view === "ask") return addFiles(files);
+    if (bridge.host() === "web") return notice(bridge.browserWorkAttachmentNotice);
     const paths = files.map((file) => bridge.pathForFile(file));
     if (asImages) {
       const images = files.map((file, index) => ({ file, path: paths[index] })).filter((entry) => entry.path && (IMAGE_TYPES.test(entry.file.type) || attachmentKind(entry.file.type, entry.file.name) === "image"));

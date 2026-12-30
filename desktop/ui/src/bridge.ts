@@ -999,8 +999,10 @@ export interface Uploaded {
  * A pasted image for a Work turn (DESKTOP §16 B13): the app's main process writes it under
  * `$CODEX_HOME/attachments/` and answers its path; `ragon web` has no such route, so in a browser it fails.
  */
+export const browserWorkAttachmentNotice = "To use this image, open this chat in Desktop Work or attach the image in browser Ask.";
+
 export async function workAttach(file: Blob & { name?: string }, kind: "image" | "file", name: string): Promise<string> {
-  if (host() === "web") throw new Error("Pasted images reach Work in the desktop app; in a browser, drop the image's file or ask in Ask.");
+  if (host() === "web") throw new Error(browserWorkAttachmentNotice);
   checkAttachmentSize(file.size, kind);
   return (await send<{ path: string }>({ type: "work/attach", name, kind, data: await base64(file) })).path;
 }
