@@ -2135,9 +2135,11 @@ def in_a_process(work):
     try:
         yield child
     finally:
-        with contextlib.suppress(ProcessLookupError, ChildProcessError):
-            os.kill(child, signal.SIGKILL)
-            os.waitpid(child, 0)
+        # Only a child nobody has reaped is signalled: its number is still its own.
+        with contextlib.suppress(ChildProcessError):
+            if os.waitpid(child, os.WNOHANG) == (0, 0):
+                os.kill(child, signal.SIGKILL)
+                os.waitpid(child, 0)
 
 
 def ends_killed(work):
@@ -2346,6 +2348,77 @@ def test_a_start_that_ended_well_has_nothing_of_its_list_in_question(
     listing = gate_list().read_bytes()
     comes_next(monkeypatch, mgr, following)
     assert gate_list().read_bytes() == listing
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("serving", ["adapters", "the base alone"])
+def test_a_start_that_cannot_record_the_list_it_found_leaves_the_old_engine(
+    verified, monkeypatch, engines, living_library, serving
+):
+    """#4932: without the intent, a start cut off after the removal would strand the list."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    serve(mgr)
+    listing, running = gate_list().read_bytes(), engines["dreamference-vllm-8000"]
+    if serving == "adapters":
+        install(commit="3" * 40)
+    else:
+        AdapterStore.drop("rust")
+    removed, opening = [], pathlib.Path.open
+
+    def denied(path, *args, **kwargs):
+        if path.name.endswith(".start"):
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return opening(path, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "open", denied)
+    once_the_old_engine_is_gone(monkeypatch, lambda: removed.append(True))
+    with pytest.raises(SystemExit, match="not replaced"):
+        serve(mgr)
+    assert not removed and engines["dreamference-vllm-8000"] is running
+    assert gate_list().read_bytes() == listing
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("serving", ["adapters", "the base alone"])
+def test_the_list_is_on_record_also_when_its_lock_is_refused(
+    verified, monkeypatch, engines, living_library, serving
+):
+    """#4932: the start goes on (#2212), so a cut off one must leave its list to the next."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    serve(mgr)
+    if serving == "the base alone":
+        AdapterStore.drop("rust")
+    opening = pathlib.Path.open
+
+    def denied(path, *args, **kwargs):
+        if path.name.endswith(".lock") and path.parent == AdapterServing.gate_dir():
+            refused(errno.EACCES)
+        return opening(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pathlib.Path, "open", denied)
+        once_the_old_engine_is_gone(patch, interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            serve(mgr)
+    assert gate_list().exists(), "the case needs the list that could not be withdrawn"
+    comes_next(monkeypatch, mgr, "a stop")
+    assert not gate_list().exists(), "nobody is left to withdraw it"
+
+
+@needs_fork
+def test_the_helper_signals_no_child_it_has_already_reaped(monkeypatch):
+    """#4932: the number of a reaped process may be another's by then."""
+    send, signalled = os.kill, []
+
+    def sending(number, what):
+        signalled.append(number)
+        send(number, what)
+
+    monkeypatch.setattr(os, "kill", sending)
+    ends_killed(lambda: send(os.getpid(), signal.SIGKILL))
+    assert signalled == []
 
 
 @pytest.mark.usefixtures("airgap_off")
