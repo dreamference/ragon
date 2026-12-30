@@ -1744,3 +1744,27 @@ async fn reviewer_5615_crash_before_recorded_time_keeps_late_turn_and_holds_fami
     assert!(!other_archived.exists(), "untouched sibling archive must still expire after seven days");
     assert!(hub.server.sync_store().unwrap().threads().is_empty(), "kept family and its descendants must leave and stay off the hub");
 }
+
+#[tokio::test]
+#[ignore = "bug #5976"]
+async fn a_rebuilt_hub_gets_the_new_turns_of_a_synced_thread() {
+    let scratch = scratch("rebuilt");
+    let first = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &first, "laptop");
+    let path = rollout_path(&laptop, THREAD);
+    write(&path, &format!("{}{}", meta_line(THREAD, "vscode", "/w"), said("UserMessage", "one")));
+    let mut agent = agent(&laptop, &ragon, Settings::default());
+    agent.cycle(&client(&first, &laptop)).await;
+    drop(first);
+    // `ragon sync forget` on the node, then enabled again: the device stays paired.
+    sync_store::forget(&scratch.dir.join("node")).unwrap();
+    let again = hub(&scratch.dir, true).await;
+    let hub_client = client(&again, &laptop);
+    append(&path, &said("AgentMessage", "two"));
+    agent.cycle(&hub_client).await;
+    let report = agent.cycle(&hub_client).await;
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let on_disk = std::fs::read(&path).unwrap();
+    let held = again.server.sync_store().unwrap().record(THREAD).expect("the rebuilt hub holds the thread");
+    assert_eq!((held.length as usize, held.hash), (on_disk.len(), sync_store::prefix_hash(&on_disk)));
+}
