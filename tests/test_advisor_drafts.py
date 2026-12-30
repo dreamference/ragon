@@ -17,6 +17,7 @@ from advisor_box import NODES, PLAIN, AdvisorBox
 from test_advisor_real import _chat, _tokenizer_json, needs_proc
 from test_advisor_two_boxes import _verdicts, boxes  # noqa: F401  (a fixture)
 
+from dreamference.advisor.advisor_http_handler import AdvisorHttpHandler
 from dreamference.advisor.advisor_http_server import AdvisorHttpServer
 from dreamference.advisor.stage_generator import StageGenerator
 from dreamference.advisor.stage_record import StageRecord
@@ -78,6 +79,51 @@ def post(pair: list[AdvisorBox], stream: bool) -> tuple[int, str, str]:
         response = error
     with response:
         return response.status, response.headers["Content-Type"], response.read().decode()
+
+
+def post_after_previous(pair: list[AdvisorBox], stream: bool) -> tuple[int, str, str]:
+    """Ask the next question in a sequence."""
+    return post(pair, stream)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #5603: the previous request can still own the slot",
+)
+def test_the_next_draft_request_waits_for_the_previous_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent_refusal = threading.Event()
+    sent_busy = threading.Event()
+    send = AdvisorHttpHandler._send
+
+    def send_with_delayed_cleanup(handler: AdvisorHttpHandler, status: int, body: dict) -> None:
+        first_refusal = status == 503 and not sent_refusal.is_set()
+        if first_refusal:
+            sent_refusal.set()
+        if status == 429:
+            sent_busy.set()
+        send(handler, status, body)
+        if first_refusal:
+            sent_busy.wait(10)
+
+    monkeypatch.setattr(AdvisorHttpHandler, "_send", send_with_delayed_cleanup)
+    generator = StageGenerator([], tmp_path)
+    server = AdvisorHttpServer(generator, lambda: True, 0, refusal=lambda: "the halves differ")
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    pair = [SimpleNamespace(ports={"front": server.port})]
+    try:
+        assert post(pair, False) == (503, "application/json", '{"error": "the halves differ"}')
+        status, kind, body = post_after_previous(pair, True)
+        assert sent_busy.is_set()
+        assert (status, kind, body) == (503, "application/json", '{"error": "the halves differ"}')
+    finally:
+        sent_busy.set()
+        server.httpd.shutdown()
+        thread.join()
+        server.httpd.server_close()
 
 
 def refused_as_in_status(pair: list[AdvisorBox]) -> None:
@@ -554,7 +600,7 @@ def test_an_answer_that_is_no_record_is_told_with_drafts_and_ends_as_before_with
             box.setup()
         says(boxes, record + "\n")
         if drafts:
-            for status, kind, body in (post(boxes, False), post(boxes, True)):
+            for status, kind, body in (post(boxes, False), post_after_previous(boxes, True)):
                 assert (status, kind) == (503, "application/json"), body
                 assert json.loads(body)["error"]
         elif release is None:
@@ -563,9 +609,9 @@ def test_an_answer_that_is_no_record_is_told_with_drafts_and_ends_as_before_with
         else:
             assert post(boxes, False) == of_release(release)
         if not drafts:
-            assert post(boxes, True) == (200, "text/event-stream", "")
+            assert post_after_previous(boxes, True) == (200, "text/event-stream", "")
         boxes[0].write()
-        assert post(boxes, False)[0] == 200  # the one place is free again
+        assert post_after_previous(boxes, False)[0] == 200  # the one place is free again
 
 
 @pytest.mark.parametrize(
