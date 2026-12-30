@@ -879,6 +879,43 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5831: a preflight refusal leaves JSON stdout empty"]
+    fn print_preflight_refusal_keeps_json_and_exit_two() {
+        const CHILD_FORMAT: &str = "RAGON_TEST_PRINT_PREFLIGHT_FORMAT";
+        if let Ok(format) = std::env::var(CHILD_FORMAT) {
+            let code = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(run(&strings(&["-p", "--output-format", &format])));
+            std::process::exit(code);
+        }
+
+        for format in ["json", "stream-json"] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "compat_print::tests::print_preflight_refusal_keeps_json_and_exit_two",
+                    "--exact",
+                    "--include-ignored",
+                    "--nocapture",
+                ])
+                .env(CHILD_FORMAT, format)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            let stdout = std::str::from_utf8(&output.stdout).unwrap();
+            let stdout = stdout.strip_prefix("\nrunning 1 test\n").unwrap_or(stdout);
+            let result: Value = serde_json::from_str(stdout).expect("one JSON result on stdout");
+            assert_eq!(result["type"], "result");
+            assert_eq!(result["subtype"], "error_during_execution");
+            assert_eq!(result["is_error"], true);
+            assert_eq!(result["num_turns"], 0);
+            assert!(result["errors"][0].as_str().unwrap().contains("needs a prompt"));
+        }
+    }
+
+    #[test]
     fn print_mode_is_dash_p_before_any_subcommand() {
         let sub = |word: &str| matches!(word, "exec" | "resume" | "mcp");
         assert!(is_print(&strings(&["-p", "hi"]), sub));
