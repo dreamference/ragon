@@ -1330,10 +1330,14 @@ class NodeServe:
             )
             return 2
         if holder := NightShiftQueue.runner_holder():
-            status = "swe-bench status" if holder.startswith("a SWE-bench") else "night status"
+            status = (
+                "`ragon-admin swe-bench status`"
+                if holder.startswith("a SWE-bench")
+                else "`ragon-admin night status`"
+            )
             _say(
                 f"❌ {holder[0].upper()}{holder[1:]} is in progress. "
-                f"See `ragon-admin {status}` before changing the model.",
+                f"See {status} before changing the model.",
                 stream=sys.stderr,
             )
             return 1

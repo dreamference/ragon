@@ -330,7 +330,9 @@ def test_a_night_task_waits_while_the_queue_of_agent_runs_cannot_be_locked(
     """#1599: another run could start at the same moment; the next look tries again."""
     began: list[str] = []
     monkeypatch.setattr(
-        NightShiftRunner, "_start_task", classmethod(lambda *_a: began.append("t1"))
+        NightShiftRunner,
+        "_start_task",
+        classmethod(lambda *_a: (began.append("t1") or threading.Thread(), None)),
     )
     queue, settings = [{"id": "t1", "repo": "r"}], NightShiftSettings({"task_memory": "8G"})
     lane = {"name": "this machine", "node": None, "host": "http://x", "parallel": 1, "budget": None}
