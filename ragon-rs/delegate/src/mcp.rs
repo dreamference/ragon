@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::classes::{
     ALLOW_CLASSES_ENV, is_exact_tool_enabled, is_l1_enabled, is_task_enabled, is_w1_enabled,
 };
-use crate::exec::{Runner, SystemRunner};
+use crate::exec::{Cancellation, RequestRunner, Runner, SystemRunner};
 use crate::lookup::{
     DEFAULT_LIMIT, IndexBackend, LOOKUP_OPS, LookupRequest, MAX_LIMIT, SystemIndex,
     execute as lookup_execute,
@@ -77,7 +77,12 @@ pub fn serve_stdio() -> i32 {
     let writer = Arc::new(Mutex::new(io::stdout()));
     let mut inline_probe = SystemProbe::new();
     let inline_backends = Backends::system();
-    let mut workers = Vec::new();
+    let mut workers: Vec<(
+        Option<Value>,
+        Arc<Cancellation>,
+        std::thread::JoinHandle<()>,
+    )> = Vec::new();
+    let mut exit = 0;
 
     let reply = |writer: &Arc<Mutex<io::Stdout>>, resp: String| -> io::Result<()> {
         let mut out = writer.lock().map_err(|_| io::Error::other("stdout lock"))?;
@@ -86,25 +91,44 @@ pub fn serve_stdio() -> i32 {
     };
 
     for line in stdin.lock().lines() {
-        let Ok(line) = line else { return 1 };
+        let Ok(line) = line else {
+            exit = 1;
+            break;
+        };
         let trimmed = line.trim().to_string();
         if trimmed.is_empty() {
             continue;
         }
+        workers.retain(|(_, _, worker)| !worker.is_finished());
+        let message = serde_json::from_str::<Value>(&trimmed).unwrap_or(Value::Null);
+        if message.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
+            if let Some(id) = message.pointer("/params/requestId") {
+                for (request_id, cancel, worker) in &workers {
+                    if request_id.as_ref() == Some(id) {
+                        cancel.cancel();
+                        worker.thread().unpark();
+                    }
+                }
+            }
+            continue;
+        }
         if is_slow_call(&trimmed) {
-            let (writer, allow) = (writer.clone(), allow_classes.clone());
-            workers.push(std::thread::spawn(move || {
-                let mut probe = SystemProbe::new();
-                let backends = Backends::system();
-                if let Some(resp) = handle_line(&trimmed, allow.as_deref(), &mut probe, &backends) {
-                    let mut out = match writer.lock() {
-                        Ok(o) => o,
-                        Err(_) => return,
-                    };
+            let id = message.get("id").cloned();
+            let cancel = Arc::new(Cancellation::default());
+            let (writer, allow, request) = (writer.clone(), allow_classes.clone(), cancel.clone());
+            let worker = std::thread::spawn(move || {
+                let mut probe = SystemProbe::new().with_cancellation(request.clone());
+                let mut backends = Backends::system();
+                backends.runner = Box::new(RequestRunner(request.clone()));
+                if let Some(resp) = handle_line(&trimmed, allow.as_deref(), &mut probe, &backends)
+                    && let Ok(mut out) = writer.lock()
+                    && !request.requested()
+                {
                     let _ = writeln!(out, "{resp}");
                     let _ = out.flush();
                 }
-            }));
+            });
+            workers.push((id, cancel, worker));
         } else if let Some(resp) = handle_line(
             &trimmed,
             allow_classes.as_deref(),
@@ -112,13 +136,18 @@ pub fn serve_stdio() -> i32 {
             &inline_backends,
         ) && reply(&writer, resp).is_err()
         {
-            return 1;
+            exit = 1;
+            break;
         }
     }
-    for w in workers {
-        let _ = w.join();
+    for (_, cancel, worker) in &workers {
+        cancel.cancel();
+        worker.thread().unpark();
     }
-    0
+    for (_, _, worker) in workers {
+        let _ = worker.join();
+    }
+    exit
 }
 
 /// Runs the MCP JSON-RPC loop over arbitrary `BufRead` / `Write` streams (used by tests and `serve_stdio`).

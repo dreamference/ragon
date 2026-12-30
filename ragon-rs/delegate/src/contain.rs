@@ -1068,12 +1068,13 @@ mod job {
     }
 }
 
-/// Runs `cmd` to its end or to `deadline`; then nothing of it is left. The status is `None` when it
+/// Runs `cmd` to its end, cancellation or `deadline`; then nothing of it is left. The status is `None` when it
 /// was ended. `disposable`: its folder is a copy no other process has business in.
 pub fn finish(
     contained: &mut Contained,
     deadline: Instant,
     disposable: Option<&Path>,
+    cancelled: impl Fn() -> bool,
 ) -> Result<Option<ExitStatus>, String> {
     let mut next = Instant::now();
     loop {
@@ -1083,7 +1084,7 @@ pub fn finish(
         }
         match contained.child().try_wait() {
             Ok(Some(status)) => return contained.settle(disposable).map(|()| Some(status)),
-            Ok(None) if Instant::now() >= deadline => {
+            Ok(None) if cancelled() || Instant::now() >= deadline => {
                 return contained.end(disposable).map(|()| None);
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),

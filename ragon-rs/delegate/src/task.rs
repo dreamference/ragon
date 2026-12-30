@@ -1251,6 +1251,7 @@ pub fn execute(
     if !taken.is_empty() {
         let mut why = tri!(moved_on(runner, &wt, &git_text, &base));
         if why.is_none() {
+            let _writing = tri!(runner.cancellation().map(|request| request.begin_write()).transpose());
             match source.take_over(&taken) {
                 Ok(taken_over) => match shown(runner, &wt, &taken) {
                     Ok(()) => {

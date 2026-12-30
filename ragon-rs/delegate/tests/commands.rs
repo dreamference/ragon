@@ -296,13 +296,11 @@ exit 1
     }
 
     #[test]
-    #[ignore = "bug #5652: MCP cancellation leaves the task running"]
     fn cancelled_stdio_task_exits_without_writing_back() {
         cancellation(false);
     }
 
     #[test]
-    #[ignore = "bug #5652: MCP EOF leaves the task running"]
     fn eof_stops_stdio_task_without_writing_back() {
         cancellation(true);
     }

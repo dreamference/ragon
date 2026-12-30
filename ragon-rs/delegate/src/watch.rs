@@ -6,7 +6,12 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::contain::{Contained, finish};
+use crate::exec::{Cancellation, drain, wait_for_readers};
 
 use chrono::{SecondsFormat, Utc};
 use regex_lite::Regex;
@@ -254,6 +259,7 @@ pub enum WatchError {
     TimeoutOutOfRange(u64),
     /// Command or URL is not on the allowlist.
     NotAllowed(String),
+    Cancelled,
 }
 
 impl fmt::Display for WatchError {
@@ -271,6 +277,7 @@ impl fmt::Display for WatchError {
                 "watch timeout_s ({t}s) is out of range; must be between 1s and {MAX_TIMEOUT_S}s (4h)"
             ),
             Self::NotAllowed(msg) => write!(f, "watch target not allowed: {msg}"),
+            Self::Cancelled => write!(f, "request cancelled"),
         }
     }
 }
@@ -589,6 +596,10 @@ pub trait Probe {
     /// Sleeps for `seconds`.
     fn sleep_s(&mut self, seconds: u64);
 
+    fn cancelled(&self) -> bool {
+        false
+    }
+
     /// Reads lines of `path` (bounded by [`MAX_FILE_BYTES`]).
     fn read_file_lines(&mut self, path: &Path, scan: &mut FileScan)
         -> Result<(u64, Vec<String>), String>;
@@ -625,6 +636,7 @@ pub trait Probe {
 pub struct SystemProbe {
     start_instant: std::time::Instant,
     codex_home: PathBuf,
+    cancellation: Option<Arc<Cancellation>>,
 }
 
 impl SystemProbe {
@@ -633,13 +645,20 @@ impl SystemProbe {
         Self {
             start_instant: std::time::Instant::now(),
             codex_home,
+            cancellation: None,
         }
+    }
+
+    pub(crate) fn with_cancellation(mut self, cancellation: Arc<Cancellation>) -> Self {
+        self.cancellation = Some(cancellation);
+        self
     }
 
     pub fn with_codex_home(codex_home: PathBuf) -> Self {
         Self {
             start_instant: std::time::Instant::now(),
             codex_home,
+            cancellation: None,
         }
     }
 }
@@ -656,9 +675,22 @@ impl Probe for SystemProbe {
     }
 
     fn sleep_s(&mut self, seconds: u64) {
-        if seconds > 0 {
+        if self.cancellation.is_some() {
+            let deadline = Instant::now() + Duration::from_secs(seconds);
+            while !self.cancelled() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                std::thread::park_timeout(remaining);
+            }
+        } else if seconds > 0 {
             std::thread::sleep(Duration::from_secs(seconds));
         }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancellation.as_deref().is_some_and(Cancellation::requested)
     }
 
     fn read_file_lines(
@@ -837,6 +869,9 @@ impl Probe for SystemProbe {
             if prog == "systemctl" {
                 cmd.configure(crate::exec::fix_user_bus);
             }
+            if let Some(cancel) = &self.cancellation {
+                return watch_command(&mut cmd, cancel);
+            }
             cmd.output()
         }
         .map_err(|e| format!("spawn {prog}: {e}"))?;
@@ -885,6 +920,37 @@ impl Probe for SystemProbe {
     }
 }
 
+/// Runs an MCP command probe with containment while keeping stdout separate for JSON readers.
+fn watch_command(
+    cmd: &mut ragon_safegit::programs::Given,
+    cancel: &Cancellation,
+) -> Result<CommandOutput, String> {
+    if cancel.requested() {
+        return Err("request cancelled".into());
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut contained = Contained::spawn(cmd).map_err(|e| e.to_string())?;
+    let child = contained.child();
+    let stdout = Arc::new(Mutex::new(Vec::new()));
+    let stderr = Arc::new(Mutex::new(Vec::new()));
+    let readers = [
+        child.stdout.take().map(|pipe| drain(pipe, stdout.clone(), usize::MAX)),
+        child.stderr.take().map(|pipe| drain(pipe, stderr.clone(), usize::MAX)),
+    ];
+    let deadline = Instant::now() + Duration::from_secs(MAX_TIMEOUT_S);
+    let status = finish(&mut contained, deadline, None, || cancel.requested())?;
+    wait_for_readers(readers.into_iter().flatten())?;
+    let status = status.ok_or("watch command cancelled or timed out")?;
+    let output = |pipe: Arc<Mutex<Vec<u8>>>| {
+        String::from_utf8_lossy(&pipe.lock().unwrap_or_else(std::sync::PoisonError::into_inner)).into_owned()
+    };
+    Ok(CommandOutput {
+        exit_code: status.code().unwrap_or(-1),
+        stdout: output(stdout),
+        stderr: output(stderr),
+    })
+}
+
 /// Validates and executes a [`WatchRequest`] against `probe`, blocking until the condition is
 /// met or `timeout_s` expires.
 pub fn execute(req: &WatchRequest, probe: &mut dyn Probe) -> Result<WatchResult, WatchError> {
@@ -900,6 +966,9 @@ pub fn execute_validated(
     if let ValidatedCondition::Timeout { duration_s } = watch.condition {
         let wait_s = duration_s.min(watch.timeout_s);
         probe.sleep_s(wait_s);
+        if probe.cancelled() {
+            return Err(WatchError::Cancelled);
+        }
         let met = wait_s == duration_s;
         let observed = if met {
             format!("timeout elapsed ({wait_s}s)")
@@ -925,6 +994,9 @@ pub fn execute_validated(
     };
     let mut file_scan = FileScan::default();
     loop {
+        if probe.cancelled() {
+            return Err(WatchError::Cancelled);
+        }
         let last_observation = match check_once(&watch.condition, &mut initial_git_ref, &mut file_scan, probe) {
             PollStep::Met(observed) => {
                 return Ok(WatchResult {

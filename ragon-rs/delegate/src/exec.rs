@@ -12,7 +12,8 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::contain::{Contained, finish};
@@ -67,14 +68,56 @@ pub struct RunOutput {
     pub elapsed_s: u64,
 }
 
+/// A request's cancellation and the gate shared with its final worktree write.
+#[derive(Default)]
+pub struct Cancellation {
+    requested: AtomicBool,
+    write: Mutex<()>,
+}
+
+impl Cancellation {
+    pub fn requested(&self) -> bool {
+        self.requested.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn cancel(&self) {
+        let _writing = self.write.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.requested.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn begin_write(&self) -> Result<MutexGuard<'_, ()>, &'static str> {
+        let writing = self.write.lock().map_err(|_| "task write lock poisoned")?;
+        if self.requested() {
+            return Err("request cancelled");
+        }
+        Ok(writing)
+    }
+}
+
 /// What the tools need from the machine, injectable for tests.
 pub trait Runner {
     /// Runs one process to its end or its timeout.
     fn run(&self, spec: &RunSpec) -> Result<RunOutput, String>;
+
+    fn cancellation(&self) -> Option<&Cancellation> {
+        None
+    }
 }
 
 /// The real runner.
 pub struct SystemRunner;
+
+pub(crate) struct RequestRunner(pub Arc<Cancellation>);
+
+impl Runner for RequestRunner {
+    fn run(&self, spec: &RunSpec) -> Result<RunOutput, String> {
+        SystemRunner::run_with(spec, Some(&self.0))
+    }
+
+    fn cancellation(&self) -> Option<&Cancellation> {
+        Some(&self.0)
+    }
+}
 
 /// True when `systemd-run --user --scope` works here (probed once).
 fn scope_available() -> bool {
@@ -124,7 +167,7 @@ fn search_path(spec: &RunSpec) -> Option<OsString> {
     own.or_else(|| std::env::var_os("PATH"))
 }
 
-fn drain(
+pub(crate) fn drain(
     mut source: impl Read + Send + 'static,
     tail: Arc<Mutex<Vec<u8>>>,
     keep: usize,
@@ -175,6 +218,16 @@ pub fn fix_user_bus(cmd: &mut Command) {
 
 impl Runner for SystemRunner {
     fn run(&self, spec: &RunSpec) -> Result<RunOutput, String> {
+        Self::run_with(spec, None)
+    }
+}
+
+impl SystemRunner {
+    fn run_with(spec: &RunSpec, cancellation: Option<&Cancellation>) -> Result<RunOutput, String> {
+        let cancelled = || cancellation.is_some_and(Cancellation::requested);
+        if cancelled() {
+            return Err("request cancelled".into());
+        }
         let (program, args) = spec.argv.split_first().ok_or("empty command")?;
         let failed = |e: std::io::Error| format!("cannot run {program}: {e}");
         let path = search_path(spec);
@@ -195,8 +248,7 @@ impl Runner for SystemRunner {
             cmd.env(k, v);
         }
         let started = Instant::now();
-        let mut contained =
-            Contained::spawn(&mut cmd).map_err(failed)?;
+        let mut contained = Contained::spawn(&mut cmd).map_err(failed)?;
         let child = contained.child();
         if let (Some(mut to), Some(bytes)) = (child.stdin.take(), spec.stdin.clone()) {
             // A command that ends before it has read all of it is no error.
@@ -218,18 +270,10 @@ impl Runner for SystemRunner {
         let deadline = started + Duration::from_secs(spec.timeout_s);
         let disposable = spec.disposable.then_some(spec.cwd.as_path());
         let status =
-            finish(&mut contained, deadline, disposable).map_err(|e| format!("{program}: {e}"))?;
-        // Nothing writes any more, so the readers end; one that does not has met a process that
-        // was not found.
-        let given = Instant::now() + Duration::from_secs(10);
-        for reader in readers {
-            while !reader.is_finished() {
-                if Instant::now() >= given {
-                    return Err(format!("{program}: a process it started still runs"));
-                }
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            let _ = reader.join();
+            finish(&mut contained, deadline, disposable, cancelled).map_err(|e| format!("{program}: {e}"))?;
+        wait_for_readers(readers).map_err(|why| format!("{program}: {why}"))?;
+        if cancelled() {
+            return Err("request cancelled".into());
         }
         let bytes = tail.lock().map(|b| b.clone()).unwrap_or_default();
         Ok(RunOutput {
@@ -239,6 +283,21 @@ impl Runner for SystemRunner {
             elapsed_s: started.elapsed().as_secs(),
         })
     }
+}
+
+/// After containment has ended, both pipes should close. Keep a bound in case a pipe escaped.
+pub(crate) fn wait_for_readers(readers: impl IntoIterator<Item = std::thread::JoinHandle<()>>) -> Result<(), &'static str> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for reader in readers {
+        while !reader.is_finished() {
+            if Instant::now() >= deadline {
+                return Err("a process it started still runs");
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let _ = reader.join();
+    }
+    Ok(())
 }
 
 /// The last `lines` lines of `text`, at most `max_chars` characters; the flag says it was cut.
