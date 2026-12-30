@@ -211,7 +211,6 @@ def test_msvcrt_fallback_translates_oserror_only_when_nonblocking(
         assert not isinstance(blocking_exc.value, BlockingIOError)
 
 
-@pytest.mark.xfail(strict=True, raises=OSError, reason="bug #6099: the Windows lock wait expires")
 def test_file_lock_windows_wait_retries_after_crt_timeout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
