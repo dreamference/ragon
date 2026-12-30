@@ -1279,6 +1279,78 @@ def linux_release(target=TARGET, deb="ragon_9.9.9_arm64.deb", listed=None):
     return sign(assets, listed=listed)
 
 
+@pytest.mark.parametrize("mac", [False, True], ids=["linux", "macos"])
+@pytest.mark.parametrize(
+    "running",
+    [
+        pytest.param(
+            "target",
+            marks=pytest.mark.xfail(
+                strict=True, reason="bug #5744: the installer replaces the active Desktop app"
+            ),
+        ),
+        "unrelated",
+        "closed",
+    ],
+)
+def test_desktop_install_defers_while_app_is_running(tmp_path, release_server, mac, running):
+    install = tmp_path / ".local/share/dreamference/ragon"
+    app = tmp_path / "Applications/Ragon.app" if mac else install / "app"
+    rollback_name = ".Ragon.app.old" if mac else ".app.old"
+    rollback = app.parent / rollback_name
+    rollback.mkdir(parents=True)
+    (rollback / "recovery").write_text("recovery copy", encoding="utf-8")
+    app.mkdir()
+    (app / "old").write_text("current copy", encoding="utf-8")
+    record = install / "desktop-app"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    old_record = f"path={app}\nversion=v1.0.0\n"
+    record.write_text(old_record, encoding="utf-8")
+
+    active_app = app if running == "target" else app.with_name(app.name + "-unrelated")
+    active = active_app / ("Contents/MacOS/Ragon" if mac else "Ragon")
+    child = None
+    if running != "closed":
+        active.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(shutil.which("sleep"), active)
+        child = subprocess.Popen([str(active), "90"])
+    if mac:
+        # Stand in for the macOS process listing when running the Darwin install fixture on Linux.
+        fake_bin = tmp_path / "fakebin"
+        fake_bin.mkdir()
+        ps = fake_bin / "ps"
+        line = f"{os.getuid()} {active}\n" if child else ""
+        ps.write_text(f"#!/bin/bash\nprintf '%s' {shlex.quote(line)}\n", encoding="utf-8")
+        ps.chmod(0o755)
+    try:
+        assets = mac_release() if mac else linux_release()
+        result = run_install(
+            tmp_path,
+            release_server(assets),
+            "--role",
+            "client",
+            uname_s="Darwin" if mac else "Linux",
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (tmp_path / ".local/bin/ragon").is_symlink()
+        if child:
+            assert child.poll() is None
+        retry = "Close Ragon and rerun the installer"
+        if running == "target":
+            assert (app / "old").is_file(), "bug #5744: replaced the running application"
+            assert (rollback / "recovery").read_text(encoding="utf-8") == "recovery copy"
+            assert record.read_text(encoding="utf-8") == old_record
+            assert result.stdout.count(retry) == 1
+        else:
+            assert not (app / "old").exists()
+            assert record.read_text(encoding="utf-8") == f"path={app}\nversion=v9.9.9\n"
+            assert retry not in result.stdout
+    finally:
+        if child and child.poll() is None:
+            child.terminate()
+            child.wait(timeout=5)
+
+
 def asset_requested(server, name):
     return name in server.requested_assets()
 
