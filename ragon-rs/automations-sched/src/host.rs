@@ -1289,6 +1289,10 @@ impl Machine for HostMachine {
             || thread.is_some_and(|thread| on(ragon_airgapped::resolve_automation_thread_in(thread, &self.home)))
     }
 
+    fn local_timezone(&self) -> Option<String> {
+        iana_time_zone::get_timezone().ok()
+    }
+
     fn refresh(&mut self) {
         self.held = None;
         self.reap();

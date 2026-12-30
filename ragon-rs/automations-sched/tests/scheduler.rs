@@ -299,7 +299,6 @@ fn a_restart_does_not_fire_a_time_already_in_the_history_again() {
 }
 
 #[test]
-#[ignore = "bug #5793: scheduling retains the zone chosen at startup"]
 fn daily_rule_moves_with_machine_timezone_without_restarting() {
     let mut rig = rig("RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0");
     let day = 24 * HOUR;

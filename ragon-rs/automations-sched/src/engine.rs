@@ -477,6 +477,14 @@ impl Scheduler {
             self.clock_set_back(prev_tick, now_ms, &mut report)?;
             prev_tick = now_ms;
         }
+        if let Some(timezone) = machine.local_timezone()
+            && timezone != self.settings.timezone
+        {
+            // The new zone applies to future occurrences. Keep admitted keys and pending runs.
+            self.settings.timezone = timezone;
+            self.armed.clear();
+            prev_tick = now_ms;
+        }
         if machine.automations_disabled() {
             // The requirement is a hard off (§1 row 2): fire nothing and write no record (a
             // skipped one would feed the three-skips inbox item). Manual requests are dropped,
