@@ -2969,6 +2969,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6392: the native alert reader ignores nested channels"]
+    fn native_alert_settings_round_trip_nested_and_legacy_channels() {
+        let home = tempfile::tempdir().unwrap();
+        let state = super::state_dir(home.path());
+        std::fs::create_dir_all(&state).unwrap();
+        let path = state.join("admin-alerts.json");
+        std::fs::write(&path, r#"{"channels":{"disk-full":"dashboardAndPhone","node-down":"dashboard"},"node-down":"dashboardAndPhone"}"#).unwrap();
+        let list = || super::run_one(home.path(), &serde_json::json!({"action": "alerts.list"}));
+        let before = list();
+        assert_eq!(before["fields"]["channels"]["disk-full"], "dashboardAndPhone");
+        assert_eq!(before["fields"]["channels"]["node-down"], "dashboardAndPhone");
+
+        let saved = super::run_one(home.path(), &serde_json::json!({
+            "action": "alerts.set", "inputs": {"nodeDown": "dashboard"}
+        }));
+        assert_eq!(saved["ok"], true, "{saved}");
+        let stored = super::read_json_file(&path).unwrap();
+        assert!(stored.get("node-down").is_none());
+        assert_eq!(stored["channels"]["node-down"], "dashboard");
+        assert_eq!(stored["channels"]["disk-full"], "dashboardAndPhone");
+        assert_eq!(list()["fields"]["channels"], saved["fields"]["channels"]);
+    }
+
+    #[test]
     fn native_dashboard_reports_the_release_version() {
         let Some(version) = option_env!("RAGON_VERSION").filter(|version| !version.is_empty()) else {
             return;
