@@ -596,7 +596,7 @@ fn renewal_serves_only_a_new_certificate() {
     let mut run = FakeLego { dirs: scratch.dirs.clone(), seen: Vec::new(), certificate: pem.clone(), fail_run: false };
     let answers = || Recorded::new(&[(200, r#"{"result":[{"id":"zone1"}]}"#), (200, Box::leak(wanted_caa_list().into_boxed_str()))]);
     let der = pem_der(&pem, "CERTIFICATE").unwrap();
-    let mut plane = FakePlane { running: true, restarts: 0, fail_restarts: 0, served: [Some(der)].into_iter().collect() };
+    let mut plane = FakePlane { running: true, restarts: 0, fail_restarts: 0, served: [Some(der.clone()), Some(der)].into_iter().collect() };
 
     let mut cloudflare = answers();
     let seams = Seams { fetch: &mut fetch, run: &mut run, cloudflare: &mut cloudflare };
@@ -675,7 +675,7 @@ fn a_failed_reload_stays_due_until_the_live_certificate_matches() {
     assert!(due(&scratch.dirs, "remote.example.org"), "pending until the live leaf matches");
 
     // Then the service presents the new leaf: renewed, and nothing is pending any more.
-    plane.served.push_back(Some(der));
+    plane.served.extend([Some(der.clone()), Some(der)]);
     assert_eq!(renew(&mut plane).unwrap(), Renewal::Renewed);
     assert_eq!(plane.restarts, 3);
     assert!(!due(&scratch.dirs, "remote.example.org"));

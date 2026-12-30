@@ -748,12 +748,30 @@ class RemotePublicCertificate:
             dns_name: The box's public DNS name.
 
         Returns:
-            bool: True when lego's certificate and the served one differ, or the running control
-            plane was not yet seen presenting it.
+            bool: True when lego's certificate or key and the served one differ, or the running
+            control plane does not present the certificate: an older version left no marker after a
+            reload that failed, only files that match.
         """
         if RemoteSettings.path(RELOAD_PENDING).exists():
             return True
-        return cls.fingerprint(cls.files(dns_name)[0]) != cls.fingerprint(cls.served_files()[0])
+        (certificate, key), (served, served_key) = cls.files(dns_name), cls.served_files()
+        expected = cls.fingerprint(certificate)
+        if expected != cls.fingerprint(served):
+            return True
+        if key.is_file() and not cls._same_text(key, served_key):
+            return True
+        if not RemoteControlPlane.running():
+            return False  # it reads the files when it starts
+        presented = cls._served_der("127.0.0.1", CONTROL_PLANE_PORT, dns_name)
+        return presented is None or cls.fingerprint(presented) != expected
+
+    @staticmethod
+    def _same_text(one: Path, other: Path) -> bool:
+        """Whether two files hold the same, but for white space around it (a missing one does not)."""
+        try:
+            return one.read_bytes().strip() == other.read_bytes().strip()
+        except OSError:
+            return False
 
     # -- the renewal timer ------------------------------------------------------------------------
 
