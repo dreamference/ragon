@@ -233,6 +233,54 @@ describe("Undo one file, one hunk, or all unstaged changes", { timeout: 60_000 }
     expect(read(dir, name)).toBe(before);
   });
 
+  it("bug #5879: Revert hunk takes back an edit in a renamed file and leaves the rename", async () => {
+    const dir = scratch(repo());
+    run(dir, "mv", "a.txt", "moved.txt");
+    fs.writeFileSync(path.join(dir, "moved.txt"), LINES.join("\n").replace("line 2\n", "line 2 changed\n") + "\n");
+    const notice = vi.fn();
+    await show(dir, notice);
+    confirming(true);
+    await press(buttons("Revert hunk")[0]);
+    expect(notice).not.toHaveBeenCalled();
+    expect(read(dir, "moved.txt")).toBe(LINES.join("\n") + "\n");
+    expect(run(dir, "status", "--porcelain").trim()).toBe("R  a.txt -> moved.txt");
+  });
+
+  // The pane reads diffs without rename detection, so a patch that names two files goes to the git code directly.
+  it("bug #5879: a patch that renames and edits a file inside the project is taken back", async () => {
+    const dir = scratch(repo());
+    run(dir, "mv", "a.txt", "moved.txt");
+    fs.writeFileSync(path.join(dir, "moved.txt"), LINES.join("\n").replace("line 2\n", "line 2 changed\n") + "\n");
+    run(dir, "add", "moved.txt");
+    const patch = run(dir, "diff", "--cached", "--find-renames");
+    expect(patch).toContain("rename from a.txt\nrename to moved.txt\n");
+    await realGit.apply(dir, patch, { index: true, reverse: true, expectedDiff: (await realGit.diff(dir, "staged")).diff });
+    expect(read(dir, "a.txt")).toBe(LINES.join("\n") + "\n");
+    expect(run(dir, "status", "--porcelain")).toBe("");
+  });
+
+  it.each([
+    { kind: "rename", reverse: false },
+    { kind: "rename", reverse: true },
+    { kind: "copy", reverse: false },
+    { kind: "copy", reverse: true },
+  ])("bug #5879: a $kind whose source is outside the project is refused and writes nothing (reverse=$reverse)", async ({ kind, reverse }) => {
+    const dir = scratch(repo());
+    const outside = scratch(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-review-outside-"))));
+    const source = `../${path.basename(outside)}/source.txt`;
+    // The side the patch starts from exists, so the names alone can stop it.
+    if (reverse) fs.writeFileSync(path.join(dir, "taken.txt"), "changed\n");
+    else fs.writeFileSync(path.join(outside, "source.txt"), "secret\n");
+    const patch = [`diff --git a/${source} b/taken.txt`, "similarity index 50%", `${kind} from ${source}`, `${kind} to taken.txt`,
+      `--- a/${source}`, "+++ b/taken.txt", "@@ -1 +1 @@", "-secret", "+changed", ""].join("\n");
+    const refused = await realGit.apply(dir, patch, { reverse }).then(() => null, (error: Error) => error.message);
+    expect(fs.readdirSync(outside)).toEqual(reverse ? [] : ["source.txt"]);
+    expect(fs.readdirSync(dir).sort()).toEqual([".git", "a.txt", "b.txt", ...(reverse ? ["taken.txt"] : [])]);
+    if (reverse) expect(read(dir, "taken.txt")).toBe("changed\n");
+    else expect(read(outside, "source.txt")).toBe("secret\n");
+    expect(refused).toContain("outside the repository");
+  });
+
   it("bug #5879: Undo of one file works while another has a merge conflict", async () => {
     const dir = scratch(repo());
     run(dir, "checkout", "-q", "-b", "other");
