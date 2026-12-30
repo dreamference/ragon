@@ -264,3 +264,25 @@ def test_keyword_search_answers_nothing_for_punctuation_or_a_broken_database(
     assert storage.search_fts(['"', "*", "a-b"], 5) == {}
     storage.db_path.write_bytes(b"not a database")
     assert storage.search_fts(["alpha"], 5) == {}
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6225: rebuild clears FTS early")
+@pytest.mark.usefixtures("keyword_only")
+def test_an_interrupted_rebuild_keeps_the_previous_full_text_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "a.py").write_text("def alpha():\n    pass\n", encoding="utf-8")
+    engine = ContextEngine(workspace_root=str(tmp_path))
+    engine.index_workspace(force_reindex=True)
+    assert set(engine.sqlite_storage.search_fts(["alpha"], 5)) == {"a.py"}
+
+    def interrupted(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("parse interrupted")
+
+    monkeypatch.setattr(context_engine.ProcessPoolExecutor, "map", interrupted)
+    with pytest.raises(RuntimeError, match="parse interrupted"):
+        engine.index_workspace(force_reindex=True)
+
+    cached = ContextEngine(workspace_root=str(tmp_path))
+    assert cached.load_index()
+    assert set(cached.sqlite_storage.search_fts(["alpha"], 5)) == {"a.py"}
