@@ -513,6 +513,9 @@ impl WatchRequest {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string);
+                if let Some(from) = &from {
+                    validate_git_ref_name(from)?;
+                }
                 let repo = self
                     .repo
                     .as_deref()
@@ -806,7 +809,8 @@ impl Probe for SystemProbe {
     }
 
     fn git_rev_parse(&mut self, git_ref: &str, repo: Option<&Path>) -> Result<String, String> {
-        let args = ["rev-parse", "--verify", git_ref];
+        let revision = format!("{git_ref}^{{commit}}");
+        let args = ["rev-parse", "--verify", "--end-of-options", &revision];
         let output = match repo {
             Some(dir) => ragon_safegit::output(dir, &args),
             None => ragon_safegit::output(Path::new("."), &args),
@@ -849,7 +853,11 @@ pub fn execute_validated(
     let start_s = probe.now_s();
     let deadline_s = start_s.saturating_add(watch.timeout_s);
     let mut initial_git_ref: Option<String> = match &watch.condition {
-        ValidatedCondition::GitRef { from, .. } => from.clone(),
+        ValidatedCondition::GitRef { from: Some(from), repo, .. } => {
+            Some(probe.git_rev_parse(from, repo.as_deref()).map_err(|error| {
+                WatchError::InvalidArgument(format!("cannot resolve git_ref from {from:?}: {error}"))
+            })?)
+        }
         _ => None,
     };
     loop {
@@ -1852,7 +1860,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6114: git_ref compares short and symbolic baselines as raw strings"]
     fn git_ref_resolves_a_short_hash_and_tag_before_comparing() {
         let repo = std::env::temp_dir().join(format!("ragon-watch-ref-{}", std::process::id()));
         std::fs::create_dir(&repo).unwrap();
