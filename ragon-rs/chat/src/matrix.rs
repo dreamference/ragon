@@ -105,6 +105,9 @@ pub struct MatrixApi {
     base: String,
     token: String,
     http: reqwest::Client,
+    /// Random for each client: the homeserver drops a send whose transaction id the token has used,
+    /// and a rebound or restarted bridge counts from zero again.
+    instance: String,
     txn: Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -183,7 +186,7 @@ impl MatrixApi {
             client = client.tls_built_in_root_certs(false).add_root_certificate(cert);
         }
         let http = client.build().map_err(|err| refuse(err.without_url().to_string()))?;
-        Ok(MatrixApi { base, token: token.to_string(), http, txn: Arc::default() })
+        Ok(MatrixApi { base, token: token.to_string(), http, instance: ragon_web_server::auth::random_hex(8), txn: Arc::default() })
     }
 
     /// One request; `M_LIMIT_EXCEEDED` is waited out and retried, up to three times.
@@ -263,7 +266,7 @@ impl MatrixApi {
     }
 
     pub async fn send(&self, room: &str, content: Value) -> Result<String, MatrixError> {
-        let txn = format!("lc{}-{}", std::process::id(), self.txn.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let txn = format!("lc{}-{}", self.instance, self.txn.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let path = format!("/_matrix/client/v3/rooms/{}/send/m.room.message/{txn}", encode(room));
         let answer = self.request(reqwest::Method::PUT, &path, Some(content), Self::short()).await?;
         Ok(answer.get("event_id").and_then(Value::as_str).unwrap_or_default().to_string())
@@ -1017,7 +1020,6 @@ mod tests {
     /// A rebind makes a new client for the same token in the same process: the homeserver must not
     /// take its first message for one it already has.
     #[tokio::test]
-    #[ignore = "bug #6376: a rebound bridge reuses send transaction ids"]
     async fn a_new_client_of_the_same_token_uses_a_new_send_transaction_id() {
         let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
         let record = seen.clone();
