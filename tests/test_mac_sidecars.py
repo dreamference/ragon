@@ -38,6 +38,8 @@ class PerLabelLaunchctl:
         if argv[1] == "print":
             text = self.texts.get(argv[2].split("/", 1)[1])
             return subprocess.CompletedProcess(argv, 0 if text is not None else 113, text or "", "")
+        if argv[1] == "bootout":
+            self.texts.pop(argv[2].split("/", 1)[1], None)
         if argv[1] == "bootstrap":
             label = Path(argv[3]).stem
             return subprocess.CompletedProcess(argv, self.codes.get(label, 0), "", "")
@@ -219,7 +221,6 @@ def test_installer_main(tmp_path, monkeypatch, capsys):
     assert mac_sidecars.main(["status"], PerLabelLaunchctl({})) == 1
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6150: launchd reinstall")
 @pytest.mark.parametrize("bootout", [0, 36, None], ids=["zero", "in-progress", "bootstrap-error"])
 def test_install_waits_for_bootout_unload_and_reports_failures_to_stderr(
     tmp_path, monkeypatch, capsys, bootout
