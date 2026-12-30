@@ -1469,10 +1469,32 @@ def test_an_exec_error_with_no_change_is_failed(setup, monkeypatch):
     assert record["result"]["last_message"]
 
 
-def test_an_exec_error_after_a_change_still_tests_and_commits_it(setup, monkeypatch):
-    status, record, _ = run_task(setup, monkeypatch, "change_then_error", test="test -f hello.txt")
-    assert status == "done" and record["result"]["test_result"] == "passed"
-    assert git(setup["repo"], "show", "night/20151001-0100-abc:hello.txt").stdout == "hi\n"
+@pytest.mark.xfail(strict=True, reason="bug #6077: an errored exec is reported as done")
+@pytest.mark.parametrize("test", [None, "test -f hello.txt"])
+def test_exec_error_after_writing_keeps_edits_without_reporting_done(setup, monkeypatch, test):
+    status, record, run = run_task(setup, monkeypatch, "change_then_error", test=test)
+    assert status == "failed"
+    assert "ragon exec exited with an error" in record["result"]["last_message"]
+    assert record["result"]["test_result"] == ("passed" if test else "untested")
+    assert (run.worktree / "hello.txt").read_text() == "hi\n"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6077: an errored exec is ranked as a candidate")
+def test_best_of_preserves_failed_exec_edits_without_ranking_them(setup, monkeypatch):
+    from dreamference.night_shift.night_shift_best_of_n import NightShiftBestOfN
+
+    monkeypatch.setenv("FAKE_RAGON_MODE", "change_then_error")
+    record = queue(setup["night"], setup["repo"])
+    record["best_of"] = 2
+    run = NightShiftBestOfN.task_run(
+        setup["night"], record, NightShiftSettings({}), setup["ragon"], time.time() + 60
+    )
+    assert run.run() == "failed"
+    result = NightShiftQueue.read(setup["night"], record["id"])["result"]
+    assert "ragon exec exited with an error" in result["last_message"]
+    for attempt in result["best_of"]["attempts"]:
+        assert attempt["status"] == "failed"
+        assert "+hi" in Path(attempt["diff"]).read_text()
 
 
 def test_a_task_cut_off_keeps_its_worktree_and_resumes_its_session_next_time(setup, monkeypatch):
