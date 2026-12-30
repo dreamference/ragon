@@ -161,12 +161,17 @@ def citations(answer: str) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     text = "\n".join(prose)
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        claim = MARKER.sub("", sentence).strip()
+        marked_urls = set()
         for number in MARKER.findall(sentence):
             if number in sources:
-                found.append((sources[number], MARKER.sub("", sentence).strip()))
-        if not MARKER.search(sentence):
-            for url in CITED_URL.findall(sentence):
-                found.append((url.rstrip(".,;"), sentence.replace(url, "").strip()))
+                source = sources[number]
+                found.append((source, claim))
+                marked_urls.add(source.rstrip("/"))
+        for url in CITED_URL.findall(sentence):
+            bare = url.rstrip(".,;")
+            if bare.rstrip("/") not in marked_urls:
+                found.append((bare, claim.replace(url, "").strip()))
     cited = {u for u, _ in found}
     found += [(u, "") for u in sources.values() if u not in cited]
     return found
