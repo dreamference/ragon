@@ -67,7 +67,7 @@ function AutomationsList(props: ListProps) {
             const isNight = isNightAutomation(item, null);
             const title = item.file?.name?.trim() || item.id;
             const projectsLabel = (item.file?.cwds ?? []).map(folderName).join(", ");
-            const scheduleLabel = item.file ? describeRrule(item.file.rrule) : "Invalid TOML";
+            const scheduleLabel = item.file ? describeRrule(item.file.rrule, item.file.kind === "heartbeat") : "Invalid TOML";
             const nextDue = stampWords(item.next_due_ms);
             return (
               <tr key={item.id} className={`automation-row state-${badge}`}>

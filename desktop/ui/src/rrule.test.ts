@@ -57,6 +57,6 @@ describe("shared RFC 5545 RRULE vectors (§6.1)", () => {
     const monthly31 = buildPresetRrule({ preset: "monthly", hour: 22, minute: 0, monthDay: 31 });
     expect(monthly31).toBe("RRULE:FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1;BYHOUR=22;BYMINUTE=0");
     expect(parseRrule(monthly31).bySetPos).toEqual([-1]);
-    expect(describeRrule("FREQ=MINUTELY;INTERVAL=1")).toContain("runs every 5 min on Ragon");
+    expect(describeRrule("FREQ=MINUTELY;INTERVAL=1", true)).toContain("runs every 5 min on Ragon");
   });
 });

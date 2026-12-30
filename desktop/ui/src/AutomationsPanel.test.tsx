@@ -44,7 +44,7 @@ async function show(over: Partial<AutomationsPanelProps> = {}, runs: AutomationR
 
 describe("the automations", () => {
 
-  it.fails("Scheduled shows the real cron cadence (bug #5870)", async () => {
+  it("Scheduled shows the real cron cadence (bug #5870)", async () => {
     const minutely = (kind: "cron" | "heartbeat", interval: number) => {
       const id = `${kind}-${interval}`;
       const item = sampleAutomation({ id });
