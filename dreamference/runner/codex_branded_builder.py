@@ -216,7 +216,7 @@ BUILDS_WATCHDOG: Final[bool] = sys.platform.startswith(("linux", "darwin", "win3
 # The exporter of telemetry to the admin's own collector (`ragon-rs/telemetry-export/`,
 # specs/DREAMFERENCE_OBSERVABILITY.md O6): a workspace member through the launcher's dependency, built in
 # the same Cargo run as `ragon` and installed beside it, from where the node's supervisor starts it. Never
-# linked onto PATH. Mac and Windows only: on Linux nothing starts the telemetry writer it follows.
+# linked onto PATH. Mac and Windows only: on Linux nothing starts it.
 EXPORT_PACKAGE: Final[str] = "ragon-telemetry-export"
 EXPORT_BIN_NAME: Final[str] = "ragon-telemetry-export"
 BUILDS_EXPORT: Final[bool] = sys.platform in ("darwin", "win32")
