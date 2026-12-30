@@ -3658,6 +3658,77 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5857: native Admin advertises and accepts actions without an implementation"]
+    fn native_admin_5857_unimplemented_actions_explain_their_unavailability() {
+        let home = temp_home("no-simulated-success");
+        let node = read_node_id(&home).unwrap();
+        let cases = [
+            ("night.run", json!({ "ignoreOpenSessions": false })),
+            ("night.every.add", json!({ "daily": true, "test": false, "task": "Check the queue" })),
+            ("night.every.drop", json!({ "id": "missing" })),
+            ("night.enable", json!({})),
+            ("night.disable", json!({})),
+            ("night.pause", json!({ "for": "1h" })),
+            ("night.resume", json!({})),
+            ("night.status", json!({})),
+            ("night.every.list", json!({})),
+            ("forge.on", json!({})),
+            ("forge.off", json!({})),
+            ("forge.status", json!({})),
+            ("forge.storage", json!({})),
+            ("server.stop", json!({})),
+            ("server.remove", json!({})),
+            ("clear.model-cache", json!({})),
+            ("code.setup", json!({})),
+            ("docs.setup", json!({})),
+            ("placement.show", json!({})),
+            ("placement.set", json!({ "node": node, "accepts": false })),
+            ("energy.show", json!({ "node": node, "period": "24h" })),
+            ("metrics.history", json!({ "node": node, "period": "24h" })),
+            ("monitor.history", json!({ "window": "24h" })),
+            ("host.root-helper.status", json!({})),
+            ("host.setup", json!({})),
+        ];
+        let mut failures = Vec::new();
+        for (action, inputs) in cases {
+            let answer = run_one(&home, &json!({ "action": action, "inputs": inputs }));
+            if answer["ok"] != false || answer["greyed"] != true
+                || answer["reason"].as_str().is_none_or(str::is_empty)
+            {
+                failures.push(format!("{action}: {answer}"));
+            }
+            for platform in ["darwin", "win32"] {
+                let availability = run_one(&home, &json!({ "op": "availability", "platform": platform, "airgapped": false }));
+                let state = &availability["fields"]["actions"][action];
+                if state["state"] != "not_wired" || state["reason"] != answer["reason"] {
+                    failures.push(format!("{platform} {action}: {state}"));
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(home);
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    #[ignore = "bug #5857: storage clean says it changed an empty cache"]
+    fn native_admin_5857_storage_reports_the_files_it_removed() {
+        let home = temp_home("actual-clean");
+        let node = read_node_id(&home).unwrap();
+        let clean = |kind| run_one(&home, &json!({ "action": "storage.clean", "inputs": { "node": node, "kind": kind } }));
+        let cache = home.join(".cache/dreamference/tmp");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("discard"), b"cache").unwrap();
+        let removed = clean("caches");
+        let empty = clean("caches");
+        let logs = clean("rotatedLogs");
+        let _ = std::fs::remove_dir_all(home);
+        assert_eq!((&removed["ok"], &removed["fields"]["changed"], &removed["fields"]["freedBytes"]), (&json!(true), &json!(true), &json!(5)));
+        for no_change in [empty, logs] {
+            assert_eq!((&no_change["ok"], &no_change["fields"]["changed"]), (&json!(true), &json!(false)), "{no_change}");
+        }
+    }
+
+    #[test]
     fn windows_and_mac_availability_has_no_platform_greyed_core_actions() {
         let home = temp_home("avail");
         for plat in ["win32", "darwin"] {
