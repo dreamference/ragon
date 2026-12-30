@@ -277,11 +277,16 @@ fn set_up_here(
     let stage = Stage::new(dirs, install, cfg!(windows), &run.dns_name, &relay_name, &run.node_id, &today);
     let mut transport = LocalManagement::new(&run.dns_name, &ca::ca_certificate(dirs)).map_err(|e| fail(1, e))?;
     let mut processes = Supervised { state: state.clone(), log: dirs.server.join("first-start.log"), first: None };
-    let token = stage::control_plane(&stage, &mut transport, &mut processes, confine::prove).map_err(|e| fail(1, e.0))?;
+    let token = control_plane_then_box(
+        &mut processes,
+        |processes| stage::control_plane(&stage, &mut transport, processes, confine::prove).map_err(|e| e.0),
+        || {
+            println!("📦 The box ({}, {})…", run.dns_name, setup_run::box_fact(&facts, "arch"));
+            deploy_box(dirs, &run, &facts, &relay_name, (&relay.0, &relay.1), ssh_runner)
+        },
+    )
+    .map_err(|why| fail(1, why))?;
     drop(processes);
-
-    println!("📦 The box ({}, {})…", run.dns_name, setup_run::box_fact(&facts, "arch"));
-    deploy_box(dirs, &run, &facts, &relay_name, (&relay.0, &relay.1), ssh_runner).map_err(|e| fail(1, e))?;
     // The tunnel's sidecar reads the box's name from remote.json: it is written before the tunnel.
     let set_up = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%z").to_string();
     let unjoined = setup_run::record(existing.as_ref(), &run, &PeerOutcome::NotJoined, &set_up);
@@ -318,6 +323,17 @@ fn set_up_here(
             ),
         )),
     }
+}
+
+/// The control plane's stage, which stops the tunnel, then the box's half. Returns the stage's token.
+fn control_plane_then_box(
+    processes: &mut Supervised,
+    control_plane: impl FnOnce(&mut Supervised) -> Result<String, String>,
+    the_box: impl FnOnce() -> Result<(), String>,
+) -> Result<String, String> {
+    let token = control_plane(processes)?;
+    the_box()?;
+    Ok(token)
 }
 
 /// The box's half: its relay's certificate, the tunnel's key, the deploy, the host key pinned.

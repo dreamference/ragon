@@ -408,6 +408,32 @@ fn a_failed_bootstrap_leaves_the_tunnel_off() {
     assert_eq!(settings.get(TUNNEL_SIDECAR).and_then(|c| c.get("enabled")), Some(&Value::Bool(false)), "and off at the node's next start too");
 }
 
+/// Tracker #6218: a rerun on a working primary whose box cannot be reached must leave the tunnel as
+/// it found it, once the control plane is known to have its owner.
+#[test]
+#[ignore = "bug #6218"]
+fn a_rerun_that_fails_on_the_box_leaves_a_working_tunnel_on() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("node");
+    let _supervisor = FakeSupervisor::start(root.path(), &[SERVER_SIDECAR, TUNNEL_SIDECAR]);
+    std::thread::sleep(Duration::from_millis(200));
+    start_sidecar(&state, TUNNEL_SIDECAR).unwrap();
+    let mut processes = Supervised { state: state.clone(), log: root.path().join("first.log"), first: None };
+    let outcome = control_plane_then_box(
+        &mut processes,
+        |processes| {
+            // What the stage does on a control plane that has its owner.
+            stage::Processes::stop_tunnel(processes)?;
+            stage::Processes::start_supervised(processes)?;
+            Ok("token".into())
+        },
+        || Err("no way in".into()),
+    );
+    assert_eq!(outcome, Err("no way in".to_string()));
+    let card = switch::card_of(&state, TUNNEL_SIDECAR).unwrap();
+    assert!(card.enabled && card.running, "{card:?}");
+}
+
 /// Setup's names for the node's own peer are the locator's overlay prefixes.
 #[test]
 fn the_node_peer_prefixes_are_the_locators() {
