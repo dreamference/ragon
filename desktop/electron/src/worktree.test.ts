@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { WRITE_FILE, environments, readEnvironment, writeEnvironment } from "./environments";
+import * as gitModule from "./git";
 import { gitEnv, gitProgram } from "./git";
 import { samePath } from "./platform";
 import { Tasks, type TaskEvent } from "./tasks";
@@ -94,6 +95,38 @@ describe("managed worktrees", () => {
     expect(fs.readFileSync(path.join(restored.root, "src", "main.py"), "utf8")).toBe("kept edit\n");
     expect(fs.readFileSync(path.join(restored.root, "new.txt"), "utf8")).toBe("kept addition\n");
   }, 30_000);
+
+  it.fails("identifies a checkout interrupted after Git registered it (#5989)", async () => {
+    const { source, root } = repo();
+    const options = { sourceCwd: source, base: null, withChanges: false, worktreeRoot: root };
+    const realGit = gitModule.git;
+    const interrupted = vi.spyOn(gitModule, "git").mockImplementation(async (...args) => {
+      const result = await realGit(...args);
+      const command = args[1];
+      if (command[0] === "worktree" && command[1] === "add" && command.includes("--no-checkout")) {
+        throw new Error("fixture interrupted after registration");
+      }
+      return result;
+    });
+    try {
+      await expect(worktree.create(options)).rejects.toThrow("fixture interrupted after registration");
+    } finally {
+      interrupted.mockRestore();
+    }
+    try {
+      const [abandoned] = await worktree.list(source, root);
+      expect(abandoned).toBeDefined();
+      expect(fs.existsSync(path.join(abandoned.root, "src", "main.py"))).toBe(false);
+      const retried = await worktree.create(options);
+      expect(fs.readFileSync(path.join(retried.root, "src", "main.py"), "utf8")).toContain("print('hello')");
+      expect(await worktree.list(source, root)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ root: abandoned.root, incomplete: true }),
+        expect.objectContaining({ root: retried.root, incomplete: false }),
+      ]));
+    } finally {
+      fs.rmSync(path.dirname(source), { recursive: true, force: true });
+    }
+  });
 
   it("keeps the original bytes through hand-off, restore and bring my changes (#4770)", async () => {
     const { source, root } = repo();
