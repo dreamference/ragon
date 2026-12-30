@@ -135,8 +135,7 @@ async function comment(line: string, text: string) {
 }
 
 describe("the review pane over the window's git", () => {
-  // Expected failure, bug #6354.
-  it.fails("hides the old files and their actions while a new scope loads (#6354)", async () => {
+  it("hides the old files and their actions while a new scope loads (#6354)", async () => {
     windowGit();
     const bridge = window.electronBridge!;
     const send = bridge.sendMessageFromView.bind(bridge);

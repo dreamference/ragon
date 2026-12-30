@@ -111,7 +111,7 @@ export function ReviewPane(props: ReviewPaneProps) {
   const [repoLines, setRepoLines] = useState<Record<string, Lines>>({});
   const [linesTick, setLinesTick] = useState(0);
   /** The folder and repository the diff and status on screen were read for. */
-  const [shown, setShown] = useState<{ cwd: string | null; root: string | null } | null>(null);
+  const [shown, setShown] = useState<{ cwd: string | null; root: string | null; scope: ReviewScope; commit: string | null } | null>(null);
   const { notice } = props;
   const cwdRef = useRef(props.cwd);
   cwdRef.current = props.cwd;
@@ -220,7 +220,7 @@ export function ReviewPane(props: ReviewPaneProps) {
       setStatus(null);
       setAgainst(null);
       setCommits([]);
-      setShown({ cwd, root: null });
+      setShown({ cwd, root: null, scope, commit });
       return;
     }
     try {
@@ -230,7 +230,7 @@ export function ReviewPane(props: ReviewPaneProps) {
       setDiff(answer.diff);
       setAgainst(answer.against);
       setStatus(now);
-      setShown({ cwd, root });
+      setShown({ cwd, root, scope, commit });
       if (scope === "commit" && commits.length === 0) {
         const log = await bridge.git.log(root);
         if (loads.current === ask && rootRef.current === root) setCommits(log);
@@ -246,10 +246,10 @@ export function ReviewPane(props: ReviewPaneProps) {
     void load();
   }, [load, props.refreshKey]);
 
-  // What is on screen belongs to this thread's folder and the repository chosen in it, or nothing is
+  // What is on screen belongs to this thread's folder, repository, scope and commit, or nothing is
   // shown: no diff, no Stage or Revert, no commit box (decided during the render, so not even one
   // frame of the last thread's repository with live buttons). Last turn is the thread's own diff.
-  const ready = props.initialDiff !== undefined || (!windowGit && scope === "turn") || (windowGit && resolvedCwd === props.cwd && shown !== null && shown.cwd === props.cwd && shown.root === root);
+  const ready = props.initialDiff !== undefined || (!windowGit && scope === "turn") || (windowGit && resolvedCwd === props.cwd && shown !== null && shown.cwd === props.cwd && shown.root === root && shown.scope === scope && shown.commit === commit);
   const turnFiles = useMemo(() => parseDiff(props.turnDiff ?? ""), [props.turnDiff]);
   const turnCounts = useMemo(() => turnLines(turnFiles, props.cwd, repos), [turnFiles, props.cwd, repos]);
   const files = useMemo(() => (scope === "turn" ? filesIn(turnFiles, props.cwd, repos, repos.length > 1 && turnRepo && repos.includes(turnRepo) ? turnRepo : null) : ready ? parseDiff(diff) : []),
