@@ -229,10 +229,11 @@ class NodeJob:
         inside = ["--sandbox", "danger-full-access"] if self.sandbox.linux else []
         run = self.step(space, ["ragon", "exec", *inside, "-"], job["prompt"])
         turns = [{"role": "user", "text": job["prompt"]}]
-        if not bounded_text(run.out, TURN_LIMIT):
+        display = run.out.encode(errors="surrogateescape").decode(errors="replace")
+        if not bounded_text(display, TURN_LIMIT):
             return Outcome(FAILED, turns, error="The command output is too large or invalid.")
-        if run.out.strip():
-            turns.append({"role": "assistant", "text": run.out})
+        if display.strip():
+            turns.append({"role": "assistant", "text": display})
         if run.code != 0:
             return Outcome(FAILED, turns, error=self.failed(run, "The task", "ragon exec failed."))
         return self.collect_diff(space, baseline, turns)
@@ -270,7 +271,11 @@ class NodeJob:
                 return Outcome(FAILED, turns, error="The diff is too large.")
             error = self.failed(shown, "Taking the diff", "The diff could not be taken.")
             return Outcome(FAILED, turns, error=error)
-        if not bounded_text(shown.out, DIFF_LIMIT):
+        try:
+            diff_size = len(shown.out.encode())
+        except UnicodeEncodeError:
+            return Outcome(FAILED, turns, error="The diff contains non-UTF-8 bytes.")
+        if diff_size > DIFF_LIMIT:
             return Outcome(FAILED, turns, error="The diff is too large.")
         return Outcome(COMPLETED, turns, shown.out)
 

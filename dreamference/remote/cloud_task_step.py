@@ -72,11 +72,8 @@ class StepOutput:
         return True
 
     def result(self, code: int) -> Result:
-        """What the step did. Output that is no text fails it: a repaired diff would be another diff."""
-        try:
-            out = self.kept["out"].decode()
-        except UnicodeDecodeError as error:
-            return Result(1, "", type(error).__name__)
+        """Return the process status and preserve stdout bytes until the caller interprets them."""
+        out = self.kept["out"].decode(errors="surrogateescape")
         return Result(code, out, self.kept["err"].decode(errors="replace"))
 
 

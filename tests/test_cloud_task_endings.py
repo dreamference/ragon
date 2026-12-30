@@ -764,7 +764,6 @@ def test_a_step_that_floods_a_stream_is_ended_while_it_is_read(tmp_path, stream)
     assert len(done.out) + len(done.err) < 32 * MIB and time.monotonic() - began < 15
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6210: display output replaces the process exit code")
 @pytest.mark.parametrize("step", ["setup", "exec"])
 def test_non_utf8_stdout_in_setup_or_exec_does_not_fail_zero_exit_step(primary, step):
     (primary.folder / f"{step}-out").write_bytes(b"finished \xff\n")
@@ -778,7 +777,6 @@ def test_non_utf8_stdout_in_setup_or_exec_does_not_fail_zero_exit_step(primary, 
         assert ended["turns"][-1] == {"role": "assistant", "text": "finished \ufffd\n"}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6210: malformed patch bytes have a generic error")
 def test_non_utf8_cloud_diff_reports_its_encoding_error(primary):
     (primary.folder / "diff").write_bytes(DIFF.encode().replace(b"+new\n", b"+new\xff\n"))
     task_id = primary.send()
@@ -800,7 +798,8 @@ def test_a_step_gets_its_input_while_it_writes_and_its_bytes_are_not_changed(tmp
     text = "a line\r\n" * (MIB // 4)
     assert step("cat; cat /dev/null >&2", text).out == text
     assert step("exit 3", text).code == 3  # it did not read its input
-    assert step("printf '\\377'").code != 0  # no text: never a diff with other bytes in it
+    binary = step("printf '\\377'")
+    assert binary.code == 0 and binary.out.encode(errors="surrogateescape") == b"\xff"
     assert cloud_task_step.OUTPUT_LIMIT >= mgc.DIFF_LIMIT
 
 
