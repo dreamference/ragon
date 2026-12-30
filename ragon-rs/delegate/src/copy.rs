@@ -692,3 +692,40 @@ mod verbatim_path_tests {
         assert_eq!(plain(Path::new("/var/tmp/repo")), "/var/tmp/repo");
     }
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    #[ignore = "bug #6244"]
+    fn npm_workspace_junction_points_into_the_copy() {
+        let root = std::env::temp_dir().join(format!("ragon-copy-junction-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let source = root.join("source");
+        let copy = root.join("copy");
+        let original_package = source.join("packages/example");
+        let copied_package = copy.join("packages/example");
+        fs::create_dir_all(&original_package).unwrap();
+        fs::write(original_package.join("original"), b"keep").unwrap();
+        fs::create_dir_all(&copied_package).unwrap();
+        fs::create_dir_all(source.join("node_modules")).unwrap();
+        crate::tools::tests::link_folder(&original_package, &source.join("node_modules/example"));
+
+        copy_folder(&source.join("node_modules"), &copy.join("node_modules")).unwrap();
+
+        let copied_junction = copy.join("node_modules/example");
+        let target = fs::read_link(&copied_junction).unwrap();
+        assert_eq!(target.canonicalize().unwrap(), copied_package.canonicalize().unwrap());
+        fs::remove_dir_all(&copy).unwrap();
+        assert_eq!(fs::read(original_package.join("original")).unwrap(), b"keep");
+    }
+}
