@@ -433,11 +433,12 @@ class ModelGateAdapters:
             record = json.loads(body)
         except ValueError:
             record = None
-        if not isinstance(record, dict):
+        listed = record.get("data") if isinstance(record, dict) else None
+        if not isinstance(record, dict) or not isinstance(listed, list):
             return {"object": "list", "data": []}
         data = [
             entry
-            for entry in record.get("data") or []
+            for entry in listed
             if isinstance(entry, dict)
             and not entry.get("parent")
             and ADAPTER_SEPARATOR not in str(entry.get("id"))

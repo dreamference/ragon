@@ -1474,6 +1474,23 @@ def test_an_engine_that_refuses_the_adapter_at_the_last_moment_is_heard(gate, mo
     assert [entry[1] for entry in Engine.seen] == ["/v1/models", "/v1/responses"]
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        b'{"object":"list","data":42,"more":1}',
+        b'{"object":"list","data":"rust","more":1}',
+        b'{"object":"list","more":1}',
+    ],
+    ids=["data-a-number", "data-a-string", "no-data"],
+)
+def test_the_public_list_without_a_list_of_models_is_that_of_an_unreadable_answer(gate, answer):
+    lists = []
+    for body in (b"broken", answer):
+        Engine.models = body
+        lists.append(json.loads(call(gate["port"], "/v1/models", method="GET")))
+    assert lists[1] == lists[0] == {"object": "list", "data": []}
+
+
 OK: Final[bytes] = b"HTTP/1.1 200 OK\r\nConnection: close\r\n"
 REFUSED: Final[bytes] = b'{"success": false, "message": "in use"}'
 

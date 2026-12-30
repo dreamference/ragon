@@ -60,7 +60,8 @@ def test_a_request_for_the_base_goes_through_unchanged(adapters):
 
 
 def test_an_engine_list_that_cannot_be_read_lists_no_models():
-    for body in (b"<html>", b"[]"):
+    data = (b'"data": 42', b'"data": "fix"', b'"data": {"id": "org/base"}', b'"more": 1')
+    for body in (b"<html>", b"[]", *(b'{"object": "x", %s}' % field for field in data)):
         assert ModelGateAdapters.models(body, LISTING) == {"object": "list", "data": []}
 
 
