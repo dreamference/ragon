@@ -322,7 +322,7 @@ The program folders are those of [UPDATE_ROLLBACK §3](./DREAMFERENCE_RAGON_UPDA
 
 - **S4.1.** Every folder MUST have the owner and the rights of these tables; a start with others repairs a folder of the service and refuses one that is a link or belongs to somebody else. Test: `tests/test_ragon_service_folders.py::test_each_folder_has_its_owner_and_rights`.
 - **S4.2.** A user of the machine MUST be able to read weights and logs without a password, and nothing in `keys/`, `accounts/`, `parts/` and `models/private/`. Test: `tests/test_ragon_service_folders.py::test_a_user_reads_weights_and_logs_only`.
-- **S4.9.** A node MUST hold no account, no sign-in, no key of the authority and no copy of the primary's records or of its backup. What a machine had of these when it became a node is in the archive of FRONTDOOR R5, which no part can open. Test: `tests/test_ragon_service_folders.py::test_a_node_holds_nothing_of_the_primary`.
+- **S4.9.** A node MUST hold no account, no sign-in, no key of the site (neither the authority's nor the one that signs sign-ins) and no copy of the primary's records or of its backup. What a machine had of these when it became a node is in the archive of FRONTDOOR R5, which no part can open. Test: `tests/test_ragon_service_folders.py::test_a_node_holds_nothing_of_the_primary`.
 
 ### 4.2 Keys
 
@@ -353,7 +353,7 @@ One folder, one file for each part, the line format of [LOGGING](./DREAMFERENCE_
 
 ### 5.1 One port
 
-**The door is on the primary,** at port 443 (FRONTDOOR R9). A cluster has no other: every person, client, page, API key, bridge and phone comes in there.
+**The door is on the primary,** at port 443 (FRONTDOOR R9). A cluster has no other: every person, client, API key, bridge and phone comes in there, and every page is there.
 
 **A node has one port too,** the node port. It accepts only the node's own primary (FRONTDOOR R35) and has no page, no sign-in and no path for a user. FrontDoor names no number for it; by default it is 443 as well (question Q13). An unpaired node accepts nobody. The one connection that is not the primary's is the engine link between advisor stages, which does not reach the service (S13.55, question Q15).
 
@@ -480,7 +480,7 @@ Whoever holds a peer's key could run a program on the other machine. That was th
 
 - **S5.17.** At the primary's door, every path under `/ragon/node/v1/` except `pair/*` (S5.24) MUST be refused without the certificate of one of its nodes, before the body is read. Test: `tests/test_ragon_service_peer.py::test_a_stranger_gets_nothing_from_the_peer_paths`.
 - **S5.18.** A peer MUST be able to do only what the table names for its side; there is no general command, no shell and no path chosen by the caller. Test: `tests/test_ragon_service_peer.py::test_only_the_listed_requests_exist`.
-- **S5.19.** A node MUST accept a request from its primary only, on every path. Everybody else, a signed-in user, an API key, another node or a browser, is refused before the body is read, with one fixed sentence that names the primary (FRONTDOOR R59). Test: `tests/test_ragon_service_peer.py::test_a_node_obeys_only_its_primary`.
+- **S5.19.** A node MUST accept a request from its primary only, on every path. Everybody else, a signed-in user, an API key, another node or a browser, is refused before the body is read, with one fixed sentence that names the primary (FRONTDOOR R59). The engine link of S13.55 is no request to the node: from step E10 on, a connection that names `ragon-engine/1` is handed to the advisor stage alone, which accepts only its paired neighbour; where no stage runs it is closed (question Q15). Test: `tests/test_ragon_service_peer.py::test_a_node_obeys_only_its_primary`.
 - **S5.32.** The node port MUST know no path but those that the table lets the primary ask: no page, no sign-in, no `/v1/*`, no bridge and no forge. Test: `tests/test_ragon_service_peer.py::test_a_node_has_no_path_for_a_user`.
 - **S5.20.** Every request and answer MUST match its schema; an unknown field is ignored, a missing one refused. Test: `tests/test_ragon_service_peer.py::test_requests_match_the_written_schema`.
 
@@ -1355,7 +1355,7 @@ A test that only sees the good case proves little. These rules need more than on
 | S2.2 | a part is not limited, or not restarted, or not stopped, or was started by another part |
 | S2.3 | a killed supervisor leaves a program, or a container; a stop cuts a running answer before 30 seconds; a stop takes longer than 60. After supervisor death, fail if any part, including an indirect container, remains at the 30-second deadline. |
 | S2.6 | the service account can change the program; the definition; a folder above either |
-| S5.19, S5.32, S5.33 | a signed-in user, an API key, an administrator's browser, another node, an unpaired machine or a program on the node itself gets more than the one sentence; a primary that is not this node's own gets in; a removed one still does |
+| S5.19, S5.32, S5.33 | a signed-in user, an API key, an administrator's browser, another node, an unpaired machine or a program on the node itself gets more than the one sentence; the stage's paired neighbour gets anything but the engine link, or somebody else gets the link; a primary that is not this node's own gets in; a removed one still does |
 | S5.34 | a conversation moves while its home has a seat; it moves before the wait has ended; it does not move when the home is gone |
 | S5.30, S6.8, S6.17 | a second person, a second administrator with a job on the same node, or a newly bound account reads a job; sees it in the list; cancels it. Both jobs run at the same time |
 | S6.5 | one limit is missing: memory, time, number of processes |
@@ -1415,13 +1415,13 @@ None of them reopens an answer or a ruling. Each has a default that holds until 
 14. **Q14. An update that the primary orders.** FrontDoor's stage 2 has the primary update its nodes, but not how a node agrees, although the service has no right to change its own program (S2.6) and A16 asks for a password. Nor does it say when the primary's own turn is, although a node of another version is held out (FRONTDOOR R42). *Default:* the person who pairs a node says yes to it once there, with that machine's password; the order names a version of the signed release and nothing else; the node's `ragon-rescue`, which is root's already (§8.3), carries it out. The nodes go first and the primary last (the one move of §8.4 begins with the primary), and only while such an order runs a node that is one release ahead is not held out. Without that yes the node is updated by a person at the node.
 15. **Q15. The link between advisor stages.** It runs from stage to stage and not by way of the primary, and the stages keep each other's keys without an authority (S13.22). FrontDoor makes the advisor a pool behind the primary (R34) and does not speak of a link inside it. *Default:* §13 stays as it is: a stage accepts its paired neighbour only, for the engine link and its status only, on the temporary port and from E10 on by ALPN at the machine's one port. Nothing of it reaches the service, a user or an account.
 16. **Q16. Where the primary's backup is kept.** FrontDoor says what is in it and not where it lies; today the forge's backup is copied to two other nodes. *Default:* never on a node, not even sealed: on a disk or a share that the administrator names. Copies that nodes have today go into their archive and are named to the administrator.
-17. **Q17. Who can read the authority's key.** FRONTDOOR R37 says only root. The service signs a node's certificate without root, from the Admin page too (FRONTDOOR R57), and A9 keeps keys readable by the service only. The six rulings do not name this point. *Default:* A9: the file is in `keys/` of the primary, for the service account and root, and only the pairing step gets it (S4.4). If R37 is to hold word for word, each pairing needs the administrator's password at the primary.
+17. **Q17. Who can read the authority's key.** FRONTDOOR R37 says only root. The service signs a node's certificate without root, from the Admin page too (FRONTDOOR R57), and A9 keeps keys readable by the service only. Ruling c settles that the authority exists and issues the certificates of the nodes; it does not say who may read the file. *Default:* A9: the file is in `keys/` of the primary, for the service account and root, and only the pairing step gets it (S4.4). If R37 is to hold word for word, each pairing needs the administrator's password at the primary.
 18. **Q18. How a node accepts a primary that was moved.** FrontDoor says that each client asks once, and nothing about nodes. *Default:* the same for a node: the restored authority is known to it, and an administrator confirms the new machine once on the node. It then refuses the old one. No node changes its primary because of a certificate alone.
 19. **Q19. A primary that holds an advisor stage.** Such a machine runs no model server (S11.5), and the primary is a full node (FRONTDOOR R33). *Default:* allowed, as today's advisor setup allows it: the primary then counts as one without a model of its own, its questions go to its nodes, and setup says that without a node it answers no question until the stage is removed.
 
 ## 18. Against FrontDoor
 
-FrontDoor is the design of the site; this document says how each machine runs it. There is one set of rules: where both speak of a thing, FrontDoor's number is in force and the number here is how it is done. Four words stand in the third column:
+FrontDoor is the design of the site; this document says how each machine runs it. There is one set of rules: where both speak of a thing, FrontDoor's number is in force and the number here is how it is done, except in the rows marked "differs, not ruled". The third column has one of four states:
 
 - **same**: both said the same before the rulings;
 - **changed, a** to **f**: this document said something else, or nothing, and was changed by that ruling (§0.2);
@@ -1460,8 +1460,9 @@ FrontDoor is the design of the site; this document says how each machine runs it
 | R34 and the link inside that pool | S13.22, S13.55 | open, Q15 | unchanged: neighbours keep each other's keys |
 | R35: mutual TLS, the primary issues, the node accepts only the primary | B5, C2, C4, §5.5, §5.6, S5.19, S5.32 | changed, c and d | the node port refuses everybody else, for every path |
 | R36, OP40: the service enforces it on all of its ports | S5.1, S5.33, S10.3 | same | engine and parts are on loopback and closed to other accounts |
-| R36: "SSH stays for the admin and the primary." | B5, §5.6, row 17 | differs, not ruled | the administrator's SSH stays; the primary no longer needs it from N4 on, for jobs N5, for models E12 |
-| R37: only root reads the authority's key | §3.2, S4.4, row 18 | differs, not ruled: Q17 | the service account of the primary reads it, for the pairing step only |
+| R36: "SSH stays for the admin and the primary." | B5, §5.6, row 17 | differs, not ruled; no question, because B5 says it in so many words and rulings c and d leave that half of B5 | the administrator's SSH stays; the primary no longer needs it from N4 on, for jobs N5, for models E12 |
+| R37: the authority's key is on the primary | §4.2, S4.9 | changed, b and c | it signs every node's certificate and is on no node |
+| R37: only root reads that key | §3.2, S4.4, row 18 | differs, not ruled: Q17 | the service account of the primary reads it, for the pairing step only |
 | R38: the backup is the primary's; moving is a restore | §4.2, §8.6, S8.24 | changed, b | one guided command; nothing on a node |
 | R38 and the place of the backup | §4.2 | open, Q16 | not on a node |
 | R38, OP24: clients ask once; nodes are not named | §8.6 | open, Q18 | a node asks once too |
@@ -1481,7 +1482,7 @@ FrontDoor is the design of the site; this document says how each machine runs it
 | OP32: plain admin jobs stay | §6.1, S6.1 to S6.8 | changed, a | the only job that a node takes, from its primary, as the account named at pairing |
 | R49, OP33: a cap on agent runs | S6.11, S11.6 | same | the ledger of the primary counts them |
 | R50: traffic inside the cluster goes on with the air gap on | B14, §9.1, S9.8 | differs, not ruled: Q11 | the service opens no connection, to a peer neither |
-| R50, A54: the audit covers the primary; nodes "later" | §9.2, N11 | differs, not ruled | it covers the service on every machine, in 0.9.14 |
+| R50, A54: the audit covers the primary; nodes "later" | §9.2, N11 | differs, not ruled; no question, because B14 only brings the "later" forward | it covers the service on every machine, in 0.9.14 |
 | R51, OP34: histories on a node's disk are encrypted | §4.2 | same | nothing is written there before that is built; the key is not in §4.2 yet |
 | R52, R53: routing log, usage | §4.3 | same | both are records of the primary; no line leaves the machine |
 | R54, R55, R57: the Nodes page, caps, pairing by one click | B10, §7.5, §5.5 | changed, d | the pages are a part of the primary and exist nowhere else |
