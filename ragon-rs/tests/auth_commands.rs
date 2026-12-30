@@ -1345,6 +1345,32 @@ async fn a_sign_out_ends_the_session_at_its_primary_or_says_that_it_stays() {
     assert_eq!(asked(&stub, "POST /oauth/revoke"), 1);
 }
 
+#[test]
+#[ignore = "bug #5495"]
+async fn logout_reports_a_concurrent_sign_in_instead_of_success() {
+    let (stub, home) = (stub(&[]), tempdir("logout-meanwhile"));
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let former = store::primary(&home).unwrap().unwrap();
+    // While logout asks for the primary, another program completes a sign-in.
+    let asked = TcpListener::bind("127.0.0.1:0").unwrap();
+    let gate = format!("https://{}", asked.local_addr().unwrap());
+    let place = home.clone();
+    let meanwhile = std::thread::spawn(move || {
+        let _connection = asked.accept().unwrap();
+        store::replace(&place, Some(&former), former.clone(), &entry(&place), true).unwrap();
+        sign_in_files(&place)
+    });
+    let (code, said) = says("logout", &[], &gate, &home).await;
+    assert_eq!(sign_in_files(&home), meanwhile.join().unwrap(), "the new sign-in stays");
+    assert!(code == 1 && !said.contains("Signed out.") && said.contains("Another sign-in"), "{code}: {said}");
+
+    for _ in 0..2 {
+        let (code, said) = says("logout", &[], "", &home).await;
+        assert!(code == 0 && said.starts_with("Signed out.\n"), "also with none left: {code}: {said}");
+        assert!(sign_in_files(&home).iter().all(Option::is_none));
+    }
+}
+
 fn sign_in_files(home: &Path) -> [Option<Vec<u8>>; 2] {
     ["auth.json", "primary.json"].map(|name| std::fs::read(home.join(name)).ok())
 }
