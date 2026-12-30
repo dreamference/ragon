@@ -1576,7 +1576,6 @@ async fn bug_3730_a_yes_written_under_a_question_that_is_gone_needs_the_code_of_
 
 /// The approval waits for the connection, and what waited is dropped when it opens.
 #[tokio::test]
-#[ignore = "bug #6047: an approval lost with the connection is not reported as unshown"]
 async fn an_approval_dropped_with_the_connection_is_reported_to_the_hub() {
     let stand = Stand::default();
     stand_secret(&stand);
