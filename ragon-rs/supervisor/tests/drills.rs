@@ -305,6 +305,66 @@ fn start_status_stop_without_a_service() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+#[ignore = "bug #5995: two supervisors can use the same state directory"]
+fn a_second_supervisor_cannot_open_an_owned_state_directory() {
+    let dir = state_dir("exclusive-supervisor");
+    let port = free_port();
+    let mut first = run_supervisor(&dir, port, &[]);
+    let _ = wait_for_engine(&dir, None);
+
+    let second_port = free_port();
+    let mut command = server_command(&dir, second_port, &["run"]);
+    command.args(engine_args(second_port, &[])).stderr(std::process::Stdio::piped());
+    let mut second = Supervisor::spawn(&mut command, &dir);
+    wait_until(5, "the second supervisor to refuse the directory", || second.try_wait().unwrap().is_some());
+    assert_eq!(second.wait().unwrap().code(), Some(1));
+    let mut stderr = String::new();
+    second.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    assert!(stderr.contains("already running"), "{stderr}");
+    assert!(first.try_wait().unwrap().is_none());
+
+    std::fs::write(dir.join("stop"), "stop\n").unwrap();
+    assert!(first.wait().unwrap().success());
+    drop(second);
+    drop(first);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+#[ignore = "bug #5995: a stale heartbeat hides a live supervisor from server stop"]
+fn stop_waits_for_a_live_supervisor_during_model_adoption() {
+    let state = state_dir("stop-with-stale-heartbeat");
+    std::fs::File::create(state.join("supervisor-stop.lock")).unwrap();
+    let owner = std::fs::File::create(state.join("supervisor.lock")).unwrap();
+    owner.try_lock().unwrap();
+    std::fs::write(
+        state.join("status.txt"),
+        format!("supervisor_pid: {}\nupdated_unix: 1\n", std::process::id()),
+    )
+    .unwrap();
+
+    let mut stopper = server_command(&state, free_port(), &["stop"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !state.join("stop").is_file() && stopper.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let delivered = state.join("stop").is_file();
+    owner.unlock().unwrap();
+    drop(owner);
+    let output = stopper.wait_with_output().unwrap();
+    std::fs::remove_dir_all(&state).unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert!(delivered, "server stop did not deliver the request: {stdout}");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!stdout.contains("not running"), "{stdout}");
+}
+
 /// Kills the engine twice and waits for the supervisor to bring it back each time. The detached
 /// drill holds the replacement before it listens so it can observe exit 3 even when descheduled.
 fn killed_engine_comes_back(dir: &Path, hold: Option<&Path>, status: impl Fn() -> Output) {
