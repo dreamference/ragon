@@ -1505,6 +1505,45 @@ def test_the_diffusion_service_a_start_leaves_off_stays_on_record_for_the_next(
     assert AdvisorState.read(box.root).services_off == []
 
 
+def test_a_start_without_diffusion_completes_a_stop_that_was_cut_off(box):
+    """#6080: the setup was killed after it noted the stop and before docker received it."""
+    LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, ConfigPathResolver.user_path())
+    box.set_containers({DIFFUSION: "running"})
+    AdvisorState(services_off=[DIFFUSION], stopping=[DIFFUSION]).write(box.root)
+
+    assert box.server_start(no_diffusion=True) == 0 and box.launched == 1
+    assert box.states()[DIFFUSION] == "exited"
+    assert ["start", DIFFUSION] not in box.docker.argv()
+    record = AdvisorState.read(box.root)
+    assert record.services_off == [DIFFUSION] and record.stopping == []
+
+
+def test_a_start_without_diffusion_keeps_a_stop_that_does_not_end_on_record(box, slow_stop):
+    """#6080: once, and the next start completes it."""
+    LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, ConfigPathResolver.user_path())
+    box.set_containers({DIFFUSION: "running"})
+    AdvisorState(services_off=[DIFFUSION], stopping=[DIFFUSION]).write(box.root)
+
+    assert box.server_start(no_diffusion=True) == 0
+    record = AdvisorState.read(box.root)
+    assert record.services_off == record.stopping == [DIFFUSION]
+    slow_stop.end = True
+    assert box.server_start(no_diffusion=True) == 0
+    assert box.states()[DIFFUSION] == "exited"
+    record = AdvisorState.read(box.root)
+    assert record.services_off == [DIFFUSION] and record.stopping == []
+
+
+def test_a_start_without_diffusion_leaves_a_container_that_is_not_on_record_alone(box):
+    """#6080: only what the setup stopped is this command's to stop or to start."""
+    LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, ConfigPathResolver.user_path())
+    box.set_containers({DIFFUSION: "exited", OTHER_DIFFUSION: "running"})
+    AdvisorState(services_off=[DIFFUSION]).write(box.root)
+    assert box.server_start(no_diffusion=True) == 0
+    assert box.states() == {DIFFUSION: "exited", OTHER_DIFFUSION: "running"}
+    assert AdvisorState.read(box.root).services_off == [DIFFUSION]
+
+
 def test_a_container_that_was_removed_meanwhile_is_forgotten(advisor, capsys):
     advisor.set_containers({SEARCH: "exited"})
     assert run(advisor.env, "remove") == 0
