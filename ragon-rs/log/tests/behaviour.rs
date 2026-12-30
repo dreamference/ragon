@@ -116,6 +116,65 @@ fn rotation_keeps_five_files_with_old_ones_compressed_and_loses_nothing() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #5848: failed compression shifts archives"]
+fn rotation_write_failure_preserves_retained_archives() {
+    use std::{env, fs, process::Command};
+
+    // Isolate the file-size limit from other tests in this executable.
+    const CHILD: &str = "RAGON_TEST_ROTATION_FILE_LIMIT";
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "rotation_write_failure_preserves_retained_archives", "--include-ignored"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let originals: [(&str, &[u8]); 5] = [
+        ("engine.log", b"current\n"),
+        ("engine.1.log", b"previous\n"),
+        ("engine.2.log.gz", b"second"),
+        ("engine.3.log.gz", b"third"),
+        ("engine.4.log.gz", b"fourth"),
+    ];
+    for (name, bytes) in originals {
+        fs::write(dir.path().join(name), bytes).unwrap();
+    }
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: this test is alone in the child process, and limit is a valid rlimit buffer.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
+        limit.rlim_cur = 1;
+        assert_ne!(libc::signal(libc::SIGXFSZ, libc::SIG_IGN), libc::SIG_ERR);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+    }
+    let mut sink = FileSink::new(dir.path(), "engine", Rotation { max_bytes: 1, ..Rotation::default() });
+    for now in [1_000, 3_000] {
+        assert!(!sink.write(Level::Info, "overflow", now), "compression should fail");
+        let archive_count = fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().file_name() != "engine.lock")
+            .count();
+        let actual: Vec<_> = originals
+            .iter()
+            .map(|(name, _)| fs::read(dir.path().join(name)).ok())
+            .collect();
+        let expected: Vec<_> = originals.iter().map(|(_, bytes)| Some(bytes.to_vec())).collect();
+        assert_eq!(actual, expected, "the current and retained logs must survive failed compression");
+        assert_eq!(archive_count, originals.len(), "no incomplete archive remains");
+    }
+}
+
 #[test]
 fn an_unwritable_directory_drops_counts_and_never_raises() {
     let dir = tempfile::tempdir().unwrap();

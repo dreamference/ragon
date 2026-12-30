@@ -4,6 +4,7 @@ try:  # POSIX only; the tests that lock a file are skipped on Windows (tests/con
     import fcntl
 except ImportError:
     fcntl = None
+import errno
 import gzip
 import io
 import json
@@ -511,6 +512,33 @@ def test_log_file_rotate_shifts_compressed_files_and_deletes_the_oldest(tmp_path
     sink.write("c" * 100)  # third rotation: .2.log.gz shifts to .3.log.gz
     assert (tmp_path / "rotate.3.log.gz").exists() and (tmp_path / "rotate.2.log.gz").exists()
     assert sink.path.exists() and sink.path.stat().st_size == 0
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #5848: failed compression shifts archives"
+)
+def test_rotation_write_failure_preserves_retained_archives(tmp_path, monkeypatch):
+    sink = LogFileSink(tmp_path, "rotate", max_bytes=1, clock=lambda: EPOCH)
+    originals = {
+        "rotate.log": b"current\n",
+        "rotate.1.log": b"previous\n",
+        **{f"rotate.{number}.log.gz": gzip.compress(bytes([number])) for number in range(2, 5)},
+    }
+    for name, data in originals.items():
+        (tmp_path / name).write_bytes(data)
+
+    def disk_full(_archive, _chunk):
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr(gzip.GzipFile, "write", disk_full)
+    for _ in range(2):
+        with pytest.raises(OSError) as exc:
+            sink.rotate()
+        assert exc.value.errno == errno.ENOSPC
+        actual = {
+            path.name: path.read_bytes() for path in tmp_path.iterdir() if path.suffix != ".lock"
+        }
+        assert actual == originals
 
 
 def test_log_file_rotate_reopens_when_the_lock_is_held_elsewhere(tmp_path, monkeypatch):
