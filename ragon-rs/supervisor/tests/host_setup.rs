@@ -77,6 +77,16 @@ fn a_mac_that_names_no_power_settings_is_missing_something_and_changes_nothing()
     assert!(said.contains("Nothing was changed: Ragon cannot set what is missing."), "{said}");
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "bug #6287: the Windows supervisor rejects Mac readings"]
+fn mac_readings_work_on_windows() {
+    let readings = r#"{"system":"mac","pmset_custom":"AC Power:\n sleep 10\n womp 1\n","pmset_batt":"Now drawing from 'AC Power'","gpu_limit_mb":"0"}"#;
+    let (code, said) = plan("mac-on-windows", readings);
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("(pmset sleep): 10 now, 0 after"), "{said}");
+}
+
 const PC: &str = r#"{"system": "windows", "memory": {"administrator": true, "graphics_chip": true,
     "dedicated_mib": 1872, "physical_mib": 128682, "commit_used_mib": 10079, "page_file_active_mib": 30720,
     "page_files": ["?:\\pagefile.sys"], "graphics_mib": 2048, "graphics_options_mib": [2048, 98304],

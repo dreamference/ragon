@@ -540,6 +540,24 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6287: the launcher rejects offline server plans on Linux"]
+    fn offline_server_plans_reach_the_supervisor() {
+        let path = std::env::temp_dir().join(format!("ragon-server-plan-{}.json", std::process::id()));
+        let mac = r#"{"system":"mac","pmset_custom":"AC Power:\n sleep 10\n womp 1\n","pmset_batt":"Now drawing from 'AC Power'","gpu_limit_mb":"0"}"#;
+        let memory = r#"{"administrator":true,"graphics_chip":true,"dedicated_mib":1872,"physical_mib":128682,
+            "commit_used_mib":10079,"page_file_active_mib":30720,"page_files":["?:\\pagefile.sys"],
+            "graphics_mib":2048,"graphics_options_mib":[2048,98304],"system_drive":"C:",
+            "free_mib":1500000,"encryption_on":false,"restart_pending":false}"#;
+        for (command, readings) in [("setup", mac), ("memory", memory)] {
+            std::fs::write(&path, readings).unwrap();
+            let words = [command, "--plan", "--readings", path.to_str().unwrap()].map(str::to_owned);
+            let code = super::run_cli(&words);
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(code, 3, "offline {command} plan");
+        }
+    }
+
+    #[test]
     fn elsewhere_it_points_at_the_node_tooling() {
         assert_eq!(super::run_cli(&["status".to_string()]), 2);
     }
