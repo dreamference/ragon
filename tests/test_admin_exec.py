@@ -4355,3 +4355,48 @@ def test_forge_status_shows_only_a_working_pull_mirror_as_a_mirror(monkeypatch):
         ("owner/app", True),
         ("owner/web", False),
     ]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5803")
+def test_dashboard_uses_idle_activity_and_expires_live_metrics() -> None:
+    db_path = AdminRunner._monitor_db_path()
+    db_path.parent.mkdir(parents=True)
+    now = int(time.time())
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE samples(ts INTEGER, item TEXT, state TEXT, detail TEXT, vals TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE metrics(ts INTEGER PRIMARY KEY, sessions REAL, tokens_per_sec REAL, "
+            "mem_used_bytes INTEGER, mem_total_bytes INTEGER, temp_c REAL, "
+            "disk_used_bytes INTEGER, disk_total_bytes INTEGER, watts REAL)"
+        )
+        conn.execute(
+            "INSERT INTO samples VALUES (?, 'engine_counters', 'ok', 'ready', ?)",
+            (now, '{"sessions":8,"sessions_resident":0,"num_running_reqs":0}'),
+        )
+        conn.execute(
+            "INSERT INTO metrics VALUES (?, 8, 0, NULL, NULL, NULL, NULL, NULL, 74)",
+            (now,),
+        )
+
+    def card():
+        return AdminRunner.run(
+            {"action": "dashboard.summary", "inputs": {}}, platform="linux", airgapped=False
+        )["fields"]
+
+    idle = card()
+    assert idle["sessions"] == 0
+    assert idle["sessionCapacity"] == 8
+    assert idle["gpu"]["inUse"] is False
+    assert idle["watts"] == 74
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE metrics SET ts = ?", (now - 121,))
+        conn.execute("UPDATE samples SET ts = ?", (now - 121,))
+    stale = card()
+    assert stale["sessions"] is None
+    assert stale["sessionCapacity"] is None
+    assert stale["gpu"]["inUse"] is None
+    assert stale["watts"] is None
+    assert any(point["watts"] == 74 for point in stale["history"])

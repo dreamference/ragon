@@ -385,6 +385,19 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5803"]
+    fn a_sample_uses_running_requests_even_with_configured_session_slots() {
+        let config = Config::default();
+        for (body, expected) in [
+            ("ragon:sessions 8\nragon:sessions_resident 0\nragon:num_running_reqs 0\n", Some(0.0)),
+            ("ragon:sessions 8\n", None),
+        ] {
+            let host = sensor_host().answer(config.engine_port, "/metrics", 200, 5, body);
+            assert_eq!(Collector::default().sample(1000, &host, &config).sessions, expected);
+        }
+    }
+
+    #[test]
     fn a_sample_reads_every_figure_from_the_mocked_sensors() {
         let config = Config::default();
         let host = sensor_host().answer(
