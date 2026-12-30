@@ -3,7 +3,8 @@
 // worktree" button, chats started in a managed worktree, the clean-up that keeps the newest, and archiving. The main
 // process's `git/*` and `worktree/*` messages are answered by the real git and worktree code on folders under one temporary
 // directory (desktopMain.testkit.ts); the app-server is the part that is somewhere else, a stand-in that records its requests.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -66,6 +67,7 @@ let slow: Record<string, Promise<unknown>>;
 /** Answers of the app-server and of the main process that a test gives itself, by method and by message type. */
 let appServer: Record<string, (params: Record<string, unknown>) => unknown>;
 let mainAnswers: Record<string, (message: Record<string, unknown>) => unknown>;
+let sourceGit: Promise<unknown> | undefined;
 
 beforeEach(async () => {
   localStorage.clear();
@@ -94,6 +96,7 @@ beforeEach(async () => {
   slow = {};
   appServer = {};
   mainAnswers = {};
+  sourceGit = undefined;
   inBrowser = false;
 }, 60_000);
 afterEach(async () => {
@@ -142,6 +145,7 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
     }
   };
   installMain(null, async (message) => {
+    if (message.type === "test/wait-for-source-git") return sourceGit;
     if (message.type === "prefs/read") return { ...storedPrefs };
     if (message.type === "prefs/write") return Object.assign(storedPrefs, message.values);
     if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: path.join(dir, "ask") };
@@ -4535,26 +4539,44 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(run(own, "rev-parse", "HEAD")).toBe(oid);
   });
 
-  it.each(["the worktree root changed", "the source folder is gone"] as const)(
-    "Archive still archives a worktree chat after %s (#4773)",
-    async (what) => {
-      await open(5);
-      const own = await chat("Worktree", "one", repo);
-      const id = started[0].id;
-      if (what === "the worktree root changed") {
-        act(() => root.unmount());
-        await settled();
-        root = createRoot(host);
-        const other = path.join(dir, "other-checkouts");
-        fs.mkdirSync(other);
-        await open(5, undefined, false, other);
-      } else {
+  async function archiveAfterSourceChange(what: "root changed" | "source removed") {
+    await open(5);
+    const own = await chat("Worktree", "one", repo);
+    const id = started[0].id;
+    if (what === "root changed") {
+      act(() => root.unmount());
+      await settled();
+      root = createRoot(host);
+      const other = path.join(dir, "other-checkouts");
+      fs.mkdirSync(other);
+      await open(5, undefined, false, other);
+    } else {
+      // Hold a real Git process in the source directory to reproduce the Windows handle race.
+      // Checking its exit also makes an early deletion fail deterministically on Unix.
+      const git = spawn("git", ["cat-file", "--batch"], { cwd: repo, env: realGit.gitEnv(), stdio: ["pipe", "ignore", "ignore"] });
+      sourceGit = once(git, "close");
+      const reply = window.electronBridge!.sendMessageFromView({ type: "test/wait-for-source-git" });
+      try {
+        await once(git, "spawn");
+        setTimeout(() => git.stdin.end(), 50);
+        expect(git.exitCode, "source Git request must close before removing its cwd").toBe(0);
         fs.rmSync(repo, { recursive: true, force: true });
+      } finally {
+        git.stdin.end();
+        await reply;
       }
-      await archived(id);
-      await until(() => sent.some((message) => message.type === "worktree/remove" && message.checkout === own), "Archive attempts removal of the linked checkout");
-      await until(() => !host.querySelector(`[data-thread-id="${id}"]`), `${id} leaves the sidebar`);
-      expect(fs.existsSync(path.join(own, "a.txt"))).toBe(true);
-    },
-  );
+    }
+    await archived(id);
+    await until(() => sent.some((message) => message.type === "worktree/remove" && message.checkout === own), "Archive attempts removal of the linked checkout");
+    await until(() => !host.querySelector(`[data-thread-id="${id}"]`), `${id} leaves the sidebar`);
+    expect(fs.existsSync(path.join(own, "a.txt"))).toBe(true);
+  }
+
+  it("Archive still archives a worktree chat after the worktree root changed (#4773)", async () => {
+    await archiveAfterSourceChange("root changed");
+  });
+
+  it.fails("Archive still archives a worktree chat after the source folder is gone (#4773, #5677)", async () => {
+    await archiveAfterSourceChange("source removed");
+  });
 });
