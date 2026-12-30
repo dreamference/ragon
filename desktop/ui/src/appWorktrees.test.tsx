@@ -425,6 +425,30 @@ describe("worktrees", { timeout: 120_000 }, () => {
   }
   const named = () => [{ id: "p1", name: "Named", roots: [{ path: repo }], metadata: {}, position: 0 }];
 
+  it.fails("reopens a permanent worktree at the source subdirectory (#5650)", async () => {
+    repo = path.join(repo, "nested");
+    fs.mkdirSync(repo);
+    fs.writeFileSync(path.join(repo, "b.txt"), "nested\n");
+    run(repo, "add", "b.txt");
+    run(repo, "commit", "-qm", "Add nested project");
+    await open(4);
+    const made = await permanent();
+    const nested = path.join(made, "nested");
+    await sendNow("from the new checkout");
+    await until(() => toldIn().length === 1, "the first message is sent");
+    expect(toldIn()).toEqual([nested]);
+    await settled();
+
+    act(() => root.unmount());
+    root = createRoot(host);
+    await open(4);
+    await until(() => titled(".project.permanent button", made), "the saved worktree is listed");
+    await click(titled(".project.permanent button", made));
+    await sendNow("from the saved checkout");
+    await until(() => toldIn().length === 2, "the second message is sent");
+    expect(toldIn()).toEqual([nested, nested]);
+  });
+
   it("a permanent worktree clicked with a chat open starts a new chat there (#3795)", async () => {
     await open(4);
     const made = await permanent();
