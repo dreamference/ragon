@@ -165,7 +165,7 @@ function windowFixture(id: number) {
   });
 }
 
-it.fails.each(["Quick Entry", "pet"] as const)("quits after the last full window closes with %s (#5656)", async (auxiliary) => {
+it.each(["Quick Entry", "pet"] as const)("quits after the last full window closes with %s (#5656)", async (auxiliary) => {
   const full = windowFixture(1);
   const extra = windowFixture(2);
   desktop.openWork.mockReturnValue(full);
