@@ -694,8 +694,6 @@ def test_the_patches_stay_small():
     # Tracker #3632: 0075 sets the inner sandbox stage's parent-death signal again, which Ubuntu's
     # bwrap AppArmor profile clears. Its allowance is its own size.
     assert sizes.pop("0075-sandbox-parent-death.patch") <= 1_590
-    # Tracker #6229: the terminal picker records the worktree it actually opens.
-    assert sizes.pop("0083-worktree-session-use.patch") <= 640
     # Tracker #2588: 0078 lets ragon-rs/granted_file.rs open and mount a writable root that is a file.
     # Its allowance is its own size, with one test of Codex's own, inline in bwrap.rs, that looked for
     # the mount by name.
@@ -723,8 +721,9 @@ def test_the_patches_stay_small():
     # Raised from 133,294, by what was needed, for growth in 0001 (1,047 bytes, #5854), 0002
     # (1,651 bytes, #5716) and 0029 (221 bytes, #5894); 135,347 after.
     # Raised from 135,348, by what was needed, for 0034's Mac search fallback (832 bytes, #5597);
-    # 136,179 after.
-    assert sum(sizes.values()) - sign_in_growth - log_growth < 136_180
+    # 136,179 after. Raised from 136,180, by what was needed, for 0047's growth (1,138 bytes,
+    # #6013), 0087 (601 bytes, #6229) and 0088 (1,121 bytes, #6464); 139,039 after.
+    assert sum(sizes.values()) - sign_in_growth - log_growth < 139_040
 
 
 def test_an_airgapped_windows_command_cannot_start_with_loopback_open():

@@ -22,7 +22,7 @@ cd "$fixture"
 git init -q
 mkdir -p codex-rs/ragon
 cp "$root/ragon-rs/relocated_rollouts.rs" codex-rs/ragon/
-git apply "$root/codex-patches/0083-restored-home-rollouts.patch"
+git apply "$root/codex-patches/0088-restored-home-rollouts.patch"
 git apply "$root/codex-tests/patches/0030-tests-restored-home-rollouts.patch"
 cd codex-rs
 cargo test --release -j "${CARGO_BUILD_JOBS:-4}" -p codex-thread-store --lib restored_home_reads_selected_

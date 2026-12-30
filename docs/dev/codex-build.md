@@ -195,6 +195,12 @@ One patch is counted outside the cap: `0055-ragon-shared-realtime` (5,699 bytes;
 
 `0034-doctor-windows` grew by 832 bytes for tracker #5597 (the doctor's search check on a Mac falls back to the `rg` it finds), so the cap went from 135,348 to 136,180 bytes; the patches take 136,179. The coordinator allowed the raise on 2026-12-30 (19:59 UTC), after it had landed with the 0.9.13 line.
 
+The cap went from 136,180 to 139,040 bytes, allowed by the coordinator on 2026-12-30 (20:59 UTC), for three repairs of the 0.9.13 line; the patches take 139,039:
+
+- `0047-ragon-pin-only-overlay-host` grew by 1,138 bytes (tracker #6013: only the node's overlay name is held to its pin, other servers to the system's authorities);
+- `0087-worktree-session-use` (601 bytes; tracker #6229: the terminal's session picker records the worktree it opens, so a prune keeps it);
+- `0088-restored-home-rollouts` (1,121 bytes; tracker #6464: a chat whose saved file moved with the home folder is found again by its id, through `ragon-rs/relocated_rollouts.rs`).
+
 ### V8 is not denoland's
 
 Codex needs V8 built with pointer compression and the sandbox on, which denoland does not publish for aarch64 Linux, so the `v8` crate's own download 404s. `fetch_rusty_v8()` does what the submodule's `.github/actions/setup-rusty-v8` does: it fetches the upstream vendor's `rusty-v8-v<version>` release assets, checks them against `third_party/v8/rusty_v8_*_release_manifests.sha256` from the submodule, and passes them to Cargo as `RUSTY_V8_ARCHIVE` / `RUSTY_V8_SRC_BINDING_PATH`.
