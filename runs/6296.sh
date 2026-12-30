@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none
+# est_minutes=3 needs=none platform=linux,mac,spark scope=shared kit=none tools=cargo
 set -eu
 
 platform=${RUN_PLATFORM:-unknown}
@@ -22,4 +22,6 @@ if [[ -z ${RUN_PLATFORM:-} ]]; then
     esac
 fi
 
-cargo test --manifest-path "$repo/ragon-rs/supervisor/Cargo.toml" --test memory_setup an_entry_with_a_multi_byte_first_character_is_not_understood
+out=$(cargo test --manifest-path "$repo/ragon-rs/supervisor/Cargo.toml" --test memory_setup an_entry_with_a_multi_byte_first_character_is_not_understood 2>&1) || { printf '%s\n' "$out"; exit 1; }
+printf '%s\n' "$out"
+grep -q '^test result: ok\. 1 passed' <<< "$out"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none
+# est_minutes=3 needs=none platform=linux,mac,spark scope=shared kit=none tools=cargo
 set -eu
 
 platform=${RUN_PLATFORM:-unknown}
@@ -22,4 +22,6 @@ if [[ -z ${RUN_PLATFORM:-} ]]; then
     esac
 fi
 
-cargo test --manifest-path "$repo/ragon-rs/supervisor/Cargo.toml" --test host_setup_windows a_refused_memory_step_after_network_changes_is_not_nothing_changed
+out=$(cargo test --manifest-path "$repo/ragon-rs/supervisor/Cargo.toml" --test host_setup_windows a_refused_memory_step_after_network_changes_is_not_nothing_changed 2>&1) || { printf '%s\n' "$out"; exit 1; }
+printf '%s\n' "$out"
+grep -q '^test result: ok\. 1 passed' <<< "$out"

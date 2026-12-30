@@ -26,4 +26,6 @@ case "$(uname -s)" in
     Linux|Darwin) ;;
     *) echo "The Mac restore fixture needs a Unix build host."; exit 1 ;;
 esac
-cargo test --manifest-path "$repo/ragon-rs/supervisor/Cargo.toml" --test host_setup_mac restore_without_rights_says_sudo
+out=$(cargo test --manifest-path "$repo/ragon-rs/supervisor/Cargo.toml" --test host_setup_mac restore_without_rights_says_sudo 2>&1) || { printf '%s\n' "$out"; exit 1; }
+printf '%s\n' "$out"
+grep -q '^test result: ok\. 1 passed' <<< "$out"

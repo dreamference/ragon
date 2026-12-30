@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none
+# est_minutes=3 needs=none platform=linux,mac,spark scope=shared kit=client
 set -eu
 
 platform=${RUN_PLATFORM:-unknown}
@@ -24,7 +24,7 @@ if [[ -z ${RUN_PLATFORM:-} ]]; then
     esac
 fi
 
-ragon=${RUN_RAGON:-$(command -v ragon)}
+ragon=${RUN_RAGON:?set RUN_RAGON to the ragon built from RUN_HEAD}
 fixture=$(mktemp -d)
 cat > "$fixture/mac.json" <<'JSON'
 {"system":"mac","pmset_custom":"AC Power:\n sleep 10\n womp 1\n","pmset_batt":"Now drawing from 'AC Power'","gpu_limit_mb":"0"}
