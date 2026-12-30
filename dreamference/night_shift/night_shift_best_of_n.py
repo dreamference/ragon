@@ -237,7 +237,8 @@ class NightShiftBestOfN:
             # Attempts of several run only for this machine's own tasks (`attempts_for`).
             problem = NightShiftTaskRun.identity_problem(self._git, self.repo)
             if problem:
-                return self._finish("failed", note=problem)
+                result = {**self._timing(outcomes), "last_message": problem}
+                return self._finish("failed", note=problem, result=result)
             return self._run(outcomes)
         except Exception as error:  # noqa: BLE001 - a runner bug must not leave the task running forever
             self._discard(outcomes)
