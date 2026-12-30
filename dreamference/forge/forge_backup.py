@@ -187,6 +187,8 @@ class ForgeBackup:
         )
         produced = data / "dumps" / f"{name}.tar.gz"
         if result.returncode != 0 or not produced.is_file():
+            if produced.is_file():
+                produced.unlink(missing_ok=True)
             print(f"❌ forgejo dump failed: {(result.stderr or result.stdout).strip()[-300:]}")
             return None
         refs = cls.repository_refs(data / "git" / "repositories")

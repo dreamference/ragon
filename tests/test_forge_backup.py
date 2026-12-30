@@ -507,7 +507,6 @@ def test_forge_backup_take_reports_a_failed_dump_and_returns_none(monkeypatch, c
     assert "forgejo dump failed: no space left" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6196: failed dumps leave a partial archive")
 def test_failed_forge_dump_removes_its_partial_archive(monkeypatch, tmp_path):
     monkeypatch.setattr(ForgeSettings, "data_dir", classmethod(lambda cls: tmp_path))
 
