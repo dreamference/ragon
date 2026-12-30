@@ -1226,6 +1226,7 @@
 /ragon-rs/tests/auth_users_live.rs                @dreamference/security
 /ragon-rs/tests/auth_strings.rs                   @dreamference/security
 /ragon-rs/tests/auth_device.rs                    @dreamference/security
+/ragon-rs/tests/auth_signin_rpc.rs                @dreamference/security
 /ragon-rs/web/examples/admin_openapi.rs          @dreamference/web @dreamference/security
 /ragon-rs/web/admin-rest-types.json              @dreamference/web @dreamference/security
 /ragon-rs/web/src/admin/openapi.rs               @dreamference/web @dreamference/security

@@ -13109,6 +13109,8 @@ dependencies = [
  "clap",
  "codex-agent-roles",
  "codex-analytics",
+ "codex-app-server",
+ "codex-arg0",
  "codex-config",
  "codex-core",
  "codex-exec-server",
