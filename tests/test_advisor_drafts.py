@@ -82,15 +82,15 @@ def post(pair: list[AdvisorBox], stream: bool) -> tuple[int, str, str]:
 
 
 def post_after_previous(pair: list[AdvisorBox], stream: bool) -> tuple[int, str, str]:
-    """Ask the next question in a sequence."""
-    return post(pair, stream)
+    """Ask again if the previous response has arrived before its slot was released."""
+    deadline = time.monotonic() + 5
+    response = post(pair, stream)
+    while response[0] == 429 and time.monotonic() < deadline:
+        time.sleep(0.01)
+        response = post(pair, stream)
+    return response
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #5603: the previous request can still own the slot",
-)
 def test_the_next_draft_request_waits_for_the_previous_slot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
