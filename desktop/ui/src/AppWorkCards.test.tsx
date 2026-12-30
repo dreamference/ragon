@@ -35,6 +35,7 @@ const SHOT_TURN = {
 };
 
 let requests: Request[];
+let resumedTurn: unknown;
 /** What the main process keeps of the preferences, from one start of the window to the next. */
 let kept: Record<string, unknown>;
 /** The files the app-server can read, by path, as base64. */
@@ -50,7 +51,7 @@ let root: Root;
 function installBridge(): void {
   const answers: Record<string, unknown> = {
     "thread/start": { thread: { ...THREAD, id: "thread-2" } },
-    "thread/resume": { thread: { ...THREAD, turns: [SHOT_TURN] } },
+    "thread/resume": { thread: { ...THREAD, turns: [resumedTurn] } },
     "turn/start": { turn: { id: "turn-2", items: [], status: "inProgress", error: null } },
     "thread/list": { data: [], nextCursor: null },
     "permissionProfile/list": { data: [] },
@@ -118,6 +119,7 @@ const press = (button: Element) => act(async () => (button as HTMLButtonElement)
 beforeEach(() => {
   localStorage.clear();
   requests = [];
+  resumedTurn = SHOT_TURN;
   kept = {};
   files = {};
   opened = null;
@@ -263,4 +265,25 @@ describe("a browser card's screenshot in Work (#3587)", () => {
     await press(host.querySelector(control)!);
     await vi.waitFor(() => expect(tabs()).toContain(`${SHOT} *`));
   });
+});
+
+it.fails("failed_file_change_is_not_presented_as_applied (#5867)", async () => {
+  resumedTurn = {
+    ...SHOT_TURN,
+    items: [{
+      type: "fileChange", id: "edit-1", status: "failed",
+      changes: [{ path: "edit.txt", kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\n-original\n+proposed" }],
+    }],
+  };
+  opened = THREAD.id;
+  installBridge();
+  await openWindow();
+  await vi.waitFor(() => expect(host.querySelector(".item.files.status-failed summary")).not.toBeNull());
+  const card = host.querySelector(".item.files.status-failed")!;
+  expect(card.querySelector("summary")?.textContent).toContain("Edit failed");
+  expect(card.querySelector("summary")?.textContent).not.toContain("Edited");
+  expect([...card.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("Undo");
+  expect([...card.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("View changes");
+  expect(card.textContent).toContain("Proposed changes");
+  expect(card.textContent).toContain("proposed");
 });
