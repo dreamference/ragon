@@ -2206,6 +2206,47 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    #[test]
+    #[ignore = "bug #6117: two callers at once disagree about the key"]
+    fn callers_at_once_get_the_one_key_and_never_a_cut_public_file() {
+        let d = dir("key-at-once");
+        let key = key_path(&d);
+        let public = PathBuf::from(format!("{}.pub", key.display()));
+        let at_once = || -> Vec<Option<String>> {
+            let together = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                let callers: Vec<_> = (0..8)
+                    .map(|_| scope.spawn(|| { together.wait(); ensure_key(&key) }))
+                    .collect();
+                callers.into_iter().map(|caller| caller.join().unwrap()).collect()
+            })
+        };
+        let first = at_once();
+        let made = std::fs::read_to_string(&public).unwrap().trim().to_string();
+        assert!(made.starts_with("ssh-ed25519 "), "{made:?}");
+        assert_eq!(first, vec![Some(made.clone()); 8]);
+        let private = std::fs::read(&key).unwrap();
+        for _ in 0..10 {
+            std::fs::remove_file(&public).unwrap();
+            assert_eq!(at_once(), vec![Some(made.clone()); 8]);
+        }
+        assert!(std::fs::read(&key).unwrap() == private);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    #[ignore = "bug #6117: a cut .pub file stays"]
+    fn a_public_key_file_cut_before_its_first_byte_is_made_whole() {
+        let d = dir("cut-pub");
+        let key = key_path(&d);
+        let made = ensure_key(&key).unwrap();
+        let public = PathBuf::from(format!("{}.pub", key.display()));
+        std::fs::write(&public, "").unwrap();
+        assert_eq!(ensure_key(&key).as_deref(), Some(made.as_str()));
+        assert_eq!(std::fs::read_to_string(&public).unwrap().trim(), made);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// Runs the forced command a line carries, as sshd would, against a node called `node-b`.
     fn asked(text: &str, request: &str, keys: &Path) -> (Option<i32>, String) {
         let forced = text.lines().last().unwrap().split('"').nth(1).unwrap();

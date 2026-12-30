@@ -981,6 +981,84 @@ def test_ensure_key_rebuilds_missing_pub_from_private_key():
     assert public.read_text(encoding="utf-8").strip() == made
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6117: a cut .pub file stays")
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+@pytest.mark.parametrize("cut", ["by a full disk", "before its first byte"])
+def test_a_public_key_file_whose_write_was_cut_is_made_whole(cut):
+    made = NodePairing.ensure_key()
+    key = NodePairing.key_path()
+    private, public = key.read_bytes(), Path(f"{key}.pub")
+    if cut == "by a full disk":
+        resource = pytest.importorskip("resource")
+        public.unlink()
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (20, hard))  # the system stops every file there
+        try:
+            with pytest.raises(OSError, match="File too large"):
+                NodePairing.ensure_key()
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        assert not public.exists(), "a cut file is in the place of the whole one"
+    else:
+        public.write_bytes(b"")
+    assert NodePairing.ensure_key() == made
+    assert (key.read_bytes(), public.read_text(encoding="utf-8").strip()) == (private, made)
+    assert [path.name for path in key.parent.iterdir() if path.is_dir()] == []
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6117: two callers at once disagree about the key")
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+@pytest.mark.parametrize("missing", ["both files", "the public file"])
+def test_two_callers_at_once_get_the_one_key(missing, tmp_path, monkeypatch):
+    """The first one's ssh-keygen stops half way, with an empty `.pub`, until the second one had its turn."""
+    if missing == "the public file":
+        NodePairing.ensure_key()
+        Path(f"{NodePairing.key_path()}.pub").unlink()
+    half, go, real = tmp_path / "half", tmp_path / "go", shutil.which("ssh-keygen")
+    tool = tmp_path / "bin/ssh-keygen"
+    tool.parent.mkdir()
+    tool.write_text(
+        f"""#!/bin/sh
+for file; do :; done
+{real} "$@" </dev/null || exit 1
+mkdir '{half}' 2>/dev/null || exit 0
+if [ "$1" = -q ]; then mv "$file.pub" "$file.kept"; : >"$file.pub"; fi
+n=0; while [ ! -e '{go}' ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done
+if [ "$1" = -q ]; then mv "$file.kept" "$file.pub"; fi
+""",
+        encoding="utf-8",
+    )
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tool.parent}{os.pathsep}{os.environ['PATH']}")
+    write_text = Path.write_text
+
+    def slow_write(path, *args, **kwargs):
+        if path.name.endswith(".pub"):
+            path.write_bytes(b"")
+            time.sleep(0.5)  # the file is there, its bytes are not
+        return write_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", slow_write)
+    with ThreadPoolExecutor(3) as pool:
+        first = pool.submit(NodePairing.ensure_key)
+        wait_until = time.monotonic() + 20
+        while not half.exists() and time.monotonic() < wait_until:
+            time.sleep(0.01)
+        second = pool.submit(NodePairing.ensure_key)
+        wait([second], timeout=1)
+        go.touch()
+        time.sleep(0.25)
+        third = pool.submit(NodePairing.ensure_key)
+        answers = [first.result(30), second.result(30), third.result(30)]
+    whole = Path(f"{NodePairing.key_path()}.pub").read_text(encoding="utf-8").strip()
+    assert whole.startswith("ssh-ed25519 ")
+    assert answers == [whole] * 3
+    shown = subprocess.run(
+        [real, "-y", "-f", str(NodePairing.key_path())], capture_output=True, text=True, check=True
+    )
+    assert shown.stdout.split()[1] == whole.split()[1], "the two files are not of one pair"
+
+
 def test_a_private_key_that_ssh_keygen_cannot_read_is_kept_and_reported(monkeypatch):
     key = NodePairing.key_path()
     key.parent.mkdir(parents=True, exist_ok=True)
