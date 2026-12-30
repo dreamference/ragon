@@ -139,7 +139,9 @@ def test_a_wheel_that_fails_its_checksum_leaves_the_installed_release_alone(
     assert [path.read_bytes() for path in installed_files] == before
 
 
-def test_a_wheel_that_pip_rejects_leaves_the_old_version_stamp(tmp_path, release_server, real_python):
+def test_a_wheel_that_pip_rejects_leaves_the_old_version_stamp(
+    tmp_path, release_server, real_python
+):
     first = _install(tmp_path, release_server, _bundle(tmp_path, OLD))
     assert first.returncode == 0, first.stdout + first.stderr
     stamp = tmp_path / ".local/share/dreamference/ragon/VERSION"
