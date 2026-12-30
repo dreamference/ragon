@@ -62,16 +62,21 @@ fn is_executable(path: &Path) -> bool {
 
 #[cfg(any(not(unix), test))]
 fn is_windows_executable(path: &Path, extensions: &str) -> bool {
-    extensions
+    let mut extensions = extensions
         .split(';')
         .filter_map(|extension| extension.strip_prefix('.'))
-        .filter(|extension| !extension.is_empty())
-        .any(|extension| {
-            let mut candidate = path.as_os_str().to_owned();
-            candidate.push(".");
-            candidate.push(extension.to_ascii_lowercase());
-            Path::new(&candidate).is_file()
-        })
+        .filter(|extension| !extension.is_empty());
+    if let Some(ending) = path.extension().and_then(|ending| ending.to_str())
+        && extensions.clone().any(|extension| ending.eq_ignore_ascii_case(extension))
+    {
+        return path.is_file();
+    }
+    extensions.any(|extension| {
+        let mut candidate = path.as_os_str().to_owned();
+        candidate.push(".");
+        candidate.push(extension.to_ascii_lowercase());
+        Path::new(&candidate).is_file()
+    })
 }
 
 /// The outcome for one skill.
@@ -170,7 +175,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6243"]
     fn windows_preflight_accepts_explicit_exe_name() {
         let dir = crate::testing::scratch("preflight-windows-extension");
         let executable = dir.join("git.exe");
