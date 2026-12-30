@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import unicodeProjects from "../../../ragon-rs/vectors/project-folder-names.json";
 import { Refusal, accountSegment, createFolder, ownFolder, relativeParts, removeEmptyFolder, safeFolderName, writeProjectFile, FILE_LIMIT } from "./projectfolders";
 import { skipWithoutLinks } from "./symlink-support";
 
@@ -53,4 +54,25 @@ describe("a project's own folder in the desktop app", () => {
     const empty = await createFolder(home, "ann", "empty");
     expect(await removeEmptyFolder(home, "ann", empty)).toBe(true);
   });
+});
+
+it.fails("uses the same Unicode project folders as Web (bug #5645)", async () => {
+  const home = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ragon-project-unicode-"));
+  const codexHome = path.join(home, ".ragon");
+  try {
+    for (const [index, { title, equivalent, folder, legacy }] of unicodeProjects.entries()) {
+      const account = `new-${index}`;
+      expect(path.basename(await createFolder(codexHome, account, title))).toBe(folder);
+      await expect(createFolder(codexHome, account, equivalent)).rejects.toMatchObject({ code: "taken" });
+
+      const legacyAccount = `legacy-${index}`;
+      const legacyPath = path.join(home, "ragon-projects", legacyAccount, legacy);
+      await fs.promises.mkdir(legacyPath, { recursive: true });
+      await expect(createFolder(codexHome, legacyAccount, title)).rejects.toMatchObject({ code: "taken" });
+      expect(await ownFolder(codexHome, legacyAccount, legacyPath)).not.toBeNull();
+      expect(await fs.promises.readdir(path.dirname(legacyPath))).toEqual([legacy]);
+    }
+  } finally {
+    await fs.promises.rm(home, { recursive: true, force: true });
+  }
 });

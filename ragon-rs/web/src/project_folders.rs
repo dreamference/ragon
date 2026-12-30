@@ -287,6 +287,44 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5645: project folder Unicode normalization"]
+    fn unicode_project_names_match_desktop_rules() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            title: String,
+            equivalent: String,
+            folder: String,
+            legacy: String,
+        }
+
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../vectors/project-folder-names.json")).unwrap();
+        let (_dir, codex_home) = home();
+        for (index, case) in cases.into_iter().enumerate() {
+            let account = format!("new-{index}");
+            let made = create(&codex_home, &account, &case.title).unwrap();
+            assert_eq!(made.file_name().unwrap(), case.folder.as_str());
+            assert_eq!(
+                create(&codex_home, &account, &case.equivalent),
+                Err(Refusal::Taken(case.equivalent))
+            );
+
+            let account = format!("legacy-{index}");
+            let legacy = account_dir(&codex_home, &account).join(&case.legacy);
+            std::fs::create_dir_all(&legacy).unwrap();
+            assert_eq!(
+                create(&codex_home, &account, &case.title),
+                Err(Refusal::Taken(case.title))
+            );
+            assert_eq!(
+                own_folder(&codex_home, &account, legacy.to_str().unwrap()),
+                Some(std::fs::canonicalize(&legacy).unwrap())
+            );
+            assert_eq!(std::fs::read_dir(legacy.parent().unwrap()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
     fn only_this_accounts_project_folders_are_its_own() {
         let (dir, codex_home) = home();
         let ann = create(&codex_home, "ann", "one").unwrap();
