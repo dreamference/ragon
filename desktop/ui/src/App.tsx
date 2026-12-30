@@ -697,7 +697,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** A permanent worktree is being made: one at a time, so a second click makes no second one. */
   const makingPermanent = useRef(false);
   /** The permanent worktrees made in this window: they are kept as such though saving the preference failed (#3795). */
-  const [madePermanent, setMadePermanent] = useState<string[]>([]);
+  const [madePermanent, setMadePermanent] = useState<Record<string, string>>({});
   const [projectMenu, setProjectMenu] = useState<string | null>(null);
   /** The thread being exported (exportthread.ts) and the home folder its paths are redacted against. */
   /** The menu on a file's path (DESKTOP §16 B14). */
@@ -886,7 +886,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const startingProject = projectNamed(next.project);
   /** The folder the next chat starts in: the project's own, or the one that was chosen. */
   const newCwd = (startingProject ? primaryFolder(startingProject) : null) ?? next.folder;
-  const permanentWorktrees = useMemo(() => [...new Set([...prefs.permanentWorktrees, ...madePermanent])], [prefs.permanentWorktrees, madePermanent]);
+  const permanentWorktrees = useMemo(() => [...new Set([...prefs.permanentWorktrees, ...Object.keys(madePermanent)])], [prefs.permanentWorktrees, madePermanent]);
   // A permanent worktree is itself the checkout to work in: a chat started there makes no second one and does not go to the
   // cloud, unless that was picked after the worktree was chosen. The window's own choice is kept for other folders (#3795).
   // An opened message brings its own, and leaves the window's alone.
@@ -2524,39 +2524,49 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
   };
 
-  /** Archives one thread on the server, its managed worktree removed (a snapshot kept for Restore), without an undo entry. */
+  /** Archives a thread and starts removing its managed worktree, keeping a snapshot for Restore. */
   const archiveOne = async (threadId: string) => {
     await client.request("thread/archive", { threadId });
-    // Archiving deletes a managed worktree (a snapshot is kept for Restore), never a permanent one.
-    const link = links[threadId];
-    if (link && bridge.git.available() && !permanentWorktrees.includes(link.checkout)) {
-      bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, threadId)
-        .then((kept) => setLink(threadId, { ...link, snapshot: kept })).catch(notice);
-    }
+    const prefsNow = prefsRef.current;
+    const link = prefsNow.worktreeThreads[threadId];
+    const removed = link && bridge.git.available() && !prefsNow.permanentWorktrees.includes(link.checkout)
+      ? bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettingsRef.current.root, threadId).then((snapshot) => {
+          const saved = { ...link, snapshot };
+          setLink(threadId, saved);
+          return saved;
+        }).catch((error) => { notice(error); return null; })
+      : Promise.resolve(null);
     dispatch({ type: "archived", threadId });
     setFound((list) => list && { ...list, hits: list.hits.filter((result) => result.thread.id !== threadId) });
+    return { threadId, removed };
   };
-  /** One undo entry that brings several archived threads back (a project's Archive chats archives them all at once). */
-  const archiveUndo = (label: string, threadIds: string[]) => undoStack.push({
+  type Archived = Awaited<ReturnType<typeof archiveOne>>;
+
+  /** One undo entry for all the threads archived by a single action. */
+  const archiveUndo = (label: string, archived: Archived[]) => undoStack.push({
     label,
     undo: async () => {
-      for (const threadId of threadIds) {
-        const answer = (await client.request("thread/unarchive", { threadId })) as { thread?: Thread };
+      for (const entry of archived) {
+        const saved = await entry.removed;
+        if (saved) {
+          await restoreLinkedWorktree(entry.threadId, saved);
+          entry.removed = Promise.resolve(null);
+        }
+        const answer = (await client.request("thread/unarchive", { threadId: entry.threadId })) as { thread?: Thread };
         if (answer.thread) dispatch({ type: "threads", list: [answer.thread] });
       }
     },
     redo: async () => {
-      for (const threadId of threadIds) {
-        await client.request("thread/archive", { threadId });
-        dispatch({ type: "archived", threadId });
+      for (const entry of archived) {
+        const { removed } = await archiveOne(entry.threadId);
+        entry.removed = removed;
       }
     },
   });
 
   const archive = async (threadId: string) => {
     try {
-      await archiveOne(threadId);
-      archiveUndo("Archive", [threadId]);
+      archiveUndo("Archive", [await archiveOne(threadId)]);
     } catch (error) {
       notice(error);
     }
@@ -2567,12 +2577,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const ids = Object.values(state.threads).filter((view) => view.thread.projectId === project.id && !view.thread.ephemeral).map((view) => view.thread.id);
     if (ids.length === 0) return notice(`${project.name} has no chats to archive.`);
     if (!window.confirm(`Archive the ${ids.length} chat${ids.length === 1 ? "" : "s"} of ${project.name}? Ctrl+Z brings them back.`)) return;
-    const done: string[] = [];
+    const done: Archived[] = [];
     try {
-      for (const id of ids) {
-        await archiveOne(id);
-        done.push(id);
-      }
+      for (const id of ids) done.push(await archiveOne(id));
     } catch (error) {
       notice(error);
     }
@@ -2665,12 +2672,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   /** The choice's Archive: every chosen thread archived, one undo entry bringing them all back. */
   const archiveChosen = async (ids: string[]) => {
-    const done: string[] = [];
+    const done: Archived[] = [];
     try {
-      for (const id of ids) {
-        await archiveOne(id);
-        done.push(id);
-      }
+      for (const id of ids) done.push(await archiveOne(id));
     } catch (error) {
       notice(error);
     }
@@ -3441,15 +3445,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [selected?.thread.id, selectedLink?.checkout, selectedLink?.location, wtSettings.root]);
 
   /** Brings a removed worktree back from its snapshot (or a fresh one when no work was kept). */
+  const restoreLinkedWorktree = async (threadId: string, link: WorktreeLink) => {
+    const root = wtSettingsRef.current.root;
+    const created = link.snapshot
+      ? await bridge.worktrees.restore(link.sourceCwd, link.snapshot, root)
+      : await bridge.worktrees.create(link.sourceCwd, null, false, root);
+    await bridge.worktrees.bind(created.root, threadId).catch(() => {});
+    setLink(threadId, { ...link, checkout: created.root, cwd: carry(link.cwd, link.checkout, created.root), snapshot: null });
+    setMissingWorktree((shown) => (shown === threadId ? null : shown));
+  };
+
   const restoreWorktree = async () => {
     if (!selected || !selectedLink) return;
     try {
-      const created = selectedLink.snapshot
-        ? await bridge.worktrees.restore(selectedLink.sourceCwd, selectedLink.snapshot, wtSettings.root)
-        : await bridge.worktrees.create(selectedLink.sourceCwd, null, false, wtSettings.root);
-      await bridge.worktrees.bind(created.root, selected.thread.id).catch(() => {});
-      setLink(selected.thread.id, { ...selectedLink, checkout: created.root, cwd: carry(selectedLink.cwd, selectedLink.checkout, created.root), snapshot: null });
-      setMissingWorktree((shown) => (shown === selected.thread.id ? null : shown));
+      await restoreLinkedWorktree(selected.thread.id, selectedLink);
     } catch (error) {
       notice(error);
     }
@@ -3616,9 +3625,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       const created = await bridge.worktrees.create(project, null, false, wtSettings.root, true);
       claim.resolve({ folder: created.cwd, checkout: true });
-      setMadePermanent((roots) => [...roots, created.root]);
-      // With those a refused write left out, so that the next one saves them too.
-      updatePrefs({ permanentWorktrees: [...new Set([...prefsRef.current.permanentWorktrees, ...madePermanent, created.root])] });
+      const made = { ...madePermanent, [created.root]: created.cwd };
+      setMadePermanent(made);
+      // Include worktrees whose previous preference write was refused.
+      updatePrefs({
+        permanentWorktrees: [...new Set([...prefsRef.current.permanentWorktrees, ...Object.keys(made)])],
+        permanentWorktreeCwds: { ...prefsRef.current.permanentWorktreeCwds, ...made },
+      });
     } catch (error) {
       claim.resolve({ folder: project });
       notice(error);
@@ -4757,11 +4770,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {view === "work" && permanentWorktrees.length > 0 ? (
           <section className="project permanent">
             <h2>Permanent worktrees</h2>
-            {permanentWorktrees.map((checkout) => (
-              <button key={checkout} className="thread" title={checkout} onClick={() => newChatIn(destination.asks(), checkout, true)}>
-                <span className="thread-label"><Icon name="gitFork" size={12} /> {checkout.split(/[\\/]/).slice(-2).join("/")}</span>
-              </button>
-            ))}
+            {permanentWorktrees.map((checkout) => {
+              const cwd = madePermanent[checkout] ?? prefs.permanentWorktreeCwds[checkout];
+              return (
+                <button key={checkout} className="thread" title={checkout} onClick={() => newChatIn(destination.asks(), typeof cwd === "string" ? cwd : checkout, true)}>
+                  <span className="thread-label"><Icon name="gitFork" size={12} /> {checkout.split(/[\\/]/).slice(-2).join("/")}</span>
+                </button>
+              );
+            })}
           </section>
         ) : null}
         <span className="sidebar-spacer" />

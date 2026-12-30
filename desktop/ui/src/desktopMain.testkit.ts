@@ -91,6 +91,7 @@ export function installMain(worktreeHome: string | null, other: Other = () => un
         case "worktree/create": return worktree.create({ sourceCwd: text("sourceCwd"), base: message.base as string | null, withChanges: Boolean(message.withChanges), worktreeRoot: rootOf(message.root), permanent: message.permanent === true });
         case "worktree/bind": return worktree.bindThread(await checked(message.checkout), text("thread"));
         case "worktree/list": return worktree.list(text("sourceCwd"), rootOf(message.root));
+        case "worktree/restore": return worktree.restore(text("sourceCwd"), text("snapshot"), rootOf(message.root));
         case "worktree/remove": return worktree.remove(text("sourceCwd"), text("checkout"), rootOf(message.root), (message.snapshot as string | null) ?? null);
         default: return other(message);
       }
