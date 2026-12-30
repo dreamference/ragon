@@ -109,8 +109,7 @@ async function openWindow(requests: Request[]): Promise<void> {
 }
 
 describe("a slash command refused by the window keeps the draft", () => {
-  // Expected failure, bug #6190.
-  it.fails.each([
+  it.each([
     ["work", "/goal fix the tests", "Open a chat to set its goal."],
     ["work", "/rename draft name", "Open a chat to rename it."],
     ["work", "/plan think this through", "The server offers no Plan mode."],
