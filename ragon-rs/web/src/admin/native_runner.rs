@@ -3918,6 +3918,31 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6181"]
+    fn a_job_whose_program_is_gone_is_listed_as_interrupted() {
+        for status_first in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let process = Running::start(false);
+            let request = running_job(home.path(), Some(&job_process::record_of(process.0.id())));
+            let path = jobs_dir(home.path()).join(format!("{JOB}.json"));
+            upsert_index_entry(home.path(), &read_json_file(&path).unwrap()).unwrap();
+            let listed = || job_list_op(home.path(), &json!({}))["jobs"][0]["state"].clone();
+            let status = || job_status_op(home.path(), &request)["record"]["state"].clone();
+
+            assert_eq!(listed(), "running");
+            drop(process);
+            let worker = std::fs::File::create(jobs_dir(home.path()).join(format!("{JOB}.work"))).unwrap();
+            worker.lock().unwrap();
+            assert_eq!(status(), "running");
+            drop(worker);
+
+            assert_eq!(if status_first { status() } else { listed() }, "interrupted");
+            assert_eq!(state_of(home.path()), "interrupted");
+            assert_eq!(load_index(home.path())[0]["state"], "interrupted");
+        }
+    }
+
+    #[test]
     fn a_cancel_ends_only_the_process_the_job_recorded() {
         let dir = tempfile::tempdir().unwrap();
         let mut process = Running::start(false);
