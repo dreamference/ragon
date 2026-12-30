@@ -11,4 +11,8 @@ cargo test --manifest-path "$fixture/source/node-monitor/Cargo.toml" --lib -j "$
     host::tests::a_stalled_volume_does_not_block_other_disk_reads -- --exact |
     tee "$RUN_EVIDENCE/5981.log"
 expect_cargo_pass "$RUN_EVIDENCE/5981.log" host::tests::a_stalled_volume_does_not_block_other_disk_reads
+cargo test --manifest-path "$fixture/source/node-monitor/Cargo.toml" --test disk_probe -j "${CARGO_BUILD_JOBS:-4}" \
+    the_built_monitor_answers_a_disk_probe -- --exact |
+    tee "$RUN_EVIDENCE/5981-worker.log"
+expect_cargo_pass "$RUN_EVIDENCE/5981-worker.log" the_built_monitor_answers_a_disk_probe
 finish_run
