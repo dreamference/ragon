@@ -248,9 +248,7 @@ fn package_manager(client: &Path) -> Option<&'static str> {
     if client.join(crate::update::HOMEBREW_MARKER).is_file() {
         return Some("Homebrew");
     }
-    // Scoop writes both beside the programs of every app it installs.
-    let scoop = ["install.json", "manifest.json"].iter().all(|name| client.join(name).is_file());
-    scoop.then_some("Scoop")
+    crate::update::scoop_managed(client).then_some("Scoop")
 }
 
 /// A rollback in the folders of a test, which belong to its user.

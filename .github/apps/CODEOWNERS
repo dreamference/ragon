@@ -438,6 +438,7 @@
 /tests/test_agent_runs_night_shift.py            @dreamference/nodes
 /tests/test_agent_no_new_privileges.py           @dreamference/quality
 /ragon-rs/src/update.rs                          @dreamference/release
+/runs/4863.sh                                     @dreamference/release
 /ragon-rs/src/update_e2e.rs                      @dreamference/release
 /tests/test_install_node_upgrade_e2e.py          @dreamference/release
 /ragon-rs/src/update_rollback.rs                 @dreamference/release

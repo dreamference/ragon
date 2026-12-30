@@ -1068,9 +1068,17 @@ fn installed_app_with(install_dir: &Path, root: Option<u32>) -> Option<(PathBuf,
 /// The Homebrew formula writes this file beside the programs (scripts/publish_homebrew.sh).
 pub(crate) const HOMEBREW_MARKER: &str = ".ragon-homebrew-managed";
 
+/// Scoop writes both records beside the programs it installs.
+pub(crate) fn scoop_managed(install_dir: &Path) -> bool {
+    ["install.json", "manifest.json"].iter().all(|name| install_dir.join(name).is_file())
+}
+
 fn ensure_self_update_allowed(install_dir: &Path) -> anyhow::Result<()> {
     if install_dir.join(HOMEBREW_MARKER).is_file() {
         bail!("Update this installation with brew upgrade dreamference/tap/ragon.");
+    }
+    if scoop_managed(install_dir) {
+        bail!("Update this installation with scoop update ragon.");
     }
     Ok(())
 }
