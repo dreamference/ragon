@@ -368,6 +368,16 @@ fn peak_rss_kb() -> u64 {
 /// One check: read, check, alert, summarise, save. Returns a one-line account.
 pub fn check(config: &Config, zone: &Zone, now: i64, probe: &dyn Probe, dry_run: bool) -> Result<String, String> {
     let started = Instant::now();
+    // Keep the lock file in place: removing it would let another process lock a different file.
+    let _state_lock = if dry_run {
+        None
+    } else {
+        std::fs::create_dir_all(&config.state_dir).map_err(|error| error.to_string())?;
+        let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+            .open(config.state_dir.join("check.lock")).map_err(|error| error.to_string())?;
+        lock.lock().map_err(|error| format!("could not lock monitor state: {error}"))?;
+        Some(lock)
+    };
     let state_path = config.state_dir.join("state.json");
     let loaded = load_state(&state_path);
     let first = loaded.is_none();
@@ -659,7 +669,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6011: overlapping checks send the same alert"]
     fn overlapping_checks_keep_the_summary_formats_and_send_once() {
         use std::sync::mpsc::{channel, RecvTimeoutError};
         struct PausedSend {
