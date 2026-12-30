@@ -771,7 +771,6 @@ fn an_update_names_the_installed_release_in_version_and_leaves_it_on_failure() {
 }
 
 #[test]
-#[ignore = "bug #5958: the launcher makes an unfinished update look current"]
 fn an_update_stopped_after_the_launcher_is_finished_by_the_next_one() {
     let key = SigningKey::from_bytes(&[7; 32]);
     let (_root, bin) = installed_old();

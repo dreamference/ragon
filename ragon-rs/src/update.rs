@@ -2210,7 +2210,7 @@ async fn install_binaries_async(
     launcher_name: &str,
     latest: &str,
     running_release: Option<&str>,
-    binaries: Vec<(String, Vec<u8>)>,
+    mut binaries: Vec<(String, Vec<u8>)>,
     links: bool,
     record: Option<&str>,
     advisor: bool,
@@ -2239,6 +2239,10 @@ async fn install_binaries_async(
             }
         }
         let advisor_gone = advisor && !binaries.iter().any(|(name, _)| name == ADVISOR_COMMAND);
+        // The launcher's version decides whether the next update tries again.
+        if binaries.first().is_some_and(|(name, _)| name == &launcher) {
+            binaries.rotate_left(1);
+        }
         install_binaries_locked(&dir, binaries, links)?;
         if advisor_gone {
             remove_advisor(&dir)?;
