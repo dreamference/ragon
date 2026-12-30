@@ -580,8 +580,31 @@ fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
-    // Windows follows no link whose target is written with forward slashes, as an archive writes it.
-    std::os::windows::fs::symlink_file(target.components().collect::<PathBuf>(), link)
+    std::os::windows::fs::symlink_file(windows_target(target)?, link)
+}
+
+/// A link's target as Windows follows it: with backslashes, where an archive writes forward ones.
+/// The parts are joined as text. `PathBuf::push` would let a part such as `C:` replace what stands
+/// before it, after the target was found to stay inside the skill.
+#[cfg(any(windows, test))]
+fn windows_target(target: &Path) -> std::io::Result<std::ffi::OsString> {
+    let mut text = std::ffi::OsString::new();
+    for component in target.components() {
+        let allowed = match component {
+            Component::Normal(name) => !name.to_string_lossy().contains(':'),
+            Component::ParentDir | Component::CurDir => true,
+            Component::Prefix(_) | Component::RootDir => false,
+        };
+        if !allowed {
+            let refused = format!("refused: the link target {} is no path inside the skill", target.display());
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, refused));
+        }
+        if !text.is_empty() {
+            text.push("\\");
+        }
+        text.push(component.as_os_str());
+    }
+    Ok(text)
 }
 
 #[cfg(unix)]
@@ -1120,6 +1143,14 @@ mod tests {
         assert!(!root.join("alias.txt").exists());
     }
 
+    #[test]
+    fn a_windows_link_target_keeps_its_parts_and_names_no_drive() {
+        assert_eq!(windows_target(Path::new("../docs/SKILL.md")).unwrap(), "..\\docs\\SKILL.md");
+        for refused in ["docs/C:/Windows/win.ini", "docs/C:win.ini", "C:win.ini", "docs/a.md:stream", "/etc/passwd"] {
+            assert!(windows_target(Path::new(refused)).is_err(), "{refused}");
+        }
+    }
+
     /// On Windows a part of the target such as `C:` names a drive once it is joined again: the link
     /// would lead there, although the target as written stays below the skill's folder.
     #[cfg(windows)]
@@ -1351,7 +1382,10 @@ mod tests {
         if !can_link(&root) {
             return;
         }
-        symlink(Path::new("/etc/passwd"), &source.join("leak")).unwrap_or_default();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/etc/passwd", source.join("leak")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file("/etc/passwd", source.join("leak")).unwrap();
         assert!(copy_local(&source, &root.join("out2")).is_err_and(|error| error.contains("points outside")));
     }
 }
