@@ -21,6 +21,7 @@ from dreamference.swe_bench.swe_bench_instance_run import SweBenchInstanceRun
 from dreamference.swe_bench.swe_bench_issue_gate import SweBenchIssueGate
 from dreamference.swe_bench.swe_bench_issue_targets import SweBenchIssueTargets
 from dreamference.swe_bench.swe_bench_name_stripper import SweBenchNameStripper
+from dreamference.swe_bench.swe_bench_node_route import SweBenchNodeRoute
 from dreamference.swe_bench.swe_bench_patch_filter import SweBenchPatchFilter
 from dreamference.swe_bench.swe_bench_relay import SweBenchRelay
 from dreamference.swe_bench.swe_bench_report import SweBenchReport
@@ -48,6 +49,7 @@ __all__ = [
     "SweBenchIssueGate",
     "SweBenchIssueTargets",
     "SweBenchNameStripper",
+    "SweBenchNodeRoute",
     "SweBenchPatchFilter",
     "SweBenchRelay",
     "SweBenchReport",
