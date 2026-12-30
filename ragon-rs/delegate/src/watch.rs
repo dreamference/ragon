@@ -1548,6 +1548,15 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6112: permission-denied and Windows PID probes report live processes as exited"]
+    fn system_probe_reports_live_pids() {
+        let mut probe = SystemProbe::new();
+        assert!(probe.is_pid_alive(std::process::id() as i32), "current process");
+        #[cfg(target_os = "macos")]
+        assert!(probe.is_pid_alive(1), "system process owned by another user");
+    }
+
+    #[test]
     fn closed_list_rejects_unknown_condition_kinds() {
         for bad in ["shell", "eval", "docker", "arbitrary_check", ""] {
             let req = WatchRequest {
