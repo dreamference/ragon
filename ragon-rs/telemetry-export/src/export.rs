@@ -6,7 +6,7 @@ use std::net::{Shutdown, TcpStream};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ragon_log::telemetry::RECORD_MAX_BYTES;
+use ragon_log::telemetry::LINE_MAX_BYTES;
 
 use crate::Refusal;
 use crate::net::Net;
@@ -33,12 +33,14 @@ pub fn now_ns() -> u64 {
     since.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
 }
 
-/// The next line of the writer, or `None` when it went away. A longer one than a record may be comes
-/// in pieces, which are no records.
+/// The next line of the store, or `None` when it went away. A longer one than the store writes comes in
+/// pieces, which are no records.
 pub fn next_line(from: &mut impl BufRead) -> Option<Vec<u8>> {
     let mut line = Vec::new();
-    let limit = RECORD_MAX_BYTES as u64;
-    let read = from.by_ref().take(limit).read_until(b'\n', &mut line);
+    let read = from
+        .by_ref()
+        .take(LINE_MAX_BYTES)
+        .read_until(b'\n', &mut line);
     if line.ends_with(b"\n") {
         line.pop();
     }
@@ -121,27 +123,32 @@ impl Generation {
             .wait_timeout_while(state, CLOSE_MAX, |s| s.socket.is_some());
     }
 
-    /// Takes one line of the writer.
+    /// Takes the records of one line of the store.
     pub fn take(&self, line: &[u8]) {
         let now = now_ns();
-        let item = Item::read(line)
-            .filter(|item| item.exportable && (self.since..=now).contains(&item.ts));
+        let items = Item::read(line);
         let mut state = self.state();
         if state.ended.is_some() {
             return;
         }
-        let Some(item) = item else {
+        let Some(items) = items else {
             state.counts.not_admitted += 1;
             return;
         };
-        if state.queue.len() >= QUEUE_MAX {
-            state.queue.pop_front();
-            state.counts.dropped += 1;
+        for item in items {
+            if !(item.exportable && (self.since..=now).contains(&item.ts)) {
+                state.counts.not_admitted += 1;
+                continue;
+            }
+            if state.queue.len() >= QUEUE_MAX {
+                state.queue.pop_front();
+                state.counts.dropped += 1;
+            }
+            state.queue.push_back(item);
         }
-        state.queue.push_back(item);
     }
 
-    /// Takes lines until the writer goes away, which ends the generation.
+    /// Takes lines until the store goes away, which ends the generation.
     pub fn read_from(&self, mut from: impl BufRead) {
         while let Some(line) = next_line(&mut from) {
             self.take(&line);
