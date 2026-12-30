@@ -12,5 +12,5 @@ node -e 'const fs = require("node:fs"); const file = process.argv[1]; fs.writeFi
 npm ci --no-audit --no-fund >"$RUN_EVIDENCE/npm.log" 2>&1
 npm test -- src/bridge.test.ts src/appSignedOut.test.tsx -t '#6120' --maxWorkers=2 \
     --reporter=default --reporter=json --outputFile.json="$RUN_EVIDENCE/vitest.json" | tee "$RUN_EVIDENCE/vitest.log"
-expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 9 '#6120'
+expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 12 '#6120'
 finish_run
