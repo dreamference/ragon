@@ -2143,3 +2143,46 @@ fn doctor_names_each_requirements_file_it_cannot_read() {
         assert!(json["issues"].as_array().unwrap().iter().any(|issue| issue.as_str().unwrap().contains(&named)), "{named}: {json}");
     }
 }
+
+#[test]
+#[ignore = "bug #6317"]
+fn import_ignores_only_exact_trashed_automation_id() {
+    let mut h = Harness::new();
+    let upstream = h.env.upstream_codex_home.join("automations");
+    let offer = |id: &str| {
+        let dir = upstream.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let toml = UPSTREAM_FIXTURE.replace("id = \"nightly-dependency-audit\"", &format!("id = \"{id}\""));
+        std::fs::write(dir.join("automation.toml"), toml).unwrap();
+    };
+    let trash = h.store().trash_dir();
+    let trashed = |name: &str, marker: bool| {
+        std::fs::create_dir_all(trash.join(name)).unwrap();
+        if marker {
+            std::fs::write(trash.join(name).join(".trashed_at"), "1785000000000").unwrap();
+        }
+    };
+
+    // Deleted by the command itself, then others under the names a collision or an older
+    // version leaves. None of them is one of the automations offered below.
+    offer("daily-check-2");
+    assert_eq!(h.run(&["import", "--json"]).exit_code, 0);
+    assert_eq!(h.run(&["rm", "daily-check-2"]).exit_code, 0);
+    std::fs::remove_dir_all(upstream.join("daily-check-2")).unwrap();
+    trashed("weekly-7-1785000000000-0a1b2c", true);
+    trashed("monthly-7-1785000000000", false);
+    // Deleted itself, in each of those forms: these stay away.
+    trashed("plain-1785000000000", true);
+    trashed("nonced-1785000000000-012345", true);
+    trashed("unmarked-1785000000000", false);
+    trashed("unmarked-nonced-1785000000000-abcdef", false);
+
+    for id in ["daily-check", "weekly", "monthly", "plain", "nonced", "unmarked", "unmarked-nonced"] {
+        offer(id);
+    }
+    let out = h.run(&["import", "--json"]);
+    assert_eq!(out.exit_code, 0, "stderr: {}", out.stderr);
+    let parsed: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(parsed["imported"], json!(["daily-check", "monthly", "weekly"]));
+    assert_eq!(parsed["status"], "PAUSED");
+}
