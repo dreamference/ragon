@@ -1955,7 +1955,8 @@ mod tests {
     /// The commit a clone of a submodule's git data has, and that its file is there.
     fn commit_in(fixture: &Fixture, git_data: &Path) -> String {
         let clone = fixture.root.join(format!("clone-{:x}", rand::random::<u32>()));
-        run_git(&fixture.root, &["clone", "-q", &git_data.to_string_lossy(), &clone.to_string_lossy()]);
+        // The bytes of the commit, whatever line ends the machine's Git writes (CRLF on Windows).
+        run_git(&fixture.root, &["clone", "-q", "-c", "core.autocrlf=false", &git_data.to_string_lossy(), &clone.to_string_lossy()]);
         assert_eq!(std::fs::read_to_string(clone.join("work.rs")).unwrap_or_default(), "work\n");
         run_git(&clone, &["rev-parse", "HEAD"])
     }

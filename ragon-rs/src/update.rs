@@ -4041,13 +4041,16 @@ mod tests {
     #[test]
     fn the_advisors_program_is_for_a_dgx_spark_and_not_for_every_linux() {
         let bus = install_scratch("pci");
-        for (slot, vendor, device) in [("0000:00:00.0", "0x10de", "0x22ce"), ("0000:01:00.0", "0x8086", "0x2e12")] {
-            std::fs::create_dir_all(bus.join(slot)).unwrap();
-            std::fs::write(bus.join(slot).join("vendor"), format!("{vendor}\n")).unwrap();
-            std::fs::write(bus.join(slot).join("device"), format!("{device}\n")).unwrap();
+        // Linux names a device's folder with colons, which Windows allows in no name.
+        let slot = |name: &str| if cfg!(windows) { name.replace(':', "_") } else { name.to_string() };
+        for (name, vendor, device) in [("0000:00:00.0", "0x10de", "0x22ce"), ("0000:01:00.0", "0x8086", "0x2e12")] {
+            let slot = slot(name);
+            std::fs::create_dir_all(bus.join(&slot)).unwrap();
+            std::fs::write(bus.join(&slot).join("vendor"), format!("{vendor}\n")).unwrap();
+            std::fs::write(bus.join(&slot).join("device"), format!("{device}\n")).unwrap();
         }
         assert!(!has_gb10(&bus));
-        std::fs::write(bus.join("0000:00:00.0/device"), "0x2e12\n").unwrap();
+        std::fs::write(bus.join(slot("0000:00:00.0")).join("device"), "0x2e12\n").unwrap();
         assert!(has_gb10(&bus));
         assert!(!has_gb10(&bus.join("not there")));
         for system in ["linux", "macos", "windows"] {

@@ -274,7 +274,8 @@ mod tests {
         let _turn = BIN_ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = std::env::temp_dir().join(format!("ragon-code-tools-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap_or_default();
-        let binary = dir.join("ragon-code");
+        // With its ending: Windows starts no program by a path without one.
+        let binary = dir.join(format!("ragon-code{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&binary, "").unwrap_or_default();
         // SAFETY: tests in this module are the only readers of RAGON_CODE_BIN.
         unsafe { std::env::set_var("RAGON_CODE_BIN", &binary) };
@@ -372,7 +373,7 @@ mod tests {
     #[test]
     fn a_session_that_already_configures_the_server_gets_no_second_copy() {
         let _turn = BIN_ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let file = std::env::temp_dir().join(format!("ragon-code-bin-{}", std::process::id()));
+        let file = std::env::temp_dir().join(format!("ragon-code-bin-{}{}", std::process::id(), std::env::consts::EXE_SUFFIX));
         std::fs::write(&file, "").unwrap();
         // SAFETY: tests in this module are the only readers of RAGON_CODE_BIN.
         unsafe { std::env::set_var("RAGON_CODE_BIN", &file) };

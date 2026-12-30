@@ -37,6 +37,11 @@ impl Fixture {
         fs::create_dir_all(&desk).unwrap();
         let (mine, all) = (format!("{}:(OI)(CI)(F)", me()), format!("{EVERYONE}:(OI)(CI)({rights})"));
         icacls(&desk, &["/inheritance:r", "/grant:r", &mine, &all]);
+        // On GitHub's Windows Server 2025 the system's and the administrators' entries were still there
+        // afterwards: made the folder's own if they are not, then taken out.
+        icacls(&desk, &["/inheritance:d"]);
+        icacls(&desk, &["/remove:g", "*S-1-5-18", "*S-1-5-32-544"]);
+        assert_eq!(access(&desk).len(), 2, "{:?}", access(&desk));
     }
 
     fn outside(&self) -> PathBuf {
