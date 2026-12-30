@@ -157,22 +157,8 @@ def test_a_failed_study_still_runs_the_task(server, tmp_path):
     assert run.stdout.strip() == FINAL
 
 
-class HyphenPromptRejected(AssertionError):
-    """The doing step treated the study's generated prompt as an option."""
-
-
-_HYPHEN_PROMPT_XFAIL = pytest.mark.xfail(
-    strict=True, raises=HyphenPromptRejected, reason="bug #5827: doing prompt parsed as an option"
-)
-
-
 @pytest.mark.parametrize(
-    "prompt_args",
-    [
-        pytest.param((), id="implicit", marks=_HYPHEN_PROMPT_XFAIL),
-        pytest.param(("-",), id="dash", marks=_HYPHEN_PROMPT_XFAIL),
-        pytest.param(("--", "-"), id="literal"),
-    ],
+    "prompt_args", [(), ("-",), ("--", "-")], ids=["implicit", "dash", "literal"]
 )
 def test_hyphen_leading_stdin_reaches_the_doing_session(server, tmp_path, prompt_args):
     task = "- Keep the first bullet in the prompt.\n"
@@ -180,8 +166,6 @@ def test_hyphen_leading_stdin_reaches_the_doing_session(server, tmp_path, prompt
     run = exec_refined(server, tmp_path, prompt_args, piped=task)
     assert STUDY_INTRO in said(Model.bodies[0])
     assert task.strip() in said(Model.bodies[0])
-    if len(Model.bodies) == 1 and run.returncode == 2 and "unexpected argument" in run.stderr:
-        raise HyphenPromptRejected(run.stderr[-3000:])
     assert run.returncode == 0, run.stderr[-3000:]
     assert len(Model.bodies) == 2, run.stderr[-3000:]
     assert any(

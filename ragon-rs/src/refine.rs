@@ -396,9 +396,18 @@ pub fn exec_prompt(command: &Command, user_args: &[String]) -> Option<ExecPrompt
 /// Puts `text` where the prompt is, or after everything when there was none.
 pub fn with_prompt(args: Vec<OsString>, position: &ExecPrompt, text: &str) -> Vec<OsString> {
     let mut args = args;
-    match position.prompt {
-        Some(index) if index + 1 < args.len() => args[index + 1] = text.into(),
-        _ => args.push(text.into()),
+    let index = position.prompt.map_or(args.len(), |index| (index + 1).min(args.len()));
+    if text.starts_with('-') && index.checked_sub(1).and_then(|at| args.get(at)).is_none_or(|arg| arg != "--") {
+        // Keep any options after the stdin placeholder before the end of options.
+        if index < args.len() {
+            args.remove(index);
+        }
+        args.push("--".into());
+        args.push(text.into());
+    } else if index < args.len() {
+        args[index] = text.into();
+    } else {
+        args.push(text.into());
     }
     args
 }
