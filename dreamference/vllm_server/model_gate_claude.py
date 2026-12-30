@@ -654,6 +654,9 @@ class ModelGateClaude:
         cls.check_answered(calls, [], "messages")
         if not any(message["role"] != ROLE_SYSTEM for message in out):
             raise ClaudeError(INVALID, "messages: the conversation has no content")
+        final_role, final_blocks, _ = merged[-1]
+        if final_role == ROLE_ASSISTANT and not final_blocks:
+            out.append({"role": ROLE_ASSISTANT, "content": ""})
         last = out[-1]
         if last["role"] == ROLE_ASSISTANT:
             content = last["content"]
@@ -845,11 +848,12 @@ class ModelGateClaude:
         """One message of the assistant: text, reasoning and tool calls; none for an empty one."""
         content = cls.content(parts, "")
         turn: dict[str, Any] = {"role": ROLE_ASSISTANT, "content": content}
-        if any(thoughts):  # A block whose text was left out of the answer is empty.
-            turn["reasoning_content"] = "\n\n".join(filter(None, thoughts))
+        reasoning = "\n\n".join(filter(None, thoughts))
+        if reasoning:
+            turn["reasoning_content"] = reasoning
         if calls:
             turn["tool_calls"] = calls
-        return [turn] if content or calls else []
+        return [turn] if content or calls or reasoning else []
 
     @classmethod
     def tool_call(cls, block: dict[str, Any], where: str, notes: ClaudeNotes) -> dict[str, Any]:

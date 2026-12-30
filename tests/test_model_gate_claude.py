@@ -414,7 +414,6 @@ def test_non_text_assistant_prefill_returns_invalid_request(gate):
     )
     assert len(gate.engine.generated) == before
 @pytest.mark.parametrize("content", ["", []])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5899: empty prefill is dropped")
 def test_empty_final_assistant_prefill_reaches_the_engine(gate, content):
     gate.engine.server.owner = "sglang"
     turns = [*ASK["messages"], {"role": "assistant", "content": content}]
@@ -424,7 +423,6 @@ def test_empty_final_assistant_prefill_reaches_the_engine(gate, content):
     assert compat == "mapped=prefill"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5899: thinking-only turn is dropped")
 def test_verified_thinking_only_assistant_turn_reaches_the_engine(gate):
     gate.engine.queue(completion({"reasoning_content": "The earlier plan"}))
     status, _, answer = gate.ask()
