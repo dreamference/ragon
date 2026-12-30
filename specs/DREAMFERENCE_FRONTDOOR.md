@@ -218,7 +218,7 @@ Rule 3 weights the load with the speed reading of the self-test: the smallest `(
 
 ### 2.5 The link between primary and node
 
-- **R35.** The link is mutual TLS on the LAN. The primary issues the node's certificate at pairing. The node port accepts only the primary's certificate. [A9, A25]
+- **R35.** The link is mutual TLS on the LAN. The primary issues the node's certificate at pairing. The node port accepts only the primary's certificate. [A9, A25] One exception (owner, 2026-12-30): the data link between advisor stages that the primary paired and keyed.
 - **R36.** The node's own service enforces this. The firewall is not changed. [A57] It covers all of Ragon's own ports on a node. SSH stays for the admin and the primary. [A40]
 - **R37.** The certificate authority's key is on the primary in a file that only root can read. It is part of the backup. [A75]
 - **R38.** The backup covers the primary only: accounts, folders, settings and the certificate authority. Nodes can be rebuilt. [A74] Moving the primary to another box is a documented restore from backup. [A47] Each client asks once whether to trust the new box, also under the restored authority (OP24).
