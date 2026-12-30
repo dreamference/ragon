@@ -98,6 +98,28 @@ describe("the rail", () => {
     expect(onPin.mock.calls).toEqual([["activity"], ["activity"]]);
   });
 
+  it.fails("#6095 moves keyboard focus through Account and returns it on Escape", async () => {
+    await show(<AvatarMenu initial="R" name="Account" line={null} label="Account" settingsKey="" shortcutsKey="" onSettings={noop} onShortcuts={noop} onWhatsNew={noop} onGuide={noop} onLogOut={noop} />);
+    const account = host.querySelector<HTMLButtonElement>(".avatar-button")!;
+    const press = (key: string) => act(async () => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    });
+    account.focus();
+    await act(async () => account.click());
+    expect(document.activeElement?.textContent).toBe("Settings");
+    await press("ArrowDown");
+    expect(document.activeElement?.textContent).toBe("Help");
+    await press("ArrowRight");
+    expect(document.activeElement?.textContent).toBe("What's new");
+    await press("End");
+    expect(document.activeElement?.textContent).toBe("User guide");
+    await press("Escape");
+    expect(document.activeElement?.textContent).toBe("Help");
+    await press("Escape");
+    expect(host.querySelector(".avatar-menu")).toBeNull();
+    expect(document.activeElement).toBe(account);
+  });
+
   it("groups the account menu: who, then Settings and the theme, then Help and Log out", async () => {
     await show(<AvatarMenu initial="R" name="Sam" line={null} label="Account" settingsKey="Ctrl+," shortcutsKey="" onSettings={noop} onShortcuts={noop} onWhatsNew={noop} onGuide={noop} onLogOut={noop} shownTheme="light" onToggleTheme={noop} />);
     await act(async () => host.querySelector<HTMLElement>(".avatar-button")!.click());
