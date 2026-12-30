@@ -17,6 +17,7 @@ type Node = {
   start?: number;
   regex?: { pattern: string; flags: string };
   callee?: { type: string; name?: string };
+  handler?: unknown;
   arguments?: { type: string; value?: unknown; expressions?: unknown[]; quasis?: { value: { cooked: string } }[] }[];
 };
 
@@ -28,9 +29,9 @@ function stringValue(node: NonNullable<Node["arguments"]>[number] | undefined): 
 /** Check actual executable patterns, including literals lowered to RegExp constructor calls. */
 export function incompatibleRegExps(code: string): string[] {
   const issues: string[] = [];
-  const pending: unknown[] = [parseAst(code)];
+  const pending: { value: unknown; caught: boolean }[] = [{ value: parseAst(code), caught: false }];
   while (pending.length) {
-    const value = pending.pop();
+    const { value, caught } = pending.pop()!;
     if (!value || typeof value !== "object") continue;
     const node: Node = value;
     let issue: string | undefined;
@@ -40,7 +41,10 @@ export function incompatibleRegExps(code: string): string[] {
       && node.callee?.type === "Identifier" && node.callee.name === "RegExp") {
       const pattern = stringValue(node.arguments?.[0]);
       const flags = stringValue(node.arguments?.[1]);
-      issue = incompatibleRegExp(pattern ?? "", flags ?? "");
+      // Marked probes constructor support and uses a different pattern when the probe throws.
+      if (!(caught && pattern === "(?<=1)(?<!1)" && flags === undefined)) {
+        issue = incompatibleRegExp(pattern ?? "", flags ?? "");
+      }
     }
     if (issue) {
       const offset = node.start ?? 0;
@@ -48,9 +52,12 @@ export function incompatibleRegExps(code: string): string[] {
       const column = offset - code.lastIndexOf("\n", offset - 1);
       issues.push(`${line}:${column}: ${issue}`);
     }
-    for (const child of Object.values(value)) {
-      if (Array.isArray(child)) pending.push(...child);
-      else if (child && typeof child === "object") pending.push(child);
+    for (const [key, child] of Object.entries(value)) {
+      if (Array.isArray(child)) {
+        for (const item of child) pending.push({ value: item, caught });
+      } else if (child && typeof child === "object") {
+        pending.push({ value: child, caught: caught || (node.type === "TryStatement" && key === "block" && !!node.handler) });
+      }
     }
   }
   return issues;
