@@ -76,3 +76,38 @@ fn gemm_with_missing_lock_value_never_starts_bench() {
     assert!(stderr.contains("usage:"), "{stderr}");
     assert!(!dir.exists());
 }
+
+#[test]
+#[ignore = "bug #6000"]
+fn two_writes_at_one_stamp_keep_both_results() {
+    let root = std::env::temp_dir().join(format!("prof-collision-{}", std::process::id()));
+    std::fs::remove_dir_all(&root).ok();
+    let result = |value| serde_json::json!({
+        "started_utc": "2026-01-01T00:00:00Z",
+        "shape": {"name": "one-stream"},
+        "sample": value
+    });
+    let first = gemm::write(&root, &result(1), "first").unwrap();
+    let second = gemm::write(&root, &result(2), "second").unwrap();
+    assert_ne!(first, second, "both GEMM writes selected the same directory");
+    assert_eq!(std::fs::read_to_string(first.join("bench.txt")).unwrap(), "first");
+    assert_eq!(std::fs::read_to_string(second.join("bench.txt")).unwrap(), "second");
+
+    let write = |value| {
+        ragon_profile::output::write(&root, &ragon_profile::run::RunResult {
+            result: result(value),
+            requests: vec![],
+            machine: vec![],
+            state: "clean".into(),
+        }).unwrap()
+    };
+    let first = write(1);
+    let second = write(2);
+    assert_ne!(first, second, "both run writes selected the same directory");
+    for (path, value) in [(first, 1), (second, 2)] {
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path.join("result.json")).unwrap()).unwrap();
+        assert_eq!(saved["sample"], value);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
