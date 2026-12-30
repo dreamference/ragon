@@ -1,5 +1,5 @@
 #!/bin/bash
-# est_minutes=3 needs=none platform=linux scope=shared kit=release tools=python3.11,bwrap
+# est_minutes=3 needs=none platform=linux scope=shared tools=python3.11,bwrap
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 5745 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'

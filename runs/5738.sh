@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=1
-# needs=none
+# est_minutes=1 needs=none platform=linux,windows scope=platform-specific kit=none tools=pwsh
 set -u
 repo=${RUN_REPO:-$(git -C "$(dirname "$0")" rev-parse --show-toplevel)}
 platform=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}
