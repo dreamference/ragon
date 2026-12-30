@@ -1866,3 +1866,33 @@ def test_a_file_only_one_of_the_two_lists_names_is_downloaded_or_the_bundle_is_r
     # What only another system or a source build reads stays out.
     assert not [path.name for path in bundle.iterdir() if "engine" in path.name]
     assert not (bundle / "dreamference-1.0.0.tar.gz").exists()
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6277: an absent model is dropped from the plan")
+def test_a_model_this_machine_lacks_is_not_reported_complete(fleet, monkeypatch, capsys):
+    monkeypatch.setattr(FleetModelPlan, "local_folders", classmethod(lambda cls, folders: []))
+    FakeSession.machines = {"spark-1": StandIn()}
+    provisioner = NodeProvisioner(["spark-1"], {"no_start": True})
+    assert provisioner.run() == 1
+    assert "this machine does not have org/m" in capsys.readouterr().out
+    left = provisioner.results["spark-1"]["left"]
+    assert left == "ragon-admin model download qwen3.8-27b-nvfp4-dflash2"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6277: an absent model is dropped from the plan")
+def test_hf_mode_downloads_a_model_this_machine_lacks_and_says_it_was_not_compared(
+    fleet, monkeypatch, capsys
+):
+    monkeypatch.setattr(FleetModelPlan, "local_folders", classmethod(lambda cls, folders: []))
+    scripts = []
+    run = FakeSession.run
+
+    def seen(self, script, *args, **kwargs):
+        scripts.append(script)
+        return run(self, script, *args, **kwargs)
+
+    monkeypatch.setattr(FakeSession, "run", seen)
+    FakeSession.machines = {"spark-1": StandIn()}
+    assert provision(["spark-1"], no_start=True, model_source="hf") == 0
+    assert any("snapshot_download" in script and " org/m main " in script for script in scripts)
+    assert "not compared" in capsys.readouterr().out
