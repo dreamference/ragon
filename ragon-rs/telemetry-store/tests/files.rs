@@ -958,6 +958,8 @@ fn a_damaged_counters_file_starts_from_zero_with_one_message_and_is_not_fatal() 
         };
         assert_eq!(writer.write(&batch, T0).len(), 1);
         writer.close().unwrap();
+        // A thread of its own writes the fault line (tell.rs), and `exit` does not wait for it.
+        std::thread::sleep(Duration::from_millis(500));
         std::process::exit(0);
     }
 
@@ -1181,8 +1183,9 @@ fn a_failed_write_counts_storage_error_for_every_record_and_rotates_the_next_bat
         5,
         "every record of the failed 5-record batch must be counted storage_error"
     );
+    // Batch 3 starts at T0 + 20, 21 and 22, and the list ends at the time it is asked for.
     assert_eq!(
-        view::overview(&dir_quota, T0 + 20, 1)["total"],
+        view::overview(&dir_quota, T0 + 22, 1)["total"],
         5,
         "reader skips any partial bytes in segment 1 and reads batch 1 + batch 3"
     );

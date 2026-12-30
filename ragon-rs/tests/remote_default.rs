@@ -240,19 +240,36 @@ async fn two_remotes_are_refused_before_the_token_goes_anywhere() {
 }
 
 /// `login` and `logout` have no remote session, so no `--remote` on their line is given the primary's
-/// address: Codex refuses a bare one before the command for its missing value, and the one after a
-/// command the launcher read as an argument it does not have. The token goes to neither.
+/// address: the launcher refuses a bare one before the command for its missing value and ends there,
+/// and the one after a command it reads as an argument it does not have. The token goes to neither.
 #[test]
 async fn a_remote_after_login_or_logout_gets_no_token() {
-    let (gate, _) = primary().await;
+    const CHILD: &str = "RAGON_TEST_REMOTE_AFTER_LOGOUT";
+    if let Ok(address) = std::env::var(CHILD) {
+        let (gate, _) = primary().await;
+        // The refusal ends this process; a start that returns instead dials as Codex would.
+        let _ = start(&gate, &["--remote", "-m", "m", "logout", "--remote", &address]).await;
+        println!("the start returned");
+        return;
+    }
     let (other, at_other) = server(false).await;
     let address = format!("ws://{other}/");
     // The sign-in reads its own line, and takes no session's address.
     let login = ["--device-auth".to_string(), "--remote".to_string(), address.clone()];
     assert!(ragon_launcher::auth::commands::parse_login(&login).unwrap_err().contains("unknown argument"));
-    let line = ["--remote", "-m", "m", "logout", "--remote", &address];
-    let refusal = start(&gate, &line).await.unwrap_err();
-    assert!(refusal.starts_with("Codex refuses the line") && refusal.contains("a value is required for '--remote"), "{refusal}");
-    assert!(std::env::var_os(ragon_launcher::remote_default::TOKEN_ENV).is_none());
+    // Off this thread, so the other address can answer while the start runs.
+    let ended = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_remote_after_login_or_logout_gets_no_token", "--nocapture"])
+            .env(CHILD, address)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let (out, refusal) = (String::from_utf8_lossy(&ended.stdout), String::from_utf8_lossy(&ended.stderr));
+    assert_eq!(ended.status.code(), Some(2), "{out}{refusal}");
+    assert!(refusal.contains("a value is required for '--remote"), "{refusal}");
+    assert!(!out.contains("the start returned"), "{out}");
     assert!(at_other.lock().unwrap().is_empty());
 }
