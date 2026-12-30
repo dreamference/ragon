@@ -311,10 +311,17 @@ def _day_times(day: date, rule: ParsedRule) -> list[datetime]:
 
 
 def _eval_minutely(rule: ParsedRule, col: Collector) -> None:
+    # A rule with filters steps through the minutes of the wall clock, as the scheduler does, so a
+    # repeated hour runs once (#5764); a rule without them runs every so many elapsed minutes.
     step = timedelta(minutes=rule.interval)
-    cur = rule.anchor_utc.replace(second=0, microsecond=0)
+    filtered = rule.bymonths or rule.byday or rule.has_byhour or rule.has_byminute
+    if filtered:
+        slot = rule.anchor_local.replace(second=0, microsecond=0, tzinfo=None)
+    else:
+        slot = rule.anchor_utc.replace(second=0, microsecond=0)
     for _ in range(200_000):
-        loc = cur.astimezone(rule.tz)
+        loc = slot
+        cur = _resolve_wall_time(slot.date(), slot.hour, slot.minute, rule.tz) if filtered else slot
         ok = (
             (rule.bymonths is None or loc.month in rule.bymonths)
             and (not rule.has_byhour or loc.hour in rule.byhours)
@@ -323,7 +330,7 @@ def _eval_minutely(rule: ParsedRule, col: Collector) -> None:
         )
         if ok and not col.accept(cur):
             return
-        cur += step
+        slot += step
 
 
 def _hour_expanded_minutes(loc: datetime, rule: ParsedRule) -> list[datetime]:
