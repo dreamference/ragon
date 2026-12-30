@@ -420,6 +420,7 @@ struct ConsoleEntry {
 struct PendingRequest {
     method: String,
     url: String,
+    is_document: bool,
 }
 
 struct AgentTab {
@@ -481,8 +482,10 @@ impl AgentTab {
             }
             self.pending_order.push_back(request_id.clone());
         }
-        self.pending_requests
-            .insert(request_id, PendingRequest { method, url });
+        self.pending_requests.insert(
+            request_id,
+            PendingRequest { method, url, is_document: is_doc },
+        );
     }
 }
 
@@ -1966,10 +1969,11 @@ impl BrowserSession {
             embedded_asked: false,
         };
         let mut denied: Option<ToolOutput> = None;
+        let settle_deadline = self.deadline();
         for _ in 0..MAX_SETTLE_ROUNDS {
             self.resolve_held(&mut intercept, mutation, &mut denied);
             if wait_settle {
-                self.wait_for_document_settle_with_intercept(&session_id, &mut intercept);
+                self.settle_loop(&session_id, &mut Some(&mut intercept), settle_deadline);
             } else {
                 let mut opt = Some(&mut intercept);
                 self.drain_pending_events_inner(&mut opt);
@@ -1993,7 +1997,11 @@ impl BrowserSession {
     fn wait_for_document_settle(&mut self, session_id: &str) {
         let mut none: Option<&mut NavigationIntercept<'_, '_, ConfigNavigationGate, io::Sink>> =
             None;
-        self.settle_loop(session_id, &mut none);
+        self.settle_loop(
+            session_id,
+            &mut none,
+            Instant::now() + Duration::from_millis(250),
+        );
     }
 
     fn drain_pending_events(&mut self) {
@@ -2055,17 +2063,24 @@ impl BrowserSession {
         intercept: &mut NavigationIntercept<'_, '_, G, W>,
     ) {
         let mut opt = Some(intercept);
-        self.settle_loop(session_id, &mut opt);
+        self.settle_loop(
+            session_id,
+            &mut opt,
+            Instant::now() + Duration::from_millis(250),
+        );
     }
 
     fn settle_loop<G: NavigationGate, W: Write>(
         &mut self,
         session_id: &str,
         opt: &mut Option<&mut NavigationIntercept<'_, '_, G, W>>,
+        settle_deadline: Instant,
     ) {
-        let settle_deadline = Instant::now() + Duration::from_millis(250);
         self.drain_pending_events_inner(opt);
-        while Instant::now() < settle_deadline {
+        while Instant::now() < settle_deadline
+            && opt.as_deref().is_none_or(|ctx| !ctx.call.is_cancelled() && ctx.call.is_turn_live())
+            && self.held.is_empty()
+        {
             let loading = self
                 .tabs
                 .iter()
@@ -2211,6 +2226,18 @@ impl BrowserSession {
                 }
             }
             "Fetch.requestPaused" => {
+                if params.get("responseStatusCode").is_some() || params.get("responseErrorReason").is_some() {
+                    let mut no_intercept: Option<
+                        &mut NavigationIntercept<'_, '_, ConfigNavigationGate, io::Sink>,
+                    > = None;
+                    if let Some((sid, method, params)) = self.decide_response(&event, &mut no_intercept) {
+                        let deadline = self.deadline();
+                        if let Some(runtime) = self.runtime.as_mut() {
+                            let _ = runtime.devtools().send(method, params, Some(&sid), deadline);
+                        }
+                    }
+                    return;
+                }
                 if let Some(paused_id) = params["requestId"].as_str().map(str::to_owned) {
                     let ev_sid = session_id.to_owned();
                     let deadline = self.deadline();
@@ -2322,10 +2349,13 @@ impl BrowserSession {
                 }
             }
             "Network.loadingFinished" => {
-                if let Some(req_id) = params["requestId"].as_str() {
-                    tab.pending_requests.remove(req_id);
+                let document_finished = params["requestId"]
+                    .as_str()
+                    .and_then(|req_id| tab.pending_requests.remove(req_id))
+                    .is_some_and(|request| request.is_document);
+                if document_finished {
+                    tab.document_loading = false;
                 }
-                tab.document_loading = false;
             }
             "Network.loadingFailed" => {
                 let req_id = params["requestId"].as_str().unwrap_or_default();

@@ -9462,7 +9462,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "bug #6136: the approved POST redirect was not continued")]
     fn an_approved_post_follows_a_slow_document_redirect() {
         let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
         {
