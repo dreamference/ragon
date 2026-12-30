@@ -175,6 +175,28 @@ def refused_key(client, folder):
     check(client.credential().get("OPENAI_API_KEY") == gate.key, "the right key is not stored")
 
 
+def same_key(client, folder):
+    """the stored key entered again is refused once the primary does not know it"""
+    gate = Gate(folder, "alpha")
+    key, me = gate.key, "GET /ragon/v1/users/me"
+    with App(client, gate) as app:
+        error = app.by_key(key)
+        check(error is None, f"the first sign-in failed: {error}")
+        before = client.store()
+        gate.key = f"{key}-new"
+        earlier = len(gate.asked(me))
+        error = app.by_key(key)
+        check(len(gate.asked(me)) == earlier + 1, "the primary was not asked once about the key")
+        check(error, "the key was accepted")
+        check("did not accept this key (401)" in error, f"the refusal does not say why: {error}")
+        check(client.store() == before, "the stored sign-in was changed")
+        gate.server.shutdown()
+        gate.server.server_close()
+        error = app.by_key(key)
+        check("did not answer" in (error or ""), f"with the primary away: {error or 'accepted'}")
+        check(client.store() == before, "the stored sign-in was changed with the primary away")
+
+
 def of_another(client, folder):
     """an answer that names another primary is refused, in words, and nothing is stored"""
     gate = Gate(folder, "alpha", claim="beta")
@@ -231,7 +253,7 @@ def run_case(ragon, evidence, case):
 
 def main():
     ragon, evidence = sys.argv[1:]
-    cases = [by_code, by_key, refused_key, of_another, newer, after_sign_out]
+    cases = [by_code, by_key, refused_key, same_key, of_another, newer, after_sign_out]
     passed = [run_case(ragon, evidence, case) for case in cases]
     print(f"{sum(passed)} of {len(passed)} cases passed")
     return 0 if all(passed) else 1
