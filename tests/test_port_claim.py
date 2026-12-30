@@ -298,6 +298,11 @@ def test_a_gate_that_serves_goes_on_when_a_new_docker_network_is_taken(monkeypat
     async def handler(reader, writer):
         writer.close()
 
+    async def more_looks(count):
+        target = len(looks) + count
+        while len(looks) < target:
+            await asyncio.sleep(0.01)
+
     async def follow():
         port = claim(derived=True)
         reported, opened = asyncio.Event(), asyncio.Event()
@@ -317,10 +322,7 @@ def test_a_gate_that_serves_goes_on_when_a_new_docker_network_is_taken(monkeypat
             )
             try:
                 await asyncio.wait_for(reported.wait(), 10)
-                seen = len(looks)
-                async with asyncio.timeout(10):
-                    while len(looks) < seen + 3:  # refused again, and not said again
-                        await asyncio.sleep(0.01)
+                await asyncio.wait_for(more_looks(3), 10)  # refused again, and not said again
                 assert not bridges and not task.done()
             except BaseException:
                 task.cancel()
