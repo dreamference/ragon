@@ -1312,6 +1312,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6237: a failed origin write publishes the staged skill"]
+    fn failed_origin_write_does_not_publish_skill() {
+        let root = scratch("failed-origin-write");
+        let skills = root.join("skills");
+        let staging = staging_dir(&skills, "origin-write").unwrap();
+        std::fs::write(staging.join("SKILL.md"), SKILL).unwrap();
+        let staged = validate(&staging).unwrap();
+        // An existing directory cannot be atomically replaced by the origin file.
+        std::fs::create_dir(staging.join(ORIGIN_FILE)).unwrap();
+
+        assert!(commit(&staged, &skills, Origin::default()).is_err());
+        assert!(!skills.join(&staged.name).exists(), "skill was published without its origin");
+    }
+
+    #[test]
     fn install_records_its_origin_and_notices_later_edits() {
         let root = scratch("commit");
         let skills = root.join("skills");
