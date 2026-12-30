@@ -143,7 +143,7 @@ fn parsed(path: &Path) -> Result<Option<Value>, String> {
     let Some(text) = text(path)? else {
         return Ok(None);
     };
-    json::parse(&text)
+    json::parse_strict_strings(&text)
         .map(Some)
         .map_err(|why| format!("{} is not JSON: {why} ({})", file_name(path), path.display()))
 }

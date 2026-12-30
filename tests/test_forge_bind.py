@@ -44,6 +44,7 @@ def test_the_interfaces_are_ip_s_list(monkeypatch):
 
 
 def test_an_unreadable_avahi_conf_allows_and_denies_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(forge_bind.subprocess, "run", answering(""))
     monkeypatch.setattr(forge_bind, "AVAHI_CONF", tmp_path / "missing.conf")
     assert ForgeBind.avahi_rules() == ([], [])
 
@@ -70,3 +71,33 @@ def test_only_each_ipv4_address_is_kept_once(monkeypatch):
         {"ifname": "eth1", "addr_info": None},
     ]
     assert ForgeBind.lan_addresses(interfaces, avahi_text="") == ["lan-a", "lan-b"]
+
+
+def test_forge_leaves_out_interfaces_denied_by_the_running_avahi(monkeypatch, tmp_path):
+    default = tmp_path / "avahi-daemon.conf"
+    active = tmp_path / "avahi-daemon-active.conf"
+    default.write_text("[server]\n#deny-interfaces=\n", encoding="utf-8")
+    active.write_text("[server]\ndeny-interfaces=wlan0,enx*\n", encoding="utf-8")
+    monkeypatch.setattr(forge_bind, "AVAHI_CONF", default)
+
+    def run(command, **_kwargs):
+        assert command[0] == "systemctl"
+        if command[1] == "cat":
+            stdout = f"[Service]\nExecStart=/usr/sbin/avahi-daemon -s -f {active}\n"
+        else:
+            assert command[1] == "show"
+            value = (
+                "{ path=/usr/sbin/avahi-daemon ; "
+                f"argv[]=/usr/sbin/avahi-daemon -s -f {active} ; "
+                "ignore_errors=no ; }"
+            )
+            stdout = value if "--value" in command else f"ExecStart={value}"
+        return subprocess.CompletedProcess(command, 0, stdout)
+
+    monkeypatch.setattr(forge_bind.subprocess, "run", run)
+    interfaces = [
+        {"ifname": "eth0", "addr_info": [{"local": "allowed"}]},
+        {"ifname": "wlan0", "addr_info": [{"local": "denied-by-name"}]},
+        {"ifname": "enx7", "addr_info": [{"local": "denied-by-pattern"}]},
+    ]
+    assert ForgeBind.lan_addresses(interfaces) == ["allowed"]

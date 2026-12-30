@@ -9,7 +9,9 @@ change is picked up by a restart.
 
 import json
 import re
+import shlex
 import subprocess
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, Final
 
@@ -50,19 +52,46 @@ class ForgeBind:
         return data if isinstance(data, list) else []
 
     @classmethod
+    def _avahi_config(cls) -> Path:
+        """Find the configuration named by the effective Avahi service command."""
+        try:
+            result = subprocess.run(
+                ["systemctl", "show", "--property=ExecStart", "--value", "avahi-daemon.service"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+            )
+            arguments = result.stdout.partition("argv[]=")[2].partition(" ; ")[0]
+            argv = iter(shlex.split(arguments)[1:])
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return AVAHI_CONF
+
+        for arg in argv:
+            if arg in ("-f", "--file"):
+                path = next(argv, "")
+            elif arg.startswith("--file="):
+                path = arg.removeprefix("--file=")
+            else:
+                path = arg.removeprefix("-f") if arg.startswith("-f") else ""
+            if path:
+                return Path(path)
+        return AVAHI_CONF
+
+    @classmethod
     def avahi_rules(cls, text: str | None = None) -> tuple[list[str], list[str]]:
         """Read Avahi's `allow-interfaces` and `deny-interfaces` lists.
 
         Args:
-            text: avahi-daemon.conf's text; read from /etc when None.
+            text: avahi-daemon.conf's text; read the active service configuration when None.
 
         Returns:
             tuple[list[str], list[str]]: The `allow-interfaces` and `deny-interfaces` lists.
         """
         if text is None:
             try:
-                text = AVAHI_CONF.read_text()
-            except OSError:
+                text = cls._avahi_config().read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
                 text = ""
         allow: list[str] = []
         deny: list[str] = []
@@ -83,7 +112,7 @@ class ForgeBind:
 
         Args:
             interfaces: `ip -j` output; read now when None.
-            avahi_text: avahi-daemon.conf's text; read from /etc when None.
+            avahi_text: avahi-daemon.conf's text; read the active service configuration when None.
 
         Returns:
             list[str]: The IPv4 address of each advertised interface, in `ip`'s order; empty when
@@ -93,7 +122,11 @@ class ForgeBind:
         found: list[str] = []
         for interface in cls.interfaces() if interfaces is None else interfaces:
             name = str(interface.get("ifname", ""))
-            if not name or NOT_LAN.match(name) or name in deny or (allow and name not in allow):
+            if not name or NOT_LAN.match(name):
+                continue
+            if any(fnmatchcase(name, pattern) for pattern in deny):
+                continue
+            if allow and not any(fnmatchcase(name, pattern) for pattern in allow):
                 continue
             for info in interface.get("addr_info", []) or []:
                 address = info.get("local")
