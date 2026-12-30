@@ -56,12 +56,11 @@
       "id": "apple-silicon",
       "match": {
         "os": "macos",
-        "cpu_brand_re": "^Apple M[234]"
+        "cpu_brand_re": "^Apple M[234]([^0-9]|$)"
       },
       "engine": true,
       "min_os": "27.2",
       "speed": "slower",
-      "untested": true,
       "min_memory_gb": 48,
       "warn_memory_gb": 48
     },
