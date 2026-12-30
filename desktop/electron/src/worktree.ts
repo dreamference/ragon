@@ -345,6 +345,7 @@ async function entryKind(dir: string, entry: Dirent): Promise<"dir" | "link" | "
 interface Removal {
   paths: string[];
   inspected: Set<string>;
+  checkoutLinks: Set<string>;
 }
 
 const historyEnv = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: devNull, GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1" };
@@ -460,7 +461,9 @@ async function nestedWork(root: string, tree: string | null, removal: Removal): 
     }
     for (const entry of entries) {
       const child = rel ? `${rel}/${entry.name}` : entry.name;
-      if (await entryKind(dir, entry) === "dir") {
+      const kind = await entryKind(dir, entry);
+      if (kind === "link" && process.platform === "win32") removal.checkoutLinks.add(path.join(dir, entry.name));
+      if (kind === "dir") {
         const found = await search(path.join(dir, entry.name), child);
         if (found) return found;
       } else if (links.has(child)) return child;
@@ -468,6 +471,22 @@ async function nestedWork(root: string, tree: string | null, removal: Removal): 
     return null;
   };
   return search(root, "");
+}
+
+/** Git for Windows can deregister a worktree while leaving its junctions and their parent directories. */
+async function removeJunctionRemnants(dir: string, links: Set<string>): Promise<void> {
+  if (await userFs.present(dir) === false) return;
+  const stat = await fsp.lstat(dir);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new GitError(`The removed worktree's folder changed: ${dir}`);
+  for (const entry of await userFs.readdir(dir)) {
+    const child = path.join(dir, entry.name);
+    const kind = await entryKind(dir, entry);
+    if (kind === "link" && links.has(child)) await fsp.unlink(child);
+    else if (kind === "dir" && Array.from(links).some((link) => link.startsWith(child + path.sep))) {
+      await removeJunctionRemnants(child, links);
+    } else throw new GitError(`Git left an unexpected entry in the removed worktree: ${child}`);
+  }
+  await fsp.rmdir(dir);
 }
 
 async function removeChecked(sourceRoot: string, checkout: string, name: string | null): Promise<string | null> {
@@ -478,7 +497,7 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
   if (await commonDir(root, historyEnv) !== sourceCommon || !(await userFs.samePath(path.resolve(admin, backlink), path.join(root, ".git")))) {
     throw new GitError("cannot verify the managed worktree's Git directory");
   }
-  const removal: Removal = { paths: [root, admin], inspected: new Set([admin]) };
+  const removal: Removal = { paths: [root, admin], inspected: new Set([admin]), checkoutLinks: new Set() };
   const saved = name ? await snapshot(root, name, true) : null;
   for (const [dir, tree] of [[root, saved ?? "HEAD"], [admin, null]] as const) {
     const nested = await nestedWork(dir, tree, removal);
@@ -492,6 +511,7 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
     [...roots, ...refs.map((oid) => `^${oid}`)].join("\n") + "\n", 60_000, historyEnv);
   if (only) throw new GitError(`${checkout} is not removed: a worktree commit has no surviving ref. Create a branch or tag first.`);
   await git(sourceRoot, ["worktree", "remove", "--force", checkout]);
+  if (process.platform === "win32") await removeJunctionRemnants(root, removal.checkoutLinks);
   await removeEmptyBucket(checkout);
   return saved;
 }
