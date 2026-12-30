@@ -249,6 +249,57 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #5853: partial cache writes leave a temporary entry"]
+    fn failed_cache_write_removes_staging() {
+        const CHILD_DIR: &str = "RAGON_TEST_CACHE_WRITE_DIR";
+        let now = SystemTime::now();
+        if let Some(dir) = std::env::var_os(CHILD_DIR) {
+            let cache = Cache::at(PathBuf::from(dir)).unwrap();
+            // SAFETY: this child runs only this test. Oversized files return EFBIG.
+            unsafe {
+                let mut limit = std::mem::zeroed::<libc::rlimit>();
+                assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
+                limit.rlim_cur = 1024;
+                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            }
+            cache.put("entry", &json!("x".repeat(4096)), now);
+            return;
+        }
+
+        let dir = scratch("partial-write");
+        let cache = Cache::at(dir.clone()).unwrap();
+        let original = json!("original");
+        cache.put("entry", &original, now);
+        let directory_names = || {
+            let mut names: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let before = directory_names();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cache::tests::failed_cache_write_removes_staging",
+                "--include-ignored",
+            ])
+            .env(CHILD_DIR, &dir)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let saved = cache.get("entry", SystemTime::now());
+        let after = directory_names();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+        assert_eq!(saved, Some(original));
+        assert_eq!(after, before);
+    }
+
     // Unix only: elsewhere `Cache::at` keeps no cache, since it cannot check who owns the folder.
     #[cfg(unix)]
     #[test]
