@@ -62,6 +62,26 @@ fn b1_only_one_version_back_is_kept() {
     machine.assert_installed(N1, &[N1]);
 }
 
+#[test]
+#[ignore = "bug #6090: leaving the installation in Repair after a stop timeout"]
+fn a_failed_stop_recovers_at_the_next_boot_without_entering_repair() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = Machine::new(root.path());
+    machine.stop_error = Some("service did not stop".into());
+    let error = machine.update(true, N1).unwrap_err();
+    assert!(error.contains("service did not stop"), "{error}");
+    let record = machine.record();
+    assert_eq!(record.state, State::Held);
+    assert!(record.returning);
+    assert!(!machine.open);
+    assert_eq!(machine.running.as_deref(), Some(N));
+
+    machine.stop_error = None;
+    machine.boot();
+    machine.resume().unwrap();
+    machine.assert_installed(N, &[N]);
+}
+
 /// A store that no version lists, because it has no format to compare.
 #[test]
 fn b6_a_store_no_version_lists_stops_the_way_back_and_no_update() {

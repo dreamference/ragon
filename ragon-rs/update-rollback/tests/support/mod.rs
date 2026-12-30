@@ -26,6 +26,7 @@ pub struct Machine {
     pub stores: std::result::Result<BTreeMap<String, String>, String>,
     /// The format of `accounts.db` once the services have stopped, if it changes until then.
     pub store_after_stop: Option<String>,
+    pub stop_error: Option<String>,
     /// A file that is damaged once the services have stopped, when everything was looked at already.
     pub damaged_after_stop: Option<PathBuf>,
     pub job: Option<String>,
@@ -197,6 +198,7 @@ impl Machine {
                 .into(),
             stores: Ok(BTreeMap::from([("accounts.db".into(), "7".into())])),
             store_after_stop: None,
+            stop_error: None,
             damaged_after_stop: None,
             job: None,
             guards: Ok(()),
@@ -792,6 +794,9 @@ impl Host for Machine {
     fn stop(&mut self) -> Result<()> {
         self.effect("stop");
         self.log.push("stop".into());
+        if let Some(error) = &self.stop_error {
+            return Err(error.clone());
+        }
         self.running = None;
         self.open = false;
         if let (Some(format), Ok(stores)) = (&self.store_after_stop, &mut self.stores) {
