@@ -85,7 +85,7 @@ Besides the DGX Spark, Ragon serves the model from an Apple silicon Mac, a Windo
 
 Before installing a node, you can check your hardware offline with `fit.sh` or `fit.ps1`: see [Will it run on your machine?](will-it-run.md). Machines with **32 GiB** of memory are client-only; starting the model server there exits with a plain-words refusal naming the installed memory, the host reserve and what the model requires.
 
-- **Apple silicon Mac node**: a Mac mini, Mac Studio or MacBook Pro with an **Apple M2 or later** chip, macOS 27.2 or later and **48 GB or more of unified memory** can install with `install.sh --role node` (64 GB entry tier, 128 GB full tier). M2, M3 and M4 are untested. The installer shows the notice and asks you to confirm. On M5 and later the engine runs at full speed on Metal with Q4 projections and the Neural Engine enabled by default. An M5 from 32 GB can be set up by hand. Structured JSON output is off by default on Metal, and image requests get an HTTP 400 response. M1 Macs can only be clients. See [Apple silicon Mac](../nodes/mac.md) and [Nodes overview](../nodes/overview.md).
+- **Apple silicon Mac node**: a Mac mini, Mac Studio or MacBook Pro with an **Apple M2 or later** chip, macOS 27.2 or later and **48 GB or more of unified memory** can install with `install.sh --role node` (64 GB entry tier, 128 GB full tier). M2, M3 and M4 Macs are supported nodes. On M5 and later the engine runs at full speed on Metal with Q4 projections and the Neural Engine enabled by default. An M5 from 32 GB can be set up by hand. Structured JSON output is off by default on Metal, and image requests get an HTTP 400 response. M1 Macs can only be clients. See [Apple silicon Mac](../nodes/mac.md) and [Nodes overview](../nodes/overview.md).
 - **Windows 11 on AMD Ryzen AI Max node**: a Windows 11 x64 PC with an **AMD Ryzen AI Max+ 395** (Radeon 8060S) and **64 GB or more of memory** (128 GB full tier) installs the node service and native HIP `ragon-serve.exe` in an elevated PowerShell window (Smart App Control must be off, and image requests are refused with an HTTP 400 error):
 
     ```powershell
@@ -138,7 +138,7 @@ The steps below install from a checkout, which is what you want for changing Rag
   Pro Max with NVIDIA Grace Blackwell, Gigabyte AI TOP ATOM, HP ZGX Nano, Lenovo ThinkStation PGX or MSI EdgeXpert.
   All have the same chip and 128 GB of unified memory, and ship DGX OS 7 (Ubuntu 24.04 underneath);
   Ragon was developed on the ASUS. A 1 TB drive is enough. The RTX Spark laptops run Windows and
-  cannot be a Ragon node. Other node machines: Linux on AMD Ryzen AI Max (128 GB, [setup guide](../nodes/amd-linux.md)), Apple silicon Macs (M2 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5; M2, M3 and M4 untested) and Windows 11 on AMD Ryzen AI Max (64 GB+).
+  cannot be a Ragon node. Other node machines: Linux on AMD Ryzen AI Max (128 GB, [setup guide](../nodes/amd-linux.md)), Apple silicon Macs (M2 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5; M2, M3 and M4 supported) and Windows 11 on AMD Ryzen AI Max (64 GB+).
 - **Docker with the NVIDIA Container Toolkit** (on DGX Spark; plain Docker Engine on Linux on AMD). On Linux nodes the model server runs in a container. DGX OS
   ships both; on a machine reinstalled with plain Ubuntu, `ragon-admin host check` lists them,
   with bubblewrap and Avahi, among what to install. macOS and Windows nodes run `ragon-serve` natively without Docker.
