@@ -185,7 +185,7 @@ mod tests {
             let store = program(
                 &home.join("store"),
                 &format!(
-                    "echo $1 $2 $3 >> {at}/starts\nif [ -e {at}/broken ]; then echo it is broken >&2; exit 3; fi\n\
+                    "echo $1 $2 $3 >> {at}/starts\necho $$ > {at}/store-pid\nif [ -e {at}/broken ]; then echo it is broken >&2; exit 3; fi\n\
                      echo ready\necho {STORED}\nwhile read -r _; do :; done\n"
                 ),
             );
@@ -356,6 +356,30 @@ mod tests {
         b.tick();
         assert!(!alive(running.trim()) && b.runs());
         assert_eq!(b.said.borrow().last().unwrap(), "telemetry export: off");
+    }
+
+    /// One that failed, or that found the folder locked by another store, has nothing to send.
+    #[test]
+    fn the_exporter_runs_only_beside_a_store_of_its_own() {
+        let mut b = Bench::new("own");
+        stand_in(&mut b);
+        let (pid, given) = (b.home.join("pid"), b.home.join("given"));
+        std::fs::create_dir(b.home.join("telemetry-export")).unwrap();
+        std::fs::write(b.home.join("telemetry-export/settings.json"), "{}").unwrap();
+        std::fs::write(b.home.join("broken"), "").unwrap();
+        b.config("[features]\ntelemetry = true\ntelemetry_export = true\n");
+        b.tick_until(|b| b.starts() == 3);
+        assert!(b.lifecycle.exporter.is_none() && !pid.exists());
+        assert_eq!(b.said("telemetry export: ready"), 0);
+
+        std::fs::remove_file(b.home.join("broken")).unwrap();
+        b.tick_until(|_| given.exists());
+        b.tick_until(|b| b.said("telemetry export: ready") == 1);
+        std::fs::write(b.home.join("broken"), "").unwrap();
+        let store = std::fs::read_to_string(b.home.join("store-pid")).unwrap();
+        assert!(std::process::Command::new("kill").args(["-9", store.trim()]).status().unwrap().success());
+        b.tick_until(|b| b.starts() == 6);
+        assert!(b.lifecycle.exporter.is_none(), "an exporter without a store");
     }
 
     /// #1562: an exporter that is started again with the value that overrides the air gap would send.
