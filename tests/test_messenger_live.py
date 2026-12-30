@@ -10,7 +10,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import write_python_standin
@@ -1047,3 +1050,321 @@ def test_service_key_never_fools_login_status_or_skips_writing_auth_json(tmp_pat
         == "tester"
     )
     assert pairing.is_bound(codex_home, "telegram", 42, "tester")
+
+
+def _failing_suite(run, tmp_path, *texts):
+    """A Telegram suite whose bot has sent `texts` since `began`, and that `began`."""
+    began = time.monotonic()
+    suite = telegram_suite.TelegramSuite(
+        SimpleNamespace(listeners=[]), 1, 2, tmp_path, tmp_path, run
+    )
+    replies = [SimpleNamespace(text="an older answer", at=began - 1)]
+    replies += [SimpleNamespace(text=text, at=began + 1) for text in texts]
+    suite.tracker = SimpleNamespace(
+        bot_messages=lambda topic, after: [m for m in replies if m.at >= after]
+    )
+    return suite, began
+
+
+@pytest.mark.parametrize("ok", [False, True])
+def test_a_failed_check_names_the_first_reply(tmp_path, monkeypatch, ok):
+    """Bug #5397: six days of red checks, and no report said what the bridge had replied."""
+    monkeypatch.setattr("mlive.paths.telegram_dir", lambda: tmp_path / "state")
+    whole = "Ragon is not reachable right now:\nrequest timed out " + "x" * 600
+    suite, began = _failing_suite(report.Run(), tmp_path, "Heard: the question", whole, "later")
+
+    detail = suite.result("voice note", "bridge", ok, began, "the answer does not say Paris").detail
+
+    if ok:
+        assert detail == "the answer does not say Paris"
+        assert not (tmp_path / "state").exists()
+    else:
+        assert detail.startswith(
+            "the answer does not say Paris; first reply: not reachable (timed out); "
+        )
+        assert "x" * 20 not in detail
+        kept = tmp_path / "state" / "first-replies.txt"
+        assert whole in kept.read_text()
+        assert kept.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    ("reply", "label"),
+    [
+        ("Ragon is not reachable right now: Connection refused (os error 111)", "(refused)"),
+        ("Ragon is not reachable right now: not signed in", "(not signed in)"),
+        ("Ragon is not reachable right now: no model is served", "(no model)"),
+        ("Ragon is not reachable right now: HTTP status 503 from x", "(HTTP 503)"),
+        ("Ragon is not reachable right now: something else 4242", ""),
+    ],
+)
+def test_a_bridge_sentence_is_labelled_by_the_kind_of_its_error(reply, label):
+    assert checks.reply_label(reply) == f"not reachable {label}".strip()
+
+
+def test_any_other_reply_is_only_counted():
+    other = "Your account's sessions do not run on this machine."
+    assert checks.reply_label(other) == "another account"
+    assert checks.reply_label("Paris, timed out") == "unknown notice of 16 characters"
+
+
+# Made up: a token, a key, a pairing code and an account name, none of them real.
+MARKERS = ("1234567:AAmadeUpToken", "sk-made-up-key-0001", "PAIR-7Q9Z-MADE", "made-up-account")
+
+
+@pytest.mark.parametrize(
+    "opening",
+    ["Ragon is not reachable right now: refused for", "Hello", ""],
+)
+def test_no_secret_of_a_reply_leaves_in_a_report_the_console_or_the_notice(
+    tmp_path, monkeypatch, capsys, opening
+):
+    live_run = _load_suite_run()
+    state = tmp_path / "state"
+    notices: list[list[str]] = []
+    monkeypatch.setattr("mlive.paths.telegram_dir", lambda: state)
+    monkeypatch.setattr(live_run.paths, "cache_dir", lambda: tmp_path / "cache")
+    monkeypatch.setattr(live_run, "tested_build", lambda cache: {})
+    monkeypatch.setattr(live_run.gate, "update_marker", lambda *args: live_run.MARKER_KEPT)
+    monkeypatch.setattr(live_run, "NOTIFY", tmp_path)
+    monkeypatch.setattr(live_run.subprocess, "run", lambda argv, **kw: notices.append(argv))
+    whole = " ".join((opening, *MARKERS)).strip()
+
+    def failing(run, *args):
+        suite, began = _failing_suite(run, tmp_path, whole)
+        suite.result("voice note", "bridge", False, began, "no answer")
+
+    monkeypatch.setattr(live_run, "run_telegram", failing)
+
+    assert live_run.run_suite("telegram", False, False, True, False) == 1
+
+    reports = tmp_path / "cache" / "reports"
+    outputs = {
+        "json": (reports / "latest.json").read_text(),
+        "markdown": (reports / "latest.md").read_text(),
+        "console": capsys.readouterr().out,
+        "notification": " ".join(notices[0][1:]),
+    }
+    for where, text in outputs.items():
+        for marker in MARKERS:
+            assert marker not in text, where
+    assert whole in (state / "first-replies.txt").read_text()
+    assert not any("first-replies" in p.name for p in reports.iterdir())
+
+
+def test_the_kept_replies_are_of_this_run_only(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    monkeypatch.setattr("mlive.paths.telegram_dir", lambda: state)
+    suite, began = _failing_suite(report.Run(), tmp_path, "the last run's")
+    suite.result("voice note", "bridge", False, began, "no answer")
+    (state / "first-replies.txt").chmod(0o644)
+
+    suite, began = _failing_suite(report.Run(), tmp_path, "this run's")
+    assert not (state / "first-replies.txt").exists()
+    suite.result("voice note", "bridge", False, began, "no answer")
+    suite.result("/night add", "bridge", False, began, "no answer")
+
+    kept = state / "first-replies.txt"
+    assert kept.read_text() == "== voice note\nthis run's\n== /night add\nthis run's\n"
+    assert kept.stat().st_mode & 0o777 == 0o600
+
+
+def _no_marker(*texts: str) -> None:
+    for text in texts:
+        for marker in MARKERS:
+            assert marker not in text
+
+
+SECRET = " ".join(MARKERS)
+
+
+def _bot(text: str, **more: object) -> SimpleNamespace:
+    return SimpleNamespace(
+        text=text, at=time.monotonic() + 1, id=1, kind="messageText", content={}, **more
+    )
+
+
+def _buttons(*words: str) -> dict:
+    return {
+        "reply_markup": {
+            "@type": "replyMarkupInlineKeyboard",
+            "rows": [[{"text": word, "style": {}, "type": {}} for word in words]],
+        }
+    }
+
+
+def _asking_suite(tmp_path, monkeypatch, messages):
+    """A Telegram suite whose every question is answered by `messages`."""
+    monkeypatch.setattr("mlive.paths.telegram_dir", lambda: tmp_path / "state")
+    run = report.Run()
+    suite, _ = _failing_suite(run, tmp_path)
+    suite.tracker = SimpleNamespace(
+        bot_messages=lambda topic, after: messages,
+        wait_answer=lambda topic, at: messages,
+        first_activity=lambda topic, at: None,
+        wait=lambda done, timeout: done(),
+        topics={},
+    )
+    suite.driver = SimpleNamespace(
+        send_text=lambda text, topic=None: 0.0,
+        send_voice=lambda path, duration, topic: 0.0,
+        press=lambda message, word: None,
+    )
+    suite.ask = lambda prompt, topic: (messages, 0.0, None)
+    return suite, run
+
+
+def _rows(run: report.Run) -> str:
+    """The rows without the fixed first-reply label (tested above)."""
+    return report.to_json(run) + report.to_markdown(run)
+
+
+def test_a_wrong_heard_line_is_not_quoted_by_telegram(tmp_path, monkeypatch):
+    suite, run = _asking_suite(tmp_path, monkeypatch, [_bot(f"Heard: {SECRET}")])
+    monkeypatch.setattr(voice, "ensure_fixture", lambda cache: (tmp_path / "v", 1))
+    suite.check_voice(1)
+    assert run.results[0].status == "fail"
+    _no_marker(_rows(run))
+
+
+@pytest.mark.parametrize("buttons", [(), (SECRET, "Cancel")])
+def test_night_add_quotes_no_message_or_button_of_telegram(tmp_path, monkeypatch, buttons):
+    said = SimpleNamespace(as_message=lambda: _buttons(*buttons))
+    reply = _bot(SECRET, as_message=said.as_message)
+    reply.id = 2
+    suite, run = _asking_suite(tmp_path, monkeypatch, [reply, _bot(f"queued {SECRET}")])
+    suite.approval = lambda topic, after: reply if buttons else None
+    suite.closed = lambda message: False
+    suite.check_night(1)
+    assert run.results and run.results[0].status == "fail"
+    _no_marker(_rows(run))
+
+
+@pytest.mark.parametrize("check", ["check_typo", "check_hostile", "check_rich"])
+def test_a_model_answer_is_not_quoted_by_telegram(tmp_path, monkeypatch, check):
+    content = {
+        "@type": "messageRichMessage",
+        "message": {"blocks": [{"@type": "pageBlockPreformatted", "language": SECRET}]},
+        "links": [{"@type": "richTextUrl", "url": f"javascript:{SECRET}"}],
+    }
+    answer = _bot(SECRET, as_message=dict)
+    answer.content = content
+    suite, run = _asking_suite(tmp_path, monkeypatch, [answer])
+    suite.driver.topic_name = lambda topic: None
+    suite.tracker.pump = lambda seconds: None
+    getattr(suite, check)(1)
+    assert run.results
+    _no_marker(_rows(run))
+
+
+class _SaidDevice:
+    """A Signal device whose bridge answers every message with `notes`."""
+
+    def __init__(self, *texts: str) -> None:
+        self.notes = [SimpleNamespace(text=t, answered_at=None, edits=[], styles=[]) for t in texts]
+
+    def send(self, text: str) -> float:
+        return 0.0
+
+    def send_voice(self, path: Path) -> float:
+        return 0.0
+
+    def since(self, after: float) -> list:
+        return self.notes
+
+    def wait(self, done, timeout: float) -> bool:
+        return done()
+
+    def wait_answer(self, after: float) -> list:
+        return self.notes
+
+
+@pytest.mark.parametrize(
+    ("check", "said"),
+    [
+        ("check_voice", f"Heard: {SECRET}"),
+        ("check_night", f"Night Shift? {SECRET}"),
+        ("check_typo", SECRET),
+    ],
+)
+def test_signal_quotes_no_message(tmp_path, monkeypatch, check, said):
+    from mlive import signal_suite
+
+    monkeypatch.setattr(voice, "ensure_fixture", lambda cache: (tmp_path / "v", 1))
+    monkeypatch.setattr(signal_suite, "NIGHT_SHIFT", "Night Shift")
+    run = report.Run()
+    device = _SaidDevice(said)
+    getattr(signal_suite.SignalSuite(device, tmp_path, tmp_path, run, False), check)()
+    assert run.results
+    _no_marker(_rows(run))
+
+
+def test_the_stop_judgement_quotes_no_message():
+    for wrote in (False, True):
+        _no_marker(checks.stop_kept([SECRET, f"{SECRET} (stopped)"], wrote)[1])
+        _no_marker(checks.stop_kept([SECRET], wrote)[1])
+
+
+def test_the_debug_dumps_hold_texts_only_in_private_0600_files(tmp_path, monkeypatch):
+    """`--debug` writes message texts to the private state folders, never beside the reports."""
+    from mlive import signal_suite
+
+    live_run = _load_suite_run()
+    monkeypatch.setattr(live_run.paths, "telegram_dir", lambda: tmp_path / "telegram")
+    monkeypatch.setattr(live_run.paths, "signal_dir", lambda: tmp_path / "signal")
+    monkeypatch.setattr(live_run.paths, "cache_dir", lambda: tmp_path / "cache")
+    monkeypatch.setattr(live_run, "tested_build", lambda cache: {})
+    monkeypatch.setattr(live_run.gate, "update_marker", lambda *args: live_run.MARKER_KEPT)
+
+    def telegram(run, cache, take_over, log, debug):
+        suite, _ = _failing_suite(run, tmp_path)
+        message = SimpleNamespace(
+            id=1,
+            topic=1,
+            from_bot=True,
+            kind="messageText",
+            text=SECRET,
+            edits=[],
+            at=0.0,
+            as_message=dict,
+        )
+        suite.tracker = SimpleNamespace(messages={1: message}, events=[], topics={})
+        suite.dump(debug)
+
+    def signal_half(run, cache, queue_night, debug):
+        rpc = signal_suite.SignalRpc.__new__(signal_suite.SignalRpc)
+        rpc.debug, rpc.lock, rpc.notes, rpc.order = debug, threading.Lock(), {}, []
+        rpc._keep({"text": SECRET, "edit_of": None, "timestamp": 1, "styles": []})
+
+    monkeypatch.setattr(live_run, "run_telegram", telegram)
+    monkeypatch.setattr(live_run, "run_signal", signal_half)
+
+    live_run.run_suite(None, False, False, False, True)
+
+    for path in (tmp_path / "cache").rglob("*"):
+        if path.is_file():
+            _no_marker(path.read_text())
+    for folder, pattern in (("telegram", "*-telegram.json"), ("signal", "*-signal.jsonl")):
+        [kept] = (tmp_path / folder).glob(pattern)
+        assert SECRET in kept.read_text()
+        assert kept.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_run_blocked_in_set_up_keeps_no_replies_of_the_last_run(tmp_path, monkeypatch):
+    live_run = _load_suite_run()
+    state = tmp_path / "state"
+    state.mkdir()
+    old = state / "first-replies.txt"
+    old.write_text(SECRET)
+    monkeypatch.setattr(live_run.paths, "telegram_dir", lambda: state)
+    monkeypatch.setattr(live_run.paths, "cache_dir", lambda: tmp_path / "cache")
+    monkeypatch.setattr(live_run, "tested_build", lambda cache: {})
+    monkeypatch.setattr(live_run.gate, "update_marker", lambda *args: live_run.MARKER_KEPT)
+
+    def not_linked(*args):
+        raise telegram_account.NeedsOwner("owner step: link the device")
+
+    monkeypatch.setattr(telegram_account, "open_session", not_linked)
+
+    assert live_run.run_suite("telegram", False, False, False, False) == 3
+    assert not old.exists()

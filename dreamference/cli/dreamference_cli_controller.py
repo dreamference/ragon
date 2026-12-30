@@ -2471,7 +2471,14 @@ class DreamferenceCLIController:
 
         # Command: ragon-admin server start
         start_server_parser = server_subparsers.add_parser(
-            "start", help="Launch the local model server optimized for DGX Spark unified memory"
+            "start",
+            help="Launch the local model server optimized for DGX Spark unified memory",
+            description=(
+                "Launch the local model server. On a DGX Spark ragon-serve starts with three sessions, "
+                "without paging and without grammars (response_format and tool_choice are read, not "
+                "enforced). For one start, DREAMFERENCE_RAGON_PAGING=1 gives the ten paged sessions "
+                "and RAGON_STRUCTURED=1 the grammars."
+            ),
         )
         # default=None, resolved to the *configured* model in the handler. A concrete default
         # here silently outranked `ragon-admin main-model set`: the config said one model and

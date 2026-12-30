@@ -35,6 +35,8 @@ use std::path::PathBuf;
 use std::process::Output;
 use std::process::Stdio;
 
+use ragon_safegit::nested::nested_repositories;
+use ragon_safegit::nested::repositories_left_by;
 use serde_json::Value;
 use serde_json::json;
 
@@ -255,10 +257,11 @@ pub fn prepare(args: Vec<OsString>, user_args: Vec<String>, codex_home: &Path, n
     if !new_interactive {
         return prepared;
     }
-    let kept = prune(codex_home, session_dir);
+    let (changed, held) = clean_up(codex_home, session_dir);
+    let kept = || kept_line(changed).into_iter().chain(held.iter().cloned());
     let (mode, _) = mode_now(codex_home);
     if mode == Mode::Local || prepared.user_args.iter().any(|arg| matches!(arg.as_str(), "--worktree" | "--ignore-user-config")) {
-        prepared.lines.extend(kept_line(kept));
+        prepared.lines.extend(kept());
         return prepared;
     }
     if let Some(session) = session_at(codex_home, session_dir) {
@@ -280,7 +283,7 @@ pub fn prepare(args: Vec<OsString>, user_args: Vec<String>, codex_home: &Path, n
             if dirty {
                 prepared.lines.push(format!("Your uncommitted changes in {} are not in the worktree.", session.source.display()));
             }
-            prepared.lines.extend(kept_line(kept));
+            prepared.lines.extend(kept());
             let text = cwd.to_string_lossy().into_owned();
             prepared.args = with_cd(std::mem::take(&mut prepared.args).into_iter(), |arg| arg.to_str().map(str::to_string), OsString::from, &text);
             prepared.user_args = with_cd(std::mem::take(&mut prepared.user_args).into_iter(), |arg| Some(arg.clone()), |arg| arg, &text);
@@ -371,43 +374,107 @@ fn create(codex_home: &Path, dir: &Path) -> Result<(Session, PathBuf, bool), Str
 }
 
 /// Removes the worktrees of finished sessions that hold nothing: no change since their base (or
-/// since what was applied). Returns how many of `dir`'s repository are kept with changes.
-pub fn prune(codex_home: &Path, dir: &Path) -> usize {
+/// since what was applied) and no other repository. Of `dir`'s repository, answers how many are kept
+/// with changes, and what to say of those that only another repository keeps.
+fn clean_up(codex_home: &Path, dir: &Path) -> (usize, Vec<String>) {
     let here = git_text(dir, &["rev-parse", "--show-toplevel"]).map(|top| canonical(Path::new(&top)));
-    let mut kept = 0;
+    let (mut changed, mut held) = (0, Vec::new());
     for session in sessions(codex_home) {
         if session.in_use_elsewhere() || session.pid == std::process::id() {
             continue;
         }
-        if !session.checkout.is_dir() {
-            remove(&session);
+        let ours = here.as_deref() == Some(session.source.as_path());
+        if session.checkout.is_dir() && has_changes(&session) {
+            changed += usize::from(ours);
             continue;
         }
-        if holds_nothing(&session) {
-            remove(&session);
-        } else if here.as_deref() == Some(session.source.as_path()) {
-            kept += 1;
+        match held_by(&session) {
+            // Also of another repository: without its record the session is not named again.
+            None => held.extend(remove(&session).map(|stays| format!("Removed worktree session {}. {stays}", session.id))),
+            Some(held_by) if ours => {
+                held.push(format!("Worktree session {} is kept: {}", session.id, held_by.reason));
+                held.extend(held_by.steps);
+            }
+            Some(_) => {}
         }
     }
-    kept
+    (changed, held)
 }
 
-/// Whether everything in the checkout is its base or what was last applied.
-fn holds_nothing(session: &Session) -> bool {
-    let Ok(tree) = current_tree(&session.checkout) else { return false };
+/// Whether something in the checkout is neither its base nor what was last applied, or cannot be read.
+fn has_changes(session: &Session) -> bool {
+    let Ok(tree) = current_tree(&session.checkout) else { return true };
     let base_tree = git_text(&session.checkout, &["rev-parse", &format!("{}^{{tree}}", session.base)]);
-    base_tree.as_deref() == Some(tree.as_str()) || session.applied.as_deref() == Some(tree.as_str())
+    base_tree.as_deref() != Some(tree.as_str()) && session.applied.as_deref() != Some(tree.as_str())
 }
 
-/// Removes a session's worktree, its branch and its folder.
-fn remove(session: &Session) {
-    if session.checkout.is_dir() {
-        let _ = git(&session.source, &["worktree", "remove", "--force", &session.checkout.to_string_lossy()], None);
+/// Why a session's worktree cannot be removed, and what the user does about it.
+struct HeldBy {
+    reason: String,
+    steps: Vec<String>,
+}
+
+/// The other git repositories that would go with a session's worktree: git does not show the work in
+/// one that it ignores, or in a submodule, and a snapshot holds one only as a commit id. Without the
+/// worktree's folder its git data can still have the commits of its submodules.
+fn held_by(session: &Session) -> Option<HeldBy> {
+    let found = if session.checkout.is_dir() {
+        nested_repositories(&session.checkout, current_tree(&session.checkout).as_deref().unwrap_or("HEAD"))
+    } else if session.source.exists() {
+        repositories_left_by(&session.source, &session.checkout)
     } else {
-        let _ = git(&session.source, &["worktree", "prune"], None);
+        // The repository is gone too: only the session's own folder is left to remove.
+        return None;
+    };
+    let last = format!("Then: ragon worktree discard {}", session.id);
+    let places = match found {
+        Ok(places) => places,
+        Err(err) => {
+            return Some(HeldBy {
+                reason: format!("could not look for other git repositories in session {} ({err}).", session.id),
+                steps: vec!["Repair what the message in brackets names.".to_string(), last],
+            });
+        }
+    };
+    let (name, _) = places.first()?;
+    let reason = format!("{name} is a git repository of its own in session {}, and a snapshot cannot keep its files and commits.", session.id);
+    let mut steps = vec!["Move each of these elsewhere, or delete it if you do not need it:".to_string()];
+    for (name, place) in &places {
+        // A name that is not UTF-8 is written with its bytes.
+        let path = place.to_str().map_or_else(|| format!("{place:?}"), str::to_string);
+        let commits = if place.starts_with(&session.checkout) {
+            String::new()
+        } else {
+            format!("  (the commits of the submodule {name}: git clone this folder to read them)")
+        };
+        steps.push(format!("  {path}{commits}"));
     }
+    steps.push(last);
+    Some(HeldBy { reason, steps })
+}
+
+/// Removes what a session made: its worktree, its branch and its record, and its folder once that is
+/// empty. Anything else in there stays, a checkout the user renamed for one; answers a line that names
+/// the folder then. Not with `git worktree prune`, which is for the whole repository: it drops the git
+/// data of every worktree whose folder is gone.
+fn remove(session: &Session) -> Option<String> {
+    let _ = git(&session.source, &["worktree", "remove", "--force", &session.checkout.to_string_lossy()], None);
     let _ = git(&session.source, &["branch", "-D", &session.branch], None);
-    let _ = std::fs::remove_dir_all(&session.home);
+    // What git left, of a locked worktree for one.
+    let _ = std::fs::remove_dir_all(&session.checkout);
+    let names = || std::fs::read_dir(&session.home).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
+    for name in names().filter(|name| name == RECORD || (name.starts_with(&format!(".{RECORD}.")) && name.ends_with(".tmp"))) {
+        let _ = std::fs::remove_file(session.home.join(name));
+    }
+    match std::fs::remove_dir(&session.home) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            let mut left: Vec<String> = names().collect();
+            left.sort();
+            let what = if left.is_empty() { err.to_string() } else { format!("it still holds {}", left.join(", ")) };
+            Some(format!("The folder {} stays: {what}. Move what you need out of it, then delete it.", session.home.display()))
+        }
+        _ => None,
+    }
 }
 
 /// `-c tui.status_line=[…]` ahead of the user's own arguments, for a TUI session whose user has
@@ -605,7 +672,7 @@ fn list(codex_home: &Path, cwd: &Path) -> Vec<String> {
     if found.is_empty() {
         return vec!["No worktree sessions for this repository.".to_string()];
     }
-    let mut lines = Vec::new();
+    let (mut lines, mut any_held) = (Vec::new(), false);
     for session in found {
         let state = if session.in_use_elsewhere() { "running" } else { "finished" };
         let pending = match pending(&session) {
@@ -615,8 +682,13 @@ fn list(codex_home: &Path, cwd: &Path) -> Vec<String> {
         };
         lines.push(format!("{}  {}  {state}, {pending}", session.id, session.branch));
         lines.push(format!("    {}", session.checkout.display()));
+        if let Some(held_by) = held_by(&session) {
+            any_held = true;
+            lines.push(format!("    cannot be discarded: {}", held_by.reason));
+        }
     }
-    lines.push("ragon worktree apply <id> brings one's changes here; ragon worktree discard <id> removes it.".to_string());
+    let unless = if any_held { ", or says what to do first" } else { "" };
+    lines.push(format!("ragon worktree apply <id> brings one's changes here; ragon worktree discard <id> removes it{unless}."));
     lines
 }
 
@@ -698,10 +770,16 @@ pub fn apply_between(into: &Path, from: &str, to: &str, branch: &str) -> Result<
 
 /// Drops a session's changes, keeping a snapshot commit under `refs/ragon/snapshots/<id>`.
 /// From inside the running session the worktree goes back to its base (the session's folder must
-/// stay); otherwise the worktree, its branch and its folder are removed.
+/// stay); otherwise the worktree, its branch and its folder are removed, unless another git
+/// repository is in it.
 fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
     if !in_session && session.in_use_elsewhere() {
         return (vec![format!("Session {} is still running (pid {}): discard it from that session, with /worktree discard.", session.id, session.pid)], 1);
+    }
+    let in_place = in_session && session.checkout.is_dir();
+    // Before anything is written.
+    if !in_place && let Some(held_by) = held_by(session) {
+        return (std::iter::once(format!("Not discarded: {}", held_by.reason)).chain(held_by.steps).collect(), 1);
     }
     let mut lines = Vec::new();
     if session.checkout.is_dir() {
@@ -711,16 +789,25 @@ fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
             Err(err) => return (vec![format!("Not discarded: {err}.")], 1),
         }
     }
-    if in_session && session.checkout.is_dir() {
+    if in_place {
         let reset = git(&session.checkout, &["reset", "-q", "--hard", &session.base], None).is_some_and(|output| output.status.success());
         let cleaned = git(&session.checkout, &["clean", "-fdq"], None).is_some_and(|output| output.status.success());
         if !(reset && cleaned) {
             return (vec![format!("Could not reset {} to {}.", session.checkout.display(), short(&session.base))], 1);
         }
-        lines.insert(0, format!("Discarded: {} is back at {}. Quit and start ragon again; the empty worktree and branch {} are removed then.", session.checkout.display(), short(&session.base), session.branch));
+        let back = format!("Discarded: {} is back at {}.", session.checkout.display(), short(&session.base));
+        match held_by(session) {
+            None => lines.insert(0, format!("{back} Quit and start ragon again; the empty worktree and branch {} are removed then.", session.branch)),
+            Some(held_by) => {
+                lines.insert(0, format!("{back} The worktree and branch {} stay: {}", session.branch, held_by.reason));
+                lines.push("To remove them, quit ragon first.".to_string());
+                lines.extend(held_by.steps);
+            }
+        }
     } else {
-        remove(session);
+        let stays = remove(session);
         lines.insert(0, format!("Discarded session {}: its worktree and branch {} are removed.", session.id, session.branch));
+        lines.extend(stays);
     }
     (lines, 0)
 }
@@ -799,6 +886,12 @@ mod tests {
         assert_eq!(plain(PathBuf::from(r"\\?\C:\Users\a\repo")), PathBuf::from(r"C:\Users\a\repo"));
         assert_eq!(plain(PathBuf::from(r"\\?\UNC\server\share")), PathBuf::from(r"\\?\UNC\server\share"));
         assert_eq!(plain(PathBuf::from("/home/a/repo")), PathBuf::from("/home/a/repo"));
+    }
+
+    /// How many sessions the clean-up at a start keeps, for whatever reason.
+    fn prune(codex_home: &Path, dir: &Path) -> usize {
+        let (changed, held) = clean_up(codex_home, dir);
+        changed + held.iter().filter(|line| line.starts_with("Worktree session ")).count()
     }
 
     struct Fixture {
@@ -1525,5 +1618,527 @@ mod tests {
         assert!(lines[0].starts_with("Discarded:"), "{lines:?}");
         assert!(session.checkout.is_dir());
         assert_ne!(std::fs::read_to_string(session.checkout.join("auth.py")).unwrap_or_default(), "changed\n");
+    }
+
+    /// A finished session of a repository that names the submodule `sub` and ignores `build/`.
+    fn session_with_submodule(fixture: &Fixture) -> Session {
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let upstream = other_repository(fixture, "upstream");
+        run_git(&repo, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &upstream.to_string_lossy(), "sub_module"]);
+        std::fs::write(repo.join(".gitignore"), "build/\n").unwrap();
+        run_git(&repo, &["add", "-A"]);
+        run_git(&repo, &["commit", "-qm", "submodule"]);
+        let (mut session, _, _) = create(&home, &repo).unwrap();
+        session.pid = u32::MAX - 1;
+        session.write().unwrap();
+        session
+    }
+
+    fn run_git(dir: &Path, args: &[&str]) -> String {
+        let output = git(dir, args, None).unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim_end().to_string()
+    }
+
+    /// A repository with one commit; answers the commit.
+    fn init_with_commit(dir: &Path) -> String {
+        init_empty(dir);
+        commit_work(dir)
+    }
+
+    fn init_empty(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        run_git(dir, &["init", "-q", "-b", "main"]);
+    }
+
+    fn commit_work(dir: &Path) -> String {
+        run_git(dir, &["config", "user.name", "t"]);
+        run_git(dir, &["config", "user.email", "t@t"]);
+        std::fs::write(dir.join("work.rs"), "work\n").unwrap();
+        run_git(dir, &["add", "-A"]);
+        run_git(dir, &["commit", "-qm", "work"]);
+        run_git(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// `ragon worktree discard <id>` from the user's checkout fails, names the folder and changes nothing.
+    fn assert_discard_refused(fixture: &Fixture, session: &Session, folder: &str) {
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (lines, code) = command(&home, &repo, &format!("discard {}", session.id), false);
+        assert!(session.checkout.is_dir(), "the worktree is gone: {lines:?}");
+        assert_eq!(code, 1, "{lines:?}");
+        assert!(lines[0].starts_with(&format!("Not discarded: {folder} ")), "{lines:?}");
+        assert_eq!(run_git(&repo, &["for-each-ref", SNAPSHOTS]), "", "no snapshot of a refused discard");
+        assert_eq!(run_git(&session.checkout, &["branch", "--show-current"]), session.branch);
+        assert!(sessions(&home).iter().any(|kept| kept.id == session.id), "the session keeps its record");
+    }
+
+    fn nested_commit_refuses_discard(name: &str, folder: &str) {
+        let fixture = Fixture::new(name);
+        let session = session_with_submodule(&fixture);
+        let lib = session.checkout.join(folder);
+        let commit = init_with_commit(&lib);
+        assert_discard_refused(&fixture, &session, folder);
+        assert_eq!(run_git(&lib, &["rev-parse", "HEAD"]), commit);
+    }
+
+    #[test]
+    fn discard_is_refused_while_a_nested_repository_has_a_commit() {
+        nested_commit_refuses_discard("nested-shown", "lib");
+    }
+
+    /// The snapshot leaves an ignored folder out without a word.
+    #[test]
+    fn discard_is_refused_while_a_nested_repository_in_an_ignored_folder_has_a_commit() {
+        nested_commit_refuses_discard("nested-ignored", "build/lib");
+    }
+
+    fn nested_draft_refuses_discard(name: &str, folder: &str) {
+        let fixture = Fixture::new(name);
+        let session = session_with_submodule(&fixture);
+        let lib = session.checkout.join(folder);
+        init_empty(&lib);
+        std::fs::write(lib.join("draft.rs"), "draft\n").unwrap();
+        assert_discard_refused(&fixture, &session, folder);
+        assert_eq!(std::fs::read_to_string(lib.join("draft.rs")).unwrap(), "draft\n");
+    }
+
+    #[test]
+    fn discard_is_refused_while_a_nested_repository_has_only_an_uncommitted_file() {
+        nested_draft_refuses_discard("draft-shown", "lib");
+    }
+
+    #[test]
+    fn discard_is_refused_while_a_nested_repository_in_an_ignored_folder_has_only_an_uncommitted_file() {
+        nested_draft_refuses_discard("draft-ignored", "build/lib");
+    }
+
+    fn check_out_submodule(session: &Session) -> PathBuf {
+        run_git(&session.checkout, &["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
+        session.checkout.join("sub_module")
+    }
+
+    #[test]
+    fn discard_is_refused_while_a_submodule_has_a_commit_of_its_own() {
+        let fixture = Fixture::new("submodule-commit");
+        let session = session_with_submodule(&fixture);
+        let sub = check_out_submodule(&session);
+        let commit = commit_work(&sub);
+        assert_discard_refused(&fixture, &session, "sub_module");
+        assert_eq!(run_git(&sub, &["rev-parse", "HEAD"]), commit);
+    }
+
+    /// The submodule's folder is empty: its commit is only in the git data that goes with the worktree.
+    #[test]
+    fn discard_is_refused_while_only_the_git_data_of_a_submodule_has_its_commit() {
+        let fixture = Fixture::new("submodule-deinit");
+        let session = session_with_submodule(&fixture);
+        let sub = check_out_submodule(&session);
+        let commit = commit_work(&sub);
+        let git_dir = PathBuf::from(run_git(&sub, &["rev-parse", "--absolute-git-dir"]));
+        run_git(&session.checkout, &["submodule", "deinit", "-q", "-f", "sub_module"]);
+        assert_discard_refused(&fixture, &session, "sub_module");
+        assert_eq!(run_git(&git_dir, &["rev-parse", "HEAD"]), commit);
+    }
+
+    /// Git sees no change in the session, so the next start would take it for an empty one. A discard
+    /// from inside resets the worktree in place and leaves its removal to that start.
+    fn next_start_keeps(fixture: &Fixture, session: &Session, held: &Path) {
+        std::fs::write(held.join("draft.rs"), "draft\n").unwrap();
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (lines, code) = command(&home, &session.checkout, "discard", true);
+        assert_eq!(code, 0, "{lines:?}");
+        assert_eq!(std::fs::read_to_string(held.join("draft.rs")).unwrap_or_default(), "draft\n", "after the discard");
+        let kept = prune(&home, &repo);
+        assert_eq!(std::fs::read_to_string(held.join("draft.rs")).unwrap_or_default(), "draft\n", "after the next start");
+        assert_eq!(kept, 1);
+    }
+
+    #[test]
+    fn the_next_start_keeps_a_session_with_a_nested_repository_in_an_ignored_folder() {
+        let fixture = Fixture::new("start-ignored");
+        let session = session_with_submodule(&fixture);
+        let lib = session.checkout.join("build/lib");
+        init_with_commit(&lib);
+        next_start_keeps(&fixture, &session, &lib);
+    }
+
+    #[test]
+    fn the_next_start_keeps_a_session_with_an_uncommitted_file_in_a_submodule() {
+        let fixture = Fixture::new("start-submodule");
+        let session = session_with_submodule(&fixture);
+        let sub = check_out_submodule(&session);
+        next_start_keeps(&fixture, &session, &sub);
+    }
+
+    #[test]
+    fn discard_still_removes_a_session_whose_submodule_was_never_checked_out() {
+        let fixture = Fixture::new("submodule-absent");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let session = session_with_submodule(&fixture);
+        std::fs::write(session.checkout.join("auth.py"), "changed\n").unwrap();
+        // Build output that only looks a little like a repository.
+        std::fs::create_dir_all(session.checkout.join("build/objects")).unwrap();
+        std::fs::write(session.checkout.join("build/objects/a.o"), "x").unwrap();
+        let (lines, code) = command(&home, &repo, &format!("discard {}", session.id), false);
+        assert_eq!(code, 0, "{lines:?}");
+        assert!(!session.home.exists());
+        assert_eq!(run_git(&repo, &["show", &format!("{SNAPSHOTS}/{}:auth.py", session.id)]), "changed");
+        assert_eq!(run_git(&repo, &["branch", "--list", &session.branch]), "");
+    }
+
+    /// `ragon worktree discard <id>` from the user's checkout.
+    fn discard_by_id(fixture: &Fixture, session: &Session) -> (Vec<String>, i32) {
+        command(&fixture.home(), &fixture.repo(), &format!("discard {}", session.id), false)
+    }
+
+    /// A session whose only work is a draft in the folder of a submodule that was never checked out,
+    /// under a name that is not UTF-8. Linux only: the file systems of macOS and Windows have no such name.
+    #[cfg(target_os = "linux")]
+    fn draft_under_a_name_that_is_not_utf8(fixture: &Fixture) -> (Session, PathBuf) {
+        use std::os::unix::ffi::OsStrExt;
+        let repo = fixture.repo();
+        let mut link = format!("160000 {}\t", run_git(&repo, &["rev-parse", "HEAD"])).into_bytes();
+        link.extend_from_slice(b"sub\xff\n");
+        assert!(git_with_input(&repo, &["update-index", "--add", "--index-info"], &link).unwrap().status.success());
+        run_git(&repo, &["commit", "-qm", "a submodule whose name is not UTF-8"]);
+        let (mut session, _, _) = create(&fixture.home(), &repo).unwrap();
+        session.pid = u32::MAX - 1;
+        session.write().unwrap();
+        let folder = session.checkout.join(std::ffi::OsStr::from_bytes(b"sub\xff"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("draft.rs"), "draft\n").unwrap();
+        (session, folder.join("draft.rs"))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn discard_is_refused_while_a_submodule_folder_whose_name_is_not_utf8_has_a_draft() {
+        let fixture = Fixture::new("bytes-discard");
+        let (session, draft) = draft_under_a_name_that_is_not_utf8(&fixture);
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_eq!(std::fs::read_to_string(&draft).unwrap_or_default(), "draft\n", "{lines:?}");
+        assert_eq!(code, 1, "{lines:?}");
+        // The name is written so that it can be told from another.
+        assert!(lines.iter().any(|line| line.contains(r"sub\xFF")), "{lines:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_next_start_keeps_a_session_with_a_draft_in_a_submodule_folder_whose_name_is_not_utf8() {
+        let fixture = Fixture::new("bytes-start");
+        let (_, draft) = draft_under_a_name_that_is_not_utf8(&fixture);
+        assert_eq!(prune(&fixture.home(), &fixture.repo()), 1);
+        assert_eq!(std::fs::read_to_string(&draft).unwrap_or_default(), "draft\n");
+    }
+
+    /// Two sessions whose folders are gone: the first one's submodule has a commit that only its git
+    /// data holds, the second one has nothing. Answers both, that git data and the commit.
+    fn two_sessions_without_folders(fixture: &Fixture) -> (Session, Session, PathBuf, String) {
+        let session = session_with_submodule(fixture);
+        let sub = check_out_submodule(&session);
+        let commit = commit_work(&sub);
+        let git_data = PathBuf::from(run_git(&sub, &["rev-parse", "--absolute-git-dir"]));
+        let (mut empty, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+        empty.pid = u32::MAX - 1;
+        empty.write().unwrap();
+        for gone in [&session, &empty] {
+            std::fs::remove_dir_all(&gone.checkout).unwrap();
+        }
+        (session, empty, git_data, commit)
+    }
+
+    /// The commit a clone of a submodule's git data has, and that its file is there.
+    fn commit_in(fixture: &Fixture, git_data: &Path) -> String {
+        let clone = fixture.root.join(format!("clone-{:x}", rand::random::<u32>()));
+        run_git(&fixture.root, &["clone", "-q", &git_data.to_string_lossy(), &clone.to_string_lossy()]);
+        assert_eq!(std::fs::read_to_string(clone.join("work.rs")).unwrap_or_default(), "work\n");
+        run_git(&clone, &["rev-parse", "HEAD"])
+    }
+
+    fn branch_of(fixture: &Fixture, session: &Session) -> String {
+        run_git(&fixture.repo(), &["for-each-ref", "--format=%(refname:short)", &format!("refs/heads/{}", session.branch)])
+    }
+
+    #[test]
+    fn discard_is_refused_while_the_folder_is_gone_and_the_git_data_has_a_submodule_commit() {
+        let fixture = Fixture::new("gone-discard");
+        let (session, _, git_data, commit) = two_sessions_without_folders(&fixture);
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert!(git_data.is_dir(), "the commit is gone: {lines:?}");
+        assert_eq!(code, 1, "{lines:?}");
+        assert_eq!(commit_in(&fixture, &git_data), commit);
+        assert_eq!(branch_of(&fixture, &session), session.branch);
+        assert!(session.home.join(RECORD).is_file());
+    }
+
+    /// Git's own clean-up is for the whole repository: it would take the other session's data along.
+    #[test]
+    fn discarding_a_session_whose_folder_is_gone_leaves_the_git_data_of_another() {
+        let fixture = Fixture::new("gone-other");
+        let (_, empty, git_data, commit) = two_sessions_without_folders(&fixture);
+        let (lines, code) = discard_by_id(&fixture, &empty);
+        assert_eq!(code, 0, "{lines:?}");
+        assert!(!empty.home.exists());
+        assert_eq!(branch_of(&fixture, &empty), "");
+        assert!(git_data.is_dir(), "the other session's commit is gone: {lines:?}");
+        assert_eq!(commit_in(&fixture, &git_data), commit);
+    }
+
+    #[test]
+    fn the_next_start_keeps_a_session_whose_folder_is_gone_while_its_git_data_has_a_submodule_commit() {
+        let fixture = Fixture::new("gone-start");
+        let (session, empty, git_data, commit) = two_sessions_without_folders(&fixture);
+        let kept = prune(&fixture.home(), &fixture.repo());
+        assert!(git_data.is_dir(), "the commit is gone");
+        assert_eq!(kept, 1);
+        assert_eq!(commit_in(&fixture, &git_data), commit);
+        assert_eq!(branch_of(&fixture, &session), session.branch);
+        assert!(session.home.join(RECORD).is_file());
+        // The empty one goes, with its branch.
+        assert!(!empty.home.exists());
+        assert_eq!(branch_of(&fixture, &empty), "");
+    }
+
+    /// The names of a bare repository's parts, as ordinary files and as folders of build output.
+    fn write_ordinary_names(session: &Session) {
+        for file in ["notes/objects", "notes/refs", "notes/HEAD", "game/objects/ab/tree.o", "game/refs/index.txt", "game/HEAD"] {
+            let file = session.checkout.join("build").join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "ordinary\n").unwrap();
+        }
+    }
+
+    #[test]
+    fn discard_removes_a_session_with_ordinary_files_named_like_a_repositorys_parts() {
+        let fixture = Fixture::new("names-discard");
+        let session = session_with_submodule(&fixture);
+        write_ordinary_names(&session);
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_eq!(code, 0, "{lines:?}");
+        assert!(!session.home.exists());
+    }
+
+    #[test]
+    fn the_next_start_removes_a_session_with_ordinary_files_named_like_a_repositorys_parts() {
+        let fixture = Fixture::new("names-start");
+        let session = session_with_submodule(&fixture);
+        write_ordinary_names(&session);
+        assert_eq!(prune(&fixture.home(), &fixture.repo()), 0);
+        assert!(!session.home.exists());
+    }
+
+    /// A bare repository in an ignored folder that has lost `lost`; its commit is nowhere else.
+    fn damaged_store(session: &Session, lost: &[&str]) -> (PathBuf, String) {
+        let work = session.home.join("work");
+        let commit = init_with_commit(&work);
+        let store = session.checkout.join("build/store");
+        run_git(&session.home, &["clone", "-q", "--bare", "--no-hardlinks", &work.to_string_lossy(), &store.to_string_lossy()]);
+        run_git(&store, &["pack-refs", "--all"]);
+        std::fs::remove_dir_all(&work).unwrap();
+        for name in lost {
+            let part = store.join(name);
+            if part.is_dir() { std::fs::remove_dir_all(part).unwrap() } else { std::fs::remove_file(part).unwrap() }
+        }
+        (store, commit)
+    }
+
+    /// Puts back what git needs to open the store, and reads the commit of its branch.
+    fn commit_of_damaged(store: &Path) -> String {
+        std::fs::create_dir_all(store.join("refs")).unwrap();
+        std::fs::write(store.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(run_git(store, &["show", "main:work.rs"]), "work");
+        run_git(store, &["rev-parse", "main"])
+    }
+
+    fn discard_keeps_damaged(name: &str, lost: &[&str]) {
+        let fixture = Fixture::new(name);
+        let session = session_with_submodule(&fixture);
+        let (store, commit) = damaged_store(&session, lost);
+        assert_discard_refused(&fixture, &session, "build/store");
+        assert_eq!(commit_of_damaged(&store), commit);
+    }
+
+    fn next_start_keeps_damaged(name: &str, lost: &[&str]) {
+        let fixture = Fixture::new(name);
+        let session = session_with_submodule(&fixture);
+        let (store, commit) = damaged_store(&session, lost);
+        let kept = prune(&fixture.home(), &fixture.repo());
+        assert!(store.is_dir(), "the store is gone");
+        assert_eq!(kept, 1);
+        assert_eq!(commit_of_damaged(&store), commit);
+    }
+
+    #[test]
+    fn discard_is_refused_while_a_store_without_head_and_refs_has_a_commit() {
+        discard_keeps_damaged("store-discard", &["HEAD", "refs"]);
+    }
+
+    #[test]
+    fn the_next_start_keeps_a_session_with_a_store_without_head_and_refs() {
+        next_start_keeps_damaged("store-start", &["HEAD", "refs"]);
+    }
+
+    #[test]
+    fn discard_is_refused_while_a_repository_without_head_has_a_commit() {
+        discard_keeps_damaged("headless-discard", &["HEAD"]);
+    }
+
+    #[test]
+    fn the_next_start_keeps_a_session_with_a_repository_without_head() {
+        next_start_keeps_damaged("headless-start", &["HEAD"]);
+    }
+
+    /// The message names the session and `places`; doing what it says frees the session.
+    fn follow_the_steps(fixture: &Fixture, session: &Session, lines: &[String], places: &[&Path]) {
+        let text = lines.join("\n").replace('\\', "/");
+        assert!(text.contains(&format!("ession {}", session.id)), "names the session: {text}");
+        assert!(text.contains("is a git repository of its own"), "says why: {text}");
+        assert!(text.contains(&format!("ragon worktree discard {}", session.id)), "says what to do last: {text}");
+        for (index, place) in places.iter().enumerate() {
+            let named = place.to_string_lossy().replace('\\', "/");
+            assert!(lines.iter().any(|line| line.replace('\\', "/").split_whitespace().next() == Some(named.as_str())), "names {named}: {text}");
+            std::fs::rename(place, fixture.root.join(format!("moved-{index}"))).unwrap();
+        }
+        let (lines, code) = discard_by_id(fixture, session);
+        assert_eq!(code, 0, "after the steps: {lines:?}");
+        assert!(!session.home.exists());
+        assert_eq!(branch_of(fixture, session), "");
+    }
+
+    #[test]
+    fn the_refusal_names_the_folder_and_the_git_data_of_a_submodule_and_its_steps_free_the_session() {
+        let fixture = Fixture::new("steps-submodule");
+        let session = session_with_submodule(&fixture);
+        let sub = check_out_submodule(&session);
+        let commit = commit_work(&sub);
+        let git_data = PathBuf::from(run_git(&sub, &["rev-parse", "--absolute-git-dir"]));
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_eq!(code, 1, "{lines:?}");
+        // Only a clone reads the commit from there once the folder is moved.
+        assert!(lines.iter().any(|line| line.contains("git clone")), "{lines:?}");
+        follow_the_steps(&fixture, &session, &lines, &[&sub, &git_data]);
+        assert_eq!(commit_in(&fixture, &fixture.root.join("moved-1")), commit);
+    }
+
+    #[test]
+    fn the_refusal_for_a_session_without_its_folder_names_the_git_data_and_its_steps_free_the_session() {
+        let fixture = Fixture::new("steps-gone");
+        let (session, _, git_data, commit) = two_sessions_without_folders(&fixture);
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_eq!(code, 1, "{lines:?}");
+        follow_the_steps(&fixture, &session, &lines, &[&git_data]);
+        assert_eq!(commit_in(&fixture, &fixture.root.join("moved-0")), commit);
+    }
+
+    /// Nothing is left to apply in such a session, so a notice about changes would lead nowhere.
+    #[test]
+    fn the_start_notice_and_the_list_say_why_a_session_is_kept_and_how_to_free_it() {
+        let fixture = Fixture::new("steps-start");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let session = session_with_submodule(&fixture);
+        let lib = session.checkout.join("build/lib");
+        init_with_commit(&lib);
+        let (listed, _) = command(&home, &repo, "list", false);
+        assert!(listed.iter().any(|line| line.contains("build/lib is a git repository of its own")), "{listed:?}");
+        assert!(!listed.iter().any(|line| line.ends_with("discard <id> removes it.")), "{listed:?}");
+        let prepared = prepare(vec!["ragon".into()], Vec::new(), &home, true, &repo);
+        assert!(!prepared.lines.iter().any(|line| line.contains("changes not applied")), "{:?}", prepared.lines);
+        follow_the_steps(&fixture, &session, &prepared.lines, &[&lib]);
+    }
+
+    #[test]
+    fn discard_from_inside_does_not_promise_to_remove_a_session_that_the_next_start_keeps() {
+        let fixture = Fixture::new("steps-inside");
+        let session = session_with_submodule(&fixture);
+        let lib = session.checkout.join("build/lib");
+        init_with_commit(&lib);
+        let (lines, code) = command(&fixture.home(), &session.checkout, "discard", true);
+        assert_eq!(code, 0, "{lines:?}");
+        assert!(lines[0].starts_with("Discarded:"), "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains("are removed")), "{lines:?}");
+        assert_eq!(prune(&fixture.home(), &fixture.repo()), 1);
+        follow_the_steps(&fixture, &session, &lines, &[&lib]);
+    }
+
+    /// Moves a session's checkout to a sibling inside the session's folder, as a rename in a file
+    /// manager does, with an uncommitted `draft.rs` in `folder` of it. Answers the draft's new path.
+    fn rename_with_draft(session: &Session, folder: &str) -> PathBuf {
+        std::fs::write(session.checkout.join(folder).join("draft.rs"), "draft\n").unwrap();
+        let renamed = session.home.join("renamed");
+        std::fs::rename(&session.checkout, &renamed).unwrap();
+        renamed.join(folder).join("draft.rs")
+    }
+
+    /// The draft is as it was, and a line names the folder that stays and what is in it.
+    fn assert_draft_stays(session: &Session, draft: &Path, lines: &[String]) {
+        assert_eq!(std::fs::read_to_string(draft).unwrap_or_default(), "draft\n", "the draft is gone: {lines:?}");
+        let home = session.home.to_string_lossy();
+        assert!(lines.iter().any(|line| line.contains(&format!("{home} stays")) && line.contains("renamed")), "names the folder: {lines:?}");
+        assert!(!session.home.join(RECORD).exists(), "what the session made goes: {lines:?}");
+    }
+
+    /// Moves every place the lines name out of the session, as they say.
+    fn move_named_places(fixture: &Fixture, lines: &[String]) {
+        let places: Vec<PathBuf> = lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("  "))
+            .map(|line| PathBuf::from(line.split("  (").next().unwrap_or_default()))
+            .collect();
+        assert!(!places.is_empty(), "{lines:?}");
+        for (index, place) in places.iter().enumerate() {
+            std::fs::rename(place, fixture.root.join(format!("moved-{index}"))).unwrap();
+        }
+    }
+
+    #[test]
+    fn discard_keeps_the_draft_in_a_submodule_of_a_checkout_renamed_inside_the_session_folder() {
+        let fixture = Fixture::new("renamed-discard");
+        let session = session_with_submodule(&fixture);
+        let commit = commit_work(&check_out_submodule(&session));
+        let draft = rename_with_draft(&session, "sub_module");
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_eq!(code, 1, "{lines:?}");
+        move_named_places(&fixture, &lines);
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_draft_stays(&session, &draft, &lines);
+        assert_eq!(code, 0, "{lines:?}");
+        assert_eq!(commit_in(&fixture, &fixture.root.join("moved-0")), commit);
+    }
+
+    #[test]
+    fn the_next_start_keeps_the_draft_in_a_submodule_of_a_checkout_renamed_inside_the_session_folder() {
+        let fixture = Fixture::new("renamed-start");
+        let session = session_with_submodule(&fixture);
+        let commit = commit_work(&check_out_submodule(&session));
+        let draft = rename_with_draft(&session, "sub_module");
+        let start = || prepare(vec!["ragon".into()], Vec::new(), &fixture.home(), true, &fixture.repo()).lines;
+        move_named_places(&fixture, &start());
+        assert_draft_stays(&session, &draft, &start());
+        assert_eq!(commit_in(&fixture, &fixture.root.join("moved-0")), commit);
+    }
+
+    #[test]
+    fn discard_keeps_a_checkout_renamed_inside_the_session_folder() {
+        let fixture = Fixture::new("renamed-plain-discard");
+        let (mut session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+        session.pid = u32::MAX - 1;
+        session.write().unwrap();
+        let draft = rename_with_draft(&session, "sub");
+        let (lines, code) = discard_by_id(&fixture, &session);
+        assert_draft_stays(&session, &draft, &lines);
+        assert_eq!(code, 0, "{lines:?}");
+    }
+
+    /// Said at a start in any repository: without its record the session is not listed again.
+    #[test]
+    fn the_next_start_keeps_a_checkout_renamed_inside_the_session_folder() {
+        let fixture = Fixture::new("renamed-plain-start");
+        let (mut session, _, _) = create(&fixture.home(), &fixture.repo()).unwrap();
+        session.pid = u32::MAX - 1;
+        session.write().unwrap();
+        let draft = rename_with_draft(&session, "sub");
+        let other = other_repository(&fixture, "other");
+        let prepared = prepare(vec!["ragon".into()], Vec::new(), &fixture.home(), true, &other);
+        assert_draft_stays(&session, &draft, &prepared.lines);
     }
 }

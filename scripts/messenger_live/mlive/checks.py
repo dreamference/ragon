@@ -6,8 +6,10 @@ with page blocks); Signal answers as text with style ranges. Everything here rea
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, Final
 
 CLARIFYING: Final = (
@@ -56,8 +58,51 @@ FENCE: Final = "```"
 # Ragon's own web tools, as they appear in a command line.
 RAGON_SEARCH: Final = "ragon-search"
 RAGON_FETCH: Final = "ragon-fetch"
+# The bridge's fixed replies sent in place of an answer (`ragon-rs/chat/src/hub.rs`).
+NOT_REACHABLE: Final = "Ragon is not reachable right now:"
+OTHER_ACCOUNT: Final = "Your account's sessions do not run on this machine."
+# The kinds of error such a sentence carries: a pattern, and the only words a report says for it.
+ERROR_KINDS: Final = (
+    (re.compile(r"refused", re.I), "refused"),
+    (re.compile(r"timed out|timeout", re.I), "timed out"),
+    (re.compile(r"not signed in|not logged in|unauthori[sz]ed", re.I), "not signed in"),
+    (re.compile(r"no model|model\b.{0,80}?\bnot (?:found|available)", re.I), "no model"),
+)
+HTTP_STATUS: Final = re.compile(r"\b(?:http|status)(?: (?:status|code|error))?[ :=]+([45]\d\d)\b", re.I)
 # Draft lengths up to this many characters are placeholders, not text.
 PLACEHOLDER_MAX: Final = 20
+# The bridge's own button words; any other button's words are only counted.
+KNOWN_BUTTONS: Final = frozenset(
+    ("Queue it", "Cancel", "Queued", "Not queued", "Approve", "Approve once", "Decline")
+)
+
+
+def reply_label(text: str) -> str:
+    """What a report may say about a bot's reply: words written here, never the reply's own.
+
+    A reply can hold a token, a key, a pairing code or an account's name, so only its kind, an
+    HTTP status number and its length go out.
+    """
+    said = " ".join(strip_mark(text).split())
+    if said == OTHER_ACCOUNT:
+        return "another account"
+    if not said.startswith(NOT_REACHABLE):
+        return f"unknown notice of {len(text)} characters"
+    error = said.removeprefix(NOT_REACHABLE)
+    kinds = [label for pattern, label in ERROR_KINDS if pattern.search(error)]
+    kinds += [f"HTTP {code}" for code in dict.fromkeys(HTTP_STATUS.findall(error))][:1]
+    return "not reachable" + (f" ({', '.join(kinds)})" if kinds else "")
+
+
+def button_label(text: object) -> str:
+    """What a report may say about a button: its words when they are the bridge's known ones."""
+    words = str(text or "")
+    return words if words in KNOWN_BUTTONS else f"other button of {len(words)} characters"
+
+
+def open_private(path: Path, flags: int) -> int:
+    """Opens `path` for writing as a file only this user can read."""
+    return os.open(path, os.O_WRONLY | os.O_CREAT | flags, 0o600)
 
 
 def strip_mark(text: str) -> str:

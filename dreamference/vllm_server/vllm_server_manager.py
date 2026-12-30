@@ -1106,7 +1106,8 @@ class VLLMServerManager:
                 )
             # No HuggingFace token: the weights are fetched on the host before the launch, and the
             # engine never reaches the Hub.
-            cmd = self._docker_run_prefix(port, gpu_memory_utilization, recipe, None)
+            switched = RagonServeLaunchBuilder.with_grammar_switch(recipe)
+            cmd = self._docker_run_prefix(port, gpu_memory_utilization, switched, None)
             telemetry = (
                 ModelGate.telemetry_volumes()
                 if RagonServeLaunchBuilder.takes_telemetry(docker_image)
@@ -2297,7 +2298,9 @@ class VLLMServerManager:
             int | None: The session count to start with, or None when not even one fits (or no plan).
         """
         refused = [planned]
-        for n in range(QWEN38_RAGON_SESSIONS - 1, 0, -1):
+        # What this launch asks for: a flat one has fewer sessions than its recipe's paged layout.
+        most = RagonServeLaunchBuilder.sessions_and_batch(recipe)[0] or QWEN38_RAGON_SESSIONS
+        for n in range(most - 1, 0, -1):
             plan = self.ragon_serve_plan(docker_image, model, self.with_ragon_sessions(recipe, n))
             if plan is None:
                 self._tell_context(None)
@@ -2307,9 +2310,9 @@ class VLLMServerManager:
             refused.append(self.planned_context(plan, recipe))
             if available_gb >= self.host_plan_gb(plan) + extra_gb:
                 sys.stdout.write(
-                    f"⚠️  Only {n} of {QWEN38_RAGON_SESSIONS} sessions fit in the memory available "
+                    f"⚠️  Only {n} of {most} sessions fit in the memory available "
                     f"({available_gb:.1f} GB). Starting with {n}; close other programs and "
-                    f"restart the server to get all {QWEN38_RAGON_SESSIONS}.\n"
+                    f"restart the server to get all {most}.\n"
                 )
                 self._tell_context(refused[-1])
                 return n

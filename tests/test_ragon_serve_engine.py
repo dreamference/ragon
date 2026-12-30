@@ -23,7 +23,9 @@ from dreamference.hardware.model_matrix_registry import (
     ENGINE_RAGON,
     ENGINE_SGLANG,
     QWEN38_RAGON_ENGINE_COMMIT,
+    QWEN38_RAGON_FLAT_BATCH,
     QWEN38_RAGON_FLAT_CONTEXT,
+    QWEN38_RAGON_FLAT_SESSIONS,
     QWEN38_RAGON_IMAGE,
     QWEN38_RAGON_KV_POOL_MB,
     QWEN38_RAGON_SESSIONS,
@@ -93,8 +95,9 @@ def test_the_image_is_pinned_by_digest_and_the_engine_commit_is_a_full_hash():
         "lora-adapters",
         "telemetry",
     ]
-    # The owner's ruling of 2026-11-29 (0.9.10): the recipe turns paging on, ten sessions, batch 8.
-    assert recipe["kv_pages"] is True
+    # A DGX Spark starts flat, three sessions, no grammars; the paged layout stays for PAGING=1.
+    assert recipe["kv_pages"] is False and recipe["structured_output"] is False
+    assert (recipe["flat_sessions"], recipe["flat_batch"]) == (3, 3)
     assert (recipe["sessions"], recipe["batch"]) == (10, 8)
     assert re.fullmatch(r"[0-9a-f]{40}", QWEN38_RAGON_ENGINE_COMMIT)
     assert re.fullmatch(
@@ -108,9 +111,9 @@ def test_both_engines_serve_the_same_checkpoint_and_context():
     sglang = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_SGLANG)
     assert ragon["revision"] == sglang["revision"]
     assert sglang["max_model_len"] == 262144
-    # Paged-10 serves each session at the flat context (four flat sessions share three full
-    # contexts' positions), in the pool the recipe was gated with: 8,192 pages of 64 (4 MiB each).
-    assert ragon["kv_pages"] is True and ragon["max_model_len"] == QWEN38_RAGON_FLAT_CONTEXT
+    # Flat or paged, a session has the flat context (four flat sessions share three full contexts'
+    # positions). The pool is the one the recipe was gated with: 8,192 pages of 64 (4 MiB each).
+    assert ragon["max_model_len"] == QWEN38_RAGON_FLAT_CONTEXT
     assert QWEN38_RAGON_FLAT_CONTEXT * 4 == 262144 * 3 and QWEN38_RAGON_FLAT_CONTEXT % 2048 == 0
     assert QWEN38_RAGON_KV_POOL_MB // 4 == 8192 and ragon["kv_pool_mb"] == QWEN38_RAGON_KV_POOL_MB
     assert ragon["speculative_config"]["num_speculative_tokens"] == 12
@@ -699,9 +702,9 @@ def test_image_input_is_on_on_a_paged_engine_and_untouched_on_an_older_one():
     older = {**recipe, "engine_features": []}
     flat = RagonServeLaunchBuilder.server_args("RadixArk/Qwen3.8-27B-NVFP4", older, 8000, 262144)
     assert "--vision" not in flat
-    # The pin has the flag, with the pool on (the recipe) or off (flat sessions, the way back).
+    # The pin has the flag, with the pool off (a DGX Spark's default) or on (below).
     pinned = RagonServeLaunchBuilder.server_args("RadixArk/Qwen3.8-27B-NVFP4", recipe, 8000, 262144)
-    assert flag(pinned, "--vision") == "on" and "--kv-pages" in pinned
+    assert flag(pinned, "--vision") == "on" and "--no-kv-pages" in pinned
     back = RagonServeLaunchBuilder.server_args(
         "RadixArk/Qwen3.8-27B-NVFP4", _flat_recipe(), 8000, 262144
     )
@@ -709,7 +712,7 @@ def test_image_input_is_on_on_a_paged_engine_and_untouched_on_an_older_one():
     paged = RagonServeLaunchBuilder.server_args(
         "RadixArk/Qwen3.8-27B-NVFP4", _paged_recipe(), 8000, 262144
     )
-    assert flag(paged, "--vision") == "on"
+    assert flag(paged, "--vision") == "on" and "--kv-pages" in paged
     assert RagonServeLaunchBuilder.facts("img", {}, paged)["Image input"] == "On"
     assert "Image input" not in RagonServeLaunchBuilder.facts("img", {}, flat)
     # The text-only state is one key away: `--vision off`, and status names SGLang for images.
@@ -755,14 +758,16 @@ def _paged_recipe(**changes):
 
 
 def _flat_recipe(**changes):
-    """The recipe with THE PAGED SWITCH off: the way back to 0.9.9's flat launch."""
+    """The recipe with THE PAGED SWITCH off: 0.9.9's flat launch, four sessions."""
     recipe = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
+    recipe |= {"flat_sessions": QWEN38_RAGON_FLAT_SESSIONS, "flat_batch": QWEN38_RAGON_FLAT_BATCH}
     return {**recipe, **qwen38_ragon_layout(False), **changes}
 
 
-def test_the_recipe_asks_for_ten_paged_sessions_but_an_engine_without_the_pool_does_not_get_them():
-    recipe = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
-    assert (recipe["sessions"], recipe["batch"]) == (10, 8) and recipe["kv_pages"] is True
+def test_paging_on_asks_for_ten_paged_sessions_but_an_engine_without_the_pool_does_not_get_them(
+    monkeypatch,
+):
+    monkeypatch.setenv("DREAMFERENCE_RAGON_PAGING", "1")
     # At an older pin (no "kv-pages"): the engine's own sessions, no flag it may not parse.
     older = {**_flat_recipe(), "engine_features": []}
     flat = RagonServeLaunchBuilder.server_args("RadixArk/Qwen3.8-27B-NVFP4", older, 8000, 262144)
@@ -779,6 +784,7 @@ def test_the_recipe_asks_for_ten_paged_sessions_but_an_engine_without_the_pool_d
     assert on.index("--kv-pages") < on.index("--graphs")
     # The way back (QWEN38_RAGON_KV_PAGES False): four flat slots, `--no-kv-pages`, no pool size,
     # the rest of the launch unchanged.
+    monkeypatch.delenv("DREAMFERENCE_RAGON_PAGING")
     back = RagonServeLaunchBuilder.server_args(
         "RadixArk/Qwen3.8-27B-NVFP4", _flat_recipe(), 8000, QWEN38_RAGON_FLAT_CONTEXT
     )
@@ -791,11 +797,11 @@ def test_the_recipe_asks_for_ten_paged_sessions_but_an_engine_without_the_pool_d
     } - paged_only
 
 
-def test_paging_is_on_and_fair_pairing_off_in_the_recipe_and_both_switchable_per_launch(
+def test_paging_and_fair_pairing_are_off_on_a_dgx_spark_and_both_switchable_per_launch(
     monkeypatch,
 ):
     default = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
-    assert default["kv_pages"] is True and default["fair_pairing"] is False
+    assert default["kv_pages"] is False and default["fair_pairing"] is False
     recipe = _flat_recipe()
     monkeypatch.delenv("DREAMFERENCE_RAGON_PAGING", raising=False)
     monkeypatch.delenv("DREAMFERENCE_RAGON_FAIR_PAIRING", raising=False)
@@ -835,32 +841,37 @@ def test_paging_is_on_and_fair_pairing_off_in_the_recipe_and_both_switchable_per
 def test_paging_off_per_launch_gives_the_default_recipe_its_flat_layout_without_the_pool(
     monkeypatch,
 ):
-    """DREAMFERENCE_RAGON_PAGING=0 on the shipped (paged) recipe is a launch the engine takes."""
+    """DREAMFERENCE_RAGON_PAGING=0 is a launch the engine takes, and on a DGX Spark the default's."""
+    monkeypatch.delenv("DREAMFERENCE_RAGON_PAGING", raising=False)
+    shipped = VLLMServerManager().build_launch_command(
+        model=DEFAULT_MODEL_ALIAS, engine=ENGINE_RAGON
+    )
     monkeypatch.setenv("DREAMFERENCE_RAGON_PAGING", "0")
     default = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
-    assert default["kv_pages"] is True and "kv_pool_mb" in default
+    assert "kv_pool_mb" in default
     for gate in (False, True):
         cmd = VLLMServerManager().build_launch_command(
             model=DEFAULT_MODEL_ALIAS, gate=gate, engine=ENGINE_RAGON
         )
         _, server = split_at_image(cmd, QWEN38_RAGON_IMAGE)
         # The engine refuses `--kv-pool-mb` beside `--no-kv-pages` (main.cpp at the pin), and ten
-        # flat sessions at the flat context do not fit: the flat recipe's four, batch four.
+        # flat sessions at the flat context do not fit: a DGX Spark's three, batch three.
         assert "--no-kv-pages" in server and not {"--kv-pages", "--kv-pool-mb"} & set(server)
-        assert (flag(server, "--sessions"), flag(server, "--batch")) == ("4", "4")
-        # Exactly the way back's launch (QWEN38_RAGON_KV_PAGES = False).
+        assert (flag(server, "--sessions"), flag(server, "--batch")) == ("3", "3")
+        assert gate or cmd == shipped
+        # Exactly the way back's launch (QWEN38_RAGON_KV_PAGES = False) with the Spark's count.
         back = RagonServeLaunchBuilder.server_args(
             "RadixArk/Qwen3.8-27B-NVFP4",
-            _flat_recipe(),
+            _flat_recipe(sessions=3, batch=3),
             int(flag(server, "--port")),
             QWEN38_RAGON_FLAT_CONTEXT,
             host=flag(server, "--host"),
         )
         assert server == back
     # A session cut below the flat count still applies to the flat layout.
-    cut = VLLMServerManager.with_ragon_sessions(default, 3)
+    cut = VLLMServerManager.with_ragon_sessions(default, 2)
     args = RagonServeLaunchBuilder.server_args("RadixArk/Qwen3.8-27B-NVFP4", cut, 8000, 196608)
-    assert (flag(args, "--sessions"), flag(args, "--batch")) == ("3", "3")
+    assert (flag(args, "--sessions"), flag(args, "--batch")) == ("2", "2")
     # PAGING=1 keeps the paged layout and its pool; an engine without the page pool gets neither.
     monkeypatch.setenv("DREAMFERENCE_RAGON_PAGING", "1")
     on = RagonServeLaunchBuilder.server_args("RadixArk/Qwen3.8-27B-NVFP4", default, 8000, 196608)
@@ -908,11 +919,12 @@ def _engine_plan(recipe: dict) -> dict:
 def test_the_paged_ten_start_passes_the_pre_load_check_of_a_128_gb_box_with_all_ten(
     monkeypatch, capsys
 ):
-    """The shipped recipe plans less than 0.9.9's flat four, so a box that started 0.9.9 starts it."""
+    """The ten paged sessions plan less than 0.9.9's flat four, so a box that started 0.9.9 starts them."""
     monkeypatch.delenv("DREAMFERENCE_RAGON_PAGING", raising=False)
+    flat_gb = _engine_plan(_flat_recipe())["planned_bytes"] / 1e9
+    monkeypatch.setenv("DREAMFERENCE_RAGON_PAGING", "1")
     default = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
     paged_gb = _engine_plan(default)["planned_bytes"] / 1e9
-    flat_gb = _engine_plan(_flat_recipe())["planned_bytes"] / 1e9
     assert round(flat_gb, 1) == 85.9  # the registry's measured flat plan: the port matches the pin
     assert 76.0 < paged_gb < 77.0 and paged_gb < flat_gb
     # The pool of flat's positions (49,152 MiB) would not: its plan is ~93.9 GB.
@@ -1129,10 +1141,11 @@ def test_a_plan_from_a_ragon_serve_that_failed_is_not_taken(monkeypatch):
 
 
 def _cut_setup(monkeypatch, available_gb, recipe_sessions=None, base_gb=0.0):
-    """_stub_start with `available_gb` free and a plan of base_gb plus an even share a session.
+    """_stub_start with paging on, `available_gb` free and a plan of base_gb plus an even share a session.
 
     81.2 GB for the registry's QWEN38_RAGON_SESSIONS (10 paged; 4 flat).
     """
+    monkeypatch.setenv("DREAMFERENCE_RAGON_PAGING", "1")
     from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 
     mgr = VLLMServerManager()
@@ -1290,6 +1303,7 @@ def test_vllm_server_manager_fit_ragon_sessions_cuts_to_the_largest_that_fits(mo
     # The loop walks down from the registry's count, asks the engine for its own plan each time and
     # stops at the first count that fits, saying so; with no subprocess, socket or clock, every plan
     # comes from the stub and the warning is the only output the cut may leave behind.
+    monkeypatch.setenv("DREAMFERENCE_RAGON_PAGING", "1")
     mgr = VLLMServerManager()
     recipe = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
 
@@ -1468,9 +1482,11 @@ def test_launch_commands_build_when_the_machine_has_no_docker(
         test_the_drift_check_compares_ragon_serve_with_its_own_recipe,
         test_the_drift_check_reads_a_flag_given_as_one_token_with_its_value,
         test_the_drafter_is_one_pinned_constant_away_from_the_scalesearch_one,
-        test_the_recipe_asks_for_ten_paged_sessions_but_an_engine_without_the_pool_does_not_get_them,
     ):
         case()
+    test_paging_on_asks_for_ten_paged_sessions_but_an_engine_without_the_pool_does_not_get_them(
+        monkeypatch
+    )
     test_paging_off_per_launch_gives_the_default_recipe_its_flat_layout_without_the_pool(
         monkeypatch
     )

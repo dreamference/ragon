@@ -370,6 +370,8 @@ def run_suite(
     With `ragon`, that binary is tested and the release marker is left as it is: a local build
     says nothing about a release.
     """
+    # The last run's kept replies go first: any set-up below may stop this run.
+    (paths.telegram_dir() / telegram_suite.REPLIES_FILE).unlink(missing_ok=True)
     cache = paths.private_dir(paths.cache_dir())
     reports = paths.private_dir(cache / "reports")
     run = report.Run(build=given_build(ragon) if ragon else tested_build(cache))
@@ -380,10 +382,15 @@ def run_suite(
             cache,
             take_over,
             reports / f"{stamp}-bridge.log",
-            (reports / f"{stamp}-telegram.json") if debug else None,
+            (paths.telegram_dir() / f"{stamp}-telegram.json") if debug else None,
         )
     if only in (None, "signal"):
-        run_signal(run, cache, queue_night, (reports / f"{stamp}-signal.jsonl") if debug else None)
+        run_signal(
+            run,
+            cache,
+            queue_night,
+            (paths.signal_dir() / f"{stamp}-signal.jsonl") if debug else None,
+        )
     json_path, md_path = report.write(run, reports)
     _say(md_path.read_text())
     _say(f"Reports: {json_path} {md_path}")
@@ -431,7 +438,7 @@ def main() -> int:
     go.add_argument(
         "--debug",
         action="store_true",
-        help="keep the bridge's Note to Self messages the harness saw",
+        help="keep the messages the harness saw, 0600 in its private state folders",
     )
     go.add_argument(
         "--ragon",

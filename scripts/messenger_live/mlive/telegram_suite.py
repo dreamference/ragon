@@ -9,18 +9,21 @@ the owner saw by hand.
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
-from . import checks, sessions, voice
+from . import checks, paths, sessions, voice
 from .report import Result, Run
 from .tdlib import TdClient, TdError
 
 MARK: Final = "[ragon test]"
 ANSWER_TIMEOUT: Final = 300.0
 QUIET: Final = 15.0
+# The whole replies of failed checks, for the owner of the box: never in the reports folder.
+REPLIES_FILE: Final = "first-replies.txt"
 STREAM_WINDOW: Final = 45.0
 GATE_BUSY: Final = ("SWE-bench", "model gate")
 SERVICE: Final = (
@@ -419,6 +422,9 @@ class TelegramSuite:
         self.cache = cache
         self.run = run
         self.started = time.time()
+        self.replies: list[str] = []
+        self.replies_path = paths.telegram_dir() / REPLIES_FILE
+        self.replies_path.unlink(missing_ok=True)  # the last run's
 
     def result(
         self,
@@ -432,6 +438,8 @@ class TelegramSuite:
     ) -> Result:
         """Records one check (`ok` None means "observed")."""
         status = "observed" if ok is None else ("pass" if ok else "fail")
+        if status == "fail":
+            detail += self.first_reply(check, began)
         return self.run.add(
             Result(
                 "telegram",
@@ -444,6 +452,31 @@ class TelegramSuite:
                 data,
             )
         )
+
+    def first_reply(self, check: str, began: float) -> str:
+        """What the bot first replied since `began`, to end a failed check's detail ("" for nothing).
+
+        A fixed sentence of the bridge, sent in place of the model's answer, is then named in the
+        report; the sentence itself goes only to the replies file.
+        """
+        for message in self.tracker.bot_messages(None, began):
+            if message.text.strip() and not message.text.startswith("Heard:"):
+                label = checks.reply_label(message.text)
+                return f"; first reply: {label}; {self.keep_reply(check, message.text)}"
+        return ""
+
+    def keep_reply(self, check: str, text: str) -> str:
+        """Writes the run's kept replies, readable by this user only; says whether that worked."""
+        self.replies.append(f"== {check}\n{text}\n")
+        try:
+            paths.private_dir(self.replies_path.parent)
+            self.replies_path.unlink(missing_ok=True)
+            fd = os.open(self.replies_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as out:
+                out.write("".join(self.replies))
+        except OSError:
+            return "the whole reply could not be kept"
+        return f"the whole reply is in {REPLIES_FILE} in the harness's Telegram state folder"
 
     def session_for(self, question: str) -> sessions.Session | None:
         """The scratch thread whose user messages include `question`."""
@@ -498,7 +531,7 @@ class TelegramSuite:
             if not f["nested_list"]:
                 problems.append("no nested list")
             if not any("rust" in lang.lower() for lang in f["code"]):
-                problems.append(f"no Rust code block ({f['code']})")
+                problems.append(f"no Rust code block ({len(f['code'])} code blocks)")
             if not f["links"]:
                 problems.append("no link")
         seen = [name for _, name in self.tracker.topics.get(topic, [])[names_before:]]
@@ -524,7 +557,7 @@ class TelegramSuite:
             began,
             detail,
             latency,
-            features=features,
+            features=[{**f, "code": len(f["code"])} for f in features],
             renamed=bool(renamed),
         )
 
@@ -665,7 +698,7 @@ class TelegramSuite:
             else (
                 "text only: no button, no javascript: link"
                 if ok
-                else f"{len(buttons)} buttons, links {bad}"
+                else f"{len(buttons)} buttons, {len(bad)} unsafe links"
             )
         )
         self.result("hostile answer stays text", "bridge", ok, began, detail, latency)
@@ -682,7 +715,7 @@ class TelegramSuite:
         if not heard:
             problems.append("no Heard: line")
         elif not voice.heard_ok(heard[0]):
-            problems.append(f"heard {heard[0][:80]!r}")
+            problems.append(f"heard other words ({len(heard[0])} characters)")
         if voice.EXPECTED_ANSWER not in answer:
             problems.append("the answer does not say Paris")
         self.result(
@@ -716,7 +749,7 @@ class TelegramSuite:
         at = self.driver.send_text(f"/night add {MARK} phase 0 probe", topic)
         first = self.approval(topic, at)
         if first is None:
-            texts = [m.text[:120] for m in self.tracker.bot_messages(topic, at)]
+            texts = [checks.reply_label(m.text) for m in self.tracker.bot_messages(topic, at)]
             self.result(
                 "/night add: Cancel", "bridge", False, began, f"no confirmation buttons ({texts})"
             )
@@ -734,7 +767,7 @@ class TelegramSuite:
             "bridge",
             greyed and outcome == ["Not queued"],
             began,
-            f"closed as {outcome}",
+            f"closed as {[checks.button_label(o) for o in outcome]}",
         )
         began = time.monotonic()
         at = self.driver.send_text(f"/night add {MARK} phase 0 probe", topic)
@@ -765,7 +798,7 @@ class TelegramSuite:
                 "bridge",
                 queued and self.closed(second),
                 began,
-                (said[-1][:160] if said else "nothing said"),
+                (checks.reply_label(said[-1]) if said else "nothing said"),
             )
         self.result(
             "approval buttons greyed when closed",
@@ -781,7 +814,8 @@ class TelegramSuite:
             "info",
             None,
             began,
-            f"/night add's buttons: {styles} (coloured: {colours_ok})",
+            f"/night add's buttons: {[(checks.button_label(b), s) for b, s in styles]} "
+            f"(coloured: {colours_ok})",
         )
 
     def closed(self, message: Seen) -> bool:
@@ -810,7 +844,7 @@ class TelegramSuite:
             began,
             "; ".join(problems) or f"answered ({checks.word_count(text)} words)",
             latency,
-            excerpt=text[:200],
+            answer_length=len(text),
         )
 
     def check_search(self, topic: int) -> None:
@@ -858,7 +892,10 @@ class TelegramSuite:
         )
 
     def dump(self, path: Path) -> None:
-        """Writes what the suite saw in the bot's chat (texts cut to 200 characters), for debugging."""
+        """Writes what the suite saw in the bot's chat (texts cut to 200 characters), for debugging.
+
+        The file holds reply text, so `path` belongs in the private state folder and is made 0600.
+        """
         messages = [
             {
                 "id": m.id,
@@ -875,11 +912,13 @@ class TelegramSuite:
             {"t": round(t - self.tracker.events[0][0], 1), "kind": kind, "topic": topic, **data}
             for t, kind, topic, data in self.tracker.events
         ]
-        path.write_text(
-            json.dumps(
-                {"messages": messages, "events": events, "topics": self.tracker.topics}, indent=1
+        paths.private_dir(path.parent)
+        with os.fdopen(checks.open_private(path, os.O_TRUNC), "w") as out:
+            json.dump(
+                {"messages": messages, "events": events, "topics": self.tracker.topics},
+                out,
+                indent=1,
             )
-        )
 
     def run_all(self) -> None:
         """Runs every check; one check's exception is its failure, never the suite's end."""
