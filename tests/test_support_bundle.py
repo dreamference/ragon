@@ -1285,7 +1285,6 @@ def test_bundle_still_reads_a_home_that_lies_behind_a_link(
     assert "INSIDE_MARKER" in text
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6025: redacted JSON cannot be encoded")
 @pytest.mark.parametrize("prefix", ["", "event: "])
 def test_redacted_json_log_with_lone_surrogate_is_encodable(
     monkeypatch: pytest.MonkeyPatch, prefix: str

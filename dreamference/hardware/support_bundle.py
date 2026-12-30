@@ -320,6 +320,12 @@ _FORBIDDEN_SURVIVORS: Final[tuple[re.Pattern[str], ...]] = (
 )
 
 
+def _redacted_json(value: object, *, indent: int | None = None, sort_keys: bool = False) -> str:
+    rendered = json.dumps(value, indent=indent, sort_keys=sort_keys, ensure_ascii=False)
+    # json.loads accepts escaped lone surrogates, which UTF-8 cannot represent literally.
+    return rendered.encode("utf-8", errors="backslashreplace").decode("utf-8")
+
+
 class SupportBundle:
     """Collects, scrubs, and verifies a download-only diagnostic bundle for one node."""
 
@@ -478,12 +484,10 @@ class SupportBundle:
                 depth=0,
                 preserve_tables=False,
             )
-            rendered = json.dumps(
-                scrubbed_obj, indent=JSON_INDENT, sort_keys=True, ensure_ascii=False
-            )
+            rendered = _redacted_json(scrubbed_obj, indent=JSON_INDENT, sort_keys=True)
             rendered += NEWLINE_CHAR
             if len(rendered.encode("utf-8")) > MAX_MEMBER_BYTES:
-                rendered = json.dumps(scrubbed_obj, sort_keys=True, ensure_ascii=False)
+                rendered = _redacted_json(scrubbed_obj, sort_keys=True)
                 rendered += NEWLINE_CHAR
         except (RecursionError, ValueError):
             return cls._finalize_grammar_text(
@@ -588,11 +592,8 @@ class SupportBundle:
             if json_count == 0 and replacements == 0:
                 return original, 0
             pretty = NEWLINE_CHAR in cleaned.strip()
-            rendered = json.dumps(
-                scrubbed_obj,
-                indent=JSON_INDENT if pretty else None,
-                sort_keys=pretty,
-                ensure_ascii=False,
+            rendered = _redacted_json(
+                scrubbed_obj, indent=JSON_INDENT if pretty else None, sort_keys=pretty
             )
         except (RecursionError, ValueError):
             suffix = NEWLINE_CHAR if cleaned.endswith(NEWLINE_CHAR) else ""
@@ -903,7 +904,7 @@ class SupportBundle:
         )
         if inner_count == 0:
             return value, 0
-        return json.dumps(scrubbed_inner, ensure_ascii=False), inner_count
+        return _redacted_json(scrubbed_inner), inner_count
 
     @classmethod
     def _capped_string_has_secret(cls, value: str, *, extra_secrets: Sequence[str] = ()) -> bool:
@@ -1305,9 +1306,7 @@ class SupportBundle:
                     depth=depth,
                     preserve_tables=False,
                 )
-                rendered_span = (
-                    json.dumps(scrubbed_obj, ensure_ascii=False) if count > 0 else body[pos:end]
-                )
+                rendered_span = _redacted_json(scrubbed_obj) if count > 0 else body[pos:end]
             except (RecursionError, ValueError):
                 done_parts.append(segment_before)
                 done_parts.append(SECRET_MARKER)
