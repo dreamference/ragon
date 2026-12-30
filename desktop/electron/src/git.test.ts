@@ -220,7 +220,7 @@ describe("window-side git", () => {
     }
   });
 
-  it.fails("reports the staging left behind by a refused Include unstaged commit (#5963)", async () => {
+  it("reports the staging left behind by a refused Include unstaged commit (#5963)", async () => {
     const root = repo();
     try {
       const file = path.join(root, "a.txt");

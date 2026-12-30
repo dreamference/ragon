@@ -556,7 +556,15 @@ export async function apply(root: string, patch: unknown, options: { cached?: bo
 export async function commit(root: string, message: unknown, all: boolean): Promise<string> {
   if (typeof message !== "string" || !message.trim()) throw new GitError("a commit needs a message");
   if (all) await git(root, ["add", "-A"]);
-  await git(root, ["commit", "--quiet", "--file=-"], message.trim() + "\n");
+  try {
+    await git(root, ["commit", "--quiet", "--file=-"], message.trim() + "\n");
+  } catch (error) {
+    if (!all || !(error instanceof GitError)) throw error;
+    throw new GitError(
+      `${error.message}\nInclude unstaged staged the working changes before the commit failed. Open Review → Staged to check what remains staged.`,
+      error.exitCode,
+    );
+  }
   return (await git(root, ["rev-parse", "HEAD"])).trim();
 }
 
