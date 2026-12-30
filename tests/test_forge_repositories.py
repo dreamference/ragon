@@ -308,6 +308,50 @@ def test_an_import_keeps_its_scope_and_names_github_only_when_mirrored(
     }
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5972: retried imports reuse stale refs")
+def test_retried_import_pushes_only_refs_from_the_current_source(
+    monkeypatch, api, github, tmp_path
+):
+    destination = tmp_path / "destination.git"
+    monkeypatch.setattr(
+        ForgeRepositories, "forge_url", classmethod(lambda cls, name: str(destination))
+    )
+    api.answers[("GET", "/repos/owner/tools")] = (200, {})
+
+    def source(name):
+        repo = tmp_path / name
+        subprocess.run(["git", "init", "-q", "-b", name, str(repo)], check=True)
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                name,
+                "--allow-empty",
+            ],
+            check=True,
+        )
+        subprocess.run(["git", "-C", str(repo), "tag", name], check=True)
+        return str(repo)
+
+    old = source("old")
+    new = source("current")
+    assert not ForgeRepositories.import_github(old, "owner/tools", SCOPE_FULL, [], False)
+    subprocess.run(["git", "init", "-q", "--bare", str(destination)], check=True)
+    assert ForgeRepositories.import_github(new, "owner/tools", SCOPE_FULL, [], False)
+
+    refs = subprocess.check_output(
+        ["git", "-C", str(destination), "for-each-ref", "--format=%(refname)"], text=True
+    ).splitlines()
+    assert refs == ["refs/heads/current", "refs/tags/current"]
+
+
 @pytest.mark.parametrize("failing", ["fetch", "push"])
 def test_an_import_git_cannot_fetch_or_push_keeps_no_settings(
     monkeypatch, api, git, github, failing
