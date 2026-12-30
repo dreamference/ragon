@@ -1,6 +1,6 @@
 --- a/codex-rs/rollout/src/session_index_tests.rs
 +++ b/codex-rs/rollout/src/session_index_tests.rs
-@@ -437,3 +437,49 @@ fn scan_index_finds_latest_match_among_mixed_entries() -> std::io::Result<()> {
+@@ -437,3 +437,48 @@ fn scan_index_finds_latest_match_among_mixed_entries() -> std::io::Result<()> {
      assert_eq!(found_other_by_id, Some(expected_other));
      Ok(())
  }
@@ -8,7 +8,6 @@
 +/// Tracker #6374: names saved by one process while another removes a thread's names stay. Runs as
 +/// two processes of this test binary that work on one home at once.
 +#[tokio::test]
-+#[ignore = "bug #6374"]
 +async fn delete_preserves_name_from_another_process() -> std::io::Result<()> {
 +    const HOME: &str = "CODEX_TEST_SESSION_INDEX_HOME";
 +    const SAVED: u64 = 400;
