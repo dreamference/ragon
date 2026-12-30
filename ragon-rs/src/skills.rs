@@ -424,6 +424,11 @@ async fn search(github: &GitHub, words: &[String]) -> Result<Vec<String>, String
         Ok(skills) => found.extend(skills),
         Err(error) => unreachable.push(format!("ClawHub: {error}")),
     }
+    // Nothing answered: that is no search, so no claim that nothing matches.
+    if unreachable.len() == CATALOGUES.len() + 1 {
+        let errors: Vec<String> = unreachable.into_iter().map(|error| format!("Not searched: {error}")).collect();
+        return Err(format!("No skill catalogue could be searched.\n{}", errors.join("\n")));
+    }
     let width = found.iter().map(|(source, _)| source.len()).max().unwrap_or(0);
     let mut lines: Vec<String> = found
         .iter()
@@ -758,7 +763,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6428"]
     async fn search_reports_unavailable_when_all_catalogues_fail() {
         // Bound and dropped, so the port refuses connections.
         let port = TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr()).map(|address| address.port()).unwrap_or_default();
