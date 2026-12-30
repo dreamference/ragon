@@ -2611,6 +2611,57 @@ sys.exit(2)
         result.unwrap();
     }
 
+    #[tokio::test]
+    #[ignore = "bug #6527: Windows Admin does not start the native runner"]
+    async fn windows_admin_mode_starts_the_native_runner() {
+        let home = tempfile::tempdir().unwrap();
+        let state = home.path().join(".local/state/dreamference");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("vllm-18000.log"), "native runner fixture\n").unwrap();
+
+        // Give the real native read worker its own protocol stream, separate from libtest output.
+        let launcher = home.path().join("ragon.exe");
+        std::os::unix::fs::symlink(
+            std::env::current_exe().unwrap(),
+            home.path().join("runner-tests"),
+        )
+        .unwrap();
+        std::fs::write(
+            &launcher,
+            r#"#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = admin-exec ] && [ "$2" = --read-worker ] || exit 1
+export RAGON_NATIVE_ADMIN_TEST=1
+exec "$HOME/runner-tests" --exact admin::runtime::tests::native_admin_worker_fixture --nocapture 3>&1 1>/dev/null
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let runner = resolve_admin_executable_for(home.path(), &launcher, None, None, true).unwrap();
+        let worker = super::super::warm_worker::WarmReadWorker::new(
+            home.path().to_path_buf(),
+            runner,
+            std::time::Duration::from_secs(5),
+        );
+        let answer = worker
+            .query(&json!({"action": "server.logs", "inputs": {"port": 18000, "lines": 10}}), RESPONSE_CAP)
+            .await
+            .expect("Windows Admin must start its native read worker without ragon-admin");
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(answer["fields"]["items"][0]["text"], "native runner fixture");
+    }
+
+    #[test]
+    fn native_admin_worker_fixture() {
+        if std::env::var_os("RAGON_NATIVE_ADMIN_TEST").is_none() {
+            return;
+        }
+        let home = ragon_node_locator::home_dir().unwrap();
+        let mut input = std::io::stdin().lock();
+        let mut output = std::fs::OpenOptions::new().write(true).open("/dev/fd/3").unwrap();
+        assert_eq!(super::super::native_runner::run_read_worker_io(&home, &mut input, &mut output), 0);
+    }
+
     #[test]
     fn resolve_admin_executable_covers_windows_and_macos_install_paths() {
         let root = std::env::temp_dir().join(format!("ragon-admin-paths-{}", rand::random::<u64>()));
