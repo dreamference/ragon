@@ -3739,6 +3739,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// Every `job.*` operation and every job is a process of its own: `calls` at the same moment.
+    fn at_once(calls: Vec<Box<dyn FnOnce() -> Value + Send>>) -> Vec<Value> {
+        let together = std::sync::Arc::new(std::sync::Barrier::new(calls.len()));
+        let threads: Vec<_> = calls
+            .into_iter()
+            .map(|call| {
+                let together = together.clone();
+                std::thread::spawn(move || {
+                    together.wait();
+                    call()
+                })
+            })
+            .collect();
+        threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+    }
+
+    /// Tracker #6151.
+    #[test]
+    #[ignore = "bug #6151"]
+    fn jobs_6151_writers_at_once_lose_no_row_no_end_and_no_receipt() {
+        let home = temp_home("writers");
+        let local = "11111111-1111-4111-8111-111111111111";
+        let member = "22222222-2222-4222-8222-222222222222";
+        let row = |id: &str, node: &str, action: &str| {
+            json!({ "id": id, "node": node, "action": action, "inputs": {}, "admin": { "id": "u1", "username": "ana" },
+                "started": "2026-12-01T00:00:00Z", "ended": null, "state": "running" })
+        };
+        let mut calls: Vec<Box<dyn FnOnce() -> Value + Send>> = Vec::new();
+        for n in 0..16 {
+            let (ends, starts) = (format!("{n:016x}"), format!("{:016x}", n + 100));
+            let record = row(&ends, local, "labs.list");
+            atomic_write_json(&jobs_dir(&home).join(format!("{ends}.json")), &record).unwrap();
+            upsert_index_entry(&home, &record).unwrap();
+            let at = home.clone();
+            calls.push(Box::new(move || json!(execute_job(&at, &ends))));
+            let at = home.clone();
+            let request = json!({ "op": "job.index", "record": row(&starts, member, "chat.stop"), "requestKey": format!("{n:064x}") });
+            calls.push(Box::new(move || run_one(&at, &request)));
+        }
+        at_once(calls);
+        let listed = run_one(&home, &json!({ "op": "job.list" }));
+        let mut states: Vec<(String, String)> = listed["jobs"].as_array().unwrap().iter()
+            .map(|row| (row["id"].as_str().unwrap().to_string(), row["state"].as_str().unwrap().to_string()))
+            .collect();
+        states.sort();
+        let expected: Vec<(String, String)> = (0..16).map(|n| (format!("{n:016x}"), "done".to_string()))
+            .chain((0..16).map(|n| (format!("{:016x}", n + 100), "running".to_string())))
+            .collect();
+        assert_eq!(states, expected);
+        for n in 0..16 {
+            let claimed = run_one(&home, &json!({ "op": "job.claimed", "requestKey": format!("{n:064x}") }));
+            assert_eq!(claimed["claimed"], true, "receipt {n}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Tracker #6151.
+    #[test]
+    #[ignore = "bug #6151"]
+    fn jobs_6151_one_request_sent_twice_at_once_starts_one_job() {
+        let home = temp_home("twice");
+        let node = "11111111-1111-4111-8111-111111111111";
+        let calls = (0..8).map(|_| {
+            let at = home.clone();
+            let request = json!({ "op": "job.start", "node": node, "action": "diag.bundle", "inputs": { "node": node },
+                "requestKey": "ab".repeat(32), "admin": { "id": "u1", "username": "ana" } });
+            Box::new(move || run_one(&at, &request)) as Box<dyn FnOnce() -> Value + Send>
+        }).collect();
+        let answers = at_once(calls);
+        assert_eq!(answers[0]["ok"], true, "{}", answers[0]);
+        assert!(answers.iter().all(|answer| answer["job"] == answers[0]["job"]), "{answers:?}");
+        assert_eq!(load_index(&home).len(), 1);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn diag_bundle_job_lifecycle_produces_verified_archive() {
         let home = temp_home("bundle");
