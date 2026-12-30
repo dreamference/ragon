@@ -228,7 +228,7 @@ describe("the look", () => {
     for (const part of [/\.work \{[^}]*/, /\.work > \.page \{[^}]*/, /\.thread-pane \{ height[^}]*/]) expect(rules.match(part)?.[0], String(part)).toContain("calc(100dvh - var(--title-row, 0px))");
     // The views over the whole window start under the row (tracker #1148), in a narrow window too.
     for (const view of ["output-view", "welcome-page"]) {
-      const covers = [...rules.matchAll(new RegExp(`\\.${view} \\{[^}]*position: fixed;[^}]*`, "g"))].map((match) => match[0]);
+      const covers = [...rules.matchAll(new RegExp(`\\.${view}(?:\\[open\\])? \\{[^}]*position: fixed;[^}]*`, "g"))].map((match) => match[0]);
       expect(covers.length, view).toBeGreaterThan(0);
       for (const rule of covers) {
         expect(rule).toContain("inset: var(--title-row, 0px) 0 0;");

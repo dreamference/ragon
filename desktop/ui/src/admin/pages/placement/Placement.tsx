@@ -59,7 +59,7 @@ export function Placement({ transport, confirm, offered, drains, openJob }: {
 }
 
 export function NodePlacement({ session, transport, openJob, drains = true }: {
-  session: Session; transport: AdminTransport;
+  session: Session; transport: AdminTransport; openJob(id: string): void;
   /** False where the Nodes table has the drain buttons. */
   drains?: boolean;
 }) {
