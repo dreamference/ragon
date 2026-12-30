@@ -860,7 +860,7 @@ fn apply_session(mut session: Session, into: &Path) -> (Vec<String>, i32) {
 /// does not apply cleanly. `branch` names where the changes are, for the refusal's advice.
 pub fn apply_between(into: &Path, from: &str, to: &str, branch: &str) -> Result<Vec<String>, Vec<String>> {
     let into = git_text(into, &["rev-parse", "--show-toplevel"]).map_or_else(|| into.to_path_buf(), PathBuf::from);
-    let diff = git(&into, &["diff", "--binary", "--full-index", from, to], None)
+    let diff = git(&into, &["diff", "--binary", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", from, to], None)
         .filter(|output| output.status.success())
         .ok_or_else(|| vec![format!("Could not read the changes on {branch}.")])?;
     if diff.stdout.is_empty() {
@@ -1667,7 +1667,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6227"]
     fn apply_ignores_diff_noprefix() {
         let fixture = Fixture::new("apply-noprefix");
         let repo = fixture.repo();
