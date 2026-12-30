@@ -10,7 +10,6 @@ import fs from "node:fs";
 import type http from "node:http";
 import https from "node:https";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 import type { TLSSocket } from "node:tls";
 import { stringify as stringifyToml } from "smol-toml";
@@ -583,13 +582,15 @@ export function patchTomlPreservingFormat(rawToml: string, updates: Record<strin
 }
 
 function machineName(homeDir: string): string {
+  const override = process.env.RAGON_AUTOMATIONS_NODE?.trim();
+  if (override) return override;
   try {
     const id = fs.readFileSync(path.join(homeDir, ".config/dreamference/node-id"), "utf8").trim();
     if (id) return id;
   } catch {
-    // Client without a node-id uses hostname.
+    // The CLI and scheduler also use "local" without a node id.
   }
-  return os.hostname() || "local";
+  return "local";
 }
 
 interface LoadedItem {

@@ -4,8 +4,7 @@
 //  - With a real `ragon web serve` running and its sibling `ragon-automation-run-one` executable,
 //    `automationsRequest` must be answered by `ragon web` without falling back: `issueWebLoginCode`
 //    (`web/app-logins/<sha256>`) is redeemed on `/login?code=…` with the app's header by `auth::take_app_code`,
-//    the session cookie works, the automation is created by the web scheduler's store (owner
-//    "local", whereas local fallback would answer with this machine's hostname), and the running
+//    the session cookie works, the automation is created by the web scheduler's store, and the running
 //    scheduler loop wakes immediately on the create and edit, writing `scheduler.json` with a
 //    computed `next_due_ms[id]` and advancing `last_tick_ms`.
 //  - A file the bridge writes itself (the local store, with no server) must be one the real
@@ -238,7 +237,7 @@ describe.skipIf(!canRunReal)("the Automations bridge against the real ragon", ()
       automation: { owner: string; valid: boolean; sidecar: { node?: string } };
     };
     // `ragon web`'s scheduler store answers with owner "local" (HostMachine::machine_name without node-id);
-    // local fallback in `automations.ts` uses `os.hostname()`, and would never wake the scheduler loop.
+    // The local fallback would never wake the scheduler loop.
     expect(created.automation.owner).toBe("local");
     expect(created.automation.sidecar.node).toBe("local");
     expect(created.automation.valid).toBe(true);
@@ -473,7 +472,7 @@ describe.skipIf(!canRunReal)("the Automations bridge against the real ragon", ()
   }, 120_000);
 });
 
-it.fails("writes the scheduler's owner for an automation saved without web (#6261)", async () => {
+it("writes the scheduler's owner for an automation saved without web (#6261)", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-auto-owner-"));
   const codexHome = path.join(home, ".ragon");
   onTestFinished(() => {
