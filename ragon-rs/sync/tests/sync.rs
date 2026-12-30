@@ -1040,6 +1040,120 @@ async fn tombstone_preserves_unsynced_turns_of_a_subagent() {
     assert!(store.threads().is_empty(), "the deleted thread's sub-agents are still on the hub");
 }
 
+/// The lines of `ragon sync status` about a thread that was kept.
+#[cfg(unix)]
+fn told(agent: &mut Agent, codex_home: &Path, report: &ragon_sync::agent::Report) -> usize {
+    agent.write_status("http://hub", None, report, 0);
+    let status: Value = serde_json::from_str(&std::fs::read_to_string(ragon_sync::agent::status_path(codex_home)).unwrap()).unwrap();
+    status["errors"].as_array().unwrap().iter().filter(|line| line.as_str().unwrap().contains("it is kept here")).count()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_kept_conversation_is_told_once_and_named_in_the_status_while_it_is_here() {
+    let scratch = scratch("kept-told");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let path = rollout_path(&laptop, THREAD);
+    write(&path, &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one")));
+    write(&laptop.join("session_index.jsonl"), &format!("{{\"id\":\"{THREAD}\",\"thread_name\":\"Tax letter\"}}\n"));
+    let mut first = agent(&laptop, &ragon, Settings::default());
+    let hub_client = client(&hub, &laptop);
+    first.cycle(&hub_client).await;
+    append(&path, &said("AgentMessage", "two"));
+    deleted_elsewhere(&hub, THREAD).await;
+    let report = first.cycle(&hub_client).await;
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+    assert!(report.errors[0].contains("Tax letter") && report.errors[0].contains(&format!("ragon resume {THREAD}")), "{:?}", report.errors);
+    assert_eq!(told(&mut first, &laptop, &report), 1);
+
+    // No later cycle says it again, nor does an agent started anew; the status still names it.
+    let mut next = agent(&laptop, &ragon, Settings::default());
+    for agent in [&mut first, &mut next] {
+        let report = agent.cycle(&hub_client).await;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(told(agent, &laptop, &report), 1);
+    }
+
+    // Deleted here in the end: nothing is left to say, and nothing is asked of the hub.
+    std::fs::remove_file(&path).unwrap();
+    for _ in 0..3 {
+        let report = next.cycle(&hub_client).await;
+        assert!(report.errors.is_empty() && report.deleted_on_hub.is_empty(), "{report:?}");
+        assert_eq!(told(&mut next, &laptop, &report), 0);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_subagent_started_by_a_kept_conversation_stays_on_the_device() {
+    let scratch = scratch("kept-spawns");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let path = rollout_path(&laptop, THREAD);
+    write(&path, &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one")));
+    let mut agent = agent(&laptop, &ragon, Settings::default());
+    let hub_client = client(&hub, &laptop);
+    agent.cycle(&hub_client).await;
+    append(&path, &said("AgentMessage", "two"));
+    deleted_elsewhere(&hub, THREAD).await;
+    agent.cycle(&hub_client).await;
+
+    let meta = meta_line(REVERTED, "cli", "/w").replace("\"cwd\"", &format!("\"parent_thread_id\":\"{THREAD}\",\"cwd\""));
+    write(&rollout_path(&laptop, REVERTED), &format!("{meta}{}", said("AgentMessage", "three")));
+    let report = agent.cycle(&hub_client).await;
+    assert!(report.published.is_empty(), "{:?}", report.published);
+    assert!(hub.server.sync_store().unwrap().threads().is_empty());
+}
+
+/// What the hub holds whole is still deleted: compressed since, in two rollouts, with a sub-agent.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_fully_synced_conversation_is_still_deleted_whatever_its_files() {
+    let scratch = scratch("delete-synced");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let path = rollout_path(&laptop, THREAD);
+    let text = format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one"));
+    write(&path, &text);
+    write(&rollout_path(&laptop, &format!("{THREAD}_{REVERTED}")), &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "two")));
+    let child = meta_line(EXEC, "cli", "/w").replace("\"cwd\"", &format!("\"parent_thread_id\":\"{THREAD}\",\"cwd\""));
+    write(&rollout_path(&laptop, EXEC), &format!("{child}{}", said("AgentMessage", "three")));
+    let mut agent = agent(&laptop, &ragon, Settings::default());
+    let hub_client = client(&hub, &laptop);
+    agent.cycle(&hub_client).await;
+    std::fs::write(path.with_extension("jsonl.zst"), zstd::encode_all(text.as_bytes(), 3).unwrap()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    deleted_elsewhere(&hub, THREAD).await;
+    let report = agent.cycle(&hub_client).await;
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(calls(&scratch.dir.join("laptop-bin")), [format!("delete --force {THREAD}")]);
+    assert!(agent.state.kept.is_empty());
+}
+
+/// A thread withdrawn from the hub is private: its later turns are no conflict and are not sent.
+#[tokio::test]
+async fn a_withdrawn_conversation_with_later_turns_stays_private_and_unremarked() {
+    let scratch = scratch("withdrawn-later");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let path = rollout_path(&laptop, THREAD);
+    write(&path, &format!("{}{}", meta_line(THREAD, "cli", "/secret/w"), said("UserMessage", "one")));
+    let hub_client = client(&hub, &laptop);
+    agent(&laptop, &ragon, Settings::default()).cycle(&hub_client).await;
+    let mut agent = agent(&laptop, &ragon, Settings { exclude: vec![PathBuf::from("/secret")], ..Settings::default() });
+    agent.cycle(&hub_client).await;
+    append(&path, &said("AgentMessage", "two"));
+    for _ in 0..3 {
+        let report = agent.cycle(&hub_client).await;
+        assert!(report.errors.is_empty() && report.published.is_empty(), "{report:?}");
+    }
+    assert!(path.exists() && agent.state.kept.is_empty());
+    assert!(calls(&scratch.dir.join("laptop-bin")).is_empty());
+    assert!(hub.server.sync_store().unwrap().threads().is_empty());
+}
+
 /// Measure one upload in its own process so concurrent tests cannot inflate its RSS.
 #[cfg(target_os = "linux")]
 #[test]

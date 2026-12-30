@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# est_minutes=10 needs=none platform=linux kit=none tools=cargo
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 5615 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+[[ $(uname -s) == Linux ]]
+copy_source ragon-rs
+# The parent launcher manifest inherits its settings from the exported workspace.
+rm "$fixture/source/ragon-rs/Cargo.toml"
+for name in tombstone_preserves_unsynced_offline_turns \
+    tombstone_preserves_a_rollout_the_hub_never_had \
+    tombstone_preserves_unsynced_turns_of_a_subagent \
+    a_kept_conversation_is_told_once_and_named_in_the_status_while_it_is_here \
+    a_fully_synced_conversation_is_still_deleted_whatever_its_files; do
+    cargo test --manifest-path "$fixture/source/ragon-rs/sync/Cargo.toml" --test sync \
+        "$name" -- --exact --nocapture 2>&1 | tee "$RUN_EVIDENCE/$name.log"
+    expect_cargo_pass "$RUN_EVIDENCE/$name.log" "$name"
+done
+finish_run

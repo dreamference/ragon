@@ -13,13 +13,16 @@
 //! 4. reads the hub's manifest and applies what other devices decided about this device's threads:
 //!    a deletion with `ragon delete --force <thread>` and an archive state with `ragon archive` or
 //!    `ragon unarchive`, Codex's own commands, never by moving files (Phase 0 found that moving a
-//!    rollout breaks Codex's reads of it).
+//!    rollout breaks Codex's reads of it). A deleted thread with turns the hub never had stays on
+//!    this device, unpublished, and `ragon sync status` says so.
 //!
 //! It never writes another device's thread into this device's store (that is `[sync] replicate`,
 //! Phase 4), and it keeps its own state in `~/.ragon/sync/agent.json`.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::io::BufRead;
+use std::io::BufReader;
 use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
@@ -86,6 +89,9 @@ pub struct ThreadState {
     pub applied_archive: String,
     /// Scans in a row in which no rollout of it was found.
     pub missing: u32,
+    /// A sub-agent's thread whose deleted parent was kept here: it leaves the hub all the same.
+    #[serde(default)]
+    pub parent_deleted: bool,
 }
 
 /// A conversation whose hub copy is not continued by this device's file: it is not uploaded.
@@ -107,6 +113,9 @@ pub struct State {
     /// Same-device divergences held until the user continues in a separate conversation.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub conflicts: BTreeMap<String, Conflict>,
+    /// Threads deleted elsewhere but kept here for their unsent turns, and what the user is told.
+    #[serde(default)]
+    pub kept: BTreeMap<String, String>,
     pub clock: String,
 }
 
@@ -150,6 +159,50 @@ fn state_path(codex_home: &Path) -> PathBuf {
 
 pub fn status_path(codex_home: &Path) -> PathBuf {
     sync_dir(codex_home).join("agent-status.json")
+}
+
+/// The chain over a rollout's first `length` bytes, or over all of it when it is shorter.
+fn chain_of(local: &Local, length: u64) -> std::io::Result<Chain> {
+    let mut bytes = scan::reader_from(local, 0)?.0.take(length);
+    let mut chain = Chain::new();
+    let mut buffer = [0; 32 * 1024];
+    loop {
+        let count = bytes.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(chain);
+        }
+        chain.push(&buffer[..count]);
+    }
+}
+
+/// The thread that spawned a sub-agent's, from its `session_meta`.
+fn parent_of(meta: &Value) -> Option<&str> {
+    meta.get("parent_thread_id").or_else(|| meta.pointer("/source/subagent/thread_spawn/parent_thread_id"))?.as_str()
+}
+
+/// `thread` and every sub-agent's thread below it: what Codex's `delete` removes.
+fn subtree(locals: &[Local], thread: &str) -> BTreeSet<String> {
+    let parents: Vec<(&str, String)> = locals
+        .iter()
+        .filter_map(|local| {
+            let mut line = String::new();
+            BufReader::new(scan::reader_from(local, 0).ok()?.0.take(1 << 20)).read_line(&mut line).ok()?;
+            let line: Value = serde_json::from_str(&line).ok()?;
+            Some((local.thread.as_str(), parent_of(line.get("payload")?)?.to_string()))
+        })
+        .collect();
+    let mut found = BTreeSet::from([thread.to_string()]);
+    loop {
+        let before = found.len();
+        for (child, parent) in &parents {
+            if found.contains(parent) {
+                found.insert(child.to_string());
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
 }
 
 impl Agent {
@@ -231,6 +284,10 @@ impl Agent {
         for local in locals {
             let entry = self.state.rollouts.entry(local.rollout.clone()).or_insert_with(|| {
                 let meta = scan::session_meta(local).unwrap_or_default();
+                if parent_of(&meta).is_some_and(|parent| self.state.deleted.contains(parent)) {
+                    // Spawned by a deleted thread that was kept here: as private as that one.
+                    self.state.deleted.insert(local.thread.clone());
+                }
                 RolloutState {
                     thread: local.thread.clone(),
                     hub_rollout: local.rollout.clone(),
@@ -246,6 +303,9 @@ impl Agent {
             if entry.source.is_empty() && entry.offset == 0 {
                 // Codex writes `session_meta` first; a file caught before it is read again.
                 let meta = scan::session_meta(local).unwrap_or_default();
+                if parent_of(&meta).is_some_and(|parent| self.state.deleted.contains(parent)) {
+                    self.state.deleted.insert(local.thread.clone());
+                }
                 entry.source = meta.get("source").map(sync_store::source_name).unwrap_or_default();
                 entry.cwd = meta.get("cwd").and_then(Value::as_str).unwrap_or_default().to_string();
             }
@@ -333,17 +393,7 @@ impl Agent {
                     // The hub holds more or other than this agent remembers (its state was lost,
                     // or an upload's answer was): resume where the hub is, if it holds this
                     // device's own bytes.
-                    let (reader, _) = scan::reader_from(local, 0).map_err(read_error)?;
-                    let mut prefix = reader.take(length);
-                    let mut recovered = Chain::new();
-                    let mut buffer = [0; 32 * 1024];
-                    loop {
-                        let count = prefix.read(&mut buffer).map_err(read_error)?;
-                        if count == 0 {
-                            break;
-                        }
-                        recovered.push(&buffer[..count]);
-                    }
+                    let recovered = chain_of(local, length).map_err(read_error)?;
                     if recovered.len() != length || recovered.digest() != hash {
                         // Known as published, so that its deletion and its archive state still go both ways.
                         self.state.threads.entry(state.thread.clone()).or_default().hub_thread = state.hub_thread;
@@ -427,7 +477,8 @@ impl Agent {
         let present: BTreeSet<&str> = locals.iter().map(|local| local.thread.as_str()).collect();
         let threads: Vec<String> = self.state.threads.keys().cloned().collect();
         for thread in threads {
-            if present.contains(thread.as_str()) {
+            let leaves = self.state.threads.get(&thread).is_some_and(|state| state.parent_deleted);
+            if present.contains(thread.as_str()) && !leaves {
                 if let Some(state) = self.state.threads.get_mut(&thread) {
                     state.missing = 0;
                 }
@@ -461,6 +512,36 @@ impl Agent {
         self.state.threads.iter().find(|(_, state)| state.hub_thread == hub_thread).map(|(thread, _)| thread.clone())
     }
 
+    /// Whether a rollout holds anything but what the hub acknowledged. One that cannot be read may.
+    fn unsent(&self, local: &Local) -> bool {
+        let Some(state) = self.state.rollouts.get(&local.rollout) else { return true };
+        chain_of(local, u64::MAX).map_or(true, |chain| chain.len() != state.offset || chain.digest() != state.hash)
+    }
+
+    /// Keeps a thread deleted elsewhere when deleting it would destroy turns only this device has:
+    /// its own, or a sub-agent's. False when there are none.
+    fn keep_unsent(&mut self, thread: &str, report: &mut Report) -> bool {
+        // Scanned again: a turn may have ended since this cycle's uploads.
+        let locals = scan::scan(&self.codex_home);
+        let family = subtree(&locals, thread);
+        if !locals.iter().any(|local| family.contains(&local.thread) && self.unsent(local)) {
+            return false;
+        }
+        for child in family.iter().filter(|child| *child != thread) {
+            self.state.deleted.insert(child.clone());
+            if let Some(state) = self.state.threads.get_mut(child) {
+                state.parent_deleted = true;
+            }
+        }
+        let name = scan::names(&self.codex_home).remove(thread).map(|name| format!("\"{name}\" ")).unwrap_or_default();
+        let told = format!(
+            "the conversation {name}({thread}) was deleted on another device, but has turns that were never sent from this one: it is kept here and no longer synced. `ragon resume {thread}` opens it, `ragon delete {thread}` deletes it"
+        );
+        report.errors.push(told.clone());
+        self.state.kept.insert(thread.to_string(), told);
+        true
+    }
+
     /// What other devices decided about this device's threads.
     async fn apply_manifest(&mut self, hub: &HubClient, report: &mut Report) -> Result<(), String> {
         let manifest = hub.manifest(self.state.cursor, 0).await?;
@@ -472,9 +553,11 @@ impl Agent {
                 continue;
             }
             let Some(thread) = self.local_thread(hub_thread) else { continue };
-            match self.codex(&["delete", "--force", &thread]).await {
-                Ok(()) => report.applied.push(format!("deleted {thread}")),
-                Err(err) => report.errors.push(format!("could not delete {thread} here: {err}")),
+            if !self.keep_unsent(&thread, report) {
+                match self.codex(&["delete", "--force", &thread]).await {
+                    Ok(()) => report.applied.push(format!("deleted {thread}")),
+                    Err(err) => report.errors.push(format!("could not delete {thread} here: {err}")),
+                }
             }
             self.state.deleted.insert(thread.clone());
             self.forget_thread(&thread);
@@ -552,7 +635,15 @@ impl Agent {
 
     /// What `ragon sync status` reads: written when it changes, and at least every 30 seconds so
     /// its time says the agent is alive.
+    /// A thread kept for its unsent turns has its line for as long as it is here: a cycle's errors
+    /// are gone a second later.
     pub fn write_status(&mut self, hub: &str, hub_node: Option<&str>, report: &Report, pending: usize) {
+        let mut errors = report.errors.clone();
+        if !self.state.kept.is_empty() {
+            let here: BTreeSet<String> = scan::scan(&self.codex_home).into_iter().map(|local| local.thread).collect();
+            let kept = self.state.kept.iter().filter(|(thread, told)| here.contains(*thread) && !report.errors.contains(told));
+            errors.extend(kept.map(|(_, told)| told.clone()));
+        }
         let conflicts: Vec<_> = self.state.conflicts.iter().filter(|(_, conflict)| !conflict.forked).map(|(thread, _)| {
             format!("Sync conflict for {thread}: the hub's copy differs from this device's file. Run `ragon fork {thread}` to continue the local history separately.")
         }).collect();
@@ -563,7 +654,7 @@ impl Agent {
             "cursor": self.state.cursor,
             "published": self.state.threads.len(),
             "pending": pending,
-            "errors": report.errors,
+            "errors": errors,
             "conflicts": conflicts,
         });
         let text = body.to_string();
@@ -701,6 +792,18 @@ mod tests {
         std::fs::write(state_path(&home), "{ not json").unwrap();
         let agent = Agent::load(&home, Path::new("/nonexistent/ragon"), Settings::default()).unwrap();
         assert_eq!(agent.state, State::default());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_state_from_before_kept_threads_keeps_its_deletions() {
+        let home = scratch("before-kept");
+        let _ = paired(&home, Settings::default());
+        let old = r#"{"cursor":9,"rollouts":{},"threads":{"t":{"hub_thread":"h","archived":null,"name":null,"applied_archive":"","missing":0}},"deleted":["gone"],"clock":""}"#;
+        std::fs::write(state_path(&home), old).unwrap();
+        let agent = Agent::load(&home, Path::new("/nonexistent/ragon"), Settings::default()).unwrap();
+        assert_eq!(agent.state.cursor, 9);
+        assert!(agent.state.deleted.contains("gone") && agent.state.threads.contains_key("t"));
         let _ = std::fs::remove_dir_all(&home);
     }
 
