@@ -18,6 +18,7 @@ from dreamference.remote import (
     RemoteSettings,
     remote_settings,
 )
+from dreamference.remote.hooks_certificate import HooksCertificate
 
 BOX = "remote.example.org"
 RELAY = "relay.example.org"
@@ -98,7 +99,7 @@ def test_the_relay_name_comes_from_the_command_then_the_record_then_the_default(
 # -- DNS --------------------------------------------------------------------------------------------
 
 
-def _cloudflare(monkeypatch, records, delete_status=200):
+def _cloudflare(monkeypatch, records, delete_status=200, incomplete_type=None):
     calls = []
 
     def call(cls, method, path, body=None):
@@ -110,7 +111,10 @@ def _cloudflare(monkeypatch, records, delete_status=200):
             found = [
                 r for r in records if r["name"] == query["name"] and r["type"] == query["type"]
             ]
-            return 200, {"result": found, "result_info": {"total_count": len(found)}}
+            info = {"total_count": len(found)}
+            if query["name"] == BOX and query["type"] == incomplete_type:
+                info = {"total_pages": 2}
+            return 200, {"result": found, "result_info": info}
         if method == "DELETE":
             return delete_status, {"result": {}}
         return 200, {"result": {}}
@@ -145,6 +149,33 @@ def test_addresses_already_right_are_left_alone(monkeypatch):
     )
     assert RemoteRelayCertificate.ensure_addresses(RELAY, BOX)
     assert all(m == "GET" for m, _, _ in calls)
+
+
+@pytest.mark.parametrize("kind", ["A", "AAAA"])
+@pytest.mark.xfail(strict=True, reason="bug #5091: partial DNS listings allow writes")
+def test_an_address_listing_not_known_to_be_whole_changes_nothing(monkeypatch, kind):
+    calls = _cloudflare(
+        monkeypatch,
+        [
+            {"id": "a", "name": BOX, "type": "A", "content": "192.0.2.7"},
+            {"id": "c", "name": RELAY, "type": "A", "content": "192.0.2.1"},
+        ],
+        incomplete_type=kind,
+    )
+    result = RemoteRelayCertificate.ensure_addresses(RELAY, BOX)
+    assert all(method == "GET" for method, _, _ in calls)
+    assert result is False
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5091: partial DNS listings allow writes")
+def test_hooks_rejects_an_incomplete_record_listing(monkeypatch):
+    _cloudflare(
+        monkeypatch,
+        [{"id": "a", "name": BOX, "type": "A", "content": "192.0.2.7"}],
+        incomplete_type="A",
+    )
+    status, _ = HooksCertificate._cloudflare("GET", f"/zones/z1/dns_records?type=A&name={BOX}")
+    assert status == 0
 
 
 def test_an_old_address_cloudflare_would_not_delete_is_not_reported_in_place(monkeypatch):
