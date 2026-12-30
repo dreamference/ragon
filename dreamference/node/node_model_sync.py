@@ -64,6 +64,7 @@ def _warn(text: str) -> None:
 
 # The folder `receive` stages into, named for its process.
 STAGING_NAME: Final[re.Pattern] = re.compile(r"\.ragon-sync-[0-9]+")
+STAGING_GUARD: Final[str] = ".ragon-sync.lock"
 
 
 class NodeModelSync:
@@ -464,11 +465,7 @@ class NodeModelSync:
             return 2
         allowed = {cls.folder_name(repo) for repo in cls.repos(model_key)}
         staging = hub / f".ragon-sync-{os.getpid()}"
-        # Locked before the folder is made and until this receive ends, so no sweep takes it;
-        # the system drops the lock when the process dies.
-        held = cls._lock_staging(hub / f"{staging.name}.lock")
-        shutil.rmtree(staging, ignore_errors=True)
-        staging.mkdir()
+        held = cls._open_staging(staging)
         try:
             problem = cls._unpack(sys.stdin.buffer, staging, allowed, size)
             problem = problem or cls._verify(staging)
@@ -478,41 +475,73 @@ class NodeModelSync:
             added, kept = cls._merge(staging, hub)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
-            held.close()
-            with contextlib.suppress(OSError):
-                (hub / f"{staging.name}.lock").unlink()
+            with cls._staging_guard(hub):
+                held.close()
+                with contextlib.suppress(OSError):
+                    (hub / f"{staging.name}.lock").unlink()
         _say(json.dumps({"model": model_key, "added": added, "already_here": kept}))
         return 0
 
     @classmethod
-    def _sweep_staging(cls, hub: Path) -> None:
-        """Removes the staging folders no running receive holds: a kill or power loss left them."""
-        for staging in hub.glob(".ragon-sync-*"):
-            if not STAGING_NAME.fullmatch(staging.name) or staging.is_symlink():
-                continue
-            if not staging.is_dir():
-                continue
-            lock = hub / f"{staging.name}.lock"
-            with lock.open("a") as handle:
-                try:
-                    FileLock.lock(handle, wait=False)
-                except BlockingIOError:
-                    continue
-                shutil.rmtree(staging, ignore_errors=True)
-                # Unlinked while held: `_lock_staging` sees that and takes a new file.
-                with contextlib.suppress(OSError):
-                    lock.unlink()
+    @contextlib.contextmanager
+    def _staging_guard(cls, hub: Path) -> Iterator[None]:
+        """The one lock under which staging folders and their lock files are made and removed.
+
+        Its file is never removed, so every process locks the same one.
+        """
+        with (hub / STAGING_GUARD).open("a") as guard:
+            FileLock.lock(guard)
+            yield
 
     @classmethod
-    def _lock_staging(cls, path: Path) -> IO[str]:
-        """Opens and locks a staging folder's lock file, again if a sweep removed it meanwhile."""
-        while True:
-            held = path.open("a")
+    def _open_staging(cls, staging: Path) -> IO[str]:
+        """Makes this receive's empty staging folder; returns its lock, held until the end.
+
+        The system drops the lock when the process dies, which is how a sweep knows.
+        """
+        with cls._staging_guard(staging.parent):
+            held = staging.with_name(f"{staging.name}.lock").open("a")
             FileLock.lock(held)
-            with contextlib.suppress(FileNotFoundError):
-                if os.fstat(held.fileno()).st_ino == path.stat().st_ino:
-                    return held
-            held.close()
+            shutil.rmtree(staging, ignore_errors=True)
+            staging.mkdir()
+        return held
+
+    @classmethod
+    def _sweep_staging(cls, hub: Path) -> None:
+        """Removes the staging folders no running receive holds: a kill or power loss left them."""
+        with cls._staging_guard(hub):
+            for staging in hub.glob(".ragon-sync-*"):
+                if not STAGING_NAME.fullmatch(staging.name) or staging.is_symlink():
+                    continue
+                if staging.is_dir():
+                    cls._sweep_one(staging)
+
+    @classmethod
+    def _sweep_one(cls, staging: Path) -> None:
+        """Removes one staging folder and its lock file, unless its receive still runs."""
+        lock = staging.with_name(f"{staging.name}.lock")
+        # A receive of an earlier version holds no lock: only the pid in the name tells.
+        if not lock.exists() and cls._runs(int(staging.name.rsplit("-", 1)[1])):
+            return
+        with lock.open("a") as handle:
+            try:
+                FileLock.lock(handle, wait=False)
+            except BlockingIOError:
+                return
+            shutil.rmtree(staging, ignore_errors=True)
+            with contextlib.suppress(OSError):
+                lock.unlink()
+
+    @staticmethod
+    def _runs(pid: int) -> bool:
+        """Whether a process has this id (signal 0 touches nothing)."""
+        try:
+            os.kill(pid, 0)
+        except (ProcessLookupError, OverflowError):
+            return False
+        except PermissionError:
+            return True
+        return True
 
     @classmethod
     def _unpack(cls, stream: IO[bytes], staging: Path, allowed: set, size: int) -> str | None:
