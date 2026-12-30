@@ -578,11 +578,18 @@ mod tests {
     #[test]
     fn the_store_has_ended_when_finish_returns() {
         let mut b = Bench::new("end");
+        let at = b.home.display().to_string();
+        // It needs a moment after its leash is closed.
+        let text = format!("echo $$ > {at}/store-pid\necho ready\nwhile read -r _; do :; done\nsleep 0.5\n: > {at}/hung-up\n");
+        program(&b.home.join("store"), &text);
         b.config("[features]\ntelemetry = true\n");
         b.tick_until(|b| b.said(ON) == 1);
+        let pid = std::fs::read_to_string(b.home.join("store-pid")).unwrap();
         b.lifecycle.finish();
-        b.config("");
-        b.tick();
-        assert!(b.said(OFF) == 1 && !b.runs());
+        assert!(b.home.join("hung-up").exists(), "not waited for the store");
+        // One that has ended and is not reaped still answers this.
+        let mut asks = std::process::Command::new("kill");
+        let asks = asks.args(["-0", pid.trim()]).stderr(std::process::Stdio::null());
+        assert!(!asks.status().unwrap().success(), "the store is not reaped");
     }
 }
