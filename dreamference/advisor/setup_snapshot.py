@@ -52,11 +52,20 @@ class SetupSnapshot:
 
     @staticmethod
     def write_private(path: Path, data: bytes) -> None:
-        """Replaces `path` with an owner-only file that never existed with wider permissions."""
-        path.unlink(missing_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
+        """Replaces `path` with an owner-only file that never existed with wider permissions.
+
+        The bytes go to a file beside it first, so a write that fails leaves the old one whole.
+        """
+        tmp = path.with_name(f".{path.name}.tmp")
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+            tmp.replace(path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def restore_files(self, stopped: AdvisorState) -> None:
         """Puts the state and link files back; one that did not exist is removed.

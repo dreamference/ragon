@@ -20,6 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
+from unittest.mock import Mock
 
 import pytest
 from test_advisor_real import needs_proc
@@ -5204,7 +5205,6 @@ def _snapshot_with_replaced_journal(root: Path) -> tuple[SetupSnapshot, Path, by
     return snapshot, journal, journal.read_bytes()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6082: failed restore truncates the existing journal")
 def test_snapshot_restore_keeps_existing_journal_on_write_failure(tmp_path, monkeypatch):
     snapshot, journal, before = _snapshot_with_replaced_journal(tmp_path)
     fdopen = os.fdopen
@@ -5225,6 +5225,65 @@ def test_snapshot_restore_keeps_existing_journal_on_write_failure(tmp_path, monk
             snapshot.restore_files(snapshot.state)
 
     assert journal.read_bytes() == before, "A failed restore replaced the complete journal"
+
+
+def test_a_replacement_that_cannot_be_created_leaves_the_file_as_it_was(tmp_path, monkeypatch):
+    """#6082: a folder that takes no new file any more, which is no reason to lose the old one."""
+    path = tmp_path / "state.json"
+    path.write_bytes(b"old")
+    refused = Mock(side_effect=PermissionError(errno.EACCES, "read-only"))
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", refused)
+        with pytest.raises(PermissionError):
+            SetupSnapshot.write_private(path, b"new")
+    assert path.read_bytes() == b"old" and list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("cut", range(len(LINK_FILES) + 1))
+def test_a_restore_that_is_cut_off_leaves_each_file_whole(tmp_path, monkeypatch, cut):
+    """#6082: each file is the saved one or the later one, wherever the interruption comes."""
+    names = (*LINK_FILES, "state.json")
+    AdvisorState(installed=True, half=0).write(tmp_path)
+    for name in LINK_FILES:
+        (tmp_path / name).write_bytes(b"saved")
+    snapshot = SetupSnapshot.take(tmp_path, None)
+    for name in names:
+        (tmp_path / name).write_bytes(b"later")
+    fdopen, begun = os.fdopen, []
+
+    @contextlib.contextmanager
+    def cut_off(fd, mode, **kwargs):
+        with fdopen(fd, mode, **kwargs) as handle:
+            begun.append(fd)
+            if len(begun) == cut + 1:
+                handle.write(b"half")
+                raise KeyboardInterrupt
+            yield handle
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "fdopen", cut_off)
+        with pytest.raises(KeyboardInterrupt):
+            snapshot.restore_files(snapshot.state)
+    kept = [(tmp_path / name).read_bytes() for name in names]
+    assert kept == [snapshot.files[name] for name in names[:cut]] + [b"later"] * (len(names) - cut)
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(names)
+
+
+def test_a_private_file_has_no_wider_permissions_before_it_is_in_place(tmp_path, monkeypatch):
+    """#6082: neither the file beside it nor an older, wider one gives its mode to the new one."""
+    path, modes, replace_file = tmp_path / "link.key", [], Path.replace
+    path.write_bytes(b"old")
+    path.chmod(0o644)
+
+    def published(self, target):
+        modes.append(self.stat().st_mode & 0o777)
+        return replace_file(self, target)
+
+    monkeypatch.setattr(Path, "replace", published)
+    SetupSnapshot.write_private(path, b"new")
+    assert path.read_bytes() == b"new" and len(modes) == 1
+    if os.name == "posix":
+        assert modes == [0o600] and path.stat().st_mode & 0o777 == 0o600
 
 
 def test_snapshot_restore_success_publishes_saved_journal_with_private_permissions(tmp_path):
