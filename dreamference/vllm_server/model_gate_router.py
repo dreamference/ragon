@@ -111,6 +111,8 @@ MAX_PAGE: Final[int] = 200
 DEFAULT_PAGE: Final[int] = 25
 MAX_HOPS: Final[int] = 8
 NODE_TIMEOUT_S: Final[float] = 15.0
+UPSTREAM_PING_S: Final[float] = 20.0
+UPSTREAM_IDLE_S: Final[float] = 60.0
 SEND_TIMEOUT_S: Final[float] = 10.0
 MAX_MESSAGE: Final[int] = 16 * 1024 * 1024
 WS_GUID: Final[bytes] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -668,6 +670,7 @@ class Upstream:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     ready: bool = False
     reader: asyncio.Task | None = None
+    watchdog: asyncio.Task | None = None
     gone: bool = False
 
 
@@ -734,6 +737,8 @@ class Router:
             task.cancel()
         for held in list(self.upstreams.values()):
             held.gone = True
+            if held.watchdog is not None:
+                held.watchdog.cancel()
             if held.reader is not None and held.reader is not asyncio.current_task():
                 held.reader.cancel()
             with contextlib.suppress(Exception):
@@ -1006,6 +1011,8 @@ class Router:
         held = Upstream(node_id, link)
         self.upstreams[node_id] = held
         held.reader = asyncio.ensure_future(self.read_upstream(held))
+        if isinstance(link, WsLink):
+            held.watchdog = asyncio.ensure_future(self.watch_upstream(held, link))
         if replay and self.initialize is not None:
             try:
                 answer = await self.ask(held, "initialize", self.initialize)
@@ -1056,6 +1063,8 @@ class Router:
             return
         held.gone = True
         self.browser.lost(held)
+        if held.watchdog is not None and held.watchdog is not asyncio.current_task():
+            held.watchdog.cancel()
         if self.upstreams.get(held.node_id) is held:
             del self.upstreams[held.node_id]
         if held.reader is not None and held.reader is not asyncio.current_task():
@@ -1089,6 +1098,18 @@ class Router:
                     f"Node {node_id} went away while handling this request; its result is unknown.",
                 )
             )
+
+    async def watch_upstream(self, held: Upstream, link: "WsLink") -> None:
+        """Detect a dead connection even when its reader is still waiting for data."""
+        while True:
+            await asyncio.sleep(UPSTREAM_PING_S)
+            if time.monotonic() - link.last_read >= UPSTREAM_IDLE_S:
+                break
+            try:
+                await asyncio.wait_for(link.ping(), UPSTREAM_PING_S)
+            except NETWORK_ERRORS:
+                break
+        await self.drop_upstream(held)
 
     async def read_upstream(self, held: Upstream) -> None:
         """Reads one node's messages until it closes or sends something unusable."""

@@ -2416,10 +2416,9 @@ def paused_rig(**kw):
     return nodes, rig
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6331: silent upstreams never pause")
 def test_silent_open_upstream_pauses_and_redials(monkeypatch):
-    monkeypatch.setattr(mgr, "UPSTREAM_PING_S", 0.02, raising=False)
-    monkeypatch.setattr(mgr, "UPSTREAM_IDLE_S", 0.15, raising=False)
+    monkeypatch.setattr(mgr, "UPSTREAM_PING_S", 0.02)
+    monkeypatch.setattr(mgr, "UPSTREAM_IDLE_S", 0.15)
 
     async def go():
         nodes, rig = paused_rig()
