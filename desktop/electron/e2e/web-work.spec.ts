@@ -81,3 +81,20 @@ test("closed narrow Chats drawer is skipped by Tab and Shift+Tab (#6094)", async
   await search.focus();
   await expect(search).toBeFocused();
 });
+
+test("closes_open_chats_drawer_and_returns_focus_on_escape (#6097)", async ({ page }) => {
+  await openWork(page, { width: 360, height: 600 });
+  const chats = page.locator(".menu-toggle");
+  const work = page.locator(".work");
+  await chats.focus();
+  await page.keyboard.press("Enter");
+  await expect(work).toHaveClass(/drawer-open/);
+  const focusMoved = await page.locator(".sidebar:is(:focus, :focus-within)").count();
+
+  test.fail(true, "bug #6097: Escape leaves the drawer open");
+  await page.keyboard.press("Escape");
+  await expect(work).not.toHaveClass(/drawer-open/);
+  await expect(page.locator(".backdrop")).toBeHidden();
+  await expect(chats).toBeFocused();
+  expect(focusMoved).toBe(1);
+});
