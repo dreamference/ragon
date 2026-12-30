@@ -1310,6 +1310,24 @@ it.each(Object.entries(cases))("routes %s", async (type, scenario) => {
   }
 });
 
+it.fails("reports an unconfirmed Night Shift start within 30 seconds (bug #5634)", async () => {
+  const f = fixture();
+  fixtureProgram(f.home, "RAGON_ADMIN");
+  const { child } = fakeChild();
+  desktop.spawn.mockReturnValueOnce(child);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const result = f.handle({ type: "night/run" }, f.own).catch((error: Error) => error.message);
+  try {
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await Promise.race([result, Promise.resolve("still waiting")])).toBe(
+      "Night Shift did not confirm startup within 30 seconds. It may still be waiting for the model to become idle.",
+    );
+  } finally {
+    child.emit("exit", 0);
+    await result;
+  }
+});
+
 it("automations/request asks the installed ragon for the machine's requirements file where no `ragon web` answers", async () => {
   const f = fixture();
   const fault = "/srv/policy/machine.toml could not be read, so what it can restrict is off: fixture";

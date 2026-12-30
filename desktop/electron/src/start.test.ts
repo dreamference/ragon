@@ -126,6 +126,19 @@ describe.skipIf(windows)("a start on Windows", () => {
     expect(new Set(node.files)).toEqual(new Set([systemProgram("WindowsPowerShell\\v1.0\\powershell.exe")]));
   }, 20_000);
 
+  const nightRunner = () => `/${nodeScript(bin, "night.exe", `
+    setTimeout(() => {
+      const fs = require("node:fs");
+      const result = process.env.RAGON_NIGHT_STARTUP_RESULT;
+      fs.writeFileSync(result + ".tmp", "accepted");
+      fs.renameSync(result + ".tmp", result);
+    }, 350);
+  `)}`;
+
+  it.fails("waits for Night Shift admission after the Windows holder starts it (bug #5634)", async () => {
+    await expect(runNow(nightRunner())).resolves.toBeUndefined();
+  });
+
   it("hands a script to the system's own shell, and names it to the holder, whoever starts it", async () => {
     const shell = shellStandIn(dir, "tool", 'console.log("[]");\n');
     vi.stubEnv("ComSpec", tool);
