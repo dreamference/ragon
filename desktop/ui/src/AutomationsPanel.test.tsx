@@ -87,6 +87,18 @@ describe("the automations", () => {
     for (const [text, count] of [["New automation", 0], ["Run now", 0], ["Resume", 0], ["Pause", 1], ["Edit", 2], ["Delete", 2]] as const) expect(buttons(text)).toHaveLength(count);
   });
 
+  it("names the computers whose automations are missing from the list (#6060)", async () => {
+    const said = () => [...box.querySelectorAll('[role="status"]')].map((entry) => entry.textContent);
+    await show();
+    expect(said()).toEqual([]);
+    act(() => root.unmount());
+    root = createRoot(box);
+    vi.spyOn(bridge.automations, "list").mockResolvedValue({ machine: "node-a", automations: [active], unavailable_owners: ["node-b", "node-c"] });
+    await act(async () => root.render(<AutomationsPanel projects={[]} defaultProject={null} permissions={async () => resolveAutomationPermissions({})} onOpenRun={vi.fn()} notice={vi.fn()} />));
+    expect(said()).toEqual(["This list is incomplete. Not reachable: node-b, node-c."]);
+    expect(box.textContent).toContain("Task daily");
+  });
+
   it("opens on the form for ragon://automations, and closes it", async () => {
     await show({ openCreate: true });
     expect(box.querySelector('[aria-label="New automation"]')).not.toBeNull();
