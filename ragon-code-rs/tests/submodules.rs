@@ -1756,3 +1756,24 @@ fn a_submodule_checkout_is_its_own_main_worktree() {
         ours.canonicalize().unwrap()
     );
 }
+
+#[test]
+#[ignore = "bug #6511: policy is presented as an existing index"]
+fn policy_does_not_claim_an_index_in_fresh_repo() {
+    let f = with_submodules();
+    std::fs::remove_file(&f.graph_db).unwrap();
+    std::fs::remove_dir_all(f.repo.scip_dir()).unwrap();
+    let (code, large) = f.run(&["large"]);
+    assert_eq!(code, 0, "{large}");
+    let (code, changed) = f.run(&["submodules", "include", "vendored"]);
+    assert_eq!(code, 0, "{changed}");
+    let (code, listed) = f.run(&["submodules"]);
+    assert_eq!(code, 0, "{listed}");
+    let (code, status) = f.run(&["status"]);
+    assert_eq!(code, 0, "{status}");
+    assert!(status.contains("universal: not built yet"), "{status}");
+    assert!(large.contains("repository: eligible for indexing"), "{large}");
+    assert!(changed.contains("vendored  included in indexing policy"), "{changed}");
+    assert!(listed.contains("vendored  included in indexing policy"), "{listed}");
+    assert!(status.contains("submodule vendored: included in indexing policy"), "{status}");
+}
