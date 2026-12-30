@@ -381,7 +381,7 @@ export function paletteFocusTarget(count: number, active: number, key: string, s
 export interface PaletteChat { id: string; title: string; key: string | null; summary?: string; /** The folder or project the chat is in. */ project?: string }
 
 /** The centred search palette (R14): chats, Quick actions, Settings. `onQuery` hears what is typed; `found` are the chats it was said in. */
-export function SearchPalette(props: { chats: PaletteChat[]; found: PaletteChat[]; onQuery: (query: string) => void; actions: { id: string; label: string; icon: IconName; key?: string; run: () => void }[]; onOpenChat: (id: string) => void; onSettings: () => void; onClose: () => void }) {
+export function SearchPalette(props: { loading?: boolean; chats: PaletteChat[]; found: PaletteChat[]; onQuery: (query: string) => void; actions: { id: string; label: string; icon: IconName; key?: string; run: () => void }[]; onOpenChat: (id: string) => void; onSettings: () => void; onClose: () => void }) {
   const { text, shared } = useDesktopText();
   const settingsLabel = text("settings");
   const [query, setQuery] = useState("");
@@ -428,7 +428,8 @@ export function SearchPalette(props: { chats: PaletteChat[]; found: PaletteChat[
               <button role="option" aria-selected="false" className="palette-option" onClick={() => { props.onClose(); props.onSettings(); }}><Icon name="settings" size={14} /><span className="palette-title">{settingsLabel}</span></button>
             </>
           ) : null}
-          {!chats.length && !actions.length && !settings ? <p className="empty small">{text("noMatches")}</p> : null}
+          {props.loading ? <p className="empty small" role="status">{text("nodeLoading")}…</p> : null}
+          {!props.loading && !chats.length && !actions.length && !settings ? <p className="empty small">{text("noMatches")}</p> : null}
         </div>
       </section>
     </div>

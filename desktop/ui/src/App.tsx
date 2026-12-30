@@ -378,6 +378,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const serverPlatform = useRef<string | null>(null);
   /** The chats were read once: until then the sidebar draws the outline of its rows. */
   const [chatsRead, setChatsRead] = useState(false);
+  const [olderChatsLoading, setOlderChatsLoading] = useState(false);
   const [slowerMode, setSlowerMode] = useState<string | null>(null);
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<PermissionProfileSummary[]>([]);
@@ -1122,6 +1123,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       ]);
       dispatch({ type: "threads", list: list.data });
       setChatsRead(true);
+      setOlderChatsLoading(Boolean(list.nextCursor));
       const firstStart = showsWelcome(stored.welcomed, list.data.length, !POPOUT);
       if (firstStart || (stored.installJoin && !POPOUT)) {
         // A Mac or Windows node whose installer had nobody to ask (FRONTDOOR R2): its question comes first.
@@ -1138,7 +1140,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           async (cursor) => (await client.request("thread/list", { limit: 200, cursor: cursor ?? first })) as { data: Thread[]; nextCursor: string | null },
           (more) => dispatch({ type: "threads", list: more }),
           THREAD_PAGES - 1,
-        ).catch(notice);
+        ).catch(notice).finally(() => setOlderChatsLoading(false));
       }
       void loadProjects();
       setProfiles(permissions.data);
@@ -5861,7 +5863,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           }} /></Kept>
       ) : null}
       {searchOpen ? (
-        <SearchPalette
+        <SearchPalette loading={olderChatsLoading}
           chats={sidebarThreads().map((chat, index) => ({ id: chat.id, title: isAskThread(chat, askRoot) ? askTitle(chat) : workLabel(chat), key: index < 9 ? shortcutLabel(`goToChat${index + 1}`) : null, summary: summaryShown(chat) || undefined, project: chatPlace(chat) }))}
           onQuery={setSearch}
           found={(found && found.term === search.trim() ? found.hits : []).map(({ thread, snippet }) => ({ id: thread.id, title: isAskThread(thread, askRoot) ? askTitle(thread) : workLabel(thread), key: null, summary: snippet || summaryShown(thread) || undefined, project: chatPlace(thread) }))}

@@ -536,7 +536,7 @@ describe("find and search chats (#3623)", () => {
     };
   }
 
-  it.fails("bug #6176: shows that older chats are loading before showing an empty search", async () => {
+  it("bug #6176: shows that older chats are loading before showing an empty search", async () => {
     const older = question(10, { name: "Oldest glasshouse chat" });
     let finishPage!: (page: { data: typeof CHATS; nextCursor: null }) => void;
     const pendingPage = new Promise<{ data: typeof CHATS; nextCursor: null }>((resolve) => { finishPage = resolve; });
