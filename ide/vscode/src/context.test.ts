@@ -151,7 +151,7 @@ describe("the collector with a requested root (red-team D8)", () => {
     expect(collectContext(api, "/gone")).toBeNull();
   });
 
-  test.fails("caps a large selection before asking the document to read it (#6070)", () => {
+  test("caps a large selection before asking the document to read it (#6070)", () => {
     const limit = MAX_SELECTION_CHARS * 2;
     const text = "😀".repeat(MAX_SELECTION_CHARS + 1);
     const selection = { start: at(0, 0), end: at(0, text.length) };
@@ -183,7 +183,7 @@ describe("the collector with a requested root (red-team D8)", () => {
     expect(collectContext(api, "/w")).toBeNull();
   });
 
-  test.fails.each([
+  test.each([
     { labels: Array.from({ length: MAX_OPEN_TABS + 1 }, (_, i) => String(i)), expected: MAX_OPEN_TABS },
     { labels: ["x".repeat(MAX_OPEN_TABS_BYTES + 1)], expected: 0 },
     { labels: ["a".repeat(MAX_OPEN_TABS_BYTES / 2), "b".repeat(MAX_OPEN_TABS_BYTES / 2)], expected: 1 },

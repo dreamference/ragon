@@ -171,7 +171,12 @@ interface DiagnosticLike {
   range: Range;
 }
 interface EditorLike {
-  document: { uri: UriLike; getText(range?: Range): string; offsetAt(position: Position): number };
+  document: {
+    uri: UriLike;
+    getText(range?: Range): string;
+    offsetAt(position: Position): number;
+    positionAt?(offset: number): Position;
+  };
   selection: Range;
   selections: readonly Range[];
 }
@@ -250,19 +255,30 @@ export function collectContext(api: EditorApi, root?: string, includeDiagnostics
   let activeFile: ActiveFile | null = null;
   if (editor) {
     const path = relative(editor.document.uri);
+    const { document, selection } = editor;
+    let read = selection;
     if (root !== undefined) {
       // Bound the read before asking the document to materialize the selection. Two UTF-16
       // units per code point allow a full selection of astral characters.
-      const { start, end } = editor.selection;
-      const units = start.line === end.line ? end.character - start.character
-        : editor.document.offsetAt(end) - editor.document.offsetAt(start);
-      if (units > MAX_SELECTION_CHARS * 2 || editor.selections.length > MAX_SELECTION_RANGES ||
-          path.length > MAX_OPEN_TABS_BYTES) return null;
+      if (editor.selections.length > MAX_SELECTION_RANGES || path.length > MAX_OPEN_TABS_BYTES) return null;
+      const { start, end } = selection;
+      const limit = MAX_SELECTION_CHARS * 2;
+      if (start.line === end.line) {
+        if (end.character - start.character > limit) read = { start, end: { line: start.line, character: start.character + limit } };
+      } else {
+        const first = document.offsetAt(start);
+        if (document.offsetAt(end) - first > limit) {
+          if (!document.positionAt) return null;
+          read = { start, end: document.positionAt(first + limit) };
+        }
+      }
     }
+    const content = emptyRange(read) ? "" : document.getText(read);
     activeFile = {
       descriptor: { label: path.split("/").pop() ?? path, path },
       selection: editor.selection,
-      activeSelectionContent: emptyRange(editor.selection) ? "" : editor.document.getText(editor.selection),
+      // The bounded read can end halfway through an astral character.
+      activeSelectionContent: read === selection ? content : content.replace(/[\uD800-\uDBFF]$/, ""),
       selections: [...editor.selections],
     };
   }
@@ -270,16 +286,16 @@ export function collectContext(api: EditorApi, root?: string, includeDiagnostics
   const openTabs: FileDescriptor[] = [];
   const seen = new Set<string>();
   let tabBytes = 0;
-  for (const group of api.window.tabGroups.all) {
+  tabs: for (const group of api.window.tabGroups.all) {
     for (const tab of group.tabs) {
       const uri = tabUri(tab.input);
       if (!uri || !inRoot(uri)) continue;
       const path = relative(uri);
       if (seen.has(path)) continue;
       if (root !== undefined) {
-        if (openTabs.length >= MAX_OPEN_TABS || path.length + tab.label.length > MAX_OPEN_TABS_BYTES) return null;
-        tabBytes += byteLength(path) + byteLength(tab.label);
-        if (tabBytes > MAX_OPEN_TABS_BYTES) return null;
+        if (openTabs.length >= MAX_OPEN_TABS || path.length + tab.label.length > MAX_OPEN_TABS_BYTES) break tabs;
+        tabBytes += byteLength(`- ${tab.label}: ${path}\n`);
+        if (tabBytes > MAX_OPEN_TABS_BYTES) break tabs;
       }
       seen.add(path);
       openTabs.push({ label: tab.label, path });
