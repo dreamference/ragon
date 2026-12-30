@@ -56,6 +56,7 @@ windows-sys = { version = "0.52", features = [
 ] }
 
 [dev-dependencies]
+ragon-telemetry-store = { path = "../telemetry-store" }
 ragon-signal = { path = "../signal" }
 tokio = { version = "1", features = ["test-util"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
