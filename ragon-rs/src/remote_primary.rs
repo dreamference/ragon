@@ -470,33 +470,19 @@ fn tunnel(dirs: &RemoteDirs, name: &str) -> Result<(), String> {
     keep_tunnel(&start, &ssh, &mut |time| {
         std::thread::sleep(time);
         true
-    })
+    });
+    Ok(())
 }
 
 /// [`tunnel`] with the ssh client and the pauses given; `pause` returns false once it is to stop.
-fn keep_tunnel(
-    start: &ragon_remote_node::tunnel::TunnelStart,
-    ssh: &Path,
-    pause: &mut dyn FnMut(Duration) -> bool,
-) -> Result<(), String> {
-    use ragon_remote_node::tunnel::TunnelStart;
-    match start {
-        TunnelStart::Hold(reason) => {
-            println!("{reason}");
-            while pause(Duration::from_secs(3600)) {}
-        }
-        TunnelStart::Dial(args) => {
-            let status = std::process::Command::new(ssh)
-                .args(args)
-                .stdin(std::process::Stdio::null())
-                .status()
-                .map_err(|err| format!("Could not start the reverse tunnel: {err}"))?;
-            if !status.success() {
-                return Err(format!("The reverse tunnel exited ({status})."));
-            }
-        }
-    }
-    Ok(())
+/// An ssh that exits is dialled again in this process, so an outage of the box or the network never
+/// counts against the supervisor's restart budget.
+fn keep_tunnel(start: &ragon_remote_node::tunnel::TunnelStart, ssh: &Path, pause: &mut dyn FnMut(Duration) -> bool) {
+    let mut launch = |ssh: &Path, args: &[String]| {
+        let status = std::process::Command::new(ssh).args(args).stdin(std::process::Stdio::null()).status().ok()?;
+        Some(status.code().unwrap_or(-1))
+    };
+    ragon_remote_node::tunnel_run::run(start, ssh, &mut launch, pause, &mut |line| println!("{line}"));
 }
 
 fn code_announcement(code: &str, pin: &str) -> [String; 3] {
@@ -899,18 +885,16 @@ mod tests {
     /// Tracker #6171: the supervisor holds a sidecar for good after five exits in ten minutes.
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6171"]
     fn the_tunnel_command_dials_again_after_each_ssh_exit_until_stopped() {
         use ragon_remote_node::tunnel::TunnelStart;
         let home = tempfile::tempdir().unwrap();
         let dials = home.path().join("dials");
         let start = TunnelStart::Dial(vec!["-c".into(), "echo dial >> \"$0\"; exit 255".into(), dials.display().to_string()]);
         let mut pauses = Vec::new();
-        let outcome = keep_tunnel(&start, Path::new("/bin/sh"), &mut |time| {
+        keep_tunnel(&start, Path::new("/bin/sh"), &mut |time| {
             pauses.push(time);
             pauses.len() < 7
         });
-        assert_eq!(outcome, Ok(()));
         assert_eq!(std::fs::read_to_string(&dials).unwrap().lines().count(), 7);
         assert_eq!(pauses, [Duration::from_secs(10); 7]);
     }
