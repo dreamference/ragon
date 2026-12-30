@@ -273,7 +273,6 @@ fn the_way_back_needs_its_own_yes_and_keeps_what_it_could_not_restore() {
 }
 
 #[test]
-#[ignore = "bug #6293: an unreadable Mac restore record hides the sudo instruction"]
 fn restore_without_rights_says_sudo() {
     let mut node = MacNode {
         run: |_: &str, _: &[String]| panic!("no command is needed to diagnose the unreadable record"),

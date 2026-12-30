@@ -69,6 +69,10 @@ pub trait Node {
     }
     /// Why this run may not change anything; `None` when it may.
     fn no_rights(&mut self) -> Option<String>;
+    /// Why an unreadable restore record requires elevation, when the platform can tell.
+    fn restore_needs_elevation(&self) -> Option<String> {
+        None
+    }
     /// The graphics memory and the page file, where Ragon sets them.
     fn memory(&mut self) -> Option<&mut dyn Computer> {
         None
@@ -398,7 +402,13 @@ pub fn restore(form: &Form, node: &mut dyn Node, console: &mut dyn Console) -> i
     };
     let rows = match way_back(node) {
         Ok(rows) => rows,
-        Err(why) => return unread(console, &why),
+        Err(why) => {
+            if let Some(reason) = node.restore_needs_elevation() {
+                console.say(&format!("Nothing was put back: {reason}."));
+                return REFUSED;
+            }
+            return unread(console, &why);
+        }
     };
     let memory = match node.memory().map_or(Ok(None), memory_setup::look_back) {
         Ok(memory) => memory,

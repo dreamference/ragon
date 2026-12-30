@@ -99,6 +99,10 @@ impl<R: FnMut(&str, &[String]) -> Result<String, String>> Node for MacNode<R> {
         self.no_rights.clone().or_else(|| self.folder.as_ref().err().cloned())
     }
 
+    fn restore_needs_elevation(&self) -> Option<String> {
+        self.no_rights.as_ref().map(|_| format!("this needs administrator rights: run {} with --restore", self.command))
+    }
+
     fn command(&self) -> String {
         self.command.clone()
     }
