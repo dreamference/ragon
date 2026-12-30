@@ -1,23 +1,23 @@
 # The Ragon service: one service, one port, one design on Linux, Windows and Mac
 
-**Status:** specification only, nothing of it is built. **Decided by the owner** on 2026-12-29 in three rounds, 48 answers (§0.2). **Built** in steps over 0.9.13 and 0.9.14 (§16); it gates 1.0. **Tracker:** ragon-tracker #5426, specification #5434, steps #5437, #5439, #5441, #5442, #5444, #5445, #5446, #5448, #5449, #5450, #5451, #5452, #5478 and #5117, gate #5432 (§16).
+**Status:** specification only, nothing of it is built. **Decided by the owner** on 2026-12-29 in three rounds, 48 answers (§0.2), and six rulings of 23:52Z the same day: [FRONTDOOR](./DREAMFERENCE_FRONTDOOR.md) stands wherever the two differed. FrontDoor is the design of the site; this document says how each machine runs it (§18). **Built** in steps by the dates of FrontDoor's stages, 0.9.13 and 0.9.14 (§16); it gates 1.0. **Tracker:** ragon-tracker #5426, specification #5434, steps #5437, #5439, #5441, #5442, #5444, #5445, #5446, #5448, #5449, #5450, #5451, #5452, #5478 and #5117, gate #5432 (§16).
 
 ## 0. How to read this
 
 ### 0.1 The design in ten lines
 
-1. A node runs one Ragon service. It starts when the machine starts, before anybody signs in.
+1. The primary of a cluster and each of its nodes run one Ragon service. It starts when the machine starts, before anybody signs in.
 2. It runs under its own hidden account, which nobody can sign in with and which cannot read a user's files.
-3. It is a supervisor. It starts, watches, limits and stops the parts: the model server, the door, search, speech, the bridges, the forge, remote access, the web pages.
-4. One port is open to the network: 443, the door. Every part is behind it, on the machine only.
-5. The door checks who is asking. The parts trust the door and nobody else.
-6. Nodes talk to each other through the same door, with keys exchanged once at pairing. SSH is not needed.
-7. Work on a user's files never runs in the service. It runs as that user, limited and sandboxed.
+3. It is a supervisor. It starts, watches, limits and stops the parts: everywhere the model server and what serves it; on the primary also the door, accounts, search, speech, the bridges, the forge, remote access and the web pages.
+4. One port is open to the network. On the primary it is the door, 443, for everybody. On a node it accepts only the primary. Every part is behind it, on the machine only.
+5. The door checks who is asking. The parts trust the door and nobody else. A node knows no user.
+6. The primary and its nodes talk over these ports, with certificates that the primary's authority issues at pairing. SSH is not needed.
+7. An agent's work, Night Shift and everything else on a user's files never run in the service and never on a node. They run on the primary as that user, limited and sandboxed, or on the user's own computer.
 8. The parts share one memory budget, one log folder, one status and one list of allowed destinations.
 9. `ragon-admin` controls it, `ragon update` updates it and goes back when it does not answer, uninstall leaves the machine as it was.
-10. A client, a machine that only uses a node, installs nothing that runs in the background.
+10. A client, a machine that only uses a cluster, installs nothing that runs in the background.
 
-**Words.** *Service*: the one system service of a node. *Supervisor*: its main process. *Part*: a program the supervisor is responsible for. *Door*: the part that listens on the network. *Service account*: the hidden account. *Peer*: another node that is paired with this one. *Primary* and *node* are those of [FRONTDOOR §1.1](./DREAMFERENCE_FRONTDOOR.md); a single machine is a primary with no nodes, and "node" without more means either. *Helper definition*: an entry in the system's own manager that starts nothing by itself (§2.1). *Door port*: 443, or the one port that an administrator named instead (S5.3); where a rule or a test says 443, it means the door port. *Start point*: the moment from which a start is timed, for every rule of this document: the start of the system's kernel, or, on a machine whose disk waits for a password, the unlock. *Outward*: opened by the service towards another machine. A connection that the service accepts is not outward.
+**Words.** *Primary*, *node* and *cluster* are those of [FRONTDOOR §1.1](./DREAMFERENCE_FRONTDOOR.md): a node computes the model for one primary, holds no user data and serves no client; a single machine is a primary with no nodes. *Machine* means either, a primary or a node. Names that exist (`ragon-node`, `node.json`, node id) are used on both, and "a Mac node" or "a Windows node" in the name of a document or of today's product says nothing about the place in a cluster. *Service*: the one system service of a machine. *Supervisor*: its main process. *Part*: a program the supervisor is responsible for. *Door*: the primary's listener on the network and the part behind it; a cluster has one. *Node port*: a node's one listener on the network, which accepts only the primary; the same program serves it. *Door port*: the number of a machine's one port, 443, or the one that an administrator named instead (S5.3); where a rule or a test says 443, it means the door port. In §13 and §16, which speak of both kinds of machine, "the door" and "the front port" mean that one listener of the machine in question. *Service account*: the hidden account. *Peer*: the other end of a pairing, so for a node its primary, and for the primary each of its nodes. *Helper definition*: an entry in the system's own manager that starts nothing by itself (§2.1). *Start point*: the moment from which a start is timed, for every rule of this document: the start of the system's kernel, or, on a machine whose disk waits for a password, the unlock. *Outward*: opened by the service towards another machine. A connection that the service accepts is not outward.
 
 **Rules** are numbered `S<section>.<number>`. MUST is a rule and names one test. A test is written `path::name`; **none of the named tests exists yet**, and the other model family writes them first (A20). SHOULD is a recommendation.
 
@@ -25,69 +25,76 @@
 
 ### 0.2 The owner's answers and where they are
 
-The answers are fixed. The text is the owner's record, word for word.
+The text is the owner's record, word for word. The last column names the ruling of 2026-12-29T23:52Z that replaced an answer or a part of it; then the ruling is in force and not the text. The rulings, each "FrontDoor stands":
 
-| Answer | Text | Section |
-|---|---|---|
-| A1 | Mac advisor: the STAGE itself is the system service; no relay at all. | 13 |
-| A2 | Account: a dedicated hidden service account (no login), created by setup, said plainly, one admin password. | 3, 8.1 |
-| A3 | Starts at boot, before anyone logs in. | 2.2, 11 |
-| A4 | Weights, records, logs in a system folder owned by the service, readable by the user; weights already in a home are moved once, not downloaded again. | 4, 12 |
-| A5 | Release: three-Mac advisor as a service in 0.9.12 if proven before the release is ready, else 0.9.13. The ROOT RELAY NEVER LANDS. | 13, 16 |
-| A6 | Tomorrow's 08:00Z run with the root relay on our own Macs: yes, as evidence for the model chain; relay removed after. | 13 |
-| A7 | The ordinary Mac node becomes a system service too, in 0.9.13, after the advisor proves the pattern. | 2.2, 16 |
-| A8 | Service account rights: read weights, write own logs and records, GPU, its ports; nothing of the user's (files, keychain, repositories). | 3 |
-| A9 | Keys: as now, exchanged at setup, kept in the service's folder, readable by the service only. | 4.2, 5.5 |
-| A10 | Status between the Macs over the stage link itself; no remote login after setup. | 13 |
-| A11 | Setup: one command on each Mac (last stage first), services pair by a short code on screen; no remote login needed. | 5.5, 13 |
-| A12 | Link: fastest measured (cable, Thunderbolt, Wi-Fi), fixed at setup, re-measured at each start, status says a fall-back. | 13 |
-| A13 | ONE DESIGN on Linux, Windows and Mac: one Ragon service per machine under its own service account, started at boot; spec first, built in 0.9.13. | 2, 16 |
-| A14 | Linux: a systemd SYSTEM unit runs the same container under a 'ragon' service user; host-safety checks stay. | 2.4, 10, 11 |
-| A15 | Clients talk to it on the same local port and API as now. | 5.1 |
-| A16 | Control: any admin of the machine through ragon-admin (admin password when the service changes). | 8.2 |
-| A17 | Updates: ragon update as now, restarts the service, rolls back if it does not answer; no silent updates. | 8.3 |
-| A18 | Uninstall removes service, account and folders; weights on request; a check proves the machine is as before. | 8.5 |
-| A19 | Existing nodes move over automatically at update, one admin password, old way restorable for one version. | 8.4 |
-| A20 | Build: spec this week by engine and node leads, other-family review; tests first by the other family; Mac advisor first; strongest models; security look at the account's rights stays in the 3.0 programme unless a plain serious fault shows. | 16 |
-| B1 | The line: serves the machine or the network = SERVICE (model server, gate, sidecars, forge, remote access, bridges, jobs listener); works on a user's files = the USER'S program (agent, Night Shift work, code and file indexes, desktop app). | 1 |
-| B2 | ONE supervisor service per machine that starts, watches and restarts the parts as its children; one status. | 2 |
-| B3 | Sidecars (web search, image search, speech-to-text): children of the service, loopback only. | 7.1 |
-| B4 | ONE FRONT PORT per node to the network; everything else on loopback behind it (the gate is the door: TLS, accounts, paths). | 5.1 |
-| B5 | NODE TO NODE over the front port with paired keys; SSH no longer needed. REPLACES "a second node is managed over SSH through one forced command, never an open port". | 5.5, 5.6, 14 |
-| B6 | Discovery: the service announces itself, clients browse as now; found again by node id, never a stored address. | 5.4 |
-| B7 | Messenger bridges: children of the service, each off until its command turns it on; Signal's separate account folded in. | 7.2 |
-| B8 | Remote access: the overlay client is a child of the service; outside traffic enters by the same front port; relay box unchanged. | 7.4 |
-| B9 | Node jobs: the service accepts them; each runs as the PAIRED USER, capped and sandboxed, never as the service account. | 6 |
-| B10 | Web UI and admin pages: part of the service on a node, behind the front port; on a client the user's program. | 1.2, 7.5 |
-| B11 | Forge: child of the service, behind the front port. | 7.3 |
-| B12 | Accounts and sign-in: in the service, checked at the front port for everything; parts behind trust the door. | 5.3 |
-| B13 | Night Shift: the service's clock starts it; the work runs as the user who queued it. | 6.4 |
-| B14 | Air gap and egress audit: the audit covers the service and every child, one allowlist; with the air gap on the service opens nothing outward; on all three systems. | 9 |
-| B15 | Logs: one folder owned by the service, one command, size-capped; nothing leaves the machine. | 4.3 |
-| B16 | Host safety: the supervisor holds one memory budget for every child on every system. | 11 |
-| B17 | Clients install NOTHING that runs in the background; only a node has the service. | 1.3 |
-| B18 | Children: containers where they are containers today (Linux model server, sidecars), plain programs otherwise. | 2.4, 10 |
-| B19 | When: spec in 0.9.13; build in steps over 0.9.13 and 0.9.14 (supervisor and front port, model server, sidecars, node-to-node without SSH, bridges, forge, remote access); done before 1.0. Nothing in 0.9.12 except the Mac advisor if proven. | 16 |
-| B20 | 1.0 GATE: "one service, one port, one design on every platform" gates 1.0 (adds to the gate; may move its date). | 16 |
-| C1 | Front port for clients: HTTPS with HTTP/2, the same API paths as today, streaming as server-sent events; HTTP/1.1 still accepted. | 5.2 |
-| C2 | Node-to-node control: HTTP/2 with JSON bodies and a written schema. | 5.6 |
-| C3 | Engine data path (advisor stages, anything split across machines): our own framed binary over TLS/TCP: a small FlatBuffers header, then raw tensor bytes, zero-copy; several streams on fast links. | 13 |
-| C4 | Identity between nodes: mutual TLS with the keys exchanged at pairing; one mechanism for control and engine link. | 5.5, 13 |
-| C5 | Inside a machine: loopback HTTP as today, on ports only the service account can use. | 5.7 |
-| C6 | Model sync: content-addressed chunks over the front port, resumable, verified by hash; replaces rsync over SSH. | 5.8, 12 |
-| C7 | Reliability rules chosen: every request has a deadline and can be cancelled; retries only for requests marked safe to repeat, with a request id. (NOT chosen in this round: one health path for every part; versioned messages across one release. The spec may still propose them; they are not owner rules.) | 5.9 |
-| C8 | Fast links: BUILD THE RDMA PATH FOR DGX SPARK PAIRS NOW (not "TCP first, measure"). | 13 |
+- **a.** Night Shift and all agent work run on the primary; only model calls go to nodes.
+- **b.** Before 1.0 no node holds a copy of the accounts or of the site's key. Moving the primary is a restore from the backup with a guided command.
+- **c.** The primary's certificate authority issues the certificates of the nodes. A key without an authority stays only where a client meets a site.
+- **d.** There is one door, on the primary. A node's service has one port, which accepts only its primary and serves no pages and no accounts.
+- **e.** The primary is a full node with the door besides.
+- **f.** A conversation goes home first. It moves only when its home is gone, or full past the queue wait, and then to any platform.
+
+| Answer | Text | Section | Ruling |
+|---|---|---|---|
+| A1 | Mac advisor: the STAGE itself is the system service; no relay at all. | 13 | – |
+| A2 | Account: a dedicated hidden service account (no login), created by setup, said plainly, one admin password. | 3, 8.1 | – |
+| A3 | Starts at boot, before anyone logs in. | 2.2, 11 | – |
+| A4 | Weights, records, logs in a system folder owned by the service, readable by the user; weights already in a home are moved once, not downloaded again. | 4, 12 | – |
+| A5 | Release: three-Mac advisor as a service in 0.9.12 if proven before the release is ready, else 0.9.13. The ROOT RELAY NEVER LANDS. | 13, 16 | – |
+| A6 | Tomorrow's 08:00Z run with the root relay on our own Macs: yes, as evidence for the model chain; relay removed after. | 13 | – |
+| A7 | The ordinary Mac node becomes a system service too, in 0.9.13, after the advisor proves the pattern. | 2.2, 16 | – |
+| A8 | Service account rights: read weights, write own logs and records, GPU, its ports; nothing of the user's (files, keychain, repositories). | 3 | – |
+| A9 | Keys: as now, exchanged at setup, kept in the service's folder, readable by the service only. | 4.2, 5.5 | c: a node's certificate comes from the primary's authority |
+| A10 | Status between the Macs over the stage link itself; no remote login after setup. | 13 | – |
+| A11 | Setup: one command on each Mac (last stage first), services pair by a short code on screen; no remote login needed. | 5.5, 13 | – |
+| A12 | Link: fastest measured (cable, Thunderbolt, Wi-Fi), fixed at setup, re-measured at each start, status says a fall-back. | 13 | – |
+| A13 | ONE DESIGN on Linux, Windows and Mac: one Ragon service per machine under its own service account, started at boot; spec first, built in 0.9.13. | 2, 16 | – |
+| A14 | Linux: a systemd SYSTEM unit runs the same container under a 'ragon' service user; host-safety checks stay. | 2.4, 10, 11 | – |
+| A15 | Clients talk to it on the same local port and API as now. | 5.1 | d: on the primary only; a node has no local port for programs |
+| A16 | Control: any admin of the machine through ragon-admin (admin password when the service changes). | 8.2 | – |
+| A17 | Updates: ragon update as now, restarts the service, rolls back if it does not answer; no silent updates. | 8.3 | – |
+| A18 | Uninstall removes service, account and folders; weights on request; a check proves the machine is as before. | 8.5 | – |
+| A19 | Existing nodes move over automatically at update, one admin password, old way restorable for one version. | 8.4 | – |
+| A20 | Build: spec this week by engine and node leads, other-family review; tests first by the other family; Mac advisor first; strongest models; security look at the account's rights stays in the 3.0 programme unless a plain serious fault shows. | 16 | – |
+| B1 | The line: serves the machine or the network = SERVICE (model server, gate, sidecars, forge, remote access, bridges, jobs listener); works on a user's files = the USER'S program (agent, Night Shift work, code and file indexes, desktop app). | 1 | – |
+| B2 | ONE supervisor service per machine that starts, watches and restarts the parts as its children; one status. | 2 | – |
+| B3 | Sidecars (web search, image search, speech-to-text): children of the service, loopback only. | 7.1 | d: on the primary only |
+| B4 | ONE FRONT PORT per node to the network; everything else on loopback behind it (the gate is the door: TLS, accounts, paths). | 5.1 | d: one door, on the primary; a node's port accepts only its primary |
+| B5 | NODE TO NODE over the front port with paired keys; SSH no longer needed. REPLACES "a second node is managed over SSH through one forced command, never an open port". | 5.5, 5.6, 14 | c, d: between the primary and its nodes, never between two nodes; certificates of the authority. "SSH no longer needed" stays |
+| B6 | Discovery: the service announces itself, clients browse as now; found again by node id, never a stored address. | 5.4 | – |
+| B7 | Messenger bridges: children of the service, each off until its command turns it on; Signal's separate account folded in. | 7.2 | – |
+| B8 | Remote access: the overlay client is a child of the service; outside traffic enters by the same front port; relay box unchanged. | 7.4 | d: the port is the primary's door |
+| B9 | Node jobs: the service accepts them; each runs as the PAIRED USER, capped and sandboxed, never as the service account. | 6 | a: persons' jobs on the primary only; a node takes an administrator's plain job from its primary |
+| B10 | Web UI and admin pages: part of the service on a node, behind the front port; on a client the user's program. | 1.2, 7.5 | d: on the primary, none on a node |
+| B11 | Forge: child of the service, behind the front port. | 7.3 | d: on the primary only |
+| B12 | Accounts and sign-in: in the service, checked at the front port for everything; parts behind trust the door. | 5.3 | b, d: on the primary only; a node has no accounts |
+| B13 | Night Shift: the service's clock starts it; the work runs as the user who queued it. | 6.4 | a: the primary's service |
+| B14 | Air gap and egress audit: the audit covers the service and every child, one allowlist; with the air gap on the service opens nothing outward; on all three systems. | 9 | – |
+| B15 | Logs: one folder owned by the service, one command, size-capped; nothing leaves the machine. | 4.3 | – |
+| B16 | Host safety: the supervisor holds one memory budget for every child on every system. | 11 | – |
+| B17 | Clients install NOTHING that runs in the background; only a node has the service. | 1.3 | none; "a node" reads as a primary or a node |
+| B18 | Children: containers where they are containers today (Linux model server, sidecars), plain programs otherwise. | 2.4, 10 | – |
+| B19 | When: spec in 0.9.13; build in steps over 0.9.13 and 0.9.14 (supervisor and front port, model server, sidecars, node-to-node without SSH, bridges, forge, remote access); done before 1.0. Nothing in 0.9.12 except the Mac advisor if proven. | 16 | none; the dates are those of FrontDoor's stages (§16.5) |
+| B20 | 1.0 GATE: "one service, one port, one design on every platform" gates 1.0 (adds to the gate; may move its date). | 16 | – |
+| C1 | Front port for clients: HTTPS with HTTP/2, the same API paths as today, streaming as server-sent events; HTTP/1.1 still accepted. | 5.2 | d: the port is the primary's door |
+| C2 | Node-to-node control: HTTP/2 with JSON bodies and a written schema. | 5.6 | d: between the primary and its nodes |
+| C3 | Engine data path (advisor stages, anything split across machines): our own framed binary over TLS/TCP: a small FlatBuffers header, then raw tensor bytes, zero-copy; several streams on fast links. | 13 | – |
+| C4 | Identity between nodes: mutual TLS with the keys exchanged at pairing; one mechanism for control and engine link. | 5.5, 13 | c: the certificates are signed by the primary's authority; for the engine link see Q15 |
+| C5 | Inside a machine: loopback HTTP as today, on ports only the service account can use. | 5.7 | – |
+| C6 | Model sync: content-addressed chunks over the front port, resumable, verified by hash; replaces rsync over SSH. | 5.8, 12 | d: a node gets its models from its primary |
+| C7 | Reliability rules chosen: every request has a deadline and can be cancelled; retries only for requests marked safe to repeat, with a request id. (NOT chosen in this round: one health path for every part; versioned messages across one release. The spec may still propose them; they are not owner rules.) | 5.9 | – |
+| C8 | Fast links: BUILD THE RDMA PATH FOR DGX SPARK PAIRS NOW (not "TCP first, measure"). | 13 | – |
 
 ### 0.3 Where two decisions meet
 
-No answer is changed. Where a later round and an earlier decision differ, the later one decides, and this table says so.
+This table is about answers and decisions that meet outside the six rulings. Where a later round and an earlier decision differ, the later one decides, and this table says so. What the six rulings changed is in §0.2, and every point of contact with FrontDoor is in §18.
 
 | What meets | What holds |
 |---|---|
 | A1, the stage itself is the service; B2, one supervisor starts every part | B2 is the later one. Until the supervisor's step N1 the stage has a system job of its own, as A1 says it; from N1 on it is the supervisor's child (§13.1). No relay in either form. Asked as Q10 |
-| FRONTDOOR R50, an earlier round: with the air gap on, traffic inside the cluster stays allowed; B14: the service opens nothing outward | B14. The service opens no connection to a peer either; it still answers one that comes in (§9.1). Asked as Q11 |
-| AUTH §10, an earlier round: a request without a sign-in is served until 1.0; A15, the local port stays as it is; B12, everything is checked at the front port | From the network B12 holds from step N2 on. The local face keeps the old behaviour until 1.0, for the paths that hold nothing of a person (S5.30). Asked as Q9 |
-| FRONTDOOR R36 and the rule on SSH in AGENTS.md; B5, node to node without SSH | B5. The old way lives on only inside a cluster that is being updated (A19, §8.4) |
+| FRONTDOOR R50, an earlier round: with the air gap on, traffic inside the cluster stays allowed; B14: the service opens nothing outward | B14. The service opens no connection to a peer either; it still answers one that comes in (§9.1). The six rulings do not name this point. Asked as Q11 |
+| AUTH §10, an earlier round: a request without a sign-in is served until 1.0; A15, the local port stays as it is; B12, everything is checked at the front port | From the network B12 holds from step N2 on. The local face of the primary keeps the old behaviour until 1.0, for the paths that hold nothing of a person (S5.30). Asked as Q9 |
+| FRONTDOOR R36 and the rule on SSH in AGENTS.md; B5, no SSH between machines | B5, between the primary and its nodes. The old way lives on only inside a cluster that is being updated (A19, §8.4) |
 | A4, moved once and not downloaded again; a file that turns out damaged | A4. The move downloads nothing. It ends before the change, and a person decides on a download (S12.12) |
 | C3, raw tensors over TLS; C8, RDMA for a pair of DGX Sparks | C8, for the tensor bytes on a direct cable between two DGX Sparks. The header, every other byte and every other pair stay with C3 |
 | C4, mutual TLS as the identity; C8 | The identity stays with C4: the ends agree on RDMA over that connection. The bytes on the cable are not protected by it. Asked as Q2 |
@@ -100,37 +107,38 @@ No answer is changed. Where a later round and an earlier decision differ, the la
 
 What serves the machine or the network belongs to the service. What works on a user's files belongs to that user (B1). When one thing does both, it is cut in two at that line.
 
-- **S1.1.** Every program Ragon installs on a node MUST be in the table of §1.2 on exactly one side. Test: `tests/test_ragon_service_line.py::test_every_installed_program_is_on_one_side`.
+- **S1.1.** Every program Ragon installs on a primary or a node MUST be in the table of §1.2 on exactly one side. Test: `tests/test_ragon_service_line.py::test_every_installed_program_is_on_one_side`.
 - **S1.2.** No process of the service account may open a file under a user's home, in a repository of a user, or in a user's keychain or credential store; it MUST be refused by the system and not only by our code. Test: `tests/test_ragon_service_line.py::test_the_service_account_is_refused_in_a_home`.
 - **S1.5.** The proof of S1.2 MUST be taken separately as the supervisor and as each part, and by every way to a home: its path, a link to it, a home outside the usual folder, and a second mount. Test: `tests/test_ragon_service_line.py::test_every_identity_is_refused_by_every_way`.
 
 ### 1.2 Who owns what
 
-| Thing | Side | Why, and what is cut |
-|---|---|---|
-| Supervisor | service | §2 |
-| Door (today: the model gate, the cluster's door, the paths of the web server) | service | §5 |
-| Model server | service | §10 |
-| Accounts and sign-in | service | B12 |
-| Web search, image search, speech-to-text | service | B3 |
-| Bridges: Signal, Matrix with its homeserver, Telegram, Discord and the others of `ragon chat` | service | B7. A bridge passes a message on; the answer is written by an agent run of the user |
-| Forge | service | B11 |
-| Overlay client, its control plane, the tunnel to the relay box | service | B8 |
-| Jobs listener, Night Shift's clock | service | B9, B13. The jobs and the night's work are the user's |
-| Web pages and Admin pages of a node | service | B10. The pages are the service's; the agent, the files and the threads behind them are the user's (S1.3) |
-| Node monitor | service | It watches the parts; it becomes part of the supervisor |
-| `ragon` in a terminal, the desktop app, the IDE extension | user | They work on the user's files |
-| The agent behind a web page, a phone message or an automation | user | S1.3 |
-| Night Shift's work, automations, benchmark runs | user | B13 |
-| Code index, local file index | user | They read the user's files. Their memory is counted (§11) |
-| Mail, Drive and Calendar service (`google_service.py`) | user | It holds the key to one person's mail. A8 keeps that out of the service account |
-| `ragon sync` agent | user | It reads the user's threads. The hub's address is a path of the door |
+| Thing | Side | Runs on | Why, and what is cut |
+|---|---|---|---|
+| Supervisor | service | both | §2 |
+| Door (today: the model gate, the cluster's door, the paths of the web server) | service | the primary; on a node only the node port | §5 |
+| Model server | service | both | §10 |
+| Accounts and sign-in | service | the primary | B12 |
+| Web search, image search, speech-to-text | service | the primary | B3 |
+| Bridges: Signal, Matrix with its homeserver, Telegram, Discord and the others of `ragon chat` | service | the primary | B7. A bridge passes a message on; the answer is written by an agent run of the user |
+| Forge | service | the primary | B11 |
+| Overlay client, its control plane, the tunnel to the relay box | service | the primary | B8 |
+| Jobs listener, Night Shift's clock | service | the listener on both, on a node for an administrator's plain jobs only; the clock on the primary | B9, B13. The jobs and the night's work are the user's |
+| Web pages and Admin pages | service | the primary | B10. The pages are the service's; the agent, the files and the threads behind them are the user's (S1.3) |
+| Node monitor | service | both | It watches the parts; it becomes part of the supervisor |
+| `ragon` in a terminal, the desktop app, the IDE extension | user | the user's computer, or the primary | They work on the user's files |
+| The agent behind a web page, a phone message or an automation | user | the primary | S1.3 |
+| Night Shift's work, automations, benchmark runs | user | the primary | B13 |
+| Code index, local file index | user | the primary, the user's computer | They read the user's files. Their memory is counted (§11) |
+| Mail, Drive and Calendar service (`google_service.py`) | user | the primary | It holds the key to one person's mail. A8 keeps that out of the service account |
+| `ragon sync` agent | user | the primary, the user's computer | It reads the user's threads. The hub's address is a path of the door |
 
-- **S1.3.** The web part MUST NOT hold an agent, a thread or a user's file. It asks the job door of §6 for the signed-in user's own agent server, and passes its stream on. Test: `tests/test_ragon_service_line.py::test_the_web_part_starts_the_agent_as_the_user`.
+- **S1.3.** The web part MUST NOT hold an agent, a thread or a user's file. It asks the primary's job door of §6 for the signed-in user's own agent server, and passes its stream on. Test: `tests/test_ragon_service_line.py::test_the_web_part_starts_the_agent_as_the_user`.
+- **S1.6.** What the table gives to the primary alone MUST NOT run on a node, whatever was installed there before. Test: `tests/test_ragon_service_line.py::test_a_node_runs_nothing_of_the_primary`.
 
 ### 1.3 A client
 
-- **S1.4.** An install that is not a node MUST create no service, no scheduled task, no start-up entry and no listening port. `ragon web` and the desktop app run on a client while the user runs them. Test: `tests/test_ragon_service_line.py::test_a_client_install_leaves_nothing_in_the_background`.
+- **S1.4.** A client install MUST create no service, no scheduled task, no start-up entry and no listening port. `ragon web` and the desktop app run on a client while the user runs them. Test: `tests/test_ragon_service_line.py::test_a_client_install_leaves_nothing_in_the_background`.
 
 Today `ragon web start` writes a per-user unit or a launchd agent, also on a client. That start is dropped on clients; `ragon web serve` in a terminal and the desktop app stay (§14, row 22).
 
@@ -140,7 +148,7 @@ Today `ragon web start` writes a per-user unit or a launchd agent, also on a cli
 
 The supervisor is the existing crate `ragon-rs/supervisor`, which already runs the Mac node and the Windows node. Its `fleet.rs` has what a set of parts needs: restart with a growing pause, a stop after a crash loop, the check for a taken port, a memory share for each part, the order in which parts are stopped when memory is short, and one status line for each. It is extended to Linux. There is no second supervisor and no Python in this process.
 
-**What is counted.** On a node there are four kinds of thing, and the gate (S16.1) knows no fifth:
+**What is counted.** On a primary and on a node there are four kinds of thing, and the gate (S16.1) knows no fifth:
 
 | Kind | What it is | Number |
 |---|---|---|
@@ -151,7 +159,7 @@ The supervisor is the existing crate `ragon-rs/supervisor`, which already runs t
 
 What belongs to the system or to others (Docker, Avahi, the graphics driver) is none of ours and is not counted. The stage's own job is the one exception, from step E2 to step N1 (§13.1).
 
-- **S2.1.** A node MUST have exactly one Ragon service, and every running Ragon process that is not a user's belongs to it. Test: `ragon-rs/supervisor/tests/service_one.rs::every_part_belongs_to_the_one_service`.
+- **S2.1.** A primary and a node MUST each have exactly one Ragon service, and every running Ragon process that is not a user's belongs to it. Test: `ragon-rs/supervisor/tests/service_one.rs::every_part_belongs_to_the_one_service`.
 - **S2.2.** The supervisor MUST start, watch, limit, restart and stop every part, itself or through that part's helper definition, and no part starts another part. Test: `ragon-rs/supervisor/tests/service_children.rs::only_the_supervisor_starts_a_part`.
 - **S2.3.** When the supervisor is stopped, every part MUST be gone within 60 seconds, 30 of them for running answers (S8.9); when it dies or is killed, within 30. Test: `ragon-rs/supervisor/tests/service_children.rs::a_killed_supervisor_leaves_no_part`.
 - **S2.4.** A part that fails MUST NOT stop another part, except one that names it as needed (§2.3). Test: `ragon-rs/supervisor/tests/service_children.rs::one_failed_part_leaves_the_others`.
@@ -160,7 +168,7 @@ What belongs to the system or to others (Docker, Avahi, the graphics driver) is 
 
 ### 2.2 How each system starts it
 
-The name is `ragon-node` everywhere. It exists on the Mac and on Windows today, so a node that has it keeps it.
+The name is `ragon-node` everywhere. It exists on the Mac and on Windows today, so a machine that has it keeps it; the name says nothing about its place in the cluster.
 
 | | Linux | Mac | Windows |
 |---|---|---|---|
@@ -174,11 +182,11 @@ The name is `ragon-node` everywhere. It exists on the Mac and on Windows today, 
 
 That the system starts the service is not yet an answer: how soon one has to come is S11.20.
 
-**Mac, local network.** Apple writes in TN3179: "macOS automatically allows local network access by: Any daemon started by `launchd`; Any program running as root; Command-line tools run from Terminal or over SSH, including any child processes they spawn", and "The exception for `launchd` daemons doesn't apply to `launchd` agents." [D20] So the service is a daemon and never an agent, and it needs no root and no question to the user. The measurement of this on our Macs, and what is still open in it, is in §13. If a release of macOS changes the rule, the node says so and stops there; Ragon never goes round the question.
+**Mac, local network.** Apple writes in TN3179: "macOS automatically allows local network access by: Any daemon started by `launchd`; Any program running as root; Command-line tools run from Terminal or over SSH, including any child processes they spawn", and "The exception for `launchd` daemons doesn't apply to `launchd` agents." [D20] So the service is a daemon and never an agent, and it needs no root and no question to the user. The measurement of this on our Macs, and what is still open in it, is in §13. If a release of macOS changes the rule, the machine says so and stops there; Ragon never goes round the question.
 
 **Mac, disk encryption.** With FileVault on, macOS starts no daemon until somebody has unlocked the disk ([MAC_NODE §4.2](./DREAMFERENCE_MAC_NODE.md)). "Before anyone logs in" (A3) then means after that one unlock. Setup says it in one sentence.
 
-- **S2.5.** After a restart of the machine with nobody signed in, the service MUST run and the door answer. It is timed from the start point (§0.1). Test: `tests/test_ragon_service_boot.py::test_the_door_answers_with_nobody_signed_in`.
+- **S2.5.** After a restart of the machine with nobody signed in, the service MUST run and the machine's one port answer: the door to everybody, the node port to the primary. It is timed from the start point (§0.1). Test: `tests/test_ragon_service_boot.py::test_the_door_answers_with_nobody_signed_in`.
 - **S2.6.** The service's program and definition MUST be owned by root or the administrators, so that the service account cannot change either. Test: `tests/test_ragon_service_account.py::test_the_service_cannot_change_its_own_program`.
 
 ### 2.3 The parts
@@ -188,6 +196,7 @@ A part is a row in one file, `parts.json`, inside the release. It is not a user'
 | Field | Meaning |
 |---|---|
 | `id`, `label` | the name in the status and in the log |
+| `where` | `primary`, `node` or `both`, as in §1.2 (S1.6) |
 | `needs` | parts that must be ready first |
 | `kind` | `program` or `container` (§2.4) |
 | `listens` | its loopback port or socket |
@@ -225,7 +234,7 @@ Docker's restart policy for these containers becomes `no`: the supervisor alone 
 
 ### 2.5 One status
 
-`ragon-admin status` shows it, `ragon-admin status --json` gives it to programs, and the Admin page shows the same. Every user of the machine may read it.
+`ragon-admin status` shows it, `ragon-admin status --json` gives it to programs, and the Admin page of the primary shows the same, with the states of its nodes. A node's own status has the lines of its few parts and names the primary; an unpaired node says how to pair (FRONTDOOR R4). Every user of the machine may read it. On a primary:
 
 ```text
 Ragon service     running since 08:14, version 0.9.13
@@ -264,7 +273,7 @@ Remote access     ready     connected
 | use the GPU | use the camera, the microphone or the screen |
 | listen on 443 and on its loopback ports | listen on any other port of the network |
 | start and stop its own container units | reach the container engine |
-| ask for a job as a paired user (§6) | become that user, or root |
+| ask for a job as an account that an administrator has bound (§6) | become that user, or root |
 | | read a home, a repository, a keychain; use `sudo` |
 
 - **S3.4.** The rights MUST be set by the system's own means, and a check at every start compares what is in force with this table. A right too many stops the start with one sentence. Test: `tests/test_ragon_service_account.py::test_a_right_too_many_stops_the_start`.
@@ -280,7 +289,7 @@ On a Windows machine that belongs to a domain, the service shows itself on the n
 
 **Port 443 without root.** Linux: systemd opens the port and hands it over, as `ragon-door.socket` does today. Mac: launchd opens it and hands it over through the `Sockets` key, which takes a port number [D8]. Windows has no ports that only an administrator may open **(guess, to be shown by the first run)**; the installer adds the firewall rule.
 
-**The root helper goes.** Today `ragon-node-root` runs root's steps through `sudo` for the node's user. The service cannot use `sudo`. The certificate authority's key moves into the service's `keys/` folder (A9). That is no loss: today any program of the node's account can already have the helper sign. The other verbs of the helper are steps of setup and are done by `ragon-admin` with the password.
+**The root helper goes.** Today `ragon-node-root` runs root's steps through `sudo` for the node's user. The service cannot use `sudo`. The certificate authority's key moves into the `keys/` folder of the primary's service (A9; FRONTDOOR R37 says otherwise, question Q17). That is no loss: today any program of the node's account can already have the helper sign. The other verbs of the helper are steps of setup and are done by `ragon-admin` with the password.
 
 **The security look** at the account's rights stays in the 3.0 programme, unless a plain serious fault shows (A20).
 
@@ -302,34 +311,35 @@ The program folders are those of [UPDATE_ROLLBACK §3](./DREAMFERENCE_RAGON_UPDA
 | `models/` | weights (§12) | read; the copying part also writes (§5.8) | read |
 | `models/incoming/` | a model that is being received | the copying part | no |
 | `models/private/` | adapters (S12.2) | read; the copying part also writes | no |
-| `node.json` | node id, name, role, port | read, write | read |
+| `node.json` | node id, name, port, the place in the cluster (primary, node or unpaired), the role of S13.10 | read, write | read |
 | `keys/` | §4.2 | read, write | no |
 | `parts/<id>/` | the records of one part | that part | no |
-| `accounts/` | accounts, sign-in, bindings | the accounts part | no |
+| `accounts/`, on the primary only | accounts, sign-in, bindings | the accounts part | no |
 | `jobs/` | §6 | write what it asked for | each user their own |
 | `logs/` | §4.3 | write | read |
 
-"Readable by the user" (A4) is read as: weights, node name and logs are readable; what holds other people's secrets or messages is not. The accounts, the forge and a bridge's messages are records of the service that belong to several people, so they are shown to each person through the door and not as files.
+"Readable by the user" (A4) is read as: weights, node name and logs are readable; what holds other people's secrets or messages is not. The accounts, the forge and a bridge's messages are records of the primary's service that belong to several people, so they are shown to each person through the door and not as files.
 
 - **S4.1.** Every folder MUST have the owner and the rights of these tables; a start with others repairs a folder of the service and refuses one that is a link or belongs to somebody else. Test: `tests/test_ragon_service_folders.py::test_each_folder_has_its_owner_and_rights`.
 - **S4.2.** A user of the machine MUST be able to read weights and logs without a password, and nothing in `keys/`, `accounts/`, `parts/` and `models/private/`. Test: `tests/test_ragon_service_folders.py::test_a_user_reads_weights_and_logs_only`.
+- **S4.9.** A node MUST hold no account, no sign-in, no key of the authority and no copy of the primary's records or of its backup. What a machine had of these when it became a node is in the archive of FRONTDOOR R5, which no part can open. Test: `tests/test_ragon_service_folders.py::test_a_node_holds_nothing_of_the_primary`.
 
 ### 4.2 Keys
 
 | Key | Made | Used for |
 |---|---|---|
-| node key and certificate | at setup | the door's TLS; mutual TLS to peers |
-| certificate authority (primary only) | at setup | signs the certificates of its nodes |
-| peers' certificates | at pairing | who may speak as a peer |
-| sign-in signing key | at setup | the accounts part |
+| the machine's key and certificate | the key at setup; the certificate by the primary's authority, for a node at pairing | the TLS of the machine's one port; mutual TLS between the primary and a node |
+| certificate authority (the primary only) | at setup | signs the certificates of its nodes |
+| the peer's certificate | at pairing | on a node: who is its primary; on the primary: which nodes are its own |
+| sign-in signing key (the primary only) | at setup | the accounts part |
 | each part's secret (§5.7) | at every start; handed over by an inherited handle, for a container by a file in `run/`, which is in memory on Linux | loopback |
 | a bridge's and the forge's own keys | by that part | in its own folder |
 
 - **S4.3.** Keys MUST be made on the machine and be readable by the service account only. Test: `tests/test_ragon_service_folders.py::test_keys_are_made_here_and_closed`.
 - **S4.8.** A key MUST NOT appear in a log, a status, a command line or an environment that another account can read. Test: `tests/test_ragon_service_folders.py::test_keys_are_never_printed`.
-- **S4.4.** A part MUST get only the key it needs. Only the door and the stage of §13 read the node key; only the pairing step reads the authority. Test: `ragon-rs/supervisor/tests/service_parts.rs::a_part_gets_only_its_own_key`.
+- **S4.4.** A part MUST get only the key it needs. Only the machine's listener and the stage of §13 read the machine's key; only the pairing step reads the authority. Test: `ragon-rs/supervisor/tests/service_parts.rs::a_part_gets_only_its_own_key`.
 
-A backup holds the keys sealed with the backup's passphrase, as the authority's key is today.
+The backup is the primary's alone (FRONTDOOR R38). It holds the keys sealed with the backup's passphrase, as the authority's key is today. No node gets a copy of it (S4.9, question Q16).
 
 ### 4.3 Logs
 
@@ -339,17 +349,19 @@ One folder, one file for each part, the line format of [LOGGING](./DREAMFERENCE_
 - **S4.6.** A full disk or a log that cannot be written MUST NOT stop a part. Test: `ragon-rs/supervisor/tests/service_logs.rs::a_full_disk_stops_no_part`.
 - **S4.7.** No log line MUST leave the machine by itself. A peer gets states and numbers (§5.6), never lines. Test: `ragon-rs/supervisor/tests/service_logs.rs::no_log_line_is_sent_anywhere`.
 
-## 5. The front port, sign-in, discovery, node to node
+## 5. The door, the node port, sign-in, discovery, the primary and its nodes
 
 ### 5.1 One port
 
-**The port is 443,** the door of FRONTDOOR R9, on a primary and on a node.
+**The door is on the primary,** at port 443 (FRONTDOOR R9). A cluster has no other: every person, client, page, API key, bridge and phone comes in there.
+
+**A node has one port too,** the node port. It accepts only the node's own primary (FRONTDOOR R35) and has no page, no sign-in and no path for a user. FrontDoor names no number for it; by default it is 443 as well (question Q13). An unpaired node accepts nobody. The one connection that is not the primary's is the engine link between advisor stages, which does not reach the service (S13.55, question Q15).
 
 | Today on the network | Then |
 |---|---|
-| 443, the door of a primary | the one port |
+| 443, the door of a primary | the one port of the primary |
 | 8000, the model port | loopback only |
-| 18200, a node's port for its primary | gone; the peer paths of 443 |
+| 18200, a node's port for its primary | gone; the node port |
 | 3100, the web pages | loopback; the pages are paths of 443 |
 | 8888, web search | loopback; a path of 443 |
 | 3200 and 2222, the forge and its SSH | loopback; HTTPS on 443 (§7.3) |
@@ -357,31 +369,34 @@ One folder, one file for each part, the line format of [LOGGING](./DREAMFERENCE_
 | 7611 to 7614 and 18930, the link between advisor machines | §13: enters by 443 from step E10 on |
 | 22, SSH | not Ragon's. Ragon no longer needs it and does not switch it off |
 
+Where the table says "a path of 443", it means the primary's door. On a node the web pages, search, the forge and the homeserver do not run (S1.6), so there these ports close with nothing in their place.
+
 Each old port closes with one step; §16.2 names it. Until then the port is an exception with an end, and no proof before that end may claim that it is gone.
 
 mDNS, the announcement of §5.4, is multicast on UDP 5353 and is the system's own on Linux and the Mac. On Windows the supervisor answers it, as today. The overlay client sends UDP outward (§7.4) and accepts nothing new from the local network.
 
-**On the machine itself** programs go on using `http://127.0.0.1:8000` with the same paths (A15). From the step that moves the engine behind the door (E6, E7) that is the door too: its local face, plain HTTP on loopback. The model server's own port is then a different one behind it.
+**On the primary itself** programs go on using `http://127.0.0.1:8000` with the same paths (A15). From the step that moves the engine behind the door (E6, E7) that is the door too: its local face, plain HTTP on loopback. The model server's own port is then a different one behind it. **A node has no local face:** it serves no client, its own `ragon` asks the primary as on any client (FRONTDOOR §1.3), and its model server answers only what comes through the node port or from the supervisor.
 
-- **S5.1.** A scan of a node from another machine MUST find one open TCP port of Ragon, the door port as `node.json` names it, and beside it only a port that §16.2 still allows at that step. Test: `tests/test_ragon_service_door.py::test_one_port_is_open_to_the_network`.
-- **S5.2.** Every path that works on `127.0.0.1:8000` today MUST work there after the move, with the same answers. Test: `tests/test_ragon_service_door.py::test_the_local_port_answers_as_before`.
+- **S5.1.** A scan of a primary or a node from another machine MUST find one open TCP port of Ragon, the door port as `node.json` names it, and beside it only a port that §16.2 still allows at that step. Test: `tests/test_ragon_service_door.py::test_one_port_is_open_to_the_network`.
+- **S5.2.** Every path that works on `127.0.0.1:8000` today MUST work there on a primary after the move, with the same answers. Test: `tests/test_ragon_service_door.py::test_the_local_port_answers_as_before`.
 - **S5.3.** If another program has port 443, setup MUST stop and name the program. The door never takes another port by itself; an administrator may name one with an option, and the announcement carries it. Test: `tests/test_ragon_service_door.py::test_a_taken_port_is_named`.
+- **S5.33.** On a node no program but the service MUST be able to get an answer of the model from the machine itself. Test: `tests/test_ragon_service_loopback.py::test_a_node_has_no_local_face`.
 
 ### 5.2 What the door speaks
 
-HTTPS with HTTP/2; HTTP/1.1 is accepted (C1). TLS 1.3, and 1.2 for programs of others. Answers stream as server-sent events. The certificate comes from the primary's authority and a client keeps it from the first contact, as today ([AUTH §6](./DREAMFERENCE_AUTH.md)).
+This is the primary's door; what the node port knows is in §5.6. HTTPS with HTTP/2; HTTP/1.1 is accepted (C1). TLS 1.3, and 1.2 for programs of others. Answers stream as server-sent events. The certificate comes from the primary's authority and a client keeps it from the first contact, as today ([AUTH §6](./DREAMFERENCE_AUTH.md)).
 
 | Path | Goes to | Who |
 |---|---|---|
-| `/v1/*` | model server, by the placement of FRONTDOOR §2.4 | a signed-in user, an API key |
-| `/oauth/*`, `/ragon/v1/*` | accounts, node facts | as today |
+| `/v1/*` | the model server of the primary or of a node, by the placement of FRONTDOOR §2.4 (§5.10) | a signed-in user, an API key |
+| `/oauth/*`, `/ragon/v1/*` | accounts, the primary's facts | as today |
 | `/`, `/api/*`, `/ws` | web pages | a signed-in user |
 | `/admin/*` | Admin pages and their API | an admin |
 | `/forge/*` | forge | a signed-in user; git with a key |
 | `/search`, `/images`, `/transcribe` (new: today each has its own port) | sidecars | a signed-in user |
 | `/_matrix/*` | homeserver | its own sign-in, as Matrix clients need it |
 | `/hooks/*` | bridges that are called from outside | the bridge's own signature check |
-| `/ragon/node/v1/*` | peers (§5.6) | a paired node's certificate; for `pair/*` S5.24 |
+| `/ragon/node/v1/*` | what a node may ask of its primary (§5.6) | a node of this cluster, by its certificate; for `pair/*` S5.24 |
 | `/healthz` | the door itself | everybody (S5.24) |
 
 - **S5.4.** The door MUST offer HTTP/2 and HTTP/1.1 with the same answers, and pass each piece of a stream on at once. Test: `tests/test_ragon_service_door.py::test_both_versions_stream_the_same_answer`.
@@ -390,9 +405,9 @@ HTTPS with HTTP/2; HTTP/1.1 is accepted (C1). TLS 1.3, and 1.2 for programs of o
 
 ### 5.3 Sign-in at the door
 
-Accounts are a part of the service. The door asks it, for every path (B12). The rules of [AUTH](./DREAMFERENCE_AUTH.md) and [ENTERPRISE_AUTH](./DREAMFERENCE_ENTERPRISE_AUTH.md) stay: who may sign in, roles and keys. That a request without a sign-in is served and counted until 1.0 (AUTH §10) stays for the local face on 8000 only (S5.30); from the network the door asks everybody.
+Accounts are a part of the primary's service and of no other (FRONTDOOR R17, R18). The door asks it, for every path (B12). The rules of [AUTH](./DREAMFERENCE_AUTH.md) and [ENTERPRISE_AUTH](./DREAMFERENCE_ENTERPRISE_AUTH.md) stay: who may sign in, roles and keys. That a request without a sign-in is served and counted until 1.0 (AUTH §10) stays for the local face on 8000 only (S5.30); from the network the door asks everybody.
 
-- **S5.24.** A request from the network without a sign-in, a key or a peer's certificate MUST be refused, except on the paths of this list. Test: `tests/test_ragon_service_door.py::test_nobody_enters_from_the_network_without_a_sign_in`.
+- **S5.24.** A request from the network without a sign-in, a key or a node's certificate MUST be refused, except on the paths of this list. Test: `tests/test_ragon_service_door.py::test_nobody_enters_from_the_network_without_a_sign_in`.
 
   | Path without a sign-in | Why | What stands in for it |
   |---|---|---|
@@ -403,22 +418,22 @@ Accounts are a part of the service. The door asks it, for every path (B12). The 
   | `/hooks/*`, only for a bridge that is on | a messenger's server cannot either | the messenger's signature, checked by the bridge |
 
   The door still limits what these cost (S5.6) and passes each of the last two to its one bridge and nowhere else.
-- **S5.7.** The door MUST remove every identity header that comes from outside and set its own: the user, the role, or the peer. Test: `tests/test_ragon_service_door.py::test_an_identity_header_from_outside_is_removed`.
+- **S5.7.** The door MUST remove every identity header that comes from outside and set its own: the user, the role, or the node. Test: `tests/test_ragon_service_door.py::test_an_identity_header_from_outside_is_removed`.
 - **S5.8.** A part MUST refuse a request that does not come from the door or the supervisor (§5.7). Test: `tests/test_ragon_service_door.py::test_a_part_refuses_everybody_but_the_door`.
 - **S5.9.** When accounts do not answer, the door MUST refuse with 503 and one sentence. It never lets a request through unchecked. Test: `tests/test_ragon_service_door.py::test_no_accounts_means_no_entry`.
 
-A primary sends nothing about a user to a node (FRONTDOOR R17). A node knows its primary and no user.
+A primary sends nothing about a user to a node (FRONTDOOR R17). A node knows its primary and no user, so there is no sign-in at a node.
 
 ### 5.4 Discovery
 
-The service announces `_ragon-node._tcp` with the same keys as today: through Avahi on Linux, through the system's own responder on the Mac, by itself on Windows. On Linux it asks Avahi over D-Bus, as the cluster's name does today; the file in `/etc/avahi/services` goes, because it belongs to root. Clients browse as now.
+The service announces `_ragon-node._tcp` with the same keys as today: through Avahi on Linux, through the system's own responder on the Mac, by itself on Windows. On Linux it asks Avahi over D-Bus, as the cluster's name does today; the file in `/etc/avahi/services` goes, because it belongs to root. Clients browse as now and see primaries only.
 
-- **S5.10.** A node MUST be found by its node id, and no program may keep an address as the way to it. A remembered address may be tried first, and counts only when the certificate that answers names the node id. Test: `tests/test_ragon_service_discovery.py::test_a_node_with_a_new_address_is_found_by_id`.
-- **S5.11.** The announcement MUST be made only while the door answers, and is withdrawn when the service stops. Test: `tests/test_ragon_service_discovery.py::test_a_stopped_service_is_not_announced`.
+- **S5.10.** A machine MUST be found by its node id, and no program may keep an address as the way to it. A remembered address may be tried first, and counts only when the certificate that answers names the node id. Test: `tests/test_ragon_service_discovery.py::test_a_node_with_a_new_address_is_found_by_id`.
+- **S5.11.** The announcement MUST be made only while the machine's port answers, and is withdrawn when the service stops. Test: `tests/test_ragon_service_discovery.py::test_a_stopped_service_is_not_announced`.
 
-Only primaries are shown to people (FRONTDOOR R11). The off switch, `--no-advertise`, stays. The announcement carries the port, 443, and no secret.
+Only primaries are shown to people (FRONTDOOR R11). A node announces itself with its place in the cluster, so that its primary finds it again at a new address; no client offers it. The off switch, `--no-advertise`, stays. The announcement carries the door port and no secret.
 
-**With the air gap on** the service looks for nobody and connects to nobody (S9.8). The announcement stays: it goes no further than the local link, says only that this node is here, and without it no client in a closed network would find its node. That is a reading of B14, and part of question Q11.
+**With the air gap on** the service looks for nobody and connects to nobody (S9.8). The announcement stays: it goes no further than the local link, says only that this node is here, and without it no client in a closed network would find its primary. That is a reading of B14, and part of question Q11.
 
 ### 5.5 Pairing without SSH
 
@@ -428,42 +443,45 @@ One command on each machine and a short code (A11, B5). No remote login, no pass
 2. Both machines show the same code. It is computed from both public keys and a fresh random number of each side, and each side has to fix its number before it sees the other's (S13.21). A machine in the middle would show two different codes.
 3. An admin compares the two and approves on the primary: with `ragon-admin node approve`, on the Admin page, or in the messenger. Nothing is typed.
 4. The new machine asks once whether the primary has shown the same code. Without this yes it does not accept a primary (question Q8).
-5. The primary signs the certificate. Both keep the other's certificate and node id. From now on they use mutual TLS (C4).
+5. The primary's authority signs the certificate. Both keep the other's certificate and node id, and the node keeps the authority's certificate. From now on they use mutual TLS (C4).
 
 This is the owner's pairing of 2026-12-21 (FRONTDOOR R39): shown on both machines, compared, approved, nothing typed. New are three things: the code comes from the keys and is no longer a random text; the new machine asks too; and the last step, where the primary logs in to the node over SSH, goes. The other way of that decision, `ragon-admin node push`, installs Ragon over SSH on a machine that has nothing yet. It stays as an installer and ends in the same pairing; afterwards Ragon does not use SSH there either.
 
-The stages of §13 pair by the same mechanism, which is built once (step E2).
+A key that no authority vouches for stays in one place: a client that meets a cluster keeps the primary's certificate from its first contact (FRONTDOOR R13). That is no pairing of machines.
+
+The stages of §13 pair by the same mechanism, which is built once (step E2). Whose keys they keep is unchanged by the rulings (question Q15).
 
 - **S5.12.** Pairing MUST work with SSH switched off on both machines. Test: `tests/test_ragon_service_pairing.py::test_two_machines_pair_without_ssh`.
 - **S5.13.** A certificate MUST NOT be signed before the admin has approved the request whose code comes from exactly the two public keys that are then kept. Test: `tests/test_ragon_service_pairing.py::test_a_machine_in_the_middle_changes_the_code`.
 - **S5.14.** A request MUST end after 10 minutes, and at most five may wait at a time, as today. Test: `tests/test_ragon_service_pairing.py::test_an_old_request_is_dead`.
 - **S5.15.** `ragon-admin node remove` MUST take the certificate back at once: the next request of that peer is refused, also on an open connection. Test: `tests/test_ragon_service_pairing.py::test_a_removed_peer_is_refused_at_once`.
-- **S5.16.** Nodes that were paired over SSH MUST be moved to this pairing by the update without a new code, over the old pairing and once; then their key line in `authorized_keys` is removed on both. Test: `tests/test_ragon_service_pairing.py::test_an_ssh_pairing_moves_over_once`.
+- **S5.16.** A primary and a node that were paired over SSH MUST be moved to this pairing by the update without a new code, over the old pairing and once; then their key line in `authorized_keys` is removed on both. Test: `tests/test_ragon_service_pairing.py::test_an_ssh_pairing_moves_over_once`.
 
-### 5.6 What a peer may ask
+### 5.6 What the primary and a node may ask of each other
 
 HTTP/2 with JSON bodies under `/ragon/node/v1/` (C2). The schema is written down in the repository, `contracts/node-control/`, one JSON Schema for each request and answer, as `contracts/admin-api/` is today. Both sides are tested against it.
 
-| Request | Replaces the forced command's | Safe to repeat |
-|---|---|---|
-| `GET info`, `GET status`, `GET load` | `info`, `status`, `monitor-status`, port 18200 | yes |
-| `POST service/start`, `stop`, `set-model` | `start`, `stop`, `set-model`, `first-model` | yes, by request id |
-| `POST parts/<id>/restart` | `monitor-restart` | no |
-| `POST infer/*` | the model paths of port 18200 | yes (§5.9) |
-| `POST jobs` (answered when the job is on disk, S6.16), `GET jobs/<id>`, its stream, `DELETE jobs/<id>` | `job-*` | yes, by request id |
-| `jobs/<name>.git/*` | the two git services | git's own |
-| `GET models/*`, `GET chunks/*` | `model-receive`, `adapter-receive` | yes (§5.8) |
-| `POST forge/*` | `forge-*` | by request id |
-| `POST night` (to a primary only) | `night-*` | by request id |
-| `pair/*`, only while a request is open and without a certificate (S5.24) | the first login over SSH | by request id |
-| `POST power` | `power-*` | no |
-| `DELETE peer` | `unpair` | yes |
+| Request | Asked by | Replaces the forced command's | Safe to repeat |
+|---|---|---|---|
+| `GET info`, `GET status`, `GET load` | the primary | `info`, `status`, `monitor-status`, port 18200 | yes |
+| `POST service/start`, `stop`, `set-model` | the primary | `start`, `stop`, `set-model`, `first-model` | yes, by request id |
+| `POST parts/<id>/restart` | the primary | `monitor-restart` | no |
+| `POST infer/*` | the primary | the model paths of port 18200 | yes (§5.9) |
+| `POST jobs` (answered when the job is on disk, S6.16), `GET jobs/<id>`, its stream, `DELETE jobs/<id>` | the primary, for an administrator's plain job only (S6.18) | `job-*` | yes, by request id |
+| `jobs/<name>.git/*` | the primary, for the files of such a job | the two git services | git's own |
+| `GET models/*`, `GET chunks/*` | a node | `model-receive`, `adapter-receive` | yes (§5.8) |
+| `pair/*`, only while a request is open, without a certificate (S5.24) | a new machine, at the primary | the first login over SSH | by request id |
+| `POST power` | the primary | `power-*` | no |
+| `DELETE peer` | both; the node then drops its certificate and wipes the cluster's secrets (FRONTDOOR R44) | `unpair` | yes |
 
-Whoever holds a peer's key could run a program on the other machine. That was the reason for SSH in [RAGON_NODE §13.1](./DREAMFERENCE_RAGON_NODE.md): an open "run this" address "would be remote code execution for every device on the network". The reason stays right, and mutual TLS answers it: these paths do not exist for anybody without a certificate that this machine's own pairing signed.
+What the primary asks goes to the node port; what a node asks goes to the primary's door. Two nodes ask each other nothing. The verbs `forge-*` and `night-*` of today have no successor between machines: the forge and the night's queue are on the primary, and a person reaches both through the door (§7.3, §6.4).
 
-- **S5.17.** Without the certificate of a paired peer, every path under `/ragon/node/v1/` except `pair/*` (S5.24) MUST be refused before its body is read. Test: `tests/test_ragon_service_peer.py::test_a_stranger_gets_nothing_from_the_peer_paths`.
-- **S5.18.** A peer MUST be able to do only what the table names; there is no general command, no shell and no path chosen by the caller. Test: `tests/test_ragon_service_peer.py::test_only_the_listed_requests_exist`.
-- **S5.19.** A node MUST accept `service`, `infer` and `parts` requests from its primary only. Test: `tests/test_ragon_service_peer.py::test_a_node_obeys_only_its_primary`.
+Whoever holds a peer's key could run a program on the other machine. That was the reason for SSH in [RAGON_NODE §13.1](./DREAMFERENCE_RAGON_NODE.md): an open "run this" address "would be remote code execution for every device on the network". The reason stays right, and mutual TLS answers it: these paths do not exist for anybody without a certificate of the primary's authority, and on a node not for anybody but its primary.
+
+- **S5.17.** At the primary's door, every path under `/ragon/node/v1/` except `pair/*` (S5.24) MUST be refused without the certificate of one of its nodes, before the body is read. Test: `tests/test_ragon_service_peer.py::test_a_stranger_gets_nothing_from_the_peer_paths`.
+- **S5.18.** A peer MUST be able to do only what the table names for its side; there is no general command, no shell and no path chosen by the caller. Test: `tests/test_ragon_service_peer.py::test_only_the_listed_requests_exist`.
+- **S5.19.** A node MUST accept a request from its primary only, on every path. Everybody else, a signed-in user, an API key, another node or a browser, is refused before the body is read, with one fixed sentence that names the primary (FRONTDOOR R59). Test: `tests/test_ragon_service_peer.py::test_a_node_obeys_only_its_primary`.
+- **S5.32.** The node port MUST know no path but those that the table lets the primary ask: no page, no sign-in, no `/v1/*`, no bridge and no forge. Test: `tests/test_ragon_service_peer.py::test_a_node_has_no_path_for_a_user`.
 - **S5.20.** Every request and answer MUST match its schema; an unknown field is ignored, a missing one refused. Test: `tests/test_ragon_service_peer.py::test_requests_match_the_written_schema`.
 
 *Proposal, not an owner's rule (C7):* a release SHOULD understand the requests of the release before it, so that a cluster can be updated machine by machine.
@@ -478,13 +496,13 @@ Parts listen on loopback and speak HTTP, as today (C5). On all three systems any
 Where neither way closes the port of a part, that part is not started on that system. There is no form in which it runs with an open port.
 
 - **S5.21.** A program of another account that calls a part's port directly MUST get no answer from the part. Test: `tests/test_ragon_service_loopback.py::test_another_account_gets_nothing_from_a_part`.
-- **S5.22.** The local face on 8000 is the only loopback port that is meant for users. It MUST check every key and sign-in it is given as the door does; only a request without one is served, until 1.0 (§5.3). Test: `tests/test_ragon_service_loopback.py::test_the_local_face_checks_what_it_is_given`.
-- **S5.30.** Beyond what S5.24 opens to everybody and the node's facts under `/ragon/v1/` that are answered without a sign-in today, a request without a sign-in on the local face MUST reach only `/v1/*`, `/search`, `/images` and `/transcribe`. None of these holds anything of a person, and the request counts as nobody's. Pages, jobs, the forge, Admin and an account's own data need a sign-in there too: two people who use one machine are told apart by their sign-in and never by the machine. Test: `tests/test_ragon_service_loopback.py::test_a_nameless_local_request_gets_nothing_of_a_person`.
+- **S5.22.** The local face on 8000 is the only loopback port that is meant for users, and only a primary has it. It MUST check every key and sign-in it is given as the door does; only a request without one is served, until 1.0 (§5.3). Test: `tests/test_ragon_service_loopback.py::test_the_local_face_checks_what_it_is_given`.
+- **S5.30.** Beyond what S5.24 opens to everybody and the primary's facts under `/ragon/v1/` that are answered without a sign-in today, a request without a sign-in on the local face MUST reach only `/v1/*`, `/search`, `/images` and `/transcribe`. None of these holds anything of a person, and the request counts as nobody's. Pages, jobs, the forge, Admin and an account's own data need a sign-in there too: two people who use one machine are told apart by their sign-in and never by the machine. Test: `tests/test_ragon_service_loopback.py::test_a_nameless_local_request_gets_nothing_of_a_person`.
 - **S5.31.** A part whose port cannot be closed to other accounts MUST NOT be started, and the status says why. Test: `tests/test_ragon_service_loopback.py::test_a_part_with_an_open_port_is_not_started`.
 
 ### 5.8 Copying a model
 
-A machine that needs a model asks a peer for it (C6). The receiver pulls; the giver only answers.
+A node that needs a model asks its primary for it (C6, FRONTDOOR R40). The receiver pulls; the giver only answers. Nodes do not ask each other, because a node port accepts only the primary.
 
 1. `GET models/<name>` gives the list: each file with its size, its hash, and its pieces in order, each by its SHA-256.
 2. The receiver writes the pieces it lacks to `models/incoming/`. Each piece is asked for by its hash, `GET chunks/<hash>`, several at a time.
@@ -495,7 +513,7 @@ A stopped copy goes on where it was, because the pieces that are there are known
 
 The rules for the pieces and for what arrives are S12.3 and S12.20 to S12.23.
 
-- **S5.25.** A peer MUST give only files of models in its registry, by hash, and no path of the disk. Test: `tests/test_ragon_service_model_sync.py::test_only_registered_models_are_given`.
+- **S5.25.** The primary MUST give only files of models in its registry, by hash, and no path of the disk. Test: `tests/test_ragon_service_model_sync.py::test_only_registered_models_are_given`.
 
 The folder belongs to the service (A4), and one part of it, the copying part, may write there. The model server and every other part get it read-only by their confinement (S2.8).
 
@@ -504,33 +522,40 @@ The folder belongs to the service (A4), and one part of it, the copying part, ma
 ### 5.9 Deadlines, cancelling, repeating
 
 - **S5.26.** Every request between machines and between parts MUST carry the time it has left, in milliseconds, in `Ragon-Deadline`. A part that gets less than it needs refuses at once, and nobody works after the deadline. Test: `tests/test_ragon_service_reliability.py::test_nobody_works_after_the_deadline`.
-- **S5.27.** A request without the header, as other programs send it, MUST get the default of its path from the door. Test: `tests/test_ragon_service_reliability.py::test_the_door_gives_a_default_deadline`.
+- **S5.27.** A request without the header, as other programs send it, MUST get the default of its path from the door. For a model request it limits the wait and never a running answer (FRONTDOOR R30). Test: `tests/test_ragon_service_reliability.py::test_the_door_gives_a_default_deadline`.
 - **S5.28.** A closed connection, or an HTTP/2 stream that is reset, MUST stop the work of that request within one second, through every hop. A job that was accepted is no longer the request's work (S6.16). Test: `tests/test_ragon_service_reliability.py::test_a_cancelled_request_stops_the_engine`.
 - **S5.29.** A request MUST be repeated only when the schema marks it as safe to repeat, and then with the same `Ragon-Request-Id`. The receiver keeps ids for 10 minutes, and the id of a job as long as the job's record, and gives the first answer again. Test: `tests/test_ragon_service_reliability.py::test_a_repeated_request_is_done_once`.
 
 A model request that a primary sends to a node is marked safe: the node computes and changes nothing. So FRONTDOOR R45 (another node takes over when one dies) stays as it is. A tool call is never repeated.
 
+### 5.10 Which machine answers
+
+The door decides it by the placement of FRONTDOOR §2.4, and nothing in the service decides it a second time. A conversation goes to its home. It moves only when the home is gone, or is still full when the wait of rule 2 in FRONTDOOR §2.4.2 has ended; then it goes to any machine that this placement picks, on any of the three systems (FRONTDOOR R20, R21, R69). A part that restarts, a drain and an update change where a conversation goes only through that placement.
+
+- **S5.34.** A conversation whose home fits it and has a seat MUST go to its home, also when a machine of another platform is faster or has nothing to do. Test: `tests/test_ragon_service_door.py::test_a_conversation_goes_home_first`.
+
 ## 6. Jobs run as the paired user
 
 ### 6.1 Who the paired user is
 
-A job is work on somebody's files, so it is never the service's (B9). Every job has one account of the machine that it runs as, and that is settled before the first job:
+A job is work on somebody's files, so it is never the service's (B9). Every job has one account of the machine that it runs as, and that is settled before the first job. Where it runs is settled by FRONTDOOR §2.8: agent runs, Night Shift, automations, benchmark runs and every other job of a person run on the primary, or on the user's own computer. A node takes one kind of job only, an administrator's plain job, which is a script with its caps that the primary sends (FRONTDOOR OP32).
 
-| The job comes from | It runs as |
-|---|---|
-| a peer (`node run` on another node) | the account that was named on this machine at pairing; by default the account of the person who approved the pairing here, or who ran the request here |
-| a person with a Ragon account, from a web page, a phone, an automation or Night Shift | the account of the machine that is bound to that Ragon account |
-| the owner's Ragon account on a node with one user | the account that set the node up |
-| a further Ragon account | its own account `ragon-acct-<id>`, as [AUTH §14.6](./DREAMFERENCE_AUTH.md) makes it today; it has no password and nobody signs in with it |
+| The job comes from | It runs on | It runs as |
+|---|---|---|
+| an administrator, through the primary (`node run`) | the named node | the account that was named on this node at pairing; by default the account of the person who ran the request here |
+| a person with a Ragon account, from a web page, a phone, an automation or Night Shift | the primary | the account of the primary that is bound to that Ragon account |
+| the owner's Ragon account where one person uses the primary | the primary | the account that set the primary up |
+| a further Ragon account | the primary | its own account `ragon-acct-<id>`, as [AUTH §14.6](./DREAMFERENCE_AUTH.md) makes it today; it has no password and nobody signs in with it |
 
 - **S6.1.** A job without a named account MUST be refused. It never falls back to the service account, to root or to another user. Test: `tests/test_ragon_service_jobs.py::test_a_job_without_an_account_is_refused`.
 - **S6.2.** Only an administrator with the password MUST be able to bind a Ragon account or a peer to an account of the machine. Test: `tests/test_ragon_service_jobs.py::test_only_an_administrator_binds_an_account`.
 - **S6.12.** A binding to root, SYSTEM or the service account MUST be refused. Test: `tests/test_ragon_service_jobs.py::test_a_binding_never_names_root_or_the_service`.
 - **S6.17.** When a binding is changed or removed, the jobs that run under it MUST end, and the account that is bound next sees none of the old records. Test: `tests/test_ragon_service_jobs.py::test_a_new_binding_does_not_inherit_jobs`.
+- **S6.18.** A node MUST refuse an agent run, a Night Shift task, an automation and a benchmark run, with one sentence that names the primary (FRONTDOOR R48). Test: `tests/test_ragon_service_jobs.py::test_a_node_refuses_agent_work`.
 
 ### 6.2 How a service without rights starts something as a user
 
-The service account cannot become another user on any of the three systems, and it must not be able to. So the system does it. For each bound account the administrator's step installs one **job door**: a definition owned by root, with the account written in it.
+The service account cannot become another user on any of the three systems, and it must not be able to. So the system does it. For each bound account the administrator's step installs one **job door**: a definition owned by root, with the account written in it. A node has one, for the account named at pairing; those for Ragon accounts exist on the primary alone.
 
 | | Linux | Mac | Windows |
 |---|---|---|---|
@@ -540,13 +565,13 @@ The service account cannot become another user on any of the three systems, and 
 
 The program behind the door is `ragon job-run`, part of the release and owned by root. It takes only the number of a job, reads the job's record in `jobs/<account>/`, and checks it: the account is its own, the caps are not above those in the definition, the record is new. Then it starts the job in its sandbox.
 
-*Not measured, each a* **(guess)** *until step N5 of §16:* that launchd starts a job of the system domain as a normal user who is not signed in, through a socket; that a job of an S4U task reaches the model server on loopback. Microsoft says such a task has "no access to either the network or encrypted files" [D28]; we read this as other machines that ask for the user's password, and not loopback. If it means loopback too, step N5 has failed on Windows: Windows nodes take no jobs under the service until a way is found that keeps B9, and the finding goes to the owner. A shared account for jobs is not a way out (S6.14). A job there also cannot read files that Windows encrypts for the person (EFS); it says so instead of failing without a word.
+*Not measured, each a* **(guess)** *until step N5 of §16:* that launchd starts a job of the system domain as a normal user who is not signed in, through a socket; that a job of an S4U task reaches the model server on loopback. Microsoft says such a task has "no access to either the network or encrypted files" [D28]; we read this as other machines that ask for the user's password, and not loopback. If it means loopback too, step N5 has failed on Windows: Windows machines take no jobs under the service until a way is found that keeps B9, and the finding goes to the owner. A shared account for jobs is not a way out (S6.14). A job there also cannot read files that Windows encrypts for the person (EFS); it says so instead of failing without a word.
 
-A job gets the address of the model server in its environment (`DREAMFERENCE_VLLM_HOST`), so that it asks no network for a node.
+On the primary a job gets the address of the model server in its environment (`DREAMFERENCE_VLLM_HOST`), so that it asks no network for one. On a node it gets none: a plain job does not ask the model, and a node serves nobody but its primary (S5.33).
 
 - **S6.3.** The service account MUST NOT be able to start anything as a user except `ragon job-run`. Test: `tests/test_ragon_service_jobs.py::test_the_job_door_opens_for_one_program_only`.
 - **S6.4.** A job MUST NOT be able to act as the service, read its folders, or use another account's job door. Test: `tests/test_ragon_service_jobs.py::test_a_job_cannot_reach_the_service`.
-- **S6.14.** Where the system cannot start a job as its account with nobody signed in, the node MUST refuse the job with one sentence. It never uses a shared account instead. Test: `tests/test_ragon_service_jobs.py::test_no_shared_account_stands_in`.
+- **S6.14.** Where the system cannot start a job as its account with nobody signed in, the machine MUST refuse the job with one sentence. It never uses a shared account instead. Test: `tests/test_ragon_service_jobs.py::test_no_shared_account_stands_in`.
 
 ### 6.3 Caps and sandbox
 
@@ -555,15 +580,15 @@ A job gets the address of the model server in its environment (`DREAMFERENCE_VLL
 - **S6.16.** `POST jobs` MUST be answered only when the job's record, with its request id, is safely on disk. Before that moment a closed connection drops the request; from then on the job stands by itself. A sender that lost the answer asks again with the same id and is told the same job. Test: `tests/test_ragon_service_jobs.py::test_a_job_is_accepted_when_it_is_on_disk`.
 - **S6.7.** An accepted job MUST go on when the connection of the sender ends. Test: `tests/test_ragon_service_jobs.py::test_a_job_outlives_its_sender`.
 - **S6.13.** A job MUST end at its limit, at a cancel and at the service's stop. Test: `tests/test_ragon_service_jobs.py::test_a_job_ends_at_limit_cancel_and_stop`.
-- **S6.8.** A peer or a user MUST see, read and cancel only their own jobs. The record carries the peer's or the user's id, set by the door. Test: `tests/test_ragon_service_jobs.py::test_a_peer_sees_only_its_own_jobs`. (Today every paired key sees every job, [RAGON_NODE §11](./DREAMFERENCE_RAGON_NODE.md); this closes it.) A peer is one sender: a user's name that it sends along is shown and gives no right (Q7).
+- **S6.8.** A person MUST see, read and cancel only their own jobs. The record carries the person's id, set by the door of the primary. Test: `tests/test_ragon_service_jobs.py::test_a_peer_sees_only_its_own_jobs`. (Today every paired key sees every job, [RAGON_NODE §11](./DREAMFERENCE_RAGON_NODE.md); this closes it.) To a node its primary is one sender. The primary sends no user's name (FRONTDOOR R17) and keeps for itself which administrator sent which job (Q7).
 
-An agent of a person who works at the web page is started through the same job door. It is that user's own agent server and is sandboxed as `ragon` sandboxes its commands today, not as a node job: the person works on their own files.
+An agent of a person who works at the web page is started through the primary's job door. It is that user's own agent server and is sandboxed as `ragon` sandboxes its commands today, not as a node job: the person works on their own files.
 
-[FRONTDOOR R48](./DREAMFERENCE_FRONTDOOR.md) stays: no agent run is placed on a node. What a node accepts from a peer are script jobs.
+[FRONTDOOR R48](./DREAMFERENCE_FRONTDOOR.md) stays: no agent run is placed on a node. What a node accepts from its primary besides model requests are the plain jobs of an administrator.
 
 ### 6.4 Night Shift and automations
 
-The clock is in the supervisor (B13). At the set time it goes through the queue of each bound account and opens that account's job door; the runner, its worktrees, its `CODEX_HOME` and its report belong to that user. There is no timer per user, and nobody has to be signed in.
+The clock is in the supervisor of the primary (B13); a node has none. The night's agents, worktrees and commands are on the primary; only their model requests go to nodes, by the placement of FRONTDOOR §2.4 in its background class. At the set time it goes through the queue of each bound account and opens that account's job door; the runner, its worktrees, its `CODEX_HOME` and its report belong to that user. There is no timer per user, and nobody has to be signed in.
 
 - **S6.9.** A night task MUST run as the user who queued it, with nobody signed in. Test: `tests/test_ragon_service_night.py::test_a_night_task_runs_as_its_user`.
 - **S6.10.** The service MUST read of a user's queue only the count, the time and the size in memory, which the user's own program hands it when a task is queued or changed; it never reads a task's text. Test: `tests/test_ragon_service_night.py::test_the_clock_does_not_read_a_task`.
@@ -574,9 +599,9 @@ The clock is in the supervisor (B13). At the set time it goes through the queue 
 
 ### 7.1 Sidecars
 
-Web search, image search with its helper, and speech-to-text are parts (B3). On Linux they are the containers of today, on the Mac and Windows the programs of today, with §2.4 and §5.7. Which search program it is, SearXNG or our own (#5473), changes a row of `parts.json` and nothing in this document. The three LaunchDaemons of the Mac become children and their definitions go.
+Web search, image search with its helper, and speech-to-text are parts of the primary (B3). A node runs none of them; a program there searches through the door like any client. On Linux they are the containers of today, on the Mac and Windows the programs of today, with §2.4 and §5.7. Which search program it is, SearXNG or our own (#5473), changes a row of `parts.json` and nothing in this document. The three LaunchDaemons of the Mac become children and their definitions go.
 
-- **S7.1.** The sidecars MUST listen on loopback only, on a node as well, and be reached from other machines through the door. Test: `tests/test_ragon_service_sidecars.py::test_no_sidecar_is_on_the_network`.
+- **S7.1.** The sidecars MUST listen on loopback only and be reached from other machines through the door. Test: `tests/test_ragon_service_sidecars.py::test_no_sidecar_is_on_the_network`.
 - **S7.2.** A client's `ragon-search` MUST use the door with its sign-in. Test: `tests/test_ragon_service_sidecars.py::test_a_client_searches_through_the_door`.
 
 ### 7.2 Messenger bridges
@@ -593,30 +618,30 @@ Each bridge is a part of its own: Signal (one for each Signal account), Matrix, 
 
 ### 7.3 The forge
 
-The forge stays Forgejo, a separate program that Ragon ships beside its own and does not link (owner, 2026-12-29T23:01Z); on Windows it is our build of it. It is a part like the others: the supervisor starts it, on loopback, behind the door at `/forge/` (B11). Its timers (tick, backup, check) become the supervisor's clock. Its limits, its backup and its rule that private repositories never leave stay.
+The forge stays Forgejo, a separate program that Ragon ships beside its own and does not link (owner, 2026-12-29T23:01Z); on Windows it is our build of it. It is a part of the primary (FRONTDOOR OP35), like the others: the supervisor starts it, on loopback, behind the door at `/forge/` (B11). Its timers (tick, backup, check) become the supervisor's clock. Its limits, its backup and its rule that private repositories never leave stay.
 
-- **S7.7.** Clone and push MUST work over HTTPS at the door with the node's sign-in or a key, without SSH. Test: `tests/test_ragon_service_forge.py::test_clone_and_push_through_the_door`.
+- **S7.7.** Clone and push MUST work over HTTPS at the door with the user's sign-in or a key, without SSH. Test: `tests/test_ragon_service_forge.py::test_clone_and_push_through_the_door`.
 - **S7.8.** The forge MUST accept an identity from the door only (§5.7), and its own sign-in page is not reachable. Test: `tests/test_ragon_service_forge.py::test_the_forge_trusts_only_the_door`.
 - **S7.9.** Existing repositories MUST be moved once; every branch and tag is compared before the old folder is given up; and they can be moved back for one version (§8.4). Test: `tests/test_ragon_service_forge.py::test_every_ref_is_there_after_the_move`.
 
 An existing clone has the old address in it, `http://<node>.local:3200/...` or SSH on 2222. `ragon-admin forge remotes` prints the one git line for each repository; it changes no user's repository by itself.
 
-Mirrors on other nodes fetch through the door with their peer certificate. The GitHub mirror uses a person's `gh` sign-in today, which the service must not read (A8). It gets a key of its own that the owner gives with one command; until then it runs as the owner's job (§6).
+No node holds a mirror or a copy of the forge (FRONTDOOR R18, R38). A forge on a machine that is or becomes a node is archived there (FRONTDOOR R5) and its part does not start. The GitHub mirror uses a person's `gh` sign-in today, which the service must not read (A8). It gets a key of its own that the owner gives with one command; until then it runs as the owner's job (§6).
 
 ### 7.4 Remote access
 
-The overlay client is a part (B8), and so are the control plane and the outgoing tunnel to the relay box. The relay box is unchanged: that tunnel is SSH from the node outward, and it stays. "Without SSH" (B5) is about node to node.
+The overlay client is a part of the primary (B8), and so are the control plane and the outgoing tunnel to the relay box. The relay box is unchanged: that tunnel is SSH from the primary outward, and it stays. "SSH no longer needed" (B5) is about the primary and its nodes.
 
-NetBird's client can run without a network device and without rights: its netstack mode runs "the WireGuard stack to run entirely in userspace" and its rootless image "works without any privileges", good for incoming access, with outgoing connections only through its SOCKS proxy [D29]. The node needs exactly the incoming side. So:
+NetBird's client can run without a network device and without rights: its netstack mode runs "the WireGuard stack to run entirely in userspace" and its rootless image "works without any privileges", good for incoming access, with outgoing connections only through its SOCKS proxy [D29]. The primary needs exactly the incoming side. So:
 
 - **S7.10.** The overlay client MUST run as the service account without a right over the machine's network. Test: `tests/test_ragon_service_remote.py::test_the_overlay_client_has_no_network_rights`. **(guess that its incoming connections can be led to one loopback port; if not, the client keeps a device that the installer makes, and §3.2 gets one line more.)**
-- **S7.11.** From outside, only the door MUST be reachable; it checks such a request like any other. Test: `tests/test_ragon_service_remote.py::test_outside_traffic_meets_only_the_door`.
+- **S7.11.** From outside, only the primary's door MUST be reachable; it checks such a request like any other. Test: `tests/test_ragon_service_remote.py::test_outside_traffic_meets_only_the_door`.
 - **S7.12.** With the air gap on, the overlay client, the control plane and the tunnel MUST NOT run. Test: `tests/test_ragon_service_remote.py::test_the_air_gap_stops_remote_access`.
 - **S7.13.** Remote access MUST be offered on the primary only (FRONTDOOR R16). Test: `tests/test_ragon_service_remote.py::test_a_node_offers_no_remote_access`.
 
 ### 7.5 Web pages and Admin
 
-On a node the pages are a part behind the door (B10). They hold no agent and no files (S1.3). On a client `ragon web` and the desktop app are the user's programs and have their own loopback port, as today.
+The pages are a part of the primary, behind the door (B10). A node has none: a browser that comes to one gets the one sentence of S5.19. They hold no agent and no files (S1.3). On a client `ragon web` and the desktop app are the user's programs and have their own loopback port, as today.
 
 - **S7.14.** The Admin pages MUST be able to do only what the control socket of §8.2 lets an admin do, and a change that needs the machine's password is not done from the page. Test: `tests/test_ragon_service_web.py::test_admin_pages_cannot_change_the_service`.
 
@@ -624,15 +649,17 @@ On a node the pages are a part behind the door (B10). They hold no agent and no 
 
 ### 8.1 Setup
 
-One command, one password. `ragon-admin service install`, which the installers call, does this in order: look and say what will happen; ask for the password once; account, folders, definitions; keys; parts; start; wait for the door; offer pairing.
+One command, one password. `ragon-admin service install`, which the installers call, does this in order: ask "First machine" or "Add to my cluster" (FRONTDOOR R2); look and say what will happen; ask for the password once; account, folders, definitions; keys; parts; start; wait for the machine's port. For "Add to my cluster" the pairing of §5.5 follows. For the first machine it says:
 
 ```text
-This makes this computer a Ragon node.
+This makes this computer the first machine of your Ragon cluster.
 It creates a hidden account "ragon" that runs the service. Nobody can sign in with it,
 and it cannot read your files.
 It opens one port to your network: 443.
 You need your administrator password once.
 ```
+
+For a node the first line is "This adds this computer to a cluster as a node." and the port's line "It opens one port to your network, 443. Only the primary can use it."
 
 - **S8.1.** Setup MUST ask for the administrator's password once at most. Test: `tests/test_ragon_service_setup.py::test_setup_asks_for_one_password`.
 - **S8.18.** Setup MUST NOT keep, log or pass on the password. Test: `tests/test_ragon_service_setup.py::test_the_password_is_not_kept`.
@@ -662,6 +689,7 @@ Starting, stopping and switching a part is read as use of the service and not as
 `ragon update` as now (A17), with the generations and the record of [UPDATE_ROLLBACK](./DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md): fetch and check the new version while the service runs; ask for the password; stop; change the record; start; ask the door and the model server; keep, or go back.
 
 - **S8.7.** The service MUST NOT look for, fetch or install an update by itself. Test: `tests/test_ragon_service_update.py::test_the_service_never_updates_itself`.
+- **S8.23.** When an administrator orders it at the primary, the nodes MUST be updated one at a time: drained, updated, tested and returned (FRONTDOOR §4.1). A node that does not answer goes back by S8.8, and the order stops there. How a node lets its primary do this is question Q14. Test: `tests/test_ragon_service_update.py::test_nodes_are_updated_one_at_a_time`.
 - **S8.8.** When one of the questions below is not answered in its time after an update, the version before MUST be running again without a person doing anything, and the reason is shown. Test: `tests/test_ragon_service_update.py::test_a_silent_service_is_rolled_back`.
 - **S8.9.** Running answers MUST get 30 seconds to end before a stop; then clients get an error that they may repeat. Test: `tests/test_ragon_service_update.py::test_running_answers_get_time_to_end`.
 - **S8.20.** The update MUST be watched and taken back from outside the new service, by `ragon-rescue` ([UPDATE_ROLLBACK §7](./DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md)): also when the new service hangs, when the window of `ragon update` is closed, and at the next start after the power went. Test: `tests/test_ragon_service_update.py::test_the_watcher_is_outside_the_service`.
@@ -669,16 +697,16 @@ Starting, stopping and switching a part is read as use of the service and not as
 
 | What ran before the update | Question after it | Time |
 |---|---|---|
-| always | the door: its own version, asked on the door port | 60 seconds |
+| always | the door: its own version, asked on the door port. On a node: the supervisor's own version, asked at the control socket, and the node port, which has to refuse a stranger (S5.19) | 60 seconds |
 | the model server was serving | one short answer of the same model | one and a half times the longest of its last five loads on this machine; with no such record 10 minutes (a choice) |
 | the model server was stopped or switched off | the status says so, as before; it is not started for the question | 60 seconds |
 | the machine held an advisor stage | the stage is loaded, and is serving or waiting for its neighbour. The chain is not asked, because the other machines may still have the old version | as for the model server |
 
-The door alone is not enough and the model alone is not enough: each question that applies has to be answered. The time is taken from the clock that UPDATE_ROLLBACK §7 names for each system, which nobody can set and which goes on during sleep. Going back is asked the same questions with the same times.
+The port alone is not enough and the model alone is not enough: each question that applies has to be answered. The time is taken from the clock that UPDATE_ROLLBACK §7 names for each system, which nobody can set and which goes on during sleep. Going back is asked the same questions with the same times.
 
-### 8.4 Moving an existing node
+### 8.4 Moving an existing machine
 
-The first update to a version with the service moves the node (A19). Nothing is asked but the password.
+The first update to a version with the service moves the machine (A19). Nothing is asked but the password.
 
 | Step | Linux | Mac | Windows |
 |---|---|---|---|
@@ -702,11 +730,11 @@ The first update to a version with the service moves the node (A19). Nothing is 
 
 So S8.11 and S12.14 speak of two things: who serves after a failure, which is the old way, and what a second try need not do again, which is the copying.
 
-What moves on Linux today: `~/.config/dreamference/node-id`, node settings and pairing keys; `~/.local/share/dreamference/` with the accounts, the forge and the cluster's certificates; `/var/lib/ragon-node-root/cluster-ca`; `/var/lib/ragon-signal*`; the remote access state; the weights. What stays with the user: `~/.ragon`, the Night Shift queue, the indexes, the mail service with its secret.
+What moves on Linux today: `~/.config/dreamference/node-id`, node settings and pairing keys; `~/.local/share/dreamference/` with the accounts, the forge and the cluster's certificates; `/var/lib/ragon-node-root/cluster-ca`; `/var/lib/ragon-signal*`; the remote access state; the weights. Accounts, forge, the authority, Signal and remote access move into the service on a primary only; on a node what is there of them is archived (S4.9). What stays with the user: `~/.ragon`, the Night Shift queue, the indexes, the mail service with its secret.
 
-A machine is a node when the service is installed. `ragon` reads `node.json` in the service's folder instead of `~/.config/dreamference/node-id`.
+Whether a machine is a primary or a node stands in `node.json` in the service's folder. `ragon` reads that instead of `~/.config/dreamference/node-id`: on a primary it uses the local face, on a node it asks the primary, as on a client.
 
-- **S8.10.** The move MUST keep the node id, the certificates, the accounts, the peers, the forge's repositories and every bridge's link. Test: `tests/test_ragon_service_move.py::test_a_moved_node_is_the_same_node`.
+- **S8.10.** The move MUST keep the node id, the certificates and the pairings, and on a primary the accounts, the forge's repositories and every bridge's link. Test: `tests/test_ragon_service_move.py::test_a_moved_node_is_the_same_node`.
 - **S8.11.** A move that fails or is cut at any step before its commit MUST end with the old way running as before. Test: `tests/test_ragon_service_move.py::test_a_failed_move_restores_the_old_way`.
 - **S8.22.** At every moment of a move exactly one way MUST be allowed to start, the one that the record names. Test: `tests/test_ragon_service_move.py::test_a_cut_at_every_point_leaves_one_way`.
 - **S8.12.** For one version, `ragon update --rollback` MUST bring the old way back with everything written since the move. The records go back as they are then, not as the copy that was put aside; a format the old version cannot read refuses the step before anything changes. Test: `tests/test_ragon_service_move.py::test_the_way_back_keeps_new_records`.
@@ -724,6 +752,15 @@ In a cluster the primary is moved first. It speaks to a node that has not moved 
 - **S8.17.** Setup MUST write a picture of the machine before its first change (accounts, groups, services, tasks, listening ports, firewall rules, the folders it will use). `ragon-admin service uninstall` compares at the end and sorts every difference: kept because the user said so (weights, people's data), changed by somebody else (not in our record), or left of ours. Only without the last kind it says that the machine is as before. Test: `tests/test_ragon_service_uninstall.py::test_the_machine_is_as_before`.
 - **S8.19.** Uninstall MUST work from the first record of a setup on: before the service ever ran, when a thing was intended and not made, when it was made and not yet recorded as made, and a second time. A record that says `intended` is no proof that a thing is ours; one without our mark is named and left. Test: `tests/test_ragon_service_uninstall.py::test_a_half_made_setup_is_removed`.
 
+### 8.6 Moving the primary to another machine
+
+There is one way before 1.0 (FRONTDOOR R38): the primary's backup is restored on another machine, and one guided command leads through it. The backup holds the accounts, the folders, the settings and the certificate authority. No node has a copy of any of these, so no node can take over by itself, and nothing is replicated. A second primary on stand-by comes after 1.0 (FRONTDOOR §4.3).
+
+The command says what it needs (the backup and its passphrase) and that the old primary has to stay off; restores; starts the door; and lists the nodes and clients that still have to accept the new machine. Each client asks its person once (FRONTDOOR R38, OP24); for the nodes see question Q18. If there is no backup, FRONTDOOR R6 holds: a fresh, empty primary, with every node paired again.
+
+- **S8.24.** A restore that is cut or fails MUST leave the new machine without an open door and every node with its old primary. Test: `tests/test_ragon_service_restore.py::test_a_cut_restore_changes_no_node`.
+- **S8.25.** A node MUST NOT become a primary without an administrator's command on it, also when its primary is gone. Test: `tests/test_ragon_service_restore.py::test_no_node_takes_over_by_itself`.
+
 ## 9. Egress audit and air gap
 
 ### 9.1 One list
@@ -732,21 +769,22 @@ In a cluster the primary is moved first. It speaks to a node that has not moved 
 
 | Part | Outward | With the air gap on |
 |---|---|---|
-| supervisor, door, accounts, web pages, model server, speech, image search over local pictures | nothing; the door reaches paired peers; accounts reach a company's sign-in provider when one is set | nothing at all. The door answers those who come in, a paired peer too; it opens no connection to one. The provider is not asked |
+| supervisor, door, accounts, web pages, model server, speech, image search over local pictures | nothing; the primary's door reaches its nodes; accounts reach a company's sign-in provider when one is set | nothing at all. The machine's port answers those who may come in; the primary opens no connection to a node. The provider is not asked |
 | web search | search engines and pages | stopped |
 | image search on the web | as today | stopped |
 | Signal, Telegram, Discord and the like | the service of that messenger | stopped |
 | Matrix | nothing; phones come in through the door | runs on the local network |
 | forge | the GitHub mirror, when set | the mirror is stopped |
 | overlay client, tunnel | the relay box | stopped |
-| advisor stage, copying part | paired peers | no connection to a neighbour, no copying from a peer |
+| advisor stage | its neighbour | no connection to it |
+| copying part of a node | its primary | no copying |
 
 **What the air gap costs in a cluster.** B14 is later than FRONTDOOR R50 and decides: "opens nothing outward" has no exception for peers. On a machine whose own air gap is on:
 
-- a primary sends no question to its nodes and answers with its own model;
+- a primary sends no question to its nodes and answers with its own model, which a small primary then loads (S10.22);
 - a node goes on answering its primary, because the primary opens that connection;
 - an advisor stage does not reach the next machine, so an advisor that is split over machines rests, and a session says so (S13.15);
-- no model is copied from a peer, and no job or night task is sent to one.
+- no model is copied from the primary, and no job is sent to a node.
 
 The air gap meant here is the machine's, which an administrator sets for the service. `/airgapped` in a session is about what that agent's commands may reach and stays as it is. Question Q11 asks whether paired peers should be let out again.
 
@@ -793,7 +831,7 @@ The Mac and Windows nodes already have the shape that the owner chose. Linux is 
 
 - **S10.1.** The model server MUST be a child of the one supervisor: nothing else starts, restarts or stops it. `ragon-admin server start`, `stop` and `restart` ask the supervisor. Test: `tests/test_ragon_service_model_server.py::test_every_server_command_goes_to_the_supervisor`.
 - **S10.2.** It MUST run as the service account, never as root, as an administrator or as a person. Test: `tests/test_ragon_service_model_server.py::test_the_engine_process_belongs_to_the_service_account`.
-- **S10.3.** It MUST listen on loopback only. The door (§5) gives the network its answers, and clients on the machine keep port 8000 with the same API (A15, B4). This ends the `0.0.0.0` of the Mac and Windows engine lines. Test: `tests/test_ragon_service_model_server.py::test_the_engine_listens_on_loopback_only`.
+- **S10.3.** It MUST listen on loopback only. On a primary the door (§5) gives the network its answers, and programs on the machine keep port 8000 with the same API (A15, B4). On a node only the primary gets an answer, through the node port (S5.19). This ends the `0.0.0.0` of the Mac and Windows engine lines. Test: `tests/test_ragon_service_model_server.py::test_the_engine_listens_on_loopback_only`.
 - **S10.4.** The engine arguments MUST be those that the registry gives for the model and the machine. The move changes who starts the engine, not how it answers. Test: `tests/test_ragon_service_model_server.py::test_the_service_launch_equals_the_registry_launch`.
 - **S10.5.** The child MUST report one of `waiting` (with the reason), `starting`, `serving`, `stopping`, `stopped` and `failed` (with the reason) to the one status. `serving` needs an answer of `/v1/models` that names the expected model; an open port is not enough. Test: `ragon-rs/supervisor/src/model_child.rs::serving_needs_the_expected_model`.
 - **S10.6.** After an unexpected end the supervisor MUST start it again with a growing wait. Test: `ragon-rs/supervisor/src/model_child.rs::an_unexpected_end_is_followed_by_a_growing_wait`.
@@ -801,6 +839,7 @@ The Mac and Windows nodes already have the shape that the owner chose. Linux is 
 - **S10.7.** A stop MUST let running answers finish for at most 30 seconds, then end the engine, and report `stopped` only when the process is gone and its memory is free. Test: `ragon-rs/supervisor/src/model_child.rs::stopped_means_gone_and_memory_free`.
 - **S10.8.** When the supervisor dies, the engine MUST die with it, so that no engine runs unwatched. Mac: `macos_guard.rs`, as today. Windows: the Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` [D1], as today. Linux: the part unit is bound to the service's unit with `BindsTo=` and `After=`, and because Docker keeps the container outside that unit's control group, the unit's own stop step ends the container by its full id. Test: `tests/test_ragon_service_model_server.py::test_the_engine_ends_with_the_supervisor`.
 - **S10.9.** Every account of the machine can open a loopback port, and the owner wants the inner ports for the service only (C5). So the engine MUST refuse a request without the key that the supervisor makes anew at each start and gives to the door and the engine through files that only the service account reads. Test: `tests/test_ragon_service_model_server.py::test_another_account_gets_nothing_from_the_engine_port`.
+- **S10.22.** A primary MUST run the model server as a node does (FRONTDOOR R33); one below the full hardware tier starts it only while it has no healthy node, and the status says so. No setting makes a primary a door only. Test: `ragon-rs/supervisor/src/model_child.rs::a_small_primary_loads_only_when_it_is_alone`.
 
 ### 10.3 Linux: the container without giving root away
 
@@ -850,7 +889,7 @@ So the supervisor holds a **ledger**, and each system enforces the part of it th
 - **S11.3.** The host reserve MUST be at least today's for the platform: on Linux 16 GiB beside `ragon-serve` (`RAGON_SERVE_HOST_RESERVE_MIB`) and 12 GB beside another engine (`HOST_MEMORY_RESERVE_GB`); on Windows never less than the watchdog's resume mark of 10 GiB (`host_watch.rs`); on the Mac the recipe's reserve. Test: `ragon-rs/supervisor/src/ledger.rs::the_reserve_is_never_below_todays`.
 - **S11.4.** Starts MUST take turns through the ledger: two children never load on the same free memory. Test: `ragon-rs/supervisor/src/ledger.rs::two_starts_never_count_the_same_memory`.
 - **S11.5.** At most one **large** child (the model server or an advisor stage) MUST run on a machine. A machine that holds a stage starts no model server and none of the parts that [advisor.md](../docs/dev/advisor.md) excludes there. Test: `ragon-rs/supervisor/src/ledger.rs::a_stage_and_a_model_server_never_run_together`.
-- **S11.6.** Node jobs and Night Shift work run as a person (§6) but MUST draw their cap from the same ledger. Test: `ragon-rs/supervisor/src/ledger.rs::a_job_draws_its_cap_from_the_ledger`.
+- **S11.6.** Jobs and Night Shift work run as a person (§6) but MUST draw their cap from the same ledger. Test: `ragon-rs/supervisor/src/ledger.rs::a_job_draws_its_cap_from_the_ledger`.
 - **S11.7.** The service cannot stop a person's own programs, such as the code index, which `server start` stops today. So it MUST publish `<records>/run/memory.json`, readable by everyone, with `loading`, the free budget and a time. Test: `tests/test_ragon_service_memory.py::test_the_service_publishes_its_memory_state`.
 - **S11.16.** The indexers MUST pause while `memory.json` says `loading` or shows no room. Test: `tests/test_ragon_service_memory.py::test_the_indexers_pause_while_the_service_loads`.
 - **S11.8.** On a machine with a separate graphics card there MUST be a second ledger for the card's memory, with the two rules named D1 and D2 in [RAGON_RTX_NODES](./DREAMFERENCE_RAGON_RTX_NODES.md) §5.2 (its numbering, not this list of sources). On an AMD machine the memory that the firmware set aside is its own line and is never counted as host memory. Test: `ragon-rs/supervisor/src/ledger.rs::card_memory_and_host_memory_are_two_budgets`.
@@ -878,14 +917,14 @@ That Docker's default AppArmor profile lets an ordinary process of the same acco
 | Order | Step | Goes on when |
 |---|---|---|
 | 1 | The system starts `ragon-node` (A3): `WantedBy=multi-user.target`; a LaunchDaemon with `RunAtLoad`; `SERVICE_AUTO_START`, which the service manager starts at system boot [D15] | At once; it waits for no sign-in and no network |
-| 2 | The door opens and answers every model request with 503, `starting`, and `Retry-After` | At once |
+| 2 | The machine's port, the door or the node port, opens and answers every model request with 503, `starting`, and `Retry-After` | At once |
 | 3 | The ledger enters the claims of every part that is on | At once |
 | 4 | The watch reads a first value and the host check passes | Both, else `waiting` with the reason |
 | 5 | The weights are there, checked by size and by the record of their hashes (S12.4) | Else `waiting` |
 | 6 | The large child loads | `serving` or `failed` |
 | 7 | The small children start, one after another, within their claims | After step 6, so that the load has its room |
 
-- **S11.20.** After a restart with nobody signed in, a client on another machine MUST get an answer of the model on each of the three systems, complete, within 180 s of the start point (§0.1) for the default model. 180 s is the limit of G1 in MAC_NODE §8, used here for all three. "Nobody signed in" holds from the start to that answer, and the run records the list of sessions all the while; a machine that signs somebody in by itself does not count. Test: `tests/test_ragon_service_boot.py::test_the_run_script_refuses_a_console_user`, and the run on machines of step E9.
+- **S11.20.** After a restart with nobody signed in, a client on another machine that asks the primary MUST get an answer that the restarted machine computed, on each of the three systems, complete, within 180 s of the start point (§0.1) for the default model. 180 s is the limit of G1 in MAC_NODE §8, used here for all three. "Nobody signed in" holds from the start to that answer, and the run records the list of sessions all the while; a machine that signs somebody in by itself does not count. Test: `tests/test_ragon_service_boot.py::test_the_run_script_refuses_a_console_user`, and the run on machines of step E9.
 - **S11.21.** A step MUST NOT wait for a person, a desktop, a user's keychain or a file in a home. Test: `tests/test_ragon_service_boot.py::test_no_start_step_needs_a_home_or_a_session`.
 - **S11.22.** On Linux the service MUST name its folders with `RequiresMountsFor=`, which adds the needed mounts as requirements and orders the unit after them [D16]. Test: `tests/test_ragon_service_boot.py::test_the_unit_waits_for_its_disk`.
 - **S11.26.** On Linux only the part units MUST come after `docker.service`, and not the supervisor, so that a broken Docker still leaves a door and a status. Test: `tests/test_ragon_service_boot.py::test_the_supervisor_does_not_wait_for_docker`.
@@ -936,7 +975,7 @@ The old server keeps running until the new files have passed. Then it stops, the
 
 So a disk without clones needs room for a second set until the commit. Moving one file at a time would save that room, but a cut in the middle would leave an old server without its files, and on another disk a deleted source frees nothing where the room is needed.
 
-### 12.3 From node to node
+### 12.3 From the primary to a node
 
 Section 5 has the transport (C6). The engine's part:
 
@@ -1097,58 +1136,58 @@ Found with `rg -n -i "forced command|over SSH|SSH pairing|:2222|:3200|enable-lin
 
 | # | Old text | New text | Step |
 |---|---|---|---|
-| 1 | "A second node is managed over SSH through one forced command, never an open port; jobs run in a capped, sandboxed user unit." | "A second node is managed through its one front port, by a paired peer with mutual TLS; SSH is not used. A job runs as the account named at pairing, capped and sandboxed, never as the service." | N4, N5 |
-| 2 | "A machine with `~/.config/dreamference/node-id` is a node and uses loopback" | "A machine with the Ragon service is a node (`node.json` in the service's folder) and uses loopback" | N12 |
-| 3 | "pairing, jobs and model sync over SSH" (the table of folders, `node/`) | "pairing, jobs and model sync through the front port" | N4, N5, E12 |
+| 1 | "A second node is managed over SSH through one forced command, never an open port; jobs run in a capped, sandboxed user unit." | "A node is managed by its primary alone, through the node's one port with mutual TLS and a certificate of the primary's authority; SSH is not used. No agent work runs on a node. An administrator's plain job runs there as the account named at pairing, capped and sandboxed, never as the service." | N4, N5 |
+| 2 | "A machine with `~/.config/dreamference/node-id` is a node and uses loopback" | "`node.json` in the service's folder says whether a machine is a primary or a node. A primary uses loopback; on a node `ragon` asks the primary, as on a client" | N12 |
+| 3 | "pairing, jobs and model sync over SSH" (the table of folders, `node/`) | "pairing, plain jobs and model sync between the primary and its nodes, without SSH" | N4, N5, E12 |
 | 4 | "Keep both layers, `check_host_safety()` before a load and the PSI watchdog during it, when touching `start_server()`" | "Keep both layers, the check before a load and the watch during it; the supervisor holds them for every part on every system" (S11.10) | E4, E7 |
 | 59 | "`MemoryPressureWatchdog` kills the container on PSI pressure during one, through the fastest kill path the host can still run." | "the supervisor's watch ends one part on pressure during one, the engine through the descriptor it holds" (S11.12, S11.13) | E4, E7 |
 | 5 | "runs a real `ragon exec` under strace and passes only if every connection is an allowlisted loopback port and no DNS query left" | the same for a session, and: "with `--service` it covers the service and every part, against the one list in `egress.json`" | N11 |
 | 6 | "the small `ragon-signal` binary is only the daemon a system account runs" | "the small `ragon-signal` binary is only the daemon that the Ragon service runs" | N7 |
-| 50 | "`server start` on a node starts them" (image search and voice) | "the supervisor starts them" (S2.2) | N3 |
-| 51 | "`ragon-admin night run` (a user timer)" | "`ragon-admin night run`, started by the service's clock as the user who queued the task"; worktree, cap, chooser, commit, and no merge or push stay | N6 |
+| 50 | "`server start` on a node starts them" (image search and voice) | "the supervisor of the primary starts them" (S2.2); a node has none (S1.6) | N3 |
+| 51 | "`ragon-admin night run` (a user timer)" | "`ragon-admin night run`, started by the clock of the primary's service as the user who queued the task"; worktree, cap, chooser, commit, and no merge or push stay | N6 |
 | 52 | "its own container, started by `server start`; the engine sits on loopback behind it" (the model gate) | "a part of the service". That it refuses every request from outside a counted run, and that `night pause` lets them through, goes with it into the door | E7 |
 | 53 | "a node's advertisement in `~/.config/dreamference/node-advertise.json`" | "a node's advertisement in the service's `node.json`". The rest of that rule stays | N2, N12 |
 | 54 | "the strictest of the repository's and the user's config wins" | "the strictest of the machine's, the repository's and the user's level wins" (S9.3) | N1 |
-| 55 | "Docker vLLM/SGLang lifecycle, launch-arg construction, host-safety guards", "the strace-based network audit of a real `ragon` session", "The sidecars (SearXNG, the Google service, image search and its MCP tool, speech-to-text)", "the overnight queue runner, its host probes, report and timer", "the advertised service file", "Forgejo on every node", "the node's NetBird control plane" (the table of folders) | each row says that the supervisor starts and stops it, and what is left in the package; the audit's row also names the service (§9.2). The Google service stays the user's (§1.2) | E7, N11, N3, N6, N2, N8, N9 |
+| 55 | "Docker vLLM/SGLang lifecycle, launch-arg construction, host-safety guards", "the strace-based network audit of a real `ragon` session", "The sidecars (SearXNG, the Google service, image search and its MCP tool, speech-to-text)", "the overnight queue runner, its host probes, report and timer", "the advertised service file", "Forgejo on every node", "the node's NetBird control plane" (the table of folders) | each row says that the supervisor starts and stops it, and what is left in the package; the audit's row also names the service (§9.2), and the forge's says "on the primary". The Google service stays the user's (§1.2) | E7, N11, N3, N6, N2, N8, N9 |
 
 ### 14.2 Decisions in other specs
 
 | # | File | Old text | New text | Step |
 |---|---|---|---|---|
-| 7 | ORGANISATION | "a second node is managed through one forced SSH command, never an open port" | "a second node is managed through its front port by a paired peer" | N4 |
-| 8 | SINGLE_ENDPOINT | "managing and using a second node goes over SSH, never an open port" | the jobs, pairing and model sync go through the front port of the named node (§5.6). They still do not go by way of the primary's address | N4, N5, E12 |
-| 9 | RAGON_NODE §4 | "What leaves loopback on the node", the table | only 443 leaves loopback (§5.1), each other port from its step in §16.2 on; `--no-web` closes the pages at the door | N2, N3, E6, E7, N4, N7, N8, E10 |
+| 7 | ORGANISATION | "a second node is managed through one forced SSH command, never an open port" | "a second node is managed through its one port by its primary alone" | N4 |
+| 8 | SINGLE_ENDPOINT | "managing and using a second node goes over SSH, never an open port" | the primary does it, through the node port (§5.6); a person asks the primary for it | N4, N5, E12 |
+| 9 | RAGON_NODE §4 | "What leaves loopback on the node", the table | only 443 leaves loopback, on the primary as the door and on a node for its primary alone (§5.1), each other port from its step in §16.2 on; `--no-web` closes the pages at the primary's door | N2, N3, E6, E7, N4, N7, N8, E10 |
 | 10 | RAGON_NODE §5.2 | "The node side: a static Avahi service file" | the service announces itself (§5.4); the file goes | N2 |
-| 11 | RAGON_NODE §5.4 | "Rejected: a front-door proxy" | reversed by the owner (B4); the reasons against it are kept as failure cases: S2.3, S2.5, S8.8 | N2 |
-| 12 | RAGON_NODE §13.1 | "The transport is SSH, not the open node API." | the transport is the front port with mutual TLS. The reason against an unauthenticated address stays and is S5.17 | N4 |
+| 11 | RAGON_NODE §5.4 | "Rejected: a front-door proxy" | reversed by the owner (FRONTDOOR, B4), on the primary only; the reasons against it are kept as failure cases: S2.3, S2.5, S8.8 | N2 |
+| 12 | RAGON_NODE §13.1 | "The transport is SSH, not the open node API." | the transport is the node port with mutual TLS. The reason against an unauthenticated address stays and is S5.17 and S5.19 | N4 |
 | 13 | RAGON_NODE §13.2 | "Pairing: `ragon-admin node add`" by a key and a password over SSH | §5.5 | N4 |
 | 14 | RAGON_NODE §13.7 | "That holds only with lingering on." | a job is started by the system for the account; lingering is not needed (§6.2) | N5 |
 | 15 | RAGON_NODE §15.1 | "Control between nodes uses the SSH pairing, not an open switch" | control uses the pairing of §5.5 | N4 |
-| 16 | RAGON_NODE §15.3 | "Today every paired key sees every night task and job" | a peer sees its own (S6.8) | N5 |
-| 17 | FRONTDOOR R36 | "The node's own service enforces this. The firewall is not changed." and "SSH stays for the admin and the primary." | the first stays on Linux and the Mac; on Windows the installer adds the rule for 443. SSH stays only as the machine's own way in for its admin; Ragon does not use it | N2, N4 |
-| 18 | FRONTDOOR R37 | "The certificate authority's key is on the primary in a file that only root can read." | in the service's `keys/`, which only the service account and root can read (A9) | N1 |
-| 19 | FRONTDOOR R50 | "The egress audit covers the primary only." | it covers the service on every node (B14) | N11 |
+| 16 | RAGON_NODE §15.3 | "Today every paired key sees every night task and job" | a person sees their own (S6.8), and night tasks are on the primary only | N5 |
+| 17 | FRONTDOOR R36 | "The node's own service enforces this. The firewall is not changed." and "SSH stays for the admin and the primary." | the first stays on Linux and the Mac; on Windows the installer adds the rule for 443. SSH stays only as the machine's own way in for its admin; Ragon does not use it (B5; no ruling names this, §18) | N2, N4 |
+| 18 | FRONTDOOR R37 | "The certificate authority's key is on the primary in a file that only root can read." | in the service's `keys/`, which only the service account and root can read (A9). Question Q17 | N1 |
+| 19 | FRONTDOOR R50 | "The egress audit covers the primary only." | it covers the service on every machine (B14) | N11 |
 | 56 | FRONTDOOR R50 | "With the air gap on, traffic inside the cluster stays allowed." | with the machine's air gap on, the service opens no connection, to a peer neither; it answers a peer that calls (§9.1, B14 is the later answer). Question Q11 | N4 (a primary's way to its nodes), E12, N11 |
 | 57 | `docs/dev/advisor.md` | "Under air-gap `on`, `ragon advise` still asks an Advisor that setup installed on this box" | it still asks; with the machine's air gap on, an advisor that is split over machines rests and says so | N1 |
 | 58 | `docs/nodes/air-gap.md` | "It does not unplug the node: downloads you start yourself, updates and [remote access](remote.md) still use the network." | that stays true of a session's level. The machine's level stops remote access and everything else that the service opens; an update that a person starts is the person's | N1, N9 |
-| 20 | FRONTDOOR OP22, OP32, OP35 | "That port is the one exception to R9 until stage 2"; "Plain admin jobs stay."; "Git goes directly to the machine that hosts the forge." | search by the door; admin jobs by the door of the named node; git by the door of the primary | N3, N5, N8 |
-| 21 | FRONTDOOR R35 | "The node port accepts only the primary's certificate." (port 18200) | the same rule for the paths `infer`, `service` and `parts` on 443 (S5.19); port 18200 goes | N4 |
-| 22 | RAGON_ASK §4 | "run as a systemd user unit, `ragon-web.service`" | on a node a part of the service; on a client only while the user runs it, with no start at sign-in (S1.4) | N10 |
+| 20 | FRONTDOOR OP22, OP32, OP35 | "That port is the one exception to R9 until stage 2"; "Plain admin jobs stay."; "Git goes directly to the machine that hosts the forge." | the first ends as FrontDoor says, in stage 2; the second stays, sent by the primary through the node port and not over SSH; the third stays, git goes to the primary and there through the door | N3, N5, N8 |
+| 21 | FRONTDOOR R35 | "The node port accepts only the primary's certificate." (port 18200) | stays word for word, for every path (S5.19); only the number changes (question Q13) | N4 |
+| 22 | RAGON_ASK §4 | "run as a systemd user unit, `ragon-web.service`" | on the primary a part of the service, on a node nothing; on a client only while the user runs it, with no start at sign-in (S1.4) | N10 |
 | 23 | MAC_NODE §4.2 | "Automatic login (owner's decision, 2026-12-04)." | no sign-in is needed and setup turns none on (A3); a setting that exists stays. In force when E1 has passed; question Q1 | E1, E9 |
 | 24 | MAC_NODE §4.5 | "The forced command" and "Remote Login." | not needed for Ragon; the job user goes (§6) | N4, N5 |
 | 25 | MAC_NODE §4 | "Each runs as a LaunchDaemon under the role account" (the sidecars) | each is a child of the one LaunchDaemon | N3 |
-| 26 | MAC_NODE §7, WINDOWS_NODE §7 | "The LAN is trusted" | not for Ragon's ports: the door checks every request (B12) | N2 |
-| 27 | WINDOWS_NODE §6 | "firewall rules for TCP 8000 and 3100, the forge's ports and UDP 5353" | rules for TCP 443 and UDP 5353; each old rule goes with its port (§16.2) | N2, E6, N8 |
+| 26 | MAC_NODE §7, WINDOWS_NODE §7 | "The LAN is trusted" | not for Ragon's ports: the door checks every request (B12), and a node port accepts only the primary | N2 |
+| 27 | WINDOWS_NODE §6 | "firewall rules for TCP 8000 and 3100, the forge's ports and UDP 5353" | rules for TCP 443 and UDP 5353; on a node S5.19 then lets in only the primary; each old rule goes with its port (§16.2) | N2, E6, N8 |
 | 28 | PRIMARY_WATCHDOG W1 | "Install a minimal standalone native executable on the primary" | question Q5; by default its duties are the supervisor's | N1 |
 | 29 | NODE_HEALTH N1 | "samples each paired node over its existing authenticated SSH forced command" | over `GET status` and `GET load` (§5.6) | N4 |
 | 30 | FLEET_MONITORING §3, MONITORING §7 | "the forced command's `monitor-status`" | the same record over the front port; the monitor is a part, not a user unit | N1, N4 |
-| 31 | RAGON_FORGEJO | "starts the container as a user unit, `ragon-forge.service`"; "The forge listens only where the node already advertises itself"; "copied by name over SSH to two other nodes" | a part on loopback (§7.3); HTTPS at the door, SSH for git goes; the backup goes over the front port | N8 |
+| 31 | RAGON_FORGEJO | "starts the container as a user unit, `ragon-forge.service`"; "The forge listens only where the node already advertises itself"; "copied by name over SSH to two other nodes" | a part on loopback (§7.3); HTTPS at the door, SSH for git goes; no copy goes to a node (S4.9, question Q16) | N8 |
 | 32 | RAGON_SIGNAL §0 | "The bridge runs as its own system account, `ragon-signal`, not as the user." | it runs as the service account, confined to its folder (§7.2). "Not as the user" stays | N7 |
 | 33 | BRIDGES_ON_PRIMARY | "`ragon-signal.service` and `ragon-signal@<name>.service` (system units), `ragon-chat.service` (user unit" | parts; the rule "primary only" stays | N7 |
 | 34 | RAGON_REMOTE_ACCESS | "kept up by the user unit `ragon-remote-tunnel.service`" | a part. The tunnel, the box and its accounts stay as they are | N9 |
-| 35 | RAGON_ADAPTERS | "over the same SSH forced command as the model" | with the model over the front port, into `models/private/` | E12 |
-| 36 | RAGON_NIGHT_SHIFT | "`night enable` writes it on a `# Night Shift window:` line of the timer unit"; the user's timer | the service's clock (§6.4) | N6 |
-| 37 | AUTH §10, MAC_NODE §7 | "a request with no credential is served and counted until 1.0" | stays on the local face; from the network the door asks everybody (B12); question Q9 | N2 |
+| 35 | RAGON_ADAPTERS | "over the same SSH forced command as the model" | with the model, from the primary through its door, into `models/private/` | E12 |
+| 36 | RAGON_NIGHT_SHIFT | "`night enable` writes it on a `# Night Shift window:` line of the timer unit"; the user's timer | the clock of the primary's service (§6.4) | N6 |
+| 37 | AUTH §10, MAC_NODE §7 | "a request with no credential is served and counted until 1.0" | stays on the primary's local face; from the network the door asks everybody (B12); question Q9 | N2 |
 | 38 | FRONTDOOR R39 | "A node is added by the pairing decided on 2026-12-21." | stays. The code comes from the keys, the new machine asks too, and the login over SSH at the end goes (§5.5) | N4 |
 | 39 | PRIMARY_WATCHDOG W10 | "The only new fleet verb across these specs is `monitor-restart <service-key>`" | `POST parts/<id>/restart` (§5.6), for the same parts and never the model | N4 |
 | 40 | NODE_HEALTH §2 | "invokes only the named user units in the provisioned node service account's systemd manager" | asks the supervisor to restart a named part; there are no user units | N4 |
@@ -1184,7 +1223,7 @@ Work on the service follows them like any other work. Where the service touches 
 - **`codex/` is not touched**, the patch cap and the build in an export stay.
 - **Host control sockets** are hidden from an agent's commands only with the air gap on. That the service cannot reach Docker (S2.9) is a rule about another account and changes nothing there.
 - **Sandbox results need the AppArmor profile.** A job is tested as its job door starts it, not from a shell.
-- **Unattended callers name the model server.** Jobs and night tasks get its address (§6.2).
+- **Unattended callers name the model server.** Jobs and night tasks on the primary get its address (§6.2).
 - **Models.** Launch flags, the default model and its engine, the fallback for adapters, the question to the server which model runs, and the signature of the compile cache stay (S10.4, §10.3).
 - **One air-gap reader, one node locator in two equal copies.** The locator learns to read `node.json` in step N12, in both copies at once.
 - **Settings.** The order of the configuration does not change. The service's own settings are those that an administrator sets with `ragon-admin`; no file of a user is read for them.
@@ -1199,16 +1238,17 @@ Work on the service follows them like any other work. Where the service touches 
 | A part is taken over from the network | it runs without rights of its own: §3.2; it sees its own folder only: S2.8; it cannot change what is started: S2.6, S2.11 |
 | It tries to become root by the container engine | S2.9, S2.10, S10.11, S10.12 |
 | It tries to become a user through a job | S6.1 to S6.4 |
-| The door itself is taken over | the worst case: it holds the node key and sees what passes. It cannot read a home, start something as a user other than `ragon job-run`, or become root. What it can ask for as a bound user is a job in its sandbox: S6.5, S6.6 |
+| The door itself is taken over | the worst case: it holds the primary's key and sees what passes. It cannot read a home, start something as a user other than `ragon job-run`, or become root. What it can ask for as a bound user is a job in its sandbox: S6.5, S6.6 |
+| A node's port is taken over | it sees the text of the requests that this node computes and nothing of who asks. There is no account, no page and no key of the authority on it: S4.9, S5.19, S5.32 |
 | Another account of the machine calls a part directly | S5.21, S5.22, S10.9 |
 | A user of the machine tries to change the service | S8.4, S8.5 |
 | **The network** | |
-| Somebody on the network sends a request without signing in | the door's rules of §5.3; S5.17 |
-| Somebody pretends to be the primary or a node | mutual TLS and the pinned certificate: S5.17, S13.22 |
+| Somebody on the network sends a request without signing in | the door's rules of §5.3; S5.17; at a node S5.19 |
+| Somebody pretends to be the primary or a node | mutual TLS and the certificates of the primary's authority: S5.17, S5.19; between stages S13.22 |
 | Somebody stands in the middle of a pairing | the codes differ: S5.13, S13.21. The code is no secret, so listening gives nothing |
-| A node is stolen or taken over | S5.15 takes its certificate back; until then it can do only what §5.6 names, and a node cannot order its primary: S5.19 |
+| A node is stolen or taken over | S5.15 takes its certificate back; until then it can do only what §5.6 names, and a node cannot order its primary: S5.18 |
 | A false announcement on the network | it only gives an address; the certificate decides (§5.4) |
-| A paired node sends changed weights | S12.20, S12.21 |
+| Weights are changed on the way or at the giver | S12.20, S12.21 |
 | A taken-over stage sends a false header | S13.51 |
 | Somebody taps the RDMA link or changes its bytes | possible only on the direct cable, and there nothing of ours would notice it: S13.61, Q2 |
 | **Failures of the service** | |
@@ -1223,10 +1263,11 @@ Work on the service follows them like any other work. Where the service touches 
 | A new version does not answer, or neither does the one before | S8.8, S8.20, S8.21 |
 | The power goes during a setup, a move or a copy | S8.3, S8.11, S8.19, S8.22, S12.14, S12.21 |
 | After a power cut nobody signs in | S2.5, S11.20, S6.9 |
-| A person swaps a file for a link while an old node is moved | S12.10 to S12.12, S8.10 |
+| A person swaps a file for a link while an old machine is moved | S12.10 to S12.12, S8.10 |
 | Two people use one machine, or one is unbound while a job runs | S5.30, S6.8, S6.17 |
 | **The cluster** | |
-| The primary is off | nodes keep running and wait; clients get an error that they may repeat (FRONTDOOR) |
+| The primary is off | nodes keep running and wait; clients wait and say why (FRONTDOOR R47); no node takes its place: S8.25 |
+| The primary is lost | its backup is restored on another machine: §8.6, S8.24 |
 | A node dies during an answer | §5.9, FRONTDOOR R45 |
 | Two versions in one cluster during an update | §8.4, §5.6, S13.14, S13.54 |
 | A cable is out, or a Mac is off | S13.13 to S13.15, S13.32, S13.33 |
@@ -1254,32 +1295,34 @@ The rows stand in the order of building. **Needs** names the steps whose work th
 | E2 | The stage's own system job before N1, the supervisor's stage child from N1 on (§13.1); pairing by a compared code, the choice of the link, the weights of a stage | E1 | #5437; the pairing code is shared with N4 | 0.9.12 if proven in time, else 0.9.13 | S13.17 before N1, S13.12 from N1 on; S13.21 | Three Macs with Remote Login off are set up by three commands; after a restart of all three, nobody signed in, the chain answers on the temporary port 7611. Before N1, test the standalone job and restore the node job on removal. From N1, test the supervisor's stage child, remove the role and verify the node service keeps running. Use the existing stage transport until E8. | none |
 | E3 | Status over the stage link; removal, with a comparison like that of S8.17 for what E2 makes | E2 | #5437 | as E2 | S13.41 | Status during an answer: the same tokens. After `remove`: no job, key, listener or file of the stage is left. Before N1, test the standalone job and restore the node job on removal. From N1, test the supervisor's stage child, remove the role and verify the node service keeps running. Use the existing stage transport until E8. | the comparison covers the stage only, by the install record that the Mac has today; N1 widens it to the machine |
 | **0.9.13** | | | | | | | |
-| N1 | The account, folders, keys, logs, `parts.json`, the supervisor on Linux and its watcher on all three systems, one status; setup, control and uninstall of a clean machine (§8.1, §8.2, §8.5); the air gap's level (S9.2, S9.3, S9.8); the advisor stages that exist by then on Macs and Windows nodes become children | none; for the part on a Mac's stage E2, if it is in | #5439; the stages #5437 | 0.9.13 | S2.1 | One of each system: set up on a clean machine, restarted, nobody signed in, the status answers; a killed part comes back; a stopped supervisor is ended and comes back; uninstalled, also after a half-made setup, and the comparison is empty. A Mac with the own job of E2: updated, one stage runs, as a child | a small test program as the part; on Linux no model |
+| N1 | The account, folders, keys, logs, `parts.json`, the supervisor on Linux and its watcher on all three systems, one status; the place in the cluster and what runs there (S1.6); setup, control and uninstall of a clean machine (§8.1, §8.2, §8.5); the air gap's level (S9.2, S9.3, S9.8); the advisor stages that exist by then on Macs and Windows nodes become children | none; for the part on a Mac's stage E2, if it is in | #5439; the stages #5437 | 0.9.13 | S2.1 | One of each system: set up on a clean machine, restarted, nobody signed in, the status answers; a killed part comes back; a stopped supervisor is ended and comes back; uninstalled, also after a half-made setup, and the comparison is empty. A Mac with the own job of E2: updated, one stage runs, as a child | a small test program as the part; on Linux no model |
 | E4 | The ledger, the watch and the order at boot | N1 | #5441 | 0.9.13 | S11.2 | One of each: a load past the budget is refused, a forced shortage ends the large child only | a test program that takes memory on command is the large child; the same proof runs with the real engines in E6 and E7 |
 | E5 | The weights folder and the copying of §12.2 | N1 | #5441 | 0.9.13 | S12.10 | A Linux node of the last release: its weights copied, cut in the middle, gone on, every hash right, the old server serving all the while and again after the way back; a full disk in the middle; no byte of weights downloaded | the script gives the "answer of the service" that commits the move; the real one comes with E7 and N12 |
-| N2 | The door on 443 on all three systems: TLS, sign-in for everything, the pages and the model's paths, the announcement | N1 | #5439 | 0.9.13 | S5.24 | One of each: a client finds the node and gets an answer through 443; without a sign-in it gets none; port 3100 is closed. Of the other old ports only those that §16.2 still lists are open | the model server of the last release, started in its own way, stands behind the door |
-| E6 | Mac and Windows engines on loopback, under the ledger; the local face takes port 8000 | E4, E5, N2 | #5441, #5451 | 0.9.13 | S10.3 | One of each: a client gets its answer through the door only, port 8000 is closed to the network, a forced shortage ends the engine only | none |
-| E7 | The Linux container under `ragon`, and the half of an advisor pair of DGX Sparks as a part; the local face takes port 8000 | E4, E5, N2 | #5441 | 0.9.13 | S10.12 | A DGX Spark and an AMD node: it serves, port 8000 is closed to the network, the trip kills it, a killed supervisor leaves no container, a `daemon-reload` does not hurt it | none |
-| N3 | Web search, image search and speech as parts | N2, E4 | #5442 | 0.9.13 | S7.1 | One of each: a search, a picture and a recording from a client; their old ports are closed | none |
-| E9 | The start with nobody signed in | E6, E7 | #5441, #5451 | 0.9.13 | S11.20 | Each of the three systems restarted at the sign-in screen, automatic sign-in off; a client on another machine asks; the first answer is timed from the start point, then a long prompt; once with the network 30 seconds late, once with the disk of the weights late | none |
+| N2 | The primary's door on 443 on all three systems (Mac and Windows primaries are FrontDoor's stage 2): TLS, sign-in for everything, the pages and the model's paths, the announcement | N1 | #5439 | 0.9.13 | S5.24 | One of each as a primary: a client finds it and gets an answer through 443; without a sign-in it gets none; port 3100 is closed. A node beside it shows no page and no sign-in. Of the other old ports only those that §16.2 still lists are open | the model server of the last release, started in its own way, stands behind the door |
+| E6 | Mac and Windows engines on loopback, under the ledger; on a primary the local face takes port 8000 | E4, E5, N2 | #5441, #5451 | 0.9.13 | S10.3 | One of each: a client gets its answer through the door only, port 8000 is closed to the network, a forced shortage ends the engine only. As a node: a program on the machine itself gets no answer. A small primary loads its model only when its node is gone | none |
+| E7 | The Linux container under `ragon`, and the half of an advisor pair of DGX Sparks as a part; on a primary the local face takes port 8000 | E4, E5, N2 | #5441 | 0.9.13 | S10.12 | A DGX Spark and an AMD machine: it serves, port 8000 is closed to the network, the trip kills it, a killed supervisor leaves no container, a `daemon-reload` does not hurt it | none |
+| N3 | Web search, image search and speech as parts of the primary | N2, E4 | #5442 | 0.9.13 | S7.1 | One of each: a search, a picture and a recording from a client; their old ports are closed, and on a node none of the three runs | none |
+| E9 | The start with nobody signed in | E6, E7 | #5441, #5451 | 0.9.13 | S11.20 | Each of the three systems restarted at the sign-in screen, automatic sign-in off; a client on another machine asks the primary; the first answer is timed from the start point, then a long prompt; once with the network 30 seconds late, once with the disk of the weights late | none |
 | E8 | The FlatBuffers frame and one TLS link for every pair, still on its temporary ports | none; for the three Macs E2 | #5452 | 0.9.13 | S13.51 | Three Macs and one pair: the recorded answers come out the same; a key that is not pinned gets nothing | a pair of DGX Sparks or Windows nodes uses the keys of today's pairing until N4 |
 | E11 | RDMA for two DGX Sparks, agreed over the link of E8 | E7, E8 | #5117 | 0.9.13 | S13.61 | The cabled pair on its temporary port: RDMA is really in use and the other end is the paired one; it answers; the cable is pulled, it goes on over TLS | as E8 |
+| N4 | Pairing by a compared code with a certificate of the primary's authority; the node port with mutual TLS, the requests of §5.6 and their schema; SSH pairings moved over | N2, E6, E7; the pairing code of E2, or it is built here | #5444 | 0.9.13 | S5.12, S5.19 | A primary and a node of different systems with SSH off: paired, status, model set, a question answered by the node, removed. A signed-in user, an API key, a browser and another node get nothing from the node; port 18200 is closed | none |
+| N14 | Updates of the nodes, ordered at the primary | N4 | none yet | 0.9.13 | S8.23 | A primary and two nodes: updated one after the other while questions are answered; then a version that does not answer: that node goes back and the order stops | none |
 | **0.9.14** | | | | | | | |
-| N4 | Pairing by a compared code, mutual TLS, the peer requests and their schema; SSH pairings moved over | N2, E6, E7; the pairing code of E2, or it is built here | #5444 | 0.9.14 | S5.12, S5.17 | Two nodes of different systems with SSH off: paired, status, model set, removed; port 18200 is closed | none |
-| N5 | Jobs as the paired user on three systems | N4 | #5444 | 0.9.14 | S6.1 | One of each: a job from a peer runs as the named account with nobody signed in, trips its cap, survives the sender. Two people on one node and two senders on one peer at the same time, with the cases of S6.8 and S6.17 | none |
-| E12 | Weights from node to node in chunks | E5, N4 | #5444 | 0.9.14 | S12.21 | Two nodes, cut in the middle, over cable and Wi-Fi | none |
-| N6 | The clock and Night Shift | N5 | #5448 | 0.9.14 | S6.9 | One of each: two people queue a task, restarted before the hour, nobody signed in, each one's report is there | none |
+| N5 | Jobs as a bound account on the primary, and an administrator's plain job on a node, on three systems | N4 | #5444 | 0.9.14 | S6.1 | One of each as a primary and as a node: a job runs as the named account with nobody signed in, trips its cap, survives the sender. An agent run and a night task sent to the node are refused. Two people on the primary and two administrators with jobs on one node at the same time, with the cases of S6.8 and S6.17 | none |
+| E12 | Weights from the primary to a node in chunks | E5, N4 | #5444 | 0.9.14 | S12.21 | A primary and a node, cut in the middle, over cable and Wi-Fi | none |
+| N6 | The clock and Night Shift, on the primary | N5 | #5448 | 0.9.14 | S6.9 | One of each as a primary with a node: two people queue a task, restarted before the hour, nobody signed in, each one's report is there; the node computed model requests and ran no task | none |
 | N7 | The bridges; Signal's account folded in | N2, N5 | #5445 | 0.9.14 | S7.3 | A primary with a linked phone: moved, a message is answered; every other bridge is off; ports 6167 and 8448 are closed | none |
-| N8 | The forge behind the door | N2, N5 | #5446 | 0.9.14 | S7.9 | A forge of the last release: moved, every ref compared, push and clone over HTTPS, moved back; ports 3200 and 2222 are closed | none |
-| N9 | Remote access as a part | N2 | #5446 | 0.9.14 | S7.11 | A phone outside the network reaches the door and nothing else; with the air gap on, not even that | none |
-| N10 | Pages and Admin on a node; no start at sign-in on a client | N2, N5 | #5446 | 0.9.14 | S1.4, S7.14 | A client of each system: nothing of Ragon runs after a restart | none |
+| N8 | The forge behind the primary's door | N2, N5 | #5446 | 0.9.14 | S7.9 | A forge of the last release: moved, every ref compared, push and clone over HTTPS, moved back; a node that had a forge has it in its archive and runs none; ports 3200 and 2222 are closed | none |
+| N9 | Remote access as a part of the primary | N2 | #5446 | 0.9.14 | S7.11 | A phone outside the network reaches the door and nothing else; with the air gap on, not even that | none |
+| N10 | Pages and Admin on the primary; no start at sign-in on a client | N2, N5 | #5446 | 0.9.14 | S1.4, S7.14 | A client of each system: nothing of Ragon runs after a restart | none |
+| N15 | Moving the primary: the restore on another machine and the guided command (§8.6) | N4, N7, N8 | none yet | 0.9.14 | S8.24 | A primary with a node and a client is restored on a second machine, once with a cut in the middle: accounts, forge and a bridge's link are there, the node and the client accept it once, and no node held a copy before or after | none |
 | E10 | The engine link through the front port | N2, E8, E11; for the three Macs E2 | #5478 | 0.9.14 | S13.55 | Three Macs and a cabled pair: ports 7611 to 7614 and 18930 are closed, the chain and the pair answer | none |
 | N11 | The audit of the service against the one list | N3, E12, N6, N7, N8, N9, N10, E10 | #5450 | 0.9.14 | S9.4 | The audit with every part on, and again with the air gap on, on one of each | none |
-| N12 | The move of existing nodes as a whole, the way back, uninstall of a moved node | E9, N11 | #5449 | 0.9.14 | S8.11 | A node of the last release of each system with its parts on: moved, with a cut at each step of §8.4, used, moved back with the new records, moved again; an update whose new version does not answer; uninstalled, and the comparison is empty | none |
+| N12 | The move of existing machines as a whole, the way back, uninstall of a moved machine | E9, N11 | #5449 | 0.9.14 | S8.11 | A primary and a node of the last release of each system, the primary with its parts on: moved, with a cut at each step of §8.4, used, moved back with the new records, moved again; an update whose new version does not answer; uninstalled, and the comparison is empty | none |
 | **1.0** | | | | | | | |
-| N13 | The gate: a program lists every listening port and every Ragon process of a node | N12 | #5432 | 1.0 | S16.1 | Every platform after a power cut: one service, one port, nothing left in §16.2 | none |
+| N13 | The gate: a program lists every listening port and every Ragon process of a primary and of a node | N12 | #5432 | 1.0 | S16.1 | Every platform after a power cut: one service, one port, nothing left in §16.2, one door in the cluster | none |
 
-The first count of all ports of a node is N12's, because only then the last old listener is gone. Every step before it counts its own ports (S16.2).
+The first count of all ports of a machine is N12's, because only then the last old listener is gone. Every step before it counts its own ports (S16.2).
 
 ### 16.2 What is temporary, and which step ends it
 
@@ -1290,9 +1333,9 @@ The first count of all ports of a node is N12's, because only then the last old 
 | Port 3100 open to the network | today's pages | N2 |
 | Port 8000 open to the network | today's engines and the container listen there | E6 on the Mac and Windows, E7 on Linux |
 | The model server of the last release behind the new door | the engine is not a part yet | E6, E7 |
-| Port 8888 and the ports of image search and speech open to the network | today's sidecars | N3 |
-| Port 18200 | today's way from a primary to its nodes | N4 |
-| SSH from node to node, with the forced command and the job account | pairing and control; jobs; models; night tasks; the forge | N4; N5; E12; N6; N8. In a cluster that is being updated the last use ends with N12 |
+| Port 8888 and the ports of image search and speech open to the network | today's sidecars, on a node too | N3 |
+| Port 18200 | FrontDoor's node port of 0.9.12 | N4 |
+| SSH between machines, with the forced command and the job account | pairing and control; updates of nodes; jobs; models; night tasks; the forge | N4; N14; N5; E12; N6; N8. In a cluster that is being updated the last use ends with N12 |
 | The Windows services `ragon-node-jobs` and `ragon-node-night` | jobs and night tasks of today | N5, N6 |
 | Ports 6167 and 8448 | the Matrix homeserver of today | N7 |
 | Ports 3200 and 2222 | the forge of today | N8 |
@@ -1308,11 +1351,15 @@ A test that only sees the good case proves little. These rules need more than on
 | Rule | Red when |
 |---|---|
 | S1.2, S1.5, S2.8 | one identity gets in: the supervisor, or a single part; by a home's path, a link, a home in an unusual place, a second mount, a home created after the service has started |
+| S1.6, S4.9 | a node starts the pages, the accounts, a bridge, the forge, a sidecar or remote access; it holds an account, the authority's key or a backup: after pairing, after an update, and after a primary has become a node |
 | S2.2 | a part is not limited, or not restarted, or not stopped, or was started by another part |
 | S2.3 | a killed supervisor leaves a program, or a container; a stop cuts a running answer before 30 seconds; a stop takes longer than 60. After supervisor death, fail if any part, including an indirect container, remains at the 30-second deadline. |
 | S2.6 | the service account can change the program; the definition; a folder above either |
-| S5.30, S6.8, S6.17 | a second person, a second peer or a newly bound account reads a job; sees it in the list; cancels it. Both jobs run at the same time |
+| S5.19, S5.32, S5.33 | a signed-in user, an API key, an administrator's browser, another node, an unpaired machine or a program on the node itself gets more than the one sentence; a primary that is not this node's own gets in; a removed one still does |
+| S5.34 | a conversation moves while its home has a seat; it moves before the wait has ended; it does not move when the home is gone |
+| S5.30, S6.8, S6.17 | a second person, a second administrator with a job on the same node, or a newly bound account reads a job; sees it in the list; cancels it. Both jobs run at the same time |
 | S6.5 | one limit is missing: memory, time, number of processes |
+| S6.18 | one of the four kinds is accepted; it is accepted because the primary itself sent it |
 | S6.6 | the job sees the home; the GPU; the network with the air gap on; another job's folder |
 | S8.2 | the power goes after `intended` and before the thing; after the thing and before `made`; at both, setup goes on and uninstall cleans up |
 | S8.8, S8.20, S8.21 | only the door is silent; only the model is silent; the new service hangs without ending; the power goes while it goes back; the version before is silent too; a model that was stopped before the update is started or missed |
@@ -1330,28 +1377,125 @@ A test that only sees the good case proves little. These rules need more than on
 
 ### 16.4 The gate
 
-- **S16.1.** The release gate of 1.0 MUST fail when a node of any system shows a second network port of Ragon, a second Ragon service, or anything of Ragon that is none of the four kinds of §2.1 (B20). The port is read from `node.json`. UDP 5353 for the announcement is named and is not counted. Test: `tests/test_ragon_service_gate.py::test_the_gate_finds_a_second_port_or_service`.
+- **S16.1.** The release gate of 1.0 MUST fail when a primary or a node of any system shows a second network port of Ragon, a second Ragon service, or anything of Ragon that is none of the four kinds of §2.1 (B20). The port is read from `node.json`. UDP 5353 for the announcement is named and is not counted. Test: `tests/test_ragon_service_gate.py::test_the_gate_finds_a_second_port_or_service`.
 
-**Between 0.9.13 and N12.** On Linux the service is behind a switch, `[features] ragon_service`, off for a node that exists; `ragon update` moves nobody until N12 has its proof. Then the switch goes and the update moves every node (A19). The Mac and the Windows node are already one service of the right shape, so N1, N2 and E6 reach them as ordinary updates. The ordinary Mac node (#5451) is complete with E9, in 0.9.13 (A7).
+**Between 0.9.13 and N12.** On Linux the service is behind a switch, `[features] ragon_service`, off for a machine that exists; `ragon update` moves nobody until N12 has its proof. Then the switch goes and the update moves every node (A19). The Mac and the Windows node are already one service of the right shape, so N1, N2 and E6 reach them as ordinary updates. The ordinary Mac node (#5451) is complete with E9, in 0.9.13 (A7).
 
-**How long.** A step is cut to a few days of work with its review and its proof. Nothing of this kind has been built before that would give a measured time, so this document gives no dates, although #5434 asks for them; the leads date the rest, and 1.0 with it, when N1 and E4 are done. Open faults of the sign-in and of the gate are carried in their own issues; no step designs around them.
+### 16.5 The dates
+
+The dates are those of FrontDoor's stages. The trains are the owner's of 2026-12-29: 0.9.13 at the end of January 2027, 0.9.14 in the middle of February as the candidate for 1.0, and 1.0 at the end of February.
+
+| FrontDoor | Release | What of this document belongs to it |
+|---|---|---|
+| The MVP (§2) | 0.9.12 | nothing, except the Mac advisor if it is proven (A5). The door, the authority, the certificates and the node port of 0.9.12 are FrontDoor's own work; the steps here take them over |
+| Stage 2 (§4.1) | 0.9.13 | N1, E4, E5, N2, E6, E7, N3, E9, E8, E11, N4, N14: search through the primary (N3), updates ordered by the primary (N14, on the channel of N4), Mac and Windows primaries (N2, E6, E9). The code index and files behind the door are programs of the user on the primary (§1.2) and need no step here |
+| Stage 3 (§4.2) | not dated there; 0.9.14 here, because ruling b wants it at 1.0 | N15, the guided command |
+| No stage | 0.9.14, as B19 says | N5, E12, N6, N7, N8, N9, N10, E10, N11, N12 |
+| After 1.0 (§4.3) | after 1.0 | a second primary on stand-by, and with it any copy of the primary's records on another machine |
+
+N4 stood in 0.9.14 before the rulings. It is in 0.9.13 now, because the updates of stage 2 go over its channel. Whether these steps fit the trains has not been measured: nothing of this kind has been built before that would give a time. The leads say so when N1 and E4 are done. Open faults of the sign-in and of the gate are carried in their own issues; no step designs around them.
 
 ## 17. Open questions
 
-None of them reopens an answer. Each has a default that holds until the owner answers.
+None of them reopens an answer or a ruling. Each has a default that holds until the owner answers.
 
 1. **Q1. A long prompt on a Mac where nobody is signed in.** If E1 shows that macOS ends it, what then? *Default:* the service still starts at boot and serves; status and setup say that long prompts need a signed-in person; Ragon sets no automatic login by itself; the finding comes back to the owner with the numbers. For the releases it means: the advisor is then not proven in the sense of A5 and does not go into 0.9.12; the ordinary Mac node ships in 0.9.13 with that sentence in its notes; and A3 counts as not met on the Mac, so the gate of 1.0 stays closed until the owner decides.
 2. **Q2. The direct cable between two DGX Sparks is not encrypted with RDMA.** *Default:* allowed on a direct cable only, said in setup and status, with one setting that keeps TLS there. Mutual TLS (C4) still says who the other end is, but it does not protect these bytes, so this is an exception that the owner should confirm. If it is not confirmed, the cable carries TLS and C8 waits.
 3. **Q3. Links in the home for moved weights (S12.16).** They keep the person's other programs working, but leave something of the service in a home until uninstall. *Default:* leave them.
 4. **Q4. The hand-over of the engine link at the front port.** If E10 shows that it costs speed, may the stage have a port of its own? *Default:* no. One port is the gate for 1.0 (B20); the hand-over is repaired instead.
 5. **Q5. The primary's own watchdog.** [PRIMARY_WATCHDOG](./DREAMFERENCE_PRIMARY_WATCHDOG.md) wants a second, independent program beside the services. One service per machine (B2, B20) leaves no room for it as a service. *Default:* its duties (probes, restarts, alerts) become the supervisor's; the system's service manager watches the supervisor (§2.2); nothing else runs.
-6. **Q6. The old addresses.** After the move, ports 8000 and 3100 are closed to the network (B4, S8.14). Today's page promises that port 8000 goes on answering, so that people can move their tools one by one. *Default:* closed at the update that brings step E6 or E7 to the node, 3100 with N2. The notice before the password names the new address, and `ragon-admin status` says for one version how many requests came to the old one from other machines, where the system can count them.
-7. **Q7. A peer with several people.** All jobs from one paired machine run here as the one account named at pairing (B9), whoever sent them there. *Default:* so it is, and pairing says it: "Everybody who may send jobs from this machine will work as <account> here." A person who needs an account of their own uses a Ragon account (§6.1).
+6. **Q6. The old addresses.** After the move, ports 8000 and 3100 are closed to the network (B4, S8.14). Today's page promises that port 8000 goes on answering, so that people can move their tools one by one. *Default:* closed at the update that brings step E6 or E7 to the machine, 3100 with N2. The notice before the password names the new address, and `ragon-admin status` says for one version how many requests came to the old one from other machines, where the system can count them.
+7. **Q7. A node and several administrators.** Every plain job on a node comes from its primary and runs as the one account named there at pairing (B9), whichever administrator sent it. *Default:* so it is, and pairing says it: "Every administrator of the cluster who sends a job here works as <account> on this machine." Jobs of other people run on the primary only (§6.1).
 8. **Q8. The question on the new machine.** The pairing of 2026-12-21 has one yes, the admin's. If somebody stands in the middle, that yes protects the primary, but the new machine could be led to a false one. *Default:* the new machine asks one question too, "Does the primary show the same code?" Still nothing is typed.
-9. **Q9. Programs that send no key.** From the network they are served until 1.0 today. With one checked door (B12) they are refused as soon as step N2 is in. *Default:* refused, with one sentence that names `ragon login` and the API keys. On the node itself the paths that hold nothing of a person stay open without a sign-in before 1.0 (S5.30). Two kinds of caller can never carry Ragon's sign-in, Matrix apps and the servers of messengers; the door passes them to their one bridge, which checks them (S5.24).
+9. **Q9. Programs that send no key.** From the network they are served until 1.0 today. With one checked door (B12) they are refused as soon as step N2 is in. *Default:* refused, with one sentence that names `ragon login` and the API keys. On the primary itself the paths that hold nothing of a person stay open without a sign-in before 1.0 (S5.30). Two kinds of caller can never carry Ragon's sign-in, Matrix apps and the servers of messengers; the door passes them to their one bridge, which checks them (S5.24). FRONTDOOR OP23 would leave the key optional while a primary has no nodes; B12 is the later answer and is followed until the owner says otherwise.
 10. **Q10. The stage's own job, or a child of the supervisor.** A1 says that the stage itself is the system service; B2, the later answer, says that one supervisor starts every part. *Default:* both, one after the other. In 0.9.12, if it is proven in time, the stage has a system job of its own; from the supervisor's step N1 on it is the supervisor's child, and the update changes that without a new setup (§13.1). If the stage slips to 0.9.13 and N1 is in first, it is a child from the start.
-11. **Q11. Paired peers with the air gap on.** An earlier answer (FRONTDOOR R50) let traffic inside the cluster go on; B14 says that the service then opens nothing outward. *Default:* B14 as it is written: no connection to a peer, so a primary answers with its own model and a split advisor rests; the announcement on the local link stays. If the owner wants the cluster to go on, one line of `egress.json` and S9.6 and S9.8 change.
+11. **Q11. Paired peers with the air gap on.** An earlier answer (FRONTDOOR R50) let traffic inside the cluster go on; B14 says that the service then opens nothing outward. The six rulings of 23:52Z do not name this point. *Default:* B14 as it is written: no connection to a peer, so a primary answers with its own model and a split advisor rests; the announcement on the local link stays. If the owner wants the cluster to go on, one line of `egress.json` and S9.6 and S9.8 change.
 12. **Q12. A home that is made while the service runs.** It has to be closed to the service from its creation, with no person involved (§3.2, S1.2). Not shown yet: on the Mac and on Windows, that an entry on the folder in which homes are made passes to a new home and stays there; on all three, how a new home outside the usual folders is closed, which on Linux `ProtectHome` does not cover. What if a system cannot do it? *Default:* the rule stands without an exception. N1 measures it on each system and does not land on one where it fails; the finding comes back to the owner.
+13. **Q13. The number of the node port.** FrontDoor says what a node's port accepts and not which number it has; 0.9.12 uses 18200. *Default:* 443, as on the primary, so that every machine has one port with one number and a machine that changes its place keeps its firewall rule.
+14. **Q14. An update that the primary orders.** FrontDoor's stage 2 has the primary update its nodes, but not how a node agrees, although the service has no right to change its own program (S2.6) and A16 asks for a password. Nor does it say when the primary's own turn is, although a node of another version is held out (FRONTDOOR R42). *Default:* the person who pairs a node says yes to it once there, with that machine's password; the order names a version of the signed release and nothing else; the node's `ragon-rescue`, which is root's already (§8.3), carries it out. The nodes go first and the primary last (the one move of §8.4 begins with the primary), and only while such an order runs a node that is one release ahead is not held out. Without that yes the node is updated by a person at the node.
+15. **Q15. The link between advisor stages.** It runs from stage to stage and not by way of the primary, and the stages keep each other's keys without an authority (S13.22). FrontDoor makes the advisor a pool behind the primary (R34) and does not speak of a link inside it. *Default:* §13 stays as it is: a stage accepts its paired neighbour only, for the engine link and its status only, on the temporary port and from E10 on by ALPN at the machine's one port. Nothing of it reaches the service, a user or an account.
+16. **Q16. Where the primary's backup is kept.** FrontDoor says what is in it and not where it lies; today the forge's backup is copied to two other nodes. *Default:* never on a node, not even sealed: on a disk or a share that the administrator names. Copies that nodes have today go into their archive and are named to the administrator.
+17. **Q17. Who can read the authority's key.** FRONTDOOR R37 says only root. The service signs a node's certificate without root, from the Admin page too (FRONTDOOR R57), and A9 keeps keys readable by the service only. The six rulings do not name this point. *Default:* A9: the file is in `keys/` of the primary, for the service account and root, and only the pairing step gets it (S4.4). If R37 is to hold word for word, each pairing needs the administrator's password at the primary.
+18. **Q18. How a node accepts a primary that was moved.** FrontDoor says that each client asks once, and nothing about nodes. *Default:* the same for a node: the restored authority is known to it, and an administrator confirms the new machine once on the node. It then refuses the old one. No node changes its primary because of a certificate alone.
+19. **Q19. A primary that holds an advisor stage.** Such a machine runs no model server (S11.5), and the primary is a full node (FRONTDOOR R33). *Default:* allowed, as today's advisor setup allows it: the primary then counts as one without a model of its own, its questions go to its nodes, and setup says that without a node it answers no question until the stage is removed.
+
+## 18. Against FrontDoor
+
+FrontDoor is the design of the site; this document says how each machine runs it. There is one set of rules: where both speak of a thing, FrontDoor's number is in force and the number here is how it is done. Four words stand in the third column:
+
+- **same**: both said the same before the rulings;
+- **changed, a** to **f**: this document said something else, or nothing, and was changed by that ruling (§0.2);
+- **open**: FrontDoor is silent, and the question has a default;
+- **differs, not ruled**: an answer of 2026-12-29 departs from FrontDoor and none of the six rulings names it. The default is followed until the owner decides.
+
+### 18.1 Machines and the door
+
+| FrontDoor | Here | State | What the service does |
+|---|---|---|---|
+| R1, R2, R3, OP26: primary, node, client; one question; no nodes, no extra step | §1.3, §8.1, S1.4 | same | setup asks the one question; a client gets no service; a single machine is a primary with the same parts |
+| R4: an unpaired node waits | §2.5, §5.1, S5.19 | same | it starts no model server, accepts nobody and says how to pair |
+| R5, OP27: a primary becomes a node | S1.6, S4.9 | changed, b and d | accounts, forge and the rest go into the archive, which no part can open; their parts do not start |
+| R6: a fresh primary without a backup | §8.6, S8.25 | same | only by an administrator's command |
+| R7, OP25: platforms; Mac and Windows primaries in stage 2 | N2, E6, E9 | same | the primary's parts run on all three systems from 0.9.13 on |
+| R9, OP19: one name, one port for everything, on the primary | B4, §5.1, S5.1, S5.3 | changed, d | the door runs on the primary only; the system opens 443 for it without root (§3.2) |
+| R9 is about the primary; the number of the node port | §5.1 | open, Q13 | 443 on a node too |
+| R10, R11: found by name and certificate; only primaries are shown | B6, §5.4, S5.10 | same | a node's announcement is for its primary |
+| R12, R13: HTTPS, the authority's certificate, trust at first contact | C1, §5.2, §5.5 | changed, d | clients speak HTTP/2 or HTTP/1.1 to the primary's door and to nothing else |
+| R14, §1.3: the old model port on loopback, on the primary | A15, §5.1, S5.2, S5.33 | changed, d | the local face exists on the primary; a node has none |
+| OP23: the key stays optional while there are no nodes | B12, S5.24, S5.30 | differs, not ruled: Q9 | from the network everybody is asked; on the primary itself a request without a key is served until 1.0 |
+| R15: API keys; OP37: an administrator's header that names a node | §5.2, §5.3, S5.7 | same | both are checked at the door; the header is no identity and counts for an administrator only |
+| R16: remote access only at the primary | B8, §7.4, S7.11, S7.13 | changed, d | the overlay client is a part of the primary; what comes from outside meets the door |
+| R17, R18: only the primary checks users; a node holds no user data | B12, §5.3, S4.9 | changed, b and d | accounts are a part of the primary; no copy, no sign-in and no user's name on a node |
+
+### 18.2 Placement, link and nodes
+
+| FrontDoor | Here | State | What the service does |
+|---|---|---|---|
+| §2.4, R19 to R27, R66 to R70: placement; home first | §5.10, S5.34 | changed, f | the door places; the service adds no rule of its own |
+| R28 to R31: queue, no limit for a running answer, cancel | §5.9, S5.27, S5.28 | same | a default deadline limits the wait only; a cancel stops the engine within a second |
+| R32: one model, any supported build | §5.6 (`set-model`), S12.20 | same | the primary names the model; only one of the release's list is accepted |
+| R33, OP38: the primary is a full node | S10.22 | changed, e | its model server is a part like a node's; a small primary loads it only when alone |
+| R33 and a primary that holds an advisor stage | S11.5, S13.10 | open, Q19 | allowed, as today |
+| R34: the advisor is a pool behind the primary | §13 | same | the group of stages answers as one |
+| R34 and the link inside that pool | S13.22, S13.55 | open, Q15 | unchanged: neighbours keep each other's keys |
+| R35: mutual TLS, the primary issues, the node accepts only the primary | B5, C2, C4, §5.5, §5.6, S5.19, S5.32 | changed, c and d | the node port refuses everybody else, for every path |
+| R36, OP40: the service enforces it on all of its ports | S5.1, S5.33, S10.3 | same | engine and parts are on loopback and closed to other accounts |
+| R36: "SSH stays for the admin and the primary." | B5, §5.6, row 17 | differs, not ruled | the administrator's SSH stays; the primary no longer needs it from N4 on, for jobs N5, for models E12 |
+| R37: only root reads the authority's key | §3.2, S4.4, row 18 | differs, not ruled: Q17 | the service account of the primary reads it, for the pairing step only |
+| R38: the backup is the primary's; moving is a restore | §4.2, §8.6, S8.24 | changed, b | one guided command; nothing on a node |
+| R38 and the place of the backup | §4.2 | open, Q16 | not on a node |
+| R38, OP24: clients ask once; nodes are not named | §8.6 | open, Q18 | a node asks once too |
+| R39: the pairing of 2026-12-21 | §5.5, S5.12 to S5.16 | same | the code comes from both keys; the new machine asks too (Q8) |
+| R40: the primary copies the model | C6, §5.8, E12 | changed, d | the node pulls it from its primary, in pieces, never from another node |
+| R41, R42, R43, OP41: self-test, hold-out, drain, checks | §5.6, S8.9 | same | `GET status` and `GET load` answer at once, also while the model loads; the states are the primary's, and the answers name the histories that the node dropped (R67) |
+| OP31: a hold for a benchmark or another GPU job | S2.4, S10.1 | same | it stops the model server of that machine; the primary's door stays open |
+| R44, OP39: removal | S5.15, §5.6 (`DELETE peer`) | same | the certificate is refused at once, the secrets are wiped, the machine is unpaired |
+| R45, R46, OP12, OP13: another node takes over | §5.9, S5.29 | same | a model request is safe to repeat, a tool call never |
+| R47: no machine stands in for the primary | S8.25 | same | the supervisor of the primary brings it back (Q5) |
+
+### 18.3 Work, privacy, pages and updates
+
+| FrontDoor | Here | State | What the service does |
+|---|---|---|---|
+| R48, §2.8: no agent run on a node, ever | B9, B13, §6, S6.18 | changed, a | persons' jobs, Night Shift, automations and benchmark runs are on the primary; a node refuses them |
+| OP32: plain admin jobs stay | §6.1, S6.1 to S6.8 | changed, a | the only job that a node takes, from its primary, as the account named at pairing |
+| R49, OP33: a cap on agent runs | S6.11, S11.6 | same | the ledger of the primary counts them |
+| R50: traffic inside the cluster goes on with the air gap on | B14, §9.1, S9.8 | differs, not ruled: Q11 | the service opens no connection, to a peer neither |
+| R50, A54: the audit covers the primary; nodes "later" | §9.2, N11 | differs, not ruled | it covers the service on every machine, in 0.9.14 |
+| R51, OP34: histories on a node's disk are encrypted | §4.2 | same | nothing is written there before that is built; the key is not in §4.2 yet |
+| R52, R53: routing log, usage | §4.3 | same | both are records of the primary; no line leaves the machine |
+| R54, R55, R57: the Nodes page, caps, pairing by one click | B10, §7.5, §5.5 | changed, d | the pages are a part of the primary and exist nowhere else |
+| §2.8: bridges only on the primary | B7, §7.2 | same | parts of the primary |
+| OP22, §4.1: search through the primary in stage 2 | B3, §7.1, N3 | changed, d | the sidecars are parts of the primary; a node runs none |
+| OP35: the primary hosts the forge | B11, §7.3, S7.7 | changed, d | the forge is a part of the primary, behind the door; no mirror on a node |
+| R56, R58, R59: the upgrade, closed ports, a clear refusal | §8.4, S5.19, S8.14, §16.2 | same | a stranger at a node is told the primary's name |
+| §4.1, A28: updates ordered by the primary | S8.23, N14 | open, Q14 | one node at a time; each goes back by itself when it does not answer |
+| §4.1: failure drills, overhead, soak | – | same | FrontDoor's own proofs, on the build that has the steps of 0.9.13 |
+| §4.2, A47: the guided command | §8.6, N15 | changed, b | before 1.0 |
+| §4.3, A83: a primary on stand-by | – | changed, b | after 1.0; until then nothing is prepared for it |
+
+Not in these tables, because the service does not touch them: R8 and R60 to R65 (proof, documents and rollout of 0.9.12), and the open points that only set a value or a word of FrontDoor (OP1 to OP11, OP14 to OP18, OP20, OP21, OP28 to OP30, OP36, OP42).
+
 
 ## Sources
 
