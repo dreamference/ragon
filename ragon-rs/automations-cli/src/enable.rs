@@ -251,6 +251,13 @@ pub fn enable(env: &Environment, target: &Target, system: &dyn System, dry_run: 
         Ok(plan) => plan,
         Err(why) => return Output::err(1, format!("ragon automations enable: {why}\n")),
     };
+    // The account has one scheduler, and it is the one of `~/.ragon`.
+    if !dry_run && !ragon_automations_sched::host::is_owner_home(&env.codex_home, &env.home) {
+        return Output::err(
+            1,
+            "ragon automations enable: nothing was enabled: CODEX_HOME names another folder than your own .ragon, and the scheduler belongs to your own. Run `ragon automations enable` without CODEX_HOME.\n".to_string(),
+        );
+    }
     let mut out = String::new();
     for (path, text) in &plan.files {
         if dry_run {

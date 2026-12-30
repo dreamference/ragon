@@ -372,7 +372,6 @@ fn the_units_command_runs_the_loop_and_stops_cleanly() {
 }
 
 #[test]
-#[ignore = "bug #6484"]
 fn enable_from_another_home_leaves_the_main_scheduler() {
     for platform in [Platform::Linux, Platform::Mac] {
         let system = Recorder::default();

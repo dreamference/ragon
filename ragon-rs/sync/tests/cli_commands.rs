@@ -143,7 +143,7 @@ fn sync_files(codex_home: &Path) -> Vec<String> {
 /// The node as `ragon sync enable --no-unit` leaves it, with one thread published to its hub.
 async fn enabled_node(tag: &str) -> (PathBuf, PathBuf, Hub) {
     let dir = scratch(tag);
-    let (node, home) = (dir.join("node"), dir.join("home"));
+    let (node, home) = (dir.join("home/.ragon"), dir.join("home"));
     std::fs::create_dir_all(&home).unwrap();
     let (listener, port) = listener().await;
     assert_eq!(run_cli(&args(&["enable", "--no-unit", "--port", &port.to_string()]), environment(&node, &home, true)).await, 0);
@@ -338,7 +338,6 @@ async fn exclude_keeps_the_canonical_folder_in_the_user_config_and_its_threads_o
 }
 
 #[tokio::test]
-#[ignore = "bug #6484"]
 async fn disable_from_another_home_leaves_the_main_unit() {
     let _ = setup();
     let dir = scratch("other-home");

@@ -8,7 +8,6 @@ use ragon_chat::Environment;
 use ragon_chat::run_cli_with_browse;
 
 #[tokio::test]
-#[ignore = "bug #6484"]
 async fn start_and_stop_from_another_home_leave_the_main_unit() {
     let scratch = tempfile::tempdir().unwrap();
     let bin = scratch.path().join("bin");

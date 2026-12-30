@@ -114,7 +114,7 @@ async fn serve_and_bridge_commands_exit_2_with_exact_stderr_line_and_stop_status
         unsafe { std::env::set_var("PATH", &bin) };
 
         let home = scratch.0.join("home");
-        let codex_home = scratch.0.join("codex-home");
+        let codex_home = home.join(".ragon");
         let file = home.join(".config/dreamference/node-advertise.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(
