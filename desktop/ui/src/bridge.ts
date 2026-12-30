@@ -474,6 +474,7 @@ export interface ManagedWorktree {
   owner?: string | null;
   modified?: number;
   permanent?: boolean;
+  incomplete?: boolean;
 }
 
 /** Managed worktrees and hand-off (desktop/electron/src/worktree.ts); `root` is the configured worktree root, null for the default. */

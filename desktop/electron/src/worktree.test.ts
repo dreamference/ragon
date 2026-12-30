@@ -96,7 +96,7 @@ describe("managed worktrees", () => {
     expect(fs.readFileSync(path.join(restored.root, "new.txt"), "utf8")).toBe("kept addition\n");
   }, 30_000);
 
-  it.fails("identifies a checkout interrupted after Git registered it (#5989)", async () => {
+  it("identifies a checkout interrupted after Git registered it (#5989)", async () => {
     const { source, root } = repo();
     const options = { sourceCwd: source, base: null, withChanges: false, worktreeRoot: root };
     const realGit = gitModule.git;

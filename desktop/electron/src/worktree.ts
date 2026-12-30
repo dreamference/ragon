@@ -66,8 +66,14 @@ async function allocate(root: string, name: string): Promise<string> {
   throw new GitError("all managed worktree identifiers are in use");
 }
 
+const pendingCreation = (checkout: string) => path.join(path.dirname(checkout), `.${path.basename(checkout)}.pending`);
+
 const removeEmptyBucket = async (checkout: string) => {
   try {
+    const marker = pendingCreation(checkout);
+    if (await userFs.present(checkout) === false && await userFs.present(marker) === true) {
+      await userFs.removeFile(marker);
+    }
     await userFs.removeEmptyFolder(path.dirname(checkout));
   } catch {
     // Not empty, or gone already.
@@ -194,6 +200,8 @@ export async function create(options: CreateOptions): Promise<Created> {
   const headSha = (await git(sourceRoot, ["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`])).trim();
   const root = await allocate(worktreeRoot, path.basename(sourceRoot));
   try {
+    // The marker must exist before Git can register the worktree and outlive an interrupted population.
+    await userFs.writeText(pendingCreation(root), "");
     await git(sourceRoot, ["worktree", "add", "--detach", "--no-checkout", root, headSha]);
   } catch (error) {
     await removeEmptyBucket(root);
@@ -219,6 +227,7 @@ export async function create(options: CreateOptions): Promise<Created> {
     await removeChecked(sourceRoot, root, null).catch(() => {});
     throw new GitError(`the base does not contain the working directory ${relative}`);
   }
+  await userFs.removeFile(pendingCreation(root));
   return { root, cwd, sourceRoot, sourceCwd, headSha, branch: null, included };
 }
 
@@ -270,6 +279,7 @@ export async function bindThread(checkout: string, threadId: string): Promise<vo
 }
 
 export interface Listed extends ManagedWorktree {
+  incomplete: boolean;
   owner: string | null;
   /** When the checkout last changed, for the cleanup's "keep the most recent". */
   modified: number;
@@ -310,6 +320,7 @@ export async function list(sourceCwd: string, worktreeRoot: string): Promise<Lis
       root: checkout, cwd: checkout, sourceRoot, sourceCwd: sourceRoot, headSha: head, branch,
       owner: await owner(checkout).catch(() => null), modified: (await userFs.statOrNull(checkout))?.mtimeMs ?? 0,
       permanent: (await isPermanent(checkout)) !== false,
+      incomplete: (await userFs.present(pendingCreation(checkout))) !== false,
     });
   }
   return found.sort((a, b) => a.root.localeCompare(b.root));
