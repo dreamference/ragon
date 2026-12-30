@@ -828,6 +828,34 @@ def test_the_path_hint_names_the_shell_profile_and_the_line_to_add(tmp_path, rel
     assert f"echo '{line}' >> ~/.zprofile" in result.stdout
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6404: the printed PATH command cannot quote the home path")
+def test_path_hint_parses_with_apostrophe_in_home(tmp_path, release_server):
+    home = tmp_path / "tester's home"
+    home.mkdir()
+    result = run_install(
+        home,
+        release_server(mac_release()),
+        "--role",
+        "client",
+        "--no-app",
+        uname_s="Darwin",
+        env_extra={"SHELL": "/bin/zsh"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    (hint,) = (line.strip() for line in result.stdout.splitlines() if line.endswith(">> ~/.zprofile"))
+    env = {**os.environ, "HOME": str(home), "PATH": "/usr/bin:/bin"}
+    written = subprocess.run(["sh", "-c", hint], env=env, capture_output=True, text=True)
+    assert written.returncode == 0, written.stderr
+    found = subprocess.run(
+        ["sh", "-c", '. "$HOME/.zprofile"; command -v ragon'],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert found.returncode == 0, found.stderr
+    assert found.stdout.strip() == str(home / ".local/bin/ragon")
+
+
 def test_a_client_done_message_names_the_mac_node_and_a_next_step(tmp_path, release_server):
     result = run_install(tmp_path, release_server(binaries()), "--role", "client")
     assert result.returncode == 0, result.stdout + result.stderr
