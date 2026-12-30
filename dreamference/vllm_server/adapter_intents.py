@@ -11,7 +11,8 @@ the list, tells whoever comes next that this may be so, and of which lists:
 - It holds the stamps of the lists in question, one to a line: the one the start found, and its own,
   written down before that is put in place. A list with another stamp is not in question.
 
-It is made, written, asked for and removed under the lock of its list only. Whether the list goes
+It is made, written, asked for and removed under the lock of its list; a start that is refused that
+lock still makes it, so that the list is not left to nobody. Whether the list goes
 depends on the engine, which only Docker knows (`AdapterServing.settle`).
 """
 
@@ -28,7 +29,7 @@ SUFFIX: Final[str] = ".start"
 
 
 class AdapterIntents:
-    """Makes, reads and ends the intents of starts. Under the lock of the list only."""
+    """Makes, reads and ends the intents of starts. Under the lock of the list, if it can be had."""
 
     @staticmethod
     def path_for(listed: Path) -> Path:

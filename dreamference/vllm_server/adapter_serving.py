@@ -1033,7 +1033,11 @@ class AdapterServing:
 
         Returns:
             bool | AdapterStart: The answer to go on with: `prepared` with the intent, or a refused
-            one without adapters when a list could not be told from one nobody serves.
+            one without adapters when the list's lock cannot be taken.
+
+        Raises:
+            SystemExit: The list found on the port cannot be put on record. The old engine is not
+                removed: a start cut off after that would leave its list with nobody to withdraw it.
         """
         if not isinstance(prepared, AdapterStart) or (
             prepared.record is None and prepared.found is None
@@ -1044,11 +1048,23 @@ class AdapterServing:
             with cls._list_locked(path):
                 return replace(prepared, intent=AdapterIntents.begin(path, prepared.found))
         except OSError as error:
-            if prepared.record is None:
-                return prepared  # It writes no list, and it withdraws the one it found.
-            say(f"⚠️  Adapters are not served at this start: {error}.")
+            problem = error
+        intent = None
+        if prepared.found is not None:
+            # The intent has a lock of its own: a refused list lock must not leave the list to nobody.
+            try:
+                intent = AdapterIntents.begin(path, prepared.found)
+            except OSError as error:
+                raise SystemExit(
+                    "❌ The engine was not replaced: the adapter list of an earlier start cannot "
+                    f"be put on record: {error}."
+                ) from error
+        if prepared.record is None:
+            # It writes no list, and it withdraws the one it found.
+            return replace(prepared, intent=intent)
+        say(f"⚠️  Adapters are not served at this start: {problem}.")
         AdapterGenerations.release(prepared.lease)
-        return AdapterStart(refused=True, found=prepared.found)
+        return AdapterStart(refused=True, found=prepared.found, intent=intent)
 
     @classmethod
     def conclude(cls, answer: object, port: int) -> None:
