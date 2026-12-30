@@ -35,8 +35,8 @@ Commands:
   doctor [--json]
       Report the age of the scheduler's last tick, invalid files, requirements and blockers.
   enable [--dry-run]
-      Keep the scheduler loop running on a machine with no `ragon web`: a systemd user unit on
-      Linux, a LaunchAgent on a Mac. Off unless `automations_wave2 = true` under [features].
+      On Linux, keep the scheduler running as a systemd user unit without `ragon web`.
+      Off unless `automations_wave2 = true` under [features].
 ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
