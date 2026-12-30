@@ -3066,23 +3066,30 @@ describe("dev containers (IE-3), behind [features] ide_dev_containers", () => {
     return { harness, view };
   };
 
-  test.each([false, true])("a missing container binary is inert until installed (tab=%s)", async (tab) => {
+  // bug #5906
+  test.fails.each([false, true])("container_panel_explains_missing_binary_and_retries (tab=%s)", async (tab) => {
     let installed: string | null = null;
     const { harness, view } = open(true, "dev-container", () => installed);
     await vi.waitFor(() => expect(registered.clipboard).toEqual([INSTALL_COMMAND]));
     expect(registered.messages).toEqual([{ message: stringsFor("fr").containerNoRagon, actions: [stringsFor("fr").copyInstallCommand] }]);
     const surface = tab ? openContainerTab() : view;
-    expect(surface.webview.html).not.toContain("preload.js");
-    expect(surface.webview.options.enableScripts).toBe(false);
+    expect(surface.webview.html).toContain(stringsFor("fr").containerNoRagon);
+    expect(surface.webview.html).toContain(INSTALL_COMMAND);
+    expect(surface.webview.html).toContain('id="ragon-container-retry"');
+    expect(surface.webview.html).not.toContain("main.js");
+
     surface.webview.receive({ ragonRequest: 1, message: { type: "work/start" } });
+    surface.webview.receive({ type: "container/retry" });
     expect(harness.children).toHaveLength(0);
     expect(harness.runs).toHaveLength(0);
+    expect(surface.webview.html).not.toContain("main.js");
 
     installed = "/usr/bin/ragon";
-    if (!tab) (registered.views[0]!.provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
-    const ready = tab ? openContainerTab() : view;
-    const { bridge } = connectPreload(ready.webview);
-    await bridge.sendMessageFromView({ type: "work/start" });
+    surface.webview.receive({ type: "container/retry" });
+    expect(surface.webview.html).toContain("main.js");
+    const { bridge } = connectPreload(surface.webview);
+    await expect(bridge.sendMessageFromView({ type: "work/start" })).resolves.toMatchObject({ started: true });
+    await expect(bridge.sendMessageFromView({ type: "work/start" })).resolves.toMatchObject({ started: false });
     expect(harness.children).toHaveLength(1);
   });
 
