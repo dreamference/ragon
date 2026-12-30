@@ -3785,6 +3785,26 @@ mod tests {
         threads.into_iter().map(|thread| thread.join().unwrap()).collect()
     }
 
+    /// Tracker #6429.
+    #[test]
+    fn jobs_6429_unknown_returns_the_row_identity() {
+        let home = temp_home("unknown-row");
+        let node = "22222222-2222-4222-8222-222222222222";
+        let id = "0123456789abcdef";
+        let record = json!({
+            "id": id, "node": node, "action": "server.stop",
+            "admin": { "id": "u1", "username": "sample" },
+            "started": "2026-12-01T00:00:00Z", "ended": null, "state": "running",
+        });
+        assert_eq!(run_one(&home, &json!({"op":"job.index","record":record}))["ok"], true);
+        let reply = run_one(&home, &json!({"op":"job.unknown","node":node,"job":id}));
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["node"], node);
+        assert_eq!(reply["job"], id);
+        assert_eq!(reply["entry"]["unknown"], true);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// Tracker #6151.
     #[test]
     fn jobs_6151_writers_at_once_lose_no_row_no_end_and_no_receipt() {
