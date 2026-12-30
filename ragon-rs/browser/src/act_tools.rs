@@ -620,6 +620,9 @@ impl<A: ActionGate> ActDispatcher<A> {
             for (reference, _) in &entries {
                 match session.resolve_active_element(reference) {
                     Ok((sid, backend_id)) => {
+                        if resolved_ids.contains(&backend_id) {
+                            return ToolOutput::error("browser_fill_form lists the same field more than once");
+                        }
                         active_sid = Some(sid);
                         resolved_ids.push(backend_id);
                     }
@@ -6975,7 +6978,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6262: a repeated checkbox is clicked twice"]
     fn fill_form_refuses_a_repeated_field() {
         let (rd, ad, state, recorded, _dir, channel, _turn) =
             chat_fixture("input", &[("type", "checkbox")], "checkbox");
