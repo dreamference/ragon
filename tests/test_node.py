@@ -1748,7 +1748,6 @@ def test_a_repository_name_is_never_a_model_key_even_in_the_matrix(monkeypatch):
     assert ran == []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6102: model changes stop the server during a run")
 def test_set_model_refuses_when_runner_lock_held(monkeypatch, tmp_path, capsys):
     from dreamference.night_shift import NightShiftQueue
     from dreamference.node import NodeServe

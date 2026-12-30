@@ -1311,6 +1311,7 @@ class NodeServe:
         """
         from dreamference.advisor.serve_only import NO_SERVER, AdvisorServeOnly
         from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
+        from dreamference.night_shift import NightShiftQueue
 
         if AdvisorServeOnly.on():
             _say(f"❌ {NO_SERVER}", stream=sys.stderr)
@@ -1328,6 +1329,14 @@ class NodeServe:
                 stream=sys.stderr,
             )
             return 2
+        if holder := NightShiftQueue.runner_holder():
+            status = "swe-bench status" if holder.startswith("a SWE-bench") else "night status"
+            _say(
+                f"❌ {holder[0].upper()}{holder[1:]} is in progress. "
+                f"See `ragon-admin {status}` before changing the model.",
+                stream=sys.stderr,
+            )
+            return 1
         code = cls.run_admin(["main-model", "set", model_key])
         if code != 0:
             return code
