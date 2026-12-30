@@ -1,0 +1,66 @@
+diff --git a/codex-rs/exec/tests/suite/output_schema.rs b/codex-rs/exec/tests/suite/output_schema.rs
+--- a/codex-rs/exec/tests/suite/output_schema.rs
++++ b/codex-rs/exec/tests/suite/output_schema.rs
+@@ -60,3 +60,50 @@
+ 
+     Ok(())
+ }
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn exec_last_message_write_failure_text() -> anyhow::Result<()> {
++    check_exec_last_message_write_failure(false).await
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn exec_last_message_write_failure_json() -> anyhow::Result<()> {
++    check_exec_last_message_write_failure(true).await
++}
++
++async fn check_exec_last_message_write_failure(json: bool) -> anyhow::Result<()> {
++    use predicates::str::contains;
++
++    let test = test_codex_exec();
++    let writable = test.cwd_path().join("last.txt");
++    let missing_parent = test.cwd_path().join("missing/last.txt");
++    for path in [&writable, &missing_parent] {
++        let server = responses::start_mock_server().await;
++        let body = responses::sse(vec![
++            responses::ev_response_created("response_1"),
++            responses::ev_assistant_message("message_1", "fixture answer"),
++            responses::ev_completed("response_1"),
++        ]);
++        responses::mount_sse_once(&server, body).await;
++
++        let mut cmd = test.cmd_with_server(&server);
++        cmd.arg("--skip-git-repo-check")
++            .arg("--output-last-message")
++            .arg(path)
++            .arg("reply with the fixture answer");
++        if json {
++            cmd.arg("--json");
++        }
++
++        let result = cmd.assert().stdout(contains("fixture answer"));
++        if path == &writable {
++            result.success();
++            assert_eq!(std::fs::read_to_string(path)?, "fixture answer");
++        } else {
++            assert!(!path.exists());
++            result.stderr(contains("Failed to write last message file")).code(1);
++        }
++    }
++
++    Ok(())
++}
+diff --git a/codex-rs/exec/src/event_processor_with_jsonl_output_tests.rs b/codex-rs/exec/src/event_processor_with_jsonl_output_tests.rs
+--- a/codex-rs/exec/src/event_processor_with_jsonl_output_tests.rs
++++ b/codex-rs/exec/src/event_processor_with_jsonl_output_tests.rs
+@@ -54,7 +54,7 @@
+     assert_eq!(status, CodexStatus::InitiateShutdown);
+     assert_eq!(processor.final_message(), None);
+ 
+-    EventProcessor::print_final_output(&mut processor);
++    EventProcessor::print_final_output(&mut processor).expect("finalize failed turn");
+ 
+     assert_eq!(
+         std::fs::read_to_string(&output_path).expect("read output file"),

@@ -1,0 +1,51 @@
+diff --git a/codex-rs/exec/tests/suite/hooks.rs b/codex-rs/exec/tests/suite/hooks.rs
+--- a/codex-rs/exec/tests/suite/hooks.rs
++++ b/codex-rs/exec/tests/suite/hooks.rs
+@@ -41,3 +41,47 @@
+     assert!(marker_path.exists(), "session start hook did not run");
+     Ok(())
+ }
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn exec_stop_hook_reports_spawn_error() -> anyhow::Result<()> {
++    use predicates::prelude::PredicateBooleanExt;
++    use predicates::str::contains;
++
++    let test = test_codex_exec();
++    let marker = test.cwd_path().join("stop-ran");
++    for command in ["touch stop-ran", "touch\0 stop-ran"] {
++        std::fs::write(
++            test.home_path().join("hooks.json"),
++            serde_json::to_vec(&json!({
++                "hooks": {
++                    "Stop": [{
++                        "hooks": [{"type": "command", "command": command}],
++                    }],
++                },
++            }))?,
++        )?;
++        let server = responses::start_mock_server().await;
++        let body = responses::sse(vec![
++            responses::ev_response_created("response_1"),
++            responses::ev_assistant_message("message_1", "fixture answer"),
++            responses::ev_completed("response_1"),
++        ]);
++        responses::mount_sse_once(&server, body).await;
++
++        let result = test.cmd_with_server(&server)
++            .arg("--skip-git-repo-check")
++            .arg("--dangerously-bypass-hook-trust")
++            .arg("complete the turn")
++            .assert()
++            .success()
++            .stdout(contains("fixture answer"));
++        if command.contains('\0') {
++            assert!(!marker.exists());
++            result.stderr(contains("hook: Stop Failed").and(contains("nul byte found")));
++        } else {
++            assert!(marker.is_file());
++            std::fs::remove_file(&marker)?;
++        }
++    }
++    Ok(())
++}

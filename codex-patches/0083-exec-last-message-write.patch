@@ -1,0 +1,91 @@
+--- a/codex-rs/exec/src/event_processor.rs
++++ b/codex-rs/exec/src/event_processor.rs
+@@ -27,8 +27,12 @@
+ 
+-    fn print_final_output(&mut self) {}
++    fn print_final_output(&mut self) -> anyhow::Result<()>;
+ }
+ 
+-pub(crate) fn handle_last_message(last_agent_message: Option<&str>, output_file: &Path) {
++pub(crate) fn handle_last_message(
++    last_agent_message: Option<&str>,
++    output_file: &Path,
++) -> anyhow::Result<()> {
+     let message = last_agent_message.unwrap_or_default();
+-    write_last_message_file(message, Some(output_file));
++    std::fs::write(output_file, message)
++        .map_err(|e| anyhow::anyhow!("Failed to write last message file {output_file:?}: {e}"))?;
+     if last_agent_message.is_none() {
+@@ -39,10 +43,3 @@
+     }
++    Ok(())
+ }
+-
+-fn write_last_message_file(contents: &str, last_message_path: Option<&Path>) {
+-    if let Some(path) = last_message_path
+-        && let Err(e) = std::fs::write(path, contents)
+-    {
+-        eprintln!("Failed to write last message file {path:?}: {e}");
+-    }
+-}
+--- a/codex-rs/exec/src/event_processor_with_jsonl_output.rs
++++ b/codex-rs/exec/src/event_processor_with_jsonl_output.rs
+@@ -630,3 +630,3 @@
+ 
+-    fn print_final_output(&mut self) {
++    fn print_final_output(&mut self) -> anyhow::Result<()> {
+         if self.emit_final_message_on_shutdown
+@@ -634,4 +634,5 @@
+         {
+-            handle_last_message(self.final_message.as_deref(), path);
+-        }
++            handle_last_message(self.final_message.as_deref(), path)?;
++        }
++        Ok(())
+     }
+--- a/codex-rs/exec/src/event_processor_with_human_output.rs
++++ b/codex-rs/exec/src/event_processor_with_human_output.rs
+@@ -284,2 +284,3 @@
+                 );
++                include!("../../ragon/hook_error.rs")(notification.run);
+                 CodexStatus::Running
+@@ -384,8 +385,10 @@
+ 
+-    fn print_final_output(&mut self) {
+-        if self.emit_final_message_on_shutdown
++    fn print_final_output(&mut self) -> anyhow::Result<()> {
++        let result = if self.emit_final_message_on_shutdown
+             && let Some(path) = self.last_message_path.as_deref()
+         {
+-            handle_last_message(self.final_message.as_deref(), path);
+-        }
++            handle_last_message(self.final_message.as_deref(), path)
++        } else {
++            Ok(())
++        };
+ 
+@@ -424,2 +427,3 @@
+         }
++        result
+     }
+--- a/codex-rs/exec/src/lib.rs
++++ b/codex-rs/exec/src/lib.rs
+@@ -1142,3 +1142,3 @@
+                 .map_err(|err| anyhow::anyhow!("in-process app-server shutdown failed: {err}"))?;
+-            event_processor.print_final_output();
++            event_processor.print_final_output()?;
+             return Ok(());
+@@ -1260,2 +1260,8 @@
+                 let mut notification = *notification;
++                if let ServerNotification::McpServerStatusUpdated(update) = &mut notification
++                    && update.thread_id.as_ref() == Some(&primary_thread_id_for_requests)
++                    && let Some(error) = update.error.take()
++                {
++                    event_processor.process_warning(error);
++                }
+                 if let ServerNotification::Error(payload) = &notification {
+@@ -1320,3 +1326,3 @@
+     }
+-    event_processor.print_final_output();
++    event_processor.print_final_output()?;
+     if error_seen {

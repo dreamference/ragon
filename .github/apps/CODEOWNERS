@@ -2206,3 +2206,11 @@
 /runs/5758.sh @dreamference/agent
 /runs/5753.sh @dreamference/agent
 /runs/5759.sh @dreamference/agent
+/codex-tests/patches/0030-tests-exec-last-message-write.patch @dreamference/agent
+/codex-patches/0083-exec-last-message-write.patch @dreamference/agent
+/runs/5678.sh @dreamference/agent
+/codex-tests/patches/0031-tests-exec-mcp-startup-warning.patch @dreamference/agent
+/runs/5686.sh @dreamference/agent
+/codex-tests/patches/0032-tests-exec-stop-hook-error.patch @dreamference/agent
+/ragon-rs/hook_error.rs @dreamference/agent
+/runs/5689.sh @dreamference/agent
