@@ -182,6 +182,21 @@ describe("the request router", () => {
     expect(again.outgoing("2", { id: 2, method: "initialize", params: {} }).send).toEqual({ id: "2␟2", method: "initialize", params: {} });
   });
 
+  it.fails("forwards one initialized when the first window closed before sending its own (#5952)", () => {
+    const router = new RequestRouter();
+    const sent = router.outgoing("1", { id: 1, method: "initialize", params: {} }).send as { id: string };
+    router.outgoing("2", { id: 3, method: "initialize", params: {} });
+    // Window 1 closes; the answer arrives and only window 2 is left to say it is ready.
+    router.incoming({ id: sent.id, result: { userAgent: "ragon" } });
+    expect(router.outgoing("2", { method: "initialized" })).toEqual({ send: { method: "initialized" }, reply: null });
+    expect(router.outgoing("3", { method: "initialized" })).toEqual({ send: null, reply: null });
+    // A server that went away is told again.
+    router.reset();
+    const again = router.outgoing("2", { id: 4, method: "initialize", params: {} }).send as { id: string };
+    router.incoming({ id: again.id, result: {} });
+    expect(router.outgoing("3", { method: "initialized" }).send).toEqual({ method: "initialized" });
+  });
+
   it("sends notifications and the server's own requests to every window, and answers to them unchanged", () => {
     const router = new RequestRouter();
     expect(router.incoming({ method: "turn/started", params: {} }).to).toBe("all");
