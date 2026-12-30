@@ -574,6 +574,8 @@ pub fn plan(machine: &Machine, settings: &Settings) -> Plan {
     }
     add(skill_dirs(&skills_root.join(".system"), CODEX_SCAN_DEPTH), Origin::Bundled);
 
+    let config = std::fs::read_to_string(machine.codex_home.join("config.toml")).unwrap_or_default();
+    let user_paths = crate::config_entries::user_path_choices(&config);
     let mut entries: Vec<Entry> = Vec::new();
     let mut seen_files: BTreeSet<PathBuf> = BTreeSet::new();
     let mut winners: BTreeMap<String, String> = BTreeMap::new();
@@ -587,7 +589,8 @@ pub fn plan(machine: &Machine, settings: &Settings) -> Plan {
         let mut notes = Vec::new();
         let status = match &skill.frontmatter {
             Err(error) => Status::Unreadable(error.clone()),
-            Ok(_) if Settings::names(&settings.disabled, &skill.name, &paths) => Status::Disabled,
+            Ok(_) if user_paths.get(&skill.skill_md) == Some(&false)
+                || Settings::names(&settings.disabled, &skill.name, &paths) => Status::Disabled,
             Ok(_) if matches!(&skill.origin, Origin::Linked(agent) if settings.sources_off.contains(agent.source())) => {
                 Status::SourceOff
             }
@@ -828,7 +831,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5822"]
     fn customize_disabled_skill_frees_catalogue_budget() {
         let fixture = Fixture::new("customize-budget");
         let installed = fixture.skill(".ragon/skills/installed", "installed", "");
