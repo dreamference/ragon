@@ -1366,13 +1366,13 @@ fn the_monitor_query_command_reads_a_rotated_set_a_half_written_last_line_and_09
             .is_empty()
     );
     assert!(
-        !overview["charts"]["ragon.gate.queue.wait"]["points"]
+        !overview["charts"]["ragon.queue.wait"]["points"]
             .as_array()
             .unwrap()
             .is_empty()
     );
     assert!(
-        !overview["charts"]["ragon.errors"]["points"]
+        !overview["charts"]["ragon.operation.errors"]["points"]
             .as_array()
             .unwrap()
             .is_empty()
