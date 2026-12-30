@@ -21,6 +21,7 @@ use ragon_remote_node::pairing_request::Flow;
 use ragon_remote_node::pairing_request::Primary;
 use ragon_remote_node::pairing_request::ThisNode;
 use ragon_remote_node::pairing_wire::is_node_id;
+use ragon_supervisor::json::Value;
 
 use crate::node::Advert;
 use crate::node::Browser;
@@ -294,17 +295,13 @@ fn scanned_key(scan: &str) -> Option<String> {
 /// [`held_overlay_name`] of the record at `path`; Err when the file is there and cannot be used.
 fn recorded_overlay_name(path: &Path, node_id: &str) -> Result<Option<String>, String> {
     use ragon_remote_node::record_fault;
-    if record_fault::object(path)?.is_none() {
-        return Ok(None);
-    }
-    Ok(record_fault::text(path)?.and_then(|text| held_overlay_name(&text, node_id)))
+    Ok(record_fault::object(path)?.and_then(|value| held_overlay_name(&value, node_id)))
 }
 
 /// This node's own name on the overlay, when its management confirmed it (`held_overlay_name` in
 /// dreamference/remote/remote_settings.py).
-fn held_overlay_name(record: &str, node_id: &str) -> Option<String> {
-    let record = ragon_web_server::admin::wire_json::value(record.as_bytes())?;
-    if record.get("node_peer") != Some(&serde_json::Value::Bool(true)) {
+fn held_overlay_name(record: &Value, node_id: &str) -> Option<String> {
+    if record.get("node_peer") != Some(&Value::Bool(true)) {
         return None;
     }
     let name = record.get("overlay_name")?.as_str()?.trim_end_matches('.').to_ascii_lowercase();
@@ -457,21 +454,22 @@ mod tests {
     #[test]
     fn only_a_confirmed_overlay_name_of_this_node_is_sent() {
         let own = ragon_remote_node::control_plane::overlay_name("node-b");
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("remote.json");
+        let read = |text: &str, node_id| {
+            std::fs::write(&path, text).unwrap();
+            recorded_overlay_name(&path, node_id)
+        };
         let record = |peer: &str, name: &str| format!(r#"{{"node_peer":{peer},"overlay_name":"{name}"}}"#);
-        assert_eq!(held_overlay_name(&record("true", &format!("{own}.")), "node-b"), Some(own.clone()));
-        assert_eq!(held_overlay_name(&record("false", &own), "node-b"), None);
-        assert_eq!(held_overlay_name(&record("\"yes\"", &own), "node-b"), None);
-        assert_eq!(held_overlay_name(&record("true", &own), "node-c"), None);
+        assert_eq!(read(&record("true", &format!("{own}.")), "node-b").unwrap(), Some(own.clone()));
+        assert_eq!(read(&record("false", &own), "node-b").unwrap(), None);
+        assert_eq!(read(&record(""yes"", &own), "node-b").unwrap(), None);
+        assert_eq!(read(&record("true", &own), "node-c").unwrap(), None);
         for n in include_str!("../remote-node/tests/fixtures/extension-numbers.txt").lines() {
             let text = format!(r#"{{"node_peer":true,"overlay_name":"{own}","future":{n}}}"#);
-            let name = held_overlay_name(&text, "node-b");
-            assert_eq!(
-                name.as_deref(),
-                (n != "1e400").then_some(own.as_str()),
-                "{n}"
-            );
+            assert_eq!(read(&text, "node-b").unwrap().as_deref(), Some(own.as_str()), "{n}");
         }
-        assert_eq!(held_overlay_name("", "node-b"), None);
+        assert!(read("", "node-b").is_err());
     }
 
     #[test]

@@ -11,7 +11,7 @@ use ragon_remote_node::paths::RemoteDirs;
 use ragon_remote_node::record_fault;
 use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use serde::Deserialize;
+use ragon_supervisor::json::Value;
 
 #[path = "remote_remove.rs"]
 mod remove;
@@ -46,32 +46,41 @@ impl Command {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default)]
 struct Record {
     dns_name: String,
-    #[serde(default)]
     relay_name: Option<String>,
-    #[serde(default)]
     overlay_name: String,
-    #[serde(default)]
     overlay_domain: String,
-    #[serde(default)]
     node_peer: bool,
     /// The user's SSH destination for the box when it is not the DNS name.
-    #[serde(default)]
     ssh: Option<String>,
-    #[serde(default)]
     box_only: bool,
     /// Set by `remote certificate issue`: the control plane serves the public certificate.
-    #[serde(default)]
-    public_certificate: Option<serde_json::Value>,
+    public_certificate: bool,
 }
 
 impl Record {
-    fn public_certificate(&self) -> bool {
-        self.public_certificate
-            .as_ref()
-            .is_some_and(|v| !matches!(v, serde_json::Value::Null | serde_json::Value::Bool(false)) && v.as_str() != Some(""))
+    fn from_record(value: &Value) -> Result<Self, &'static str> {
+        let text = |key| value.get(key).and_then(Value::as_str).map(str::to_owned);
+        let box_only = match value.get("box_only") {
+            Some(Value::Bool(flag)) => *flag,
+            None => false,
+            Some(_) => return Err("box_only is malformed"),
+        };
+        let public_certificate = value.get("public_certificate").is_some_and(|given| {
+            !matches!(given, Value::Null | Value::Bool(false)) && given.as_str() != Some("")
+        });
+        Ok(Self {
+            dns_name: text("dns_name").ok_or("dns_name is malformed or missing")?,
+            relay_name: text("relay_name"),
+            overlay_name: text("overlay_name").unwrap_or_default(),
+            overlay_domain: text("overlay_domain").unwrap_or_default(),
+            node_peer: matches!(value.get("node_peer"), Some(Value::Bool(true))),
+            ssh: text("ssh"),
+            box_only,
+            public_certificate,
+        })
     }
 
     fn ssh_to(&self) -> Option<&str> {
@@ -180,9 +189,8 @@ fn absent() -> Failure {
 /// `remote.json` of this machine; exit 3 when there is none, 1 when it cannot be used.
 fn record_here(dirs: &RemoteDirs) -> Result<Record, Failure> {
     let unusable = |why: String| (1, format!("{why}. It has to be repaired or restored first."));
-    record_fault::remote_record(dirs).map_err(unusable)?.ok_or_else(absent)?;
-    let text = record_fault::text(&dirs.record()).map_err(unusable)?.ok_or_else(absent)?;
-    serde_json::from_str(&text).map_err(|error| unusable(format!("{} cannot be used: {error}", dirs.record().display())))
+    let value = record_fault::remote_record(dirs).map_err(unusable)?.ok_or_else(absent)?;
+    Record::from_record(&value).map_err(|error| unusable(format!("{} cannot be used: {error}", dirs.record().display())))
 }
 
 /// The management token; None when there is none, exit 1 when it cannot be used.
@@ -303,7 +311,7 @@ fn status(dirs: &RemoteDirs, record: &Record) -> Result<(), Failure> {
     let ssh = tunnel::ssh_program(cfg!(windows), root.as_deref(), None);
     let units = box_deploy::unit_states(&ssh, record.ssh_to().unwrap_or(dns), &mut SystemSsh)
         .map(|all| all.into_iter().map(|(unit, state)| (unit.to_string(), state)).collect());
-    let public = record.public_certificate();
+    let public = record.public_certificate;
     let served = public_cert::fingerprint_file(&public_cert::served_files(dirs).0).unwrap_or_default();
     let node_ca = std::fs::read(ca::ca_certificate(dirs)).unwrap_or_default();
     let t = status::HANDSHAKE_TIMEOUT;
@@ -631,26 +639,25 @@ mod tests {
         assert_eq!(super::super::Request::from_args(&args), super::super::Request::Primary(Command::Status));
         let extra = ["status".to_owned(), "--all".to_owned()];
         assert_eq!(super::super::Request::from_args(&extra), super::super::Request::Usage);
-        let record: Record = serde_json::from_value(json!({
+        let (_home, dirs) = machine();
+        let read = |text: &str| {
+            std::fs::write(dirs.record(), text).unwrap();
+            record_here(&dirs).unwrap()
+        };
+        let record = read(r#"{
             "dns_name": "box.example.org", "ssh": " box-alias ", "box_only": true,
-            "public_certificate": {"issued": "2026-12-01"}
-        }))
-        .unwrap();
+            "public_certificate": {"issued": "2026-12-01", "future": 1e400}
+        }"#);
         assert_eq!(record.ssh_to(), Some("box-alias"));
-        assert!(record.box_only && record.public_certificate());
+        assert!(record.box_only && record.public_certificate);
         for n in include_str!("../remote-node/tests/fixtures/extension-numbers.txt").lines() {
             let text = format!(r#"{{"dns_name":"box.example.org","future":{n}}}"#);
-            assert_eq!(
-                serde_json::from_slice::<Record>(text.as_bytes())
-                    .unwrap()
-                    .dns_name,
-                "box.example.org"
-            );
+            assert_eq!(read(&text).dns_name, "box.example.org");
         }
-        for off in [json!(null), json!(false), json!("")] {
-            let record: Record =
-                serde_json::from_value(json!({"dns_name": "box.example.org", "ssh": "", "public_certificate": off})).unwrap();
-            assert!(!record.public_certificate());
+        for off in ["null", "false", r#""""#] {
+            let text = format!(r#"{{"dns_name":"box.example.org","ssh":"","public_certificate":{off}}}"#);
+            let record = read(&text);
+            assert!(!record.public_certificate);
             assert_eq!(record.ssh_to(), None);
         }
     }

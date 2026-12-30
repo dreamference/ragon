@@ -177,20 +177,19 @@ pub fn overlay_name_in(home: &Path, windows: bool, node_dir: Option<&Path>) -> O
 /// Windows both `remote.json` and `node-id` are in `node_dir`, elsewhere under `home`.
 pub fn recorded_overlay_name(home: &Path, windows: bool, node_dir: Option<&Path>) -> Result<Option<String>, String> {
     let path = remote_record(home, windows, node_dir);
-    let Some(text) = ragon_remote_node::record_fault::text(&path)? else {
+    use ragon_supervisor::json::Value as RecordValue;
+
+    let Some(value) = ragon_remote_node::record_fault::object(&path)? else {
         return Ok(None);
     };
-    let Some(value) = crate::admin::wire_json::value(text.as_bytes()).filter(Value::is_object) else {
-        return Err(format!("{} is not a JSON object", path.display()));
-    };
     // A field of the wrong type says nothing about the overlay; only an absent one says "not in it".
-    let wrong = [("node_peer", Value::is_boolean as fn(&Value) -> bool), ("overlay_name", Value::is_string)]
-        .into_iter()
-        .find(|(field, sound)| value.get(field).is_some_and(|given| !sound(given)));
-    if let Some((field, _)) = wrong {
-        return Err(format!("{field} in {} is malformed", path.display()));
+    if value.get("node_peer").is_some_and(|given| !matches!(given, RecordValue::Bool(_))) {
+        return Err(format!("node_peer in {} is malformed", path.display()));
     }
-    if value.get("node_peer") != Some(&Value::Bool(true)) {
+    if value.get("overlay_name").is_some_and(|given| !matches!(given, RecordValue::String(_))) {
+        return Err(format!("overlay_name in {} is malformed", path.display()));
+    }
+    if value.get("node_peer") != Some(&RecordValue::Bool(true)) {
         return Ok(None);
     }
     let own_shape = |name: &str| {
@@ -199,7 +198,7 @@ pub fn recorded_overlay_name(home: &Path, windows: bool, node_dir: Option<&Path>
         let own = name.starts_with("ragon-") || carries_node_id(name, &node_id_file(home, windows, node_dir));
         plain && own && name.contains('.')
     };
-    let name = value.get("overlay_name").and_then(Value::as_str).map(|name| name.trim().to_ascii_lowercase());
+    let name = value.get("overlay_name").and_then(RecordValue::as_str).map(|name| name.trim().to_ascii_lowercase());
     Ok(name.filter(|name| own_shape(name)))
 }
 
@@ -2256,7 +2255,7 @@ mod tests {
             std::fs::write(&file, text).unwrap();
             assert_eq!(
                 overlay_name_in(&home, false, None).as_deref(),
-                (n != "1e400").then_some(name),
+                Some(name),
                 "{n}"
             );
         }
@@ -2269,7 +2268,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #4637"]
     fn overlay_and_setup_agree_on_a_remote_record_with_a_large_extension_number() {
         use ragon_remote_node::paths::RemoteDirs;
         use ragon_remote_node::record_fault::Records;
