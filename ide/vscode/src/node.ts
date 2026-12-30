@@ -14,7 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { askRoot, canonicalRoot, composePrompt } from "../../../desktop/electron/src/ask";
-import { codexHome, servedModel } from "../../../desktop/electron/src/bridge";
+import { BusyTracker, busyMarker, codexHome, servedModel } from "../../../desktop/electron/src/bridge";
 import { command, programFile, type Looking } from "../../../desktop/electron/src/platform";
 import type { Requester } from "../../../desktop/shared/login";
 import { ChildProcess, parseLine, type ChildEvents, type RestartPolicy, execTimed, resultLost } from "../../../desktop/shared/server";
@@ -292,6 +292,8 @@ function askRootFor(home: string | null): string | null {
  */
 export class AppServer implements Requester {
   private child: ChildHandle | null = null;
+  private busy = new BusyTracker();
+  private marker: string | null = null;
   private launch: { found: Found; env: NodeJS.ProcessEnv } | null = null;
   private readonly filter: PolicyFilter;
   private readonly instanceTag = randomBytes(8).toString("hex");
@@ -325,6 +327,7 @@ export class AppServer implements Requester {
       const previous = this.child;
       this.child = null;
       this.launch = null;
+      this.clearBusy();
       this.filter.reset();
       this.rejectOwn("the agent's server restarted");
       previous.stop();
@@ -345,6 +348,9 @@ export class AppServer implements Requester {
         },
         exit: (code) => {
           if (this.child === current) this.exited(code);
+        },
+        started: (pid) => {
+          if (home && this.child === current) this.marker = busyMarker(home, pid);
         },
       },
       { env, cwd: this.options.cwd, restart: this.options.restart },
@@ -426,6 +432,7 @@ export class AppServer implements Requester {
     if (!child) return;
     this.filter.reset();
     this.rejectOwn("the agent's server is not running");
+    this.clearBusy();
     child.stop();
     this.child = null;
     this.launch = null;
@@ -463,11 +470,31 @@ export class AppServer implements Requester {
       this.stop();
       return;
     }
-    this.events.message(filtered.deliver);
+    const frame = filtered.deliver;
+    if (this.marker && !("id" in frame) && typeof frame.method === "string" && this.busy.observe(frame.method, frame.params)) {
+      this.syncBusyMarker();
+    }
+    this.events.message(frame);
+  }
+
+  private syncBusyMarker(): void {
+    if (!this.marker) return;
+    try {
+      this.busy.syncMarker(this.marker);
+    } catch {
+      // An unavailable Night Shift directory must not stop the editor session.
+    }
+  }
+
+  private clearBusy(): void {
+    this.busy = new BusyTracker();
+    this.syncBusyMarker();
+    this.marker = null;
   }
 
   private exited(code: number | null): void {
     this.sessionGeneration += 1;
+    this.clearBusy();
     this.filter.reset();
     this.rejectOwn("the agent's server exited");
     this.events.exit(code);

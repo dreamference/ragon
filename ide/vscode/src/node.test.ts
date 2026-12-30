@@ -496,7 +496,7 @@ describe("AppServer (Requester + PolicyFilter)", () => {
     return { server, child, errors };
   }
 
-  it.fails("a running turn keeps the night busy marker (#6072)", () => {
+  it("a running turn keeps the night busy marker (#6072)", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-busy-"));
     const pid = 12345;
     const marker = path.join(home, "night", "busy", String(pid));

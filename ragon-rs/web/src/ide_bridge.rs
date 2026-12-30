@@ -18,7 +18,7 @@
 //! child cannot be started the bridge exits non-zero and the plug-in shows it failed.
 
 use crate::approvals::{Asked, allows_host};
-use crate::policy::{Policy, PromptSource, WorkspaceSandbox};
+use crate::policy::{BusyTracker, Policy, PromptSource, WorkspaceSandbox};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Write};
@@ -117,6 +117,10 @@ pub fn refusal(reason: &str, id: Option<&Value>) -> Value {
 /// What the host supplies for one vetted message: the prompt source the policy asks.
 pub trait Host: Send + Sync {
     fn prompts<'a>(&'a self, state: &'a Shared) -> Box<dyn PromptSource + 'a>;
+
+    fn codex_home(&self) -> Option<&Path> {
+        None
+    }
 }
 
 /// Why an answer that lets a host through is not passed on.
@@ -174,6 +178,10 @@ pub fn vet_panel_line(policy: &Policy, host: &dyn Host, state: &Shared, line: &s
 
 /// Notes one line the server wrote and returns the frame for the plug-in.
 pub fn route_server_line(state: &Shared, line: &str) -> Option<String> {
+    route_server_line_with_marker(state, line, None)
+}
+
+fn route_server_line_with_marker(state: &Shared, line: &str, marker: Option<&mut BusyMarker>) -> Option<String> {
     if line.trim().is_empty() {
         return None;
     }
@@ -213,7 +221,39 @@ pub fn route_server_line(state: &Shared, line: &str) -> Option<String> {
     {
         pending.remove(&request.to_string());
     }
+    drop(pending);
+    drop(asked);
+    if id.is_none() && let (Some(method), Some(marker)) = (method, marker) {
+        marker.observe(method, object.get("params"));
+    }
     Some(line.to_string())
+}
+
+struct BusyMarker {
+    path: PathBuf,
+    tracker: BusyTracker,
+}
+
+impl BusyMarker {
+    fn observe(&mut self, method: &str, params: Option<&Value>) {
+        if !self.tracker.observe(method, params) {
+            return;
+        }
+        if self.tracker.is_busy() {
+            if let Some(parent) = self.path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&self.path, self.tracker.marker_text());
+        } else {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+impl Drop for BusyMarker {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 fn write_frame<W: Write>(out: &Mutex<W>, frame: &str) -> bool {
@@ -284,6 +324,10 @@ where
         }
     });
 
+    let mut marker = host.codex_home().map(|home| BusyMarker {
+        path: home.join("night").join("busy").join(child.id().to_string()),
+        tracker: BusyTracker::default(),
+    });
     let from_server = {
         let (state, out) = (state.clone(), out.clone());
         std::thread::spawn(move || {
@@ -291,7 +335,7 @@ where
             loop {
                 match read_bounded_line(&mut reader, MAX_SERVER_LINE) {
                     Ok(LineRead::Line(line)) => {
-                        if let Some(frame) = route_server_line(&state, &line) && !write_frame(&out, &frame) {
+                        if let Some(frame) = route_server_line_with_marker(&state, &line, marker.as_mut()) && !write_frame(&out, &frame) {
                             break;
                         }
                     }
@@ -416,6 +460,10 @@ pub struct LiveHost {
 }
 
 impl Host for LiveHost {
+    fn codex_home(&self) -> Option<&Path> {
+        Some(&self.codex_home)
+    }
+
     fn prompts<'a>(&'a self, state: &'a Shared) -> Box<dyn PromptSource + 'a> {
         Box::new(LivePrompts { host: self, state })
     }
@@ -673,7 +721,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6072"]
     fn running_ide_turn_keeps_night_busy_marker() {
         struct ObserveMarker {
             home: PathBuf,
