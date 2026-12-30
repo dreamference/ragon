@@ -97,3 +97,22 @@ test("closes_open_chats_drawer_and_returns_focus_on_escape (#6097)", async ({ pa
   await expect(chats).toBeFocused();
   expect(focusMoved).toBe(1);
 });
+
+test("keeps the focused Choose project control in view at 200% (#6103)", async ({ page }) => {
+  await openWork(page, { width: 800, height: 600 });
+  const choose = page.getByRole("button", { name: "Choose project", exact: true });
+  await expect(choose).toBeVisible();
+  for (let step = 0; step < 5; step++) await page.keyboard.press("ControlOrMeta+Equal");
+  await expect(page.locator("#root")).toHaveCSS("zoom", "2");
+  await choose.focus();
+  await expect(choose).toBeFocused();
+  const bounds = await choose.boundingBox();
+  expect(bounds).not.toBeNull();
+
+  test.fail(true, "bug #6103: the zoomed sidebar crowds out the project control");
+  const { x, y, width, height } = bounds!;
+  expect(x).toBeGreaterThanOrEqual(0);
+  expect(y).toBeGreaterThanOrEqual(0);
+  expect(x + width).toBeLessThanOrEqual(800);
+  expect(y + height).toBeLessThanOrEqual(600);
+});
