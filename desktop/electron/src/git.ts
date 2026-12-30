@@ -532,11 +532,13 @@ export function patchPaths(patch: string): string[] {
 }
 
 /**
- * Applies a patch the page built from one hunk: to the index (stage), reversed to the index
+ * Applies a Git patch or a patch the page built from one hunk: to the index (stage), reversed to the index
  * (unstage), reversed to the work tree (revert), or reversed to both (revert a staged hunk).
  */
 export async function apply(root: string, patch: unknown, options: { cached?: boolean; reverse?: boolean; index?: boolean; zeroContext?: boolean }): Promise<void> {
-  if (typeof patch !== "string" || !patch.includes("@@") || patch.length > MAX_OUTPUT) throw new GitError("not a patch");
+  if (typeof patch !== "string" || patch.length > MAX_OUTPUT || !/^(?:diff --git |@@ )/m.test(patch)) throw new GitError("not a patch");
+  // Git validates paths from its extended headers (including metadata-only patches).
+  // Keep the explicit containment check for unified diff headers as well.
   for (const file of patchPaths(patch)) insidePath(root, file);
   const args = ["apply", "--whitespace=nowarn", "--recount"];
   if (options.cached) args.push("--cached");

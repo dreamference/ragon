@@ -284,6 +284,8 @@ export function underDirectory(diff: string, directory: string): string {
     if (line.startsWith("@@")) header = false;
     const side = header ? /^(---|\+\+\+) ([ab])\/(.+)$/.exec(line) : null;
     if (side) return `${side[1]} ${side[2]}/${dir}/${side[3]}`;
+    const moved = header ? /^((?:rename|copy) (?:from|to) )("?)(.+)$/.exec(line) : null;
+    if (moved) return `${moved[1]}${moved[2]}${dir}/${moved[3]}`;
     return line;
   }).join("\n");
 }

@@ -58,7 +58,7 @@ function hunkPatches(diff: string): string[] {
 
 describe("window-side git", () => {
 
-  it.fails("#5882 reverses an empty-file patch without a text hunk", async () => {
+  it("#5882 reverses an empty-file patch without a text hunk", async () => {
     const root = repo();
     const file = path.join(root, "empty.txt");
     try {
@@ -75,7 +75,7 @@ describe("window-side git", () => {
     }
   });
 
-  it.fails("#5882 reverses a hunk-free rename relative to the thread folder", async () => {
+  it("#5882 reverses a hunk-free rename relative to the thread folder", async () => {
     const root = repo();
     try {
       fs.mkdirSync(path.join(root, "nested"));
