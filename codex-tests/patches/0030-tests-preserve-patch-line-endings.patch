@@ -1,7 +1,17 @@
 diff --git a/codex-rs/core/src/tools/handlers/apply_patch_tests.rs b/codex-rs/core/src/tools/handlers/apply_patch_tests.rs
 --- a/codex-rs/core/src/tools/handlers/apply_patch_tests.rs
 +++ b/codex-rs/core/src/tools/handlers/apply_patch_tests.rs
-@@ -73,6 +73,36 @@
+@@ -61,6 +61,9 @@
+ #[tokio::test]
+ async fn file_update_mode_follows_preserve_line_endings_feature() {
+     let (_, mut turn) = make_session_and_context().await;
++    Arc::make_mut(&mut turn.config)
++        .features
++        .disable(codex_features::Feature::ApplyPatchPreserveLineEndings);
+     assert_eq!(
+         apply_patch_file_update_mode(&turn),
+         codex_apply_patch::ApplyPatchFileUpdateMode::NormalizeToLf
+@@ -73,6 +76,35 @@
      assert_eq!(
          apply_patch_file_update_mode(&turn),
          codex_apply_patch::ApplyPatchFileUpdateMode::PreserveLineEndings
@@ -9,7 +19,6 @@ diff --git a/codex-rs/core/src/tools/handlers/apply_patch_tests.rs b/codex-rs/co
 +}
 +
 +#[tokio::test]
-+#[ignore = "bug #5625: default tool patch introduces a bare LF"]
 +async fn default_update_preserves_crlf() {
 +    let (_, turn) = make_session_and_context().await;
 +    let tmp = TempDir::new().expect("tmp");
@@ -37,4 +46,44 @@ diff --git a/codex-rs/core/src/tools/handlers/apply_patch_tests.rs b/codex-rs/co
 +        b"first\r\nafter\r\nlast\r\n".to_vec()
      );
  }
- 
+
+diff --git a/codex-rs/core/src/exec_env_tests.rs b/codex-rs/core/src/exec_env_tests.rs
+--- a/codex-rs/core/src/exec_env_tests.rs
++++ b/codex-rs/core/src/exec_env_tests.rs
+@@ -48,6 +48,7 @@
+         "stale".to_string(),
+     )]);
+     let mut features = Features::with_defaults();
++    features.disable(Feature::ApplyPatchPreserveLineEndings);
+
+     inject_apply_patch_env(&mut env, &features);
+     assert_eq!(env, HashMap::new());
+diff --git a/codex-rs/core/tests/suite/apply_patch_cli.rs b/codex-rs/core/tests/suite/apply_patch_cli.rs
+--- a/codex-rs/core/tests/suite/apply_patch_cli.rs
++++ b/codex-rs/core/tests/suite/apply_patch_cli.rs
+@@ -398,7 +398,11 @@
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn apply_patch_normalizes_crlf_without_preserve_line_endings_feature() -> Result<()> {
+     assert_apply_patch_crlf_update(
+-        |builder| builder,
++        |builder| {
++            builder.with_config(|config| {
++                config.features.disable(Feature::ApplyPatchPreserveLineEndings);
++            })
++        },
+         CrLfApplyPatchModelOutput::CustomTool,
+         "after\n",
+     )
+@@ -427,7 +431,11 @@
+ -> Result<()> {
+     skip_if_wine_exec!(Ok(()), "uses a POSIX shell heredoc");
+     assert_apply_patch_crlf_update(
+-        |builder| builder,
++        |builder| {
++            builder.with_config(|config| {
++                config.features.disable(Feature::ApplyPatchPreserveLineEndings);
++            })
++        },
+         CrLfApplyPatchModelOutput::ExecCommandViaHeredoc,
+         "after\n",
+     )

@@ -2153,3 +2153,5 @@
 /runs/5577.sh                                  @dreamference/agent
 /runs/5616.sh                                  @dreamference/agent
 /codex-tests/patches/0030-tests-preserve-patch-line-endings.patch @dreamference/agent
+/codex-patches/0083-preserve-patch-line-endings.patch @dreamference/agent
+/runs/5625.sh                                  @dreamference/agent
