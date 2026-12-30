@@ -9,6 +9,7 @@ export function ChatMenu(props: { entries: ChatMenuEntry[]; keyOf: (action: stri
   const [open, setOpen] = useState(false);
   const [sub, setSub] = useState<string | null>(null);
   const box = useRef<HTMLSpanElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
     const away = (event: MouseEvent) => {
@@ -32,7 +33,7 @@ export function ChatMenu(props: { entries: ChatMenuEntry[]; keyOf: (action: stri
   const choose = (entry: ChatMenuEntry) => {
     if (entry.children) return setSub(sub === entry.id ? null : entry.id);
     close();
-    entry.run?.();
+    entry.run?.(trigger.current);
   };
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === "Escape") {
@@ -48,7 +49,7 @@ export function ChatMenu(props: { entries: ChatMenuEntry[]; keyOf: (action: stri
   };
   return (
     <span className="menu-anchor chat-menu" ref={box}>
-      <button className="icon bar-action" title="Chat actions" aria-label="More" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="more" size={16} /></button>
+      <button ref={trigger} className="icon bar-action" title="Chat actions" aria-label="More" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="more" size={16} /></button>
       {open ? (
         <div className="menu chat-actions" role="menu" aria-label="Chat actions" onKeyDown={onKeyDown}>
           {props.entries.map((entry) => {

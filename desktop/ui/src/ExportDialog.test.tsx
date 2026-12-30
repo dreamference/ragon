@@ -51,7 +51,7 @@ afterEach(() => {
 });
 
 describe("ExportDialog", () => {
-  it.fails("bug #5800: Export traps keyboard focus and restores it on Escape", async () => {
+  it("bug #5800: Export traps keyboard focus and restores it on Escape", async () => {
     const trigger = document.createElement("button");
     host.before(trigger);
     trigger.focus();
