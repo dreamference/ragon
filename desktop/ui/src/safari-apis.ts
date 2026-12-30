@@ -19,3 +19,19 @@ export function groupBy<T, K extends PropertyKey>(
   }
   return groups;
 }
+
+/** A private CSSOM rule list for Mermaid to populate and serialise. */
+export function mermaidStyleSheet(): CSSStyleSheet {
+  try {
+    return new CSSStyleSheet();
+  } catch {
+    // WebKit 15.4 exposes the type but only creates sheets for style elements.
+    const element = document.createElement("style");
+    element.media = "not all";
+    document.head.append(element);
+    const sheet = element.sheet;
+    element.remove();
+    if (!sheet) throw new Error("Could not initialise the diagram stylesheet");
+    return sheet;
+  }
+}

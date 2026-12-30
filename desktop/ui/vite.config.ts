@@ -34,8 +34,21 @@ function pdfWorker(): Plugin {
 
 const safariApis = fileURLToPath(new URL("./src/safari-apis.ts", import.meta.url));
 
+// Mermaid emits these constructors in its shared styling code and its C4 renderer.
+function mermaidSheets(): Plugin {
+  return {
+    name: "mermaid-stylesheet-factory",
+    apply: "build",
+    transform(code, id) {
+      if (!id.includes("/node_modules/mermaid/dist/") || !code.includes("new CSSStyleSheet()")) return;
+      return `import { mermaidStyleSheet } from ${JSON.stringify(safariApis)};\n`
+        + code.replaceAll("new CSSStyleSheet()", "mermaidStyleSheet()");
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), workspaceStyles(), pdfWorker(), safariCompatibility(), {
+  plugins: [react(), workspaceStyles(), pdfWorker(), mermaidSheets(), safariCompatibility(), {
     name: "signed-out-fonts",
     generateBundle() {
       // The public stylesheet also works before the signed-in UI assets are available.
