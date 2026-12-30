@@ -193,6 +193,57 @@ def test_control_slice_loses_at_most_one(tmp_path: Path) -> None:
     assert not report["make_default"]
 
 
+@pytest.mark.parametrize(
+    ("base", "adapter", "reason"),
+    [
+        pytest.param(
+            {"resolved": [], "attempted": [], "stopped": True},
+            {"resolved": ["x", "y"], "attempted": ["x", "y"]},
+            "stopped early (base)",
+            id="base-stopped",
+        ),
+        pytest.param(
+            {"resolved": ["x"], "attempted": ["x", "y"]},
+            {"resolved": ["x"], "attempted": ["x", "y"], "stopped": True},
+            "stopped early (adapter)",
+            id="adapter-stopped",
+        ),
+        pytest.param(
+            {"resolved": ["x"], "attempted": ["x"]},
+            {"resolved": ["x"], "attempted": ["x", "y"]},
+            "the base and the adapter attempted different tasks",
+            id="other-tasks",
+        ),
+        pytest.param(
+            {"resolved": ["x"], "attempted": ["x", "x"]},
+            {"resolved": ["x"], "attempted": ["x"]},
+            "a task was attempted more than once (base)",
+            id="a-task-twice",
+        ),
+    ],
+)
+def test_an_incomplete_control_slice_cannot_recommend_the_adapter(
+    tmp_path: Path, base: dict[str, Any], adapter: dict[str, Any], reason: str
+) -> None:
+    def control(host: str) -> dict[str, Any]:
+        return base if host == "http://base" else adapter
+
+    report = _stage(tmp_path, control_runner=control).execute()
+
+    assert report["E1"]["gain"] and not report["make_default"]
+    assert report["E2"]["status"] == "incomplete"
+    assert f"E2: incomplete, {reason}: not made the default" in report["warnings"]
+    assert report["passed"], "E4 and E5 are reported on their own"
+
+
+def test_a_complete_control_slice_leaves_the_recommendation(tmp_path: Path) -> None:
+    report = _stage(
+        tmp_path, control_runner=lambda host: {"resolved": ["x"], "attempted": ["x", "y"]}
+    ).execute()
+
+    assert report["E2"]["status"] == "ran" and report["make_default"]
+
+
 def test_exactness_failure_fails_the_stage(tmp_path: Path) -> None:
     replies = {"http://adapter": "same", "http://adapter-off": "other"}
     report = _stage(tmp_path, completer=lambda host, prompt: replies[host]).execute()

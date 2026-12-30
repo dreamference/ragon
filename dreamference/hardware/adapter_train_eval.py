@@ -17,6 +17,7 @@ agent call goes through a method that a test replaces.
 """
 
 import json
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -41,6 +42,16 @@ ADAPTER: Final[str] = "adapter"
 HOLDOUT: Final[str] = "holdout"
 BASE_DRAFTER: Final[str] = "adapter_base_drafter"
 WARNINGS: Final[str] = "warnings"
+# The options of `adapter train` that a run's train-config.json keeps.
+RUN_OPTIONS: Final[tuple[str, ...]] = (
+    "repo",
+    "test_cmd",
+    "language",
+    "trainer",
+    "budget_hours",
+    "rank",
+    "epochs",
+)
 # The hosts a run's train-config.json names under `eval_hosts`.
 HOST_KEYS: Final[tuple[str, ...]] = (
     "base",
@@ -131,7 +142,36 @@ class AdapterTrainEval:
         stage = cls(Path(run.directory), hosts, holdout_runner=runner)
         report = stage.execute()
         print(f"✅ Eval report: {stage.report_path(REPORT_MD)}")  # noqa: T201
+        incomplete = [
+            report[key] for key in ("E1", "E2") if report.get(key, {}).get("status") == INCOMPLETE
+        ]
+        for entry in incomplete:
+            print(f"⚠️ {entry[WARNINGS][0]}")  # noqa: T201
+        if incomplete:
+            command = cls.rerun_command(Path(run.directory).name, config)
+            print(f"💡 Run the evaluation again: {command}")  # noqa: T201
         return 0 if report["passed"] else 1
+
+    @classmethod
+    def rerun_command(cls, name: str, config: dict[str, Any]) -> str:
+        """The command that runs a run's eval stage again.
+
+        Every option is named: the command writes the run's options anew, so one left out would go
+        back to its default.
+
+        Args:
+            name: The run's name.
+            config: The run's `train-config.json`.
+
+        Returns:
+            str: The command, quoted for a shell.
+        """
+        options = [
+            f"--{key.replace('_', '-')}={config[key]}"
+            for key in RUN_OPTIONS
+            if config.get(key) is not None
+        ]
+        return shlex.join(["ragon-admin", "adapter", "train", name, *options, "--stage", "eval"])
 
     @classmethod
     def generate_holdout_runner(
@@ -222,8 +262,10 @@ class AdapterTrainEval:
         report["warnings"] = [
             w for key in ("E1", "E2", "E3") for w in report[key].get(WARNINGS, [])
         ]
-        report["make_default"] = bool(report["E1"].get("gain")) and not report["E2"].get(
-            "regressed"
+        report["make_default"] = (
+            bool(report["E1"].get("gain"))
+            and not report["E2"].get("regressed")
+            and report["E2"]["status"] != INCOMPLETE
         )
         report["passed"] = bool(report["E4"]["passed"] and report["E5"]["passed"])
         directory = self.out_dir / EVAL_DIR
@@ -260,7 +302,9 @@ class AdapterTrainEval:
         stopped = [name for name, arm in arms if arm.get("stopped")]
         if stopped:
             return f"stopped early ({', '.join(stopped)})"
-        repeated = [name for name, arm in arms if len(set(arm["attempted"])) < len(arm["attempted"])]
+        repeated = [
+            name for name, arm in arms if len(set(arm["attempted"])) < len(arm["attempted"])
+        ]
         if repeated:
             return f"a task was attempted more than once ({', '.join(repeated)})"
         if set(base["attempted"]) != set(adapter["attempted"]):
@@ -318,7 +362,8 @@ class AdapterTrainEval:
         """E2: the Python control slice; at most one task lost.
 
         Returns:
-            dict[str, Any]: The counts and `regressed`, or a skipped note.
+            dict[str, Any]: The counts and `regressed`; `incomplete` when the arms cannot be compared
+            (`incomplete_reason`); or a skipped note.
         """
         if self.control_runner is None:
             return {
@@ -328,15 +373,19 @@ class AdapterTrainEval:
             }
         base = self.control_runner(self.hosts[BASE])
         adapter = self.control_runner(self.hosts[ADAPTER])
-        lost = sorted(set(base["resolved"]) - set(adapter["resolved"]))
+        reason = self.incomplete_reason(base, adapter)
+        base_wins, adapter_wins = self.wins(base), self.wins(adapter)
+        lost = sorted(base_wins - adapter_wins)
         entry: dict[str, Any] = {
-            "status": "ran",
-            "base_resolved": len(base["resolved"]),
-            "adapter_resolved": len(adapter["resolved"]),
+            "status": INCOMPLETE if reason else "ran",
+            "base_resolved": len(base_wins),
+            "adapter_resolved": len(adapter_wins),
             "lost": lost,
             "regressed": len(lost) > CONTROL_LOSS_MAX,
             "warnings": [],
         }
+        if reason:
+            entry["warnings"].append(f"E2: incomplete, {reason}: not made the default")
         if entry["regressed"]:
             entry["warnings"].append(
                 f"E2: {len(lost)} control tasks lost, at most {CONTROL_LOSS_MAX}"
