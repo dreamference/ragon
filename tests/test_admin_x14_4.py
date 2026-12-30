@@ -461,4 +461,3 @@ def test_a_fleet_import_that_fails_after_its_checks_is_put_back(
     assert restored["ok"] is False
     assert wrote and wrote[0] != before  # something had been written when it failed
     assert on_disk() == before
-
