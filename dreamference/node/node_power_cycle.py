@@ -37,6 +37,10 @@ OFF_SECONDS: Final[int] = 20
 MIN_OFF_SECONDS: Final[int] = 5
 WAIT_MINUTES: Final[int] = 10
 POLL_SECONDS: Final[float] = 10.0
+# How long a node may take to say it is there, and a neighbour to work a plug (longer than the
+# plug's own HTTP limits, so a neighbour that is merely slow to reach the plug is waited for).
+ANSWER_TIMEOUT_S: Final[float] = 30.0
+PLUG_TIMEOUT_S: Final[float] = 60.0
 
 
 class NodePowerCycle:
@@ -113,7 +117,7 @@ class NodePowerCycle:
         record = NodePairing.find(via, browse=False)
         if record is None:
             raise OSError(f"{via} is not a paired node (`ragon-admin node add {via}`)")
-        answer = NodePairing.run(record, f"power-plug {plug} {action}")
+        answer = NodePairing.run(record, f"power-plug {plug} {action}", timeout=PLUG_TIMEOUT_S)
         if answer.returncode != 0:
             raise OSError(
                 (answer.stderr or answer.stdout).strip()[-200:] or f"{via} did not answer"
@@ -130,7 +134,7 @@ class NodePowerCycle:
         if record is None:
             return False
         try:
-            return NodePairing.run(record, "info").returncode == 0
+            return NodePairing.run(record, "info", timeout=ANSWER_TIMEOUT_S).returncode == 0
         except (OSError, subprocess.SubprocessError):
             return False
 

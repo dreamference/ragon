@@ -865,7 +865,6 @@ def test_askpass_ask_fails_on_an_empty_reply(monkeypatch, capsys, tmp_path):
     assert capsys.readouterr().out == ""
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6321: asking a hung node has no time limit")
 def test_asking_a_node_has_a_time_limit(monkeypatch):
     limits = []
 
