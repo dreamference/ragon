@@ -2006,7 +2006,6 @@
 /runs/2856.sh @dreamference/quality
 /runs/3347.sh @dreamference/quality
 
-/runs/ @dreamference/release
 /runs/5714.sh                                   @dreamference/desktop
 /runs/5729.sh                                   @dreamference/web
 /runs/5280.sh                                    @dreamference/nodes
