@@ -1510,6 +1510,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     if let Some(mac) = installed_mac() {
         crate::mac_node_update::refuse_node_own(&std::env::current_exe()?, &mac)?;
         crate::mac_node_update::refuse_busy_node(&mac)?;
+        crate::mac_node_update::resume_pending(&mac)?;
     }
     let repo = std::env::var("RAGON_RELEASE_REPO")
         .ok()

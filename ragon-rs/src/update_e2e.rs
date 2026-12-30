@@ -2303,7 +2303,6 @@ mod mac_node_exporter {
     }
 
     #[test]
-    #[ignore = "bug #5742: a published engine can skip the rest of the update"]
     fn retry_completes_after_interruption_before_start() {
         use crate::mac_node_update::{MacHost, swap};
 
