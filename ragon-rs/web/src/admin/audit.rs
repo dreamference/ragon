@@ -4,9 +4,15 @@
 //! a `once` value or a log line: every `secret` input is written as `<secret>`, and the inputs of
 //! a request that failed its checks are not written at all.
 
-use std::io::Write;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use serde_json::Map;
 use serde_json::Value;
@@ -17,6 +23,9 @@ use crate::policy::AdminCatalogue;
 /// What every secret input is written as.
 pub const SECRET: &str = "<secret>";
 pub const UPLOAD: &str = "<upload>";
+const ROTATE_BYTES: u64 = 10 * 1024 * 1024;
+const KEEP_DAYS: i64 = 90;
+const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 
 /// Where the audit lines go.
 pub trait AuditSink: Send + Sync {
@@ -27,11 +36,12 @@ pub trait AuditSink: Send + Sync {
 /// The audit file.
 pub struct AuditFile {
     path: PathBuf,
+    last_prune: Mutex<Option<Instant>>,
 }
 
 impl AuditFile {
     pub fn new(path: PathBuf) -> AuditFile {
-        AuditFile { path }
+        AuditFile { path, last_prune: Mutex::new(None) }
     }
 
     /// `~/.local/state/dreamference/admin-audit.jsonl`; None when there is no home.
@@ -41,44 +51,163 @@ impl AuditFile {
 }
 
 #[cfg(unix)]
-fn append(path: &Path, text: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::os::unix::io::AsRawFd;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    // As the Python writer does: lock the live inode, and open again when a rotation or a prune
-    // replaced the file while this writer waited.
+fn with_audit_lock<T>(path: &Path, work: impl FnOnce(&mut File) -> io::Result<T>) -> io::Result<T> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    // Match Python's lock on the live inode. A writer waiting over a rename retries on the new file.
     loop {
-        let mut file = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(path)?;
-        // SAFETY: flock on a descriptor this function owns.
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-        let live = std::fs::metadata(path).ok().map(|meta| meta.ino()) == file.metadata().ok().map(|meta| meta.ino());
-        if live {
-            return file.write_all(text.as_bytes());
+        let mut file = OpenOptions::new().append(true).create(true).mode(0o600).open(path)?;
+        file.lock()?;
+        let opened = file.metadata()?;
+        match std::fs::metadata(path) {
+            Ok(live) if live.ino() == opened.ino() && live.dev() == opened.dev() => return work(&mut file),
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
         }
     }
 }
 
-/// Windows: the write is made under `<file>.lock`, which the Python writer holds while it appends,
-/// rotates or prunes (`admin_audit.py`, `_windows_locked`). It locks byte 0 and `File::lock` the
-/// whole range, so each excludes the other. The lock ends when the handle closes.
+/// On Windows the sidecar lock overlaps the byte Python locks while writing, rotating or pruning.
 #[cfg(not(unix))]
-fn append(path: &Path, text: &str) -> std::io::Result<()> {
+fn with_audit_lock<T>(path: &Path, work: impl FnOnce(&mut File) -> io::Result<T>) -> io::Result<T> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(path.with_file_name(name))?;
+    lock.lock()?;
+    let mut file = OpenOptions::new().append(true).create(true).open(path)?;
+    work(&mut file)
+}
+
+fn rotate(path: &Path, now: OffsetDateTime) -> io::Result<()> {
+    let timestamp = stamp(now.unix_timestamp().try_into().unwrap_or_default());
+    let suffix = timestamp.trim_end_matches('Z').replace(['-', ':'], "");
+    let mut base = path.file_name().unwrap_or_default().to_os_string();
+    base.push(format!(".{suffix}"));
+    let mut target = path.with_file_name(&base);
+    let mut serial = 1;
+    while target.try_exists()? {
+        let mut name = base.clone();
+        name.push(format!("-{serial}"));
+        target = path.with_file_name(name);
+        serial += 1;
+    }
+    std::fs::rename(path, target)
+}
+
+fn append(path: &Path, text: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".lock");
-    let lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path.with_file_name(name))?;
-    lock.lock()?;
-    std::fs::OpenOptions::new().append(true).create(true).open(path)?.write_all(text.as_bytes())
+    loop {
+        let written = with_audit_lock(path, |file| {
+            let size = file.metadata()?.len();
+            if size > 0 && size.saturating_add(text.len() as u64) > ROTATE_BYTES {
+                rotate(path, OffsetDateTime::now_utc())?;
+                return Ok(false);
+            }
+            file.write_all(text.as_bytes())?;
+            Ok(true)
+        })?;
+        if written {
+            return Ok(());
+        }
+    }
+}
+
+/// The files named by either writer, oldest rotation first and the live file last.
+pub(super) fn audit_files(path: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    if let Some(parent) = path.parent()
+        && let Some(base) = path.file_name().and_then(|name| name.to_str())
+        && let Ok(entries) = std::fs::read_dir(parent)
+    {
+        let prefix = format!("{base}.");
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
+            let name = entry.file_name();
+            if let Some(suffix) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) {
+                let (timestamp, serial) = suffix.split_once('-').unwrap_or((suffix, ""));
+                if timestamp.len() == 15
+                    && timestamp.bytes().enumerate().all(|(i, b)| if i == 8 { b == b'T' } else { b.is_ascii_digit() })
+                    && serial.bytes().all(|b| b.is_ascii_digit())
+                {
+                    files.push(entry.path());
+                }
+            }
+        }
+    }
+    files.sort_unstable();
+    files.push(path.to_path_buf());
+    files
+}
+
+/// Keep memory bounded even when opening a legacy log larger than the rotation limit. An
+/// oversized, unparseable line is copied in chunks until the next complete line.
+fn audit_chunks(file: File) -> impl Iterator<Item = io::Result<(bool, Vec<u8>)>> {
+    let mut reader = BufReader::new(file);
+    let mut continued = false;
+    std::iter::from_fn(move || {
+        let mut bytes = Vec::new();
+        let size = match reader.by_ref().take(ROTATE_BYTES).read_until(b'\n', &mut bytes) {
+            Ok(0) => return None,
+            Ok(size) => size as u64,
+            Err(err) => return Some(Err(err)),
+        };
+        let complete = size < ROTATE_BYTES || bytes.ends_with(b"\n");
+        let whole_line = complete && !continued;
+        continued = !complete;
+        Some(Ok((whole_line, bytes)))
+    })
+}
+
+fn expired(line: &[u8], cutoff: OffsetDateTime) -> bool {
+    std::str::from_utf8(line).ok()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|row| OffsetDateTime::parse(row.get("time")?.as_str()?, &Rfc3339).ok())
+        .is_some_and(|time| time < cutoff)
+}
+
+fn prune_file(path: &Path, live: bool, cutoff: OffsetDateTime) -> io::Result<()> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    for chunk in audit_chunks(file) {
+        let (whole_line, bytes) = chunk?;
+        if whole_line && expired(&bytes, cutoff) {
+            let mut kept = false;
+            super::native_runner::atomic_write_with(path, |target| {
+                for chunk in audit_chunks(File::open(path)?) {
+                    let (whole_line, bytes) = chunk?;
+                    if !whole_line || !expired(&bytes, cutoff) {
+                        target.write_all(&bytes)?;
+                        kept = true;
+                    }
+                }
+                Ok(())
+            })?;
+            if !kept && !live {
+                std::fs::remove_file(path)?;
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn prune(path: &Path, cutoff: OffsetDateTime) -> io::Result<()> {
+    // All rotation and pruning shares the Python writer's live-file lock. Replace the live file
+    // last so no writer can enter on a new inode before maintenance is complete.
+    with_audit_lock(path, |_| {
+        for file in audit_files(path) {
+            prune_file(&file, file == path, cutoff)?;
+        }
+        Ok(())
+    })
 }
 
 impl AuditSink for AuditFile {
@@ -86,6 +215,14 @@ impl AuditSink for AuditFile {
         // A node whose audit file cannot be written still answers; the failure is not hidden.
         if let Err(err) = append(&self.path, &format!("{line}\n")) {
             eprintln!("ragon web: the admin audit line could not be written: {err}");
+            return;
+        }
+        let mut last = self.last_prune.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.is_none_or(|last| last.elapsed() >= PRUNE_EVERY) {
+            match prune(&self.path, OffsetDateTime::now_utc() - time::Duration::days(KEEP_DAYS)) {
+                Ok(()) => *last = Some(Instant::now()),
+                Err(err) => eprintln!("ragon web: the admin audit could not be pruned: {err}"),
+            }
         }
     }
 }

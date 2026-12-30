@@ -394,9 +394,13 @@ class AdminAudit:
 
     @classmethod
     def _read(cls, path: Path) -> Iterator[dict[str, Any]]:
-        with contextlib.suppress(FileNotFoundError), path.open(encoding="utf-8") as handle:
+        with contextlib.suppress(FileNotFoundError), path.open("rb") as handle:
             for raw in handle:
-                line = cls._parse(raw)
+                try:
+                    text = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+                line = cls._parse(text)
                 if line is not None:
                     yield line
 
@@ -410,12 +414,9 @@ class AdminAudit:
         self._pruned_at = now
         cutoff = now - timedelta(days=self.keep_days)
         dropped = 0
-        for path in self.files():
-            if path == self.path:
-                with self._locked(open_file=os.name != WINDOWS_OS):
-                    dropped += self._prune_file(path, cutoff, now, remove=False)
-            else:
-                dropped += self._prune_file(path, cutoff, now, remove=True)
+        with self._locked(open_file=os.name != WINDOWS_OS):
+            for path in self.files():
+                dropped += self._prune_file(path, cutoff, now, remove=path != self.path)
         return dropped
 
     def _prune_file(self, path: Path, cutoff: datetime, now: datetime, remove: bool) -> int:

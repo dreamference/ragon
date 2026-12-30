@@ -292,7 +292,7 @@ export function AdminPage({
         {hasTable && <NodesTable key={`${drawnFor}:${paired}`} {...{ session, transport, openJob }} />}
         {hasTable && session.accounts && canAdmin(session) && transport.pairing &&
           <PairingPanel key={JSON.stringify([transport.primary, session.user])} api={transport.pairing} approved={() => setPaired(count => count + 1)} />}
-        {hasPlacement && <NodePlacement key={`${drawnFor}:placement`} {...{ session, transport }} drains={!hasTable} />}
+        {hasPlacement && <NodePlacement key={`${drawnFor}:placement`} {...{ session, transport, openJob }} drains={!hasTable} />}
         {canMove && transport.moveJob &&
           <MovePage nodes={transport.nodes} primary={transport.primary} accounts={session.accounts}
             transport={{ call: transport.run, stepUp: transport.stepUp, job: transport.moveJob }} />}

@@ -2636,3 +2636,9 @@
 /codex-patches/0083-restored-home-rollouts.patch @dreamference/agent
 /ragon-rs/relocated_rollouts.rs @dreamference/agent
 /runs/6464.sh @dreamference/agent
+/runs/6234.sh @dreamference/web
+/runs/6219.sh @dreamference/web
+/runs/6203.sh @dreamference/web
+/runs/6181.sh @dreamference/web
+/runs/6147.sh @dreamference/desktop
+/runs/6231.sh @dreamference/web

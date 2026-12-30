@@ -10,6 +10,7 @@ import { connectAdmin } from "../../../production";
 import { mockPrimary, type Action, type AdminTransport, type NodeInfo, type Session } from "../../../transport";
 import { pairingText } from "../pairing/text";
 import { capValue, nodeStates, readNodes, seatsInUse } from "./nodeRows";
+import { placementText } from "../../placement/text";
 import { REFRESH_MS } from "./NodesTable";
 import { tableText as text } from "./text";
 
@@ -183,6 +184,34 @@ describe("drain", () => {
     await click(button(text.undrainNode("epsilon")));
     await click(button(text.confirm));
     expect(run).toHaveBeenLastCalledWith({ primary: "node-a", node: "node-a", action: "node.undrain", inputs: { name: "node-e" } });
+  });
+
+  it("opens the queued drain on the Nodes table without reporting it saved", async () => {
+    const { transport, read, run } = primary();
+    run.mockResolvedValueOnce({ summary: "Queued", ok: true, job: "drain-job" });
+    const openJob = vi.fn();
+    await open(transport, admin, openJob);
+    await click(button(text.drainNode("beta")));
+    await click(button(text.confirm));
+
+    expect(openJob).toHaveBeenCalledWith("drain-job");
+    expect(host.textContent).not.toContain(text.saved);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the queued undrain from Placement", async () => {
+    const t = placementText;
+    const { transport, run } = primary(["placement.show", "node.undrain"], {
+      read: async () => ({ nodes: [{ node: "beta", drained: true, accepts: true, reservedFor: null }], recent: [] }),
+    });
+    run.mockResolvedValueOnce({ summary: "Queued", ok: true, job: "undrain-job" });
+    const openJob = vi.fn();
+    await open(transport, admin, openJob);
+    await click(button(t["admin.placement.undrain"]));
+    await click(button(t["admin.placement.confirm"]));
+
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ action: "node.undrain" }));
+    expect(openJob).toHaveBeenCalledWith("undrain-job");
   });
 
   it("offers no drain for the primary itself", async () => {

@@ -205,23 +205,32 @@ fn state_object_to_change(path: &Path) -> Option<serde_json::Map<String, Value>>
 }
 
 pub(super) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_write_with(path, |file| file.write_all(bytes))
+}
+
+pub(super) fn atomic_write_with(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension(format!("tmp.{}.{}", std::process::id(), rand::random::<u32>()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
     {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    std::fs::rename(&tmp, path)
+    let mut file = options.open(&tmp)?;
+    let result = write(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
 }
 
 pub(super) fn atomic_write_json(path: &Path, value: &Value) -> std::io::Result<()> {
@@ -1817,9 +1826,15 @@ fn action_audit(home: &Path, action: &str, inputs: &Value) -> Value {
     let res_filter = inputs.get("result").and_then(Value::as_str).unwrap_or("any");
 
     let audit_path = state_dir(home).join("admin-audit.jsonl");
-    let raw_text = std::fs::read_to_string(audit_path).unwrap_or_default();
+    let lines = super::audit::audit_files(&audit_path).into_iter()
+        .filter_map(|path| std::fs::File::open(path).ok())
+        .flat_map(|file| std::io::BufReader::new(file).split(b'\n'));
     let mut items = Vec::new();
-    for (idx, line) in raw_text.lines().enumerate() {
+    for (idx, line) in lines.enumerate() {
+        let Ok(line) = line else { continue };
+        let Ok(line) = std::str::from_utf8(&line) else {
+            continue;
+        };
         let Ok(row) = serde_json::from_str::<Value>(line) else {
             continue;
         };
@@ -2606,7 +2621,7 @@ pub fn execute_job(home: &Path, job_id: &str) -> i32 {
     };
     if matches!(
         record.get("state").and_then(Value::as_str),
-        Some("done" | "failed" | "cancelled")
+        Some("done" | "failed" | "cancelled" | "interrupted")
     ) {
         return 0;
     }
@@ -2656,6 +2671,36 @@ fn scrub_job_record(mut record: Value) -> Value {
     record
 }
 
+/// Refresh a local record when its detached process has exited without recording an outcome.
+fn refresh_local_job(home: &Path, id: &str) -> Option<Value> {
+    let dir = jobs_dir(home);
+    let path = dir.join(format!("{id}.json"));
+    let record = read_json_file(&path)?;
+    if !is_open(&record) {
+        return Some(record);
+    }
+    let Ok(pid) = std::fs::read_to_string(dir.join(format!("{id}.pid"))) else {
+        return Some(record);
+    };
+    if !job_process::recorded_process_is_gone(&pid) {
+        return Some(record);
+    }
+    let Ok(Some(_held)) = Files::new(dir, id).try_hold_idle() else {
+        return Some(record);
+    };
+    let mut latest = read_json_file(&path)?;
+    if is_open(&latest) {
+        let mut interrupted = latest.clone();
+        interrupted["state"] = json!("interrupted");
+        interrupted["ended"] = json!(now_iso_utc());
+        interrupted["result"] = json!({ "ok": false, "summary": "The job process exited without recording a result." });
+        if atomic_write_json(&path, &interrupted).is_ok() {
+            latest = interrupted;
+        }
+    }
+    Some(latest)
+}
+
 fn job_list_op(home: &Path, request: &Value) -> Value {
     let filter_node = match request.get("node") {
         None | Some(Value::Null) => None,
@@ -2667,6 +2712,17 @@ fn job_list_op(home: &Path, request: &Value) -> Value {
         .filter(|row| match filter_node {
             Some(wanted) => row.get("node").and_then(Value::as_str) == Some(wanted),
             None => true,
+        })
+        .map(|row| {
+            let Some(id) = row["id"].as_str().filter(|id| valid_hex_len(id, 16)) else { return row };
+            if is_open(&row)
+                && let Some(record) = refresh_local_job(home, id)
+                && !is_open(&record)
+                && record["node"] == row["node"]
+            {
+                return upsert_index_entry(home, &record).unwrap_or_else(|_| index_projection(&record));
+            }
+            row
         })
         .collect();
     json!({ "ok": true, "jobs": jobs })
@@ -2680,7 +2736,10 @@ fn job_status_op(home: &Path, request: &Value) -> Value {
     else {
         return refused(BAD_REQUEST_MSG, "request");
     };
-    if let Some(rec) = read_json_file(&jobs_dir(home).join(format!("{id}.json"))) {
+    if let Some(rec) = refresh_local_job(home, id) {
+        if rec["state"] == "interrupted" {
+            let _ = upsert_index_entry(home, &rec);
+        }
         return json!({ "ok": true, "local": true, "record": scrub_job_record(rec) });
     }
     if let Some(entry) = load_index(home)
@@ -3928,6 +3987,55 @@ mod tests {
         }
     }
 
+    #[test]
+    fn audit_retention_prunes_expired_rows_and_preserves_rotated_search() {
+        use super::super::audit::{AuditFile, AuditSink};
+        use time::format_description::well_known::Rfc3339;
+        let home = tempfile::tempdir().unwrap();
+        let state = state_dir(home.path());
+        std::fs::create_dir_all(&state).unwrap();
+        let path = state.join("admin-audit.jsonl");
+        let rotated = path.with_extension("jsonl.20010101T000000");
+        let expired = b"{\"time\":\"2001-01-01T00:00:00Z\",\"action\":\"expired\"}\n";
+        std::fs::write(&rotated, expired).unwrap();
+        let now = time::OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+        let mut fixture = expired.to_vec();
+        fixture.extend_from_slice(json!({ "time": now, "action": "recent" }).to_string().as_bytes());
+        fixture.resize(10 * 1024 * 1024 + 128, b' ');
+        fixture.push(b'\n');
+        std::fs::write(&path, fixture).unwrap();
+
+        AuditFile::new(path.clone()).record(&json!({ "time": now, "action": "new" }));
+
+        assert!(!rotated.exists());
+        assert!(std::fs::metadata(&path).unwrap().len() < 1024);
+        for action in ["audit.search", "audit.export"] {
+            let reply = action_audit(home.path(), action, &json!({}));
+            let rows = reply["fields"]["items"].as_array().unwrap();
+            let found: Vec<_> = rows.iter().filter_map(|row| row["action"].as_str()).collect();
+            assert_eq!(found, ["recent", "new"]);
+        }
+    }
+
+    #[test]
+    fn audit_reads_the_good_rows_around_a_cut_character() {
+        let home = tempfile::tempdir().unwrap();
+        let state = state_dir(home.path());
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join("admin-audit.jsonl"),
+            b"{\"action\":\"first\"}\n{\"action\":\"broken\xc3\"}\n{\"action\":\"last\"}\n",
+        ).unwrap();
+
+        for action in ["audit.search", "audit.export"] {
+            let reply = action_audit(home.path(), action, &json!({}));
+            let rows = reply["fields"]["items"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0]["action"], "first");
+            assert_eq!(rows[1]["action"], "last");
+        }
+    }
+
     const JOB: &str = "00112233445566aa";
 
     /// A running job's record and its pid file (`None`: there is none), as `spawn_detached_job` leaves them.
@@ -3949,6 +4057,30 @@ mod tests {
     fn assert_not_stopped(home: &Path, answer: &Value, case: &str) {
         assert_eq!((answer["ok"].as_bool(), answer["refused"].as_str()), (Some(false), Some("not_stopped")), "{case}: {answer}");
         assert_eq!(state_of(home), "running", "{case}");
+    }
+
+    #[test]
+    fn a_job_whose_program_is_gone_is_listed_as_interrupted() {
+        for status_first in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let process = Running::start(false);
+            let request = running_job(home.path(), Some(&job_process::record_of(process.0.id())));
+            let path = jobs_dir(home.path()).join(format!("{JOB}.json"));
+            upsert_index_entry(home.path(), &read_json_file(&path).unwrap()).unwrap();
+            let listed = || job_list_op(home.path(), &json!({}))["jobs"][0]["state"].clone();
+            let status = || job_status_op(home.path(), &request)["record"]["state"].clone();
+
+            assert_eq!(listed(), "running");
+            drop(process);
+            let worker = std::fs::File::create(jobs_dir(home.path()).join(format!("{JOB}.work"))).unwrap();
+            worker.lock().unwrap();
+            assert_eq!(status(), "running");
+            drop(worker);
+
+            assert_eq!(if status_first { status() } else { listed() }, "interrupted");
+            assert_eq!(state_of(home.path()), "interrupted");
+            assert_eq!(load_index(home.path())[0]["state"], "interrupted");
+        }
     }
 
     #[test]

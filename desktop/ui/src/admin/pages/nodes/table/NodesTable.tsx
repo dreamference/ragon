@@ -136,6 +136,11 @@ export function NodesTable({ session, transport, openJob }: { session: Session; 
     setNotice(undefined);
     try {
       const { job } = await run(id, inputs, about && { id: about.id, name: about.name || about.id, state: "online" });
+      if (job && (id === "node.drain" || id === "node.undrain")) {
+        openJob(job);
+        setBusy(false);
+        return;
+      }
       setNotice({ text: id === "node.upgrade" && about ? text.pairStarted(about.name || about.id) : text.saved });
       // The job says why a node could not be paired; until it can, it works as before.
       if (id === "node.upgrade" && job) openJob(job);

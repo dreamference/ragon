@@ -107,6 +107,17 @@ impl Files {
     fn remove(&self, kind: &str) {
         let _ = std::fs::remove_file(self.path(kind));
     }
+
+    /// Holds the runner, worker and cancellation locks only when all three are free.
+    pub(super) fn try_hold_idle(&self) -> io::Result<Option<[File; 3]>> {
+        let locks = [self.open("cancel")?, self.open("run")?, self.open("work")?];
+        for lock in &locks {
+            if !free(lock)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(locks))
+    }
 }
 
 /// Whether nobody holds the lock of `file`; it is this caller's then.

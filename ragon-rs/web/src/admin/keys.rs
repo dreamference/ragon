@@ -123,6 +123,7 @@ pub struct KeyStore {
     clock: Arc<Clock>,
     path: Option<PathBuf>,
     records: Mutex<Records>,
+    unreadable: bool,
 }
 
 impl KeyStore {
@@ -134,12 +135,22 @@ impl KeyStore {
     /// A store that keeps its records in `path` (read now), or only in memory.
     pub fn new(clock: Arc<Clock>, path: Option<PathBuf>) -> KeyStore {
         let mut records = BTreeMap::new();
-        if let Some(Value::Array(items)) = path.as_deref().and_then(|path| std::fs::read_to_string(path).ok()).and_then(|text| serde_json::from_str(&text).ok()) {
-            for record in items.iter().filter_map(KeyRecord::from_json) {
-                records.insert((record.user_id.clone(), record.name.clone()), record);
+        let mut unreadable = false;
+        if let Some(path) = path.as_deref() {
+            match std::fs::read(path) {
+                Ok(bytes) => match serde_json::from_slice::<Vec<Value>>(&bytes) {
+                    Ok(items) => {
+                        for record in items.iter().filter_map(KeyRecord::from_json) {
+                            records.insert((record.user_id.clone(), record.name.clone()), record);
+                        }
+                    }
+                    Err(_) => unreadable = true,
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => unreadable = true,
             }
         }
-        KeyStore { clock, path, records: Mutex::new(records) }
+        KeyStore { clock, path, records: Mutex::new(records), unreadable }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Records> {
@@ -148,6 +159,9 @@ impl KeyStore {
 
     fn save(&self, records: &Records) -> std::io::Result<()> {
         let Some(path) = self.path.as_deref() else { return Ok(()) };
+        if self.unreadable {
+            return Err(std::io::Error::other("The Admin key store could not be loaded."));
+        }
         let text = Value::Array(records.values().map(KeyRecord::to_json).collect()).to_string();
         write_private(path, &text)
     }
@@ -328,26 +342,8 @@ impl Keys for KeyStore {
     }
 }
 
-#[cfg(unix)]
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let temp = path.with_extension("tmp");
-    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temp)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    std::fs::rename(temp, path)
-}
-
-#[cfg(not(unix))]
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, text)
+    super::native_runner::atomic_write_bytes(path, text.as_bytes())
 }
 
 #[cfg(test)]
@@ -362,6 +358,21 @@ mod tests {
 
     fn set(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn corrupt_store_file_is_not_overwritten_on_mint() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("admin-keys.json");
+        for contents in [b"[{".as_slice(), b"{}", b"\xc3"] {
+            std::fs::write(&path, contents).unwrap();
+            let store = KeyStore::new(Arc::new(Clock::default()), Some(path.clone()));
+            let catalogue = &Policy::embedded().admin_actions;
+            let result = store.mint(catalogue, "principal", "operator", "sample", "digest", &set(&["status"]), "1d");
+            assert!(matches!(result, Err(MintError::Write(_))));
+            assert_eq!(std::fs::read(&path).unwrap(), contents);
+            assert!(store.list_all().is_empty());
+        }
     }
 
     #[test]

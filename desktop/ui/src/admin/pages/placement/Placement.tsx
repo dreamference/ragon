@@ -29,8 +29,8 @@ export function PlacementBody({ view, toggleAccepts, toggleDrain, offered, drain
   </>;
 }
 
-export function Placement({ transport, confirm, offered, drains }: {
-  transport: PlacementTransport; drains?: boolean; offered?(id: string): boolean; confirm(line: string): Promise<boolean>;
+export function Placement({ transport, confirm, offered, drains, openJob }: {
+  transport: PlacementTransport; openJob(id: string): void; drains?: boolean; offered?(id: string): boolean; confirm(line: string): Promise<boolean>;
 }) {
   const [state, setState] = useState<Loaded>({ phase: "loading" });
   const [error, setError] = useState(false);
@@ -49,11 +49,16 @@ export function Placement({ transport, confirm, offered, drains }: {
     {state.phase === "ready" && <PlacementBody offered={offered} drains={drains} view={setAside ? { ...state.view, setAside: true } : state.view}
       toggleAccepts={(name, accepts) => { const row = state.view.nodes.find(n => n.node === name);
         void setRule(transport, name, accepts, row?.reservedFor ?? null, () => setSetAside(true)).then(after); }}
-      toggleDrain={(name, drain) => { void setDrain(transport, name, drain, confirm).then(after); }} />}
+      toggleDrain={(name, drain) => { void setDrain(transport, name, drain, confirm).then(reply => {
+        if (typeof reply === "string") {
+          setError(false);
+          openJob(reply);
+        } else after(reply);
+      }); }} />}
   </section>;
 }
 
-export function NodePlacement({ session, transport, drains = true }: {
+export function NodePlacement({ session, transport, openJob, drains = true }: {
   session: Session; transport: AdminTransport;
   /** False where the Nodes table has the drain buttons. */
   drains?: boolean;
@@ -73,7 +78,7 @@ export function NodePlacement({ session, transport, drains = true }: {
     },
   }), [transport, run]);
   const decide = (approved: boolean) => { approval?.finish(approved); setApproval(undefined); };
-  return <><Placement transport={api} drains={drains} confirm={line => new Promise(finish => setApproval({ line, finish }))}
+  return <><Placement transport={api} drains={drains} openJob={openJob} confirm={line => new Promise(finish => setApproval({ line, finish }))}
     offered={id => transport.catalogue(transport.primary).some(entry => entry.id === id)} />
     {approval && <Dialog title={t["admin.placement.nodes"]} close={() => decide(false)}>
       <p>{approval.line}</p>
