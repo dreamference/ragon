@@ -57,7 +57,7 @@ fn fake_ragon(dir: &Path, codex_home: &Path) -> PathBuf {
         format!(
             "#!/bin/sh\necho \"$*\" >> '{calls}'\n\
              if [ \"$1\" = delete ]; then find '{home}' -name \"rollout-*$3*\" -delete; fi\n\
-             if [ \"$1\" = archive ]; then mkdir -p '{home}/archived_sessions'; find '{home}/sessions' -name \"rollout-*$2*\" -exec mv {{}} '{home}/archived_sessions/' \\;; fi\n\
+             if [ \"$1\" = archive ]; then [ -n \"$(find '{home}/sessions' -type f -name \"rollout-*$2*\" -print -quit)\" ] || exit 1; mkdir -p '{home}/archived_sessions'; find '{home}/sessions' -name \"rollout-*$2*\" -exec mv {{}} '{home}/archived_sessions/' \\;; fi\n\
              exit 0\n",
             calls = dir.join("calls").display(),
             home = codex_home.display()
@@ -1562,4 +1562,114 @@ async fn active_writer_defers_archive_until_the_next_cycle() {
     let mut restarted = agent(&home, &ragon, Settings::default());
     restarted.cycle_with_clock(&client, || 2 * DAY).await;
     assert!(archived_path(&home).is_file(), "refused archive was never retried");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn last_5615_archived_tombstone_allows_the_next_change() {
+    let scratch = scratch("already-archived");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    let other = rollout_path(&home, EXEC);
+    write(&archived_path(&home), &meta_line(THREAD, "cli", "/w"));
+    write(&other, &meta_line(EXEC, "cli", "/w"));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle(&client).await;
+    let cursor = writer.state.cursor;
+    deleted_elsewhere(&hub, THREAD).await;
+    let controller = phone(&hub, auth::Scope::Control);
+    let response = reqwest::Client::new().post(format!("{}/api/sync/threads/{EXEC}/meta", hub.base))
+        .header("Cookie", controller).header("Origin", &hub.base)
+        .json(&serde_json::json!({"archived": true})).send().await.unwrap();
+    assert!(response.status().is_success());
+    let report = writer.cycle_with_clock(&client, || DAY).await;
+    assert!(writer.state.cursor > cursor, "archived tombstone blocked the cursor: {report:?}");
+    assert!(!other.exists());
+    assert_eq!(calls(ragon.parent().unwrap()), [format!("archive {EXEC}")]);
+    writer.cycle_with_clock(&client, || 8 * DAY - 1).await;
+    assert!(archived_path(&home).exists());
+    writer.cycle_with_clock(&client, || 8 * DAY).await;
+    assert!(!archived_path(&home).exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn last_5615_mixed_family_archives_only_live_members() {
+    let scratch = scratch("mixed-archive");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    write(&archived_path(&home), &meta_line(THREAD, "cli", "/w"));
+    let child = rollout_path(&home, EXEC);
+    write(&child, &child_meta(EXEC, THREAD));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle(&client).await;
+    deleted_elsewhere(&hub, THREAD).await;
+    let report = writer.cycle_with_clock(&client, || DAY).await;
+    assert_eq!(calls(ragon.parent().unwrap()), [format!("archive {EXEC}")], "{report:?}");
+    assert!(home.join("archived_sessions").join(child.file_name().unwrap()).exists());
+    assert!(!child.exists());
+}
+
+#[cfg(unix)]
+async fn incomplete_archive_scan(tag: &str, day: u64) {
+    let (_scratch, _hub, home, ragon, client) = archived_on_laptop(tag).await;
+    let other = rollout_path(&home, EXEC);
+    let line = meta_line(EXEC, "cli", "/w");
+    write(&other, line.trim_end());
+    let mut writer = agent(&home, &ragon, Settings::default());
+    let report = writer.cycle_with_clock(&client, || day * DAY).await;
+    assert!(report.errors.iter().any(|e| e.contains("incomplete")), "{report:?}");
+    assert!(archived_path(&home).exists(), "an incomplete scan authorized deletion");
+    assert!(!writer.state.kept.contains_key(THREAD), "an unrelated partial line cancelled deletion");
+    append(&other, "\n");
+    let mut restarted = agent(&home, &ragon, Settings::default());
+    restarted.cycle_with_clock(&client, || day * DAY).await;
+    if day < 8 {
+        assert!(archived_path(&home).exists());
+        restarted.cycle_with_clock(&client, || 8 * DAY).await;
+    }
+    assert!(!archived_path(&home).exists(), "complete scan did not finish deletion");
+    assert!(other.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn last_5615_day_two_incomplete_scan_retries() {
+    incomplete_archive_scan("partial-day-two", 2).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn last_5615_day_eight_incomplete_scan_retries() {
+    incomplete_archive_scan("partial-day-eight", 8).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn last_5615_restart_after_archive_allows_the_next_change() {
+    let scratch = scratch("archive-handoff");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    for id in [THREAD, EXEC] {
+        write(&rollout_path(&home, id), &meta_line(id, "cli", "/w"));
+    }
+    let mut writer = agent(&home, &ragon, Settings::default());
+    let client = client(&hub, &home);
+    writer.cycle(&client).await;
+    let cursor = writer.state.cursor;
+    deleted_elsewhere(&hub, THREAD).await;
+    let interrupted = tokio::spawn(async move {
+        writer.cycle_with_clock(&client, || panic!("stop before recording the archive time")).await
+    }).await;
+    assert!(interrupted.unwrap_err().is_panic());
+    assert!(archived_path(&home).exists(), "archive command must have finished before interruption");
+    deleted_elsewhere(&hub, EXEC).await;
+    let client = self::client(&hub, &home);
+    let mut restarted = agent(&home, &ragon, Settings::default());
+    restarted.cycle_with_clock(&client, || 2 * DAY).await;
+    assert!(restarted.state.cursor > cursor);
+    assert_eq!(calls(ragon.parent().unwrap()), [format!("archive {THREAD}"), format!("archive {EXEC}")]);
+    assert!(archived_path(&home).exists());
 }
