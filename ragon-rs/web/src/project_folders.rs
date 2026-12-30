@@ -75,15 +75,23 @@ const RESERVED: [&str; 22] = [
     "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
-/// The folder name a project's (or an account's) name makes: lower case, letters and digits of any
-/// script kept, every run of anything else one `-`, no `-` or `.` at either end, at most 64
-/// characters; None when nothing is left. Two names that make the same folder name are the same
-/// project. The desktop app's `safeFolderName` makes the same names (projectfolders.ts).
+/// Existing account directory spelling.
 pub fn safe_name(name: &str) -> Option<String> {
+    folder_slug(name.chars().flat_map(char::to_lowercase), |c| c.is_alphanumeric() || c == '_')
+}
+
+fn project_char(c: char) -> bool {
+    static KEPT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[\p{L}\p{N}_]$").expect("fixed Unicode category expression")
+    });
+    KEPT.is_match(c.encode_utf8(&mut [0; 4]))
+}
+
+fn folder_slug(lower: impl Iterator<Item = char>, kept: impl Fn(char) -> bool) -> Option<String> {
     let mut out = String::new();
     let mut gap = false;
-    for c in name.chars().flat_map(char::to_lowercase) {
-        if c.is_alphanumeric() || c == '_' {
+    for c in lower {
+        if kept(c) {
             if gap && !out.is_empty() {
                 out.push('-');
             }
@@ -129,12 +137,29 @@ pub fn account_dir(codex_home: &Path, account: &str) -> PathBuf {
 /// Makes the project's own folder and answers its path; a name the account already has is refused.
 /// The folder is made with a single `create_dir`, so two requests for one name cannot both win.
 pub fn create(codex_home: &Path, account: &str, name: &str) -> Result<PathBuf, Refusal> {
-    let folder = safe_name(name).ok_or(Refusal::NoName)?;
+    use unicode_normalization::UnicodeNormalization;
+
+    // As on Desktop, normalize first and lowercase one scalar at a time.
+    let normalized: String = name.nfc().collect();
+    let folder = folder_slug(normalized.chars().flat_map(char::to_lowercase), project_char)
+        .ok_or(Refusal::NoName)?;
     let dir = account_dir(codex_home, account);
     std::fs::create_dir_all(&dir).map_err(|error| Refusal::Io(error.to_string()))?;
     private(&projects_root(codex_home));
     private(&dir);
     let dir = real_dir(&dir).ok_or(Refusal::NotOwn)?;
+    let decomposed: String = name.nfd().collect();
+    for spelling in [name, &normalized, &decomposed] {
+        let desktop = spelling.to_lowercase();
+        let aliases = [safe_name(spelling), folder_slug(desktop.chars(), project_char)];
+        for alias in aliases.into_iter().flatten().filter(|alias| alias != &folder) {
+            match std::fs::symlink_metadata(dir.join(alias)) {
+                Ok(_) => return Err(Refusal::Taken(name.trim().to_string())),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(Refusal::Io(error.to_string())),
+            }
+        }
+    }
     let place = dir.join(&folder);
     match std::fs::create_dir(&place) {
         Ok(()) => Ok(place),
@@ -287,7 +312,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5645: project folder Unicode normalization"]
     fn unicode_project_names_match_desktop_rules() {
         #[derive(serde::Deserialize)]
         struct Case {

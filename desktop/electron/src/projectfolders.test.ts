@@ -56,7 +56,7 @@ describe("a project's own folder in the desktop app", () => {
   });
 });
 
-it.fails("uses the same Unicode project folders as Web (bug #5645)", async () => {
+it("uses the same Unicode project folders as Web (bug #5645)", async () => {
   const home = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ragon-project-unicode-"));
   const codexHome = path.join(home, ".ragon");
   try {
