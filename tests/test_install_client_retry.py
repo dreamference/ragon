@@ -38,7 +38,6 @@ def _paused_install(command, env):
         pytest.fail(f"Could not pause installer at the verified asset: {stdout!r} {stderr!r}")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5668: retry leaves abandoned client staging")
 def test_retry_reclaims_abandoned_stage_but_keeps_live_stage(tmp_path):
     stage_dir = tmp_path / "tmp"
     stage_dir.mkdir()

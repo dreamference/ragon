@@ -1401,16 +1401,41 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         || fail "cannot put the node's virtualenv in $VENV_DIR: $refusal. Nothing was downloaded or installed; set RAGON_VENV to a new or empty folder, and run this again."
 fi
 
-WORK="$(mktemp -d)"
+WORK=""
 KEEPALIVE=""
 MOUNTED=""
 cleanup() {
     if [ -n "$MAC_STEP" ]; then mac_step_end || true; fi
     if [ -n "$MOUNTED" ]; then hdiutil detach "$MOUNTED" -force -quiet 2>/dev/null || true; fi
-    rm -rf "$WORK"
+    if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
     if [ -n "$KEEPALIVE" ]; then kill "$KEEPALIVE" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
+
+# A Mac client retry can reclaim a previous workspace for the same prefix. Its marker
+# is written under the workspace lock before any assets arrive. The kernel drops
+# the lock even after SIGKILL, once any child still using the workspace has exited.
+reclaim_client_stage() (
+    local stage="$1" mode
+    [ -d "$stage" ] && [ ! -L "$stage" ] && [ -O "$stage" ] || return 0
+    mode="$(stat -c '%a' "$stage" 2>/dev/null || stat -f '%Lp' "$stage" 2>/dev/null)" || return 0
+    [ "$mode" = 700 ] || return 0
+    cd -P "$stage" 2>/dev/null && { exec 5< .; } 2>/dev/null && take_lock 5 0 || return 0
+    [ . -ef "$stage" ] && [ ! -L "$stage" ] && [ -f .ragon-stage ] && [ ! -L .ragon-stage ] \
+        && [ "$(cat .ragon-stage 2>/dev/null)" = "$stage_key" ] || return 0
+    rm -rf "$stage"
+)
+if [ "$os" = apple-darwin ] && [ "$ROLE" = client ]; then
+    stage_key="$(printf '%s' "$INSTALL_DIR" | sha256 -)"
+    stage_root="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
+    stage_prefix="$stage_root/ragon-client-$EUID-$stage_key"
+    for stage in "$stage_prefix".*; do reclaim_client_stage "$stage" || true; done
+    WORK="$(umask 077; mktemp -d "$stage_prefix.XXXXXXXX")"
+    { exec 5< "$WORK"; } && take_lock 5 0 || fail "cannot lock the client install workspace."
+    printf '%s\n' "$stage_key" > "$WORK/.ragon-stage"
+else
+    WORK="$(mktemp -d)"
+fi
 
 # -- the release -----------------------------------------------------------------------------
 
