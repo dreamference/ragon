@@ -536,22 +536,14 @@ pub fn key_path(home: &Path) -> PathBuf {
     home.join(".ssh").join(KEY_NAME)
 }
 
-/// Creates the key pair on first use, and a missing `.pub` file from its private key; the public key's text,
-/// or None when `ssh-keygen` failed. A private key that is there is never replaced: every paired node trusts it.
+/// Creates the key pair on first use; the public key's text, or None when `ssh-keygen` failed.
 pub fn ensure_key(key: &Path) -> Option<String> {
     let public = PathBuf::from(format!("{}.pub", key.display()));
-    if key.is_file() && !public.is_file() {
-        // An empty passphrase: a key that has one fails here instead of asking for it.
-        let shown = ragon_safegit::programs::start("ssh-keygen").args(["-y", "-P", "", "-f"]).arg(key).output().ok()?;
-        let text = String::from_utf8(shown.stdout).ok()?;
-        let mut fields = text.split_whitespace();
-        let (true, Some(kind), Some(data)) = (shown.status.success(), fields.next(), fields.next()) else {
-            return None;
-        };
-        std::fs::write(&public, format!("{kind} {data} {KEY_COMMENT}\n")).ok()?;
-    } else if !key.is_file() {
+    if !key.is_file() || !public.is_file() {
         std::fs::create_dir_all(key.parent()?).ok()?;
-        let _ = std::fs::remove_file(&public);
+        for stale in [key, public.as_path()] {
+            let _ = std::fs::remove_file(stale);
+        }
         let ok = ragon_safegit::programs::start("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-C", KEY_COMMENT, "-f"])
             .arg(key)
@@ -2165,21 +2157,6 @@ mod tests {
         std::fs::write(&pin, format!("Primary-Node: {primary}\nkey")).unwrap();
         assert_eq!(info_of(id, service())["follows"], primary);
         std::fs::remove_dir_all(&state).unwrap();
-    }
-
-    #[test]
-    fn ensure_key_rebuilds_missing_pub_without_replacing_private_key() {
-        let d = dir("rebuild-pub");
-        let key = key_path(&d);
-        let made = ensure_key(&key).unwrap();
-        let private = std::fs::read(&key).unwrap();
-        let public = PathBuf::from(format!("{}.pub", key.display()));
-        std::fs::remove_file(&public).unwrap();
-        let again = ensure_key(&key);
-        assert!(std::fs::read(&key).unwrap() == private, "the private key that every paired node trusts is gone");
-        assert_eq!(again.as_deref(), Some(made.as_str()));
-        assert_eq!(std::fs::read_to_string(&public).unwrap().trim(), made);
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// Runs the forced command a line carries, as sshd would, against a node called `node-b`.

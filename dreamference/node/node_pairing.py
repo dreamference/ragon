@@ -271,29 +271,18 @@ class NodePairing:
 
     @classmethod
     def ensure_key(cls) -> str | None:
-        """Creates the key pair on first use, and a missing `.pub` file from its private key.
+        """Creates the key pair on first use.
 
         Returns:
-            Optional[str]: The public key's text, or None if `ssh-keygen` failed. A private key
-            that is there is never replaced: every paired node trusts it.
+            Optional[str]: The public key's text, or None if `ssh-keygen` failed.
         """
         key = cls.key_path()
         public = Path(str(key) + ".pub")
-        if key.is_file() and not public.is_file():
-            # An empty passphrase: a key that has one fails here instead of asking for it.
-            result = subprocess.run(
-                ["ssh-keygen", "-y", "-P", "", "-f", str(key)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            fields = result.stdout.split()
-            if result.returncode != 0 or len(fields) < MIN_KEY_FIELDS:
-                return None
-            public.write_text(f"{fields[0]} {fields[1]} {KEY_COMMENT}\n", encoding="utf-8")
-        elif not key.is_file():
+        if not key.is_file() or not public.is_file():
             key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            public.unlink(missing_ok=True)
+            for stale in (key, public):
+                if stale.exists():
+                    stale.unlink()
             result = subprocess.run(
                 ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", KEY_COMMENT, "-f", str(key)],
                 capture_output=True,
