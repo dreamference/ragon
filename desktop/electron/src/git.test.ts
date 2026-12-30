@@ -547,6 +547,29 @@ describe("editors", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it.skipIf(process.platform !== "darwin").fails("opens an ordinary dotted directory on macOS (bug #5643)", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-open-folder-"));
+    const plain = path.join(dir, "project.v2");
+    const app = path.join(dir, "Tool.app");
+    const link = path.join(dir, "project-link");
+    try {
+      fs.mkdirSync(plain);
+      fs.mkdirSync(app);
+      fs.symlinkSync(app, link, "dir");
+      const calls: string[] = [];
+      const system = {
+        openPath: async (target: string) => (calls.push(`open ${target}`), ""),
+        showItemInFolder: (target: string) => void calls.push(`show ${target}`),
+      };
+      await expect(openOrReveal(app, system, "folder")).rejects.toThrow(/bundle/);
+      await expect(openOrReveal(link, system, "folder")).rejects.toThrow(/bundle/);
+      await openOrReveal(plain, system, "folder");
+      expect(calls).toEqual([`show ${app}`, `show ${link}`, `open ${plain}`]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // They are launched in the repository's folder: a name found through a relative PATH entry would be
   // read against that folder, and a terminal or editor the repository ships would run.
   it.skipIf(process.platform === "win32")("takes a terminal or an editor only from PATH's absolute folders", () => {
