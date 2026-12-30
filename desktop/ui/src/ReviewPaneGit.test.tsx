@@ -135,8 +135,7 @@ async function comment(line: string, text: string) {
 }
 
 describe("the review pane over the window's git", () => {
-  // Expected failure, bug #6405.
-  it.fails("refreshes the Commit choices with the diff (#6405)", async () => {
+  it("refreshes the Commit choices with the diff (#6405)", async () => {
     const git = windowGit();
     const bridge = window.electronBridge!;
     const send = bridge.sendMessageFromView.bind(bridge);

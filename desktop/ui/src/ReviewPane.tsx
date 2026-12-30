@@ -224,23 +224,24 @@ export function ReviewPane(props: ReviewPaneProps) {
       return;
     }
     try {
-      const [answer, now] = await Promise.all([bridge.git.diff(root, scope, scope === "commit" ? commit : null), bridge.git.status(root)]);
+      const [answer, now, log] = await Promise.all([
+        bridge.git.diff(root, scope, scope === "commit" ? commit : null),
+        bridge.git.status(root),
+        scope === "commit" ? bridge.git.log(root) : null,
+      ]);
       // An answer for a repository, or a folder, the pane has since left is dropped.
       if (loads.current !== ask || rootRef.current !== root || cwdRef.current !== cwd) return;
       setDiff(answer.diff);
       setAgainst(answer.against);
       setStatus(now);
       setShown({ cwd, root, scope, commit });
-      if (scope === "commit" && commits.length === 0) {
-        const log = await bridge.git.log(root);
-        if (loads.current === ask && rootRef.current === root) setCommits(log);
-      }
+      if (log) setCommits(log);
     } catch (failure) {
       if (loads.current !== ask) return;
       setDiff("");
       setError(failure instanceof Error ? failure.message : String(failure));
     }
-  }, [scope, root, commit, commits.length, props.turnDiff]);
+  }, [scope, root, commit, props.turnDiff]);
 
   useEffect(() => {
     void load();
