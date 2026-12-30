@@ -773,6 +773,13 @@ impl<A: ActionGate> ActDispatcher<A> {
             )
         };
 
+        let expected_selection = match &select_plan {
+            SelectPlan::AriaOptions {
+                expected_selection, ..
+            } => expected_selection.clone(),
+            _ => None,
+        };
+
         if let Err(denied) = self.action_gate.before_action(
             read_dispatcher.session(),
             &session_id,
@@ -805,6 +812,29 @@ impl<A: ActionGate> ActDispatcher<A> {
             call,
         ) {
             return denied;
+        }
+
+        if let Some((backend_id, expected)) = expected_selection {
+            let mut session = read_dispatcher.session().lock().unwrap();
+            let inspection = match inspect_active_page(&mut session, &session_id, &[backend_id]) {
+                Ok(inspection) => inspection,
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            if inspection.documents != docs_fingerprint {
+                return ToolOutput::error(crate::snapshot::STALE_REF);
+            }
+            let Some(ctrl) = inspection.controls.get(&backend_id) else {
+                return ToolOutput::error("target element is no longer in the document");
+            };
+            let selected: Vec<u32> = ctrl
+                .select_options
+                .iter()
+                .filter(|option| option.selected)
+                .map(|option| option.backend_node_id)
+                .collect();
+            if selected.len() != expected.len() || !expected.iter().all(|id| selected.contains(id)) {
+                return ToolOutput::error("the listbox did not apply the requested selection");
+            }
         }
 
         self.finish_with_snapshot(read_dispatcher, &pre_url, false, call)
@@ -3288,6 +3318,7 @@ enum SelectPlan {
     AriaOptions {
         combobox_to_open: Option<u32>,
         option_backend_ids: Vec<u32>,
+        expected_selection: Option<(u32, Vec<u32>)>,
     },
 }
 
@@ -3370,13 +3401,32 @@ fn plan_select_operation(
         } else {
             None
         };
-        let option_backend_ids = matched_indices
+        let wanted: Vec<u32> = matched_indices
             .iter()
             .map(|&idx| ctrl.select_options[idx].backend_node_id)
             .collect();
+        if !is_multiple {
+            return Ok(SelectPlan::AriaOptions {
+                combobox_to_open,
+                option_backend_ids: wanted,
+                expected_selection: None,
+            });
+        }
+
+        let mut option_backend_ids = Vec::new();
+        for option in &ctrl.select_options {
+            if option.selected != wanted.contains(&option.backend_node_id) {
+                if option.disabled {
+                    return Err("cannot change the selection of a disabled option".to_owned());
+                }
+                option_backend_ids.push(option.backend_node_id);
+            }
+        }
+        let combobox_to_open = combobox_to_open.filter(|_| !option_backend_ids.is_empty());
         Ok(SelectPlan::AriaOptions {
             combobox_to_open,
             option_backend_ids,
+            expected_selection: Some((ctrl.backend_node_id, wanted)),
         })
     }
 }
@@ -3457,6 +3507,7 @@ fn execute_select_operation(
         SelectPlan::AriaOptions {
             combobox_to_open,
             option_backend_ids,
+            ..
         } => {
             if let Some(combo_id) = combobox_to_open {
                 click_backend_node(session, session_id, combo_id, 0)?;
@@ -9360,7 +9411,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6270"]
     fn aria_multiselect_ends_with_exactly_the_asked_options() {
         let inspection = inspection_of(vec![], vec![]);
         let mut listbox = control(
