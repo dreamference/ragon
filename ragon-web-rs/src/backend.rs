@@ -294,6 +294,56 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "bug #5770"]
+    fn searxng_distinguishes_a_portal_from_a_json_redirect() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::{Ipv4Addr, TcpListener};
+        use std::time::Duration;
+
+        for (content_type, body) in [
+            ("text/html", "<html>Sign in</html>"),
+            ("application/json", "{}"),
+        ] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                for (status, headers, body) in [
+                    ("302 Found", "Location: /landing\r\n".to_string(), ""),
+                    ("200 OK", format!("Content-Type: {content_type}\r\n"), body),
+                ] {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    let mut request = BufReader::new(&stream);
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        if request.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                            break;
+                        }
+                    }
+                    write!(stream, "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                }
+            });
+            let result =
+                SearxngBackend::new(&base, None).fetch("fixture", &SearchOptions::default());
+            server.join().unwrap();
+            if content_type == "text/html" {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .hint
+                        .unwrap()
+                        .contains("network authentication")
+                );
+            } else {
+                assert_eq!(result.unwrap(), serde_json::json!({}));
+            }
+        }
+    }
+
+    #[test]
     fn the_names_come_from_the_search_table_only() {
         let text =
             "[other]\nbackends = [\"x\"]\n[search]\n# c\nbackends = [\"SearXNG\", 'brave'] # t\n";

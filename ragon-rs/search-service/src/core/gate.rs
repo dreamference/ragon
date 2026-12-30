@@ -174,6 +174,75 @@ mod behaviour {
         EngineCtx::new(BTreeMap::new()).unwrap()
     }
 
+    struct HttpFixture(String);
+
+    #[async_trait]
+    impl Engine for HttpFixture {
+        fn id(&self) -> &'static str {
+            "fixture"
+        }
+
+        fn categories(&self) -> &'static [Category] {
+            &[Category::General]
+        }
+
+        fn needs_key(&self) -> bool {
+            false
+        }
+
+        async fn search(&self, _: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
+            ctx.send(ctx.get(&self.0)).await?;
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "bug #5770"]
+    async fn proxy_authentication_does_not_suspend_provider_for_fifteen_minutes() {
+        use axum::{Router, http::StatusCode, routing::get};
+        use std::{
+            net::Ipv4Addr,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+
+        for status in [
+            StatusCode::PROXY_AUTHENTICATION_REQUIRED,
+            StatusCode::NETWORK_AUTHENTICATION_REQUIRED,
+        ] {
+            let count = Arc::new(AtomicUsize::new(0));
+            let attempts = count.clone();
+            let app = Router::new().route(
+                "/",
+                get(move || {
+                    let attempts = attempts.clone();
+                    async move {
+                        if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                            status
+                        } else {
+                            StatusCode::OK
+                        }
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let slot = Slot::new(Box::new(HttpFixture(url)));
+            let ctx = ctx();
+            let first = slot.run(&query(), &ctx).await;
+            let state = slot.state();
+            let second = slot.run(&query(), &ctx).await;
+            server.abort();
+
+            assert!(first.unwrap_err().contains("network authentication"));
+            assert_eq!(state, ("ready", None));
+            assert!(second.is_ok());
+            assert_eq!(count.load(Ordering::Relaxed), 2);
+        }
+    }
+
     #[tokio::test]
     async fn an_engine_that_needs_a_key_is_not_called_without_one() {
         let (slot, calls) = slot(true, vec![]);
