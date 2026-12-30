@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -314,6 +315,15 @@ class Spark(Kit):
         assert code == 0, said
         assert sorted(self.kept()) == sorted(n.split()[0] for n in ITEMS)
         assert not self.faults()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the rig reads Linux /proc")
+def test_an_exited_process_is_no_process_of_the_rig(tmp_path: Path) -> None:
+    with subprocess.Popen([sys.executable, "-c", "pass"]) as process:
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+        assert Path(f"/proc/{process.pid}/cmdline").read_bytes() == b""
+        rig = SimpleNamespace(root=tmp_path)
+        assert Spark.processes(rig, "spark_box.py") == []
 
 
 def booked(minutes: float) -> str:

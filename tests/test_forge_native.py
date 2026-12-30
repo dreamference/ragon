@@ -172,9 +172,20 @@ mkdir "$last"; echo clone >> "{tmp_path}/calls"
     for name, text in fakes.items():
         (bin_dir / name).write_text(f"#!/bin/sh\n{text}\n", encoding="utf-8")
         (bin_dir / name).chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    if cut == 2:
+        # A check line larger than a pipe buffer makes an unread pipe fail even on a quiet host.
+        checksum = "0" * (2**21)
+        test_pin = tmp_path / "forge.pin"
+        test_pin.write_text(
+            (NATIVE / "forge.pin").read_text(encoding="utf-8")
+            + f"\nGO_LINUX_AMD64_SHA256={checksum}\nGO_LINUX_ARM64_SHA256={checksum}\n",
+            encoding="utf-8",
+        )
+        env["RAGON_FORGE_PIN"] = str(test_pin)
     result = subprocess.run(
         ["bash", str(NATIVE / "build.sh"), "windows-amd64", str(work), str(tmp_path / "o")],
-        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
