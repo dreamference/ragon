@@ -1,5 +1,5 @@
 import english from "../../i18n/en.json";
-import { countlessPluralArguments, messageArguments, parseMessage, pluralCases, shownArguments, visibleText } from "./format";
+import { countlessPluralArguments, inflectedCases, messageArguments, parseMessage, pluralCases, shownArguments, visibleText } from "./format";
 import type { AdminLocale, AdminMessage } from "./index";
 
 export type TranslationIssue = {
@@ -37,16 +37,30 @@ function characterLimit(key: string, source: string): number {
   return Math.max(240, Math.ceil(Array.from(source).length * 2.5));
 }
 
+/**
+ * Counts that stand apart from their noun, which then keeps one form for every number: "Строк: {total}" (Lines: 5),
+ * "Выбрать видимые узлы ({count})" (Select the visible nodes (5)). Each is one text of one language.
+ */
+const COUNT_LABELS: Partial<Record<AdminLocale, readonly AdminMessage[]>> = {
+  ru: [
+    "admin.accounts.accountsText.sessionsSummary",
+    "admin.audit.auditText.showingCount.2",
+    "admin.dashboard.dashboardText.selectVisibleNodes",
+    "admin.dashboard.dashboardText.runOnSelectedScoped",
+    "admin.dashboard.dashboardText.runOnSelectedScoped.2",
+    "admin.energy.energyText.showingReadings.2",
+    "admin.energy.energyText.showingDays.2",
+  ],
+};
+
 // A plural case the language never selects is harmless; a missing "other" is caught by the parser.
-function pluralsValid(message: string, locale: AdminLocale, key: AdminMessage): boolean {
+// A count that inflects its noun in English does so in every language with several forms, in each form it has.
+function pluralsValid(source: string, message: string, locale: AdminLocale, key: AdminMessage): boolean {
   const plurals = pluralCases(message);
   for (const cases of plurals.values()) if (!cases.includes("other")) return false;
-  // The Arabic active-session label needs distinct singular and dual nouns and adjectives.
-  if (locale === "ar" && key === "admin.accounts.accountsText.sessionsSummary") {
-    const count = plurals.get("count");
-    return Boolean(count?.includes("one") && count.includes("two"));
-  }
-  return true;
+  if (COUNT_LABELS[locale]?.includes(key)) return true;
+  const needed = inflectedCases(locale);
+  return [...pluralCases(source).keys()].every((name) => needed.every((each) => plurals.get(name)?.includes(each)));
 }
 
 const BIDI_CONTROL = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
@@ -77,7 +91,7 @@ export function checkTranslationRow(
       issues.push({ key, issue: "empty" });
       continue;
     }
-    if (!argumentsMatch(source[key], message) || !pluralsValid(message, locale, key)) {
+    if (!argumentsMatch(source[key], message) || !pluralsValid(source[key], message, locale, key)) {
       issues.push({ key, issue: "placeholders" });
       continue;
     }

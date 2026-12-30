@@ -5770,8 +5770,8 @@ function PermissionsInfo(props: { choices: ReturnType<typeof permissionChoices>;
   );
 }
 
-function StatusInfo(props: { model: string | null; effort: string | null; hasEffort?: boolean; profile: string; cwd: string | null; airgap: bridge.Airgapped | null; advisor: { state: string; text: string }; usage: ReturnType<typeof contextUse>; threadId: string | null; followUp: string }) {
-  const { text } = useDesktopText();
+export function StatusInfo(props: { model: string | null; effort: string | null; hasEffort?: boolean; profile: string; cwd: string | null; airgap: bridge.Airgapped | null; advisor: { state: string; text: string }; usage: ReturnType<typeof contextUse>; threadId: string | null; followUp: string }) {
+  const { locale, text } = useDesktopText();
   const rows: [string, string][] = [
     [text("model"), props.model ?? text("unknown")],
     ...(props.hasEffort === false ? [] : [[text("reasoningEffort"), props.effort ?? text("modelDefault")] as [string, string]]),
@@ -5779,7 +5779,7 @@ function StatusInfo(props: { model: string | null; effort: string | null; hasEff
     [text("folder"), props.cwd ?? text("noneYet")],
     [text("airgapped"), props.airgap ? `${props.airgap.level} (${props.airgap.source})` : text("unknown")],
     [text("advisor"), props.advisor.text],
-    [text("contextWindow"), props.usage ? text("contextTokens").replace("{percent}", String(props.usage.percent)).replace("{used}", props.usage.used.toLocaleString()).replace("{window}", props.usage.window.toLocaleString()) : text("noTurnYet")],
+    [text("contextWindow"), props.usage ? text("contextTokens").replace("{percent}", String(props.usage.percent)).replace("{used}", props.usage.used.toLocaleString(locale ?? undefined)).replace("{window}", props.usage.window.toLocaleString(locale ?? undefined)) : text("noTurnYet")],
     [text("followUps"), text(props.followUp === "queue" ? "followUpQueue" : "followUpSteer")],
     [text("chat"), props.threadId ?? text("noneYet")],
   ];

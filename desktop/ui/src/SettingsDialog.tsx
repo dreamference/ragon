@@ -1177,7 +1177,7 @@ export function NodePage({ notice, account, onPrimary }: Pick<SettingsProps, "no
               <tr key={node.id || node.name} className={node.inUse ? "node in-use" : node.otherCluster ? "node other-cluster" : "node"}>
                 <td>{nodeLabel(node, locale)}{node.inUse ? <span className="node-current"> · {t("inUse")}</span> : node.otherCluster ? <span className="node-current"> · {t("anotherCluster")}</span> : null}</td>
                 <td className="planned-note">
-                  {node.model ? `${node.model}${node.contextTokens ? ` (${line("tokenCount", { n: node.contextTokens.toLocaleString() })})` : ""}` : nodeState(node.state, locale) || t("notAnswering")}
+                  {node.model ? `${node.model}${node.contextTokens ? ` (${line("tokenCount", { n: node.contextTokens.toLocaleString(locale ?? undefined) })})` : ""}` : nodeState(node.state, locale) || t("notAnswering")}
                   {node.coding ? "" : ` · ${t("notCodingModel")}`}
                   {node.version ? ` · Ragon ${node.version}` : ""}
                 </td>
@@ -1491,7 +1491,7 @@ export function wordsFromText(text: string): string[] {
 }
 
 function Voice({ prefs, onChange }: SettingsProps) {
-  const { text: t, line } = useDesktopText();
+  const { locale, text: t, line } = useDesktopText();
   const [editing, setEditing] = useState(false);
   const words = prefs.dictationWords.length;
   return (
@@ -1504,7 +1504,7 @@ function Voice({ prefs, onChange }: SettingsProps) {
         <SetUp commands={["ragon-admin voice start"]} />
       </SettingCard>
       <SettingCard title={t("dictionary")}>
-        <SettingRow title={t("wordsToSpell")} note={words === 1 ? t("oneWordGiven") : words ? line("wordsGiven", { n: words.toLocaleString() }) : t("noWordsGiven")}>
+        <SettingRow title={t("wordsToSpell")} note={words === 1 ? t("oneWordGiven") : words ? line("wordsGiven", { n: words.toLocaleString(locale ?? undefined) }) : t("noWordsGiven")}>
           <button aria-label={t("manageWords")} onClick={() => setEditing(true)}>{t("manage")}</button>
         </SettingRow>
       </SettingCard>
