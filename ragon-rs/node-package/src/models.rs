@@ -244,6 +244,26 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6456: a leftover staging journal blocks torn journal recovery"]
+    fn a_leftover_staging_journal_does_not_block_rollback() {
+        let s = store();
+        let saved = s.join(ROLLBACK);
+        std::fs::create_dir_all(&saved).unwrap();
+        std::fs::write(saved.join("journal.json.tmp"), b"staged").unwrap();
+        assert!(!pending(&s));
+        std::fs::write(saved.join(JOURNAL), b"{").unwrap();
+
+        let result = rollback(&s);
+        let pending_after = pending(&s);
+        let live = std::fs::read(s.join("whisper/small.bin")).unwrap();
+        std::fs::remove_dir_all(s).unwrap();
+
+        assert_eq!(result, Ok(0));
+        assert!(!pending_after);
+        assert_eq!(live, b"old");
+    }
+
+    #[test]
     fn apply_refuses_a_path_outside_the_store_or_not_staged() {
         let s = store();
         assert!(apply(&s, &["../evil".into()]).unwrap_err().contains("not a path"));
