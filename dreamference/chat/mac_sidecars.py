@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Final
 from xml.parsers.expat import ExpatError
 
-from dreamference.chat import image_search_service, searxng_macos, speech_native
+from dreamference.chat import footprint_watchdog, image_search_service, searxng_macos, speech_native
 from dreamference.chat.mac_cap_error import CapError
 from dreamference.chat.mac_platform_caps import (
     DARWIN,
@@ -227,6 +227,8 @@ def images_plist(python: str, model_dir: str, log_dir: str, memory_limit_bytes: 
                 model_dir,
                 "--image-search-port",
                 str(image_search_service.SERVICE_PORT),
+                footprint_watchdog.LIMIT_OPTION,
+                str(memory_limit_bytes),
             ],
             "EnvironmentVariables": {
                 image_search_service.SIGLIP_URL_ENV: f"http://127.0.0.1:{IMAGES_PORT}",
