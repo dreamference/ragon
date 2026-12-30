@@ -740,7 +740,6 @@ def test_model_load_stops_a_running_code_index(tmp_path, monkeypatch):
                 index.wait(timeout=5)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6536: setup accepts non-Linux")
 @pytest.mark.parametrize("target_platform", ["win32", "darwin"])
 def test_code_setup_refuses_non_linux(target_platform, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "platform", target_platform)

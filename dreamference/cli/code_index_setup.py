@@ -26,6 +26,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import urllib.request
 import zipfile
@@ -36,6 +37,8 @@ from dreamference.link_or_copy import is_link, link_or_copy
 from dreamference.runner.codex_branded_builder import INSTALL_DIR
 
 # The pinned tools and the npm lockfile: package data, shipped in the wheel (setup.py).
+LINUX_PLATFORM: Final[str] = "linux"
+
 PINS_DIR: Final[str] = str(Path(__file__).resolve().parent / "code_index_pins")
 PINS_FILE: Final[str] = str(Path(PINS_DIR) / "code-index.sha256")
 PINS_X86_64_FILE: Final[str] = str(Path(PINS_DIR) / "code-index-x86_64.sha256")
@@ -430,6 +433,9 @@ class CodeIndexSetup:
         Returns:
             bool: True if all of them are installed afterwards.
         """
+        if sys.platform != LINUX_PLATFORM:
+            print("❌ the index is built on Linux nodes only for now")
+            return False
         ok = True
         toolchains = cls.find_toolchains()
         cls.record_toolchains(toolchains)
