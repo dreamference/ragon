@@ -32,7 +32,6 @@ FIXTURES = os.fspath(Path(__file__).resolve().parent / "fixtures" / "egress")
 ALLOWED = EgressAudit.allowed_ports("http://localhost:8000")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5555: JSON help omits two session suffixes")
 def test_json_help_lists_every_supported_session_suffix(capsys):
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
