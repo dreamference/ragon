@@ -67,7 +67,7 @@ From the phone, in Element X (Matrix) or Telegram, a private chat with **Ragon**
 
 - **`ragon chat serve`** runs as the user unit `ragon-chat.service` (`ragon chat start` and `stop`, as `ragon web` does). It holds one bridge connection to `ragon web` and runs each enabled adapter as a task. One adapter failing, for example Telegram unreachable, logs, backs off (exponential, capped at 5 minutes) and never stops the other.
 - **Reaching `ragon web`.** The bridge signs in the way `ragon web ask` does: it writes a one-time login code into `ragon web`'s state folder and trades it for a session cookie (RAGON_ASK §16, `ask_client.rs`). The bridge runs as the user, outside any sandbox, so it can write that folder; a sandboxed command cannot. If `ragon web` is not running, the bridge starts it (`ragon web start`) and waits up to two minutes.
-- **One bridge connection for every chat.** The connection carries every thread's notifications. The bridge routes them by `threadId` to the chat that owns the thread.
+- **One bridge connection for every chat.** The connection carries every thread's notifications. ~~The bridge routes them by `threadId` to the chat that owns the thread.~~ (2026-12-30, replaced by 0.1 / Views) Route each turn’s answer to its originating view.
 - **Reconnecting means signing in again.** Sessions made from one-time codes live in `ragon web`'s memory (RAGON_ASK §16), so a restarted `ragon web` no longer knows the bridge's cookie. On a closed socket, or a refused upgrade, the bridge:
   1. writes a fresh login code and signs in again;
   2. reopens the bridge and resubscribes (`thread/resume`) to every thread with a turn in flight;
@@ -103,7 +103,7 @@ From the phone, in Element X (Matrix) or Telegram, a private chat with **Ragon**
 - **Air gap.** The bridge reads the user-level air-gap level (`ragon-airgapped`, the user's config file, not a repository's) every minute and at every message:
   - **At `on`,** the Telegram adapter stops relaying: incoming messages are answered with one line saying why, and nothing is sent to the agent. Matrix keeps working, because the whole path stays on the machine.
   - **Turned on while an answer is written,** nothing more of that answer goes to a messenger off the machine: no draft, final text, file or request. The chat gets one line saying so, and the answer stays in its thread. It stays withheld when the air gap goes off again before it ends. What the messenger already has cannot be taken back.
-  - **One thread at `on`** (SIGNAL §11): Telegram and Discord do not use a thread whose own level, its folder's or the user's is `on`, asked through `GET /api/airgapped?thread=<id>` before `/use N` switches to it and before every message or attachment goes to the current thread. `/use` answers "Not switched: …"; a message is not sent, ~~the thread is left and the next message starts a new one~~ (2026-12-30, replaced by 0.1 / Views for Coordinatr). No answer naming the thread refuses too, keeping the thread. Matrix is not asked, as at the user's `on`. During a turn the thread's level is asked every two seconds and once more at its end; at `on` the rest of the answer is withheld as above, and without an answer naming the thread the end is not sent.
+  - **One thread at `on`** (SIGNAL §11): Telegram and Discord do not use a thread whose own level, its folder's or the user's is `on`, asked through `GET /api/airgapped?thread=<id>` before `/use N` switches to it and before every message or attachment goes to the current thread. `/use` answers "Not switched: …"; a message is not sent, for Coordinatr, wait on it after one line. For any other session, leave it and start a new one on the next message. No answer naming the thread refuses too, keeping the thread. Matrix is not asked, as at the user's `on`. During a turn the thread's level is asked every two seconds and once more at its end; at `on` the rest of the answer is withheld as above, and without an answer naming the thread the end is not sent.
   - **What the agent sees:** Ask threads follow the air gap as usual, so at `on` the agent has no web search, whichever messenger asked.
 
 ## 4. Telegram
@@ -273,9 +273,10 @@ ragon-admin matrix start | stop | status | add-user <name> | push on|off | remov
 | `telegram_rich` | false | rich messages built from blocks, until Phase 0 (MOONSHOT §14) |
 | `night_repos` | [] | repositories `/night add` may queue in, besides every one already queued in (§16.8). **Being retired:** `/night add` now queues in the chat's current forge repository (specs/DREAMFERENCE_RAGON_CHAT_REPOS.md §11.2) |
 | `night_report_to` | ["signal", "matrix"] | ~~which messengers get Night Shift's morning report; Telegram only when named (§16.8)~~ (2026-12-30, replaced by 0.1 / Views) |
-| `sync_notices_to` | ["signal", "matrix"] | which messengers pass on sync's notices ([RAGON_SYNC §18.3](./DREAMFERENCE_RAGON_SYNC.md)); Telegram only when named (`chat_settings.rs`) |
+| ~~`sync_notices_to`~~ (2026-12-30, replaced by 0.1 / Views) | ~~["signal", "matrix"]~~ (2026-12-30, replaced by 0.1 / Views) | ~~which messengers pass on sync's notices ([RAGON_SYNC §18.3](./DREAMFERENCE_RAGON_SYNC.md)); Telegram only when named (`chat_settings.rs`)~~ (2026-12-30, replaced by 0.1 / Views) |
 | `telegram_mini_app_url` | *(unset)* | plain `https://` URL of `ragon web` on the user's network, offered as Telegram's Mini App menu button and `/app` ([TELEGRAM_MOONSHOT §15](./DREAMFERENCE_RAGON_TELEGRAM_MOONSHOT.md), `telegram_app.rs`) |
 | `new_thread_after_hours` | 4 | ~~a message after this long a silence starts a new thread; 0: never (§16.2; Signal reads it too, through `ragon web`)~~ (2026-12-30, replaced by 0.1 / Views) |
+| `home_after_hours` | 4 | Hours of silence on this messenger before it returns to Coordinatr. Set to 0 for never. |
 
 ## 11. Phase 0, measured before relying on it
 
@@ -361,8 +362,8 @@ All tests use stand-ins. None reaches Telegram, a homeserver, `ragon web` or Doc
 - **The command is `ragon-admin matrix`,**
 - **The loopback proxy is decided:** two user units with `systemd-socket-proxyd` (§5.2), not a forwarder inside the bridge, so the homeserver stays reachable from the phone whether or not the bridge runs.
 - **The image is pinned by digest:** tuwunel `v1.9.3@sha256:678b7f53…`, a multi-architecture index with arm64 and amd64.
-- **A message that cannot steer a running turn** is queued and starts the next turn, with a one-line notice ("Noted: this goes in as soon as the current answer is done").
-- ~~**`requestUserInput` with several questions or a secret** is answered empty, and the chat says to answer it at a computer.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**A message that cannot steer a running turn** is queued and starts the next turn, with a one-line notice ("Noted: this goes in as soon as the current answer is done").~~ (2026-12-30, replaced by 0.1 / Views)
+- **`requestUserInput` with several questions** is answered empty and the chat asks the user to answer it at a computer. ~~The same refusal applies to a secret question.~~ (2026-12-30, replaced by 0.1 / Views) A single secret question follows Views.
 - **`ragon chat status` does not list running turns,** which needs the bridge's own state. It names the messengers, the paired users and whether the unit runs.
 - **The `[chat]` settings of §10 are read** from the user-level config file's `[chat]` table.
 - **Telegram starts even when Telegram does not answer at boot.** The poller backs off and retries, and only a refused token (`Unauthorized`) is reported as needing `ragon chat telegram setup`.
@@ -449,7 +450,7 @@ The owner's Signal thread (specs/DREAMFERENCE_RAGON_SIGNAL.md §19) showed what 
 
 ### 16.4 Quick follow-ups (branch `chat/merge-quick`)
 
-The hub already steered a message into a running turn and merged the ones that could not steer into one turn when it ended (§3). Two changes: queued inputs keep their images (§16.1), and the final turn after a time-out (§16.3) is never steered into: a message then waits for the next turn.
+~~The hub already steered a message into a running turn and merged the ones that could not steer into one turn when it ended (§3). Two changes: queued inputs keep their images (§16.1), and the final turn after a time-out (§16.3) is never steered into: a message then waits for the next turn.~~ (2026-12-30, replaced by 0.1 / Views)
 
 ### 16.5 Telegram's AI-bot platform, Phase 1 (branch `chat/telegram-phase1`)
 
@@ -465,7 +466,7 @@ As SIGNAL §19.6: after a completed answer the hub lists the files the agent cha
 
 ### 16.8 Night Shift from the phone (branch `chat/night`)
 
-As SIGNAL §19.7, in the hub: `/night add <task>` (the last exchange read back with `thread/turns/list`) is the bridge's own approval: "Queue it" / "Cancel" for one repository, the repositories' names and "Cancel" for several (Telegram buttons, Matrix numbers or yes/no), and only the answer queues it through `ragon web` (`AgentCommand::Web`). `/night status` reads the queue. Every five minutes the hub looks for new reports and sends each to every chat of the messengers `[chat] night_report_to` names (Signal and Matrix by default; Telegram only when named, because the report's repository and task names would then be on Telegram's servers), once (`~/.ragon/chat/night-report-seen`). `ragon web`'s routes are `night_phone.rs`.
+As SIGNAL §19.7, in the hub: `/night add <task>` (the last exchange read back with `thread/turns/list`) is the bridge's own approval: "Queue it" / "Cancel" for one repository, the repositories' names and "Cancel" for several (Telegram buttons, Matrix numbers or yes/no), and only the answer queues it through `ragon web` (`AgentCommand::Web`). `/night status` reads the queue. Every five minutes the hub looks for new reports and sends each to the account’s eligible private messengers. ~~Every chat of the messengers `[chat] night_report_to` names (Signal and Matrix by default; Telegram only when named, because the report's repository and task names would then be on Telegram's servers)~~ (2026-12-30, replaced by 0.1 / Views), once (`~/.ragon/chat/night-report-seen`). `ragon web`'s routes are `night_phone.rs`.
 
 
 ### 16.9 Speed
@@ -508,12 +509,12 @@ Owner decision 2026-11-06: when the user talks to Ragon through Telegram, Signal
 |---|---|---|---|---|
 | `terminal` | none | Markdown, tables and code blocks | files by path | (none beyond the policy) |
 | `web`, `desktop` | none | Markdown, tables, code, images | files and images shown inline | (none beyond the policy) |
-| `telegram` | split at 4,096; keep an answer to a few short messages | the renderer's subset (§3): bold, italic, code, links; no tables | offered, sent only after the user says yes (§16) | mention approval buttons it cannot see; paste long code; assume the user can run commands |
+| `telegram` | split at 4,096; keep an answer to a few short messages | the renderer's subset (§3): bold, italic, code, links; no tables | offered, sent only after the user says yes (§16) | ~~mention approval buttons it cannot see;~~ (2026-12-30, replaced by 0.1 / Views) paste long code; assume the user can run commands |
 | `signal` | split at 2,000 UTF-16 units; over eight parts becomes `answer.md` | plain text with style ranges (SIGNAL §9); no tables | `answer.md` or a named file, after yes | send a clickable approval link; ask for a link to be opened to approve; paste long code |
 | `matrix` | split at 16,000 | `formatted_body` subset; no tables | as Telegram | as Telegram |
 | `discord` | split at 2,000 characters | Discord Markdown subset (DISCORD spec); no tables | as Telegram | as Telegram; mention `@everyone` or any role |
 
-On every messenger: short answers, no clarifying questions (§16.3), the user cannot run commands from the chat, and approvals are a plain yes/no question in the chat, never a link. Limits come from the bridges' own constants; the table is the single place a change is written down, and a test (§17.6) compares it with the code.
+For phone input, keep answers short and avoid clarifying questions (§16.3). The user cannot run commands from the chat. ~~Approvals are a plain yes/no question in the chat, never a link~~ (2026-12-30, replaced by 0.1 / Views). Show every approval choice available in the app, using the controls the private view supports. Limits come from the bridges' own constants; the table is the single place a change is written down, and a test (§17.6) compares it with the code.
 
 #### Citations are links where the channel allows
 
@@ -589,7 +590,7 @@ Buttons exist only where §17.7 says so, and only the bridge renders them, never
 | Approve a plan | yes: "Approve", "Change", "Cancel" | the press; "Change" opens a reply for the edit |
 | Send a file, queue a night task | yes (already built, §16.7, §16.8) | unchanged |
 
-Where a channel has no buttons (Signal; Matrix without a widget) the same action is a plain yes/no question in the chat, as §16 says today, and nothing runs on a bare "ok" that does not answer the one pending question. On Discord a button works only for the user the bridge is paired to; a press by anyone else is refused and logged. A button older than the turn that made it, or one whose repository has changed since, answers "that is out of date" and does nothing.
+Where a channel has no buttons (Signal; Matrix without a widget) ~~the same action is a plain yes/no question in the chat, as §16 says today~~ (2026-12-30, replaced by 0.1 / Views), offer the request’s choices as numbered replies. Nothing runs on a bare "ok" that does not answer the one pending question. On Discord a button works only for the user the bridge is paired to; a press by anyone else is refused and logged. A button older than the turn that made it, or one whose repository has changed since, answers "that is out of date" and does nothing.
 
 ### 17.10 Acceptance
 
@@ -607,25 +608,27 @@ One golden test per block per bridge (`ragon-rs/chat` for Telegram, Matrix and D
 
 ### Coordinatr and its views
 
-Every account has one permanent Ask session named **Coordinatr**, number **0**. Pairing a private chat links it to exactly one account. Every paired messenger starts on Coordinatr. There is no per-messenger opt-out. When accounts are off, each operating-system user owns a separate Coordinatr and list. Two bridges run by the same user share them. A second person on the node has a separate conversation.
+Every account has one permanent Ask session named **Coordinatr**, number **0**. Views covers a person's private chats. With accounts enabled, only a private chat with a current binding confirmed by the primary for that account is a view (the hub’s `is_owner` check). An unconfirmed or revoked pairing grants no view. With accounts disabled, every currently paired private chat of that OS user’s bridges belongs to the one owner and has access to the whole Coordinatr. Every paired messenger starts on Coordinatr. There is no per-messenger opt-out. When accounts are off, each operating-system user owns a separate Coordinatr and list. Two bridges run by the same user share them. A second person on the node has a separate conversation.
 
-The account store in `ragon web` on the primary node owns the session list, the session each view shows, activity, unread counts, history, files, turn queue and approvals. Bridges hold no conversation state. Signal keeps only its keys. A second node reads through the primary and keeps no copy. Coordinatr alone is exempt from S22 placement. An ordinary primary move carries the account data and preserves the numbers. If the primary is busy or down, show one line offering a retry or `/new` for a temporary session on another node. Leave the question unanswered.
+The account store in `ragon web` on the primary node owns the session list, the session each view shows, activity, unread counts, history, files, turn queue and approvals. Bridges hold no conversation state. Signal may retain keys, handled-message stamps and transport counters for delivery and deduplication. These contain no conversation content or session selection. (proposed; the owner's answer is awaited, 2026-12-30) A second node reads through the primary and keeps no copy. The primary always hosts Coordinatr and its list, even when another node has spare capacity. Other sessions follow ordinary placement. An ordinary primary move carries the account data and preserves the numbers. If the primary is busy or down, show one line offering a retry or `/new` for a temporary session on another node. Leave the question unanswered.
 
-Coordinatr is a regular Ask session. It uses the account's ordinary model, advisor, memory, web search, tools and approvals. The air gap governs tool access. Every Work session has its own branch and belongs to one repository and account. It appears in the shared list. On any view, `/repo` opens that same Work session. Code may be shown on every messenger. Telegram and Discord store code and any passwords typed there on their servers.
+Coordinatr is a regular Ask session. It uses the account's ordinary model, advisor, memory, web search, tools and approvals. The air gap governs tool access. Every Work session has its own branch and belongs to one repository and account. It appears in the shared list. On any view, `/repo` opens that same Work session. Code may be shown on each of the owner's private views. Telegram and Discord store code and any passwords typed there on their servers. Signal uses ordinary Ask limits too. The phone-specific 180-second answer, 25-tool-call and 60-second command bounds retire. Kakao’s 150-second callback budget remains a transport deadline. (proposed; the owner's answer is awaited, 2026-12-30)
 
-The app and web pin Coordinatr first, mark it as the messenger conversation and mark each message with its source. Writing there starts an ordinary turn. Each keeps its usual startup behavior. The terminal starts as usual. On request, `ragon threads` lists Coordinatr as 0 and `ragon resume 0` opens it. Remote attachment follows S23. Only the account itself may drive or read Coordinatr. An administrator sees only its existence and size.
+The app and web pin Coordinatr first, mark it as the messenger conversation and mark each message with its source. Writing there starts an ordinary turn. Each keeps its usual startup behavior. The terminal starts as usual. On request, `ragon threads list` lists Coordinatr as 0 and `ragon resume 0` opens it. A remote attachment must authenticate as the owning account. Only the account itself may drive or read Coordinatr. An administrator sees only its existence and size. The administrator’s ordinary read-only watch permission for other sessions excludes Coordinatr. (proposed; the owner's answer is awaited, 2026-12-30)
 
 ### What gets delivered
 
 Send the answer, even a late one, only to the view that asked. Show typing indicators and the approval prompt there too. When someone writes from a returning view, show one short count line before the answer, for example “4 messages elsewhere since you were here.” Never summarize the intervening messages. On first pairing, send one welcome line with the count. Show past messages on request. Unpairing removes the view and leaves the sessions intact. Where supported, the unpair command may ask the messenger to delete its copies.
 
-Tag each incoming message with its view. Keep the session's opening text free of messenger names. Use phone style for phone input. Answer without asking clarifying questions. Use app style for app input. Each adapter formats, splits and renders within its own limits. Edits replace queued text until its turn starts. After that, ignore the edit and say so in one line. Messenger deletions leave node history intact. Reactions and read marks stay outside session history.
+Deliver the authenticated source view to the agent alongside each incoming message, including a queued or steered message. Keep the session's opening text free of messenger names. For phone input, use phone style and answer without asking clarifying questions. Use app style for app input. Each adapter formats, splits and renders within its own limits. Edits replace queued text until its turn starts. After that, ignore the edit and say so in one line. Messenger deletions leave node history intact. Reactions and read marks stay outside session history.
 
-Each thread has one queue with room for five waiting messages across views. Serve them in arrival order. Give a waiting view one line. Return each answer to its own asking view. Any view of the account can stop the running turn. Tell the asking view “stopped from <view>.” Ask approvals on the originating view. Accept the first answer from any of the account's views. Offer all the app's choices, including once and for this session. At ten minutes decline an unanswered request and say so where it was asked. Every messenger accepts secret questions.
+Each thread has one queue with room for five waiting messages across views. Steer a follow-up from the running turn’s own view into that turn if possible. Queue it if steering fails. Always queue another view’s message. Serve waiting messages separately in arrival order. (proposed; the owner's answer is awaited, 2026-12-30) Give a waiting view one line. Return each answer to its own asking view. Any view of the account can stop the running turn. Tell the asking view “stopped from <view>.” Ask approvals on the originating view. Accept the first answer from any of the account's views. Offer all the app's choices, including once and for this session. At ten minutes decline an unanswered request and say so where it was asked. Every paired private view accepts secret questions. Exclude secret answers from stored turns and search indexes so history, export and agent search cannot replay them. (proposed; the owner's answer is awaited, 2026-12-30)
 
 Files belong to the session. Deliver a generated file only where requested. Other views get its name and can request it by number. Voice notes and photos contribute their text and file to the same session. A messenger without voice support says so.
 
-Night Shift results, automation results and node alerts go once to every messenger of the account. Record each as a note in Coordinatr. It starts no turn and leaves every view on its chosen session. At air gap `on`, only Matrix and the app receive these notices. Deliver deferred notices with their original times when the gap goes off. Keep the existing per-messenger air-gap checks. At `on`, a messenger that leaves the machine gets no shared content, including the catch-up line. Matrix keeps working. If Coordinatr becomes air-gapped while selected on an off-machine messenger, say so in one line and wait on Coordinatr.
+Night Shift results, automation results and node alerts go once to every paired private messenger of the account. Record each as a note in Coordinatr. It starts no turn and leaves every view on its chosen session. At air gap `on`, only Matrix and the app receive these notices. Deliver deferred notices with their original times when the gap goes off. Keep the existing per-messenger air-gap checks. At `on`, a messenger that leaves the machine gets no shared content, including the catch-up line. Matrix keeps working. If Coordinatr becomes air-gapped while selected on an off-machine messenger, say so in one line and wait on Coordinatr. Treat sync notices as node alerts for delivery to every eligible private messenger. (proposed; the owner's answer is awaited, 2026-12-30)
+
+Before showing anything on an off-machine view, check each source session’s effective air-gap level, including for agent retrieval. Withhold an `on` session’s answers, counts, names, snippets, files and approval details through every command, including `/history`, `/find`, `/file`, `/threads`, `/status` and `/approvals`. Omit protected results even when a different session is selected. If the level cannot be verified, withhold content. For a selected session other than Coordinatr at `on`, do not send the message, leave the session and start a fresh one on the next message.
 
 ### Commands on every messenger
 
@@ -639,7 +642,7 @@ Night Shift results, automation results and node alerts go once to every messeng
 | `/file N` | Retrieve the numbered session file on the requesting view. |
 | `/forget` | From any view of Coordinatr, ask the user to type `FORGET`. Erase Coordinatr's contents and its on-node history file. Keep the same empty Coordinatr. |
 | `/delete N` | Delete a session other than Coordinatr after typed confirmation. Retire its number forever. Return each affected messenger to Coordinatr with one line. |
-| `/approvals` | List and clear approvals. |
+| `/approvals` | List pending requests with numbered choices so another private view can answer. Then list standing grants the owner can clear. (proposed; the owner's answer is awaited, 2026-12-30) |
 | `/name` | Rename a session other than Coordinatr. Its initial name comes from its first message. Coordinatr's name is fixed. |
 | `/status` | Show this view's session number and name, the running turn and originating view, the queue length and air-gap level. |
 | `/stop`, `/night` | Stop the running turn from any view, or queue Night Shift work for the account. |
@@ -647,9 +650,9 @@ Night Shift results, automation results and node alerts go once to every messeng
 
 ### Groups and messenger details
 
-A group owns a separate session. Reach it only from that group and the app. It stays out of personal lists and private `/use` selections. Signal uses Note to Self and keeps the 🐦 marker. Explain during setup that a disappearing timer clears the phone's copy while the node retains history. Matrix keeps one room per user. Discord uses direct messages only. KakaoTalk, WeChat and WeCom follow the law when they ship. A WeCom team bot is a group.
+Groups follow MESSENGER_GROUPS. A group owns a separate session. Even for a tag from the owner, no group command (including `/use`, `/threads`, `/history`, `/find`, `/file`, `/forget`, `/approvals` or `/repo`) can select, disclose or change a private session. Private files, secret questions, standing approvals and connected apps never reach the group or another person. GR-7 allows the owner or a named member to answer a group task’s own request. GR-9 gives other participants answers only, and GR-10 checks the sender’s role on every turn. Reach it only from that group and the app. It stays out of personal lists and private `/use` selections. Signal uses Note to Self and keeps the 🐦 marker. Explain during setup that a disappearing timer clears the phone's copy while the node retains history. Matrix keeps one room per user. Discord uses direct messages only. KakaoTalk, WeChat and WeCom follow the law when they ship. A WeCom team bot is a group.
 
-Each Telegram topic binds to one shared session by fixed number. Creating a topic creates a session. Closing the topic leaves the session in the list. The main chat outside topics shows the shared default session.
+Each topic in the paired private Telegram chat binds to one shared session by fixed number. Creating a topic creates a session. Closing the topic leaves the session in the list. The main chat outside topics shows Coordinatr.
 
 ### Retention and upgrade
 
@@ -661,13 +664,13 @@ Refuse a 0.9.12 bridge on a 0.9.13 node with one line asking for an update. On r
 
 ### Acceptance and release
 
-Every future messenger must pass the same contract before it ships. Fail an adapter crate that depends on the thread store or keeps its own conversation state. Drive every adapter through Coordinatr, `/new`, `/use`, `/home`, `/threads` and `/history`. Compare the resulting states.
+Every future messenger must pass the same contract before it ships. Put the account conversation store in its own crate behind the web service. Inspect Cargo metadata: the web service uses that crate and neither ragon-chat nor ragon-signal declares it as a direct dependency. Run the bridges with separate scratch state directories and record their writes during the sequence below. Fail if either writes session selections, queues, approvals or history locally, including to today’s threads.json or Signal conversation.json. Restart the bridge and verify its session and history are recovered from the web service. Drive every adapter through Coordinatr, `/new`, `/use`, `/home`, `/threads` and `/history`. Compare the resulting states.
 
-Prove Signal and Telegram with real test accounts and Matrix on the node. Use stand-ins for Discord, KakaoTalk and WeChat until live test accounts are available, then repeat live. In each proof ask on one view and continue on another, answer the first view's approval on the second, and use a file there that was sent on the first. Turn the air gap on with an off-machine view and local Matrix. Prove that a second person on the node cannot see the first person's conversation.
+Prove Signal and Telegram with real test accounts and Matrix on the node. Use stand-ins for Discord, KakaoTalk and WeChat until live test accounts are available, then repeat live. In each proof ask on one view and continue on another, answer the first view's approval on the second, and use a file there that was sent on the first. Turn the air gap on with an off-machine view and local Matrix. Prove that a second person on the node cannot see the first person's conversation. Repeat with just one session at `on` and another at `off`. Seed distinct names, text, files and approvals in both and check every listing, retrieval and answer on both transports. Try the private commands from a group as owner, named member and stranger, and again from an unconfirmed or revoked private chat. Verify private content is absent and private state unchanged.
 
 Measure message latency before and after against the per-chat thread. The shared Coordinatr median may increase by at most 0.5 seconds. Count cached prompt tokens across a messenger switch and verify that the switch does not reread session history.
 
-Start with the spec, followed by the account store in `ragon web`, Signal and Telegram views, migration, remaining adapters, app and web pin, docs. Use a strong model for the store and migration. Use the cheapest model that passes for adapters and tests. Publish one user page, “One conversation on every messenger,” with the commands. Remove the thread sections from individual messenger pages. Add one line to the site's messenger section only after shipment.
+Start with the spec, followed by the account store in `ragon web`, Signal and Telegram views, migration, remaining adapters, app and web pin, docs. Publish one user page, “One conversation on every messenger,” with the commands. Remove the thread sections from individual messenger pages. Add one line to the site's messenger section only after shipment.
 
 The final December 30 ruling makes Views required scope for 0.9.13. Retain the old-path switch during development. The earlier conditional release default was explicitly replaced. Decision 0.1 lives in this chat spec alone.
 

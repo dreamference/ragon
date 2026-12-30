@@ -1,5 +1,7 @@
 # Ragon on Telegram, the moonshot: Telegram's AI-bot platform for `ragon chat`
 
+For 0.9.13, [Views](./DREAMFERENCE_RAGON_CHAT.md#views) governs private chat sessions, topics, approvals and notice delivery. The main chat shows Coordinatr. Each topic binds to one shared session number. Closing the topic leaves the session in the shared list.
+
 **Status:** Phase 1 (§3.1–§3.3, D9) built on stand-ins (§14), the owner having approved it that day; the Mini App (§3.6, D6) built on stand-ins (§15), under the owner's order of that day to build every feature here that adds nothing to what Telegram already sees; Phase 2 (voice, files back, Night Shift; §3.4, §3.5, §3.7) built (§16); Phase 0's checklist automated against a real test bot via TDLib in `scripts/messenger_live/run.sh` (`docs/dev/messengers.md`); rich messages stay off by default (`[chat] telegram_rich`). The Telegram features in §1 were read from Telegram's own pages (sources in §13); each row gives the Bot API version and date. Anything not confirmed by a primary source is marked **unverified**.
 
 **Spec owner:** the owner. **Depends on:** [RAGON_CHAT](./DREAMFERENCE_RAGON_CHAT.md) (the bridge, its Telegram adapter and §16's fixes), [RAGON_SIGNAL](./DREAMFERENCE_RAGON_SIGNAL.md) §19 (the same fixes for Signal), [RAGON_ASK](./DREAMFERENCE_RAGON_ASK.md) (Ask threads, `ragon web`, the bridge policy, `/api/transcribe`), [RAGON_NIGHT_SHIFT](./DREAMFERENCE_RAGON_NIGHT_SHIFT.md), [RAGON_REMOTE_ACCESS](./DREAMFERENCE_RAGON_REMOTE_ACCESS.md) (for the Mini App's route).
@@ -25,10 +27,10 @@ These are proposals. The ones the owner must confirm are listed again in §0.1.
 | # | Decision | Proposed |
 |---|---|---|
 | D1 | One Telegram **topic per Ask thread** (§3.1), `/new` creating a topic | Yes |
-| D2 | How topics meet the "new thread after a gap" fix in flight (§2.2): inside a topic, the topic's thread continues whatever the gap; only a message outside any topic is subject to the gap rule | Yes |
+| D2 | ~~How topics meet the "new thread after a gap" fix in flight (§2.2): inside a topic, the topic's thread continues whatever the gap; only a message outside any topic is subject to the gap rule~~ (2026-12-30, replaced by 0.1 / Views) | Yes |
 | D3 | **Rich messages** as the default rendering on Telegram, built by the bridge as blocks (not the model's Markdown passed through), HTML kept as the fallback | Yes, after Phase 0 shows them on the owner's clients |
 | D4 | **Voice messages** transcribed on the node, for all three bridges, with a "Heard: …" echo line so a mis-hearing is visible | Yes |
-| D5 | **Night Shift from the phone**: `/night add` and the morning report pushed to the paired chat; the report reaches the bridges through `ragon web` | Yes; which messenger(s) get the push is the owner's choice |
+| D5 | **Night Shift from the phone**: `/night add` and the morning report pushed to the paired chat; the report reaches the bridges through `ragon web` | Yes; ~~which messenger(s) get the push is the owner's choice~~ (2026-12-30, replaced by 0.1 / Views) |
 | D6 | A **Mini App** front-end (§3.6), served only over the user's own network | **Built** (§15): the owner ordered every feature that adds nothing to what Telegram sees; it is off until `[chat] telegram_mini_app_url` is set |
 | D7 | **Guest mode / inline mode** | Not built |
 | D8 | **Business mode ("Chat Automation", answering others as the owner)** | Not built; revisit only with per-reply approval and a separate consent (§3.10) |
@@ -86,12 +88,12 @@ So the shortlist does not re-propose them:
 ### 2.2 In flight today (CHAT §16, SIGNAL §19)
 
 Another stream of work is fixing what the first mornings of real use showed, for every bridge. This spec builds on it and does not repeat it:
-- **Images and files** (§16.1, merged): Telegram photos and documents downloaded with `getFile`, uploaded into the Ask folder through `/api/upload?read=1`, their text read by Tesseract on the node, the image passed to the model when the served model takes images. Voice, video and the rest are dropped with a one-line notice. **Quick messages queued during a turn are merged into one turn.**
-- **A fresh thread after a gap** (branch `chat/fresh-thread`, not yet written up): a message long after the last one starts a new thread instead of continuing a days-old one.
-- **A per-answer time limit**: the bridge bounds a turn that decodes for minutes without a word (SIGNAL §19's "fifteen minutes hanging").
+- **Images and files** (§16.1, merged): Telegram photos and documents downloaded with `getFile`, uploaded into the Ask folder through `/api/upload?read=1`, their text read by Tesseract on the node, the image passed to the model when the served model takes images. Voice, video and the rest are dropped with a one-line notice. ~~**Quick messages queued during a turn are merged into one turn.**~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**A fresh thread after a gap** (branch `chat/fresh-thread`, not yet written up): a message long after the last one starts a new thread instead of continuing a days-old one.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**A per-answer time limit**: the bridge bounds a turn that decodes for minutes without a word (SIGNAL §19's "fifteen minutes hanging").~~ (2026-12-30, replaced by 0.1 / Views)
 
 How this spec meets each one:
-- **Topics and the gap rule (D2).** A topic *is* the owner saying which thread a message belongs to, so inside a topic the gap rule does not apply. A message outside any topic (or in a client without topics) still follows it, and the new thread it starts gets its own topic.
+- ~~**Topics and the gap rule (D2).** A topic *is* the owner saying which thread a message belongs to, so inside a topic the gap rule does not apply. A message outside any topic (or in a client without topics) still follows it, and the new thread it starts gets its own topic.~~ (2026-12-30, replaced by 0.1 / Views)
 - **The time limit and drafts.** A draft vanishes 30 s after its last update. When the bridge ends a turn on time, it sends the partial answer as a real message with one line saying it was cut off, rather than letting the draft disappear. The same applies to `/stop` and the stop button (D9).
 - **Voice.** §16.1 drops voice with a notice; §3.4 replaces that notice with a transcription.
 
@@ -105,13 +107,13 @@ Effort is the bridge's work after Phase 0, in working days for one person: **S**
 
 **How.**
 - BotFather turns on topics for the bot; setup reads `getMe` and checks `has_topics_enabled` (and `allows_users_to_create_topics`). Without topics, today's behaviour stays.
-- **The core change:** the hub keys a conversation by chat *and* sub-thread (`telegram:<chat id>/<topic id>`), not by chat alone. `threads.json` gains the topic ids. Matrix's own threads could use the same key later; Signal has no threads and keeps `/threads` and `/use`.
+- **The core change:** ~~the hub keys a conversation by chat *and* sub-thread (`telegram:<chat id>/<topic id>`), not by chat alone. `threads.json` gains the topic ids. Matrix's own threads could use the same key later; Signal has no threads and keeps `/threads` and `/use`.~~ (2026-12-30, replaced by 0.1 / Views)
 - **`/new`** creates a topic (`createForumTopic`, 1–128 characters, a placeholder name) and the thread. When the bridge names the thread from the first message (CHAT §3), it renames the topic (`editForumTopic`).
 - **Every send, draft and chat action** carries `message_thread_id`; `stopped_message_generation` names the topic, so the right turn is interrupted.
-- **`/threads` and `/use`** stay for chats without topics; in a topic chat `/threads` lists the topics.
+- ~~**`/threads` and `/use`** stay for chats without topics; in a topic chat `/threads` lists the topics.~~ (2026-12-30, replaced by 0.1 / Views)
 - **The per-chat rate limit is shared by every topic.** Two topics streaming at once share the chat's one message a second. The bridge throttles drafts per chat, not per topic: a running topic gets updates less often while another streams.
 
-**Unknowns for Phase 0:** what happens to a message sent outside any topic in a topic-enabled private chat; what the bot sees when the owner deletes or closes a topic (then the thread is archived, never deleted); whether topics show on Telegram Desktop and the web client as on the phones.
+**Unknowns for Phase 0:** ~~what happens to a message sent outside any topic in a topic-enabled private chat;~~ (2026-12-30, replaced by 0.1 / Views) what the bot sees when the owner deletes or closes a topic (~~then the thread is archived, never deleted~~ (2026-12-30, replaced by 0.1 / Views)); whether topics show on Telegram Desktop and the web client as on the phones.
 
 **Privacy.** New on Telegram's servers: the topic names, which are the threads' names, cut from the first message's first 60 characters. That text was already there; the name makes it a label. Nothing else new.
 
@@ -162,7 +164,7 @@ Effort is the bridge's work after Phase 0, in working days for one person: **S**
 - **Adding** goes through `ragon night add`, which the bridge runs as the user (it is not sandboxed), with the repository chosen from a short list the bridge reads from Night Shift's own configuration. A repository the owner has not set up for Night Shift is refused with the command to do it.
 - **The push.** `ragon-admin night run` is Python; the bridges are Rust, and the Signal bridge runs as its own system account and cannot read the owner's home folder. So the report reaches the bridges **through `ragon web`**, which every bridge already signs in to: a small endpoint that returns reports newer than a given time, polled by each bridge every few minutes after 05:00, or a notification on the bridge's socket. One path for all three bridges (D5).
 - **The message** is the report's summary: per task, the status, the branch name and the diffstat line, never the diff. On Telegram it is a rich message with a table, in its own "Night Shift" topic.
-- **Which chat gets it** is the owner's setting (`[chat] night_report_to`, a list such as `["signal", "telegram"]`).
+- ~~**Which chat gets it** is the owner's setting (`[chat] night_report_to`, a list such as `["signal", "telegram"]`).~~ (2026-12-30, replaced by 0.1 / Views)
 
 **Privacy.** New on Telegram's servers (when Telegram is chosen): repository names, task texts, branch names, file names and line counts from the diffstat, and test results. That is information about the owner's code, not the code; the owner chooses whether Telegram gets it.
 
@@ -302,7 +304,7 @@ Ranked by benefit to the owner, then by what new data leaves the node, then by e
 - **BotFather toggles have no API.** Topics (and "users may create topics"), and anything else in BotFather's Mini App, are switched on by the owner. `ragon chat telegram setup` says which to turn on, then verifies what it can with `getMe` (`has_topics_enabled`, `allows_users_to_create_topics`) and reports the rest as "not verifiable".
 - **`allowed_updates`** grows only by what Phase 1–2 use: today's `message`, `callback_query`, `stopped_message_generation`; topic service messages arrive inside `message`. `guest_message`, `business_*`, `inline_query` stay unrequested.
 - **The warning** at setup gains one line for voice and, when chosen, one for Night Shift reports.
-- **`[chat]`** gains `telegram_topics` (default `true` when the bot has topics), `telegram_rich` (default `true` after Phase 0), and `night_report_to` (default empty).
+- **`[chat]`** gains `telegram_topics` (default `true` when the bot has topics), `telegram_rich` (default `true` after Phase 0), ~~and `night_report_to` (default empty)~~ (2026-12-30, replaced by 0.1 / Views).
 
 ## 10. Egress
 
@@ -313,7 +315,7 @@ Ranked by benefit to the owner, then by what new data leaves the node, then by e
 ## 11. Tests
 
 All against stand-ins, as today; none reaches Telegram.
-- **Topics:** a topic per thread; `/new` creating one; a user-created topic starting a thread; drafts, sends and stop routed by `message_thread_id`; the gap rule skipped inside a topic and applied outside; per-chat draft throttling across two topics.
+- **Topics:** a topic per thread; `/new` creating one; a user-created topic starting a thread; drafts, sends and stop routed by `message_thread_id`; ~~the gap rule skipped inside a topic and applied outside~~ (2026-12-30, replaced by 0.1 / Views); per-chat draft throttling across two topics.
 - **Rich messages:** Markdown → blocks for each element the parser renders; raw HTML and `<tg-button>` in model text arriving as text, never as markup; the split at 32,768 characters or 500 blocks on a block boundary; the fallback to HTML on refusal.
 - **Approvals:** styles set; the keyboard disabled after a press and on time-out; a callback whose nonce the bridge never issued refused.
 - **Partial answers:** on stop, on the time limit, the partial sent as a message.
@@ -340,11 +342,11 @@ Whatever Telegram adds, these never leave the node through Telegram unless an an
 
 Against the stand-in Bot API and the scripted agent only; nothing has reached Telegram.
 
-- **Topics (§3.1).** A message in a topic (`is_topic_message`, `message_thread_id`) is the conversation `telegram:<chat>/<topic>`: its own thread in `threads.json`, its own draft, its own turn, so two topics can answer at once. Everything sent for it carries `message_thread_id`; the stop button and a button press name their topic. When the bot has topics (`getMe`'s `has_topics_enabled`) and `[chat] telegram_topics` is not `false`, `/new` creates a topic ("New thread") with one line in it, and the thread starts with the topic's first message, which names the thread and renames the topic (`editForumTopic`, `Outbound::ThreadNamed`). Inside a topic the gap rule does not apply (D2); a message outside any topic kept the single-chat behaviour initially, and (`resolve_topic` in `ragon-rs/chat/src/telegram.rs`, `last_topic` in `ragon-rs/chat/src/store.rs`), when topics are on, continues the topic most recently used in that chat (`last_topic` in `threads.json`) or opens a fresh topic when there is none yet or the last topic was deleted or closed. `/threads` (and `/use`) in a topic lists the topics. Topic service messages (created, edited, closed, reopened) are not questions. Drafts of two topics share the chat's one message a second: a draft within a second of another topic's waits for the next.
+- **Topics (§3.1).** A message in a topic (`is_topic_message`, `message_thread_id`) is the conversation `telegram:<chat>/<topic>`: ~~its own thread in `threads.json`~~ (2026-12-30, replaced by 0.1 / Views), its own draft, its own turn, so two topics can answer at once. Everything sent for it carries `message_thread_id`; the stop button and a button press name their topic. When the bot has topics (`getMe`'s `has_topics_enabled`) and `[chat] telegram_topics` is not `false`, `/new` creates a topic ("New thread") with one line in it, and the thread starts with the topic's first message, which names the thread and renames the topic (`editForumTopic`, `Outbound::ThreadNamed`). ~~Inside a topic the gap rule does not apply (D2); a message outside any topic kept the single-chat behaviour initially, and (`resolve_topic` in `ragon-rs/chat/src/telegram.rs`, `last_topic` in `ragon-rs/chat/src/store.rs`), when topics are on, continues the topic most recently used in that chat (`last_topic` in `threads.json`) or opens a fresh topic when there is none yet or the last topic was deleted or closed. `/threads` (and `/use`) in a topic lists the topics.~~ (2026-12-30, replaced by 0.1 / Views) Topic service messages (created, edited, closed, reopened) are not questions. Drafts of two topics share the chat's one message a second: a draft within a second of another topic's waits for the next.
 - **Rich messages (§3.2).** `blocks.rs` parses the model's Markdown itself (paragraphs, headings, nested lists, ordered lists with their numbers, fenced code with a safe language, tables with a header row, quotes, dividers; bold, italic, code, strikethrough and links inside) into `InputRichBlock*` objects. Every string is plain text in a block: raw HTML and `<tg-button>` arrive as characters; a link is made only for `http`, `https` and `mailto`; no button, login link or Mini App element can come from model text. Answers go by `sendRichMessage`, split between blocks under 30,000 characters and 480 blocks (a long code block or paragraph at a line); drafts by `sendRichMessageDraft`, the thinking block first. A refusal sends today's HTML (an older Bot API's 404 turns rich off for the session). **Off by default** (`[chat] telegram_rich = true` turns it on) until Phase 0 has shown rich messages on the owner's clients (D3).
 - **Approvals (§3.3).** A first option starting with `"Approve"` is a `success` (green) button and a last `"Decline"` is `danger` (red), while a question's own options keep the app's default style (`approval_keyboard` in `ragon-rs/chat/src/telegram.rs`). A closed request (answered, declined in time, ended, answered elsewhere) is edited to show its outcome as a `disabled` button; a Bot API that refuses `disabled` gets the keyboard removed. **Each request's id is a random 16-hex-digit nonce** (`a:<nonce>:<choice>`), not a counter; a press naming a nonce the hub never issued is ignored without a word, one it closed gets "That request is no longer open."
 - **The partial kept (D9), every bridge.** Drafts are sent with `keep_on_stop`. A stopped answer (the stop button, `/stop`) is sent as a message ending "(stopped)" instead of vanishing with its draft; a turn cut off by its bounds (CHAT §16.3) sends what it wrote ending "(cut off: …)" before the final turn. Signal does the same.
-- **Tests:** `blocks.rs` (each element; hostile HTML, buttons and `javascript:` links; splitting), the Telegram adapter (topic keys, `/new` making a topic, service messages, stop and presses per topic, output per topic, `editForumTopic`, the cross-topic draft pace, rich drafts and answers, the HTML fallback, styled and disabled approval buttons and the older API's fallback, the nonce format), the hub (a thread per topic named after its first message, no gap rule in a topic, `/threads` in a topic, a stopped answer kept, a forged nonce ignored), the Signal bridge (stopped and cut-off answers kept).
+- **Tests:** `blocks.rs` (each element; hostile HTML, buttons and `javascript:` links; splitting), the Telegram adapter (topic keys, `/new` making a topic, service messages, stop and presses per topic, output per topic, `editForumTopic`, the cross-topic draft pace, rich drafts and answers, the HTML fallback, styled and disabled approval buttons and the older API's fallback, the nonce format), the hub (a thread per topic named after its first message, ~~no gap rule in a topic, `/threads` in a topic~~ (2026-12-30, replaced by 0.1 / Views), a stopped answer kept, a forged nonce ignored), the Signal bridge (stopped and cut-off answers kept).
 
 ### 14.1 Phase 0, for the throwaway bot
 
@@ -381,5 +383,5 @@ Against stand-ins only (a stand-in Bot API, a `ragon web` in a scratch home, `br
 
 - **Voice (§3.4), branch `chat/voice`:** every bridge transcribes voice messages on the node through `ragon web`'s `/api/transcribe` and says back "Heard: …" (D4); Telegram's OGG/Opus goes to speaches as it comes. CHAT §16.6, SIGNAL §19.5.
 - **Files back (§3.7), branch `chat/files-back`:** a file the agent made and named is offered with a "Send it" button and sent by `sendDocument` only on a press (CHAT §16.7, SIGNAL §19.6).
-- **Night Shift (§3.5), branch `chat/night`:** `/night add` confirmed by a button, `/night status`, and the morning report pushed to the chats `[chat] night_report_to` names (Telegram only when named; D5). CHAT §16.8, SIGNAL §19.7.
+- **Night Shift (§3.5), branch `chat/night`:** `/night add` confirmed by a button, `/night status`, and ~~the morning report pushed to the chats `[chat] night_report_to` names (Telegram only when named; D5)~~ (2026-12-30, replaced by 0.1 / Views). CHAT §16.8, SIGNAL §19.7.
 

@@ -222,7 +222,7 @@ Exactly Telegram's (CHAT §3): at `/airgapped on` the adapter relays nothing and
 - write first, or in any channel but a paired user's DM (and §3.12's server, if built);
 - accept a command from a server or another person's DM (`contexts: [1]`);
 - ask for a privileged intent, presence, or the member list;
-- ~~read a channel's history (it keeps what it needs in `threads.json`); `GET /channels/{id}/messages` is never called;~~ (2026-12-30, replaced by 0.1 / Views)
+- read a channel's history ~~(it keeps what it needs in `threads.json`)~~ (2026-12-30, replaced by 0.1 / Views); `GET /channels/{id}/messages` is never called;
 - put a button, link-login or Activity launcher from model text into a message;
 - launch an Activity.
 
