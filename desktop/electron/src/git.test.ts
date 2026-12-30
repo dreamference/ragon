@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { findEditors, execProgram, openCommand, openOrReveal, systemDataDirs, terminalCommand, whyNotOpened } from "./editors";
 import { hunkPatch, parseDiff } from "../../ui/src/diff";
 import * as git from "./git";
+import { setUserFs } from "./userfs";
 import { programOnPath } from "./platform";
 import { nodeScript } from "./test-ragon";
 
@@ -187,6 +188,60 @@ describe("window-side git", () => {
     expect(fs.existsSync(path.join(root, "new.txt"))).toBe(false);
     await expect(git.stage(root, ["../escape"])).rejects.toThrow("outside the repository");
     await expect(git.apply(root, "--- a/../x\n+++ b/../x\n@@ -1 +1 @@\n-a\n+b\n", { cached: true })).rejects.toThrow("outside the repository");
+  });
+
+  it("#5879 Undo all preserves a save made while inspecting an untracked file", async () => {
+    const root = repo();
+    const tracked = path.join(root, "a.txt");
+    const added = path.join(root, "new.txt");
+    const shown = (await git.diff(root, "unstaged")).diff;
+    let saved = false;
+    function save(place: string) {
+      if (!saved && place === added) {
+        fs.appendFileSync(tracked, "saved during review\n");
+        saved = true;
+      }
+    }
+    setUserFs({
+      stat: (place) => { save(place); return fs.promises.stat(place); },
+      lstat: (place) => { save(place); return fs.promises.lstat(place); },
+    });
+    try {
+      await expect(git.discard(root, ["a.txt", "new.txt"], shown)).rejects.toThrow(/diff changed/i);
+      expect(fs.readFileSync(tracked, "utf8")).toContain("saved during review");
+      expect(fs.readFileSync(added, "utf8")).toBe("hello\n");
+    } finally {
+      setUserFs(null);
+    }
+  });
+
+  it("#5879 Undo compares oversized untracked files even after a same-size edit", async () => {
+    const root = repo();
+    const file = path.join(root, "new.txt");
+    const size = 1024 * 1024 + 1;
+    fs.writeFileSync(file, Buffer.alloc(size, 65));
+    const shown = (await git.diff(root, "unstaged")).diff;
+    const updated = Buffer.alloc(size, 66);
+    fs.writeFileSync(file, updated);
+    await expect(git.discard(root, ["new.txt"], shown)).rejects.toThrow(/diff changed/i);
+    expect(fs.readFileSync(file).equals(updated)).toBe(true);
+    await git.discard(root, ["new.txt"], (await git.diff(root, "unstaged")).diff);
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("#5879 Undo compares directory links by target", async () => {
+    const root = repo();
+    const link = path.join(root, "link");
+    for (const dir of ["one", "two"]) fs.mkdirSync(path.join(root, dir));
+    fs.symlinkSync("one", link, "dir");
+    const shown = (await git.diff(root, "unstaged")).diff;
+    fs.unlinkSync(link);
+    fs.symlinkSync("two", link, "dir");
+    await expect(git.discard(root, ["link"], shown)).rejects.toThrow(/diff changed/i);
+    expect(fs.readlinkSync(link)).toBe("two");
+    await git.discard(root, ["link"], (await git.diff(root, "unstaged")).diff);
+    expect(fs.existsSync(link)).toBe(false);
+    expect(fs.statSync(path.join(root, "two")).isDirectory()).toBe(true);
   });
 
   it.skipIf(process.platform === "win32")("takes a file's name as written, not as a pattern for others", async () => {
