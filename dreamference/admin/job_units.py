@@ -69,6 +69,8 @@ TASK_IS_RUNNING: Final[str] = "267009"
 TASK_STOPPED: Final[str] = "267014"
 # How long a start waits for the task to leave "not yet run", and a stop for the job to end.
 START_WAIT_SECONDS: Final[float] = 10.0
+# How long after its definition was written a task may still be "not yet run"; the queued grace.
+UNRUN_GRACE_SECONDS: Final[float] = 300.0
 STOP_WAIT_SECONDS: Final[float] = 10.0
 # How long a release waits for the process or task of a job whose record already says it ended: the
 # record turns final a moment before the interpreter has exited (11-18 win2-box: a job that ended
@@ -481,10 +483,22 @@ class NativeJobUnits:
             if cls._wait(lambda: cls._task_read(name)[0] in TASK_SETTLED, STOP_WAIT_SECONDS):
                 return cls._answer(0)
             return cls._answer(1, error=ended.stderr or "the job's task is still running")
-        answer = cls._task_answer(*cls._task_read(name))
+        state, result = cls._task_read(name)
+        answer = cls._task_answer(state, result)
+        if (state, result) == (TASK_READY, TASK_NOT_YET_RUN) and cls._left_unrun(definition):
+            # Its caller died between /Create and /Run: nothing will start it, so it is over.
+            answer = FAILED
         if answer:
             return cls._answer(0 if answer == ACTIVE else 3, answer)
         return cls._answer(1, error="the job's task cannot be read")
+
+    @staticmethod
+    def _left_unrun(definition: Path) -> bool:
+        """Returns: bool: True when the task was defined longer ago than the grace."""
+        try:
+            return time.time() - definition.stat().st_mtime >= UNRUN_GRACE_SECONDS
+        except OSError:
+            return False
 
     @classmethod
     def _task_start(cls, name: str, job: str, definition: Path) -> subprocess.CompletedProcess:

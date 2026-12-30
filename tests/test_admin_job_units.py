@@ -388,7 +388,6 @@ def test_a_task_that_never_starts_is_deleted_and_the_start_fails(monkeypatch, ma
     assert _verbs(calls) == ["/Create", "/Run", "powershell", "/Delete"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6343: a task that never ran is active for ever")
 def test_a_task_left_unrun_by_a_dead_caller_ends_after_the_grace(monkeypatch, manager):
     """Created but never run (the caller died between the two): the job must not hold the node."""
     _, answers = manager
