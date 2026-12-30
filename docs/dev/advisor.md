@@ -171,6 +171,8 @@ With 8-bit weights and drafts the plan itself is 95,328,580,164 bytes on half 0 
 
 ## Three Macs (`advisor_mac_chain`)
 
+The advisor on three Macs is not in 0.9.12: it moved to 0.9.13, and no user page, site page or release note of 0.9.12 names it. The code stays in the tree behind the switch, which is off.
+
 `[features] advisor_mac_chain = true` lets three paired machines hold one model, one stage each. It is off by default. While it is off, `setup` does not know `--machines`, no hook is registered for a recorded chain, and `status` asks no other machine; `remove` always works.
 
 - `ragon-admin advisor setup --machines A B C`: the same line on each machine, the last one first. The machine finds its stage by its node id or host name. A machine that is not named stays an ordinary node, and nothing changes there.
