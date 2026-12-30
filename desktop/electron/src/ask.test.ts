@@ -11,6 +11,7 @@ import { FILE_CAP, IMAGE_CAP, INCOGNITO_MARK, cleanFileName, composePrompt, fold
 import type { ForView } from "./api";
 import { samePath } from "./platform";
 import { AppServer } from "./server";
+import { isAskThread } from "../../ui/src/ask";
 import { nodeScript } from "./test-ragon";
 import { skipWithoutLinks } from "./symlink-support";
 
@@ -46,6 +47,7 @@ if (args[0] === "airgapped") {
   process.exit(0);
 }
 const log = ${JSON.stringify(path.join(dir, "received.jsonl"))};
+const storedChats = ${JSON.stringify(path.join(dir, "stored-chats.json"))};
 let buffer = "";
 let threads = 0;
 process.stdin.on("data", (chunk) => {
@@ -59,6 +61,10 @@ process.stdin.on("data", (chunk) => {
     if (message.method === "thread/start") {
       const id = "thread-" + ++threads;
       process.stdout.write(JSON.stringify({ id: message.id, result: { thread: { id, cwd: message.params.cwd } } }) + "\\n");
+    } else if ((message.method === "thread/list" || message.method === "thread/read") && fs.existsSync(storedChats)) {
+      const chats = JSON.parse(fs.readFileSync(storedChats, "utf8"));
+      const result = message.method === "thread/list" ? { data: chats } : { thread: chats[0] };
+      process.stdout.write(JSON.stringify({ id: message.id, result }) + "\\n");
     } else if ("id" in message && message.method) {
       process.stdout.write(JSON.stringify({ id: message.id, result: {} }) + "\\n");
     }
@@ -349,6 +355,40 @@ describe("an Ask thread in the app", () => {
       else process.env[key] = value;
     }
   });
+
+  it.fails("#6469 lists and reads a copied Ask thread in its verified question folder", async () => {
+    const dir = scratch("copied-ask");
+    const previous = path.join(dir, "previous");
+    const home = path.join(dir, "restored");
+    const root = path.join(previous, "ask");
+    const folder = newFolder(root);
+    linkThread(root, "thread-1", folder);
+    fs.renameSync(previous, home);
+    const chats = [{ id: "thread-1", cwd: folder }, { id: "thread-2", cwd: folder }];
+    fs.writeFileSync(path.join(dir, "stored-chats.json"), JSON.stringify(chats));
+    process.env.CODEX_HOME = home;
+    process.env.RAGON_BIN = scriptedRagon(dir);
+    const delivered: Array<{ id: number; result: { data?: typeof chats; thread?: typeof chats[number] } }> = [];
+    const server = new AppServer(null, {
+      deliver: (message) => {
+        if (message.channel === "work://message") delivered.push(message.payload as typeof delivered[number]);
+      },
+      busyChanged: () => {},
+    });
+    const started = server.start();
+    try {
+      await server.send({ id: 1, method: "thread/list", params: {} });
+      await server.send({ id: 2, method: "thread/read", params: { threadId: "thread-1" } });
+      await until(() => delivered.length === 2);
+      const current = path.join(home, "ask", path.basename(folder));
+      expect(delivered[0].result.data?.filter((thread) => isAskThread(thread, started.ask_root)))
+        .toEqual([{ id: "thread-1", cwd: current }]);
+      expect(delivered[0].result.data?.[1]).toEqual(chats[1]);
+      expect(delivered[1].result.thread).toEqual({ id: "thread-1", cwd: current });
+    } finally {
+      await server.stop();
+    }
+  }, 45_000);
 
   // The app-server stand-in and the stand-in `ragon` are real processes: when the machine is loaded they can outlast
   // the suite's 5 s on Linux.
