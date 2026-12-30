@@ -123,6 +123,17 @@ const FIELDS: [string, string, Record<string, unknown>, string[]][] = [
   ["an older change request", "applyPatchApproval", { fileChanges: { "b.ts": { type: "delete", content: "" } }, grantRoot: "/srv/shared", reason: "to tidy" }, ["Delete b.ts", "/srv/shared", "to tidy"]],
 ];
 
+it.fails("bug #6505: a command waiting for approval is not rendered as Running", async () => {
+  await openTask();
+  const status = () => host.querySelector(".steps-toggle span")?.textContent;
+  expect(status()).toBe("Running");
+  await receive({ id: 501, method: RUN, params: { ...about(RUN), command: "ls", cwd: FOLDER } });
+  expect(card().textContent).toContain("Run this command?");
+  expect(status()).toBe("Waiting for approval");
+  await receive({ method: "serverRequest/resolved", params: { threadId: ids.threadId, requestId: 501 } });
+  expect(status()).toBe("Running");
+});
+
 describe("the approval card", () => {
   it("shows every field of a request and takes the answer", async () => {
     await openTask();
