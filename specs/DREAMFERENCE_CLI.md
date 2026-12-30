@@ -555,12 +555,13 @@ The private Matrix homeserver behind `ragon chat`'s Matrix adapter (`chat/matrix
 
 ```bash
 ragon-admin adapter list [--available] [--json]
-ragon-admin adapter install [NAME] [--repo <org>/<repo>@<commit>] [--third-party] [--hf-token TOKEN]
+ragon-admin adapter install NAME [--hf-token TOKEN]
+ragon-admin adapter install --repo <org>/<repo>@<commit> [--third-party] [--hf-token TOKEN]
 ragon-admin adapter remove NAME
 ragon-admin adapter verify [NAME]
 ```
 
-Installs and manages LoRA adapters for the served base model on a node (`cli/adapter_command.py`, `DREAMFERENCE_RAGON_ADAPTERS.md` §3). Only `install` uses the network; `list`, `verify` and `remove` read local files only. Installed adapters are served by SGLang at the next `ragon-admin server start` and listed in `/v1/models` as `<base>+<name>` for `ragon --adapter <name>` or `/adapter <name>`.
+Installs and manages LoRA adapters for the served base model on a node (`cli/adapter_command.py`, `DREAMFERENCE_RAGON_ADAPTERS.md` §3). `install` takes exactly one source, NAME or `--repo`, and `--third-party` only with `--repo`; both sources, neither, or `--third-party` with NAME exits 2 with the reason before anything is fetched (#4532). Only `install` uses the network; `list`, `verify` and `remove` read local files only. At the next `ragon-admin server start`, installed adapters are served by an adapter-capable ragon-serve build or the SGLang fallback (step 2 of §4.6) and listed in `/v1/models` as `<base>+<name>` for `ragon --adapter <name>` or `/adapter <name>`.
 
 ### 4.30. `ragon-admin forge`
 
