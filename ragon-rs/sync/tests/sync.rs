@@ -44,16 +44,6 @@ fn scratch(tag: &str) -> Scratch {
 
 const DAY: u64 = 24 * 60 * 60;
 
-// Exercise the old implementation at the tests-only revision, before cycle_at exists.
-trait CycleAt {
-    async fn cycle_at(&mut self, hub: &HubClient, now: u64) -> ragon_sync::agent::Report;
-}
-impl CycleAt for Agent {
-    async fn cycle_at(&mut self, hub: &HubClient, _now: u64) -> ragon_sync::agent::Report {
-        self.cycle(hub).await
-    }
-}
-
 fn archived_path(home: &Path) -> PathBuf {
     home.join("archived_sessions").join(rollout_path(home, THREAD).file_name().unwrap())
 }
@@ -328,16 +318,15 @@ async fn a_deletion_anywhere_is_a_deletion_everywhere() {
     agent.cycle(&hub_client).await;
     let store = hub.server.sync_store().unwrap();
     assert_eq!(store.threads().len(), 2);
-    // From the phone: the hub's copy goes now, the laptop's on the agent's next cycle, by Codex's
-    // own `delete`.
+    // From the phone: the hub's copy goes now, the laptop archives its copy on the next cycle.
     let browser = phone(&hub, auth::Scope::Control);
     assert_eq!(post(&hub, &format!("/api/sync/threads/{THREAD}/delete"), &browser).await, 200);
     assert!(store.record(THREAD).is_none());
-    let report = agent.cycle_at(&hub_client, DAY).await;
+    let report = agent.cycle_with_clock(&hub_client, || DAY).await;
     assert!(archived_path(&laptop).is_file(), "acknowledged copy was not archived");
-    agent.cycle_at(&hub_client, 8 * DAY - 1).await;
+    agent.cycle_with_clock(&hub_client, || 8 * DAY - 1).await;
     assert!(archived_path(&laptop).is_file(), "copy disappeared before seven days");
-    agent.cycle_at(&hub_client, 8 * DAY).await;
+    agent.cycle_with_clock(&hub_client, || 8 * DAY).await;
     assert!(!archived_path(&laptop).exists(), "unchanged archive survived the deadline");
     assert_eq!(calls(&scratch.dir.join("laptop-bin")), [format!("archive {THREAD}"), format!("delete --force {THREAD}")]);
     assert!(report.applied.iter().any(|line| line.contains(THREAD)));
@@ -1152,10 +1141,10 @@ async fn a_fully_synced_conversation_is_still_deleted_whatever_its_files() {
         "if [ \"$1\" = archive ]; then mv '{}' '{}/archived_sessions/'; fi\nif [ \"$1\" = delete ]; then rm '{}/archived_sessions/{}'; fi\nexit 0",
         rollout_path(&laptop, EXEC).display(), laptop.display(), laptop.display(), rollout_path(&laptop, EXEC).file_name().unwrap().to_str().unwrap()));
     std::fs::write(&ragon, script).unwrap();
-    let report = agent.cycle_at(&hub_client, DAY).await;
+    let report = agent.cycle_with_clock(&hub_client, || DAY).await;
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_eq!(files_under(&laptop.join("archived_sessions")).len(), 3, "whole family must be archived");
-    agent.cycle_at(&hub_client, 8 * DAY).await;
+    agent.cycle_with_clock(&hub_client, || 8 * DAY).await;
     assert!(files_under(&laptop.join("archived_sessions")).is_empty());
     assert_eq!(calls(&scratch.dir.join("laptop-bin")), [format!("archive {THREAD}"), format!("delete --force {THREAD}")]);
     assert!(agent.state.kept.is_empty());
@@ -1427,10 +1416,10 @@ async fn review_5615_turn_started_inside_delete_survives_restart() {
     let script = std::fs::read_to_string(&ragon).unwrap().replacen(
         "#!/bin/sh", &format!("#!/bin/sh\nprintf '%s\\n' 'late user turn' >> '{}'", root.display()), 1);
     std::fs::write(&ragon, script).unwrap();
-    writer.cycle_at(&client, DAY).await;
+    writer.cycle_with_clock(&client, || DAY).await;
     drop(writer);
     let mut restarted = agent(&home, &ragon, Settings::default());
-    restarted.cycle_at(&client, 8 * DAY).await;
+    restarted.cycle_with_clock(&client, || 8 * DAY).await;
     assert!(std::fs::read_to_string(archived_path(&home)).unwrap_or_default().contains("late user turn"), "turn written after final check was lost");
     assert!(restarted.state.kept.contains_key(THREAD));
 }
@@ -1506,9 +1495,9 @@ async fn archived_on_laptop(tag: &str) -> (Scratch, Hub, PathBuf, PathBuf, HubCl
     write(&rollout_path(&home, THREAD), &meta_line(THREAD, "cli", "/w"));
     let client = client(&hub, &home);
     let mut writer = agent(&home, &ragon, Settings::default());
-    writer.cycle_at(&client, DAY).await;
+    writer.cycle_with_clock(&client, || DAY).await;
     deleted_elsewhere(&hub, THREAD).await;
-    writer.cycle_at(&client, DAY).await;
+    writer.cycle_with_clock(&client, || DAY).await;
     assert!(archived_path(&home).is_file(), "remote deletion did not preserve an archive");
     (scratch, hub, home, ragon, client)
 }
@@ -1519,9 +1508,9 @@ async fn day_three_turn_keeps_the_archive() {
     let (_scratch, _hub, home, ragon, client) = archived_on_laptop("day-three-turn").await;
     append(&archived_path(&home), &said("UserMessage", "local turn"));
     let mut writer = agent(&home, &ragon, Settings::default());
-    writer.cycle_at(&client, 4 * DAY).await;
+    writer.cycle_with_clock(&client, || 4 * DAY).await;
     assert!(writer.state.kept.contains_key(THREAD), "turn was not reported on day three");
-    writer.cycle_at(&client, 8 * DAY).await;
+    writer.cycle_with_clock(&client, || 8 * DAY).await;
     assert!(std::fs::read_to_string(archived_path(&home)).unwrap().contains("local turn"));
 }
 
@@ -1532,9 +1521,9 @@ async fn day_three_unarchive_keeps_the_conversation() {
     let live = rollout_path(&home, THREAD);
     std::fs::rename(archived_path(&home), &live).unwrap();
     let mut writer = agent(&home, &ragon, Settings::default());
-    writer.cycle_at(&client, 4 * DAY).await;
+    writer.cycle_with_clock(&client, || 4 * DAY).await;
     assert!(writer.state.kept.contains_key(THREAD), "unarchive was not reported on day three");
-    writer.cycle_at(&client, 8 * DAY).await;
+    writer.cycle_with_clock(&client, || 8 * DAY).await;
     assert!(live.is_file());
 }
 
@@ -1544,10 +1533,10 @@ async fn archive_hold_suppresses_publication_after_restart() {
     let (_scratch, hub, home, ragon, client) = archived_on_laptop("archive-restart").await;
     for day in [2, 3] {
         let mut writer = agent(&home, &ragon, Settings::default());
-        let report = writer.cycle_at(&away(&home), day * DAY).await;
+        let report = writer.cycle_with_clock(&away(&home), || day * DAY).await;
         assert_eq!(report.errors.len(), 1, "only the manifest request should fail: {report:?}");
         assert_eq!(report.uploads, 0);
-        writer.cycle_at(&client, day * DAY).await;
+        writer.cycle_with_clock(&client, || day * DAY).await;
         assert!(hub.server.sync_store().unwrap().threads().is_empty());
         assert!(archived_path(&home).is_file());
     }
@@ -1563,14 +1552,14 @@ async fn active_writer_defers_archive_until_the_next_cycle() {
     write(&live, &meta_line(THREAD, "cli", "/w"));
     let client = client(&hub, &home);
     let mut writer = agent(&home, &ragon, Settings::default());
-    writer.cycle_at(&client, DAY).await;
+    writer.cycle_with_clock(&client, || DAY).await;
     deleted_elsewhere(&hub, THREAD).await;
     let script = std::fs::read_to_string(&ragon).unwrap();
     std::fs::write(&ragon, script.replace("if [", "if [ \"$1\" = archive ]; then exit 1; fi\nif [")).unwrap();
-    writer.cycle_at(&client, DAY).await;
+    writer.cycle_with_clock(&client, || DAY).await;
     assert!(live.is_file(), "active writer lost its rollout");
     std::fs::write(&ragon, script).unwrap();
     let mut restarted = agent(&home, &ragon, Settings::default());
-    restarted.cycle_at(&client, 2 * DAY).await;
+    restarted.cycle_with_clock(&client, || 2 * DAY).await;
     assert!(archived_path(&home).is_file(), "refused archive was never retried");
 }

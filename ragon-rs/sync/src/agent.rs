@@ -11,7 +11,8 @@
 //! 3. deletes a thread on the hub once every rollout of it has been gone from this device for two
 //!    scans in a row (`ragon delete`, or the TUI's `/delete`);
 //! 4. reads the hub's manifest and applies what other devices decided about this device's threads:
-//!    a deletion with `ragon delete --force <thread>` and an archive state with `ragon archive` or
+//!    a deletion by archiving for seven days before rechecking the family and deleting it,
+//!    and an archive state with `ragon archive` or
 //!    `ragon unarchive`, Codex's own commands, never by moving files (Phase 0 found that moving a
 //!    rollout breaks Codex's reads of it). A deleted thread with turns the hub never had stays on
 //!    this device, unpublished, and `ragon sync status` says so.
@@ -51,6 +52,7 @@ use crate::scan::Local;
 pub const INTERVAL: Duration = Duration::from_secs(1);
 /// How many scans a thread must be missing in before it counts as deleted here.
 const MISSING_SCANS: u32 = 2;
+const REMOTE_DELETE_GRACE_SECONDS: u64 = 7 * 24 * 60 * 60;
 /// How long one of Codex's commands may take.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -103,6 +105,15 @@ pub struct Conflict {
     pub forked: bool,
 }
 
+/// The exact family that the hub acknowledged before the archive command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ArchivedFamily {
+    /// Absent if the command's completion was never recorded.
+    archived_at: Option<u64>,
+    /// Archive-relative file paths and their acknowledged decompressed lengths and hashes.
+    files: BTreeMap<PathBuf, (u64, String)>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     pub cursor: u64,
@@ -116,6 +127,8 @@ pub struct State {
     /// Threads deleted elsewhere but kept here for their unsent turns, and what the user is told.
     #[serde(default)]
     pub kept: BTreeMap<String, String>,
+    #[serde(default)]
+    archives: BTreeMap<String, ArchivedFamily>,
     pub clock: String,
 }
 
@@ -279,7 +292,16 @@ impl Agent {
 
     /// One cycle against the hub.
     pub async fn cycle(&mut self, hub: &HubClient) -> Report {
+        self.cycle_with_clock(hub, || std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()).await
+    }
+
+    /// One cycle with an injectable wall clock (Unix seconds), including across device restarts.
+    pub async fn cycle_with_clock(&mut self, hub: &HubClient, now: impl Fn() -> u64) -> Report {
         let mut report = Report::default();
+        for thread in self.state.archives.keys().cloned().collect::<Vec<_>>() {
+            self.check_archive(&thread, now(), &mut report).await;
+        }
         let locals = scan::scan(&self.codex_home);
         self.notice_forks(&locals);
         let mut publishable = std::borrow::Cow::Borrowed(&locals);
@@ -288,6 +310,9 @@ impl Agent {
                 Ok(edges) => edges,
                 Err(err) => {
                     report.errors.push(err);
+                    if let Err(err) = self.save() {
+                        report.errors.push(format!("could not keep the agent's state: {err}"));
+                    }
                     return report;
                 }
             };
@@ -311,7 +336,7 @@ impl Agent {
         self.publish(hub, &publishable, &mut report).await;
         self.publish_meta(hub, &publishable, &mut report).await;
         self.notice_deletions(hub, &locals, &mut report).await;
-        if let Err(err) = self.apply_manifest(hub, &mut report).await {
+        if let Err(err) = self.apply_manifest(hub, &now, &mut report).await {
             report.errors.push(err);
         }
         if let Err(err) = self.save() {
@@ -580,44 +605,108 @@ impl Agent {
         self.state.threads.iter().find(|(_, state)| state.hub_thread == hub_thread).map(|(thread, _)| thread.clone())
     }
 
-    /// Whether a rollout contains bytes beyond or different from the acknowledged copy.
-    fn unsent(&self, local: &Local) -> Result<bool, String> {
-        let Some(state) = self.state.rollouts.get(&local.rollout) else { return Ok(true) };
-        let chain = chain_of(local, u64::MAX).map_err(|err| format!("could not verify {}: {err}", local.file))?;
-        Ok(chain.len() != state.offset || chain.digest() != state.hash)
-    }
-
-    /// Keeps a thread deleted elsewhere when deleting it would destroy turns only this device has:
-    /// its own, or a sub-agent's. False when there are none.
-    fn keep_unsent(&mut self, thread: &str, report: &mut Report) -> Result<bool, String> {
-        // Scanned again: a turn may have ended since this cycle's uploads.
+    fn family_files(&self, thread: &str) -> Result<(BTreeSet<String>, Vec<Local>), String> {
         let locals = scan::scan(&self.codex_home);
         let edges = family_edges(&self.codex_home, &locals)?;
         let family = descendants(&edges, &BTreeSet::from([thread.to_string()]));
-        let mut unsent = false;
-        for local in locals.iter().filter(|local| family.contains(&local.thread)) {
-            unsent |= self.unsent(local)?;
-        }
-        if !unsent {
-            return Ok(false);
-        }
+        let files = locals.into_iter().filter(|local| family.contains(&local.thread)).collect();
+        Ok((family, files))
+    }
+
+    fn keep(&mut self, thread: &str, reason: &str, report: &mut Report) {
+        let name = scan::names(&self.codex_home).remove(thread).map(|name| format!("\"{name}\" ")).unwrap_or_default();
+        let told = format!(
+            "the conversation {name}({thread}) was deleted on another device, but {reason}: it is kept here and no longer synced. `ragon resume {thread}` opens it, `ragon delete {thread}` deletes it"
+        );
+        report.errors.push(told.clone());
+        self.state.kept.insert(thread.to_string(), told);
+    }
+
+    fn suppress_family(&mut self, thread: &str, family: &BTreeSet<String>) {
+        self.state.deleted.insert(thread.to_owned());
         for child in family.iter().filter(|child| *child != thread) {
             self.state.deleted.insert(child.clone());
             if let Some(state) = self.state.threads.get_mut(child) {
                 state.parent_deleted = true;
             }
         }
-        let name = scan::names(&self.codex_home).remove(thread).map(|name| format!("\"{name}\" ")).unwrap_or_default();
-        let told = format!(
-            "the conversation {name}({thread}) was deleted on another device, but has turns that were never sent from this one: it is kept here and no longer synced. `ragon resume {thread}` opens it, `ragon delete {thread}` deletes it"
-        );
-        report.errors.push(told.clone());
-        self.state.kept.insert(thread.to_string(), told);
+    }
+
+    async fn archive_deleted(&mut self, thread: &str, now: &impl Fn() -> u64, report: &mut Report) -> Result<(), String> {
+        let (family, locals) = self.family_files(thread)?;
+        let mut files = BTreeMap::new();
+        self.state.deleted.insert(thread.to_owned());
+        for local in &locals {
+            let chain = chain_of(local, u64::MAX).map_err(|err| format!("could not verify {}: {err}", local.file))?;
+            let fingerprint = (chain.len(), chain.digest());
+            if !self.state.rollouts.get(&local.rollout).is_some_and(|ack| ack.thread == local.thread
+                && ack.offset == fingerprint.0 && ack.hash == fingerprint.1) {
+                self.suppress_family(thread, &family);
+                self.keep(thread, "has turns that were never sent from this one", report);
+                self.forget_thread(thread);
+                return Ok(());
+            }
+            let name = local.path.file_name().ok_or("missing rollout name")?;
+            files.insert(PathBuf::from(name), fingerprint);
+        }
+        if !locals.iter().any(|local| local.thread == thread) {
+            return Err(format!("could not locate {thread} to archive; sync will retry"));
+        }
+
+        // Record the evidence before the command. An interrupted handoff can only keep the family.
+        self.state.archives.insert(thread.to_owned(), ArchivedFamily { archived_at: None, files });
+        self.save().map_err(|err| format!("could not record archive intent for {thread}: {err}"))?;
+        if let Err(err) = self.codex(&["archive", thread]).await {
+            self.state.archives.remove(thread);
+            return Err(format!("could not archive {thread} here: {err}"));
+        }
+        let now = now();
+        self.suppress_family(thread, &family);
+        self.state.archives.get_mut(thread).expect("recorded archive intent").archived_at = Some(now);
+        self.forget_thread(thread);
+        report.applied.push(format!("archived {thread}"));
+        // A writer could have finished between the hash check and Codex taking its locks.
+        self.check_archive(thread, now, report).await;
+        Ok(())
+    }
+
+    fn archive_matches(&self, thread: &str, archive: &ArchivedFamily) -> Result<bool, String> {
+        let (_, locals) = self.family_files(thread)?;
+        if locals.len() != archive.files.len() {
+            return Ok(false);
+        }
+        let root = self.codex_home.join("archived_sessions");
+        for local in locals {
+            let Some(expected) = local.path.strip_prefix(&root).ok().and_then(|path| archive.files.get(path)) else {
+                return Ok(false);
+            };
+            let chain = chain_of(&local, u64::MAX).map_err(|err| format!("could not verify {}: {err}", local.file))?;
+            if chain.len() != expected.0 || chain.digest() != expected.1 {
+                return Ok(false);
+            }
+        }
         Ok(true)
     }
 
+    async fn check_archive(&mut self, thread: &str, now: u64, report: &mut Report) {
+        let archive = &self.state.archives[thread];
+        match (archive.archived_at, self.archive_matches(thread, archive)) {
+            (Some(start), Ok(true)) if now.saturating_sub(start) < REMOTE_DELETE_GRACE_SECONDS => return,
+            (Some(_), Ok(true)) => match self.codex(&["delete", "--force", thread]).await {
+                Ok(()) => report.applied.push(format!("deleted {thread}")),
+                Err(err) => {
+                    report.errors.push(format!("could not delete {thread} here: {err}"));
+                    return;
+                }
+            },
+            (_, Err(err)) => self.keep(thread, &err, report),
+            _ => self.keep(thread, "its archive changed or could not be confirmed", report),
+        }
+        self.state.archives.remove(thread);
+    }
+
     /// What other devices decided about this device's threads.
-    async fn apply_manifest(&mut self, hub: &HubClient, report: &mut Report) -> Result<(), String> {
+    async fn apply_manifest(&mut self, hub: &HubClient, now: &impl Fn() -> u64, report: &mut Report) -> Result<(), String> {
         let manifest = hub.manifest(self.state.cursor, 0).await?;
         for tombstone in manifest.get("tombstones").and_then(Value::as_array).cloned().unwrap_or_default() {
             let by = tombstone.get("by").and_then(Value::as_str).unwrap_or_default();
@@ -627,14 +716,10 @@ impl Agent {
                 continue;
             }
             let Some(thread) = self.local_thread(hub_thread) else { continue };
-            if !self.keep_unsent(&thread, report)? {
-                match self.codex(&["delete", "--force", &thread]).await {
-                    Ok(()) => report.applied.push(format!("deleted {thread}")),
-                    Err(err) => report.errors.push(format!("could not delete {thread} here: {err}")),
-                }
+            if !self.state.kept.contains_key(&thread) && !self.state.archives.contains_key(&thread)
+                && !self.state.threads.get(&thread).is_some_and(|state| state.parent_deleted) {
+                self.archive_deleted(&thread, now, report).await?;
             }
-            self.state.deleted.insert(thread.clone());
-            self.forget_thread(&thread);
         }
         for record in manifest.get("rollouts").and_then(Value::as_array).cloned().unwrap_or_default() {
             for key in ["archived_hlc", "name_hlc"] {
@@ -647,6 +732,7 @@ impl Agent {
             }
             let Some(hub_thread) = record.get("thread").and_then(Value::as_str) else { continue };
             let Some(thread) = self.local_thread(hub_thread) else { continue };
+            if self.state.deleted.contains(&thread) { continue; }
             let Some(reading) = record.get("archived_hlc").and_then(Value::as_str).and_then(Hlc::parse) else { continue };
             let archived = record.get("archived").and_then(Value::as_bool).unwrap_or(false);
             let Some(state) = self.state.threads.get(&thread).cloned() else { continue };

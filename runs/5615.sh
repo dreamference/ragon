@@ -8,6 +8,10 @@ copy_source ragon-rs
 # The parent launcher manifest inherits its settings from the exported workspace.
 rm "$fixture/source/ragon-rs/Cargo.toml"
 for name in review_5615_incomplete_family_retries_without_deleting \
+    active_writer_defers_archive_until_the_next_cycle \
+    day_three_turn_keeps_the_archive \
+    day_three_unarchive_keeps_the_conversation \
+    archive_hold_suppresses_publication_after_restart \
     review_5615_kept_grandchild_is_private_in_every_cycle \
     review_5615_turn_started_inside_delete_survives_restart \
     tombstone_preserves_unsynced_offline_turns \
