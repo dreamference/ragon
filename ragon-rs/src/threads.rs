@@ -450,6 +450,37 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "the Windows marker identifies a web thread")] // bug #5839
+    fn lists_windows_ask_folder_markers() {
+        let home = home();
+        let root = home.path().join("ask");
+        std::fs::remove_file(root.join(C)).unwrap();
+        std::fs::write(root.join(C), "q-fedcba9876543210").unwrap();
+        std::fs::write(root.join("q-fedcba9876543210/photo.png"), b"fixture").unwrap();
+
+        let web = list(home.path(), "web", 10);
+        assert_eq!(web.len(), 1, "the Windows marker identifies a web thread");
+        assert_eq!(web[0].id, C);
+        assert_eq!(web[0].files, 1);
+        let thread = find(home.path(), C).unwrap();
+        assert_eq!(thread.origin, "web");
+        assert_eq!(thread.files, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "a reverted rollout belongs to its original thread")] // bug #5839
+    fn resolves_reverted_rollouts_by_thread_id() {
+        let home = home();
+        rollout(home.path(), "05-04", "11:00:00", &format!("{C}_{A}"), "ragon_vscode", "after revert");
+
+        let all = list(home.path(), "any", 10);
+        assert_eq!(all.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), [C, B, A], "a reverted rollout belongs to its original thread");
+        assert_eq!(all[0].title, "after revert");
+        assert_eq!(find(home.path(), C).unwrap().title, "after revert");
+        assert_eq!(find(home.path(), A).unwrap().origin, "signal");
+    }
+
+    #[test]
     fn list_takes_its_limit_from_the_command_line() {
         let home = home();
         let (code, text) = run(home.path(), &["list", "--limit", "2", "--json"]);
