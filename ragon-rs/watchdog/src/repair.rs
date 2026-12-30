@@ -223,7 +223,6 @@ pub struct Repairs<M> {
     machine: RefCell<M>,
     report: RefCell<Report>,
     /// The web server failed in this incident, so what needs it may have failed with it.
-    web_failed: RefCell<bool>,
     /// Since when the web server has been starting without an end.
     web_starting: Cell<Option<u64>>,
 }
@@ -233,7 +232,6 @@ impl<M: Machine> Repairs<M> {
         Self {
             machine: RefCell::new(machine),
             report: RefCell::default(),
-            web_failed: RefCell::default(),
             web_starting: Cell::default(),
         }
     }
@@ -360,8 +358,6 @@ impl<M: Machine> Probes for &Repairs<M> {
                 .collect(),
             ..Report::default()
         };
-        let mut web_failed = self.web_failed.borrow_mut();
-        *web_failed &= units.iter().any(|unit| unit.failed());
         let starting = SERVICES
             .into_iter()
             .zip(units)
@@ -377,8 +373,7 @@ impl<M: Machine> Probes for &Repairs<M> {
             if !unit.failed() || sample.window == RecoveryWindow::ManualUpdate {
                 continue;
             }
-            *web_failed |= service == Service::Web;
-            sample.group_restart_allowed |= manifest::needs(service).is_some() && *web_failed;
+            sample.group_restart_allowed |= manifest::needs(service).is_some();
             // The web server that it needs is still coming up, or not proven hung yet: no verdict.
             if web_may_come && manifest::needs(service) == Some(Service::Web)
                 || machine.has(Control::ServiceManager)

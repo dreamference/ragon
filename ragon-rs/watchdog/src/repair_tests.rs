@@ -388,7 +388,6 @@ fn one_failed_bridge_does_not_restart_the_group() {
 }
 
 #[test]
-#[ignore = "bug #6048: the repaired web fault is lost when the watchdog restarts"]
 fn the_group_follows_the_web_server_across_a_restart_of_the_watchdog() {
     let mut bench = Bench::new(Platform::Linux);
     bench.computer.borrow_mut().units.insert(index(Service::Web), Unit::Dead);

@@ -151,7 +151,7 @@ pub struct Observation {
     pub model: Readiness,
     pub window: RecoveryWindow,
     pub cache_reclaim_allowed: bool,
-    /// An independent dependency fault warrants a group restart, and its actions are safe.
+    /// A dependent service has failed, and the group can be safely restarted if Web failed.
     pub group_restart_allowed: bool,
     pub model_safety: ModelSafety,
     /// Keep reporting the failed generation while its failure remains unresolved,
@@ -196,9 +196,10 @@ impl Observation {
         let rollback = self
             .update_failure
             .filter(|_| self.rollback_allowed && service && within_update_window);
+        let web_failed = incident.faults_seen & (1 << Service::Web as usize) != 0;
         [
             restart.map(Action::RestartService),
-            (service && self.group_restart_allowed).then_some(Action::RestartGroup),
+            (service && self.group_restart_allowed && web_failed).then_some(Action::RestartGroup),
             (self.disk == Readiness::Failed && self.cache_reclaim_allowed)
                 .then_some(Action::ReclaimCaches),
             (self.model == Readiness::Failed
