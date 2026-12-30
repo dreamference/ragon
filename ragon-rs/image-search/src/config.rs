@@ -331,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #4446"]
+
     fn unnamed_image_search_does_not_take_a_port_from_either_of_two_services() {
         let dir = tempfile::tempdir().unwrap();
         for (service, port) in [("node", 18001), ("two", 18002)] {
