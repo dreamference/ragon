@@ -386,6 +386,22 @@ mod tests {
         assert!(b.lifecycle.exporter.is_none(), "an exporter without a store");
     }
 
+    /// The switch is read every five seconds, and what a store stores before that must reach the exporter.
+    #[test]
+    fn the_exporter_starts_at_the_tick_in_which_the_store_is_ready() {
+        let mut b = Bench::new("soon");
+        stand_in(&mut b);
+        std::fs::create_dir(b.home.join("telemetry-export")).unwrap();
+        std::fs::write(b.home.join("telemetry-export/settings.json"), "{}").unwrap();
+        b.config("[features]\ntelemetry = true\ntelemetry_export = true\n");
+        let end = Instant::now() + Duration::from_secs(20);
+        while !b.lifecycle.served {
+            assert!(Instant::now() < end, "the store is not ready in time");
+            b.lifecycle.tick(b.now, &|_| ());
+        }
+        assert!(b.lifecycle.exporter.is_some());
+    }
+
     /// #1562: an exporter that is started again with the value that overrides the air gap would send.
     #[test]
     fn while_the_air_gap_is_not_confirmed_an_exporter_starts_only_to_be_asked() {
