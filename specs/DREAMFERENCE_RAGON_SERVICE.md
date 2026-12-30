@@ -1571,7 +1571,7 @@ FrontDoor is the design of the site; this document says how each machine runs it
 | OP32: plain admin jobs stay | §6.1, S6.1 to S6.8 | changed, a | the only job that a node takes, from its primary, as the account named at pairing |
 | R49, OP33: a cap on agent runs | S6.11, S11.6 | same | the ledger of the primary counts them |
 | R50: traffic inside the cluster goes on with the air gap on | B14, §9.1, S9.8 | differs, not ruled: Q11 | the service opens no connection, to a peer neither |
-| R50, A54: the audit covers the primary; nodes "later" | §9.2, N11 | same — N11 supplies the later date. | it covers the service on every machine, in 0.9.14 |
+| R50, A54: the audit covers the primary; nodes "later" | §9.2, N11 | same: N11 supplies the later date. | it covers the service on every machine, in 0.9.14 |
 | R50 and the way out through a company's proxy: not mentioned | answer 5 of 2026-12-30, §9.3, S9.9, S9.10 | open, Q22 | every part uses the system's proxy and trusted certificates; the cluster's own links go direct |
 | R51, OP34: histories on a node's disk are encrypted | §4.2 | same | nothing is written there before that is built; the key is not in §4.2 yet |
 | R52, R53: routing log, usage | §4.3 | same | both are records of the primary; no line leaves the machine |
