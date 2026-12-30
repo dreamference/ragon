@@ -606,6 +606,8 @@ async function patchPaths(root: string, patch: string): Promise<string[]> {
  */
 export async function apply(root: string, patch: unknown, options: { cached?: boolean; reverse?: boolean; index?: boolean; zeroContext?: boolean; expectedDiff?: unknown }): Promise<void> {
   if (typeof patch !== "string" || patch.length > MAX_OUTPUT || !/^(?:diff --git |@@ )/m.test(patch)) throw new GitError("not a patch");
+  // Git reads the stand-in of a file Review does not show (`notShown`) as a new empty file.
+  if (/^new file mode \d+\nPreview omitted: /m.test(patch)) throw new GitError("not a patch");
   const files = await patchPaths(root, patch);
   for (const file of files) insidePath(root, file);
   const args = ["apply", "--whitespace=nowarn", "--recount"];
