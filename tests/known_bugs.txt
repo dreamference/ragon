@@ -19,3 +19,5 @@
 4867 tests/test_native_service_port_conflicts.py::test_relay_unwinds_on_port_conflict
 4867 tests/test_service_port_conflicts.py::test_occupied_second_port
 4867 tests/test_service_port_conflicts.py::test_occupied_service_port
+5671 desktop/ui/src/AppSend.test.tsx::joins an Ask question read from history when another browser starts a turn
+5671 desktop/ui/src/AppSend.test.tsx::receives a follow-up when another browser already loaded the idle Ask question

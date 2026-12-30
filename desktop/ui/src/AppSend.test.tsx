@@ -127,6 +127,64 @@ function fakeClipboard() {
 }
 
 describe("App", () => {
+  async function openAskObserver(status: "idle" | "notLoaded") {
+    const question = { ...THREAD, cwd: "/scratch/ask/q-a1", preview: "Question from history", status: { type: status }, turns: [REPLY] };
+    const streamed = {
+      ...REPLY, id: "follow-up",
+      items: [{ id: "follow-up-answer", type: "agentMessage", text: "The second answer reached this window." }],
+    };
+    const requests = fakeBridge({
+      answers: {
+        "thread/list": { data: [question], nextCursor: null },
+        "thread/read": { thread: question },
+        "thread/resume": { thread: question },
+      },
+    });
+    window.ragonWindowType = "web";
+    const say = (method: string, params: object) => window.dispatchEvent(new MessageEvent("message", {
+      data: { channel: "work://message", payload: { method, params } },
+    }));
+    await act(async () => root.render(<App />));
+    const history = await vi.waitFor(() => {
+      const row = host.querySelector<HTMLButtonElement>('[data-thread-id="thread-1"] button.thread');
+      expect(row?.textContent).toBe(question.preview);
+      return row!;
+    });
+    await act(async () => history.click());
+    const opened = () => requests.filter((request) => request.method === "thread/resume" && request.params.threadId === question.id);
+    const followUp = async () => {
+      // The app-server scopes turn events to subscribed connections.
+      if (opened().length === 1) {
+        await act(async () => say("turn/started", { threadId: question.id, turn: { ...streamed, status: "inProgress", items: [] } }));
+        expect(host.querySelector(".turn-inProgress")).not.toBeNull();
+        await act(async () => say("turn/completed", { threadId: question.id, turn: streamed }));
+      }
+      expect(host.textContent).toContain(streamed.items[0].text);
+      expect(requests.some((request) => request.method === "turn/start")).toBe(false);
+    };
+    return { question, requests, opened, say, followUp };
+  }
+
+  // bug #5671
+  it.fails("receives a follow-up when another browser already loaded the idle Ask question", async () => {
+    const observer = await openAskObserver("idle");
+    await observer.followUp();
+    expect(observer.opened()).toHaveLength(1);
+  });
+
+  // bug #5671
+  it.fails("joins an Ask question read from history when another browser starts a turn", async () => {
+    const observer = await openAskObserver("notLoaded");
+    expect(observer.requests.some((request) => request.method === "thread/read" && request.params.threadId === observer.question.id)).toBe(true);
+    expect(observer.opened()).toHaveLength(0);
+    // Status broadcasts reach the renderer even before it subscribes to the thread's turn events.
+    await act(async () => {
+      observer.say("thread/status/changed", { threadId: observer.question.id, status: { type: "active", activeFlags: [] } });
+    });
+    await observer.followUp();
+    expect(observer.opened()).toHaveLength(1);
+  });
+
   it("still says why a silent model node's turn was stopped, and how to go on, after the page is reloaded", async () => {
     const stopped = "The turn was stopped: box sent nothing for 15 minutes. When it is back: ragon resume thread-1";
     const turn = (status: string) => ({ id: "turn-1", items: [], status, error: null });
