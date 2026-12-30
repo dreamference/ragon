@@ -1,25 +1,30 @@
+// @vitest-environment happy-dom
 // First-run page: visibility rule, steps, rendered states, callbacks.
-import { isValidElement, type ReactElement, type ReactNode } from "react";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+import { loadAdminLocale } from "./i18n";
+import { DesktopLanguage } from "./i18n/desktop";
 import { WELCOME_STEPS, WelcomeDialog, showsWelcome } from "./WelcomeDialog";
 
-/** Collects every element of `type` in a rendered tree, expanding no components. */
-function findAll(node: ReactNode, type: string, out: ReactElement<Record<string, unknown>>[] = []): ReactElement<Record<string, unknown>>[] {
-  if (Array.isArray(node)) node.forEach((child) => findAll(child as ReactNode, type, out));
-  else if (isValidElement<Record<string, unknown>>(node)) {
-    if (node.type === type) out.push(node);
-    findAll(node.props.children as ReactNode, type, out);
-  }
-  return out;
-}
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-// Lets the component function be called directly: state stays at its initial value.
-vi.mock("react", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("react")>();
-  return { ...actual, useState: <T,>(initial: T): [T, () => void] => [initial, () => undefined] };
-});
+async function inWelcome(check: (host: HTMLElement) => Promise<void>, locale: "ja" | null = null, onChoose = vi.fn()) {
+  if (locale) await loadAdminLocale(locale);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<DesktopLanguage.Provider value={locale}>
+      <WelcomeDialog quickShortcut="Ctrl+Space" onChoose={onChoose} />
+    </DesktopLanguage.Provider>));
+    await check(host);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+}
 
 describe("showsWelcome", () => {
   it("shows only when unseen, empty and in a full window", () => {
@@ -58,11 +63,27 @@ describe("WelcomeDialog", () => {
     expect(html()).toContain("The model runs on your node");
   });
 
-  it("calls onChoose with later from Not now", () => {
+  it("calls onChoose with later from Not now", async () => {
     const onChoose = vi.fn();
-    const tree = WelcomeDialog({ quickShortcut: "Ctrl+Space", onChoose }) as ReactElement<Record<string, unknown>>;
-    const skip = findAll(tree, "button").find((button) => button.props.className === "link-button welcome-skip");
-    (skip?.props.onClick as () => void)();
-    expect(onChoose).toHaveBeenCalledWith("later");
+    await inWelcome(async (host) => {
+      await act(async () => host.querySelector<HTMLButtonElement>(".welcome-skip")!.click());
+      expect(onChoose).toHaveBeenCalledWith("later");
+    }, null, onChoose);
+  });
+
+  it.fails("welcome controls follow DesktopLanguage (bug #5876)", async () => {
+    await inWelcome(async (host) => {
+      const firstChoice = host.querySelector<HTMLButtonElement>('[role="radio"]')!;
+      await act(async () => firstChoice.click());
+      const primary = host.querySelector<HTMLButtonElement>(".welcome-buttons .primary")!;
+      const firstPage = [host.querySelector("h2")?.textContent, firstChoice.querySelector("strong")?.textContent, primary.textContent];
+      await act(async () => primary.click());
+      const back = host.querySelector<HTMLButtonElement>(".welcome-buttons button:not(.primary)")!;
+      const backText = back.textContent;
+      await act(async () => back.click());
+      expect(host.querySelector('[aria-checked="true"]')).not.toBeNull();
+      expect(firstPage).toEqual(["Ragon へようこそ", "プロジェクトフォルダーを開く", "続行"]);
+      expect(backText).toBe("戻る");
+    }, "ja");
   });
 });
