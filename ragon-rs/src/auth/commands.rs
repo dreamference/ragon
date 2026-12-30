@@ -1247,12 +1247,13 @@ pub const PAIR_NO_ACCOUNTS: i32 = 3;
 /// # Errors
 /// The accounts server cannot be reached or FILE cannot be written.
 #[cfg(any(unix, windows))]
-async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Option<&Path>, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
+async fn pair_signal(args: &[String], resolve_gate: impl std::future::Future<Output = anyhow::Result<String>>, codex_home: &Path, profile: Option<&Path>, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let (Some(identity), Some(out)) = (flag("--identity"), flag("--out")) else {
         writeln!(io.out, "Usage: ragon pair signal --identity +NUMBER --out FILE (ragon signal setup runs it)")?;
         return Ok(Outcome::done(2));
     };
+    let gate = &resolve_gate.await?;
     if super::gate_accounts_lenient(gate).await == Some(false) {
         writeln!(io.out, "This node has no accounts, so the Signal bridge pairs with ragon web as before.")?;
         return Ok(Outcome::done(PAIR_NO_ACCOUNTS));
@@ -1487,6 +1488,11 @@ pub async fn run_pair(args: &[String], gate: &str, codex_home: &Path, io: &mut I
     run_pair_for_platform(args, gate, codex_home, user_profile().as_deref(), io, cfg!(any(unix, windows))).await
 }
 
+/// Discover the primary only after the pairing command line has been validated.
+pub(crate) async fn run_pair_at_primary(args: &[String], codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
+    run_pair_with_primary(args, crate::node::resolve_host(false), codex_home, user_profile().as_deref(), io, cfg!(any(unix, windows))).await
+}
+
 /// The signed-in user's profile (`HOME`, else `USERPROFILE`), where the user's service key lives
 /// (`.config/dreamference/service-key`). Never derived from CODEX_HOME, which may be anywhere.
 pub fn user_profile() -> Option<PathBuf> {
@@ -1515,6 +1521,17 @@ pub async fn run_pair_for_platform(
     io: &mut Io<'_>,
     signal_supported: bool,
 ) -> anyhow::Result<Outcome> {
+    run_pair_with_primary(args, async { Ok(gate.to_string()) }, codex_home, profile, io, signal_supported).await
+}
+
+async fn run_pair_with_primary(
+    args: &[String],
+    resolve_gate: impl std::future::Future<Output = anyhow::Result<String>>,
+    codex_home: &Path,
+    profile: Option<&Path>,
+    io: &mut Io<'_>,
+    signal_supported: bool,
+) -> anyhow::Result<Outcome> {
     if args.first().is_some_and(|kind| kind == SIGNAL_KIND) {
         if !signal_supported {
             writeln!(io.out, "{SIGNAL_UNSUPPORTED}")?;
@@ -1522,11 +1539,11 @@ pub async fn run_pair_for_platform(
         }
         #[cfg(any(unix, windows))]
         {
-            return pair_signal(&args[1..], gate, codex_home, profile, io).await;
+            return pair_signal(&args[1..], resolve_gate, codex_home, profile, io).await;
         }
         #[cfg(not(any(unix, windows)))]
         {
-            let _ = (gate, codex_home, profile);
+            let _ = (resolve_gate, codex_home, profile);
             writeln!(io.out, "{SIGNAL_UNSUPPORTED}")?;
             return Ok(Outcome::done(2));
         }
@@ -1544,6 +1561,7 @@ pub async fn run_pair_for_platform(
             return Ok(Outcome::done(2));
         }
     };
+    let gate = &resolve_gate.await?;
     let primary = connect(gate, codex_home).await?;
     if primary.bearer().is_none() {
         // A node without accounts (0.9.8's default) pairs phones as 0.9.7 did, on the bridge's machine.
