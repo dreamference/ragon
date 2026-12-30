@@ -619,15 +619,10 @@ class ForgeService:
             return 0
         try:
             state = ForgeSettings.decided_state()
-        except ForgeStateError as error:
-            print(f"❌ {error}", file=sys.stderr)
-            return 1
-        if not state.get("role") and state.get("told_record"):
-            print(f"❌ This node's forge waits: {WAITS}.", file=sys.stderr)
-            return 1
-        if state.get("role") != ROLE_RECORD or not ForgeSettings.enabled():
-            return 0
-        try:
+            if not state.get("role") and state.get("told_record"):
+                raise ForgeStateError(f"This node's forge waits: {WAITS}.")
+            if state.get("role") != ROLE_RECORD or not ForgeSettings.enabled():
+                return 0
             ForgeContainer.prepare_start()
         except ForgeStateError as error:
             print(f"❌ {error}", file=sys.stderr)
