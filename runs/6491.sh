@@ -9,5 +9,5 @@ cd "$fixture/source/desktop/ui"
 install_js 2>&1 | tee "$RUN_EVIDENCE/npm.log"
 npm test -- src/admin/pages/backups/backupsClick.test.tsx --reporter=json \
     --outputFile="$RUN_EVIDENCE/vitest.json" 2>&1 | tee "$RUN_EVIDENCE/vitest.log"
-expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 4 || exit 1
+expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 8 || exit 1
 finish_run

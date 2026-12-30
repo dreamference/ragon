@@ -1,4 +1,5 @@
 import { askAnchor } from "../../ask/anchors";
+import { isJobActive } from "../jobs/jobs";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckStatus, useCheck } from "../../CheckStatus";
 import { Confirmation, submit } from "../../ActionForm";
@@ -105,17 +106,22 @@ export type BackupTarget = "node" | "fleet";
 
 type Pending = { request: Request; action: Action; target?: BackupTarget };
 
-const unfinished = ["queued", "running", "cancelling"];
 const JOB_READ_MS = 1000;
+/** Failed reads in a row after which the page stops waiting; a restart of the service takes less. */
+const JOB_READS_LOST = 30;
 
-/** Waits for the job to end, however long a backup takes, while the page is shown. */
-async function jobEnd(transport: AdminTransport, id: string, shown: () => boolean): Promise<void> {
+/** Waits for the job to end, however long a backup takes, while the page is shown. False when it cannot be read. */
+async function jobEnd(transport: AdminTransport, id: string, shown: () => boolean): Promise<boolean> {
+  let failed = 0;
   while (transport.readJob && shown()) {
-    // A read that fails says nothing about the job: ask again.
+    // One failed read says nothing about the job; many in a row say this page will not learn how it ends.
     const job = await transport.readJob(id).catch(() => undefined);
-    if (job === null || (job && !unfinished.includes(job.state))) return;
+    if (job === null || (job && !isJobActive(job.state))) return true;
+    failed = job ? 0 : failed + 1;
+    if (failed === JOB_READS_LOST) return false;
     await new Promise(done => setTimeout(done, JOB_READ_MS));
   }
+  return true;
 }
 
 export function BackupsPage({ node, session, transport, openJob }: {
@@ -164,7 +170,7 @@ export function BackupsPage({ node, session, transport, openJob }: {
       if (answer.job) {
         // The drawer shows progress, Cancel and a failure; the figures here change when the job ends.
         openJob?.(answer.job);
-        await jobEnd(transport, answer.job, () => shown.current);
+        if (!await jobEnd(transport, answer.job, () => shown.current)) setMessage(text.jobUnread);
       }
       await load();
     } catch { setMessage(text.failed); }
