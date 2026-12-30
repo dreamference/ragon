@@ -539,6 +539,13 @@ fn no_user_daemon_overrides(command: &Command, args: &[OsString]) -> bool {
     })
 }
 
+/// Report parser errors before reaching a primary or starting a model session.
+fn validate_codex_args(command: &Command, args: &[OsString]) {
+    if command.clone().try_get_matches_from(args).is_err() {
+        help::rebrand_command(command.clone()).get_matches_from(args);
+    }
+}
+
 /// Rewrites the command line so Codex talks to the local model, doing the setup that requires.
 ///
 /// `command` is Codex's root CLI definition, used to find the subcommand. Returns the arguments
@@ -637,6 +644,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && matches!(user_args[index].as_str(), "login" | "logout" | "sessions")
         && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
     {
+        // Account subcommands have their own parser. Validate only the root options here.
+        validate_codex_args(command, &args[..index + 1]);
         let (which, rest) = (user_args[index].as_str(), &user_args[index + 1..]);
         if let Some(usage) = auth::commands::help(which, rest) {
             println!("{usage}");
@@ -664,9 +673,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
     {
         let rest = &user_args[index + if user_args[index] == "chat" { 2 } else { 1 }..];
-        // `--help` prints the usage and asks no node, so it works before there is one.
-        let help = matches!(rest, [flag] | [_, flag] if matches!(flag.as_str(), "-h" | "--help"));
-        let host = if help { String::new() } else { node::resolve_host(false).await? };
         let codex_home = codex_utils_home_dir::find_codex_home()
             .context("could not resolve CODEX_HOME")?
             .as_path()
@@ -676,7 +682,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         let mut input = stdin.lock();
         let mut out = std::io::stdout();
         let mut io = auth::commands::Io { input: &mut input, out: &mut out, tty };
-        let outcome = auth::commands::run_pair(rest, &host, &codex_home, &mut io).await?;
+        let outcome = auth::commands::run_pair_at_primary(rest, &codex_home, &mut io).await?;
         std::process::exit(outcome.code);
     }
     let doctor_text = subcommand.is_some_and(|index| {
@@ -1113,6 +1119,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
                 matches!(user_args[index].as_str(), "cloud" | "cloud-tasks" | "apply" | "a")
             })
         {
+            validate_codex_args(command, &args);
             if matches!(user_args[index].as_str(), "cloud" | "cloud-tasks") {
                 let known = node::inputs();
                 anyhow::ensure!(
@@ -1147,8 +1154,16 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         }
         return Ok(args);
     }
-    // The compatibility mode, fixed for the session's life; a value naming no mode stops here.
+    // Check compatibility first, then validate the arguments Codex will receive.
     let compat_mode = compat::check_at_start(&with_compat)?;
+    let interactive = subcommand.is_none_or(|index| command.find_subcommand(&user_args[index]).is_none());
+    let tui = interactive || subcommand.is_some_and(|index| matches!(user_args[index].as_str(), "resume" | "fork"));
+    if compat_mode.mode == compat::Mode::Claude && tui {
+        let (codex_args, _, _) = compat_permissions::take_tui_flags(args.clone());
+        validate_codex_args(command, &codex_args);
+    } else {
+        validate_codex_args(command, &args);
+    }
     let claude_takeover = compat::takeover(&compat_mode).unwrap_or_else(|why| {
         notice::say(&format!("⚠️  {why}."));
         false
@@ -1198,7 +1213,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         notice::say(&line);
     }
     // The interactive TUI (no subcommand, or a prompt) says once what a night run finished.
-    let interactive = subcommand.is_none_or(|index| command.find_subcommand(&user_args[index]).is_none());
     for line in compat::startup_lines(&compat_mode, interactive) {
         notice::say(&line);
     }
@@ -1356,8 +1370,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     compaction::prepare_drop(&args, &codex_home, model.max_model_len);
     // What was said above, shown inside the TUI too: its first frame covers stderr (notice.rs).
     // After the ledger's registration, so the notice group follows it in `config.toml`.
-    // `resume` and `fork` open the TUI too.
-    let tui = interactive || subcommand.is_some_and(|index| matches!(user_args[index].as_str(), "resume" | "fork"));
     // The footer names the folder and the branch edits land in, unless the user chose a status line.
     let args = worktree::with_status_line(args, &user_args, &codex_home, tui);
     // The compatibility mode's renderer and key map, for this session only (compat_tui.rs).

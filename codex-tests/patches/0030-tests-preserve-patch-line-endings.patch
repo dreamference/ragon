@@ -1,0 +1,96 @@
+diff --git a/codex-rs/core/src/tools/handlers/apply_patch_tests.rs b/codex-rs/core/src/tools/handlers/apply_patch_tests.rs
+--- a/codex-rs/core/src/tools/handlers/apply_patch_tests.rs
++++ b/codex-rs/core/src/tools/handlers/apply_patch_tests.rs
+@@ -61,6 +61,10 @@
+ #[tokio::test]
+ async fn file_update_mode_follows_preserve_line_endings_feature() {
+     let (_, mut turn) = make_session_and_context().await;
++    Arc::make_mut(&mut turn.config)
++        .features
++        .disable(codex_features::Feature::ApplyPatchPreserveLineEndings)
++        .expect("feature should be disabled");
+     assert_eq!(
+         apply_patch_file_update_mode(&turn),
+         codex_apply_patch::ApplyPatchFileUpdateMode::NormalizeToLf
+@@ -73,6 +77,35 @@
+     assert_eq!(
+         apply_patch_file_update_mode(&turn),
+         codex_apply_patch::ApplyPatchFileUpdateMode::PreserveLineEndings
++    );
++}
++
++#[tokio::test]
++async fn default_update_preserves_crlf() {
++    let (_, turn) = make_session_and_context().await;
++    let tmp = TempDir::new().expect("tmp");
++    let file = tmp.path().join("smoke.txt");
++    std::fs::write(&file, b"first\r\nbefore\r\nlast\r\n").expect("write fixture");
++    let cwd = PathUri::from_abs_path(&tmp.path().abs());
++    let patch = "*** Begin Patch\n*** Update File: smoke.txt\n@@\n-before\n+after\n*** End Patch";
++    let options = codex_apply_patch::ApplyPatchOptions {
++        update_file_mode: apply_patch_file_update_mode(&turn),
++        ..Default::default()
++    };
++    codex_apply_patch::apply_patch_with_options(
++        patch,
++        options,
++        &cwd,
++        &mut Vec::new(),
++        &mut Vec::new(),
++        LOCAL_FS.as_ref(),
++        None,
++    )
++    .await
++    .expect("apply the middle-line edit");
++    assert_eq!(
++        std::fs::read(file).expect("read patched file"),
++        b"first\r\nafter\r\nlast\r\n".to_vec()
+     );
+ }
+
+diff --git a/codex-rs/core/src/exec_env_tests.rs b/codex-rs/core/src/exec_env_tests.rs
+--- a/codex-rs/core/src/exec_env_tests.rs
++++ b/codex-rs/core/src/exec_env_tests.rs
+@@ -48,6 +48,7 @@
+         "stale".to_string(),
+     )]);
+     let mut features = Features::with_defaults();
++    features.disable(Feature::ApplyPatchPreserveLineEndings);
+
+     inject_apply_patch_env(&mut env, &features);
+     assert_eq!(env, HashMap::new());
+diff --git a/codex-rs/core/tests/suite/apply_patch_cli.rs b/codex-rs/core/tests/suite/apply_patch_cli.rs
+--- a/codex-rs/core/tests/suite/apply_patch_cli.rs
++++ b/codex-rs/core/tests/suite/apply_patch_cli.rs
+@@ -398,7 +398,14 @@
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn apply_patch_normalizes_crlf_without_preserve_line_endings_feature() -> Result<()> {
+     assert_apply_patch_crlf_update(
+-        |builder| builder,
++        |builder| {
++            builder.with_config(|config| {
++                config
++                    .features
++                    .disable(Feature::ApplyPatchPreserveLineEndings)
++                    .expect("feature should be disabled");
++            })
++        },
+         CrLfApplyPatchModelOutput::CustomTool,
+         "after\n",
+     )
+@@ -427,7 +434,14 @@
+ -> Result<()> {
+     skip_if_wine_exec!(Ok(()), "uses a POSIX shell heredoc");
+     assert_apply_patch_crlf_update(
+-        |builder| builder,
++        |builder| {
++            builder.with_config(|config| {
++                config
++                    .features
++                    .disable(Feature::ApplyPatchPreserveLineEndings)
++                    .expect("feature should be disabled");
++            })
++        },
+         CrLfApplyPatchModelOutput::ExecCommandViaHeredoc,
+         "after\n",
+     )

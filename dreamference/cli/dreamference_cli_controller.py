@@ -3043,7 +3043,7 @@ class DreamferenceCLIController:
             action="store_true",
             help=(
                 "Also write the full result to $CODEX_HOME/audit/<timestamp>-<session>.json (the "
-                "session is exec, tui, app, web, docs or sync)"
+                "session is exec, tui, app, web, docs, sync, claude or ide)"
             ),
         )
         audit_egress_parser.add_argument("--ragon-docs-bin", default=None, help=argparse.SUPPRESS)

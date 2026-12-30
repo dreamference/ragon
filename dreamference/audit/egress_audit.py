@@ -1690,7 +1690,7 @@ class EgressAudit:
             prompt (Optional[str]): The prompt for the traced session; a one-word reply by default.
             write_json (bool): Also write the full result to
                 `$CODEX_HOME/audit/<timestamp>-<session>.json`, the session being `exec`, `tui`,
-                `app` or `web`.
+                `app`, `web`, `docs`, `sync`, `claude` or `ide`.
             tui (bool): Trace the full-screen interface on a pseudo-terminal instead of
                 `ragon exec`. Codex starts things there that `exec` never does.
             app (bool): Trace the desktop app in its hidden audit session instead (needs a

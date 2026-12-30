@@ -13,6 +13,8 @@ mod launcher_test_home;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const WORDS: &str = "RAGON_ENTRY_WORDS";
@@ -26,12 +28,21 @@ const ARG: &str = "<<<arg>>>";
 fn ragon_child() {
     let Ok(words) = std::env::var(WORDS) else { return };
     let words: Vec<String> = serde_json::from_str(&words).unwrap();
-    let command = clap::Command::new("ragon")
+    let mut command = clap::Command::new("ragon")
         .subcommand(clap::Command::new("exec").arg(clap::Arg::new("prompt")))
         .subcommand(clap::Command::new("resume"))
+        .subcommand(clap::Command::new("cloud").alias("cloud-tasks"))
+        .subcommand(clap::Command::new("apply").alias("a").arg(clap::Arg::new("task").required(true)))
+        .arg(clap::Arg::new("approval_policy").long("ask-for-approval").value_parser(["on-request", "never"]))
+        .arg(clap::Arg::new("model").short('m').long("model"))
+        .arg(clap::Arg::new("auto_review").long("approve-for-me").action(clap::ArgAction::SetTrue).conflicts_with("approval_policy"))
         .arg(clap::Arg::new("config").short('c').long("config").action(clap::ArgAction::Append).global(true))
         .arg(clap::Arg::new("prompt"));
-    let args = std::iter::once("ragon".to_string()).chain(words).map(OsString::from).collect();
+    command.build();
+    let args: Vec<OsString> = std::iter::once("ragon".to_string()).chain(words).map(OsString::from).collect();
+    if let Some(value) = ragon_launcher::compat::flag_value(&args) {
+        set_env(ragon_launcher::compat::ENV, value);
+    }
     print!("{BEGIN}");
     std::io::stdout().flush().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -100,11 +111,14 @@ fn ended(child: std::process::Child) -> Run {
 }
 
 /// A model server on loopback: it lists one model and knows nothing else.
-fn model_server() -> String {
+fn model_server() -> (String, Arc<AtomicUsize>) {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let observed = requests.clone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let host = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
+            observed.fetch_add(1, Ordering::Relaxed);
             std::thread::spawn(move || {
                 let mut head = Vec::new();
                 let mut buffer = [0; 4096];
@@ -127,7 +141,7 @@ fn model_server() -> String {
             });
         }
     });
-    host
+    (host, requests)
 }
 
 fn program(path: &Path, script: &str) {
@@ -179,7 +193,7 @@ fn machine() -> PathBuf {
     );
     set_env("RAGON_CODE_BIN", bin.join("ragon-code"));
     set_env("RAGON_DOCS_BIN", bin.join("ragon-docs"));
-    set_env("DREAMFERENCE_VLLM_HOST", model_server());
+    set_env("DREAMFERENCE_VLLM_HOST", model_server().0);
     project
 }
 
@@ -212,6 +226,117 @@ fn doctor_preamble_stays_off_with_flags_before_or_after_doctor() {
             assert_eq!(run.args(), format!("ragon\n{}", words.join("\n")));
             assert_eq!(run.out.lines().count(), words.len() + 1, "{words:?}: {}", run.out);
         }
+    }
+}
+
+#[test]
+fn unknown_root_option_skips_model_discovery() {
+    let project = machine();
+    let (host, requests) = model_server();
+    set_env("DREAMFERENCE_VLLM_HOST", host);
+    let run = ragon(&project, &["--definitely-unknown"]);
+    assert_eq!(requests.load(Ordering::Relaxed), 0, "{}{}", run.out, run.err);
+    assert_eq!(run.code, Some(2), "{}{}", run.out, run.err);
+    assert!(run.err.contains("unexpected argument '--definitely-unknown'"), "{}", run.err);
+}
+
+#[test]
+#[cfg(not(windows))]
+fn claude_tui_permission_flags_survive_early_validation() {
+    let project = machine();
+    for flags in [
+        &["--permission-mode", "plan", "--allowedTools", "Read", "--disallowed-tools=Write"][..],
+        &["--permission-mode=plan", "--allowed-tools=Read", "--disallowedTools", "Write"],
+    ] {
+        let words = ["--compat", "claude"].into_iter().chain(flags.iter().copied()).collect::<Vec<_>>();
+        let run = ragon(&project, &words);
+        let args = run.args();
+        for flag in flags.iter().filter(|flag| flag.starts_with("--")) {
+            assert!(!args.contains(flag), "{args}");
+        }
+        assert!(run.err.contains("Permission mode plan"), "{}", run.err);
+    }
+}
+
+#[test]
+fn invalid_options_skip_model_discovery() {
+    let project = machine();
+    let (host, requests) = model_server();
+    set_env("DREAMFERENCE_VLLM_HOST", host);
+    for (words, diagnostic) in [
+        (&["--ask-for-approval", "bogus"][..], "invalid value"),
+        (&["-m"][..], "a value is required"),
+        (&["--approve-for-me", "--ask-for-approval", "on-request"][..], "cannot be used with"),
+    ] {
+        let run = ragon(&project, words);
+        assert_eq!(requests.swap(0, Ordering::Relaxed), 0, "{words:?}: {}{}", run.out, run.err);
+        assert_eq!(run.code, Some(2), "{words:?}: {}{}", run.out, run.err);
+        assert!(run.err.contains(diagnostic), "{}", run.err);
+    }
+}
+
+#[test]
+#[cfg(not(windows))]
+fn saved_compat_tui_permission_flags_survive_early_validation() {
+    let project = machine();
+    write(&user_config(), "ragon_compat = \"claude\"\n");
+    let run = ragon(&project, &["--permission-mode", "plan", "--allowed-tools", "Read"]);
+    let args = run.args();
+    assert!(!args.contains("--permission-mode"), "{args}");
+    assert!(!args.contains("--allowed-tools"), "{args}");
+    assert!(run.err.contains("Permission mode plan"), "{}", run.err);
+}
+
+#[test]
+fn invalid_options_before_account_commands_skip_primary_discovery() {
+    let project = machine();
+    let (host, requests) = model_server();
+    set_env("DREAMFERENCE_VLLM_HOST", host);
+    let mut failures = Vec::new();
+    for command in ["login", "logout", "sessions"] {
+        let run = ragon(&project, &["--definitely-unknown", command]);
+        let count = requests.swap(0, Ordering::Relaxed);
+        if count != 0 || run.code != Some(2) || !run.err.contains("unexpected argument '--definitely-unknown'") {
+            failures.push(format!("{command} ({count} requests, exit {:?}): {}{}", run.code, run.out, run.err));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn invalid_backend_options_skip_primary_discovery() {
+    let project = machine();
+    let (host, requests) = model_server();
+    set_env("DREAMFERENCE_VLLM_HOST", host);
+    for command in ["cloud", "cloud-tasks", "apply", "a"] {
+        let run = ragon(&project, &[command, "--definitely-unknown"]);
+        assert_eq!(requests.swap(0, Ordering::Relaxed), 0, "{command}: {}{}", run.out, run.err);
+        assert_eq!(run.code, Some(2), "{command}: {}{}", run.out, run.err);
+        assert!(run.err.contains("unexpected argument '--definitely-unknown'"), "{}", run.err);
+    }
+}
+
+#[test]
+fn invalid_pair_options_skip_primary_discovery() {
+    let project = machine();
+    let (host, requests) = model_server();
+    set_env("DREAMFERENCE_VLLM_HOST", "");
+    let url = reqwest::Url::parse(&host).unwrap();
+    let node = ragon_node_locator::Node {
+        address: url.host_str().unwrap().into(),
+        model_port: url.port().unwrap(),
+        ..Default::default()
+    };
+    write(&ragon_node_locator::node_file().unwrap(), &node.render());
+    for words in [
+        &["pair", "--definitely-unknown"][..],
+        &["chat", "pair", "telegram", "--definitely-unknown"][..],
+        &["pair", "signal", "--identity"][..],
+    ] {
+        let run = ragon(&project, words);
+        assert_eq!(requests.swap(0, Ordering::Relaxed), 0, "{words:?}: {}{}", run.out, run.err);
+        assert_eq!(run.code, Some(2), "{words:?}: {}{}", run.out, run.err);
+        assert!(run.out.contains("Usage: ragon pair"), "{}", run.out);
     }
 }
 

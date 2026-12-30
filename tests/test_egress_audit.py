@@ -32,6 +32,32 @@ FIXTURES = os.fspath(Path(__file__).resolve().parent / "fixtures" / "egress")
 ALLOWED = EgressAudit.allowed_ports("http://localhost:8000")
 
 
+def test_json_help_lists_every_supported_session_suffix(capsys):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    parser = DreamferenceCLIController.build_parser()
+    with pytest.raises(SystemExit) as exit_info:
+        parser.parse_args(["audit", "egress", "--help"])
+    assert exit_info.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    suffixes = help_text.split("<timestamp>-<session>.json (the session is ", 1)[1]
+    suffixes = suffixes.split(")", 1)[0].replace(",", "").split()
+    assert set(suffixes) - {"or"} == {"exec", "tui", "app", "web", "docs", "sync", "claude", "ide"}
+
+
+@pytest.mark.parametrize("source", ["docstring", "spec"])
+def test_json_suffixes_are_documented(source):
+    if source == "docstring":
+        text = EgressAudit.run.__doc__
+    else:
+        text = (Path(__file__).resolve().parents[1] / "specs/DREAMFERENCE_CLI.md").read_text(
+            encoding="utf-8"
+        )
+    suffixes = text.split("<timestamp>-<session>.json", 1)[1].split(".", 1)[0]
+    for suffix in ("exec", "tui", "app", "web", "docs", "sync", "claude", "ide"):
+        assert f"`{suffix}`" in suffixes
+
+
 @pytest.fixture(autouse=True)
 def _no_node_of_this_machine(monkeypatch, tmp_path):
     """A node installed here is not the test's: Windows looks for one in `%ProgramData%` (#3479)."""
