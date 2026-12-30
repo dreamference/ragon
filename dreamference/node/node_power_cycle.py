@@ -27,6 +27,7 @@ import time
 from collections.abc import Iterator
 from typing import Any, Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_power_settings import NodePowerSettings
 from dreamference.node.node_shelly_plug import NodeShellyPlug
@@ -166,18 +167,53 @@ class NodePowerCycle:
             + (f", drawing {watts:.0f} W" if watts is not None else "")
         )
         print(f"⚡ Cutting the power for {off_seconds} s...", flush=True)
-        with cls._signals_interrupt():
+        with cls._only_one(plug, via) as alone:
+            if not alone:
+                print(f"❌ {plug} is already being power-cycled from here; nothing was done.")
+                return False
+            with cls._signals_interrupt():
+                try:
+                    if not cls._cut(node, plug, via):
+                        return False
+                    time.sleep(off_seconds)
+                    return cls._restore(node, plug, via)
+                except BaseException:
+                    # Ctrl-C or a dropped session: the plug may be off, so `on` is still tried.
+                    with cls._signals_ignored():
+                        cls._restore(node, plug, via)
+                    raise
+
+    @classmethod
+    @contextlib.contextmanager
+    def _only_one(cls, plug: str, via: str | None) -> Iterator[bool]:
+        """Holds this plug for one power cycle of this machine; yields False when another has it.
+
+        A second cycle could cut the plug after the first one restored it, or restore it early.
+        """
+        saved = NodePowerSettings.path()
+        path = saved.with_name(f".node-power.{via or 'here'}.{plug}.lock")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as handle:
             try:
-                if not cls._cut(node, plug, via):
-                    return False
-                time.sleep(off_seconds)
-                return cls._restore(node, plug, via)
-            except BaseException:
-                # Ctrl-C or a dropped session: the plug may be off, so `on` is still tried.
-                for number in cls._hangup_signals():
-                    signal.signal(number, signal.SIG_IGN)
-                cls._restore(node, plug, via)
-                raise
+                FileLock.lock(handle, wait=False)
+            except BlockingIOError:
+                yield False
+                return
+            yield True
+
+    @classmethod
+    @contextlib.contextmanager
+    def _signals_ignored(cls) -> Iterator[None]:
+        """Holds off a hang-up, termination or second Ctrl-C while the plug is switched back on."""
+        numbers = cls._hangup_signals()
+        if threading.current_thread() is threading.main_thread():
+            numbers.append(signal.SIGINT)
+        previous = {n: signal.signal(n, signal.SIG_IGN) for n in numbers}
+        try:
+            yield
+        finally:
+            for number, handler in previous.items():
+                signal.signal(number, handler)
 
     @classmethod
     def _hangup_signals(cls) -> list[int]:
@@ -267,6 +303,13 @@ class NodePowerCycle:
             )
             return 3
         plug, via = str(entry["plug"]), entry.get("via")
+        if via == node:
+            # Saved by an earlier version; `set_node` refuses it now.
+            print(
+                f"❌ {node} cannot switch its own plug: once off it cannot switch it on again. "
+                f"Set it again: ragon-admin node power-config node {node} --plug <name> [--via <node>]"
+            )
+            return 1
         off_seconds = max(MIN_OFF_SECONDS, off_seconds)
         if not force and cls._answers(node):
             print(
