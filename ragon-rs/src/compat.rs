@@ -372,7 +372,10 @@ fn use_mode(value: &str) -> (Vec<String>, i32) {
     let Some(path) = user_config_file() else {
         return (vec!["Could not find the configuration file to write: HOME is not set.".to_string()], 1);
     };
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let existing = match crate::read_config_for_update(&path) {
+        Ok(text) => text,
+        Err(err) => return (vec![format!("Could not read {}: {err}", path.display())], 1),
+    };
     let updated = match with_choice(&existing, mode) {
         Ok(updated) => updated,
         Err(err) => return (vec![format!("Could not update {}: {err}", path.display())], 1),

@@ -2521,7 +2521,8 @@ pub fn configure_codex_home(
     // A writable root of the sandbox (see `updated_config`) has to exist to be mounted.
     let _ = std::fs::create_dir_all(codex_home.join("skills"));
     let config_path = codex_home.join("config.toml");
-    let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
+    let existing =
+        read_config_for_update(&config_path).with_context(|| format!("could not read {}", config_path.display()))?;
     // 0.9.9 and 0.9.10 forced `features.remote_plugin = false` into `config.toml`; lift that
     // forced setting once when upgrading to 0.9.11 (V18 / S26) so the primary's plugin mirror is
     // enabled by default while a user's own later `remote_plugin = false` is kept.
@@ -2556,6 +2557,15 @@ fn lift_legacy_forced_remote_plugin(existing: &str) -> String {
         }
     }
     existing.to_string()
+}
+
+/// For read-modify-write updates, only a missing config can be treated as empty.
+pub(crate) fn read_config_for_update(path: &Path) -> std::io::Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Replaces a file by writing a sibling and renaming it over the original.
@@ -4825,6 +4835,25 @@ args = ["apps", "serve", "gmail"]
         let without = model_catalog(&model, &prompt::compose(&default, &prompt::Parts::default()));
         let text = without["models"][0]["base_instructions"].as_str().unwrap_or_default();
         assert!(text.contains("ragon-search") && !text.contains("ragon-admin gmail"));
+    }
+
+    #[test]
+    fn config_writers_preserve_unreadable_agent_settings() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        let before = [0xff];
+        std::fs::write(&config, before).unwrap();
+        let model = ServedModel { id: "m".into(), max_model_len: 1024, owned_by: String::new() };
+
+        assert!(configure_codex_home(
+            home.path(), DEFAULT_VLLM_HOST, &model, &[], &prompt::Parts::default(),
+            &prompt::Prompt::default_prompt(), true,
+        ).is_err());
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+        assert!(compaction::register_ledger_hook(&config, true).is_err());
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+        assert!(worktree::write_mode(home.path(), worktree::Mode::Local).is_err());
+        assert_eq!(std::fs::read(&config).unwrap(), before);
     }
 
     #[test]
