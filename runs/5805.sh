@@ -15,7 +15,7 @@ finish() {
 cd "$(dirname "$0")/.." || finish FAIL
 head="$(git rev-parse HEAD 2>/dev/null || echo "$head")"
 work="$(mktemp -d)" || finish FAIL
-tar --exclude=target -cf - ragon-rs/{log,airgapped,telemetry-export} | tar -xf - -C "$work" || finish FAIL
+tar --exclude=target -cf - ragon-rs/{log,airgapped,telemetry-export,vectors} | tar -xf - -C "$work" || finish FAIL
 
 test=recovered_collector_receives_pending_cumulative_snapshot
 manifest="$work/ragon-rs/telemetry-export/Cargo.toml"
