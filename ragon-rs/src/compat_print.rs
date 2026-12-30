@@ -689,8 +689,8 @@ fn item_id(item: &Value) -> String {
 
 /// Runs a print run and returns the process's exit code. `user_args` are the arguments without
 /// the program name and without `--compat`.
-pub async fn run(user_args: &[String]) -> i32 {
-    match run_inner(user_args).await {
+pub async fn run(user_args: &[String], adapter_flag: Option<&str>) -> i32 {
+    match run_inner(user_args, adapter_flag).await {
         Ok(code) => code,
         Err(err) => {
             eprintln!("{err}");
@@ -699,7 +699,7 @@ pub async fn run(user_args: &[String]) -> i32 {
     }
 }
 
-async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
+async fn run_inner(user_args: &[String], adapter_flag: Option<&str>) -> anyhow::Result<i32> {
     use std::io::IsTerminal;
     use std::io::Read;
     let request = match parse(user_args) {
@@ -727,16 +727,22 @@ async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
         .unwrap_or(prompt);
     // The model server, found once here and handed to the child, and the model it serves.
     let host = crate::node::session_host(false, false).await?;
-    // Through the launcher's own client: a node at its overlay name is reached under its pin.
-    let client = crate::proxy::direct_client(Duration::from_secs(10))?;
-    let served = crate::served_model(&client, &host).await;
-    if let (Some(asked), Some(served)) = (&request.model, &served)
-        && *asked != served.id
-    {
-        eprintln!("--model {asked} is not served here; the model server serves {}.", served.id);
-        return Ok(2);
-    }
-    let (model, window) = served.map(|m| (m.id, m.max_model_len)).unwrap_or_default();
+    let limit = crate::session_wait_limit(&host, false);
+    let (base, adapters) = crate::wait_for_model_within(&host, limit, Duration::from_secs(1), &|| false).await?;
+    let model = if let Some(asked) = &request.model {
+        if *asked != base.id && !adapters.iter().any(|adapter| adapter.model_id(&base.id) == *asked) {
+            eprintln!("--model {asked} is not served here; the model server serves {}.", base.id);
+            return Ok(2);
+        }
+        asked.clone()
+    } else {
+        let thread_id = match &request.resume {
+            Resume::Id(id) => Some(id.as_str()),
+            _ => None,
+        };
+        let choice = crate::adapter::resolve(adapter_flag, thread_id);
+        crate::adapter::session_model(&choice, &base.id, &adapters).0
+    };
     let schema_file = match &request.json_schema {
         Some(schema) => {
             serde_json::from_str::<Value>(schema).map_err(|err| anyhow::anyhow!("--json-schema is not JSON: {err}"))?;
@@ -748,6 +754,9 @@ async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
     };
     let args = exec_args(&request, &prompt, schema_file.as_deref());
     let mut command = std::process::Command::new(std::env::current_exe()?);
+    if let Some(adapter) = adapter_flag {
+        command.arg(format!("--adapter={adapter}"));
+    }
     command
         .args(args.iter().map(OsString::from))
         .env(crate::compat::ENV, "claude")
@@ -767,7 +776,7 @@ async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
     let started = Instant::now();
     let mut child = command.spawn()?;
     let cwd = std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default();
-    let mut translator = Translator::new(request.format, &model, &cwd, window, request.max_turns);
+    let mut translator = Translator::new(request.format, &model, &cwd, base.max_model_len, request.max_turns);
     let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("the session's output could not be read"))?;
     let mut out = std::io::stdout().lock();
     for line in std::io::BufReader::new(stdout).lines() {

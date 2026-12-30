@@ -594,7 +594,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             eprintln!("{err}");
             std::process::exit(1);
         }
-        std::process::exit(compat_print::run(&user_args).await);
+        std::process::exit(compat_print::run(&user_args, adapter_flag.as_deref()).await);
     }
     let subcommand = first_positional(command, &user_args);
     // The advisor's variables come from its setup state only, set when a session starts; the
