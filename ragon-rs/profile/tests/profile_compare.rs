@@ -116,3 +116,23 @@ fn baseline_round_trip() {
     fixture(&r, "slow", 90.0, 1.0, 0.3, "clean");
     assert_eq!(ragon_profile::cli::run(&args(&["compare", "baseline", "slow"])), 1);
 }
+
+#[test]
+#[ignore = "bug #6001"]
+fn baseline_rejects_an_external_run_with_a_local_name_collision() {
+    let root = tmp("collision-local");
+    let other = tmp("collision-external");
+    fixture(&root, "same", 100.0, 1.0, 0.3, "production busy");
+    fixture(&other, "same", 100.0, 1.0, 0.3, "clean");
+    let copied = other.join("runs/same/result.json");
+    assert!(copied.is_file());
+    assert!(compare::baseline_set(&root, copied.to_str().unwrap()).is_err());
+    assert_eq!(compare::baseline_get(&root, "n1", "one-stream"), None);
+
+    fixture(&root, "same", 100.0, 1.0, 0.3, "clean");
+    let local = root.join("runs/same/result.json");
+    assert!(compare::baseline_set(&root, local.to_str().unwrap()).is_ok());
+    assert_eq!(compare::baseline_get(&root, "n1", "one-stream").as_deref(), Some("same"));
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(other).unwrap();
+}
