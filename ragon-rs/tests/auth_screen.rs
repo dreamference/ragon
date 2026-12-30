@@ -11,6 +11,7 @@ mod launcher_test_home;
 use base64::Engine as _;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ragon_launcher::auth::screen::{self, Grant, Kind, Node, Outcome, Screen, Step, View};
+use ratatui::{buffer::Buffer, layout::Rect};
 
 fn node(primary: &str, upgrade: bool) -> Node {
     Node {
@@ -168,6 +169,77 @@ fn a_paste_lands_in_the_focused_field_untrimmed() {
     assert!(screen.paste("  secret \n"));
     let Step::Send(grant) = press(&mut screen, KeyCode::Enter) else { panic!("not sent") };
     assert_eq!((grant.username.as_str(), grant.password.as_str()), ("t-alice", "  secret "));
+}
+
+/// What the sign-in step draws on a terminal of 40 by 12.
+fn drawn() -> Vec<String> {
+    let area = Rect::new(0, 0, 40, 12);
+    let mut buffer = Buffer::empty(area);
+    assert!(screen::render(true, false, area, &mut buffer));
+    buffer.content.chunks(40).map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>().trim_end().to_string()).collect()
+}
+
+fn strike(code: KeyCode) {
+    assert_eq!(screen::key(true, KeyEvent::new(code, KeyModifiers::NONE), || {}), screen::HANDLED);
+}
+
+#[test]
+#[ignore = "bug #5907"]
+fn short_terminal_keeps_focused_field_and_error_visible_after_paste() {
+    screen::set_node(Node { client_password_only: true, ..node("box", false) });
+    pasted_name_is_refused_in_sight(&["Password"]);
+}
+
+#[test]
+#[ignore = "bug #5907"]
+fn short_terminal_keeps_the_first_accounts_form_visible_after_paste() {
+    screen::set_node(Node { first: true, ..node("box", false) });
+    pasted_name_is_refused_in_sight(&["Password", "Confirm password"]);
+}
+
+fn pasted_name_is_refused_in_sight(passwords: &[&str]) {
+    let focused = |label: &str| {
+        let rows = drawn();
+        let row = rows.iter().find(|row| row.starts_with(&format!("> {label}: ")));
+        assert!(row.is_some_and(|row| row.ends_with('█')), "{label} and its cursor are out of view: {rows:#?}");
+        rows.join("\n")
+    };
+    assert!(screen::paste(&"long-name-".repeat(90)));
+    assert!(focused("Username").contains("name-█"), "the end that is typed at is shown");
+    for label in passwords {
+        strike(KeyCode::Enter);
+        focused(label);
+        assert!(screen::paste(&"fixture-secret".repeat(40)));
+        assert!(!focused(label).contains("secret"));
+    }
+    strike(KeyCode::Enter);
+    let shown = focused("Username").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(shown.contains("Usernames are 1-32 letters, digits, '.', '_' or '-'."), "{shown}");
+}
+
+#[test]
+#[ignore = "bug #5907"]
+fn a_name_takes_no_pasted_lines_and_ctrl_u_clears_the_focused_field() {
+    let clear = |screen: &mut Screen| screen.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    let mut screen = Screen::new(&node("prime", false));
+    assert_eq!(clear(&mut screen), Step::Pass, "the picker leaves it to Codex");
+    press(&mut screen, KeyCode::Char('1'));
+    assert!(screen.paste("ann"));
+    for lines in ["one\ntwo", "one\r\ntwo\r\n", "one\rtwo"] {
+        assert!(screen.paste(lines), "the form took it");
+        let shown = text(&screen);
+        assert!(shown.contains("> Username: ann█") && shown.contains("Usernames are 1-32"), "{shown}");
+    }
+    assert_eq!(clear(&mut screen), Step::Redraw);
+    assert!(text(&screen).contains("> Username: █"));
+    typed(&mut screen, "bob");
+    press(&mut screen, KeyCode::Enter);
+    assert!(screen.paste("wrong"));
+    assert_eq!(clear(&mut screen), Step::Redraw);
+    // A password is sent as it was pasted: nothing is taken out of it.
+    assert!(screen.paste("two\nlines"));
+    let Step::Send(grant) = press(&mut screen, KeyCode::Enter) else { panic!("not sent") };
+    assert_eq!((grant.username.as_str(), grant.password.as_str()), ("bob", "two\nlines"));
 }
 
 #[test]
