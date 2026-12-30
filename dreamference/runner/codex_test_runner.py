@@ -47,6 +47,7 @@ from dreamference.runner.codex_branded_builder import (
     CodexBrandedBuilder,
 )
 from dreamference.runner.codex_installer import ADAPTER_ENV
+from dreamference.runner.codex_windows_sandbox_tests import CodexWindowsSandboxTests
 
 # The skip list: which Codex tests Ragon does not run, and why.
 SKIP_FILE: Final[str] = str(pathlib.Path(REPO_ROOT, "codex-tests", "ragon-skips.toml"))
@@ -91,6 +92,8 @@ NEXTEST_URL: Final[str] = (
 NEXTEST_SHA256: Final[dict] = {
     "aarch64-unknown-linux-gnu": "caf1cbf376a485a30795d08dad21f1d9d2baddc6c102d24b60432e7ae7d9d7a4",
     "x86_64-unknown-linux-gnu": "b6b5daad02ddef2d0e1f1114c4cd708f2960fd421a415693f995cef3bef90036",
+    "aarch64-pc-windows-msvc": "ed0eeef585f0ae55c3f367272dcf99cb14dd1d8ed97c0703fbce7553b0902293",
+    "x86_64-pc-windows-msvc": "2f84a1cedcab0126b5889997e292e8c8de973d5997245c91fd455b1fdbdc737c",
 }
 
 # A closed local port. The launcher steps aside under RAGON_UPSTREAM_TESTS, so no test should look
@@ -117,6 +120,7 @@ DEFAULT_BUILD_JOBS: Final[int] = 6
 DEFAULT_TEST_THREADS: Final[int] = 8
 # The temporary root upstream's tests are written for (see `make_temp_dir`).
 UPSTREAM_TEMP_ROOT: Final[str] = "/tmp"
+WINDOWS: Final[str] = "win32"
 
 
 def _say(message: str) -> None:
@@ -191,7 +195,8 @@ class CodexTestRunner:
         """
         import tarfile
 
-        binary = str(pathlib.Path(TOOLS_DIR, "cargo-nextest"))
+        name = "cargo-nextest.exe" if sys.platform == WINDOWS else "cargo-nextest"
+        binary = str(pathlib.Path(TOOLS_DIR, name))
         stamp = str(pathlib.Path(TOOLS_DIR, "cargo-nextest.version"))
         if pathlib.Path(binary).is_file() and pathlib.Path(stamp).is_file():
             with pathlib.Path(stamp).open() as handle:
@@ -222,7 +227,7 @@ class CodexTestRunner:
             _say("❌ cargo-nextest failed its checksum; not using it.")
             return None
         with tarfile.open(archive) as tar:
-            member = tar.getmember("cargo-nextest")
+            member = tar.getmember(name)
             source = tar.extractfile(member)
             if source is None:
                 return None
@@ -850,7 +855,11 @@ class CodexTestRunner:
 
         Returns:
             int: 0 if every test that ran passed, non-zero otherwise.
+
+        On Windows this runs the sandbox crate alone (`CodexWindowsSandboxTests`).
         """
+        if sys.platform == WINDOWS:
+            return cls._run_windows(user_filter, test_threads, jobs)
         import fcntl
 
         if not DesktopInstaller.install_rust():
@@ -903,6 +912,34 @@ class CodexTestRunner:
                 return status
             finally:
                 shutil.rmtree(temp_dir, ignore_errors=True)
+
+    @classmethod
+    def _run_windows(cls, user_filter: str | None, test_threads: int, jobs: int) -> int:
+        """Prepare the test export and run the Windows sandbox crate's tests in it."""
+        if not DesktopInstaller.install_rust():
+            return 1
+        pathlib.Path(BUILD_CACHE_DIR).mkdir(exist_ok=True, parents=True)
+        if not CodexBrandedBuilder.prepare_source(TEST_SOURCE_DIR):
+            return 1
+        cls.reset_workspace_version(TEST_SOURCE_DIR)
+        if not cls.apply_test_overlay(TEST_SOURCE_DIR):
+            return 1
+        tools_dir = cls.ensure_nextest()
+        if tools_dir is None:
+            return 1
+        workspace_dir = str(pathlib.Path(TEST_SOURCE_DIR, "codex-rs"))
+        if not cls.install_toolchain(workspace_dir):
+            return 1
+        narrowing = {"jobs": str(jobs), "test_threads": str(test_threads)}
+        if user_filter:
+            narrowing["filter"] = user_filter
+        return CodexWindowsSandboxTests.run(
+            workspace_dir,
+            TEST_TARGET_DIR,
+            tools_dir,
+            CARGO_PROFILE,
+            narrowing,
+        )
 
     @classmethod
     def _run_commands(

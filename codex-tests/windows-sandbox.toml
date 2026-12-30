@@ -1,0 +1,73 @@
+# Which tests of Codex's Windows sandbox crate a run leaves out, and why (tracker #5580).
+# Read by CodexWindowsSandboxTests; `needs` is what a test cannot do without:
+#   administrator  an administrator's token
+#   desktop        not an SSH login (an SSH session has no desktop)
+#   disposable     a Windows that is thrown away (RAGON_DISPOSABLE_WINDOWS=1): the test makes
+#                  local accounts and network filters for the whole machine
+# A run with all three leaves nothing out. `ignored` entries are upstream `#[ignore]` tests run
+# only with all three.
+
+[[test]]
+needs = "administrator"
+filter = """
+    test(=no_reparse_dir::tests::opens_drive_root_without_following_filesystem_reparses) |
+    test(=no_reparse_dir::tests::creates_and_opens_plain_directory_leaf) |
+    test(=file_write::tests::fresh_output_cannot_be_written_or_replaced_while_held) |
+    test(=file_write::tests::replaces_hard_link_without_writing_to_its_target) |
+    test(=logging::tests::setup_log_releases_handles_without_path_fallback) |
+    test(=setup_provisioning::acl_tests::provision_only_locks_plain_directory_via_handle) |
+    test(=setup_provisioning::acl_tests::lock_sandbox_dir_blocks_inherited_write_for_runner_files)"""
+reason = "Access is denied (os error 5) resolving the drive under a LUA-filtered token (runas /trustlevel:0x20000, #2997); they pass for an administrator."
+
+[[test]]
+needs = "administrator"
+filter = """
+    test(=deny_read_resolver::access_tests::native_walk_preserves_canonical_matches_through_directory_links_and_cycles) |
+    test(=helper_materialization::tests::helper_source_lookup_resolves_bin_junctions)"""
+reason = "A LUA-filtered token refuses junctions its own account made (os error 448, #2998)."
+
+[[test]]
+needs = "administrator"
+filter = """
+    test(=unified_exec::tests::legacy_capture_cancellation_terminates_descendants_without_timeout) |
+    test(=unified_exec::tests::legacy_capture_emits_output_and_preserves_descendant_after_normal_exit) |
+    test(=unified_exec::tests::legacy_non_tty_powershell_interrupt_terminates_process) |
+    test(=unified_exec::tests::legacy_tty_job_terminates_and_preserves_descendants) |
+    test(=unified_exec::tests::legacy_tty_powershell_emits_output_and_accepts_input) |
+    test(=unified_exec::tests::legacy_workspace_write_delete_is_limited_to_writable_roots)"""
+reason = "For a standard user at a desktop, in a clean Windows 11 guest, the unelevated sandbox's PowerShell children do not start and its delete test cannot delete; unpatched upstream Codex does the same there. Not yet sorted between the guest and the sandbox."
+
+[[test]]
+needs = "desktop"
+filter = """
+    test(=unified_exec::tests::legacy_capture_cancellation_terminates_descendants_without_timeout) |
+    test(=unified_exec::tests::legacy_capture_emits_output_and_preserves_descendant_after_normal_exit) |
+    test(=unified_exec::tests::legacy_non_tty_powershell_interrupt_terminates_process) |
+    test(=unified_exec::tests::legacy_tty_job_terminates_and_preserves_descendants) |
+    test(=unified_exec::tests::legacy_tty_powershell_emits_output_and_accepts_input) |
+    test(=unified_exec::tests::legacy_workspace_write_delete_is_limited_to_writable_roots)"""
+reason = "Over SSH (no desktop) they fail in a clean guest, also unpatched upstream, and pass at an administrator's desktop."
+
+[[test]]
+needs = "disposable"
+filter = """
+    test(=unified_exec::tests::elevated_non_tty_cmd_forwards_env_output_and_exit)"""
+reason = "Makes the CodexSandbox accounts and network filters on the machine."
+
+[[test]]
+needs = "administrator"
+filter = """
+    test(=unified_exec::tests::elevated_non_tty_cmd_forwards_env_output_and_exit)"""
+reason = "Setting up the sandbox's accounts needs an administrator; a standard user's prompt is refused and the test times out."
+
+[[test]]
+needs = "desktop"
+filter = """
+    test(=unified_exec::tests::elevated_non_tty_cmd_forwards_env_output_and_exit)"""
+reason = "Over SSH the sandbox's runner never connects (program started with another account's password)."
+
+[[ignored]]
+filter = """
+    test(=unified_exec::tests::elevated_loopback_is_closed_without_network) |
+    test(=setup_provisioning::sandbox_users::tests::repairs_existing_account_password_without_changing_account_policy)"""
+reason = "Upstream ignores them because they change the machine's accounts and filters; a disposable administrator runs them."

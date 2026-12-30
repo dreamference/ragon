@@ -404,6 +404,16 @@ jobs:
           cargo test --release -p codex-windows-sandbox --lib -- --ignored elevated_loopback_is_closed_without_network | Tee-Object -Variable said
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($said -match '^test \S*elevated_loopback_is_closed_without_network \.\.\. ok$')) { throw "the loopback test did not run" }
+      # The rest of the sandbox crate's tests (tracker #5580), on the same thrown-away runner and the
+      # export the step above patched. What a session cannot do is named in codex-tests/windows-sandbox.toml.
+      - name: Sandbox crate tests
+        if: ${{ !cancelled() && matrix.target == 'aarch64-pc-windows-msvc' }}
+        shell: pwsh
+        env:
+          RAGON_DISPOSABLE_WINDOWS: "1"
+        run: |
+          python -c "import os, sys; from dreamference.runner.codex_test_runner import CodexTestRunner as R; from dreamference.runner.codex_windows_sandbox_tests import CodexWindowsSandboxTests as T; sys.exit(T.run(os.environ['RAGON_EXPORT'], os.environ['CARGO_TARGET_DIR'], R.ensure_nextest() or sys.exit(1), 'release'))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # The published release installed as a user has it, then `ragon update` to the programs this job
       # packaged (tracker #1021, #699). First a candidate changed after it was signed: it must change
       # nothing. The release key never leaves its owner, so the updater is this build's, in a test that
