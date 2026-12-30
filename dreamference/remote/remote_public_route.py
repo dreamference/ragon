@@ -30,9 +30,9 @@ import shlex
 import struct
 import tempfile
 import textwrap
+from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
-from collections.abc import Callable
 from typing import Final
 
 from dreamference.link_or_copy import is_link
