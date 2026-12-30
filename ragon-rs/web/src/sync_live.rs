@@ -350,7 +350,9 @@ impl Live {
             inner.cloud_seen = stale_cloud_cursor(path, now_secs());
         }
         let (changed, _) = tokio::sync::watch::channel(0);
-        Live { queue_file, cloud_notices_file, preview_config, inner: Mutex::new(inner), changed }
+        let live = Live { queue_file, cloud_notices_file, preview_config, inner: Mutex::new(inner), changed };
+        live.expire_waiting(&mut live.lock(), SystemTime::now());
+        live
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -384,6 +386,21 @@ impl Live {
             return;
         }
         let _ = auth::write_private(&self.queue_file, &serde_json::to_string(&waiting).unwrap_or_default());
+    }
+
+    fn expire_waiting(&self, inner: &mut Inner, now: SystemTime) {
+        let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let mut changed = false;
+        for command in &mut inner.commands {
+            if command.state == "waiting" && since_epoch.saturating_sub(Duration::from_secs(command.at)) > QUEUE_FOR {
+                command.state = "expired".to_string();
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_queue(inner);
+            self.bump(inner);
+        }
     }
 
     fn online_hosts<'a>(inner: &'a Inner, device: &str, now: SystemTime) -> impl Iterator<Item = (&'a String, &'a Host)> {
@@ -455,6 +472,7 @@ impl Live {
                 changed = true;
             }
         }
+        self.expire_waiting(&mut inner, now);
         // Commands nobody answered in time.
         for command in inner.commands.iter_mut() {
             if command.state == "delivered" && command.delivered.as_ref().is_some_and(|(_, at)| now.duration_since(*at).unwrap_or_default() > ANSWER_WITHIN) {
@@ -466,10 +484,6 @@ impl Live {
             // stop or a new thread is never kept for later, a message no longer than one waiting.
             let age = now.duration_since(UNIX_EPOCH + Duration::from_secs(command.at)).unwrap_or_default();
             if command.state == "queued" && age > if command.kind == "send" { QUEUE_FOR } else { ANSWER_WITHIN } {
-                command.state = "expired".to_string();
-                changed = true;
-            }
-            if command.state == "waiting" && age > QUEUE_FOR {
                 command.state = "expired".to_string();
                 changed = true;
             }
@@ -580,7 +594,8 @@ impl Live {
 
     /// The events of a thread after `after`, and its state.
     pub fn follow(&self, thread: &str, after: u64) -> Following {
-        let inner = self.lock();
+        let mut inner = self.lock();
+        self.expire_waiting(&mut inner, SystemTime::now());
         // Numbers start again with every run: a cursor past them was given out before a restart.
         let restarted = after > inner.seq;
         let after = if restarted { 0 } else { after };
@@ -611,6 +626,7 @@ impl Live {
         }
         let now = SystemTime::now();
         let mut inner = self.lock();
+        self.expire_waiting(&mut inner, now);
         let online = Self::online_hosts(&inner, owner, now).next().is_some();
         let text = ask.text.as_ref().map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
         if text.as_ref().is_some_and(|text| text.len() > TEXT_CAP) {
@@ -698,7 +714,9 @@ impl Live {
     }
 
     pub fn command_state(&self, id: u64) -> Option<Command> {
-        self.lock().commands.iter().find(|command| command.id == id).map(Command::told)
+        let mut inner = self.lock();
+        self.expire_waiting(&mut inner, SystemTime::now());
+        inner.commands.iter().find(|command| command.id == id).map(Command::told)
     }
 
     /// Notices after `after`, and the newest number.
@@ -1303,7 +1321,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5637: expired messages still occupy the offline queue"]
     fn expired_waiting_messages_do_not_fill_queue_after_restart() {
         let dir = scratch("expired-after-restart");
         let live = Live::new(dir.clone());
