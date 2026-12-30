@@ -272,7 +272,12 @@ class NightShiftHost:
         )
 
     @staticmethod
-    def _node_document(url: str, timeout: float) -> object:
+    def _no_json(constant: str) -> None:
+        """Refuses NaN, Infinity and -Infinity, which Python reads and JSON does not have."""
+        raise ValueError(f"{constant} is not JSON")
+
+    @classmethod
+    def _node_document(cls, url: str, timeout: float) -> object:
         """What this address itself answers, or None for anything but one whole, readable document."""
         end = time.monotonic() + timeout
         # Built by hand: `build_opener` adds the proxies and follows a redirect to another server.
@@ -295,7 +300,7 @@ class NightShiftHost:
                 # `length` is what is still missing of the size the answer announced.
                 if response.length or len(body) > NODE_DOCUMENT_MAX:
                     return None
-            return json.loads(body.decode("utf-8"))
+            return json.loads(body.decode("utf-8"), parse_constant=cls._no_json)
         except (OSError, ValueError, RecursionError, http.client.HTTPException):
             return None
 

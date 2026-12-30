@@ -6,6 +6,7 @@ and never starts, stops or loads it. Admission, the runner lock and the start ch
 Shift's, imported, not copied: a benchmark run and a night run exclude each other.
 """
 
+import functools
 import hashlib
 import re
 import signal
@@ -814,11 +815,39 @@ class SweBenchRunner:
             "finish_check": finish_check,
             "strategy_hint": strategy_hint,
         }
+        admit = functools.partial(
+            cls._admitted_lanes,
+            store,
+            vllm_host=vllm_host,
+            ragon_bin=ragon_bin,
+            settings=settings,
+            end=end,
+            idle_minutes=idle_minutes,
+            ignore_sessions=ignore_sessions,
+            requested=requested,
+            followers=followers,
+        )
+        # Where the configured server's machine follows another primary, the paired nodes may be gone
+        # after the wait, and a refusal must leave the run's folder as it was. No gate is closed there,
+        # so the wait needs neither the lock nor the network; the gate hold would write to the folder.
+        follower = followers.get(vllm_host, False)
+        admitted = None
+        if follower:
+            if holder := NightShiftQueue.runner_holder():
+                _say(f"⚠️  {holder} holds the runner lock.")
+                return 1
+            admitted = admit(cls.gate_hold(store, vllm_host, None, label))
+            if admitted is None:
+                return 1
         with NightShiftQueue.runner_lock(NightShiftQueue.night_dir(), holder=LOCK_HOLDER) as held:
             if not held:
                 _say(
                     f"⚠️  {NightShiftQueue.runner_holder() or 'Another run'} holds the runner lock."
                 )
+                return 1
+            # Another run may have recorded this name while a follower's waited without the lock.
+            if follower and (problem := cls.resume_problem(store.manifest(), wanted_shard)):
+                _say(f"❌ Run {store.name}: {problem}")
                 return 1
             gateway = SweBenchDocker.ensure_network(swe_bench_settings.NETWORK_NAME)
             if gateway is None:
@@ -834,35 +863,13 @@ class SweBenchRunner:
             route = cls._route(gateway, vllm_host, remote)
             if route is None:
                 return 1
-            unheld = remote or followers.get(vllm_host, False)
+            unheld = remote or follower
             subnet = None if unheld else SweBenchDocker.subnet(swe_bench_settings.NETWORK_NAME)
             with cls.gate_hold(store, vllm_host, subnet, label) as hold:
-                reason = cls._admission_refusal(
-                    store,
-                    hold,
-                    vllm_host,
-                    ragon_bin,
-                    settings,
-                    end,
-                    idle_minutes,
-                    ignore_sessions,
-                    requested,
-                )
-                if reason:
-                    _say(f"⚠️  Not run: {reason}.")
+                admitted = admitted or admit(hold)
+                if admitted is None:
                     return 1
-                served = cls.host.served_model(vllm_host)
-                if served is None:
-                    _say(f"⚠️  Not run: the model server at {vllm_host} is not answering.")
-                    return 1
-                parallel = cls._lane_parallel(vllm_host, settings, served)
-                lanes, lane_notes = cls.lanes(vllm_host, served, settings, parallel)
-                if cls.has_open_tasks(store):
-                    lanes, left_out = cls.sign_in_lanes(lanes, followers)
-                    lane_notes = lane_notes + left_out
-                if not lanes:  # a node that could take the tasks a moment ago no longer can
-                    _say(f"⚠️  Not run: {NO_SIGN_IN}")
-                    return 1
+                served, lanes, lane_notes = admitted
                 parallel = lanes[0]["parallel"]
                 runtime_hash = SweBenchRuntime.ensure(ragon_bin, SweBenchHarness.tool("patchelf"))
                 if runtime_hash is None:
@@ -901,6 +908,54 @@ class SweBenchRunner:
                     keep_images,
                     image_chunk,
                 )
+
+    @classmethod
+    def _admitted_lanes(  # noqa: PLR0913
+        cls,
+        store: SweBenchRunStore,
+        hold: SweBenchGateHold,
+        vllm_host: str,
+        ragon_bin: str,
+        settings: "swe_bench_settings.SweBenchSettings",
+        end: datetime | None,
+        idle_minutes: float | None,
+        ignore_sessions: bool,
+        requested: dict[str, Any],
+        followers: dict[str, bool],
+    ) -> tuple[tuple[str, int], list[dict[str, Any]], list[str]] | None:
+        """Waits for admission, then looks for the lanes; writes nothing.
+
+        Returns:
+            tuple | None: `(served, lanes, notes)`, at least one lane; None (said) when the run may
+            not start.
+        """
+        reason = cls._admission_refusal(
+            store,
+            hold,
+            vllm_host,
+            ragon_bin,
+            settings,
+            end,
+            idle_minutes,
+            ignore_sessions,
+            requested,
+        )
+        if reason:
+            _say(f"⚠️  Not run: {reason}.")
+            return None
+        served = cls.host.served_model(vllm_host)
+        if served is None:
+            _say(f"⚠️  Not run: the model server at {vllm_host} is not answering.")
+            return None
+        parallel = cls._lane_parallel(vllm_host, settings, served)
+        lanes, notes = cls.lanes(vllm_host, served, settings, parallel)
+        if cls.has_open_tasks(store):
+            lanes, left_out = cls.sign_in_lanes(lanes, followers)
+            notes = notes + left_out
+        if not lanes:  # a node that could take the tasks a moment ago no longer can
+            _say(f"⚠️  Not run: {NO_SIGN_IN}")
+            return None
+        return served, lanes, notes
 
     @classmethod
     def _admission_refusal(  # noqa: PLR0913
