@@ -12,7 +12,7 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::discover::Kind;
@@ -93,10 +93,16 @@ pub fn worker(
         Ok(())
     };
     let fake = crate::controls::fake_ocr();
-    // Loaded on the first job, so a worker started for nothing loads nothing.
-    let mut engine: Option<std::result::Result<super::Ocr, String>> = None;
-    let mut pdfium: Option<std::result::Result<crate::extract::pdf::Pdf, String>> = None;
+    let mut engine = None;
+    let mut pdfium = None;
     for job in jobs {
+        // Runtime failures stop the phase with no document in progress.
+        if !fake && job.kind == Kind::Pdf && pdfium.is_none() {
+            pdfium = Some(crate::extract::pdf::Pdf::load(lib_dir)?);
+        }
+        if !fake && matches!(job.kind, Kind::Image | Kind::Pdf) && engine.is_none() {
+            engine = Some(super::Ocr::load(lib_dir, ocr_dir, threads)?);
+        }
         emit(&Event::Start { id: job.id })?;
         let mut result = OcrResult::default();
         let outcome = (|| -> Result<()> {
@@ -118,12 +124,10 @@ pub fn worker(
                             tesseract_script: None,
                         }
                     } else {
-                        let engine = engine.get_or_insert_with(|| {
-                            super::Ocr::load(lib_dir, ocr_dir, threads)
-                                .map_err(|e| format!("{e:#}"))
-                        });
-                        let engine = engine.as_mut().map_err(|why| anyhow::anyhow!("{why}"))?;
-                        engine.read_page(img)?
+                        engine
+                            .as_mut()
+                            .context("OCR engine unavailable")?
+                            .read_page(img)?
                     };
                     emit(&Event::Progress { id: job.id })?;
                     let joined = text.text();
@@ -153,10 +157,7 @@ pub fn worker(
                             read(page, &super::image::Image::new(1, 1), &mut result)?;
                         }
                     } else {
-                        let pdf = pdfium.get_or_insert_with(|| {
-                            crate::extract::pdf::Pdf::load(lib_dir).map_err(|e| format!("{e:#}"))
-                        });
-                        let pdf = pdf.as_ref().map_err(|why| anyhow::anyhow!("{why}"))?;
+                        let pdf = pdfium.as_ref().context("PDFium unavailable")?;
                         let mut each = |page: u32, w: usize, h: usize, gray: &[u8]| -> Result<()> {
                             read(
                                 page,
@@ -192,7 +193,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "bug #6272: PDFium initialization is recorded as a document failure"]
     fn unavailable_pdfium_leaves_documents_waiting() {
         let dir = tempfile::tempdir().unwrap();
         let jobs = dir.path().join("jobs.jsonl");
