@@ -44,17 +44,10 @@ export function skillText(dir: string): string {
 
 const skillFile = (home: string) => path.join(skillDir(home), "SKILL.md");
 
-function hasLinkedSkillFolder(home: string): boolean {
-  return [path.join(home, "skills"), skillDir(home)].some(
-    (dir) => fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink(),
-  );
-}
-
 /** Whether keeping copies is on: the generated skill is in place. */
 export function recallOn(home: string): boolean {
   const text = skillText(historyDir(home));
   try {
-    if (hasLinkedSkillFolder(home)) return false;
     const file = skillFile(home);
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     return stat?.isFile() === true && stat.size === Buffer.byteLength(text) && fs.readFileSync(file, "utf8") === text;
@@ -65,7 +58,6 @@ export function recallOn(home: string): boolean {
 
 /** Turns it on: the copies' folder (private) and the skill. */
 export function enableRecall(home: string): void {
-  if (hasLinkedSkillFolder(home)) return;
   const dir = historyDir(home);
   const file = skillFile(home);
   if (fs.lstatSync(file, { throwIfNoEntry: false })) {
@@ -86,7 +78,8 @@ export function disableRecall(home: string): void {
   if (recallOn(home)) {
     fs.rmSync(skillFile(home), { force: true });
     try {
-      fs.rmdirSync(skillDir(home));
+      // A folder the user linked is theirs: the link stays (removing it as a folder would fail).
+      if (!fs.lstatSync(skillDir(home)).isSymbolicLink()) fs.rmdirSync(skillDir(home));
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT") throw error;
