@@ -223,8 +223,8 @@ impl SocketServer {
         while !stop.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    if !self.admits(&stream) {
-                        let _ = stream.write_all(&answer_error("this socket serves the node's job user only"));
+                    if let Err(reason) = self.authorize(&stream) {
+                        let _ = stream.write_all(&answer_error(reason));
                         continue;
                     }
                     let server = Arc::clone(self);
@@ -245,15 +245,19 @@ impl SocketServer {
         Ok(())
     }
 
-    fn admits(&self, stream: &UnixStream) -> bool {
-        let Some(peer) = peer_uid(stream) else { return false };
-        match &self.installed_state {
-            Some(state) => {
-                let tls = state.join(".local/share/dreamference/cluster-tls");
-                bound_uid(state) == Some(peer) && tls.join("node.pem").is_file() && tls.join("trust.pem").is_file()
+    fn authorize(&self, stream: &UnixStream) -> Result<(), &'static str> {
+        const DENIED: &str = "this socket serves the node's job user only";
+        let peer = peer_uid(stream).ok_or(DENIED)?;
+        let expected = if let Some(state) = &self.installed_state {
+            let tls = state.join(".local/share/dreamference/cluster-tls");
+            if !tls.join("node.pem").is_file() || !tls.join("trust.pem").is_file() {
+                return Err(DENIED);
             }
-            None => self.job_uid.unwrap_or_else(current_uid) == peer,
-        }
+            bound_uid(state).ok_or("no verified local job account; remove the node from the primary and pair it again from the intended Mac account")?
+        } else {
+            self.job_uid.unwrap_or_else(current_uid)
+        };
+        (expected == peer).then_some(()).ok_or(DENIED)
     }
 
     fn serve_one(&self, mut stream: UnixStream) -> io::Result<()> {
@@ -261,8 +265,8 @@ impl SocketServer {
         let mut line = String::new();
         BufReader::new(stream.try_clone()?).take(1 << 20).read_line(&mut line)?;
         // The pairing can be removed between connecting and sending a request.
-        if self.installed_state.is_some() && !self.admits(&stream) {
-            return stream.write_all(&answer_error("this socket serves the node's job user only"));
+        if self.installed_state.is_some() && let Err(reason) = self.authorize(&stream) {
+            return stream.write_all(&answer_error(reason));
         }
         if self.installed_state.is_some() && line.starts_with("git-") {
             return self.git(&line, stream);
@@ -317,10 +321,14 @@ impl SocketServer {
 /// Relay git's full-duplex protocol after the daemon has checked the peer.
 pub fn relay_git(socket: &Path, service: &str, name: &str, mut input: impl Read + Send + 'static, mut output: impl Write) -> std::io::Result<i32> {
     let mut stream = UnixStream::connect(socket)?;
-    writeln!(stream, "{service} {name}")?;
+    let sent = writeln!(stream, "{service} {name}");
     let mut ready = String::new();
     let mut reader = BufReader::new(stream.try_clone()?);
     reader.read_line(&mut ready)?;
+    if ready.is_empty() { sent?; }
+    if let Some(reason) = ready.trim_end().strip_prefix("error ") {
+        return Err(io::Error::other(decode(reason)));
+    }
     if ready != "ok\n" {
         return Err(std::io::Error::other(format!("job repository refused: {}", ready.trim_end())));
     }
@@ -350,8 +358,14 @@ pub fn request(socket: &Path, line: &str) -> io::Result<Vec<u8>> {
     let mut stream = UnixStream::connect(socket)?;
     let sent = writeln!(stream, "{line}").and_then(|_| stream.shutdown(std::net::Shutdown::Write));
     let mut out = Vec::new();
-    stream.read_to_end(&mut out)?;
+    let mut reader = BufReader::new(stream);
+    reader.read_until(b'\n', &mut out)?;
     if out.is_empty() { sent?; }
+    // A denial is one line. Closing with unread request bytes may reset the socket
+    // after that line has arrived; only a successful answer has a trailing body.
+    if !(out.starts_with(b"error ") && out.ends_with(b"\n")) {
+        reader.read_to_end(&mut out)?;
+    }
     Ok(out)
 }
 
