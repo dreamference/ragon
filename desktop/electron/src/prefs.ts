@@ -91,7 +91,12 @@ export class Prefs {
       const bytes = fs.readFileSync(this.file);
       // A byte that is not UTF-8 damages the value it stands in, not the others: `write` saves what this returns.
       const text = new TextDecoder("utf-8").decode(bytes);
-      return withDefaults(text.length <= MAX_BYTES ? JSON.parse(text) : null, this.schema, !isUtf8(bytes));
+      const stored: unknown = text.length <= MAX_BYTES ? JSON.parse(text) : null;
+      if (this.schema === SCHEMA && isPlainObject(stored) &&
+          stored.gettingStarted === "done" && !Object.hasOwn(stored, "firstStepsHidden")) {
+        stored.firstStepsHidden = true;
+      }
+      return withDefaults(stored, this.schema, !isUtf8(bytes));
     } catch (error) {
       const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
       return withDefaults(missing ? {} : null, this.schema);

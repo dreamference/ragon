@@ -17,7 +17,7 @@ describe("the window's preferences", () => {
     expect(prefs.read().followUp).toBe("steer");
   });
 
-  it.fails("bug #5842: migrates_legacy_completed_checklist", () => {
+  it("bug #5842: migrates_legacy_completed_checklist", () => {
     const folder = scratch();
     const file = path.join(folder, "prefs.json");
     const prefs = new Prefs(folder);
