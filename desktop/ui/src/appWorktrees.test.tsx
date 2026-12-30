@@ -3968,6 +3968,41 @@ describe("worktrees", { timeout: 120_000 }, () => {
       await onlyOwn();
     });
 
+    for (const publicPage of [false, true]) {
+      it.fails(`shows the signed-in ${publicPage ? "public" : "LAN"} browser profile and logout (bug #5921)`, async () => {
+        inBrowser = true;
+        const user = "test-account";
+        if (publicPage) {
+          document.documentElement.dataset.publicSession = "1";
+          document.documentElement.dataset.publicAccount = user;
+        } else {
+          localStorage.setItem("ragon.account.token", "test-token");
+          vi.stubGlobal("fetch", async (url: unknown) => (String(url).endsWith("/users/me")
+            ? new Response(JSON.stringify({ username: user, role: "user" })) : new Response("{}", { status: 404 })));
+        }
+        try {
+          const navigate = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+          await open(4);
+          await settle();
+          await click(host.querySelector(".avatar-button"));
+          expect(host.querySelector(".avatar-menu .account-name")?.textContent).toBe(user);
+          expect(host.querySelector(".avatar-button .avatar")?.textContent).toBe("T");
+          const logout = () => [...host.querySelectorAll(".avatar-menu button")].find((item) => item.textContent === "Log out");
+          expect(logout()).toBeDefined();
+          await click([...host.querySelectorAll(".avatar-menu button")].find((item) => item.textContent?.startsWith("Settings")));
+          await click([...host.querySelectorAll(".settings-nav button")].find((item) => item.textContent === "Profile"));
+          expect(host.querySelector(".profile-head h3")?.textContent).toBe(user);
+          await click(host.querySelector(".settings-home"));
+          await click(host.querySelector(".avatar-button"));
+          await click(logout());
+          expect(navigate).toHaveBeenCalledWith(publicPage ? "/auth/signout" : "/account#signout");
+        } finally {
+          delete document.documentElement.dataset.publicSession;
+          delete document.documentElement.dataset.publicAccount;
+        }
+      });
+    }
+
     it("in the browser a message is not another account's either", async () => {
       inBrowser = true;
       let user = "ann";
