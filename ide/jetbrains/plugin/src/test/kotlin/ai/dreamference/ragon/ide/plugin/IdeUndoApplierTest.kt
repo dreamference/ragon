@@ -11,7 +11,6 @@ import com.intellij.testFramework.TestApplicationManager
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -47,10 +46,8 @@ class IdeUndoApplierTest {
                     assertTrue(outcomes[0].done)
                     assertEquals(Messages.text("undoUnsavedEdits"), outcomes[1].reason)
                     assertEquals("unsaved\n", dirtyDocument.text)
-                    // bug #5896: the final reverse step mistakes the first step's write for a user's edit.
-                    assertFailsWith<AssertionError> { assertTrue(outcomes[2].done) }
-                    assertEquals(Messages.text("undoUnsavedEdits"), outcomes[2].reason)
-                    assertEquals("middle\n", cleanDocument.text)
+                    assertTrue(outcomes[2].done)
+                    assertEquals("first\n", cleanDocument.text)
                 }
             } finally {
                 app.invokeAndWait { projects.forceCloseProject(project) }
