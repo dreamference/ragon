@@ -2041,7 +2041,7 @@ describe("native IDE diffs and undo", () => {
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
     }));
 
-    test.fails("bug #5900: decline_stale_preview_of_same_pending_request", () => surface(async (fixture) => {
+    test("bug #5900: decline_stale_preview_of_same_pending_request", () => surface(async (fixture) => {
       const file = local(fixture, "file.txt", "before\nend\n");
       fixture.start();
       fixture.item([{ ...update("file.txt"), diff: "@@ -1,2 +1,2 @@\n-before\n+after\n end\n" }], false);
