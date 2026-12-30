@@ -17,7 +17,6 @@
 4456 tests/test_cli_spec.py::test_docs_do_not_call_sglang_the_default_model_engine
 4458 tests/test_engine_chat_workflow.py::test_hand_run_refuses_contract_python_without_pytest_before_running
 4474 tests/test_node.py::test_a_peer_prefers_the_wired_address_and_falls_back_to_wifi
-4509 desktop/ui/src/AppSend.test.tsx::sends the Quick Entry question when it opens the first Ask window (bug #4509)
 4532 tests/test_cli_docs_listing.py::test_adapter_install_synopsis_presents_name_and_repo_as_alternatives
 4601 ragon-rs/web/src/admin/runtime.rs::the_board_reports_why_a_local_job_cannot_be_cancelled
 4665 tests/test_install_mac_node.py::test_a_refused_mac_does_not_get_the_small_memory_start_warning
@@ -45,7 +44,6 @@
 4901 ragon-rs/sync/tests/sync.rs::remote_delete_and_archive_are_retried_after_a_local_failure
 4909 ragon-rs/sync/tests/cli_commands.rs::enable_moves_existing_pairing_to_new_port
 4912 ragon-rs/sync/tests/live.rs::executed_send_ack_survives_disconnect
-5005 desktop/ui/src/appWorktrees.test.tsx::does not offer Restore when reopening a worktree under a linked folder (bug #5005)
 5095 tests/test_remote_hooks_closure.py::test_setup_plan_names_switch_only_hooks
 5097 tests/test_night_shift.py::test_admission_refreshes_replicas_that_wake_during_the_idle_wait
 5108 tests/test_account_lifecycle.py::test_slow_erasure_allows_an_unrelated_account_write
@@ -53,7 +51,6 @@
 5220 tests/test_node.py::test_fetch_reports_that_a_finished_job_changed_no_files
 5390 ragon-rs/automations-sched/tests/api.rs::discard_is_refused_while_an_ignored_bare_repository_without_head_holds_a_commit
 5400 ragon-rs/web/src/public_log.rs::restoring_counts_keeps_complete_rows_before_a_cut_last_line
-5421 desktop/ui/src/diff.test.ts::editPatch keeps CRLF when refilling an emptied file (bug #5421)
 5455 tests/test_install_ps1.py::test_reads_release_checksums_under_a_literal_bracketed_temp_path
 5456 ragon-rs/web/src/chat_repos.rs::queued_main_switch_preserves_a_commit_made_on_main
 5457 ragon-rs/web/src/chat_repos.rs::an_index_save_error_removes_the_unpublished_checkout

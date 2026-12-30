@@ -4474,7 +4474,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(fs.readFileSync(ignored, "utf8")).toBe("terminal fixture");
   });
 
-  it.fails("does not offer Restore when reopening a worktree under a linked folder (bug #5005)", async () => {
+  it("does not offer Restore when reopening a worktree under a linked folder (bug #5005)", async () => {
     const linkedRoot = path.join(dir, "linked-checkouts");
     fs.symlinkSync(checkouts, linkedRoot, "junction");
     await open(3, undefined, false, linkedRoot);
