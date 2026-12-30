@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -603,7 +604,17 @@ impl ExtTransport for BrokerClient {
     }
 
     fn is_open(&self) -> bool {
-        self.open
+        if !self.open {
+            return false;
+        }
+        let mut descriptor = libc::pollfd {
+            fd: self.writer.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: the single descriptor is valid while borrowed; a zero timeout never waits.
+        let ready = unsafe { libc::poll(&mut descriptor, 1, 0) };
+        ready != 1 || descriptor.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) == 0
     }
 }
 

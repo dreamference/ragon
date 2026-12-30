@@ -1106,7 +1106,6 @@ mod tests {
 
     /// A broker is already paired; the thread must still be left to the normal chooser.
     #[test]
-    #[ignore = "bug #6030: a new conversation inherits the ended pairing"]
     fn a_new_conversation_uses_the_replacement_pairing() {
         let home = tempfile::tempdir().unwrap();
         let route = enabled_route(home.path())
