@@ -58,7 +58,6 @@ CODE_TTL_S: Final[int] = 600
 IPV6_MARK: Final[str] = ":"
 HTTPS: Final[str] = "https"
 RESTART_LOG: Final[Path] = Path("~/.local/share/dreamference/logs/emergency-restart.log")
-MAX_CANDIDATES: Final[int] = 10
 ACCOUNTS: Final[str] = "accounts"
 MAX_PORT: Final[int] = 65535
 HOST_PUNCTUATION: Final[str] = ".-"
@@ -226,14 +225,14 @@ def backup_candidates(backups: "AdminBackups") -> list[tuple[str | None, str]]:
 
     A secondary usually has no destination of its own: the primary's backups sit on a share it
     also mounts (RQ-25.1), so the stored destination and every place `backup.destinations` lists
-    are searched. File names sort by time; the first MAX_CANDIDATES are kept.
+    are searched. File names sort by time; all are kept, because a name does not tell a member's
+    backup from the primary's and `_restore_newest` stops at the first that holds accounts.
     """
     found: dict[str, str | None] = dict.fromkeys(backups.backups())
     for place in backups.destinations():
         for name in backups.backups(destination=place):
             found.setdefault(name, place)
-    newest = sorted(found, reverse=True)[:MAX_CANDIDATES]
-    return [(found[name], name) for name in newest]
+    return [(found[name], name) for name in sorted(found, reverse=True)]
 
 
 def _read_backup(path: Path, limit: int) -> bytes:

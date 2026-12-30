@@ -770,7 +770,6 @@ def test_promotion_number_advances_from_the_restored_backup(tmp_path):
     assert PrimaryWriter.promotion(restored) == ("receiver", 3)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6297: ten newer member backups hide the primary's")
 def test_promote_finds_the_primary_backup_behind_ten_member_backups(tmp_path, monkeypatch):
     monkeypatch.setattr(AdminBackups, "run_systemctl", classmethod(lambda _cls, _args: 0))
     passphrase = "correct horse battery"
