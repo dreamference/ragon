@@ -174,11 +174,6 @@ def test_a_member_that_answers_badly_is_reported_as_failed(
     assert answer["log"] == [f"{MEMBER}: failed: {summary}"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6255: a remote POST names no Content-Type and the member answers 415",
-)
 @pytest.mark.parametrize(
     ("action", "inputs"),
     [

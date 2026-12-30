@@ -202,7 +202,7 @@ class NodeApiRoute:
             method: The HTTP method.
             path: The request's path and query.
             body: The request's body, if any.
-            extra: Headers beside the credential.
+            extra: Headers beside the credential. A body is JSON unless they say otherwise.
             timeout: Seconds to wait; the probe's `TIMEOUT_S` when not given.
 
         Returns:
@@ -217,7 +217,8 @@ class NodeApiRoute:
             timeout=timeout or cls.TIMEOUT_S,
         )
         try:
-            headers: dict[str, Any] = {"Authorization": f"Bearer {held['key']}", **extra}
+            kind = {} if body is None else {"Content-Type": "application/json"}
+            headers: dict[str, Any] = {"Authorization": f"Bearer {held['key']}", **kind, **extra}
             connection.request(method, path, body=body, headers=headers)
             answer = connection.getresponse()
             return answer.status, answer.read(cls.REPLY_MAX)
