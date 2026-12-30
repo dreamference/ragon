@@ -277,15 +277,31 @@ pub(crate) fn run_test_in(
         disposable,
     };
     let out = runner.run(&spec)?;
+    let succeeded = out.exit == Some(0) && !out.timed_out;
+    // Cargo exits successfully even when its filter matches nothing. Check every
+    // test binary's summary since the last binary may run zero tests.
+    let cargo_without_tests = succeeded
+        && req.runner == "cargo"
+        && !out.output.lines().any(|line| {
+            line.trim()
+                .strip_prefix("test result: ok. ")
+                .and_then(|result| result.split_once(" passed;"))
+                .and_then(|(count, _)| count.parse::<usize>().ok())
+                .is_some_and(|count| count > 0)
+        });
     let (tail, truncated) = tail_of(&out.output, lines, MAX_TAIL_CHARS);
     Ok(RunTestResult {
         runner: req.runner.clone(),
         target: req.target.clone(),
-        passed: out.exit == Some(0) && !out.timed_out,
+        passed: succeeded && !cargo_without_tests,
         exit_code: out.exit,
         timed_out: out.timed_out,
         seconds: out.elapsed_s,
-        summary: summary_line(&out.output),
+        summary: if cargo_without_tests {
+            "cargo ran zero tests".into()
+        } else {
+            summary_line(&out.output)
+        },
         tail,
         truncated,
     })
@@ -594,7 +610,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6113: cargo reports success when the filter selects no tests"]
     fn cargo_run_test_with_zero_tests_run_is_not_passed() {
         let dir = scratch_worktree("rt-cargo-empty");
         let empty = "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out\n";
