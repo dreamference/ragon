@@ -17,9 +17,9 @@ import type { TerminalHub } from "./terminal";
 
 const PROJECT = "/srv/ragon-projects/ann/fetcher";
 const ACTIONS: EnvironmentAction[] = [
-  { name: "Run", icon: "play", script: "npm start" },
-  { name: "Tests", icon: "test", script: "npm test" },
-  { name: "Deploy", icon: "build", script: "npm run deploy" },
+  { sourceIndex: 0, name: "Run", icon: "play", script: "npm start" },
+  { sourceIndex: 2, name: "Tests", icon: "test", script: "npm test" },
+  { sourceIndex: 3, name: "Deploy", icon: "build", script: "npm run deploy" },
 ];
 const ENVIRONMENT: LocalEnvironment = { file: ".ragon/environments/app.toml", folder: ".ragon", name: "Fetcher", setup: "npm install", actions: ACTIONS };
 /** A task as the panel lists it: still running, or ended with code 0. */

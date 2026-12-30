@@ -501,6 +501,7 @@ export const chatHandoff = {
 };
 
 export interface EnvironmentAction {
+  sourceIndex?: number;
   name: string;
   icon: string;
   script: string;

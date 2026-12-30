@@ -20,6 +20,7 @@ export const ICONS = ["play", "test", "build", "debug", "terminal", "globe", "to
 export type ActionIcon = (typeof ICONS)[number];
 
 export interface Action {
+  sourceIndex?: number;
   name: string;
   icon: ActionIcon;
   /** The script for this platform. */
@@ -42,6 +43,8 @@ const FOLDERS = [".ragon", ".codex"];
 export const WRITE_FILE = path.posix.join(".ragon", "environments", "default.toml");
 
 type Table = Record<string, unknown>;
+const SCRIPT_KEYS = ["script", "command", "cmd", "run"] as const;
+const PLATFORMS = ["linux", "darwin", "win32"] as const;
 const isTable = (value: unknown): value is Table => typeof value === "object" && value !== null && !Array.isArray(value);
 
 function platformKey(platform: NodeJS.Platform): string {
@@ -55,8 +58,14 @@ function scriptOf(value: unknown, platform: NodeJS.Platform): string {
   const own = value[platformKey(platform)];
   if (typeof own === "string" && own.trim()) return own;
   if (isTable(own) && typeof own.script === "string") return own.script;
-  for (const key of ["script", "command", "cmd", "run"]) if (typeof value[key] === "string") return value[key] as string;
+  for (const key of SCRIPT_KEYS) if (typeof value[key] === "string") return value[key] as string;
   return "";
+}
+
+function actionOf(entry: Table, script: string, sourceIndex: number, position: number): Action {
+  const name = typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : `Action ${position + 1}`;
+  const icon = ICONS.includes(entry.icon as ActionIcon) ? entry.icon as ActionIcon : "play";
+  return { sourceIndex, name, icon, script };
 }
 
 /** One environment file's contents, in the shape above. */
@@ -66,12 +75,10 @@ export function readEnvironment(text: string, file: string, platform: NodeJS.Pla
   const setup = scriptOf(data.setup ?? data.setup_script ?? data.setupScript, platform);
   const list = Array.isArray(data.actions) ? data.actions : [];
   const actions: Action[] = [];
-  for (const entry of list) {
+  for (const [sourceIndex, entry] of list.entries()) {
     if (!isTable(entry)) continue;
     const script = scriptOf(entry, platform);
-    const name = typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : `Action ${actions.length + 1}`;
-    const icon = ICONS.includes(entry.icon as ActionIcon) ? (entry.icon as ActionIcon) : "play";
-    if (script.trim()) actions.push({ name, icon, script });
+    if (script.trim()) actions.push(actionOf(entry, script, sourceIndex, actions.length));
   }
   const name = typeof data.name === "string" && data.name.trim() ? data.name.trim() : path.basename(file, ".toml");
   return { file, folder, name, setup, actions };
@@ -109,10 +116,65 @@ export interface EnvironmentEdit {
   file?: string;
   name: string;
   setup: string;
-  actions: { name: string; icon: string; script: string }[];
+  actions: { sourceIndex?: number; name: string; icon: string; script: string }[];
 }
 
 const ENVIRONMENT_FILE = /^\.(ragon|codex)\/(?:environment\.toml|environments\/[^\x00-\x1f<>:"/\\|?*]*\.toml)$/;
+
+function hasPlatformScripts(value: Table): boolean {
+  return PLATFORMS.some((platform) => Object.hasOwn(value, platformKey(platform)));
+}
+
+function updateScript(value: Table, script: string, platform: NodeJS.Platform): void {
+  if (!hasPlatformScripts(value)) {
+    const key = SCRIPT_KEYS.find((key) => typeof value[key] === "string") ?? "script";
+    value[key] = script;
+    return;
+  }
+  const key = platformKey(platform);
+  const own = value[key];
+  // A blank override in table form suppresses a shared fallback.
+  value[key] = isTable(own) ? { ...own, script } : script.trim() ? script : { script: "" };
+}
+
+function updateActions(document: Table, submitted: unknown, platform: NodeJS.Platform): void {
+  const existing: unknown[] = Array.isArray(document.actions) ? document.actions : [];
+  const edits = new Map<number, Table & { script: string }>();
+  const additions: Table[] = [];
+  for (const action of Array.isArray(submitted) ? submitted : []) {
+    if (!isTable(action) || typeof action.script !== "string" || !action.script.trim()) continue;
+    if (typeof action.sourceIndex === "number") {
+      edits.set(action.sourceIndex, { ...action, script: action.script });
+    } else {
+      additions.push({
+        name: typeof action.name === "string" && action.name.trim() ? action.name.trim().slice(0, 60) : "Action",
+        icon: ICONS.includes(action.icon as ActionIcon) ? action.icon : "play",
+        script: action.script.slice(0, 16 * 1024),
+      });
+    }
+  }
+  let visible = 0;
+  const kept = existing.flatMap((entry, index) => {
+    if (!isTable(entry)) return [entry];
+    const script = scriptOf(entry, platform);
+    if (!script.trim()) return [entry];
+    const original = actionOf(entry, script, index, visible++);
+    const action = edits.get(index);
+    if (!action) {
+      if (!hasPlatformScripts(entry) || !PLATFORMS.some((other) => platformKey(other) !== platformKey(platform) && scriptOf(entry, other).trim())) {
+        return [];
+      }
+      updateScript(entry, "", platform);
+      return [entry];
+    }
+    if (typeof action.name === "string" && action.name !== original.name) entry.name = action.name.trim().slice(0, 60) || "Action";
+    if (action.icon !== original.icon) entry.icon = ICONS.includes(action.icon as ActionIcon) ? action.icon : "play";
+    if (action.script !== script) updateScript(entry, action.script.slice(0, 16 * 1024), platform);
+    return [entry];
+  });
+  const actions = [...kept, ...additions.slice(0, Math.max(0, 20 - edits.size))];
+  if (existing.length || actions.length) document.actions = actions;
+}
 
 /** Writes the edited Ragon environment, or creates one when there is no Ragon source. */
 export async function writeEnvironment(project: string, edit: unknown): Promise<string> {
@@ -121,24 +183,30 @@ export async function writeEnvironment(project: string, edit: unknown): Promise<
     throw new Error("not a project environment file");
   }
   const file = typeof edit.file === "string" && edit.file.startsWith(".ragon/") ? edit.file : WRITE_FILE;
-  const name = typeof edit.name === "string" && edit.name.trim() ? edit.name.trim().slice(0, 100) : "Default";
-  const setup = typeof edit.setup === "string" ? edit.setup.slice(0, 64 * 1024) : "";
-  const actions = (Array.isArray(edit.actions) ? edit.actions : []).slice(0, 20).flatMap((entry) => {
-    if (!isTable(entry) || typeof entry.script !== "string" || !entry.script.trim()) return [];
-    return [{
-      name: typeof entry.name === "string" && entry.name.trim() ? entry.name.trim().slice(0, 60) : "Action",
-      icon: ICONS.includes(entry.icon as ActionIcon) ? (entry.icon as string) : "play",
-      script: entry.script.slice(0, 16 * 1024),
-    }];
-  });
-  const document: Table = { name };
-  if (setup.trim()) document.setup = { script: setup };
-  if (actions.length) document.actions = actions;
   const target = path.join(project, file);
   // The project's folders may be links: the file goes inside the project, and replaces a link rather than writing through it.
   for (let folder = path.dirname(file); folder !== "."; folder = path.dirname(folder)) {
     if ((await userFs.lstatOrNull(path.join(project, folder)))?.isSymbolicLink()) throw new Error(`${folder} is a link, not a folder of the project`);
   }
+
+  const platform = process.platform;
+  let document: Table = {};
+  if (typeof edit.file === "string") {
+    const source = path.join(project, edit.file);
+    const stat = await userFs.lstatOrNull(source);
+    if (!stat?.isFile() || stat.size > 256 * 1024) throw new Error("the edited environment is no longer available");
+    document = parseToml(await userFs.readText(source));
+  }
+  document.name = typeof edit.name === "string" && edit.name.trim() ? edit.name.trim().slice(0, 100) : "Default";
+  const setupKey = ["setup", "setup_script", "setupScript"].find((key) => document[key] !== undefined) ?? "setup";
+  const previousSetup = document[setupKey];
+  const setup = typeof edit.setup === "string" ? edit.setup : "";
+  if (setup !== scriptOf(previousSetup, platform)) {
+    const script = setup.trim() ? setup.slice(0, 64 * 1024) : "";
+    if (isTable(previousSetup)) updateScript(previousSetup, script, platform);
+    else document[setupKey] = { script };
+  }
+  updateActions(document, edit.actions, platform);
   await userFs.mkdir(path.dirname(target));
   const header = "# Ragon's local environment for this project (setup when a worktree is made; actions in the\n# app's top bar). Read by the Ragon desktop app; .codex/ environments are read too.\n";
   const partial = `${target}.${process.pid}.${randomUUID()}.tmp`;

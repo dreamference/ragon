@@ -29,8 +29,8 @@ describe("readEnvironment", () => {
     expect(env.folder).toBe(".codex");
     expect(env.setup).toBe("make deps");
     expect(env.actions).toEqual([
-      { name: "Run", icon: "build", script: "make run" },
-      { name: "Action 2", icon: "play", script: "make test" },
+      { sourceIndex: 0, name: "Run", icon: "build", script: "make run" },
+      { sourceIndex: 1, name: "Action 2", icon: "play", script: "make test" },
     ]);
   });
 
@@ -75,7 +75,7 @@ describe("environments", () => {
 });
 
 describe("writeEnvironment", () => {
-  it.fails("bug #5940: saving a name keeps the other platform's scripts", async () => {
+  it("saving a name keeps the other platform's scripts (#5940)", async () => {
     const root = project();
     const local = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux";
     const other = process.platform === "win32" ? "linux" : "windows";
@@ -102,6 +102,44 @@ ${other} = "other tests"
       setup: "other setup",
       actions: [{ name: "Build", script: "other build" }, { name: "Other only", script: "other tests" }],
     });
+  });
+
+  it("updates and removes visible scripts by source row, keeping other scripts (#5940)", async () => {
+    const root = project();
+    const local = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux";
+    const other = process.platform === "win32" ? "linux" : "windows";
+    const otherPlatform = other === "windows" ? "win32" : "linux";
+    put(root, WRITE_FILE, `[setup]
+command = "shared setup"
+${local} = { script = "local setup" }
+
+[[actions]]
+name = "Hidden"
+${other} = "hidden"
+
+[[actions]]
+name = "Build"
+command = "shared build"
+${local} = "local build"
+
+[[actions]]
+name = "Test"
+script = "shared test"
+${local} = "local test"
+`);
+    const [initial] = (await environments(root)).found;
+    await writeEnvironment(root, {
+      ...initial,
+      setup: "new setup",
+      actions: [{ ...initial.actions[0], script: "new build" }],
+    });
+
+    const [saved] = (await environments(root)).found;
+    expect(saved.setup).toBe("new setup");
+    expect(saved.actions.map((action) => action.script)).toEqual(["new build"]);
+    const [otherSaved] = (await environments(root, otherPlatform)).found;
+    expect(otherSaved.setup).toBe("shared setup");
+    expect(otherSaved.actions.map((action) => action.script)).toEqual(["hidden", "shared build", "shared test"]);
   });
 
   it("saves edits to the displayed Ragon environment (#5941)", async () => {
@@ -133,7 +171,7 @@ ${other} = "other tests"
     expect(fs.readdirSync(path.join(root, ".ragon", "environments"))).toEqual(["default.toml"]);
     const env = readEnvironment(fs.readFileSync(path.join(root, file), "utf8"), file, "linux");
     expect(env).toMatchObject({ name: "Demo", setup: "make deps", folder: ".ragon" });
-    expect(env.actions).toEqual([{ name: "Run", icon: "play", script: "make run" }]);
+    expect(env.actions).toEqual([{ sourceIndex: 0, name: "Run", icon: "play", script: "make run" }]);
     expect(ICONS).toContain(env.actions[0].icon);
   });
 
