@@ -1224,6 +1224,27 @@ mod tests {
         assert_eq!(std::fs::read_link(node.engine_link()).unwrap(), Path::new("engine-0.9.10"));
     }
 
+    /// The status address is the daemon's `--host`, which may be every interface or a name.
+    #[test]
+    #[ignore = "bug #6028"]
+    fn the_canary_reaches_the_engine_at_every_listen_address() {
+        for host in ["0.0.0.0", "localhost", "::", "::1", "[::1]"] {
+            let (dir, node) = node("mac-canary-host");
+            let log = dir.path().join("calls.log");
+            put_script(&node.ragon(), script(&log, 0, "old"));
+            put_script(&node.staged_ragon(), script(&log, 0, "new"));
+            let (outcome, requests) = serve_canary(&node, true, || {
+                let url = node.prefix.join("canary-url");
+                let status = std::fs::read_to_string(&url).unwrap();
+                std::fs::write(&url, status.replace("127.0.0.1", host)).unwrap();
+                let host = CommandHost { node: &node, wait_s: 1 };
+                swap(&node, &host, "0.9.11").unwrap()
+            });
+            assert_eq!(outcome, Outcome::Updated, "{host}");
+            assert_eq!(requests.len(), 2, "{host}");
+        }
+    }
+
     fn serve_canary<T>(node: &MacNode, complete: bool, action: impl FnOnce() -> T) -> (T, Vec<String>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
