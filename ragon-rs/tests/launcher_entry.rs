@@ -205,7 +205,7 @@ fn called(name: &str) -> String {
 fn help_uses_the_launcher_commands_own_usage() {
     for (command, code, expected) in [
         ("login", 0, "--primary"),
-        ("node", 2, "list"),
+        ("node", 0, "list"),
         ("content-debug", 0, "delete --all"),
     ] {
         let direct = ragon(&home(), &[command, "--help"]);

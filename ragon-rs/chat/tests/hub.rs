@@ -1879,7 +1879,7 @@ async fn the_first_report_is_pushed_when_there_was_none_at_the_first_look() {
 /// start, and never to Telegram unless named.
 #[tokio::test]
 async fn a_sync_notice_is_passed_on_once_to_the_messengers_named() {
-    let mut rig = rig("sync-notices", default_script(), false, |config| config.report_interval = Duration::from_millis(150));
+    let mut rig = rig("sync-notices", default_script(), false, |config| config.repo_notice_interval = Duration::from_millis(150));
     rig.inbound.send(text("matrix:!r:x", "hello")).unwrap();
     rig.inbound.send(text(CHAT, "hello")).unwrap();
     settle().await;
@@ -1904,7 +1904,7 @@ async fn a_cloud_task_notice_is_passed_on_once_through_the_bridge_outbound_path(
     let mut rig = rig("cloud-task-notices", default_script(), false, |config| {
         let _ = std::fs::create_dir_all(&config.dir);
         std::fs::write(config.dir.join("sync-notice-seen"), "10").unwrap();
-        config.report_interval = Duration::from_millis(150);
+        config.repo_notice_interval = Duration::from_millis(150);
     });
     rig.inbound.send(text("matrix:!r:x", "hello")).unwrap();
     rig.inbound.send(text(CHAT, "hello")).unwrap();
