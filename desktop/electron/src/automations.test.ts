@@ -517,7 +517,7 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  it.fails("gives a working web startup command when the endpoint is absent (bug #5636)", async () => {
+  it("gives a working web startup command when the endpoint is absent (bug #5636)", async () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
       const closed = net.createServer();
