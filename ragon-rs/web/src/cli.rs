@@ -123,16 +123,36 @@ fn mac_daemons() -> Option<PathBuf> {
     cfg!(target_os = "macos").then(|| ragon_supervisor::macos_launchd::DAEMONS_DIR.into())
 }
 
+/// Whether `--lan` may serve this machine's network: the user's own settings say so, or this Mac is an
+/// installed node that does. `install.sh` writes only the node id into that node's home, and the daemon
+/// advertises the node with it; what the settings beside it say, when there are any, holds.
+fn shares_web(home: &Path) -> bool {
+    advertised_web(home) || mac_daemons().is_some_and(|daemons| mac_node_shares_web(&daemons))
+}
+
+fn mac_node_shares_web(daemons: &Path) -> bool {
+    let Ok(Some(node)) = ragon_supervisor::macos_launchd::daemon_node(daemons) else { return false };
+    // The daemon's HOME is the folder that holds its state folder (`macos_launchd::NODE_HOME`).
+    let Some(home) = node.state.parent() else { return false };
+    let settings = home.join(".config/dreamference");
+    match std::fs::symlink_metadata(settings.join("node-advertise.json")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::read_to_string(settings.join("node-id")).is_ok_and(|id| !id.trim().is_empty())
+        }
+        _ => advertised_web(home),
+    }
+}
+
 /// Why `--lan` is refused on a machine that is not an advertised node, and what to do. Windows has
 /// no `ragon-admin`: there a user's own `ragon web` is sent to the node install, not to a step it
 /// cannot run, and then starts the page itself (no service of the node serves it); the
-/// installer (`install.ps1 -Role node`) writes the same file this reads. The Mac node's LAN page
-/// belongs to the installed node service and follows that service's web-sharing settings.
+/// installer (`install.ps1 -Role node`) writes the same file this reads. A Mac has no `ragon-admin`
+/// for it either: there the installer advertises the node.
 pub fn lan_refusal(os: &str) -> &'static str {
     if os == "windows" {
         "--lan serves the web UI to the network, which on Windows only an advertised node does: install the node (install.ps1 -Role node), then run `ragon web start --lan` (the node's service does not serve the web UI by itself), or set \"advertise\": true in .config\\dreamference\\node-advertise.json in your user folder."
     } else if os == "macos" {
-        "--lan is unavailable for this Mac login. Run `ragon server status` to check the installed node service. Use the node's advertised web address if web sharing is enabled, or run `ragon web start` for local access."
+        "--lan serves the web UI to the network, which on a Mac only an advertised node does: install the node with `install.sh --role node`, without --no-advertise, and with no \"web\": false in /Library/Application Support/Ragon/.config/dreamference/node-advertise.json. For this Mac alone, run `ragon web start`."
     } else {
         "--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first."
     }
@@ -1669,7 +1689,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         return 1;
     }
     let lan = args.iter().any(|arg| arg == "--lan");
-    if lan && !advertised_web(&environment.home) {
+    if lan && !shares_web(&environment.home) {
         eprintln!("{}", lan_refusal(std::env::consts::OS));
         return 1;
     }
@@ -2095,7 +2115,7 @@ fn taken_by_another(state: &Path, port: u16, lan: bool) -> bool {
 
 fn start(args: &[String], environment: &Environment) -> i32 {
     let lan = args.iter().any(|arg| arg == "--lan");
-    if lan && !advertised_web(&environment.home) {
+    if lan && !shares_web(&environment.home) {
         eprintln!("{}", lan_refusal(std::env::consts::OS));
         return 1;
     }
@@ -2523,7 +2543,6 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
     /// A normally installed Mac node keeps its id in the node's own home, which its daemon names, and
     /// writes nothing into the home of the person who logs in.
     #[tokio::test]
-    #[ignore = "bug #5610"]
     async fn an_installed_mac_node_passes_the_lan_check_of_both_commands() {
         let scratch = scratch("mac-lan");
         let (home, node, daemons) = (scratch.join("home"), scratch.join("node-home"), scratch.join("daemons"));
@@ -2576,7 +2595,6 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
     }
 
     #[test]
-    #[ignore = "bug #5610"]
     fn the_mac_lan_refusal_fits_a_client_and_a_node() {
         let refusal = lan_refusal("macos");
         assert!(refusal.contains("`install.sh --role node`") && refusal.contains("--no-advertise"), "{refusal}");

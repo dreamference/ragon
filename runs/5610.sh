@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=8 needs=none scope=shared kit=none tools=cargo
+# est_minutes=8 needs=none platform=linux,mac scope=shared kit=none tools=cargo
 set -euo pipefail
 export RUN_REPO="${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 export RUN_ISSUE="${RUN_ISSUE:-5610}" RUN_PLATFORM="${RUN_PLATFORM:-$(uname -s)}"
@@ -10,7 +10,13 @@ start_run 5610 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source ragon-rs
 rm "$fixture/source/ragon-rs/Cargo.toml"
 cd "$fixture/source"
-name=cli::tests::mac_lan_refusal_names_the_installed_service
-CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo test --manifest-path ragon-rs/web/Cargo.toml -j 4 --lib "$name" -- --exact 2>&1 | tee "$RUN_EVIDENCE/mac-lan.log"
-expect_cargo_pass "$RUN_EVIDENCE/mac-lan.log" "$name"
+names=(
+    cli::tests::an_installed_mac_node_passes_the_lan_check_of_both_commands
+    cli::tests::the_mac_lan_refusal_fits_a_client_and_a_node
+)
+for name in "${names[@]}"; do
+    log="$RUN_EVIDENCE/${name##*::}.log"
+    CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo test --manifest-path ragon-rs/web/Cargo.toml -j 4 --lib "$name" -- --exact 2>&1 | tee "$log"
+    expect_cargo_pass "$log" "$name"
+done
 finish_run
