@@ -33,9 +33,9 @@ fn ragon_child() {
         .subcommand(clap::Command::new("resume"))
         .subcommand(clap::Command::new("cloud").alias("cloud-tasks"))
         .subcommand(clap::Command::new("apply").alias("a").arg(clap::Arg::new("task").required(true)))
-        .arg(clap::Arg::new("approval_policy").long("ask-for-approval").value_parser(["untrusted", "on-request", "never"]))
+        .arg(clap::Arg::new("approval_policy").long("ask-for-approval").value_parser(["on-request", "never"]))
         .arg(clap::Arg::new("model").short('m').long("model"))
-        .arg(clap::Arg::new("auto_review").long("auto-review").action(clap::ArgAction::SetTrue).conflicts_with("approval_policy"))
+        .arg(clap::Arg::new("auto_review").long("approve-for-me").action(clap::ArgAction::SetTrue).conflicts_with("approval_policy"))
         .arg(clap::Arg::new("config").short('c').long("config").action(clap::ArgAction::Append).global(true))
         .arg(clap::Arg::new("prompt"));
     command.build();
@@ -238,7 +238,7 @@ fn invalid_options_skip_model_discovery() {
     for (words, diagnostic) in [
         (&["--ask-for-approval", "bogus"][..], "invalid value"),
         (&["-m"][..], "a value is required"),
-        (&["--auto-review", "--ask-for-approval", "on-request"][..], "cannot be used with"),
+        (&["--approve-for-me", "--ask-for-approval", "on-request"][..], "cannot be used with"),
     ] {
         let run = ragon(&project, words);
         assert_eq!(requests.swap(0, Ordering::Relaxed), 0, "{words:?}: {}{}", run.out, run.err);
