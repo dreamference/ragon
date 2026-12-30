@@ -700,7 +700,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
 
   const follow = (link: { cwd?: string; origin?: string; prompt?: string; page?: string; thread?: string; send?: boolean; automationRun?: string }) =>
     act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "link", payload: { cwd: null, thread: null, page: null, ...link } } })); });
-  it.fails("warns for siblings in one checkout and excludes a linked worktree (#5925)", async () => {
+  it("warns for siblings in one checkout and excludes a linked worktree (#5925)", async () => {
     const current = path.join(repo, "current");
     const sibling = path.join(repo, "sibling");
     const linked = path.join(dir, "linked");
