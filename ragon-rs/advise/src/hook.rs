@@ -206,10 +206,14 @@ impl Env {
         self.skip_time().is_some_and(|time| self.skip_before != Some(Some(time)))
     }
 
-    /// Clears the skip file, and says whether it was a skip of this consult.
+    /// Whether the user skipped this consult. Only then is the skip file removed: one from before this
+    /// hook may be the skip of another hook that is waiting now. One that nobody takes ends no later
+    /// consult, as each hook notes it at its start; the next press writes the same file again.
     fn take_skip(&self) -> bool {
         let pressed = self.skip_pressed();
-        let _ = std::fs::remove_file(&self.skip_file);
+        if pressed {
+            let _ = std::fs::remove_file(&self.skip_file);
+        }
         pressed
     }
 
@@ -473,8 +477,7 @@ fn consult_packet(
     let started = Instant::now();
     let mut result = consult(env, system, user, gate::reasoning_effort(env.effort_rule, question), display);
     // A skip counts whatever came of the question, also one pressed just before its last reply.
-    if env.skip_pressed() {
-        env.take_skip();
+    if env.take_skip() {
         result = Err(skipped_by_user());
     }
     (result, started.elapsed().as_millis())

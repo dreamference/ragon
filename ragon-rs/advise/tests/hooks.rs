@@ -440,8 +440,30 @@ fn adv_t2_a_skip_from_before_the_hook_does_not_end_the_consult() {
     assert!(stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(3), false)).contains("src/parser.py:12"));
 }
 
+/// Pressed when nobody waited: it ends no later consult, stays one file, and goes with the old session files.
 #[test]
-#[ignore = "bug #6178"]
+fn a_press_that_nobody_takes_ends_no_later_consult_and_does_not_pile_up() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into(), ADVICE.into(), ADVICE.into()]);
+    let mut b = session_box(&stub);
+    ample_limits(&mut b);
+    b.env.skip_file = ragon_advise::session_skip_file(&b.env.skip_file, "s1");
+    let left = || {
+        let names = std::fs::read_dir(&b.env.home).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        names.filter(|name| name.starts_with("skip")).collect::<Vec<_>>()
+    };
+    ragon_advise::press_skip(&b.env.skip_file).unwrap();
+    assert!(stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(3), false)).contains("src/parser.py:12"));
+    assert_eq!(left(), ["skip-s1"], "it may be the skip of another hook");
+    assert!(stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(4), false)).contains("src/parser.py:12"));
+    ragon_advise::press_skip(&b.env.skip_file).unwrap();
+    let next_turn = [failing_rollout(4), turn_lines()].concat();
+    assert!(hook(&b, Event::Stop, &next_turn, false).expect("the review is not skipped").contains("src/parser.py:12"));
+    assert_eq!(left(), ["skip-s1"]);
+    ragon_advise::store::Store::new(&b.env.home).prune(Duration::ZERO);
+    assert!(left().is_empty());
+}
+
+#[test]
 fn a_hook_that_did_not_see_a_press_leaves_the_file() {
     let stub = Stub::start(Mode::Normal, vec![ADVICE.into(), ADVICE.into()]);
     let older = session_box(&stub);
