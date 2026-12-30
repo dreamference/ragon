@@ -86,7 +86,15 @@ async fn fake_app_server(socket: &Path) -> (mpsc::UnboundedReceiver<Value>, mpsc
 
 async fn fake_app_server_with_turn_gate(
     socket: &Path,
+    turn_gate: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> (mpsc::UnboundedReceiver<Value>, mpsc::UnboundedSender<Value>) {
+    fake_app_server_with_snapshot(socket, turn_gate, None).await
+}
+
+async fn fake_app_server_with_snapshot(
+    socket: &Path,
     mut turn_gate: Option<tokio::sync::oneshot::Receiver<()>>,
+    snapshot: Option<&'static str>,
 ) -> (mpsc::UnboundedReceiver<Value>, mpsc::UnboundedSender<Value>) {
     let listener = tokio::net::UnixListener::bind(socket).unwrap();
     let (heard_tx, heard) = mpsc::unbounded_channel::<Value>();
@@ -105,12 +113,24 @@ async fn fake_app_server_with_turn_gate(
                         gate.await.expect("the test releases the turn response");
                     }
                     let thread = value.pointer("/params/threadId").and_then(Value::as_str).unwrap_or_default();
+                    let mid_turn = snapshot.filter(|_| method == "thread/resume" && thread == T);
+                    let completed = |id: &str| Message::Text(json!({
+                        "method": "turn/completed", "params": { "threadId": T, "turn": { "id": id } }
+                    }).to_string().into());
+                    if mid_turn == Some("before") {
+                        socket.send(completed("active")).await.unwrap();
+                    }
                     let result = match method {
                         "thread/backgroundTerminals/list" => Some(json!({ "data": [
                             { "itemId": "cmd-old", "processId": "6" }, { "itemId": "cmd-now", "processId": "7" }
                         ], "nextCursor": null })),
                         "thread/loaded/list" => Some(json!({ "data": [T, HIDDEN, EPHEMERAL], "nextCursor": null })),
-                        "thread/resume" | "thread/read" => described(thread).map(|thread| json!({ "thread": thread })),
+                        "thread/resume" | "thread/read" => described(thread).map(|mut thread| {
+                            if mid_turn.is_some() {
+                                thread["turns"] = json!([{ "id": "active", "status": "inProgress" }]);
+                            }
+                            json!({ "thread": thread })
+                        }),
                         "thread/start" => Some(json!({ "thread": { "id": NEW, "cwd": value.pointer("/params/cwd").cloned().unwrap_or(Value::Null) } })),
                         _ => Some(json!({})),
                     };
@@ -121,6 +141,15 @@ async fn fake_app_server_with_turn_gate(
                     .to_string();
                     if socket.send(Message::Text(answer.into())).await.is_err() {
                         break;
+                    }
+                    if let Some(order) = mid_turn {
+                        if order == "after" || order == "unrelated" {
+                            socket.send(completed(if order == "after" { "active" } else { "another" })).await.unwrap();
+                        }
+                        socket.send(Message::Text(json!({
+                            "method": "item/agentMessage/delta",
+                            "params": { "threadId": T, "itemId": "item", "delta": "after resume" }
+                        }).to_string().into())).await.unwrap();
                     }
                 }
                 said = to_say.recv() => {
@@ -186,6 +215,55 @@ async fn state_of(base: &str, cookie: &str, id: u64) -> Value {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("command {id} never finished");
+}
+
+#[tokio::test]
+#[ignore = "bug #5635"]
+async fn attach_to_running_turn_exposes_stop() {
+    for order in ["running", "before", "after", "unrelated"] {
+        let scratch = scratch(order);
+        let (server, base) = hub(&scratch.0).await;
+        let state = &server.config.state_dir;
+        let (device, secret) = auth::add_device_of(state, "laptop", auth::DeviceKind::Sync).unwrap();
+        let owner = Caller { device, name: "laptop".to_string(), agent: true, scope: auth::Scope::Control };
+        let file = format!("rollout-2015-10-26T10-00-00-{T}.jsonl");
+        let meta = json!({ "type": "session_meta", "payload": { "cwd": scratch.0.join("app") } });
+        server.sync_store().unwrap().append(T, &owner, &Upload::first(&file), format!("{meta}\n").as_bytes()).unwrap();
+        let (_, token) = auth::add_device(state, "signal-phone").unwrap();
+        let phone = format!("{}={token}", auth::DEVICE_COOKIE);
+        let socket = scratch.0.join("app.sock");
+        let (mut heard_rx, _say) = fake_app_server_with_snapshot(&socket, None, Some(order)).await;
+        let (host, mut incoming) = Host::new(&scratch.0);
+        host.look(&[socket], &Settings::default()).await;
+        assert!(host.attached());
+        let client = HubClient::new(&base, &secret).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), host.publish(&client, &mut incoming)).await.unwrap().unwrap();
+
+        let seen = follow(&base, &phone, 0).await;
+        let running = order == "running" || order == "unrelated";
+        assert_eq!(seen["running"], running, "{order}: {seen}");
+        let methods: Vec<_> = seen["events"].as_array().unwrap().iter()
+            .filter_map(|event| event["message"]["method"].as_str()).collect();
+        let expected = match order {
+            "before" => vec!["turn/completed", "item/agentMessage/delta"],
+            "running" => vec!["turn/started", "item/agentMessage/delta"],
+            _ => vec!["turn/started", "turn/completed", "item/agentMessage/delta"],
+        };
+        assert_eq!(methods, expected, "{order}");
+        if running {
+            assert_eq!(seen["turn"], "active");
+            let (status, sent) = command(&base, &phone, json!({ "kind": "send", "thread": T, "text": "continue" })).await;
+            assert_eq!(status, 200, "{sent}");
+            host.wait_for_commands(&client, 0).await.unwrap();
+            let steer = heard(&mut heard_rx, |msg| msg["method"] == "turn/steer").await;
+            assert_eq!(steer["params"]["expectedTurnId"], "active");
+            let (status, stopped) = command(&base, &phone, json!({ "kind": "stop", "thread": T })).await;
+            assert_eq!(status, 200, "{stopped}");
+            host.wait_for_commands(&client, 0).await.unwrap();
+            let stop = heard(&mut heard_rx, |msg| msg["method"] == "turn/interrupt").await;
+            assert_eq!(stop["params"]["turnId"], "active");
+        }
+    }
 }
 
 #[tokio::test]
