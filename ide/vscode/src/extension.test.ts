@@ -1076,9 +1076,33 @@ describe("native IDE diffs and undo", () => {
       }
     }
 
-    test("off: the panel's answer goes out as before and no title-bar command exists", () => surface(async (fixture) => {
-      local(fixture, "file.txt");
+    test("bug #5890: dirty_buffer_is_guarded_without_native_diffs", () => surface(async (fixture) => {
+      const file = local(fixture, "file.txt");
       fixture.open("file.txt", "before\n").type("unsaved");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture);
+      await expect(reply(fixture, "accept")).rejects.toThrow(fillText(STRINGS.approvalDirty, { file }));
+      expect(answers(fixture.child)).toEqual([]);
+      await reply(fixture, "decline");
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
+    }, null));
+
+    test("bug #5890: an automatic edit to a dirty buffer warns without native diffs", () => surface(async (fixture) => {
+      const file = local(fixture, "file.txt");
+      const editor = fixture.open("file.txt", "before\n");
+      editor.type("unsaved");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      fs.writeFileSync(file, "after\n");
+      fixture.item([update("file.txt")], true);
+      expect(registered.warnings).toEqual([fillText(STRINGS.dirtyLanded, { files: file })]);
+      expect(editor.document.getText()).toBe("unsaved");
+      expect(registered.executions.some(({ id }) => id === "vscode.diff")).toBe(false);
+    }, null));
+
+    test("off: the panel accepts a clean file and no title-bar command exists", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
       fixture.start();
       fixture.item([update("file.txt")], false);
       ask(fixture);
@@ -2017,6 +2041,18 @@ describe("native IDE diffs and undo", () => {
       expect(registered.providers.get(PROPOSED_SCHEME)!.provideTextDocumentContent(right)).toBe("after\nend\nmine\n");
       await run(ACCEPT_DIFF_COMMAND);
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+    }));
+
+    test("bug #5900: decline_stale_preview_of_same_pending_request", () => surface(async (fixture) => {
+      const file = local(fixture, "file.txt", "before\nend\n");
+      fixture.start();
+      fixture.item([{ ...update("file.txt"), diff: "@@ -1,2 +1,2 @@\n-before\n+after\n end\n" }], false);
+      ask(fixture);
+      await run(OPEN_DIFF_COMMAND);
+      const right = registered.tabs[0].input.modified!;
+      fs.writeFileSync(file, "before\nend\nby another program\n");
+      await run(DECLINE_DIFF_COMMAND, right);
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
     }));
 
     test("a diff that is out of date is redrawn, not answered", () => surface(async (fixture) => {

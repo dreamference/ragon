@@ -2235,3 +2235,7 @@
 /runs/5805.sh @dreamference/nodes
 /runs/5813.sh @dreamference/web
 /runs/5803.sh @dreamference/nodes
+/runs/5890.sh                                    @dreamference/desktop
+/runs/5900.sh                                    @dreamference/desktop
+/ide/jetbrains/plugin/src/test/kotlin/ai/dreamference/ragon/ide/plugin/IdeUndoApplierTest.kt @dreamference/desktop
+/runs/5896.sh                                    @dreamference/desktop

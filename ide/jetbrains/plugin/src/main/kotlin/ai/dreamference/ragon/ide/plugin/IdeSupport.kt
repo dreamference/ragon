@@ -15,6 +15,7 @@ import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
@@ -42,8 +43,8 @@ object IdeBuffers : BufferState {
 class IdeUndoApplier(private val project: Project) : UndoApplier {
     private fun norm(t: String?) = t?.replace("\r\n", "\n")
 
-    /** Checks one step against the editor's current state BEFORE anything is written; the refusal reason, or null. */
-    private fun preflight(lfs: LocalFileSystem, s: UndoStep): String? {
+    /** Checks one step before it writes, allowing unsaved text this command has already restored. */
+    private fun preflight(lfs: LocalFileSystem, s: UndoStep, restored: Set<Document>): String? {
         val current = lfs.refreshAndFindFileByPath(s.currentPath)
         if (s.current == null) {
             if (current != null) return M.text("undoAppeared")
@@ -51,7 +52,7 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
             if (current == null) return M.text("undoGone")
             val doc = FileDocumentManager.getInstance().getDocument(current) ?: return M.text("undoUnreadable")
             if (norm(doc.text) != norm(s.current)) return M.text("undoChanged")
-            if (FileDocumentManager.getInstance().isDocumentUnsaved(doc)) return M.text("undoUnsavedEdits")
+            if (doc !in restored && FileDocumentManager.getInstance().isDocumentUnsaved(doc)) return M.text("undoUnsavedEdits")
         }
         if (s.currentPath != s.beforePath && lfs.refreshAndFindFileByPath(s.beforePath) != null) return M.text("undoNameTaken")
         return null
@@ -61,6 +62,7 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
         val outcomes = ArrayList<UndoOutcome>()
         WriteCommandAction.runWriteCommandAction(project, M.text("undoCommand"), "ragon.undo", Runnable {
             val lfs = LocalFileSystem.getInstance()
+            val restored = HashSet<Document>()
             for (s in steps) {
                 try {
                     val root = project.basePath ?: error(M.text("undoOutsideProject"))
@@ -69,7 +71,7 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
                         if (ai.dreamference.ragon.ide.WorkspaceFiles.hasSymlinkSegment(root, resolved.fsPath)) error(M.text("undoSymbolicLink"))
                         if (resolved.diskPath != diskPath) error(M.text("undoChanged"))
                     }
-                    val refusal = preflight(lfs, s)
+                    val refusal = preflight(lfs, s, restored)
                     if (refusal != null) { outcomes.add(UndoOutcome(s.displayPath, false, refusal)); continue }
                     val current = lfs.refreshAndFindFileByPath(s.currentPath)
                     val before = s.before
@@ -83,9 +85,9 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
                     val oldParent = current?.parent
                     val oldName = current?.name
                     var created: com.intellij.openapi.vfs.VirtualFile? = null
-                    var originalDoc: com.intellij.openapi.editor.Document? = null
+                    var originalDoc: Document? = null
                     var originalText: String? = null
-                    outcomes.add(ai.dreamference.ragon.ide.restoreUndoText(s.displayPath, before, document = {
+                    val outcome = ai.dreamference.ragon.ide.restoreUndoText(s.displayPath, before, document = {
                         // createChildData can return an existing child. The check and creation share this write action.
                         if (current == null && directory.findChild(target.name) != null) error(M.text("undoAppeared"))
                         val file = current ?: directory.createChildData(this, target.name).also { created = it }
@@ -110,7 +112,9 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
                             val doc = originalDoc
                             if (doc != null && doc.text != originalText) doc.setText(requireNotNull(originalText))
                         }
-                    }))
+                    })
+                    if (outcome.done) originalDoc?.let(restored::add)
+                    outcomes.add(outcome)
                 } catch (e: Exception) {
                     outcomes.add(UndoOutcome(s.displayPath, false, e.message ?: M.text("undoNotRestored")))
                 }

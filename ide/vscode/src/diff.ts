@@ -514,6 +514,13 @@ export class DiffSession {
     return this.turns.get(turnKey)?.unread.has(itemId) ?? false;
   }
 
+  /** A tracked proposal can still be declined when its preview no longer matches the disk. */
+  canDecline(turnKey: string, itemId: string): boolean {
+    const turn = this.turns.get(turnKey);
+    return this.activeRoot() && turn !== undefined && !turn.invalid &&
+      (turn.items.get(itemId)?.done === false || this.unread(turnKey, itemId));
+  }
+
   views(turnKey?: string): View[] {
     if (!this.activeRoot()) return [];
     const views: View[] = [];
@@ -841,11 +848,11 @@ export class DiffDocuments implements vscode.Disposable {
 
   /**
    * The one item the given diff, or the active tab, proposes; null when it is none, several, out of date or not to be told.
-   * To decline it, its newest list need not be readable.
+   * Decline needs a tracked proposal, even when its preview is stale or its newest list is unreadable.
    */
   shown(uri?: unknown, declining = false): ShownProposal | null {
     const shown = this.proposalIn(this.sidesFor(uri));
-    if (!shown || this.current(shown) || (declining && shown.session.unread(shown.turn, shown.item))) return shown;
+    if (!shown || (declining && shown.session.canDecline(shown.turn, shown.item)) || this.current(shown)) return shown;
     this.update(shown.session, shown.turn);
     return null;
   }
