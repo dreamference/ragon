@@ -263,9 +263,6 @@ def _hub_fails(monkeypatch):
     monkeypatch.setattr(
         ModelMatrixRegistry, "pinned_revision", classmethod(lambda cls, k: "a" * 40)
     )
-    monkeypatch.setattr(
-        ModelDownloader, "is_model_downloaded", classmethod(lambda cls, k, r=None: False)
-    )
     monkeypatch.setattr(ModelDownloader, "_get_cache_size", classmethod(lambda cls, k: "1 GB"))
 
     def boom(*a, **k):
@@ -274,13 +271,19 @@ def _hub_fails(monkeypatch):
     monkeypatch.setattr("huggingface_hub.snapshot_download", boom)
 
 
-def test_the_cli_fallback_passes_the_token_in_the_environment_never_in_arguments(monkeypatch):
+def test_the_cli_fallback_passes_the_token_in_the_environment_never_in_arguments(
+    monkeypatch, tmp_path
+):
     _hub_fails(monkeypatch)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
     monkeypatch.setattr("shutil.which", lambda name: "/bin/huggingface-cli")
     calls = []
 
     def fake_run(cmd, env=None):
         calls.append((cmd, env))
+        snapshot = tmp_path / ("models--" + KEY.replace("/", "--")) / "snapshots" / cmd[-1]
+        snapshot.mkdir(parents=True)
+        (snapshot / "model.safetensors").write_bytes(b"weights")
         return types.SimpleNamespace(returncode=0)
 
     monkeypatch.setattr("subprocess.run", fake_run)
@@ -303,13 +306,13 @@ def test_model_downloader_get_tensorized_dir_is_none_when_the_repo_does_not_reso
     assert ModelDownloader.get_tensorized_dir(KEY) is None
 
 
-def test_model_downloader_download_model_succeeds_on_a_successful_hub_snapshot(monkeypatch):
+def test_model_downloader_download_model_succeeds_on_a_successful_hub_snapshot(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
     monkeypatch.setattr(ModelMatrixRegistry, "resolve_hf_repo", classmethod(lambda cls, k: KEY))
     monkeypatch.setattr(ModelMatrixRegistry, "get_release_source", classmethod(lambda cls, k: None))
     monkeypatch.setattr(ModelMatrixRegistry, "pinned_revision", classmethod(lambda cls, k: None))
-    monkeypatch.setattr(
-        ModelDownloader, "is_model_downloaded", classmethod(lambda cls, k, r=None: False)
-    )
     monkeypatch.setattr(ModelDownloader, "_get_cache_size", classmethod(lambda cls, k: "42 GB"))
     seen = []
     monkeypatch.setattr(
@@ -321,6 +324,10 @@ def test_model_downloader_download_model_succeeds_on_a_successful_hub_snapshot(m
 
     def fake_snapshot(**kwargs):
         snapshots.append(kwargs)
+        snapshot = tmp_path / ("models--" + KEY.replace("/", "--")) / "snapshots" / "main"
+        snapshot.mkdir(parents=True)
+        (snapshot / "model.safetensors").write_bytes(b"weights")
+        return str(snapshot)
 
     monkeypatch.setattr("huggingface_hub.snapshot_download", fake_snapshot)
     assert ModelDownloader.download_model(KEY, auto_tensorize=True, revision=None) is True

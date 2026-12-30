@@ -45,7 +45,7 @@ class CheckpointFiles:
         try:
             return (
                 any(cls._has(snapshot / name) for name in CONFIG_NAMES)
-                and cls._has_weights(snapshot)
+                and cls.has_weights(snapshot)
                 and (not tokenizer or cls._has_tokenizer(snapshot))
                 and cls._has_code(hub, snapshot)
             )
@@ -74,7 +74,7 @@ class CheckpointFiles:
         return file.is_file() and file.stat().st_size > 0
 
     @classmethod
-    def _has_weights(cls, snapshot: Path) -> bool:
+    def has_weights(cls, snapshot: Path) -> bool:
         """Whether there are weights, and every shard that an index or a shard's name tells of."""
         wanted = {
             file.relative_to(snapshot).as_posix()

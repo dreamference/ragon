@@ -376,6 +376,7 @@ def test_model_download_populates_the_configured_model_and_drafter_cache(
         snapshot = cache / f"models--{repo_id.replace('/', '--')}" / "snapshots" / revision
         snapshot.mkdir(parents=True)
         (snapshot / "config.json").write_text("{}", encoding="utf-8")
+        (snapshot / "model.safetensors").write_bytes(b"weights")
         return str(snapshot)
 
     # Replace the Hub SDK at the network boundary, leaving cache and recipe

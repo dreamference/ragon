@@ -785,8 +785,6 @@ def test_a_cached_model_is_sized_by_its_blobs_not_also_by_its_snapshot_links(mon
     assert ModelDownloader._get_cache_size(model_key) == "2.0 KB"
 
 
-
-@pytest.mark.xfail(strict=True, reason="bug #6015: a config-only snapshot counts as cached")
 @pytest.mark.parametrize("writes_weights", [False, True])
 def test_download_refetches_config_only_snapshot(monkeypatch, tmp_path, writes_weights):
     from dreamference.hardware import ModelDownloader
@@ -886,15 +884,15 @@ def test_model_downloader_snapshot_complete_rejects_a_missing_shard_named_by_its
     snapshot.mkdir(parents=True)
     (snapshot / "config.json").write_text("{}", encoding="utf-8")
     (snapshot / "model.safetensors.index.json").write_text(
-        json.dumps({"weight_map": {"a.weight": "model-00001-of-00002.safetensors"}}),
+        json.dumps({"weight_map": {"a.weight": "model-00001-of-00001.safetensors"}}),
         encoding="utf-8",
     )
     # A directory where a shard file stands up is not the shard.
-    (snapshot / "model-00001-of-00002.safetensors").mkdir()
+    (snapshot / "model-00001-of-00001.safetensors").mkdir()
     assert ModelDownloader._snapshot_complete(snapshot) is False
-    (snapshot / "model-00001-of-00002.safetensors").rmdir()
+    (snapshot / "model-00001-of-00001.safetensors").rmdir()
     assert ModelDownloader._snapshot_complete(snapshot) is False
-    (snapshot / "model-00001-of-00002.safetensors").write_bytes(b"\0")
+    (snapshot / "model-00001-of-00001.safetensors").write_bytes(b"\0")
     assert ModelDownloader._snapshot_complete(snapshot) is True
     # An index the hub left half-written fails the check rather than the download.
     (snapshot / "model.safetensors.index.json").write_text("{not json", encoding="utf-8")

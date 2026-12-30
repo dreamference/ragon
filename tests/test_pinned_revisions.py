@@ -39,15 +39,7 @@ def hub(tmp_path, monkeypatch):
 
     def snapshot_download(repo_id, token=None, revision=None):
         fetched.append((repo_id, revision))
-        snapshot = (
-            cache
-            / ("models--" + repo_id.replace("/", "--"))
-            / "snapshots"
-            / (revision or HUB_DEFAULT_BRANCH)
-        )
-        snapshot.mkdir(parents=True, exist_ok=True)
-        (snapshot / "config.json").write_text("{}", encoding="utf-8")
-        return str(snapshot)
+        return str(snapshot_of(cache, repo_id, revision or HUB_DEFAULT_BRANCH))
 
     monkeypatch.setitem(
         sys.modules, "huggingface_hub", types.SimpleNamespace(snapshot_download=snapshot_download)
@@ -67,6 +59,7 @@ def snapshot_of(cache, repo, revision):
     folder = cache / ("models--" + repo.replace("/", "--")) / "snapshots" / revision
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "config.json").write_text("{}", encoding="utf-8")
+    (folder / "model.safetensors").write_bytes(b"weights")
     return folder
 
 

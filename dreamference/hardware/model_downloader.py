@@ -5,7 +5,6 @@ prior to launching the model server. It prioritizes local cache to minimize HF A
 """
 
 import contextlib
-import json
 import os
 import shlex
 import shutil
@@ -466,7 +465,7 @@ class ModelDownloader:
                 the recipe was measured on.
 
         Returns:
-            bool: True if the snapshot is non-empty, holds every shard its index names, and no
+            bool: True if the snapshot contains all its weights and no
             blob of the repository is still being written.
         """
         if not model_key:
@@ -556,18 +555,14 @@ class ModelDownloader:
             snapshot (Path): A snapshot folder in the hub cache.
 
         Returns:
-            bool: True if it is non-empty and every shard a `*.index.json` names is present.
+            bool: True if weight files exist and every shard is present.
         """
-        if not snapshot.is_dir() or not any(snapshot.iterdir()):
+        from dreamference.hardware.checkpoint_files import CheckpointFiles
+
+        try:
+            return CheckpointFiles.has_weights(snapshot)
+        except (OSError, ValueError, AttributeError, TypeError):
             return False
-        for index in snapshot.glob("*.index.json"):
-            try:
-                weight_map = json.loads(index.read_text()).get("weight_map", {})
-            except (OSError, ValueError, AttributeError):
-                return False
-            if not all((snapshot / shard).is_file() for shard in set(weight_map.values())):
-                return False
-        return True
 
     @classmethod
     def download_model(
@@ -628,9 +623,10 @@ class ModelDownloader:
                 from huggingface_hub import snapshot_download
 
                 snapshot_download(repo_id=repo_id, token=token_val, revision=revision)
-                cache_size = cls._get_cache_size(model_key)
-                _say(f"✅ Successfully pre-downloaded {repo_id} ({cache_size})")
-                success = True
+                success = cls.is_model_downloaded(model_key, revision)
+                if success:
+                    cache_size = cls._get_cache_size(model_key)
+                    _say(f"✅ Successfully pre-downloaded {repo_id} ({cache_size})")
             except ImportError:
                 pass
             except Exception as e:
@@ -644,12 +640,12 @@ class ModelDownloader:
                 # In the environment, not as `--token`: arguments are readable by every user (ps).
                 env = {**os.environ, "HF_TOKEN": token_val} if token_val else None
                 res = subprocess.run(cmd, env=env)
-                if res.returncode == 0:
+                success = res.returncode == 0 and cls.is_model_downloaded(model_key, revision)
+                if success:
                     cache_size = cls._get_cache_size(model_key)
                     _say(
                         f"✅ Successfully pre-downloaded {repo_id} via huggingface-cli ({cache_size})"
                     )
-                    success = True
 
         if success and auto_tensorize:
             cls.tensorize_model(
