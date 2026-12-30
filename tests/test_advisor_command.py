@@ -20,6 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
+from unittest.mock import Mock
 
 import pytest
 from test_advisor_real import needs_proc
@@ -1988,14 +1989,52 @@ def test_a_windows_setup_that_is_refused_keeps_no_model_server_off(
 
 @pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
 def test_a_windows_setup_cut_off_after_registration_restores_the_model_server(
-    windows_box, native_stage
+    windows_box, native_stage, capsys
 ):
     windows_box.fail = "Start-Service"
+    capsys.readouterr()
     assert native_stage.setup() == 1
+    said = capsys.readouterr().out
+    assert "Advisor removed" in said and "stays registered" not in said
     assert windows_box.image is None and _admits_a_server()
     assert native_stage.running and native_stage.actions == ["stop", "stage", "start"]
     assert native_stage.remove() == 0
     assert native_stage.actions.count("start") == 1
+
+
+@pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
+def test_a_windows_setup_whose_undo_fails_says_that_the_stage_stays_registered(
+    windows_box, native_stage, monkeypatch, capsys
+):
+    """#6078: the model server it stopped cannot come back while the registration is there."""
+    windows_box.says = "loading"
+    windows_box.fail = "delete"
+    monkeypatch.setattr(windows_stage_load, "LOAD_WAIT_S", 0.0)
+    monkeypatch.setattr(windows_stage_load, "LOOK_EVERY_S", 0.01)
+    assert native_stage.setup() == 1
+    said = capsys.readouterr().out
+    assert windows_box.image is not None and not _admits_a_server()
+    assert "stays registered on this box" in said and "ragon-admin advisor remove" in said
+    assert "Advisor removed" not in said and "nothing is set up" not in said
+
+
+@pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
+def test_a_windows_setup_whose_last_look_fails_after_a_failed_undo_gives_both_ways_on(
+    windows_box, native_stage, monkeypatch, capsys
+):
+    """#6078: the undo did not get through either, so nothing is known of the registration."""
+    windows_box.fail = "Start-Service"
+    silent = Mock(side_effect=OSError("the service manager does not answer"))
+
+    def undo(manager, stage, **_):
+        monkeypatch.setattr(WindowsServiceManager, "configuration", silent)
+        raise OSError("the service manager does not answer")
+
+    monkeypatch.setattr(WindowsServiceManager, "uninstall", undo)
+    assert native_stage.setup() == 1 and silent.called
+    said = capsys.readouterr().out
+    _says_that_nobody_knows_the_registration(said)
+    assert "Advisor removed" not in said
 
 
 @pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
@@ -5032,6 +5071,65 @@ def test_windows_setup_whose_stage_does_not_load_fails_and_stops_it(
     _nothing_is_set_up(env, windows_scm, capsys)
 
 
+def _fail_first_windows_stage_load(env, windows_box, windows_setup, monkeypatch):
+    assert windows_box.image is None
+    windows_box.says = "loading"
+    monkeypatch.setattr(windows_stage_load, "LOAD_WAIT_S", 0.0)
+    monkeypatch.setattr(windows_stage_load, "LOOK_EVERY_S", 0.01)
+    assert run(env, *windows_setup) == 1
+    assert windows_box.image is not None and not windows_box.running
+    assert not AdvisorState.read(env.root).installed
+
+
+def test_failed_first_windows_setup_explains_retained_registration(
+    env, windows_box, windows_setup, monkeypatch, capsys
+):
+    _fail_first_windows_stage_load(env, windows_box, windows_setup, monkeypatch)
+    said = capsys.readouterr().out
+    assert "did not load the model" in said
+    assert not _admits_a_server()
+    assert "ragon-admin advisor remove" in capsys.readouterr().out
+    assert (
+        "register" in said.lower()
+        and re.search(r"setup again|retry|rerun", said, re.IGNORECASE)
+        and "ragon-admin advisor remove" in said
+    ), f"Missing retry and removal instructions for the retained registration:\n{said}"
+
+
+def _says_that_nobody_knows_the_registration(said: str) -> None:
+    assert "could not be confirmed whether the stage is still registered" in said
+    assert "Run the setup again" in said and "ragon-admin advisor remove" in said
+    assert "stays registered on this box" not in said and "No stage is registered" not in said
+
+
+def test_a_windows_setup_whose_last_look_fails_gives_both_ways_on(
+    env, windows_box, windows_setup, monkeypatch, capsys
+):
+    """#6078: the stage was stopped and stays registered, and then the service manager is silent."""
+    stop = WindowsServiceManager.stop
+
+    def stop_then_silence(manager):
+        stop(manager)
+        silent = Mock(side_effect=OSError("the service manager does not answer"))
+        monkeypatch.setattr(WindowsServiceManager, "configuration", silent)
+
+    monkeypatch.setattr(WindowsServiceManager, "stop", stop_then_silence)
+    _fail_first_windows_stage_load(env, windows_box, windows_setup, monkeypatch)
+    _says_that_nobody_knows_the_registration(capsys.readouterr().out)
+
+
+def test_second_windows_setup_reuses_registration_after_first_load_fails(
+    env, windows_box, windows_setup, monkeypatch
+):
+    _fail_first_windows_stage_load(env, windows_box, windows_setup, monkeypatch)
+    registered = windows_box.image
+    windows_box.commands.clear()
+    windows_box.says = None
+    assert run(env, *windows_setup) == 0
+    assert windows_box.image == registered and windows_box.running
+    assert AdvisorState.read(env.root).installed
+
+
 def test_a_windows_stage_that_does_not_stop_is_told_beside_the_reason(
     env, windows_scm, windows_setup, monkeypatch, capsys
 ):
@@ -5132,7 +5230,8 @@ def test_a_windows_start_that_did_not_end_well_leaves_nothing_set_up(
     assert recorded == [False]
     said = _nothing_is_set_up(env, windows_scm, capsys)
     assert f"Advisor setup failed: {STARTS[how]}" in said and "without advice" in said
-    assert "The stage is stopped again, so nothing is set up on this box." in said
+    assert "The stage is stopped again." in said and "It stays registered on this box" in said
+    assert "nothing is set up" not in said
     assert run(env, *windows_setup) == 0 and run(env, "status") == 0
 
 
@@ -5155,6 +5254,157 @@ def test_a_failed_windows_start_leaves_the_stage_of_another_setup_alone(
     said = capsys.readouterr().out
     assert "set up from another profile, so it was left as it is" in said
     assert "stopped again" not in said
+
+
+def _snapshot_with_replaced_journal(root: Path) -> tuple[SetupSnapshot, Path, bytes]:
+    saved = AdvisorState(installed=True, half=0, previous_target="graphical.target")
+    saved.write(root)
+    snapshot = SetupSnapshot.take(root, None)
+    journal = root / "state.json"
+    replace(saved, previous_target="multi-user.target").write(root)
+    return snapshot, journal, journal.read_bytes()
+
+
+def test_snapshot_restore_keeps_existing_journal_on_write_failure(tmp_path, monkeypatch):
+    snapshot, journal, before = _snapshot_with_replaced_journal(tmp_path)
+    fdopen = os.fdopen
+
+    @contextlib.contextmanager
+    def short_write(fd, mode, **kwargs):
+        with fdopen(fd, mode, **kwargs) as handle:
+
+            def write(data):
+                handle.write(data[: len(data) // 2])
+                raise OSError(errno.ENOSPC, "injected short write")
+
+            yield SimpleNamespace(write=write)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "fdopen", short_write)
+        with pytest.raises(OSError, match="injected short write"):
+            snapshot.restore_files(snapshot.state)
+
+    assert journal.read_bytes() == before, "A failed restore replaced the complete journal"
+
+
+def test_a_replacement_that_cannot_be_created_leaves_the_file_as_it_was(tmp_path, monkeypatch):
+    """#6082: a folder that takes no new file any more, which is no reason to lose the old one."""
+    path = tmp_path / "state.json"
+    path.write_bytes(b"old")
+    refused = Mock(side_effect=PermissionError(errno.EACCES, "read-only"))
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", refused)
+        with pytest.raises(PermissionError):
+            SetupSnapshot.write_private(path, b"new")
+    assert path.read_bytes() == b"old" and list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("cut", range(len(LINK_FILES) + 1))
+def test_a_restore_that_is_cut_off_leaves_each_file_whole(tmp_path, monkeypatch, cut):
+    """#6082: each file is the saved one or the later one, wherever the interruption comes."""
+    names = (*LINK_FILES, "state.json")
+    AdvisorState(installed=True, half=0).write(tmp_path)
+    for name in LINK_FILES:
+        (tmp_path / name).write_bytes(b"saved")
+    snapshot = SetupSnapshot.take(tmp_path, None)
+    for name in names:
+        (tmp_path / name).write_bytes(b"later")
+    fdopen, begun = os.fdopen, []
+
+    @contextlib.contextmanager
+    def cut_off(fd, mode, **kwargs):
+        with fdopen(fd, mode, **kwargs) as handle:
+            begun.append(fd)
+            if len(begun) == cut + 1:
+                handle.write(b"half")
+                raise KeyboardInterrupt
+            yield handle
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "fdopen", cut_off)
+        with pytest.raises(KeyboardInterrupt):
+            snapshot.restore_files(snapshot.state)
+    kept = [(tmp_path / name).read_bytes() for name in names]
+    assert kept == [snapshot.files[name] for name in names[:cut]] + [b"later"] * (len(names) - cut)
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(names)
+
+
+KILLED_WRITE = """
+import os, sys
+from pathlib import Path
+from dreamference.advisor.setup_snapshot import SetupSnapshot
+Path.replace = lambda *_: os._exit(9)
+SetupSnapshot.write_private(Path(sys.argv[1]), b"new")
+"""
+
+
+def _killed_before_the_replacement(path: Path) -> Path:
+    """Ends a program that writes `path` with no clean-up; what it leaves beside the old file."""
+    old = path.read_bytes() if path.exists() else None
+    top = Path(__file__).resolve().parent.parent
+    # Not `run`, which is the service manager's in the Windows tests.
+    with subprocess.Popen([sys.executable, "-c", KILLED_WRITE, str(path)], cwd=top) as writer:
+        assert writer.wait(60) == 9
+    assert (path.read_bytes() if path.exists() else None) == old
+    staged = path.with_name(f".{path.name}.tmp")
+    assert staged.read_bytes() == b"new"
+    return staged
+
+
+@pytest.mark.parametrize("name", [*LINK_FILES, "state.json"])
+def test_a_removal_deletes_what_a_killed_write_left(env, name):
+    """#6082: no later write replaces it then, and it can be a copy of the link's key."""
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    other = env.root / ".other.tmp"
+    other.touch()
+    staged = _killed_before_the_replacement(env.root / name)
+    assert run(env, "remove") == 0
+    assert not staged.exists() and not (env.root / "link.key").exists()
+    assert other.exists()  # not a file of this writer
+
+
+def test_a_rollback_deletes_what_a_killed_write_left(tmp_path):
+    """#6082: also beside a file that the setup before did not have."""
+    AdvisorState().write(tmp_path)
+    snapshot = SetupSnapshot.take(tmp_path, None)
+    for name in (*LINK_FILES, "state.json"):
+        _killed_before_the_replacement(tmp_path / name)
+    snapshot.restore_files(AdvisorState(services_off=["one"]))
+    assert [path.name for path in tmp_path.iterdir()] == ["state.json"]
+
+
+def test_a_windows_removal_with_the_preview_off_deletes_what_a_killed_write_left(env, windows_scm):
+    """#6082: the first setup can be killed at its first file, before anything is on record."""
+    env.windows_pair_enabled = False
+    env.root.mkdir(parents=True, exist_ok=True)
+    staged = _killed_before_the_replacement(env.root / "link.key")
+    assert run(env, "remove") == 0
+    assert not staged.exists()
+
+
+def test_a_private_file_has_no_wider_permissions_before_it_is_in_place(tmp_path, monkeypatch):
+    """#6082: neither the file beside it nor an older, wider one gives its mode to the new one."""
+    path, modes, replace_file = tmp_path / "link.key", [], Path.replace
+    path.write_bytes(b"old")
+    path.chmod(0o644)
+
+    def published(self, target):
+        modes.append(self.stat().st_mode & 0o777)
+        return replace_file(self, target)
+
+    monkeypatch.setattr(Path, "replace", published)
+    SetupSnapshot.write_private(path, b"new")
+    assert path.read_bytes() == b"new" and len(modes) == 1
+    if os.name == "posix":
+        assert modes == [0o600] and path.stat().st_mode & 0o777 == 0o600
+
+
+def test_snapshot_restore_success_publishes_saved_journal_with_private_permissions(tmp_path):
+    snapshot, journal, before = _snapshot_with_replaced_journal(tmp_path)
+    snapshot.restore_files(snapshot.state)
+    assert journal.read_bytes() == snapshot.files[journal.name] != before
+    if os.name == "posix":
+        assert journal.stat().st_mode & 0o777 == 0o600
 
 
 def test_a_stage_that_a_setup_stopped_is_not_set_up_while_nothing_has_loaded_again(
@@ -5273,7 +5523,7 @@ def test_a_windows_setup_over_another_one_that_ends_at_any_step(
     assert AdvisorState.read(env.root).installed is untouched
     assert windows_scm.running is (case[0] == "the record")  # nothing was changed yet
     assert (UNFINISHED in said) is (case == ("the record", "took effect without an answer"))
-    assert ("so nothing is set up on this box" in said) is (case[0] != "the record")
+    assert ("It stays registered on this box" in said) is (case[0] != "the record")
     if not untouched:
         starts = windows_scm.starts
         assert run(env, "start") == 1 and windows_scm.starts == starts

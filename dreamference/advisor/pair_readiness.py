@@ -80,8 +80,10 @@ class PairReadiness:
         host, _, port = address.rpartition(":")
         state = AdvisorState.read(root)
         # Stage 1 is asked where the questions go too; what stands behind it is looked up.
-        near = SshPeerStatus(AdvisorPair(resolve=lambda record: host))
-        far = SshPeerStatus(AdvisorPair(lambda record: NodePairing.resolve(record, store=False)))
+        near = SshPeerStatus(AdvisorPair(resolve=lambda record, **_: host))
+        far = SshPeerStatus(
+            AdvisorPair(lambda record, **limit: NodePairing.resolve(record, store=False, **limit))
+        )
 
         def record(name: str, timeout: float) -> StageRecord | None:
             return (near if name == state.others().get(1) else far).record(name, timeout)

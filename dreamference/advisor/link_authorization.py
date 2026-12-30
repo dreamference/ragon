@@ -11,9 +11,9 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager, nullco
 from pathlib import Path
 from typing import IO, Final
 
-from dreamference.advisor.link_binding import LINK_FILES
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.registered_stage import RegisteredStage
+from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.stage_stop_error import StageStopError
 from dreamference.advisor.stage_unproven_error import StageUnprovenError
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
@@ -374,8 +374,7 @@ class LinkAuthorization:
         state.peer = state.peer_node = state.link = ""
         try:
             state.write(root)
-            for name in LINK_FILES:
-                (root / name).unlink(missing_ok=True)
+            SetupSnapshot.remove_link_files(root)
         except OSError as error:
             raise StageStopError(f"{LEFT_OVER} ({error})") from error
         from dreamference.advisor.serve_only import AdvisorServeOnly

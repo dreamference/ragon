@@ -58,6 +58,8 @@ from dreamference.chat.speech_sidecar import SpeechSidecar
 from dreamference.cli import dreamference_cli_controller as controller
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
 from dreamference.config import DreamferenceConfig
+from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.config.labs_registry import DIFFUSION_SIDECAR, LabsRegistry
 from dreamference.forge.forge_backup import ForgeBackup
 from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_move import ForgeMove
@@ -195,13 +197,13 @@ class Box:
     def setup(self) -> int:
         return run(self.env, "setup", "--half", "0", "--peer", "peer-a")
 
-    def server_start(self) -> int:
+    def server_start(self, *, no_diffusion: bool = False) -> int:
         """`ragon-admin server start` up to the model server's launch; its exit code."""
         args = SimpleNamespace(
             **dict.fromkeys(("model", "engine", "max_context", "diffusion_model")),
             port=8000,
             diffusion_port=8001,
-            no_diffusion=False,
+            no_diffusion=no_diffusion,
         )
         with pytest.raises(SystemExit) as end:
             Cli._handle_server_start(args, DreamferenceConfig(), [])
@@ -1470,6 +1472,98 @@ def test_what_could_not_be_started_again_starts_at_the_next_server_start(
         monkeypatch.setattr(sidecar, "ensure_on_node", Mock(return_value=None))
     advisor.server_start()
     assert set(advisor.states().values()) == {"running"}
+
+
+@pytest.mark.parametrize(
+    "no_diffusion",
+    [
+        pytest.param(True, id="no-diffusion"),
+        pytest.param(False, id="default"),
+    ],
+)
+def test_server_start_recovery_honors_no_diffusion(box, monkeypatch, no_diffusion):
+    LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, ConfigPathResolver.user_path())
+    box.set_containers({DIFFUSION: "exited", IMAGES: "exited"})
+    AdvisorState(services_off=[DIFFUSION, IMAGES]).write(box.root)
+    for sidecar in (GoogleService, ImageSearchSidecar, SpeechSidecar):
+        monkeypatch.setattr(sidecar, "ensure_on_node", Mock(return_value=None))
+    diffusion_start = Mock(return_value=True)
+    monkeypatch.setattr(DiffusionServerManager, "start_server", diffusion_start)
+
+    assert box.server_start(no_diffusion=no_diffusion) == 0 and box.launched == 1
+    assert box.states()[IMAGES] == "running"
+    if no_diffusion:
+        diffusion_start.assert_not_called()
+        assert ["start", DIFFUSION] not in box.docker.argv(), (
+            "Recovery requested docker start for diffusion despite --no-diffusion"
+        )
+        assert box.states().get(DIFFUSION) != "running"
+    else:
+        assert box.states()[DIFFUSION] == "running"
+
+
+OTHER_DIFFUSION = "dreamference-diffusion-8002"
+
+
+@pytest.mark.parametrize("lab", [True, False], ids=["lab on", "no lab stored"])
+def test_the_diffusion_service_a_start_leaves_off_stays_on_record_for_the_next(
+    box, monkeypatch, capsys, lab
+):
+    """#6080: `--no-diffusion` is for one start and for the port of that start."""
+    if lab:
+        LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, ConfigPathResolver.user_path())
+    monkeypatch.setattr(DiffusionServerManager, "start_server", Mock(return_value=True))
+    box.set_containers({DIFFUSION: "exited", OTHER_DIFFUSION: "exited"})
+    AdvisorState(services_off=[DIFFUSION, OTHER_DIFFUSION]).write(box.root)
+
+    assert box.server_start(no_diffusion=True) == 0 and box.launched == 1
+    assert ["start", DIFFUSION] not in box.docker.argv()
+    assert box.states()[OTHER_DIFFUSION] == "running"
+    assert AdvisorState.read(box.root).services_off == [DIFFUSION]
+    assert "tries the rest again" not in capsys.readouterr().out  # nothing failed
+
+    assert box.server_start() == 0
+    assert ["start", DIFFUSION] in box.docker.argv() or not lab
+    assert AdvisorState.read(box.root).services_off == []
+
+
+def test_a_start_without_diffusion_completes_a_stop_that_was_cut_off(box):
+    """#6080: the setup was killed after it noted the stop and before docker received it."""
+    LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, ConfigPathResolver.user_path())
+    box.set_containers({DIFFUSION: "running"})
+    AdvisorState(services_off=[DIFFUSION], stopping=[DIFFUSION]).write(box.root)
+
+    assert box.server_start(no_diffusion=True) == 0 and box.launched == 1
+    assert box.states()[DIFFUSION] == "exited"
+    assert ["start", DIFFUSION] not in box.docker.argv()
+    record = AdvisorState.read(box.root)
+    assert record.services_off == [DIFFUSION] and record.stopping == []
+
+
+def test_a_start_without_diffusion_keeps_a_stop_that_does_not_end_on_record(box, slow_stop):
+    """#6080: once, and the next start completes it."""
+    LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, ConfigPathResolver.user_path())
+    box.set_containers({DIFFUSION: "running"})
+    AdvisorState(services_off=[DIFFUSION], stopping=[DIFFUSION]).write(box.root)
+
+    assert box.server_start(no_diffusion=True) == 0
+    record = AdvisorState.read(box.root)
+    assert record.services_off == record.stopping == [DIFFUSION]
+    slow_stop.end = True
+    assert box.server_start(no_diffusion=True) == 0
+    assert box.states()[DIFFUSION] == "exited"
+    record = AdvisorState.read(box.root)
+    assert record.services_off == [DIFFUSION] and record.stopping == []
+
+
+def test_a_start_without_diffusion_leaves_a_container_that_is_not_on_record_alone(box):
+    """#6080: only what the setup stopped is this command's to stop or to start."""
+    LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, ConfigPathResolver.user_path())
+    box.set_containers({DIFFUSION: "exited", OTHER_DIFFUSION: "running"})
+    AdvisorState(services_off=[DIFFUSION]).write(box.root)
+    assert box.server_start(no_diffusion=True) == 0
+    assert box.states() == {DIFFUSION: "exited", OTHER_DIFFUSION: "running"}
+    assert AdvisorState.read(box.root).services_off == [DIFFUSION]
 
 
 def test_a_container_that_was_removed_meanwhile_is_forgotten(advisor, capsys):

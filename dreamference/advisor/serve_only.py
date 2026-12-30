@@ -466,7 +466,7 @@ class AdvisorServeOnly:
             if self._forge_runs():  # no unit file, nothing to disable
                 self._stop(FORGE, state)
 
-    def turn_on_again(self, *, server: bool = True) -> None:
+    def turn_on_again(self, *, server: bool = True, skip: str = "") -> None:
         """Starts what `turn_off` stopped, once this machine is no advisor machine any more.
 
         Never raises. What does not start stays on record, and the next `server start` tries again.
@@ -476,6 +476,8 @@ class AdvisorServeOnly:
         Args:
             server: False when the caller is `server start`, which starts the model server of its own
                 port itself and leaves those of other ports on record.
+            skip: A container that this start was asked to leave off. A stop of it that was cut off is
+                completed, and it stays on record too.
         """
         from dreamference.advisor.link_authorization import LinkAuthorization
 
@@ -501,8 +503,9 @@ class AdvisorServeOnly:
                         if n.startswith(MODEL_SERVER) or n == NATIVE_SERVER
                     ]
                 names = [name for name in state.services_off if name not in waiting]
-                stuck = self._settle(state, names)
-                names = [name for name in names if name not in stuck]
+                stuck = self._settle(state, names)  # `skip` too: its stop may have been cut off
+                waiting += [name for name in names if name == skip and name not in stuck]
+                names = [name for name in names if name not in (*stuck, skip)]
                 left = [*stuck, *self._start_all(names, started, waiting)]
                 state.services_off = [*left, *waiting]
                 state.write(self.root)

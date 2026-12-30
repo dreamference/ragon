@@ -1,6 +1,7 @@
 """Asks another machine of the setup, over the pair ssh, what its stage runs or whether all answer."""
 
 import subprocess
+import time
 from typing import Final
 
 from dreamference.advisor.pair import AdvisorPair
@@ -34,8 +35,11 @@ class SshPeerStatus:
         return StageRecord.from_json(self._ask(peer, RECORD_REQUEST, timeout))
 
     def _ask(self, peer: str, request: str, timeout: float) -> bytes:
+        """The reply, or nothing: finding the peer and its answer share the `timeout` seconds."""
+        deadline = time.monotonic() + timeout
         try:
-            argv = self.pair.link_argv(peer)
-            return SshReply.read([*argv[:-1], request], limit=LIMIT, timeout=timeout, keep=True)[1]
+            argv = [*self.pair.link_argv(peer, timeout)[:-1], request]
+            left = max(0.0, deadline - time.monotonic())
+            return SshReply.read(argv, limit=LIMIT, timeout=left, keep=True)[1]
         except (RuntimeError, OSError, subprocess.SubprocessError):
             return b""
