@@ -1048,7 +1048,33 @@ class AdminClusterIndexActions:
 
         def put_back() -> None:
             for path in set(nodes_dir.glob("*.json")) - before:
-                path.unlink(missing_ok=True)
+                with NodePairing.node_lock(path.stem):
+                    # Only what the import wrote: a node paired meanwhile stays.
+                    if cls._is_imported(path):
+                        path.unlink(missing_ok=True)
+
+        return put_back
+
+    @staticmethod
+    def _is_imported(path: Path) -> bool:
+        """Whether this node record is one a fleet file wrote."""
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(record, dict) and record.get("imported") is True
+
+    @classmethod
+    def _save_accounts(cls) -> Callable[[], None]:
+        """SQLite's backup leaves a database it fails on as it was; only a new one is removed."""
+        from dreamference.node.move_primary import MovePrimary
+
+        store = MovePrimary.paths()["accounts"]
+        existed = store.exists()
+
+        def put_back() -> None:
+            if not existed:
+                store.unlink(missing_ok=True)
 
         return put_back
 
@@ -1079,6 +1105,7 @@ class AdminClusterIndexActions:
                 {
                     "settings": lambda: cls._save_files([ConfigPathResolver.user_path()]),
                     "nodes": cls._save_nodes,
+                    ACCOUNTS: cls._save_accounts,
                     "placement": lambda: cls._save_files(
                         [GateSettings().gate_dir / name for name in (SETTINGS_FILE, PLACEMENT_FILE)]
                     ),

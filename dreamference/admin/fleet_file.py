@@ -12,6 +12,7 @@ translation table in one step).
 
 import base64
 import json
+import logging
 import os
 import unicodedata
 from collections.abc import Callable, Mapping
@@ -30,6 +31,8 @@ SCRYPT_R: Final[int] = 8
 SCRYPT_P: Final[int] = 1
 MIN_PASSPHRASE: Final[int] = 8
 KDF: Final[str] = "scrypt"
+LOG: Final[logging.Logger] = logging.getLogger(__name__)
+
 SECTIONS: Final[tuple[str, ...]] = ("settings", "nodes", "placement")
 ACCOUNTS: Final[str] = "accounts"
 # Applied in this order: the node list before the rules that name its nodes, accounts last.
@@ -283,6 +286,14 @@ class FleetFile:
                 done.append(name)
         except BaseException:
             for put_back in reversed(undo):
-                put_back()
+                cls._put_back(put_back)
             raise
         return done
+
+    @staticmethod
+    def _put_back(put_back: Callable[[], None]) -> None:
+        """Runs one saver's result; what cannot be put back is logged and does not stop the rest."""
+        try:
+            put_back()
+        except (OSError, ValueError):
+            LOG.warning("A section of the fleet file could not be put back.", exc_info=True)
