@@ -388,6 +388,25 @@ fn one_failed_bridge_does_not_restart_the_group() {
 }
 
 #[test]
+#[ignore = "bug #6048: the repaired web fault is lost when the watchdog restarts"]
+fn the_group_follows_the_web_server_across_a_restart_of_the_watchdog() {
+    let mut bench = Bench::new(Platform::Linux);
+    bench.computer.borrow_mut().units.insert(index(Service::Web), Unit::Dead);
+    bench.fail(Service::Chat, Unit::Dead);
+    assert_eq!(
+        bench.tick(enabled()),
+        Outcome::Requested(Action::RestartService(Service::Web), RequestResult::Submitted)
+    );
+
+    bench.repairs = Repairs::new(Hands(Rc::clone(&bench.computer)));
+    bench.computer.borrow_mut().now += AFTER_SERVICE_S;
+    assert_eq!(
+        bench.tick(enabled()),
+        Outcome::Requested(Action::RestartGroup, RequestResult::Submitted)
+    );
+}
+
+#[test]
 fn the_model_is_started_once_and_only_behind_every_guard() {
     let start = |change: &dyn Fn(&mut Computer)| {
         let bench = Bench::new(Platform::Linux);
