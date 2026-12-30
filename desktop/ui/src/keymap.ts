@@ -130,7 +130,17 @@ export function matchesChord(event: KeyLike, binding: string, context?: KeyConte
   const meta = swap ? event.ctrlKey : event.metaKey;
   if (chord.ctrl !== ctrl || chord.alt !== event.altKey || chord.meta !== meta) return false;
   const target = chord.key.length === 1 ? chord.key.toUpperCase() : chord.key;
-  if (keyName(event) === target) return chord.shift === event.shiftKey;
+  if (keyName(event) === target) {
+    if (chord.shift === event.shiftKey) return true;
+    if (!event.shiftKey || !/^[\p{P}\p{S}]$/u.test(target)) return false;
+    return !KEYMAP.some((action) => action.context === context && action.status === "built"
+      && keyAction(action.id).keys.some((key) => {
+        if (key.includes(" ")) return false;
+        const other = parseChord(key);
+        return other.shift && other.key === chord.key && other.ctrl === chord.ctrl
+          && other.alt === chord.alt && other.meta === chord.meta;
+      }));
+  }
   // Shifted punctuation: a binding that names Shift (`Ctrl+Shift+.` arrives as `>`, `Ctrl+Shift+[` as `{`),
   // and `Ctrl+=`, which many layouts type as Ctrl+Shift+=. Any other unshifted binding is not also its
   // shifted key, or Ctrl+Shift+[ (the previous thread) would also go back as Ctrl+[ does.

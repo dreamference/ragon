@@ -480,7 +480,13 @@ fn search_names_the_command_that_starts_an_unreachable_searxng() {
         printed.starts_with("❌ SearXNG at http://127.0.0.1:9 is unreachable"),
         "{printed}"
     );
-    assert!(printed.contains("💡 Start it with: ragon-admin searxng start"));
+    if cfg!(target_os = "macos") {
+        assert!(printed.contains("💡 Check it with: ragon server status"));
+        assert!(printed.contains("docs/nodes/mac-sidecars.md"));
+        assert!(!printed.contains("ragon-admin searxng start"));
+    } else {
+        assert!(printed.contains("💡 Start it with: ragon-admin searxng start"));
+    }
 }
 
 #[test]
@@ -510,12 +516,12 @@ fn a_failure_under_json_is_printed_as_json() {
     }
     let printed: serde_json::Value =
         serde_json::from_str(&stdout(&search(&["--json", "q"], &unreachable))).unwrap();
-    assert!(
-        printed["hint"]
-            .as_str()
-            .unwrap()
-            .contains("ragon-admin searxng start")
-    );
+    let hint = printed["hint"].as_str().unwrap();
+    if cfg!(target_os = "macos") {
+        assert!(hint.contains("ragon server status"));
+    } else {
+        assert!(hint.contains("ragon-admin searxng start"));
+    }
 }
 
 #[test]
