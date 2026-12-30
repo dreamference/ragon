@@ -1266,6 +1266,11 @@ jobs:
             Write-Output "::error::.github/release-engine-windows.json does not name $advisor, which the Advisor's setup on a Windows node starts"
             exit 1
           }
+          $graphics = 'ragon-graphics-memory.exe'
+          if ([version]$pin.version -ge [version]'0.9.13' -and -not $want.ContainsKey($graphics)) {
+            Write-Output "::error::.github/release-engine-windows.json does not name $graphics, which Windows node graphics memory setup needs"
+            exit 1
+          }
           $in = $pin.input_dir
           if (-not (Test-Path -LiteralPath $in -PathType Container)) {
             Write-Output "::error::the engine is not staged on this runner: $in"
@@ -1285,7 +1290,7 @@ jobs:
           if (Test-Path $work) { Remove-Item -Recurse -Force $work }
           & ./scripts/package_windows_engine.ps1 -BuildDir $in -Version $env:RAGON_VERSION `
             -Commit $pin.engine_commit -OutDir $work -RuntimeDirs @() -VerifyArgs '--help' -VerifyExit 2 `
-            -WithoutAdvisor:$without
+            -WithoutAdvisor:$without -PinnedVersion $pin.version
           $name = "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip"
           $zipPath = Join-Path $work $name
           # The zip: every pinned file with its pinned SHA-256, and the manifest, nothing else.

@@ -402,9 +402,9 @@ class Runner:
         (folder / "windows" / "System32").mkdir(parents=True)
         (folder / "scripts" / PACKAGER.name).write_text(
             "param($BuildDir, $Version, $Commit, $OutDir, $RuntimeDirs, $VerifyArgs, $VerifyExit,"
-            " [switch]$WithoutAdvisor)\n"
+            " [switch]$WithoutAdvisor, $PinnedVersion)\n"
             f"& '{PACKAGER}' -BuildDir $BuildDir -Version $Version -Commit $Commit -OutDir $OutDir"
-            " -RuntimeDirs $RuntimeDirs -WithoutAdvisor:$WithoutAdvisor\n",
+            " -RuntimeDirs $RuntimeDirs -WithoutAdvisor:$WithoutAdvisor -PinnedVersion $PinnedVersion\n",
             encoding="utf-8",
         )
         self.stage("ragon-serve.exe", program("engine.dll"))
@@ -612,9 +612,6 @@ GRAPHICS_MEMORY = "ragon-graphics-memory.exe"
 
 
 @needs_pwsh
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6310: graphics memory program is optional"
-)
 @pytest.mark.parametrize("entry", ["packager", "workflow"])
 def test_packaging_fails_without_the_graphics_memory_program(tmp_path, entry):
     runner = Runner(tmp_path)
@@ -632,18 +629,27 @@ def test_packaging_fails_without_the_graphics_memory_program(tmp_path, entry):
             capture_output=True, text=True, timeout=120, check=False,
         )  # fmt: skip
         said = done.stdout + done.stderr
-        assert done.returncode != 0 and f"no {runner.staged / GRAPHICS_MEMORY}" in said, said
+        assert done.returncode != 0 and GRAPHICS_MEMORY in said, said
     assert no_archive(tmp_path)
 
 
 @needs_pwsh
-def test_the_zip_has_the_program_that_sets_the_graphics_memory(tmp_path):
+def test_a_dry_run_can_pack_an_older_engine_without_the_graphics_memory_program(tmp_path):
+    runner = Runner(tmp_path)
+    code, said = runner.run("0.9.13-dev.7", "0.9.12")
+    assert code == 0, said
+    assert GRAPHICS_MEMORY not in runner.zipped("0.9.13-dev.7")
+
+
+@needs_pwsh
+@pytest.mark.parametrize("version", ["0.9.12", "0.9.13"])
+def test_the_zip_has_the_program_that_sets_the_graphics_memory(tmp_path, version):
     """Tracker #4440. No import table names it, so the packager has to."""
     runner = Runner(tmp_path)
     runner.stage(GRAPHICS_MEMORY, program())
-    code, said = runner.run("0.9.12", "0.9.12")
+    code, said = runner.run(version, version)
     assert code == 0, said
-    assert GRAPHICS_MEMORY in runner.zipped("0.9.12")
+    assert GRAPHICS_MEMORY in runner.zipped(version)
 
 
 def test_the_node_starts_the_graphics_memory_program_from_the_installed_engine():

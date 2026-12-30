@@ -30,6 +30,8 @@ refuses with exit code 1 while its preview is switched off, which it is here.
 
 A build without the Advisor's program is refused: a node could then set no Advisor up. Only
 -WithoutAdvisor packs one, for a dry run that packages the engine of a release before 0.9.12.
+Engines from 0.9.13 onward also require ragon-graphics-memory.exe in the build directory.
+A dry run may pass -PinnedVersion to apply the requirements of the engine it actually packs.
 
 Reproducible: entries are sorted by name and stamped 2000-01-01 00:00, so the same inputs give
 the same zip and the same SHA-256.
@@ -49,7 +51,8 @@ param(
     [string]$VerifyArgs = '',
     [int]$VerifyExit = 0,
     [string]$Arch = 'gfx1151',
-    [switch]$WithoutAdvisor
+    [switch]$WithoutAdvisor,
+    [string]$PinnedVersion = ""
 )
 $ErrorActionPreference = 'Stop'
 # `powershell -File` passes `a,b` as one string: accept lists separated by commas or semicolons.
@@ -115,6 +118,13 @@ function Get-PeImports([string]$Path) {
 
 $programs = @($Exe)
 if (-not $WithoutAdvisor) { $programs += 'ragon-advisor-packed.exe' }
+$base = $Version -replace '^v|[-+].*$', ''
+if ($PinnedVersion -and $Version -match '-dev\.') { $base = $PinnedVersion }
+if ([version]$base -ge [version]'0.9.13') {
+    $graphics = 'ragon-graphics-memory.exe'
+    $programs += $graphics
+    $Extra = @($Extra | Where-Object { $_ -ne $graphics })
+}
 foreach ($program in $programs) {
     if (-not (Test-Path (Join-Path $BuildDir $program))) { throw "no $(Join-Path $BuildDir $program)" }
 }
