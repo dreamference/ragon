@@ -248,6 +248,34 @@ fn invalid_options_skip_model_discovery() {
 }
 
 #[test]
+#[cfg(not(windows))]
+fn saved_compat_tui_permission_flags_survive_early_validation() {
+    let project = machine();
+    write(&user_config(), "ragon_compat = \"claude\"\n");
+    let run = ragon(&project, &["--permission-mode", "plan", "--allowed-tools", "Read"]);
+    let args = run.args();
+    assert!(!args.contains("--permission-mode"), "{args}");
+    assert!(!args.contains("--allowed-tools"), "{args}");
+    assert!(run.err.contains("Permission mode plan"), "{}", run.err);
+}
+
+#[test]
+fn invalid_options_before_account_commands_skip_primary_discovery() {
+    let project = machine();
+    let (host, requests) = model_server();
+    set_env("DREAMFERENCE_VLLM_HOST", host);
+    let mut failures = Vec::new();
+    for command in ["login", "logout", "sessions"] {
+        let run = ragon(&project, &["--definitely-unknown", command]);
+        let count = requests.swap(0, Ordering::Relaxed);
+        if count != 0 || run.code != Some(2) || !run.err.contains("unexpected argument '--definitely-unknown'") {
+            failures.push(format!("{command} ({count} requests, exit {:?}): {}{}", run.code, run.out, run.err));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn invalid_backend_options_skip_primary_discovery() {
     let project = machine();
     let (host, requests) = model_server();
