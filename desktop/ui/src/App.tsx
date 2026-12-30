@@ -1419,13 +1419,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return;
     }
     const listed: Thread[] = [];
+    const seenCursors = new Set<string>();
     let cursor: string | null = null;
-    for (let page = 0; page < 20; page++) {
-      const answer = (await client.request("thread/list", { limit: 200, cursor })) as { data: Thread[]; nextCursor: string | null };
+    // A copy can only be pruned after every page has been checked.
+    do {
+      const answer: { data: Thread[]; nextCursor: string | null } = await client.request("thread/list", { limit: 200, cursor });
       listed.push(...answer.data);
       cursor = answer.nextCursor;
-      if (!cursor) break;
-    }
+      if (cursor && seenCursors.has(cursor)) throw new Error("Could not finish listing chats for earlier questions.");
+      if (cursor) seenCursors.add(cursor);
+    } while (cursor);
     const kept = keptQuestions(listed, isAsk);
     const known = await bridge.recall.index();
     for (const thread of kept) {

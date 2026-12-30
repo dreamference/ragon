@@ -283,7 +283,7 @@ describe("Work's header", () => {
   });
 });
 
-it.fails("bug #5750: startup recall keeps copies beyond the first twenty pages", async () => {
+it("bug #5750: startup recall keeps copies beyond the first twenty pages", async () => {
   const older = { ...THREAD, id: "older-ask", cwd: "/scratch/ask/q-012abc", parentThreadId: null, ephemeral: false };
   const app = await start({
     prefs: { recallQuestions: true },
