@@ -1322,3 +1322,31 @@ def test_diag_redacts_truncated_certificate_log(monkeypatch: pytest.MonkeyPatch)
     assert "service online" in text
     assert "BEGIN CERTIFICATE" not in text
     assert "fixture-certificate-fragment" not in text
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6023: job history takes the component log budget")
+@pytest.mark.parametrize(
+    ("limit", "cap"), [("MAX_TOTAL_RAW_BYTES", 16 * 1024), ("MAX_ARCHIVE_ENTRIES", 7)]
+)
+def test_job_history_cannot_displace_component_logs(
+    monkeypatch: pytest.MonkeyPatch, limit: str, cap: int
+) -> None:
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: NODE_A))
+    monkeypatch.setattr(f"dreamference.hardware.support_bundle.{limit}", cap)
+    home = Path.home()
+    state = home / ".local" / "state" / "dreamference"
+    for job in range(6):
+        history = state / "admin-jobs" / str(job) / "log.txt"
+        history.parent.mkdir(parents=True)
+        history.write_text("completed old job\n" * 250, encoding="utf-8")
+    # Use the cache root to exercise priority across the two discovery roots.
+    cache = home / ".cache" / "dreamference" / "logs"
+    cache.mkdir(parents=True)
+    (cache / "web.log").write_text("current component diagnostic\n", encoding="utf-8")
+
+    names, text = _build_bundle_members(home)
+
+    assert "logs/cache/web.log" in names
+    assert "current component diagnostic" in text
+    assert "log-collection.json" in names
+    assert '"limits_reached": true' in text
