@@ -482,3 +482,81 @@ def test_putting_a_saved_file_back_on_a_full_disk_does_not_cut_it_short(
     monkeypatch.undo()
     put_back()
     assert saved.read_bytes() == b"before"
+
+
+def test_one_put_back_that_fails_does_not_stop_the_others(
+    fleet_accounts_backup: tuple[dict[str, Any], str], fleet_restore_home: Path
+) -> None:
+    del fleet_accounts_backup, fleet_restore_home
+    undone: list[str] = []
+
+    def saver(name: str):
+        def put_back() -> None:
+            undone.append(name)
+            if name == "nodes":
+                raise OSError(28, "No space left on device")
+
+        return lambda: put_back
+
+    def refuse(_payload: object) -> None:
+        raise ValueError("refused at apply")
+
+    sealed = FleetFile.seal({"settings": {}, "nodes": [], "placement": {}}, PASSPHRASE)
+    with pytest.raises(ValueError, match="refused at apply"):
+        FleetFile.restore(
+            sealed,
+            PASSPHRASE,
+            {"settings": lambda _p: None, "nodes": lambda _p: None, "placement": refuse},
+            savers={name: saver(name) for name in ("settings", "nodes", "placement")},
+        )
+    assert undone == ["placement", "nodes", "settings"]
+
+
+def test_a_refused_import_keeps_a_node_paired_meanwhile(
+    fleet_accounts_backup: tuple[dict[str, Any], str],
+    fleet_restore_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    upload, _ = fleet_accounts_backup
+    sections = FleetFile.open(base64.b64decode(upload["data"]), PASSPHRASE)
+    sections["nodes"] = [{"node": "a" * 32, "name": "house-9"}]
+    sealed = FleetFile.seal(sections, PASSPHRASE)
+    changed = {**upload, "size": len(sealed), "data": base64.b64encode(sealed).decode("ascii")}
+    paired = NodePairing.record_path("b" * 32)
+
+    def pairs_then_fails(cls, payload, target=None):
+        if target is None:
+            paired.write_text(json.dumps({"node": "b" * 32, "name": "house-8"}), encoding="utf-8")
+            raise OSError("the disk went away")
+
+    monkeypatch.setattr(AdminClusterIndexActions, "_apply_placement", classmethod(pairs_then_fails))
+    sections["placement"] = {"rules": {}}
+    restored = _run("fleet.import", {"file": changed, "passphrase": PASSPHRASE})
+    assert restored["ok"] is False
+    assert not NodePairing.record_path("a" * 32).exists()
+    assert paired.is_file()
+
+
+def test_a_failed_accounts_copy_leaves_no_empty_database(
+    fleet_accounts_backup: tuple[dict[str, Any], str],
+    fleet_restore_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dreamference.node.move_primary import MovePrimary
+
+    upload, _ = fleet_accounts_backup
+    store = MovePrimary.paths()["accounts"]
+    store.unlink(missing_ok=True)
+    real = MovePrimary.sqlite_copy
+
+    def breaks_on_the_live_database(source, target, mode, **kwargs):
+        if target != store:
+            return real(source, target, mode, **kwargs)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.touch()
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(MovePrimary, "sqlite_copy", staticmethod(breaks_on_the_live_database))
+    restored = _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})
+    assert restored["ok"] is False
+    assert not store.exists()
