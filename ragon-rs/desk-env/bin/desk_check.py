@@ -23,7 +23,8 @@ TEXT_ONLY: Final = "Looked at as text only: LibreOffice is not installed"
 VIEW_IMAGES: Final = "View each image with `view_image` before answering."
 EXTRACT_JSON_LIMIT: Final = 1024 * 1024
 LINE_BREAKS: Final = ("\n", "\r")
-WINDOWS: Final = os.name == "nt"
+WINDOWS_NAME: Final = "nt"
+WINDOWS: Final = os.name == WINDOWS_NAME
 # Without this prefix Windows refuses a path of 260 characters or more.
 EXTENDED_PREFIX: Final = "\\\\?\\"
 MAX_PATH: Final = 260
@@ -38,7 +39,8 @@ def _extended(path: Path) -> Path:
     text = str(path)
     if not WINDOWS or text.startswith(EXTENDED_PREFIX):
         return path
-    text = os.path.abspath(text)
+    # The path is absolute already; `..` is not resolved behind the prefix.
+    text = os.path.normpath(text)
     if text.startswith("\\\\"):
         return Path(f"{EXTENDED_PREFIX}UNC\\{text[2:]}")
     return Path(EXTENDED_PREFIX + text)
@@ -194,21 +196,32 @@ def _prepare_preview(
     return _office(command, text_source, mode, "pdf", scratch / "pdf"), text_source
 
 
+def _reachable(source: Path) -> Path:
+    """The file as named, extended only where its ordinary path is too long to open."""
+    return _extended(source) if len(str(source)) >= MAX_PATH else source
+
+
+def _refusal(source: Path, mode: str, report_name: str) -> str | None:
+    """Why the file cannot be checked: its format, or what the filesystem answered."""
+    unsupported = "Could not open the file. Desk check supports DOCX, XLSX, PPTX and PDF files."
+    if mode not in FILE_TYPES:
+        return unsupported
+    try:
+        source.stat()
+    except OSError as error:
+        return f"Could not open {report_name}: {error.strerror}."
+    return None if source.is_file() else unsupported
+
+
 def check(args: list[str], *, root: Path, worker_command, docs_command: Path | None) -> int:
     """Reopen a file, check its content and optionally render its pages."""
     source = Path(args[0]).absolute()
     mode = source.suffix.lower().removeprefix(".")
     # Work reads measured facts after the single-line opening record.
     report_name = source.name.replace("\r", r"\r").replace("\n", r"\n")
-    if len(str(source)) >= MAX_PATH:
-        source = _extended(source)
-    refusal = "Could not open the file. Desk check supports DOCX, XLSX, PPTX and PDF files."
-    if mode in FILE_TYPES:
-        try:
-            source.stat()
-        except OSError as error:
-            refusal = f"Could not open {report_name}: {error.strerror}."
-    if mode not in FILE_TYPES or not source.is_file():
+    source = _reachable(source)
+    refusal = _refusal(source, mode, report_name)
+    if refusal:
         print(refusal)
         return 2
     if len(args) > 1:
