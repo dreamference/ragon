@@ -25,7 +25,7 @@
 //! HMAC-SHA256 keyed with the code's eight ASCII digits, lowercase hex.
 
 #[path = "remote_ca_entry.rs"]
-mod ca_entry;
+pub(crate) mod ca_entry;
 #[path = "remote_enrol.rs"]
 mod enrol_server;
 #[path = "remote_primary.rs"]

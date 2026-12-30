@@ -353,7 +353,7 @@ fn import_uses_the_checked_bytes_even_if_the_pin_path_has_changed() {
     let home = tempfile::tempdir().unwrap();
     let pin = pinned(home.path());
     std::fs::write(&pin.ca_path, ca("replacement").cert.pem()).unwrap();
-    let mut tool = Tool::new(Host::MacOs, &pin);
+    let mut tool = Tool::new(&pin);
     let mut imported = None;
     attach::ensure_user_store_trust("macos", home.path(), &pin, &mut |args| {
         if args.iter().any(|a| a == "add-trusted-cert") {
@@ -381,10 +381,9 @@ fn the_pin_path_given_to_codex_is_local_and_absolute() {
 
 // -- the user's own trust store, against a stand-in for the system's tool ----------------------------
 
-/// Stands in for `certutil` or `security`: a listing prints the stored hashes in the system's own
+/// Stands in for `security`: a listing prints the stored hashes in the system's own
 /// format; an import stores the hash of the file it was given when `imports` is true.
 struct Tool {
-    host: Host,
     stored: Vec<String>,
     imports: bool,
     refuses: bool,
@@ -393,8 +392,8 @@ struct Tool {
 }
 
 impl Tool {
-    fn new(host: Host, pin: &attach::Pin) -> Tool {
-        Tool { host, stored: Vec::new(), imports: true, refuses: false, calls: Vec::new(), fingerprint: pin.fingerprint.clone() }
+    fn new(pin: &attach::Pin) -> Tool {
+        Tool { stored: Vec::new(), imports: true, refuses: false, calls: Vec::new(), fingerprint: pin.fingerprint.clone() }
     }
     fn run(&mut self, argv: &[String]) -> attach::CommandResult {
         self.calls.push(argv.to_vec());
@@ -403,10 +402,7 @@ impl Tool {
             let text: String = self
                 .stored
                 .iter()
-                .map(|hash| match self.host {
-                    Host::Windows => format!("================ Certificate 0 ================\nCert Hash(sha256): {}\n", hash.as_bytes().chunks(2).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(" ")),
-                    _ => format!("keychain: \"login\"\nSHA-256 hash: {}\nSHA-1 hash: 00112233\n", hash.to_uppercase()),
-                })
+                .map(|hash| format!("keychain: \"login\"\nSHA-256 hash: {}\nSHA-1 hash: 00112233\n", hash.to_uppercase()))
                 .collect();
             return Ok((true, text));
         }
@@ -429,17 +425,12 @@ fn pinned(home: &Path) -> attach::Pin {
 fn the_import_goes_to_the_users_store_only_and_is_read_back() {
     let home = tempfile::tempdir().unwrap();
     let pin = pinned(home.path());
-    for (os, host) in [("windows", Host::Windows), ("macos", Host::MacOs), ("darwin", Host::MacOs)] {
-        let mut tool = Tool::new(host, &pin);
+    for os in ["macos", "darwin"] {
+        let mut tool = Tool::new(&pin);
         assert_eq!(attach::ensure_user_store_trust(os, Path::new("/Users/x"), &pin, &mut |a| tool.run(a)), Ok(true));
         let import = tool.calls.iter().find(|c| !c.iter().any(|a| a == "-store" || a == "find-certificate")).unwrap();
         let joined = import.join(" ");
-        match host {
-            Host::Windows => assert!(joined.contains("certutil.exe -user ") && joined.contains("-addstore Root"), "{joined}"),
-            _ => {
-                assert!(joined.contains("login.keychain-db") && !joined.contains("System.keychain") && !import.iter().any(|a| a == "-d" || a == "sudo"), "{joined}");
-            }
-        }
+        assert!(joined.contains("login.keychain-db") && !joined.contains("System.keychain") && !import.iter().any(|a| a == "-d" || a == "sudo"), "{joined}");
         // Run again: already there, no second import.
         let before = tool.calls.len();
         assert_eq!(attach::ensure_user_store_trust(os, Path::new("/Users/x"), &pin, &mut |a| tool.run(a)), Ok(false));
@@ -498,7 +489,6 @@ fn der(pem: &str) -> Vec<u8> {
 
 /// Tracker #6146: certutil's listing has no SHA-256 line, so the import was never seen.
 #[test]
-#[ignore = "bug #6146"]
 fn the_windows_store_is_read_back_from_what_certutil_really_prints() {
     let home = tempfile::tempdir().unwrap();
     let pin = pinned(home.path());
@@ -525,7 +515,7 @@ fn a_stored_certificate_with_another_sha256_is_not_the_pinned_one() {
 fn an_import_that_leaves_nothing_is_an_error() {
     let home = tempfile::tempdir().unwrap();
     let pin = pinned(home.path());
-    let mut tool = Tool::new(Host::Windows, &pin);
+    let mut tool = Tool::new(&pin);
     tool.imports = false;
     assert_eq!(attach::ensure_user_store_trust("windows", Path::new("C:\\Users\\x"), &pin, &mut |a| tool.run(a)), Err(Refusal::NotInUserStore));
 }
@@ -534,7 +524,7 @@ fn an_import_that_leaves_nothing_is_an_error() {
 fn a_refused_or_missing_tool_is_an_error() {
     let home = tempfile::tempdir().unwrap();
     let pin = pinned(home.path());
-    let mut tool = Tool::new(Host::MacOs, &pin);
+    let mut tool = Tool::new(&pin);
     tool.refuses = true;
     assert!(matches!(attach::ensure_user_store_trust("macos", Path::new("/Users/x"), &pin, &mut |a| tool.run(a)), Err(Refusal::StoreCommandFailed(_))));
     let mut missing = |_: &[String]| -> attach::CommandResult { Err(std::io::ErrorKind::NotFound.into()) };
@@ -555,7 +545,6 @@ fn the_listing_must_name_this_certificate_in_a_sha256_line() {
     let pin = pinned(tempfile::tempdir().unwrap().path());
     let f = pin.fingerprint.clone();
     assert!(attach::listing_holds(&format!("SHA-256 hash: {}", f.to_uppercase()), &f));
-    assert!(attach::listing_holds(&format!("Cert Hash(sha256): {}", f.as_bytes().chunks(2).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(" ")), &f));
     // The hash in a subject line, a SHA-1 line, a prefix, or another hash does not count.
     assert!(!attach::listing_holds(&format!("subject: {f}"), &f));
     assert!(!attach::listing_holds(&format!("SHA-1 hash: {f}"), &f));

@@ -337,18 +337,42 @@ pub fn listing_command(host: Host, home: &Path) -> Result<Vec<String>, Refusal> 
     }
 }
 
-/// Whether a store listing holds the certificate whose SHA-256 is `fingerprint`: a hash line on
-/// macOS (`SHA-256 hash: …`) or Windows (`Cert Hash(sha256): …`), spaces and colons ignored. A
-/// listing that names the hash anywhere else, or only a SHA-1, does not count.
+/// Whether a macOS keychain listing holds the certificate whose SHA-256 is `fingerprint`: a line
+/// `SHA-256 hash: …`, spaces and colons ignored. A listing that names the hash anywhere else, or only
+/// a SHA-1, does not count.
 pub fn listing_holds(output: &str, fingerprint: &str) -> bool {
     let wanted = fingerprint.to_ascii_lowercase();
     output.lines().any(|line| {
         let lower = line.to_ascii_lowercase();
         let Some((label, value)) = lower.split_once(':') else { return false };
-        let label = label.trim();
-        let hash_line = label == "sha-256 hash" || label.starts_with("cert hash(sha256)");
-        hash_line && value.chars().filter(char::is_ascii_hexdigit).collect::<String>() == wanted
+        label.trim() == "sha-256 hash" && value.chars().filter(char::is_ascii_hexdigit).collect::<String>() == wanted
     })
+}
+
+/// Whether the user's Root store on Windows holds the pinned certificate. certutil's `listing` names
+/// each certificate by its SHA-1 only (`Cert Hash(sha1): …`, the words before it in the system's
+/// language), so that only finds the certificate: it is then exported, and its SHA-256 decides.
+fn windows_store_holds(listing: &str, pin: &Pin, run: &mut dyn FnMut(&[String]) -> CommandResult) -> Result<bool, Refusal> {
+    let print = crate::remote_join::ca_entry::thumbprint(&pin.pem).ok_or(Refusal::PinNotOneCertificate)?;
+    let named = listing.lines().filter(|line| line.to_ascii_lowercase().contains("(sha1)")).any(|line| {
+        let value = line.rsplit_once(':').map_or("", |(_, value)| value);
+        value.split_whitespace().collect::<String>().eq_ignore_ascii_case(&print)
+    });
+    if !named {
+        return Ok(false);
+    }
+    // The export goes beside the staged copy, in that copy's private folder.
+    let (folder, _) = crate::remote_join::stage(&pin.pem).map_err(Refusal::StoreCommandFailed)?;
+    let file = folder.join("stored.cer");
+    let export = [certutil(), "-user".into(), "-store".into(), "Root".into(), print, file.to_string_lossy().into_owned()];
+    let exported = run(&export);
+    let stored = std::fs::read(&file);
+    let _ = std::fs::remove_dir_all(folder);
+    match exported {
+        Ok((true, _)) => Ok(stored.is_ok_and(|der| hex(&Sha256::digest(&der)) == pin.fingerprint)),
+        Ok((false, _)) => Err(Refusal::StoreCommandFailed("the stored certificate could not be read".into())),
+        Err(error) => Err(Refusal::StoreCommandFailed(error.kind().to_string())),
+    }
 }
 
 /// What running one command gave: whether it exited 0, and its standard output.
@@ -363,6 +387,7 @@ pub fn ensure_user_store_trust(os: &str, home: &Path, pin: &Pin, run: &mut dyn F
     let listing = listing_command(host, home)?;
     let list = |run: &mut dyn FnMut(&[String]) -> CommandResult| -> Result<bool, Refusal> {
         match run(&listing) {
+            Ok((true, out)) if host == Host::Windows => windows_store_holds(&out, pin, run),
             Ok((true, out)) => Ok(listing_holds(&out, &pin.fingerprint)),
             Ok((false, _)) => Err(Refusal::StoreCommandFailed("the store could not be listed".into())),
             Err(error) => Err(Refusal::StoreCommandFailed(error.kind().to_string())),
