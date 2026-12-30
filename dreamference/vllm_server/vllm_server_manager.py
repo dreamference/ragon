@@ -314,6 +314,7 @@ class VLLMServerManager:
         self.process: subprocess.Popen | None = None
         self.launched_container_id: str | None = None
         self.replaced_engine = False
+        self._startup_credential: str | None = None
         self.streamer: VLLMLogStreamer = VLLMLogStreamer()
         # Armed at launch and left armed for the life of the container: a serving process that
         # stalls the whole host is as dangerous as one that stalls while loading.
@@ -328,6 +329,15 @@ class VLLMServerManager:
         self._chat_timed_out = False
         # The context the last start asked its engine for; None when no engine was started.
         self._context_setting: int | None = None
+
+    def startup_request_options(self) -> dict[str, Any]:
+        """Authenticate this launch's local HTTP probes without following redirects."""
+        if self._startup_credential is None:
+            return {}
+        return {
+            "headers": {"Authorization": f"Bearer {self._startup_credential}"},
+            "allow_redirects": False,
+        }
 
     def check_health(self, timeout: float = 0.5) -> bool:
         """Checks that the server lists a model and answers a one-token chat completion with it.
@@ -347,7 +357,7 @@ class VLLMServerManager:
         self._chat_timed_out = False
         try:
             url = f"{self.host}/v1/models"
-            resp = requests.get(url, timeout=timeout)
+            resp = requests.get(url, timeout=timeout, **self.startup_request_options())
             if resp.status_code != HTTP_OK:
                 return False
 
@@ -365,6 +375,8 @@ class VLLMServerManager:
             req = urllib.request.Request(
                 chat_url, data=data, headers={"Content-Type": "application/json"}
             )
+            if self._startup_credential is not None:
+                req.add_unredirected_header("Authorization", f"Bearer {self._startup_credential}")
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as chat_resp:
                     return chat_resp.status == HTTP_OK
@@ -446,7 +458,9 @@ class VLLMServerManager:
         import requests
 
         try:
-            answer = requests.get(f"{self.host}/v1/models", timeout=timeout)
+            answer = requests.get(
+                f"{self.host}/v1/models", timeout=timeout, **self.startup_request_options()
+            )
             if answer.status_code != HTTP_OK:
                 return None
             # The base model is listed first, before its adapters, which carry no length.
@@ -485,7 +499,7 @@ class VLLMServerManager:
 
         try:
             url = f"{self.host}/v1/models"
-            resp = requests.get(url, timeout=timeout)
+            resp = requests.get(url, timeout=timeout, **self.startup_request_options())
             if resp.status_code == HTTP_OK:
                 data = resp.json()
                 return [m.get(MODEL_ID_KEY) for m in data.get("data", []) if MODEL_ID_KEY in m]
@@ -521,6 +535,7 @@ class VLLMServerManager:
                     "temperature": 0.0,
                 },
                 timeout=timeout,
+                **self.startup_request_options(),
             )
         except requests.RequestException:
             return None
@@ -3035,13 +3050,24 @@ class VLLMServerManager:
         Returns:
             list[str]: The engine's command, without the gate when that did not start.
         """
+        from urllib.parse import urlsplit
+
         from dreamference.hardware import resolve_model_hf_repo
+        from dreamference.node.node_settings import NodeSettings
+        from dreamference.node.service_key import ServiceKey
         from dreamference.vllm_server.model_gate import ModelGate
 
         port = launch["port"]
+        endpoint = urlsplit(self.host)
+        local_start = (
+            ServiceKey.local_endpoint(self.host) and endpoint.port == port and not endpoint.path
+        )
+        self._startup_credential = None
         if gate:
             ModelGate.write_served(resolve_model_hf_repo(launch["model"]), revision)
         if gate and ModelGate.start(port, launch["docker_image"]):
+            if local_start and NodeSettings.auth_enforce():
+                self._startup_credential = ServiceKey.read()
             _say(
                 f"🚦 Model gate on port {port}; the engine listens behind it on "
                 f"127.0.0.1:{ModelGate.engine_port(port)}."
@@ -3056,6 +3082,8 @@ class VLLMServerManager:
                 "benchmark run waits for other requests instead of refusing them."
             )
             cmd = self.build_launch_command(**launch, gate=False)
+        if local_start:
+            self._startup_credential = launch["api_key"]
         ModelGate.remove(port)
         ModelGate.stop_web()  # One left from a launch with the gate.
         return cmd
@@ -3320,7 +3348,9 @@ class VLLMServerManager:
             ModelGate.stop_accounts()
             ModelGate.stop_web()
 
-    def stop_server(self, port: int = DEFAULT_MODEL_PORT, *, container_id: str | None = None) -> bool:
+    def stop_server(
+        self, port: int = DEFAULT_MODEL_PORT, *, container_id: str | None = None
+    ) -> bool:
         """Stops the vLLM Docker container for the given port.
 
         Safe no-op if container is not running.

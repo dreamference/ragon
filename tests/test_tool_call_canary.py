@@ -181,6 +181,9 @@ class Manager:
     def get_models(self):
         return self.models
 
+    def startup_request_options(self):
+        return {}
+
 
 def test_server_start_warns_and_carries_on(monkeypatch, capsys):
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController

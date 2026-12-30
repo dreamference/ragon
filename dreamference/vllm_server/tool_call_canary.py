@@ -102,6 +102,9 @@ class ToolCallCanary:
         post: Callable[..., Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
         engine: str | None = None,
+        *,
+        headers: dict[str, str] | None = None,
+        allow_redirects: bool | None = None,
     ) -> tuple[bool, str]:
         """Sends the request and judges the answer.
 
@@ -115,6 +118,9 @@ class ToolCallCanary:
             engine (str | None): The engine serving it (`server start --engine`); None is the
                 model's default. Names what to suspect: a flag for SGLang, ragon-serve's own code.
 
+            headers: Additional headers scoped to the endpoint.
+            allow_redirects: Override HTTP redirects for an authenticated probe.
+
         Returns:
             Tuple[bool, str]: Whether a well-formed call came back, and one line saying what came
             back or what is likely at fault.
@@ -124,13 +130,15 @@ class ToolCallCanary:
 
         post = post or requests.post
         started = clock()
+        redirect_options = {} if allow_redirects is None else {"allow_redirects": allow_redirects}
         try:
             response = post(
                 f"{host.rstrip('/')}/v1/responses",
                 json=cls.request_body(model_id),
-                headers={"Accept": "text/event-stream"},
+                headers={"Accept": "text/event-stream", **(headers or {})},
                 stream=True,
                 timeout=(CONNECT_TIMEOUT_S, timeout),
+                **redirect_options,
             )
         except requests.RequestException as error:
             return False, f"the request failed ({type(error).__name__}); nothing could be checked"

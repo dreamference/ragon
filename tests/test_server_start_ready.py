@@ -119,7 +119,6 @@ REAL_WARM_UP = VLLMServerManager.warm_up
 NVFP4 = ["server", "start", "--no-diffusion", "--model", "qwen3.8-27b-nvfp4-dflash2"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6056: startup probes omit the endpoint credential")
 @pytest.mark.parametrize("gated", [False, True])
 def test_authenticated_start_reports_ready(start, monkeypatch, capsys, gated):
     from urllib.error import HTTPError
@@ -128,7 +127,8 @@ def test_authenticated_start_reports_ready(start, monkeypatch, capsys, gated):
     from dreamference.node.service_key import ServiceKey
     from dreamference.vllm_server.model_gate import ModelGate
 
-    credential = "fixture-node-key" if gated else "fixture-engine-key"
+    credentials = {False: "fixture-engine-key", True: "fixture-node-key"}
+    credential = credentials[gated]
     expected = f"Bearer {credential}"
     authenticated = []
 
@@ -174,7 +174,7 @@ def test_authenticated_start_reports_ready(start, monkeypatch, capsys, gated):
     monkeypatch.setattr(ModelGate, "remove", lambda *args: None)
     monkeypatch.setattr(ModelGate, "stop_web", lambda: None)
     monkeypatch.setattr(NodeSettings, "auth_enforce", lambda: gated)
-    monkeypatch.setattr(ServiceKey, "read", lambda: credential if gated else None)
+    monkeypatch.setattr(ServiceKey, "read", lambda: credentials[True])
     monkeypatch.setattr(VLLMServerManager, "start_server", launch)
     monkeypatch.setattr(VLLMServerManager, "warm_up", REAL_WARM_UP)
     monkeypatch.setattr("requests.get", get)
@@ -335,7 +335,9 @@ def test_ctrl_c_while_a_sidecar_is_set_up_clears_loading_and_loads_no_model(
 
 
 @pytest.mark.parametrize("operation", ["start", "stop", "remove"])
-def test_a_refused_replacement_preserves_the_serving_advertisement(monkeypatch, tmp_path, operation):
+def test_a_refused_replacement_preserves_the_serving_advertisement(
+    monkeypatch, tmp_path, operation
+):
     from dreamference.node.node_service_file import NodeServiceFile
 
     service = tmp_path / "ragon-node.service"
@@ -361,7 +363,11 @@ def test_a_refused_replacement_preserves_the_serving_advertisement(monkeypatch, 
 
     advertised = NodeServiceFile.read()
     assert advertised is not None
-    assert (advertised["state"], advertised["port"], advertised.get("main")) == ("ready", "8000", "1")
+    assert (advertised["state"], advertised["port"], advertised.get("main")) == (
+        "ready",
+        "8000",
+        "1",
+    )
 
 
 def test_a_google_service_that_fails_on_a_node_never_blocks_the_model(start, monkeypatch, capsys):
@@ -384,7 +390,9 @@ def test_server_remove_removes_the_container_and_the_diffusion_leftover(monkeypa
         VLLMServerManager, "remove_server", lambda self, port=8000: calls.append(("remove", port))
     )
     monkeypatch.setattr(
-        NodeAdvertiser, "on_server_stopped", classmethod(lambda cls, port=None: calls.append(("node",)))
+        NodeAdvertiser,
+        "on_server_stopped",
+        classmethod(lambda cls, port=None: calls.append(("node",))),
     )
     monkeypatch.setattr(
         DiffusionServerManager,

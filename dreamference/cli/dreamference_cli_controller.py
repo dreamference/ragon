@@ -944,7 +944,10 @@ class DreamferenceCLIController:
         )
         # The server is asked which model it serves, never the configuration.
         model_key = model_key_for_served_id(models[0], requested_model)
-        passed, line = ToolCallCanary.run(vllm_mgr.host, models[0], model_key, engine=engine)
+        options = vllm_mgr.startup_request_options()
+        passed, line = ToolCallCanary.run(
+            vllm_mgr.host, models[0], model_key, engine=engine, **options
+        )
         if passed:
             print(f"✅ Tool call well formed: {line}")
         else:
@@ -5578,6 +5581,7 @@ class DreamferenceCLIController:
                     "max_tokens": 10,
                 },
                 timeout=60,
+                **vllm_mgr.startup_request_options(),
             )
             if resp.status_code == _HTTP_OK:
                 text = resp.json()["choices"][0]["text"].strip()
@@ -5781,7 +5785,6 @@ class DreamferenceCLIController:
         vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
         from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.node import NodeAdvertiser
-
         from dreamference.node.node_service_file import NodeServiceFile
         from dreamference.vllm_server.model_gate import ModelGate
 
