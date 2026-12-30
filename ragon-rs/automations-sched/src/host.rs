@@ -1107,7 +1107,7 @@ impl HostMachine {
                 if entry.night || !status.success() {
                     let _ = store.edit_run(|| {
                         let mut rec = store.load_run(&entry.automation_id, &entry.run_id).map_err(|_| ())?;
-                        if !matches!(rec.state, RunState::Starting | RunState::Running) {
+                        if !matches!(rec.state, RunState::Starting | RunState::Running | RunState::NeedsApproval) {
                             return Err(());
                         }
                         rec.ended_at_ms = Some(now);

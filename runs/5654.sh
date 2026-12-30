@@ -6,12 +6,22 @@ start_run 5654 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 copy_source ragon-rs contracts || exit 1
 cd "$fixture/source"
 rm ragon-rs/Cargo.toml
-for name in delete_during_active_run_has_no_post_delete_effects deletion_before_admission_prevents_launch; do
-    log="$RUN_EVIDENCE/$name.log"
+prove() {
+    local crate=$1 name=$2
+    shift 2
+    local log="$RUN_EVIDENCE/${name##*::}.log"
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
-        cargo test --jobs "${CARGO_BUILD_JOBS:-4}" --manifest-path ragon-rs/automations-sched/Cargo.toml \
-        --test scheduler "$name" -- --exact >"$log" 2>&1 || { tail -n 40 "$log"; exit 1; }
-    expect_cargo_pass "$log" "$name"
+        cargo test --jobs "${CARGO_BUILD_JOBS:-4}" --manifest-path "ragon-rs/$crate/Cargo.toml" \
+        "$@" "$name" -- --exact >"$log" 2>&1 || { tail -n 40 "$log"; return 1; }
+    expect_cargo_pass "$log" "$name" || return 1
     tail -n 12 "$log"
-done
+}
+prove automations-sched delete_during_active_run_has_no_post_delete_effects --test scheduler
+prove automations-sched deletion_before_admission_prevents_launch --test scheduler
+prove automations-sched deletion_before_skip_or_wait_note_does_not_abort_tick --test scheduler
+prove automations-sched deletion_before_missed_history_does_not_abort_tick --test scheduler
+prove automations-sched host::tests::dead_non_night_runner_allows_deletion --lib
+prove automations-runner setup_skip_closes_owned_transport_before_terminal_record --test runner
+prove automations-runner finished_turn_closes_owned_transport_before_terminal_record --test runner
+prove automations-runner failed_attempt_keeps_record_active_until_next_attempt --test runner
 finish_run

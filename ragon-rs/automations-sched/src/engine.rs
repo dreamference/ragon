@@ -988,13 +988,24 @@ impl Scheduler {
         Ok(())
     }
 
+    /// The tick uses a snapshot. Deletion may win before we store one of its records.
+    fn save_tick_record(&self, record: &RunRecord) -> Result<bool> {
+        match self.store.save_run(record) {
+            Ok(()) => Ok(true),
+            Err(AutomationError::NotFound(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// One record for each of the newest [`MAX_MISSED_RECORDS`] times and one for all before them.
     fn record_missed_times(&mut self, id: &str, times: &[i64], now_ms: i64, report: &mut TickReport) -> Result<()> {
         let (earlier, newest) = times.split_at(times.len().saturating_sub(MAX_MISSED_RECORDS));
         if let Some(&last) = earlier.last() {
             let mut record = RunRecord::missed(make_run_id(now_ms), id, last, now_ms, Some(self.settings.machine.clone()));
             record.error = Some(format!("{} {MISSED_SUMMARY}", earlier.len()));
-            self.store.save_run(&record)?;
+            if !self.save_tick_record(&record)? {
+                return Ok(());
+            }
             self.seen.extend(earlier.iter().map(|time| (id.to_string(), *time)));
             report.missed += earlier.len();
         }
@@ -1006,9 +1017,10 @@ impl Scheduler {
 
     fn record_missed(&mut self, id: &str, scheduled_ms: i64, now_ms: i64, report: &mut TickReport) -> Result<()> {
         let record = RunRecord::missed(make_run_id(now_ms), id, scheduled_ms, now_ms, Some(self.settings.machine.clone()));
-        self.store.save_run(&record)?;
-        self.seen.insert((id.to_string(), scheduled_ms));
-        report.missed += 1;
+        if self.save_tick_record(&record)? {
+            self.seen.insert((id.to_string(), scheduled_ms));
+            report.missed += 1;
+        }
         Ok(())
     }
 
@@ -1062,7 +1074,10 @@ impl Scheduler {
             record.archived = false;
             record.error = Some(format!("skipped {SKIP_STREAK} times in a row; the last reason: {reason}"));
         }
-        self.save_result(machine, automation.file.as_ref(), &mut record)?;
+        record.report_eligible = !machine.airgapped(automation.file.as_ref());
+        if !self.save_tick_record(&record)? {
+            return Ok(());
+        }
         if deferred {
             self.deferred.entry(id.to_string()).or_default().insert(scheduled_ms);
         } else {
@@ -1073,10 +1088,11 @@ impl Scheduler {
     }
 
     /// Writes the inbox note of a run that waits, for the benchmark gate (AU-7) or for a session; not a run.
-    fn note_wait(&self, machine: &dyn Machine, automation: &LoadedAutomation, scheduled_ms: i64, now_ms: i64, text: &str) -> Result<()> {
+    fn note_wait(&self, machine: &dyn Machine, automation: &LoadedAutomation, scheduled_ms: i64, now_ms: i64, text: &str) -> Result<bool> {
         let mut note = RunRecord::skipped(make_run_id(now_ms), automation.id.as_str(), scheduled_ms, now_ms, Some(self.settings.machine.clone()), text);
         note.archived = false;
-        self.save_result(machine, automation.file.as_ref(), &mut note)
+        note.report_eligible = !machine.airgapped(automation.file.as_ref());
+        self.save_tick_record(&note)
     }
 
     /// Whether skipped records, one less than [`SKIP_STREAK`], directly precede `record` in the automation's history.
@@ -1374,35 +1390,35 @@ impl Scheduler {
                         pending.next_check_ms = now_ms + MODEL_RETRY_MS;
                     }
                     pending.wait = wait;
-                    let mut noted = Ok(());
+                    let mut noted = Ok(true);
                     if wait == Wait::Gate && !pending.gate_noted {
                         noted = self.note_wait(machine, automation, pending.scheduled_ms, now_ms, NOTE_GATE_WAIT);
-                        pending.gate_noted = noted.is_ok();
+                        pending.gate_noted = matches!(noted, Ok(true));
                     }
-                    if noted.is_ok() {
-                        keep.push(pending);
-                        continue;
+                    match noted {
+                        Ok(true) => { keep.push(pending); continue; }
+                        Ok(false) => continue,
+                        Err(error) => Err(error),
                     }
-                    noted
                 }
                 Decision::NoSession(note) => {
                     pending.wait = Wait::Slot;
-                    let mut noted = Ok(());
+                    let mut noted = Ok(true);
                     if !pending.pool_noted && now_ms - pending.first_ms >= POOL_NOTE_MS {
                         // The next due times wait for the same reason: one note until it is archived.
                         noted = self.store.list_runs(Some(&automation.id), None).and_then(|told| {
                             if told.iter().any(|run| !run.archived && run.skip_reason.as_deref() == Some(note)) {
-                                return Ok(());
+                                return Ok(true);
                             }
                             self.note_wait(machine, automation, pending.scheduled_ms, now_ms, note)
                         });
-                        pending.pool_noted = noted.is_ok();
+                        pending.pool_noted = matches!(noted, Ok(true));
                     }
-                    if noted.is_ok() {
-                        keep.push(pending);
-                        continue;
+                    match noted {
+                        Ok(true) => { keep.push(pending); continue; }
+                        Ok(false) => continue,
+                        Err(error) => Err(error),
                     }
-                    noted
                 }
                 Decision::Skip(reason) => {
                     self.seen.remove(&(pending.automation_id.clone(), pending.scheduled_ms));
@@ -1434,7 +1450,9 @@ impl Scheduler {
     fn start(&mut self, machine: &mut dyn Machine, automation: &LoadedAutomation, file: &AutomationFile, pending: &Pending, now_ms: i64, unwritten: &mut Vec<Pending>, report: &mut TickReport) -> Result<bool> {
         let run_id = pending.run_id.clone().unwrap_or_else(|| make_run_id(now_ms));
         let mut record = RunRecord::starting(run_id.clone(), automation.id.clone(), pending.scheduled_ms, now_ms, Some(self.settings.machine.clone()));
-        self.store.save_run(&record)?;
+        if !self.save_tick_record(&record)? {
+            return Ok(false);
+        }
         self.seen.insert((automation.id.clone(), pending.scheduled_ms));
         let started = machine.start_project(file, &automation.sidecar, &record, pending.project_index.unwrap_or(0));
         let runs = started.is_ok();

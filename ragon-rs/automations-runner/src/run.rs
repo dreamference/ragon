@@ -184,6 +184,7 @@ struct Ctx<'a> {
     browser_report: Option<BrowserReport>,
     /// The run was at `/airgapped on` at some point: its result goes to no messenger, whatever the level is later.
     local_only: bool,
+    finish_scope: &'a mut dyn FnMut(),
 }
 
 impl Ctx<'_> {
@@ -220,14 +221,12 @@ impl Ctx<'_> {
         self.rec.state = state;
         self.rec.error = error;
         self.rec.ended_at_ms = Some(self.host.now_ms());
-        let saved = if let Some(cleanup) = cleanup {
-            self.local_only |= self.airgapped();
-            self.rec.report_eligible = !self.local_only;
-            self.input.store.finish_quiet_run(&mut self.rec, cleanup)
-        } else {
-            self.save_result()
-        };
-        match saved {
+        self.local_only |= self.airgapped();
+        self.rec.report_eligible = !self.local_only;
+        if let Some(cleanup) = cleanup {
+            (self.finish_scope)();
+            let saved = self.input.store.finish_quiet_run(&mut self.rec, cleanup);
+            match saved {
             Ok(()) => {
                 let left = self.rec.worktree.is_some() || self.rec.earlier_attempts.iter().any(|a| a.worktree.is_some());
                 if left {
@@ -242,6 +241,7 @@ impl Ctx<'_> {
                 self.rec.findings = true;
                 self.rec.error = Some(format!("{UNSAVED}: {error}"));
             }
+        }
         }
         self.rec
     }
@@ -260,6 +260,21 @@ impl Ctx<'_> {
     }
 }
 
+/// Publish after all resources owned by the attempt have been released.
+fn publish(store: &AutomationStore, mut record: RunRecord) -> RunRecord {
+    match store.save_run(&record) {
+        Ok(()) => {}
+        Err(AutomationError::NotFound(_)) if record.state == RunState::Skipped => {}
+        Err(error) => {
+            record.report_eligible = false;
+            record.state = RunState::Failed;
+            record.findings = true;
+            record.error = Some(format!("{UNSAVED}: {error}"));
+        }
+    }
+    record
+}
+
 /// Runs one standalone automation and returns its final record (also saved in the store).
 ///
 /// Args:
@@ -273,7 +288,11 @@ where
     T: Transport,
     F: FnOnce(&Path, bool, bool) -> Result<Client<T>, String>,
 {
-    run_attempt(input, Vec::new(), host, connect)
+    match run_attempt(input, Vec::new(), host, connect, &mut || {}) {
+        Ok((record, false)) => publish(input.store, record),
+        Ok((record, true)) => record,
+        Err(record) => *record,
+    }
 }
 
 /// One attempt of a run, carrying the evidence of previous failed attempts into its record.
@@ -282,7 +301,8 @@ fn run_attempt<T, F>(
     earlier: Vec<EarlierAttempt>,
     host: &dyn Host,
     connect: F,
-) -> RunRecord
+    cleanup_attempt: &mut dyn FnMut(),
+) -> Result<(RunRecord, bool), Box<RunRecord>>
 where
     T: Transport,
     F: FnOnce(&Path, bool, bool) -> Result<Client<T>, String>,
@@ -296,12 +316,18 @@ where
         input.machine.clone(),
     );
     rec.earlier_attempts = earlier;
+    let mut finalized = false;
+    let mut finish_scope = || {
+        cleanup_attempt();
+        finalized = true;
+    };
     let mut ctx = Ctx {
         input,
         host,
         rec,
         browser_report: None,
         local_only: false,
+        finish_scope: &mut finish_scope,
     };
     ctx.local_only = ctx.airgapped();
     // The id names a file and a folder: nothing runs under one the store would refuse, and
@@ -310,22 +336,38 @@ where
         ctx.rec.state = RunState::Failed;
         ctx.rec.error = Some(format!("invalid run id: {e}"));
         ctx.rec.ended_at_ms = Some(now);
-        return ctx.rec;
+        return Err(Box::new(ctx.rec));
     }
     if let Err(e) = input.store.save_run(&ctx.rec) {
         ctx.rec.state = RunState::Failed;
         ctx.rec.error = Some(format!("cannot write the run record: {e}"));
         ctx.rec.ended_at_ms = Some(now);
-        return ctx.rec;
+        return Err(Box::new(ctx.rec));
     }
-    execute(ctx, connect)
+    let record = execute(ctx, connect);
+    if !finalized {
+        cleanup_attempt();
+    }
+    Ok((record, finalized))
 }
 
 /// AU-4: runs an automation up to `sidecar.effective_attempts()` times, one after the other, and
 /// returns the last record. A further attempt starts only after a failed one and only while the
 /// run's time limit has not passed; its deadline is what is left of it. A skipped or finished
 /// run is never repeated. The record says how many attempts were made.
-pub fn run_attempts<T, F>(input: &RunInput<'_>, host: &dyn Host, mut connect: F) -> RunRecord
+pub fn run_attempts<T, F>(input: &RunInput<'_>, host: &dyn Host, connect: F) -> RunRecord
+where
+    T: Transport,
+    F: FnMut(&Path, bool, bool) -> Result<Client<T>, String>,
+{
+    run_attempts_with_cleanup(input, host, connect, || {})
+}
+
+/// The CLI also owns the Linux scope of an attempt. Stop it after the client has dropped
+/// and before trying again or making the final record visible to deletion.
+pub(crate) fn run_attempts_with_cleanup<T, F>(
+    input: &RunInput<'_>, host: &dyn Host, mut connect: F, mut cleanup_attempt: impl FnMut(),
+) -> RunRecord
 where
     T: Transport,
     F: FnMut(&Path, bool, bool) -> Result<Client<T>, String>,
@@ -348,28 +390,28 @@ where
             limits: input.limits.clone(),
             deadline_override: Some(left),
         };
-        let mut rec = run_attempt(&attempt, earlier.clone(), host, |cwd, air, br| connect(cwd, air, br));
+        let (mut rec, finalized) = match run_attempt(&attempt, earlier.clone(), host, &mut connect, &mut cleanup_attempt) {
+            Ok(result) => result,
+            Err(record) => return *record,
+        };
         // A turn whose record alone was lost did its work: another attempt would do it twice.
         let unsaved = rec.error.as_deref().is_some_and(|e| e.starts_with(UNSAVED));
         let again = rec.state == RunState::Failed
             && !unsaved
             && made < attempts
             && !limit.saturating_sub(started.elapsed()).is_zero();
-        if again {
-            earlier.push(EarlierAttempt {
-                attempt: made,
-                worktree: rec.worktree.clone(),
-                branch: rec.branch.clone(),
-                error: rec.error.clone(),
-            });
-        }
         if !again {
             if attempts > 1 || made > 1 {
                 rec.attempts = made;
-                let _ = input.store.save_run(&rec);
             }
-            return rec;
+            return if finalized && (attempts == 1 || unsaved) { rec } else { publish(input.store, rec) };
         }
+        earlier.push(EarlierAttempt {
+            attempt: made,
+            worktree: rec.worktree,
+            branch: rec.branch,
+            error: rec.error,
+        });
     }
 }
 

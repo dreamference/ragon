@@ -17,7 +17,7 @@ use crate::env::{browser_declaration_with, run_env};
 use crate::limits::Limits;
 use crate::permissions::SKIP_NO_LIVE_APP_SERVER;
 use crate::limits::scope_unit;
-use crate::run::{Host, RunInput, SystemHost, ragon_program, run_attempts};
+use crate::run::{Host, RunInput, SystemHost, ragon_program, run_attempts_with_cleanup};
 
 /// Parsed arguments of `run-one`.
 #[derive(Debug, PartialEq, Eq)]
@@ -184,7 +184,7 @@ pub fn main_with(args: &[String]) -> i32 {
     let linux = cfg!(target_os = "linux");
     let unit = scope_unit(&input.run_id);
     let spawned_scope = Cell::new(false);
-    let record = run_attempts(&input, &host, |cwd, airgapped, unattended_browser| {
+    let record = run_attempts_with_cleanup(&input, &host, |cwd, airgapped, unattended_browser| {
         if is_heartbeat {
             // A heartbeat never spawns a private app-server: it could not see another process's
             // live turn on the bound thread and would write into a rollout in use.
@@ -202,14 +202,6 @@ pub fn main_with(args: &[String]) -> i32 {
         if linux && !scope_works() {
             return Err("systemd-run --user --scope is not available; refusing to run without limits".to_owned());
         }
-        if spawned_scope.get() {
-            let _ = ragon_safegit::programs::start("systemctl")
-                .args(["--user", "stop", &format!("{unit}.scope")])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
-        spawned_scope.set(linux);
         // BR-2: an automation may read pages in the clean browser, read-only, unless the run is
         // `/airgapped on`, which has no browser at all.
         // Its full path: `systemd-run` would look a name up again, in the project.
@@ -223,19 +215,21 @@ pub fn main_with(args: &[String]) -> i32 {
             Vec::new()
         };
         let argv = app_server_command_with(&program, &flags, &limits, linux.then_some(unit.as_str()));
+        spawned_scope.set(linux);
         start_limited(argv, &env, cwd, &limits)
             .map(RuntimeTransport::Child)
             .map(Client::new)
             .map_err(|e| e.to_string())
+    }, || {
+        if spawned_scope.replace(false) {
+            // The scope outlives the app-server only if the model detached something; stop it all.
+            let _ = ragon_safegit::programs::start("systemctl")
+                .args(["--user", "stop", &format!("{unit}.scope")])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
     });
-    if spawned_scope.get() {
-        // The scope outlives the app-server only if the model detached something; stop it all.
-        let _ = ragon_safegit::programs::start("systemctl")
-            .args(["--user", "stop", &format!("{unit}.scope")])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
     println!("{} {}", record.run_id, state_name(record.state));
     i32::from(matches!(record.state, RunState::Failed))
 }

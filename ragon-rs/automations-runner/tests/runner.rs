@@ -3079,8 +3079,6 @@ impl Transport for ObserveClose {
 impl Drop for ObserveClose {
     fn drop(&mut self) {
         let state = self.store.load_run(&self.automation_id, "run-1").unwrap().state;
-        let deletion = self.store.remove_to_trash(&self.automation_id, 1_800_000_000_001);
-        assert!(matches!(deletion, Err(ragon_automations::AutomationError::Conflict(_))), "{deletion:?}");
         self.states.lock().unwrap().push(state);
     }
 }
