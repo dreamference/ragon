@@ -659,6 +659,71 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6011: overlapping checks send the same alert"]
+    fn overlapping_checks_keep_the_summary_formats_and_send_once() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        struct PausedSend {
+            entered: std::sync::mpsc::Sender<()>,
+            resume: std::sync::mpsc::Receiver<()>,
+        }
+        impl Probe for PausedSend {
+            fn claude_alive(&self) -> bool { true }
+            fn send(&self, _command: &str, _text: &str) -> bool {
+                self.entered.send(()).unwrap();
+                self.resume.recv_timeout(Duration::from_secs(10)).unwrap();
+                true
+            }
+            fn git(&self, _dir: &Path, _args: &[&str]) -> Option<String> { None }
+        }
+
+        let root = std::env::temp_dir().join(format!("ragon-monitor-overlap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join(".claude/projects/p");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut config = Config::defaults(&root);
+        config.notify_command = Some("/bin/true".into());
+        let zone = Zone::fixed("Europe/Lisbon", 0);
+        let probe = FakeProbe { sent: RefCell::new(Vec::new()), log: String::new() };
+        check(&config, &zone, ts("2015-10-27T10:00:00Z"), &probe, false).unwrap();
+        write_limit(&project.join("session.jsonl"), "2015-10-27T10:01:00Z");
+        let now = ts("2015-10-27T10:02:00Z");
+
+        let (entered_tx, entered_rx) = channel();
+        let (resume_tx, resume_rx) = channel();
+        let (done_tx, done_rx) = channel();
+        let overlap = std::thread::scope(|scope| {
+            let cfg = &config;
+            let first = scope.spawn(move || {
+                let probe = PausedSend { entered: entered_tx, resume: resume_rx };
+                let zone = Zone::fixed("Europe/Lisbon", 0);
+                check(cfg, &zone, now, &probe, false)
+            });
+            entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let second = scope.spawn(move || {
+                let probe = FakeProbe { sent: RefCell::new(Vec::new()), log: String::new() };
+                let zone = Zone::fixed("Europe/Lisbon", 0);
+                let result = check(cfg, &zone, now, &probe, false);
+                done_tx.send(()).unwrap();
+                (result, probe.sent.into_inner())
+            });
+            let while_first_was_paused = done_rx.recv_timeout(Duration::from_secs(1));
+            resume_tx.send(()).unwrap();
+            first.join().unwrap().unwrap();
+            let (result, sent) = second.join().unwrap();
+            result.unwrap();
+            (while_first_was_paused, sent)
+        });
+
+        let md = std::fs::read_to_string(config.state_dir.join("summary.md")).unwrap();
+        let json = std::fs::read_to_string(config.state_dir.join("summary.json")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(md.contains("usage limit (session) hit"), "{md}");
+        assert!(serde_json::from_str::<serde_json::Value>(&json).unwrap().is_object());
+        assert_eq!(overlap.0, Err(RecvTimeoutError::Timeout), "second check finished while the first was sending");
+        assert!(overlap.1.is_empty(), "second check sent {:?}", overlap.1);
+    }
+
+    #[test]
     fn commits_are_checked_once_against_the_configured_rules() {
         let mut seen = BTreeSet::new();
         let log = "aaaaaaa1111\x1fsomeone <someone@example.invalid>\x1f\x1e\nbbbbbbb2222\x1fother <o@example.invalid>\x1fMade-By: a tool\n\x1e";
