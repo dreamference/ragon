@@ -180,6 +180,26 @@ class StandIn(BaseHTTPRequestHandler):
         )
         self.wfile.flush()
 
+    def engine_cut(self, rid, kind="response.incomplete"):
+        # What ragon-engine sends when the output limit ends an answer inside a tool call: the text
+        # before the call and the reason, nothing of the call.
+        text = "Before the call. "
+        item = {"type": "message", "id": "msg_1", "role": "assistant", "content": []}
+        self.wfile.write(event("response.output_item.added", output_index=0, item=item))
+        self.wfile.write(
+            event("response.output_text.delta", item_id="msg_1", output_index=0, delta=text)
+        )
+        done = dict(item, content=[{"type": "output_text", "text": text, "annotations": []}])
+        self.wfile.write(event("response.output_item.done", output_index=0, item=done))
+        details = {"reason": "max_output_tokens"}
+        response = {"id": rid, "status": "incomplete", "incomplete_details": details}
+        self.wfile.write(event(kind, response=response))
+        self.wfile.flush()
+
+    def older_engine_cut(self, rid):
+        # An engine before #6378 named the same end "completed".
+        self.engine_cut(rid, "response.completed")
+
     def answer(self, rid):
         item = {
             "type": "message",
@@ -294,6 +314,27 @@ def test_an_incomplete_response_is_not_retried_and_its_cut_tool_call_never_runs(
     assert LENGTH_NUDGE_START in texts_of(StandIn.bodies[1])
     assert "call_1" not in texts_of(StandIn.bodies[1])
     assert not (tmp_path / "work" / "RAN").exists()
+
+
+@pytest.mark.parametrize("cut", ["engine_cut", "older_engine_cut"])
+def test_engine_length_cut_does_not_complete_a_tool_turn(server, tmp_path, cut):
+    StandIn.script = [cut, "answer"]
+    result, last = run_ragon(server, tmp_path)
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert last.strip() == "pong"
+    assert len(StandIn.bodies) == 2
+    sent = texts_of(StandIn.bodies[1])
+    assert LENGTH_NUDGE_START in sent and "Before the call. " in sent
+
+
+@pytest.mark.parametrize("cut", ["engine_cut", "older_engine_cut"])
+def test_without_the_guard_a_length_cut_is_an_error_after_five_retries(server, tmp_path, cut):
+    StandIn.script = [cut]
+    result, last = run_ragon(server, tmp_path, UNTOUCHED)
+    assert result.returncode != 0
+    assert "max_output_tokens" in result.stdout + result.stderr
+    assert len(StandIn.bodies) == 6
+    assert not last.strip()
 
 
 def test_a_second_stop_in_a_row_ends_the_turn_with_the_plain_message(server, tmp_path):

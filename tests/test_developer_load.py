@@ -64,14 +64,26 @@ class StandIn(BaseHTTPRequestHandler):
             )
         if body.get("model") != "truncated":
             usage = {"input_tokens": 40, "output_tokens": 6}
-            self.event(
-                type="response.completed",
-                response={"usage": usage, "status": "completed", "model": body["model"]},
-            )
+            answer = {"usage": usage, "status": "completed", "model": body["model"]}
+            self.event(**ENDS.get(body["model"], {"type": "response.completed", "response": answer}))
 
     def event(self, **fields):
         self.wfile.write(b"data: " + json.dumps(fields).encode() + b"\n\n")
         self.wfile.flush()
+
+
+def cut(kind, model, reason):
+    """The last event of an answer that ended early."""
+    details = {"status": "incomplete", "incomplete_details": {"reason": reason}}
+    usage = {"input_tokens": 40, "output_tokens": 6}
+    return {"type": kind, "response": {"usage": usage, "model": model, **details}}
+
+
+ENDS = {
+    "cut": cut("response.incomplete", "cut", "max_output_tokens"),
+    "cut-older-engine": cut("response.completed", "cut-older-engine", "max_output_tokens"),
+    "filtered": cut("response.incomplete", "filtered", "content_filter"),
+}
 
 
 class Server(ThreadingHTTPServer):
@@ -162,6 +174,18 @@ def test_curve_entrypoint_counts_every_turn_and_refuses_retry(endpoint, rig, tmp
         summarize.seats(rows[1:])
     with pytest.raises(ValueError, match="duplicate"):
         summarize.seats([*rows, rows[0]])
+
+
+@pytest.mark.parametrize("model", ["cut", "cut-older-engine"])
+def test_a_turn_cut_at_its_recorded_length_counts(endpoint, monkeypatch, model):
+    monkeypatch.syspath_prepend(str(KIT))
+    import replay
+
+    ask = {"model": model, "stream": True, "tools": [{"type": "function"}], "input": "x"}
+    row = replay.answer(endpoint, model, ask)
+    assert (row["input_tokens"], row["output_tokens"]) == (40, 6)
+    with pytest.raises(ValueError, match="unexpected completion status"):
+        replay.answer(endpoint, "filtered", {**ask, "model": "filtered"})
 
 
 @pytest.mark.parametrize("endpoint", ["empty", "truncated"], indirect=True)

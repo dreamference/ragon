@@ -1,9 +1,8 @@
 diff --git a/codex-rs/codex-api/src/sse/responses.rs b/codex-rs/codex-api/src/sse/responses.rs
 --- a/codex-rs/codex-api/src/sse/responses.rs
 +++ b/codex-rs/codex-api/src/sse/responses.rs
-@@ -1094,2 +1094,37 @@
+@@ -1101,2 +1101,36 @@
 +    #[tokio::test]
-+    #[ignore = "bug #6378: legacy terminal frames drop the output limit"]
 +    async fn length_cut_never_decodes_as_completed() {
 +        let delta = json!({"type": "response.output_text.delta", "delta": "Before the call. "});
 +        let terminal = json!({

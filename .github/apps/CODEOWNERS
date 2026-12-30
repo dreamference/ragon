@@ -677,6 +677,8 @@
 /codex-patches/0076-hook-after-a-shell-patch.patch @dreamference/agent
 /codex-patches/0077-failed-copy-keeps-the-file.patch @dreamference/agent
 /codex-patches/0082-patch-approval-waiters.patch @dreamference/agent
+/codex-patches/0088-cut-answer-is-incomplete.patch @dreamference/agent
+/runs/6378.sh @dreamference/agent
 /ragon-rs/tests/direct_executor.rs @dreamference/agent
 /ragon-rs/web/src/app_session.rs                  @dreamference/web @dreamference/security
 /ragon-rs/web/src/bound_sign_in.rs                @dreamference/web @dreamference/security

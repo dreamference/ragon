@@ -1,0 +1,15 @@
+diff --git a/codex-rs/codex-api/src/sse/responses.rs b/codex-rs/codex-api/src/sse/responses.rs
+--- a/codex-rs/codex-api/src/sse/responses.rs
++++ b/codex-rs/codex-api/src/sse/responses.rs
+@@ -496,3 +496,10 @@ pub fn process_responses_event(
+         }
+-        "response.incomplete" => {
++        // The last event of a cut answer is named "completed" by some servers: its status decides.
++        "response.incomplete" | "response.completed"
++            if event.kind == "response.incomplete"
++                || event
++                    .response
++                    .as_ref()
++                    .is_some_and(|response| response["status"] == "incomplete") =>
++        {
+             let reason = event.response.as_ref().and_then(|response| {

@@ -207,6 +207,8 @@ The cap went from 136,180 to 139,040 bytes, allowed by the coordinator on 2026-1
 
 `0103-sandbox-on-older-macos` (440 bytes; tracker #1037) has an allowance of its own too. Codex ends the profile of `ragon sandbox` with a rule against typing into the user's terminal. macOS 12.3 does not know the name in it and refuses the whole profile. `ragon-rs/src/seatbelt_rule.rs` asks `sandbox-exec` first; where it answers that the name is unknown, `ragon sandbox` starts nothing and says why. Nothing runs without the rule.
 
+`0088-cut-answer-is-incomplete` (749 bytes; tracker #6378) has an allowance of its own too. A server may end an answer cut at its output limit with `response.completed` and say `incomplete` only in the status (ragon-engine did). Codex dropped the status and took the answer as finished. The status now decides: such an answer goes the way of `response.incomplete`, which the loop guard turns into one nudge ([loop-guard.md](loop-guard.md)) and Codex alone retries, `stream_max_retries` times at most (5 by default). Its tests are in `codex-tests/patches/0030-tests-responses-length-limit.patch`.
+
 ### V8 is not denoland's
 
 Codex needs V8 built with pointer compression and the sandbox on, which denoland does not publish for aarch64 Linux, so the `v8` crate's own download 404s. `fetch_rusty_v8()` does what the submodule's `.github/actions/setup-rusty-v8` does: it fetches the upstream vendor's `rusty-v8-v<version>` release assets, checks them against `third_party/v8/rusty_v8_*_release_manifests.sha256` from the submodule, and passes them to Cargo as `RUSTY_V8_ARCHIVE` / `RUSTY_V8_SRC_BINDING_PATH`.

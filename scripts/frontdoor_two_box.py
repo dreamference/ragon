@@ -95,7 +95,8 @@ SHORT: Final[str] = "Answer with the word yes."
 # An answer that lasts until its client leaves.
 LONG: Final[str] = "Count from 1 to 20000. Write one number on each line and leave none out."
 HTTPS: Final[str] = "https"
-COMPLETED: Final[str] = "response.completed"
+# An answer that reached its token limit ended well too.
+COMPLETED: Final[tuple[str, ...]] = ("response.completed", "response.incomplete")
 ERROR_EVENTS: Final[tuple[str, ...]] = ("error", "response.failed")
 # The code of the error with which the primary ends a cut answer: the client may send it again (OP12).
 CUT_CODE: Final[str] = "answer_interrupted"
@@ -250,7 +251,7 @@ class Turn(threading.Thread):
             kind = said.get("type", "") if isinstance(said, dict) else ""
             if kind.endswith(".delta"):
                 self.began.set()
-            elif kind == COMPLETED:
+            elif kind in COMPLETED:
                 self.completed = True
             elif kind in ERROR_EVENTS or (isinstance(said, dict) and said.get("error")):
                 self.error = self.told = self.code(data)

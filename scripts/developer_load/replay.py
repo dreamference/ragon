@@ -89,7 +89,7 @@ def answer(url, model, body):
             event = json.loads(data)
             kind = event["type"]
             now = time.monotonic()
-            if kind in {"error", "response.failed", "response.incomplete"} or terminal:
+            if kind in {"error", "response.failed"} or terminal:
                 raise ValueError("failed or duplicate stream terminal")
             item = event.get("item", {})
             content = kind in {
@@ -106,7 +106,7 @@ def answer(url, model, body):
             if content or atomic:
                 first = now if first is None else first
                 stamps.append((kind, now - start))
-            if kind == "response.completed":
+            if kind in {"response.completed", "response.incomplete"}:
                 response = event["response"]
                 if response["model"] != model or response.get("stop_reason") == "repetition":
                     raise ValueError("different model or repetition stop")

@@ -809,6 +809,14 @@ class Late(Told):
         return late
 
 
+@pytest.mark.parametrize("kind", ["response.completed", "response.incomplete"])
+def test_an_answer_that_reached_its_token_limit_ended(kind):
+    turn = suite.Turn.__new__(suite.Turn)
+    turn.completed, turn.error = False, ""
+    turn.event(json.dumps({"type": kind, "response": {"usage": USAGE}}).encode())
+    assert turn.completed and not turn.error
+
+
 @pytest.mark.parametrize("name", ["queue-when-all-seats-are-taken", "user-cap"])
 def test_late_headers_alone_do_not_show_that_a_request_waited(monkeypatch, name):
     monkeypatch.setattr(suite, "OPEN_ISSUES", {name: 1112})
