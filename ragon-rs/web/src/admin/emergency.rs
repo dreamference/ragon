@@ -353,6 +353,19 @@ mod tests {
     }
 
     #[test]
+    fn the_body_cap_holds_the_longest_admin_passphrase_escaped() {
+        let escaped: String = "\u{10000}"
+            .repeat(crate::policy::ADMIN_SECRET_MAX)
+            .encode_utf16()
+            .map(|unit| format!("\\u{unit:04x}"))
+            .collect();
+        let body = format!(r#"{{"code":"12345678","passphrase":"{escaped}"}}"#);
+        assert!(body.len() <= BODY_CAP, "{} > {BODY_CAP}", body.len());
+        let parsed = body_of(body.as_bytes(), "promote").expect("a maximal passphrase body parses");
+        assert_eq!(parsed["passphrase"].as_str().unwrap().chars().count(), crate::policy::ADMIN_SECRET_MAX);
+    }
+
+    #[test]
     fn only_its_own_paths_pass_the_guard() {
         for path in [
             "/emergency",
