@@ -1346,6 +1346,27 @@ mod tests {
         assert_eq!(skip_file_of("two", None, &codex), Path::new("/c/advisor/skip-two"));
         assert_eq!(skip_file_of("one", None, &|name| (name == "RAGON_ADVISOR_SKIP_FILE").then(|| "/s".to_string())), Path::new("/s"));
     }
+
+    /// #6204: the advisor's registration at the start of a session writes through a linked `config.toml`. The
+    /// target holds hooks of an earlier session, so this start has something to write on any machine.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6204"]
+    fn an_advisor_registration_keeps_a_linked_config() {
+        let dir = std::env::temp_dir().join(format!("ragon-advise-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (target, link) = (dir.join("mine.toml"), dir.join("config.toml"));
+        // This program's own hooks, under a status line no setup writes: the registration removes or rewrites them.
+        let exe = std::env::current_exe().expect("exe");
+        let before = with_advisor_hooks("model = \"m\"\n", &link, &exe, &entries(), true, false).expect("hooks");
+        std::fs::write(&target, &before).expect("target");
+        std::os::unix::fs::symlink(&target, &link).expect("link");
+        register(&dir, false);
+        assert_ne!(std::fs::read_to_string(&link).expect("read"), before, "nothing was written");
+        assert!(std::fs::symlink_metadata(&link).expect("link").file_type().is_symlink(), "the link was replaced");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

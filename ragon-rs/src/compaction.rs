@@ -1744,4 +1744,21 @@ mod tests {
         assert_eq!(quote_program("/opt/ragon/bin/ragon"), "/opt/ragon/bin/ragon");
         assert_eq!(quote_program("/home/o'b/ragon"), r"'/home/o'\''b/ragon'");
     }
+
+    /// #6204: registering a session hook writes through a linked `config.toml`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6204"]
+    fn a_session_hook_registration_keeps_a_linked_config() {
+        let dir = std::env::temp_dir().join(format!("ragon-hook-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (target, link) = (dir.join("mine.toml"), dir.join("config.toml"));
+        std::fs::write(&target, "model = \"m\"\n").expect("target");
+        std::os::unix::fs::symlink(&target, &link).expect("link");
+        register_ledger_hook(&link, true).expect("register");
+        assert!(std::fs::symlink_metadata(&link).expect("link").file_type().is_symlink(), "the link was replaced");
+        assert!(std::fs::read_to_string(&target).expect("target").contains("[[hooks."));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

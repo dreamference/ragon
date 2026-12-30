@@ -745,4 +745,23 @@ mod tests {
         assert!(said.as_ref().is_err_and(|error| error.contains("budget")), "{said:?}");
         assert!(Settings::load(&machine.codex_home).enabled.is_empty());
     }
+
+    /// #6204: the start's skill entries are written through a linked `config.toml`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6204"]
+    fn a_start_keeps_a_linked_config_toml() {
+        let fixture = Fixture::new("linked-config");
+        fixture.skill(".ragon/skills/deploy", "deploy", "disable-model-invocation: true\n");
+        let (target, link) = (fixture.home.join("mine.toml"), fixture.codex_home.join("config.toml"));
+        std::fs::write(&target, "model = \"m\"\n").unwrap();
+        std::fs::set_permissions(&target, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        start(&fixture.machine(), false, "stamp");
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link was replaced");
+        let written = std::fs::read_to_string(&target).unwrap();
+        assert!(written.contains("model = \"m\"") && written.contains("[[skills.config]]"), "{written}");
+        let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&target).unwrap().permissions());
+        assert_eq!(mode & 0o777, 0o600);
+    }
 }

@@ -5227,6 +5227,38 @@ args = ["apps", "serve", "gmail"]
         assert!(message.contains("cannot start scheduler"), "{message}");
         assert!(message.contains("network unreachable"), "{message}");
     }
+
+    /// #6204: a `config.toml` the user links from elsewhere stays a link, and its target gets the entries.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6204"]
+    fn configure_codex_home_preserves_config_symlink() {
+        let dir = std::env::temp_dir().join(format!("ragon-linked-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (home, target) = (dir.join("home"), dir.join("terminal.toml"));
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::write(&target, "model_reasoning_effort = \"low\"\n").expect("target");
+        std::os::unix::fs::symlink(&target, home.join("config.toml")).expect("link");
+        let model = ServedModel { id: "m".into(), max_model_len: 1024, owned_by: String::new() };
+        let configure = || {
+            let parts = prompt::Parts::default();
+            configure_codex_home(&home, DEFAULT_VLLM_HOST, &model, &[], &parts, &prompt::Prompt::default_prompt(), true)
+        };
+        configure().expect("configure");
+        let link = std::fs::symlink_metadata(home.join("config.toml")).expect("link");
+        assert!(link.file_type().is_symlink(), "the link was replaced by a file");
+        let written = std::fs::read_to_string(&target).expect("target");
+        assert!(written.contains("model_reasoning_effort = \"low\"") && written.contains("model_catalog_json"), "{written}");
+
+        // A link to nothing is an error that says so, and stays.
+        std::fs::remove_file(&target).expect("remove");
+        std::fs::remove_file(home.join("config.toml")).expect("unlink");
+        std::os::unix::fs::symlink(dir.join("gone/config.toml"), home.join("config.toml")).expect("link");
+        let error = configure().expect_err("a link to nothing");
+        assert!(format!("{error:#}").contains("config.toml"), "{error:#}");
+        assert!(std::fs::symlink_metadata(home.join("config.toml")).expect("link").file_type().is_symlink());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
