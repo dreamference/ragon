@@ -25,7 +25,7 @@ FIT_CMD_WINDOWS = "irm https://github.com/dreamference/ragon/releases/latest/dow
 FAMILY_LABELS = {
     "nvidia-gb10": "NVIDIA DGX Spark",
     "apple-m5": "Apple M5",
-    "apple-silicon": "Apple M2, M3 and M4 (untested)",
+    "apple-silicon": "Apple M2, M3 and M4",
     "amd-gfx1151": "AMD Ryzen AI Max+ 395",
 }
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -161,6 +161,20 @@ def _assert_heading_order(page_html: str, route: Path) -> None:
     for level in levels[1:]:
         assert level <= prev + 1, f"{route}: heading order jumped from h{prev} to h{level}"
         prev = level
+
+
+def test_mac_fit_families_name_supported_chips_and_keep_m1_as_a_client() -> None:
+    """Keep the M2, M3 and M4 node label and the M1 client boundary in sync with the fit table."""
+    module = _load_builder_module()
+    assert module.FIT_FAMILY_NAMES["apple-silicon"] == FAMILY_LABELS["apple-silicon"]
+
+    table = json.loads(FIT_TABLE.read_text(encoding="utf-8"))
+    families = {family["id"]: family for family in table["families"]}
+    assert families["apple-m1"]["engine"] is False
+    mac = families["apple-silicon"]
+    assert mac["engine"] is True and mac["min_memory_gb"] == 48
+    for chip in ("M2", "M3", "M4"):
+        assert re.search(mac["match"]["cpu_brand_re"], f"Apple {chip}")
 
 
 def test_fit_builder_and_section(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
