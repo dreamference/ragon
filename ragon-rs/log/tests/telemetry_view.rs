@@ -359,7 +359,6 @@ fn reading_goes_on_while_the_writer_rotates_and_evicts() {
 }
 
 #[test]
-#[ignore = "bug #5814"]
 fn overview_filters_trace_rows_by_selected_period() {
     let home = tempfile::tempdir().unwrap();
     let now = 1_800_000_300_000;
@@ -378,7 +377,6 @@ fn overview_filters_trace_rows_by_selected_period() {
 }
 
 #[test]
-#[ignore = "bug #5814"]
 fn detail_keeps_a_root_stored_after_the_span_cap() {
     let home = tempfile::tempdir().unwrap();
     let now = 1_800_000_300_000;
