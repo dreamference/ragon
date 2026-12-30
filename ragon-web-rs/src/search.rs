@@ -727,6 +727,18 @@ mod tests {
     }
 
     #[test]
+    fn a_network_sign_in_reason_is_not_told_to_leave_search_alone() {
+        let payload = searxng(
+            json!([]),
+            json!([]),
+            json!([["brave", "Proxy or network authentication required (HTTP 511)"]]),
+        );
+        let error = from_searxng("q", &payload, 5, Level::Off).unwrap_err();
+        assert!(error.error.contains("network sign-in required"));
+        assert_eq!(error.hint.as_deref(), Some(NETWORK_AUTH_HINT));
+    }
+
+    #[test]
     fn causes_are_told_apart() {
         assert_eq!(Cause::of("HTTP error 429"), Cause::RateLimited);
         assert_eq!(Cause::of("CAPTCHA"), Cause::Captcha);

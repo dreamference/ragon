@@ -1,30 +1,17 @@
 #!/usr/bin/env bash
-# est_minutes=8
-# needs=none
-# Drive the Linux Alerts action with a disk sample, and the native Alerts action with a volume reading.
-set -u -o pipefail
-platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
-head=${RAGON_RUN_HEAD:-unknown}
-work=""
-finish() {
-    [ -z "$work" ] || rm -rf "$work"
-    echo "RUN-RESULT issue=5813 result=$1 platform=$platform head=$head needs=none"
-    [ "$1" = PASS ] && exit 0
-    exit 1
-}
-cd "$(dirname "$0")/.." || finish FAIL
-head="$(git rev-parse HEAD 2>/dev/null || echo "$head")"
-if [[ "$platform" == linux-* ]]; then
-    "${RAGON_RUN_PYTHON:-.venv/bin/python}" -m pytest -q \
-        tests/test_admin_local_reads.py::test_disk_alert_keeps_detail_and_cleanup_on_threshold_crossing || finish FAIL
+# est_minutes=20 needs=none platform=linux,mac kit=none tools=cargo,python3
+# covers: the Linux Alerts row keeps disk-full, its detail and storage.clean; the native Alerts action lists the low-disk alert.
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 5813 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+export CARGO_TARGET_DIR="$fixture/target" CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4 RUSTC_WRAPPER=
+if [[ $RUN_PLATFORM == linux ]]; then
+    prepare_run_python || exit 1
+    (cd "$RUN_REPO" && run_pytest 1 tests/test_admin_local_reads.py::test_disk_alert_keeps_detail_and_cleanup_on_threshold_crossing) || exit 1
 fi
-work="$(mktemp -d)" || finish FAIL
-tar --exclude=target --exclude=ragon-rs/Cargo.toml -cf - ragon-rs | tar -xf - -C "$work" || finish FAIL
-test=admin::native_runner::tests::native_alerts_lists_the_active_disk_cleanup
-log="$(cargo test --manifest-path "$work/ragon-rs/web/Cargo.toml" --lib "$test" -- --exact 2>&1)" || {
-    printf '%s\n' "$log"
-    finish FAIL
-}
-printf '%s\n' "$log"
-[[ "$log" == *"test $test ... ok"* ]] || finish FAIL
-finish PASS
+copy_source ragon-rs || exit 1
+rm "$fixture/source/ragon-rs/Cargo.toml"
+name=admin::native_runner::tests::native_alerts_lists_the_active_disk_cleanup
+(cd "$fixture/source/ragon-rs/web" && cargo test --lib "$name" -- --exact) 2>&1 | tee "$RUN_EVIDENCE/${name##*::}.log"
+expect_cargo_pass "$RUN_EVIDENCE/${name##*::}.log" "$name" || exit 1
+finish_run

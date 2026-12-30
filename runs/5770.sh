@@ -17,4 +17,6 @@ check ragon-rs/search-service/Cargo.toml \
     core::gate::behaviour::proxy_authentication_does_not_suspend_provider_for_fifteen_minutes search-engine
 check ragon-web-rs/Cargo.toml \
     backend::tests::searxng_distinguishes_a_portal_from_a_json_redirect searxng
+check ragon-web-rs/Cargo.toml \
+    search::tests::a_network_sign_in_reason_is_not_told_to_leave_search_alone searxng-hint
 finish_run
