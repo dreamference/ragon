@@ -164,6 +164,14 @@ def test_the_windows_automations_step_refuses_an_unaccounted_ignored_test(tmp_pa
     }
     assert _run_windows_automations(tmp_path / "skipped-undo", skipped_undo)[0] != 0
 
+    line = "test extra_case ... ignored"
+    for number, (said, green) in enumerate(
+        ((f"{line}, bug #5390", True), (f"{line}, bug", False), (f"{line}, slow bug #5390", False))
+    ):
+        marked = {**clean, "automations-sched": f"{clean['automations-sched']}{said}\n"}
+        code = _run_windows_automations(tmp_path / f"bug-mark-{number}", marked)[0]
+        assert (code == 0) is green, said
+
     bare_ignore = {
         **clean,
         "automations-sched": clean["automations-sched"] + "test extra_case ... ignored\n",
@@ -185,10 +193,11 @@ def test_the_windows_automations_step_refuses_an_unaccounted_ignored_test(tmp_pa
 def test_windows_automations_sources_and_checks_cover_every_ignored_test() -> None:
     found: set[tuple[str, str]] = set()
     attr_re = re.compile(r"#\[[^\]]*\bignore\b[^\]]*\]")
+    bug_mark = r'#\[ignore = "bug #\d+"\]'  # scripts/known_bugs_rust.py expects these to fail
     fn_re = re.compile(r"\bfn\s+([A-Za-z0-9_]+)\s*\(")
     for crate in AUTOMATIONS_CRATES:
         for source in sorted((ROOT / "ragon-rs" / crate).rglob("*.rs")):
-            text = source.read_text(encoding="utf-8")
+            text = re.sub(bug_mark, "", source.read_text(encoding="utf-8"))
             for match in attr_re.finditer(text):
                 fn_match = fn_re.search(text, match.end())
                 assert fn_match is not None, f"unattached ignore attribute in {source}"

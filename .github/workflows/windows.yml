@@ -161,7 +161,8 @@ jobs:
       # The limits a scheduled run is held to here, and the scheduler that starts it (#1350, #295).
       # Every `#[ignore]` in these three crates runs from its parent test (`lock_holder_process`) or
       # in `checks` (`scheduled_cron_edits_its_worktree_through_the_real_app_server`,
-      # `windows_service_registration_records_one_run`), so any other ignored line fails the step.
+      # `windows_service_registration_records_one_run`), or is an open bug's expected failure
+      # (`bug #N`, run by scripts/known_bugs_rust.py), so any other ignored line fails the step.
       - name: Test scheduled automations
         shell: bash
         run: |
@@ -177,6 +178,7 @@ jobs:
           # The logs are named, not globbed: a log that cannot be read fails the step.
           ignored="$(cat "$log.automations" "$log.automations-runner" "$log.automations-sched" |
             { grep -v -E '^test (lock_holder_process|scheduled_cron_edits_its_worktree_through_the_real_app_server|windows_service_registration_records_one_run) \.\.\. ignored($|, )' || true; } |
+            { grep -v -E '^test .* \.\.\. ignored, bug #[0-9]+$' || true; } |
             { grep '^test .* \.\.\. ignored' || true; })"
           if [ -n "$ignored" ]; then
             printf 'unexpected ignored automations tests:\n%s\n' "$ignored" >&2
