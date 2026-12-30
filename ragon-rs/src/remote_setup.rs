@@ -402,8 +402,10 @@ fn deploy_box(
     install_box(dirs, run, facts, &files, ssh_runner)
 }
 
-/// The files on the box and its host key pinned here.
+/// The files on the box and its host key pinned here. The box is noted before anything changes on
+/// it, so `remove` finds it when this fails half way.
 fn install_box(dirs: &RemoteDirs, run: &Inputs, facts: &[(String, String)], files: &BoxFiles, ssh_runner: &mut dyn Ssh) -> Result<(), String> {
+    setup_run::note_box(dirs, run)?;
     box_deploy::deploy(&ssh_program(), run.destination(), files, ssh_runner)?;
     tunnel_key::write_known_host(dirs, &run.dns_name, setup_run::box_fact(facts, "host_key")).map(|_| ())
 }

@@ -14,7 +14,7 @@ use ragon_remote_node::box_deploy::{self, Ssh, SystemSsh};
 use ragon_remote_node::paths::{RemoteDirs, SERVER_SIDECAR, STATE_SIDECAR};
 use ragon_remote_node::record_fault;
 use ragon_remote_node::status::TUNNEL_SIDECAR;
-use ragon_remote_node::{ca, public_cert_task, switch};
+use ragon_remote_node::{ca, public_cert_task, setup_run, switch};
 use ragon_supervisor::json::Value;
 use sha1::Digest as _;
 
@@ -274,6 +274,13 @@ struct Undo {
     enrolled: bool,
 }
 
+impl Undo {
+    /// Where ssh reaches the box; None when no box is named.
+    fn destination(&self) -> Option<String> {
+        self.dns_name.as_ref().map(|dns| self.ssh_to.as_ref().unwrap_or(dns).clone())
+    }
+}
+
 fn undo(record: Option<&Value>) -> Undo {
     let text = |key: &str| {
         record
@@ -366,8 +373,18 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
         return Err((1, String::new()));
     }
     let mut failed = false;
-    if let Some(dns) = &undo.dns_name {
-        let to = undo.ssh_to.as_deref().unwrap_or(dns);
+    let mut left = Vec::new();
+    let mut boxes: Vec<String> = undo.destination().into_iter().collect();
+    // A setup that failed on its box noted it; `remote.json` may name none, or another one.
+    let note = setup_run::unfinished_box(dirs);
+    match record_fault::text(&note).map(|text| text.map(|text| ragon_supervisor::json::parse(&text).ok().and_then(|v| self::undo(Some(&v)).destination()))) {
+        Ok(None) => (),
+        Ok(Some(Some(to))) if boxes.contains(&to) => (),
+        Ok(Some(Some(to))) => boxes.push(to),
+        Ok(Some(None)) => left.push(format!("the box of an unfinished setup ({} cannot be used)", note.display())),
+        Err(why) => left.push(format!("the box of an unfinished setup ({why})")),
+    }
+    for to in &boxes {
         match box_deploy::remove(&program, to, ssh) {
             Ok(()) => println!("📦 The box's relay and haproxy are removed."),
             Err(why) => {
@@ -376,7 +393,12 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
             }
         }
     }
-    let mut left = Vec::new();
+    if !failed && left.is_empty() {
+        let _ = std::fs::remove_file(&note);
+    }
+    if boxes.is_empty() && left.is_empty() && found.unusable.is_none() {
+        println!("⚠️  No box is on record here, so nothing was removed on one.");
+    }
     if let Some(why) = &found.unusable {
         left.push(format!("the box's relay and haproxy, the overlay peer ({why})"));
     }
@@ -439,6 +461,8 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
     }
     if args.purge {
         println!("✅ Remote access removed, CA and enrolments included.");
+    } else if boxes.is_empty() {
+        println!("✅ The tunnel is removed. The control plane, the CA and the enrolments are kept.");
     } else {
         println!(
             "✅ The box and the tunnel are removed. The control plane, the CA and the enrolments are kept: `ragon node remote setup <name>` on a new box under the same name brings everyone back."

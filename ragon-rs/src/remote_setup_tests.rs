@@ -575,7 +575,6 @@ fn failed_first_deploy(dirs: &RemoteDirs, ssh_to: &str) {
 
 /// Tracker #6173: the box was changed, but nothing on this machine said which box it was.
 #[test]
-#[ignore = "bug #6173"]
 fn a_first_deploy_that_fails_on_the_box_is_cleaned_there_by_remove() {
     use super::super::remove::tests::{placed, removed_with};
     for purge in [false, true] {
@@ -589,4 +588,35 @@ fn a_first_deploy_that_fails_on_the_box_is_cleaned_there_by_remove() {
         assert_eq!(outcome, Ok(()), "purge {purge}");
         assert!(asked.len() == 1 && asked[0].contains(" the-box "), "purge {purge}: {asked:?}");
     }
+}
+
+/// The note is of one box only until `remote.json` names it, and stays while the box is not clean.
+#[test]
+fn the_note_of_an_unfinished_box_goes_with_the_record_or_the_removal() {
+    use super::super::remove::tests::{placed, removed_with};
+    let root = tempfile::tempdir().unwrap();
+    let dirs = RemoteDirs::unix(root.path());
+    let remove = || {
+        let args = super::super::remove::RemoveArgs { purge: false, yes: true };
+        removed_with(&dirs, &[dirs.state.join("hooks.json")], root.path().join("supervisor").join("node"), &args)
+    };
+    let sound = r#"{"dns_name": "old.example.org", "ssh": "old-box"}"#;
+    placed(&dirs, Some(sound), None);
+    failed_first_deploy(&dirs, "new-box");
+    let (outcome, asked, _) = remove();
+    assert_eq!(outcome, Ok(()));
+    assert!(asked.len() == 2 && asked[0].contains(" old-box ") && asked[1].contains(" new-box "), "{asked:?}");
+    assert!(!setup_run::unfinished_box(&dirs).exists());
+
+    failed_first_deploy(&dirs, "old-box");
+    assert_eq!(remove().1.len(), 1, "the box on record is cleaned once");
+
+    failed_first_deploy(&dirs, "new-box");
+    setup_run::write_record(&dirs, &json::parse(sound).unwrap()).unwrap();
+    assert!(!setup_run::unfinished_box(&dirs).exists());
+
+    std::fs::write(setup_run::unfinished_box(&dirs), "{").unwrap();
+    let (code, why) = remove().0.unwrap_err();
+    assert!(code == 1 && why.contains("box-unfinished.json"), "{why}");
+    assert!(setup_run::unfinished_box(&dirs).exists());
 }

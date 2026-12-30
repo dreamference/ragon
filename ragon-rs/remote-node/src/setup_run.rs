@@ -282,9 +282,28 @@ pub fn record(existing: Option<&Value>, inputs: &Inputs, peer: &PeerOutcome, set
     out
 }
 
-/// Writes `remote.json` whole (temporary file, then rename), private like the rest of the state.
+/// Writes `remote.json` whole (temporary file, then rename), private like the rest of the state. It
+/// names the box from now on, so the note of an unfinished one goes.
 pub fn write_record(dirs: &RemoteDirs, record: &Value) -> Result<(), String> {
-    crate::setup::write_private(&dirs.state, &dirs.record(), &record.to_json_pretty()).map_err(|e| e.0)
+    crate::setup::write_private(&dirs.state, &dirs.record(), &record.to_json_pretty()).map_err(|e| e.0)?;
+    let _ = std::fs::remove_file(unfinished_box(dirs));
+    Ok(())
+}
+
+/// The note of a box that setup began to change and that `remote.json` does not name yet. A file of
+/// its own: everything that reads `remote.json` takes the box there for one that is set up.
+pub fn unfinished_box(dirs: &RemoteDirs) -> PathBuf {
+    dirs.state.join("box-unfinished.json")
+}
+
+/// Writes [`unfinished_box`]: the box's name and how ssh reaches it, as in `remote.json`.
+pub fn note_box(dirs: &RemoteDirs, inputs: &Inputs) -> Result<(), String> {
+    let mut note = Value::Object(Vec::new());
+    note.set("dns_name", Value::str(&inputs.dns_name));
+    if let Some(ssh) = &inputs.ssh_to {
+        note.set("ssh", Value::str(ssh));
+    }
+    crate::setup::write_private(&dirs.state, &unfinished_box(dirs), &note.to_json_pretty()).map_err(|e| e.0)
 }
 
 /// Puts the node CA's control-plane certificate and key where the control plane serves them,
