@@ -4422,6 +4422,29 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(fs.readFileSync(ignored, "utf8")).toBe("terminal fixture");
   });
 
+  it.fails("does not offer Restore when reopening a worktree under a linked folder (bug #5005)", async () => {
+    const linkedRoot = path.join(dir, "linked-checkouts");
+    fs.symlinkSync(checkouts, linkedRoot, "junction");
+    await open(3, undefined, false, linkedRoot);
+
+    const checkout = await chat("Worktree", "worktree through a linked folder", repo);
+    const id = started[0].id;
+    const realCheckout = fs.realpathSync.native(checkout);
+    expect(checkout).not.toBe(realCheckout);
+    expect(checkedOut()).toContain(realCheckout);
+
+    const row = (threadId: string) => host.querySelector(`.thread-row[data-thread-id="${threadId}"]`);
+    await click(row("thread-0")?.querySelector("button.thread"), "the original chat");
+    await until(() => row("thread-0")?.classList.contains("selected"), "the original chat is selected");
+    const listCalls = sent.filter((message) => message.type === "worktree/list").length;
+    await click(row(id)?.querySelector("button.thread"), "the worktree chat");
+    await until(() => row(id)?.classList.contains("selected"), "the worktree chat is selected again");
+    await until(() => sent.filter((message) => message.type === "worktree/list").length > listCalls, "the reopened chat checks its checkout");
+    await act(async () => { await settled(); });
+
+    expect(host.textContent).not.toContain("This thread's worktree was removed");
+  });
+
   it("with the keep count at two, the third worktree chat removes the oldest checkout and keeps the two newest (#3243)", async () => {
     await open(2);
     const one = await chat("Worktree", "one", repo);
