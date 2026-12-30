@@ -20,7 +20,7 @@ vi.mock("./bridge", async (original) => ({
   git: { available: () => true },
   preview: { available: () => true, clear: vi.fn() },
   recall: { available: () => true },
-  memoryFiles: { available: () => true, list: vi.fn(async () => [{ name: "memory_summary.md", about: "the summary", text: "- Prefers tabs.", cut: false }]), save: vi.fn() },
+  memoryFiles: { available: () => true, list: vi.fn(async () => [{ name: "memory_summary.md", about: "the summary", text: "- Prefers tabs.", cut: false, version: "v1" }]), save: vi.fn() },
   worktrees: { list: vi.fn(async () => []) },
   writePersonal: vi.fn(async () => {}),
   openConfig: vi.fn(async () => {}),
@@ -499,7 +499,7 @@ describe("every Settings group is the one card", () => {
 
   const before = vi.mocked(bridge.memoryFiles.list).getMockImplementation()!;
   afterEach(() => { vi.mocked(bridge.memoryFiles.list).mockReset().mockImplementation(before); vi.mocked(bridge.memoryFiles.save).mockReset(); });
-  const remembered = (text: string) => ({ name: "MEMORY.md", about: "the index", text, modified: 1, cut: false });
+  const remembered = (text: string) => ({ name: "MEMORY.md", about: "the index", text, modified: 1, cut: false, version: `v:${text}` });
   const memoryBox = () => main().querySelector<HTMLTextAreaElement>('textarea[aria-label="MEMORY.md"]');
   const memoryButton = (name: string) => [...main().querySelectorAll<HTMLButtonElement>(".memory-file button")].find((button) => button.textContent === name)!;
 
@@ -509,7 +509,7 @@ describe("every Settings group is the one card", () => {
     const props = await show("personalization");
     await leave(memoryBox()!, "typed");
     await act(async () => memoryButton("Save").click());
-    expect(bridge.memoryFiles.save).toHaveBeenLastCalledWith("MEMORY.md", "typed", "shown");
+    expect(bridge.memoryFiles.save).toHaveBeenLastCalledWith("MEMORY.md", "typed", "v:shown");
     expect(memoryBox()!.value).toBe("typed");
     const [told] = vi.mocked(props.notice).mock.lastCall as [Error];
     expect(told.message).toMatch(/not saved.*still in the box.*Undo shows the new text/);

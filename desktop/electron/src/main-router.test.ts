@@ -1191,7 +1191,7 @@ const cases = {
     fs.mkdirSync(folder);
     const memory = path.join(folder, "MEMORY.md");
     fs.writeFileSync(memory, "before");
-    return [{ name: "MEMORY.md", text: "after", expectedText: "before" }, value(null, () => expect(fs.readFileSync(memory, "utf8")).toBe("after"))];
+    return [{ name: "MEMORY.md", text: "after", version: createHash("sha256").update("before").digest("hex") }, value(null, () => expect(fs.readFileSync(memory, "utf8")).toBe("after"))];
   },
   "mcpb/pick": ({ home }) => {
     chooseBundle(home);
@@ -1439,10 +1439,10 @@ it("#6356 refuses a memory edit if the listed text has changed", async () => {
   const file = path.join(folder, "MEMORY.md");
   fs.mkdirSync(folder);
   fs.writeFileSync(file, "before");
-  const files = await handle({ type: "memories/files" }, own) as { name: string; text: string }[];
+  const files = await handle({ type: "memories/files" }, own) as { name: string; text: string; version: string }[];
   expect(files).toEqual([expect.objectContaining({ name: "MEMORY.md", text: "before" })]);
   fs.writeFileSync(file, "newest");
-  const edit = { type: "memories/save", name: files[0].name, text: "draft", expectedText: files[0].text } as const;
+  const edit = { type: "memories/save", name: files[0].name, text: "draft", version: files[0].version } as const;
   await expect(handle(edit, own)).resolves.toBe("changed");
   expect(fs.readFileSync(file, "utf8")).toBe("newest");
   expect(fs.readdirSync(folder)).toEqual(["MEMORY.md"]);
@@ -1455,9 +1455,9 @@ it("#6356 saves over a memory file at the size cap with a byte that is not UTF-8
   fs.mkdirSync(folder);
   // The shown text is longer in bytes than the file: the one byte reads back as three.
   fs.writeFileSync(file, Buffer.concat([Buffer.alloc(256 * 1024 - 1, "x"), Buffer.from([0xff])]));
-  const [shown] = await handle({ type: "memories/files" }, own) as { text: string; cut: boolean }[];
+  const [shown] = await handle({ type: "memories/files" }, own) as { version: string; cut: boolean }[];
   expect(shown.cut).toBe(false);
-  await expect(handle({ type: "memories/save", name: "MEMORY.md", text: "short", expectedText: shown.text }, own)).resolves.toBeNull();
+  await expect(handle({ type: "memories/save", name: "MEMORY.md", text: "short", version: shown.version }, own)).resolves.toBeNull();
   expect(fs.readFileSync(file, "utf8")).toBe("short");
 });
 

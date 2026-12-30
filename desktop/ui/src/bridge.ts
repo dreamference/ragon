@@ -1037,6 +1037,8 @@ export interface MemoryFile {
   text: string;
   modified: number;
   cut: boolean;
+  /** Names the bytes that were read; a save sends it back. */
+  version: string;
 }
 /**
  * The window's own account (account.ts, AccountGate.tsx): its state from `ragon login status
@@ -1072,7 +1074,7 @@ export const account = {
 export const memoryFiles = {
   available: () => host() === "electron",
   list: () => send<MemoryFile[]>({ type: "memories/files" }),
-  save: (name: string, text: string, expectedText: string) => send<null | "changed">({ type: "memories/save", name, text, expectedText }),
+  save: (name: string, text: string, version: string) => send<null | "changed">({ type: "memories/save", name, text, version }),
 };
 
 /** A setting an MCP bundle asks for (desktop/electron/src/mcpb.ts `BundleSetting`). */

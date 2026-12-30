@@ -1316,6 +1316,8 @@ function MemoryFiles({ notice }: { notice: (error: unknown) => void }) {
   const { text: t } = useDesktopText();
   const [files, setFiles] = useState<bridge.MemoryFile[] | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  // A file being saved takes no typing: its box is emptied of the draft when the answer comes.
+  const [saving, setSaving] = useState<Record<string, boolean>>({});
   const load = useCallback(() => bridge.memoryFiles.list().then((list) => { setFiles(list); setDrafts({}); }).catch((error) => { setFiles([]); notice(error); }), [notice]);
   useEffect(() => { void load(); }, [load]);
   if (files === null) return null;
@@ -1328,20 +1330,22 @@ function MemoryFiles({ notice }: { notice: (error: unknown) => void }) {
           <div key={file.name} className="setting-row stacked memory-file">
             <label className="field">
               <span><code>{file.name}</code>: {MEMORY_ABOUT[file.about] ? t(MEMORY_ABOUT[file.about]) : file.about}</span>
-              <textarea rows={8} aria-label={file.name} value={text} readOnly={file.cut} spellCheck={false} onChange={(event) => { const value = event.target.value; setDrafts((now) => ({ ...now, [file.name]: value })); }} />
+              <textarea rows={8} aria-label={file.name} value={text} readOnly={file.cut || saving[file.name]} spellCheck={false} onChange={(event) => { const value = event.target.value; setDrafts((now) => ({ ...now, [file.name]: value })); }} />
             </label>
             {file.cut ? <p className="dialog-note">{t("memoryTooLong")}</p> : (
               <div className="buttons">
-                <button disabled={!changed} onClick={() => void bridge.memoryFiles.save(file.name, text, file.text).then(async (result) => {
+                <button disabled={!changed || saving[file.name]} onClick={() => { setSaving((now) => ({ ...now, [file.name]: true })); void bridge.memoryFiles.save(file.name, text, file.version).then(async (result) => {
                   const refused = result === "changed";
-                  if (refused) notice(new Error("The memory file changed. Your edit was not saved; it is still in the box. Undo shows the new text, Save replaces it."));
                   const current = (await bridge.memoryFiles.list()).find((item) => item.name === file.name);
+                  if (refused) notice(new Error(!current ? "The memory file is not there any more. Your edit was not saved; it is still in the box: copy it if you want to keep it."
+                    : current.cut ? "The memory file is now too large to edit here. Your edit was not saved; it is still in the box: copy it if you want to keep it."
+                      : "The memory file changed. Your edit was not saved; it is still in the box. Undo shows the new text, Save replaces it."));
                   // Other drafts keep the versions they were edited from.
                   setFiles((now) => now?.flatMap((item) => item.name === file.name ? (current ? [current] : refused ? [item] : []) : [item]) ?? null);
                   // A refused edit stays in the box.
                   if (!refused) setDrafts(({ [file.name]: _saved, ...rest }) => rest);
-                }).catch(notice)}>{t("save")}</button>
-                <button disabled={!changed} onClick={() => setDrafts(({ [file.name]: _gone, ...rest }) => rest)}>{t("undo")}</button>
+                }).catch(notice).finally(() => setSaving((now) => ({ ...now, [file.name]: false }))); }}>{t("save")}</button>
+                <button disabled={!changed || saving[file.name]} onClick={() => setDrafts(({ [file.name]: _gone, ...rest }) => rest)}>{t("undo")}</button>
               </div>
             )}
           </div>

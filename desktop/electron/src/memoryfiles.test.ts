@@ -1,4 +1,5 @@
 // Memories one by one (DESKTOP §16 B17): the consolidated files shown and saved, nothing else.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -61,10 +62,10 @@ describe("the memory files", () => {
       const [shown] = await listMemoryFiles(home);
       expect(shown.text).toBe("a\ufffdb");
       fs.appendFileSync(file, "c");
-      expect(await writeMemoryFile(home, "MEMORY.md", "edited", shown.text)).toBe("changed");
+      expect(await writeMemoryFile(home, "MEMORY.md", "edited", shown.version)).toBe("changed");
       expect(fs.readFileSync(file)).toEqual(Buffer.from([0x61, 0xff, 0x62, 0x63]));
       const [again] = await listMemoryFiles(home);
-      expect(await writeMemoryFile(home, "MEMORY.md", "edited", again.text)).toBeNull();
+      expect(await writeMemoryFile(home, "MEMORY.md", "edited", again.version)).toBeNull();
       expect(fs.readFileSync(file, "utf8")).toBe("edited");
       expect(fs.readdirSync(root)).toEqual(["MEMORY.md"]);
     } finally {
@@ -80,15 +81,12 @@ describe("the memory files", () => {
       fs.mkdirSync(root);
       const shown = "x".repeat(MEMORY_FILE_CAP);
       fs.writeFileSync(file, `${shown}y`);
-      expect(await writeMemoryFile(home, "MEMORY.md", "edited", shown)).toBe("changed");
+      expect(await writeMemoryFile(home, "MEMORY.md", "edited", createHash("sha256").update(shown).digest("hex"))).toBe("changed");
       expect(fs.statSync(file).size).toBe(MEMORY_FILE_CAP + 1);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
-
-  /** What a save sends to say which file it was edited from. */
-  const seen = (file: { text: string; version?: string }) => file.version ?? file.text;
 
   it("#6356 sees a change between bytes that read back as the same text", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-memory-same-"));
@@ -99,7 +97,7 @@ describe("the memory files", () => {
       fs.writeFileSync(file, Buffer.from([0x61, 0xff, 0x62]));
       const [shown] = await listMemoryFiles(home);
       fs.writeFileSync(file, Buffer.from([0x61, 0xfe, 0x62]));
-      expect(await writeMemoryFile(home, "MEMORY.md", "edited", seen(shown))).toBe("changed");
+      expect(await writeMemoryFile(home, "MEMORY.md", "edited", shown.version)).toBe("changed");
       expect(fs.readFileSync(file)).toEqual(Buffer.from([0x61, 0xfe, 0x62]));
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
@@ -121,7 +119,7 @@ describe("the memory files", () => {
         return stat;
       }) as typeof real);
       try {
-        await expect(writeMemoryFile(home, "MEMORY.md", "edited", seen(shown))).resolves.toBe("changed");
+        await expect(writeMemoryFile(home, "MEMORY.md", "edited", shown.version)).resolves.toBe("changed");
       } finally {
         spy.mockRestore();
       }

@@ -4,7 +4,7 @@
 // › Memories shows them and saves the user's edits; nothing else in that folder (the raw memories,
 // the rollout summaries, the pipeline's git baseline) is read or written here. No Electron here.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -21,8 +21,11 @@ export const MEMORY_FILE_CAP = 256 * 1024;
 
 const known = (name: unknown): name is MemoryFileName => MEMORY_FILES.some((file) => file.name === name);
 
-/** The memory files that exist, with their text (cut at the cap) and when they changed. */
-export async function listMemoryFiles(codexHome: string): Promise<{ name: MemoryFileName; about: string; text: string; modified: number; cut: boolean }[]> {
+/** Names the exact bytes of a file: two that read back as the same text are still two versions. */
+const versionOf = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+/** The memory files that exist, with their text (cut at the cap), its version and when they changed. */
+export async function listMemoryFiles(codexHome: string): Promise<{ name: MemoryFileName; about: string; text: string; modified: number; cut: boolean; version: string }[]> {
   const root = path.join(codexHome, "memories");
   const found = [];
   for (const file of MEMORY_FILES) {
@@ -34,7 +37,7 @@ export async function listMemoryFiles(codexHome: string): Promise<{ name: Memory
       try {
         const buffer = Buffer.alloc(Math.min(stat.size, MEMORY_FILE_CAP));
         await handle.read(buffer, 0, buffer.length, 0);
-        found.push({ name: file.name, about: file.about, text: buffer.toString("utf8"), modified: stat.mtimeMs, cut: stat.size > MEMORY_FILE_CAP });
+        found.push({ name: file.name, about: file.about, text: buffer.toString("utf8"), modified: stat.mtimeMs, cut: stat.size > MEMORY_FILE_CAP, version: versionOf(buffer) });
       } finally {
         await handle.close();
       }
@@ -46,7 +49,7 @@ export async function listMemoryFiles(codexHome: string): Promise<{ name: Memory
 }
 
 /** Saves the user's edit of one memory file, replacing it whole (written beside it, then renamed). */
-export async function writeMemoryFile(codexHome: string, name: unknown, text: unknown, expectedText?: string): Promise<null | "changed"> {
+export async function writeMemoryFile(codexHome: string, name: unknown, text: unknown, version?: string): Promise<null | "changed"> {
   if (!known(name)) throw new Error("not a memory file");
   if (typeof text !== "string" || Buffer.byteLength(text) > MEMORY_FILE_CAP) throw new Error(`a memory file holds at most ${MEMORY_FILE_CAP >> 10} KB`);
   const root = path.join(codexHome, "memories");
@@ -62,21 +65,21 @@ export async function writeMemoryFile(codexHome: string, name: unknown, text: un
     } finally {
       await handle.close();
     }
-    if (expectedText === undefined) {
+    if (version === undefined) {
       await fs.promises.rename(temp, full);
     } else {
-      // Keep the comparison and publish together in this process, after the temporary file is ready.
+      // Keep the comparison and publish together in this process, after the temporary file is ready. Nothing holds
+      // another process off: the memory pipeline takes no lock on its files.
       const current = fs.lstatSync(full, { throwIfNoEntry: false });
       if (!current?.isFile() || current.size > MEMORY_FILE_CAP) return "changed";
-      const file = fs.openSync(full, "r");
+      let bytes: Buffer;
       try {
-        // Compared as listMemoryFiles shows it: bytes that are not UTF-8 read back as U+FFFD in both.
-        const bytes = Buffer.alloc(current.size + 1);
-        const count = fs.readSync(file, bytes);
-        if (bytes.toString("utf8", 0, count) !== expectedText) return "changed";
-      } finally {
-        fs.closeSync(file);
+        bytes = fs.readFileSync(full);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return "changed";
+        throw error;
       }
+      if (versionOf(bytes) !== version) return "changed";
       fs.renameSync(temp, full);
     }
     published = true;

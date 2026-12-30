@@ -204,7 +204,7 @@ export type FromView =
   | { type: "config/open" }
   /** The memory files, and an edit of one (memoryfiles.ts, DESKTOP §16 B17). */
   | { type: "memories/files" }
-  | { type: "memories/save"; name: string; text: string; expectedText: string }
+  | { type: "memories/save"; name: string; text: string; version: string }
   /** MCP bundles from a file (mcpb.ts, DESKTOP §16 B45): a file dialog and the manifest read; the bundle unpacked by the token pick gave; one removed; those installed. */
   | { type: "mcpb/pick" }
   | { type: "mcpb/install"; token: string; values: Record<string, unknown>; replace: boolean }
