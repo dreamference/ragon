@@ -110,6 +110,11 @@ pub struct Process {
 
 impl Process {
     pub fn spawn(cmd: &mut Command, root: &Path, label: &str) -> Self {
+        let stdout = File::create(root.join(format!("{label}.stdout"))).unwrap();
+        Self::spawn_with_stdout(cmd, root, label, stdout.into())
+    }
+
+    pub fn spawn_with_stdout(cmd: &mut Command, root: &Path, label: &str, output: Stdio) -> Self {
         // Reap adopted test grandchildren ourselves if their real owner is killed.
         assert_eq!(
             unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) },
@@ -120,7 +125,7 @@ impl Process {
         let stdout = root.join(format!("{label}.stdout"));
         let stderr = root.join(format!("{label}.stderr"));
         cmd.stdin(Stdio::piped())
-            .stdout(File::create(&stdout).unwrap())
+            .stdout(output)
             .stderr(File::create(&stderr).unwrap());
         // Fault cases deliberately deliver SIGABRT. No test should write a core file.
         unsafe {

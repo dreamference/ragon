@@ -11,6 +11,18 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+static void hold_at(const char *gate)
+{
+    int previous_errno = errno;
+    int fd = open(gate, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        char release;
+        (void) read(fd, &release, 1);
+        close(fd);
+    }
+    errno = previous_errno;
+}
+
 static void hold(const char *operation, const char *path)
 {
     const char *selected = getenv("TELEMETRY_TEST_OPERATION");
@@ -28,14 +40,17 @@ static void hold(const char *operation, const char *path)
     if (!match)
         return;
 
-    int previous_errno = errno;
-    int fd = open(gate, O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) {
-        char release;
-        (void) read(fd, &release, 1);
-        close(fd);
-    }
-    errno = previous_errno;
+    hold_at(gate);
+}
+
+ssize_t send(int fd, const void *buf, size_t count, int flags)
+{
+    ssize_t (*real)(int, const void *, size_t, int) = dlsym(RTLD_NEXT, "send");
+    const char *gate = getenv("TELEMETRY_TEST_WATCHDOG_GATE");
+    if (gate && count == sizeof("WATCHDOG=1") - 1 &&
+            memcmp(buf, "WATCHDOG=1", count) == 0)
+        hold_at(gate);
+    return real(fd, buf, count, flags);
 }
 
 static void hold_write(int fd)

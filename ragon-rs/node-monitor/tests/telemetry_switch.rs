@@ -7,7 +7,7 @@ use process::*;
 use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -691,6 +691,260 @@ fn unresponsive_child_is_killed_after_grace_and_reaped_before_new_child() {
     );
     assert_eq!(monitor.ready(), new);
     monitor.off();
+}
+
+#[test]
+fn the_stop_deadline_survives_a_held_monitor_loop() {
+    let mut monitor = Monitor::new(true, |root, dir, cmd| {
+        gate(root, "write", dir, cmd);
+        cmd.env("TELEMETRY_TEST_WATCHDOG_GATE", root.join("hold-watchdog"));
+    });
+    let pid = monitor.ready();
+    let child = Pid::open(pid).unwrap();
+    // An actual store stays alive in an interruptible disk write after its leash is closed.
+    let mut peer = connect(&monitor.dir, "engine").unwrap();
+    send(&mut peer, 1..25).unwrap();
+    let _disk = Fifo(monitor.root.path().join("hold")).entered("store to block in a segment write");
+
+    // A second read end observes the last writer closing without reading anything from the store.
+    let leash = File::open(format!("/proc/{pid}/fd/0")).unwrap();
+    let mut was_open = Instant::now();
+    monitor.set(false);
+    let closed = until(WAIT, "owner to close the store leash", || {
+        let checked = Instant::now();
+        let mut fd = libc::pollfd {
+            fd: leash.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        assert!(unsafe { libc::poll(&mut fd, 1, 0) } >= 0);
+        if fd.revents & libc::POLLHUP != 0 {
+            return Some(Instant::now());
+        }
+        was_open = checked;
+        None
+    });
+
+    // Hold the real watchdog send on the main loop, leaving all other threads runnable.
+    let watchdog = Fifo::new(monitor.root.path().join("hold-watchdog"));
+    let latest = closed + Duration::from_millis(2500);
+    let hold = until(
+        latest.saturating_duration_since(Instant::now()),
+        "monitor to enter its held watchdog send",
+        || {
+            assert!(
+                !child.exited(),
+                "store exited before the held watchdog send"
+            );
+            watchdog.writer()
+        },
+    );
+    let exited = until(
+        latest.saturating_duration_since(Instant::now()),
+        "store to exit within 2.5 s of leash close while the monitor loop is held",
+        || child.exited().then(Instant::now),
+    );
+    assert!(exited <= latest, "store missed the 2.5 s deadline");
+    assert!(
+        exited.duration_since(was_open) >= Duration::from_secs(2),
+        "store was killed before the 2 s graceful-stop window"
+    );
+    assert!(!monitor.owner.pid.exited());
+    fs::remove_file(watchdog.0).unwrap();
+    drop(hold);
+    monitor.fresh_beat();
+}
+
+#[test]
+fn a_held_switch_read_leaves_the_watchdog_running() {
+    let monitor = Monitor::new(false, |_, _, _| {});
+    monitor.fresh_beat();
+    let path = monitor.root.path().join("config.toml");
+    fs::remove_file(&path).unwrap();
+    let switch_read = Fifo::new(path);
+    let hold = switch_read.entered("owner to open the telemetry switch FIFO");
+    // Open succeeded on both ends. With a writer still connected and no bytes or EOF, read stays held.
+    monitor.fresh_beat();
+    monitor.beats(2);
+    monitor.set(false);
+    drop(hold);
+}
+
+#[test]
+fn a_store_with_full_stdout_waits_for_ready_before_doing_disk_work() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let mut cmd = Command::new(MONITOR);
+    let dir = configure(&mut cmd, root.path());
+    cmd.arg("telemetry-store").arg("--dir").arg(&dir);
+    let old = expired(&dir);
+
+    let (mut output, mut child_stdout) = io::pipe().unwrap();
+    let size = unsafe { libc::fcntl(child_stdout.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    assert!(size > 0);
+    let filler = vec![b'.'; size as usize];
+    child_stdout.write_all(&filler).unwrap();
+    assert_eq!(
+        unsafe { libc::fcntl(output.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
+        0
+    );
+    let mut child = Process::spawn_with_stdout(&mut cmd, root.path(), "store", child_stdout.into());
+    // Command retains its copy of the write end until dropped.
+    drop(cmd);
+    let mut peer = until(
+        WAIT,
+        "all endpoints to listen with stdout still full",
+        || {
+            if ENDPOINTS.iter().all(|name| connect(&dir, name).is_ok()) {
+                return connect(&dir, "engine").ok();
+            }
+            None
+        },
+    );
+    send(&mut peer, 1..2).unwrap();
+
+    // Keep the full pipe across a one-second batch period and check the filesystem throughout.
+    let held_until = Instant::now() + WATCHDOG_MAX;
+    until(WAIT, "ready to remain held across a batch period", || {
+        assert!(
+            !child.pid.exited(),
+            "store exited while ready was held: {}",
+            child.errors()
+        );
+        assert!(
+            old.exists(),
+            "expired segment removed before ready could be written"
+        );
+        assert!(
+            span_ids(&dir).is_empty(),
+            "peer record stored before ready could be written"
+        );
+        assert!(
+            !dir.join("counters.json").exists(),
+            "counters saved before ready could be written"
+        );
+        (Instant::now() >= held_until).then_some(())
+    });
+
+    // The full pipe contains exactly the filler followed by the child's first protocol line.
+    let mut bytes = vec![0; filler.len() + b"ready\n".len()];
+    let mut read = 0;
+    until(WAIT, "first line on the store stdout", || {
+        match output.read(&mut bytes[read..]) {
+            Ok(0) => panic!("store stdout closed before ready"),
+            Ok(n) => read += n,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return None,
+            Err(error) => panic!("read store stdout: {error}"),
+        }
+        (read == bytes.len()).then_some(())
+    });
+    assert_eq!(&bytes[..filler.len()], filler);
+    assert_eq!(&bytes[filler.len()..], b"ready\n");
+    until(
+        WAIT,
+        "record stored and expired segment removed after ready",
+        || (span_ids(&dir) == [1] && !old.exists()).then_some(()),
+    );
+    drop(peer);
+    drop(child.child.stdin.take());
+    assert!(child.finish(WAIT).success(), "{}", child.errors());
+    assert!(dir.join("counters.json").exists());
+}
+
+#[test]
+fn an_unread_socket_costs_producer_records_that_are_reported_after_recovery() {
+    use ragon_log::telemetry::{Operation, Outcome, Producer, Record, TraceContext, view};
+
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = root.path().join("telemetry");
+    private_dir(&dir);
+    let path = dir.join("web.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let producer = Producer::start(true, "web", &dir).unwrap();
+    let operation = Operation::registered("web", "web.submit").unwrap();
+    let span = |trace: &TraceContext| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        Record::span(
+            operation,
+            trace,
+            None,
+            now.as_nanos() as u64,
+            5,
+            Outcome::Ok,
+        )
+    };
+    let flood = span(&TraceContext::root().unwrap());
+    assert!(producer.emit(&flood));
+    let unread_peer = until(
+        WAIT,
+        "producer to connect to the live listener",
+        || match listener.accept() {
+            Ok((peer, _)) => Some(peer),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
+            Err(error) => panic!("accept producer: {error}"),
+        },
+    );
+    let (progress, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for _ in 0..4096 {
+            producer.emit(&flood);
+        }
+        let stalled = !producer.flush(Duration::from_millis(100));
+        let before = producer.dropped().get("queue_full").copied().unwrap_or(0);
+        let refused = (0..4096).filter(|_| !producer.emit(&flood)).count();
+        let after = producer.dropped().get("queue_full").copied().unwrap_or(0);
+        let _ = progress.send((producer, stalled, refused, after - before));
+    });
+    let (producer, stalled, refused, lost) = result
+        .recv_timeout(Duration::from_secs(2))
+        .expect("producer stopped making progress on a live unread socket");
+    assert!(
+        stalled,
+        "the connected but unread socket did not stall the sender"
+    );
+    assert!(
+        refused > 0,
+        "producer never refused a record while its own queue was full"
+    );
+    assert_eq!(
+        lost, refused as u64,
+        "producer did not count its own queue losses"
+    );
+
+    drop(unread_peer);
+    drop(listener);
+    fs::remove_file(path).unwrap();
+    assert!(producer.flush(WAIT));
+    let mut store = store(MONITOR, root.path(), &dir);
+    store.ready();
+
+    let fresh = TraceContext::root().unwrap();
+    let record = span(&fresh);
+    until(WAIT, "the recovered producer's new trace in Admin", || {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        if view::trace(&dir, now.as_millis() as u64, &fresh.trace_id()).is_some() {
+            return Some(());
+        }
+        producer.emit(&record);
+        assert!(producer.flush(Duration::from_millis(250)));
+        None
+    });
+    let expected = producer.dropped()["queue_full"];
+    drop(store.child.stdin.take());
+    assert!(store.finish(WAIT).success(), "{}", store.errors());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    assert_eq!(
+        view::overview(&dir, now.as_millis() as u64, 1)["dropped"]["queue_full"].as_u64(),
+        Some(expected),
+        "Admin did not see the producer's queue losses after recovery"
+    );
 }
 
 #[test]

@@ -332,6 +332,9 @@ mod tests {
             b.config(config);
             b.tick();
             b.tick();
+            if config == BOTH {
+                b.tick_until(|b| b.said(ON) == 1);
+            }
             assert!(b.lifecycle.exporter.is_none() && !pid.exists(), "{config} {set}");
         }
 
