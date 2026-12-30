@@ -236,11 +236,7 @@ class ApprovalsTest {
         override fun apply(steps: List<UndoStep>): List<UndoOutcome> { got = steps; return steps.map { UndoOutcome(it.displayPath, ok && it.displayPath !in refuse, if (ok && it.displayPath !in refuse) null else "refused") } }
     }
 
-    @org.testng.annotations.Test(
-        expectedExceptions = [AssertionError::class],
-        expectedExceptionsMessageRegExp = "bug #5633: expected a native diff",
-    )
-    fun stableAncestorAliasSupportsPreviewAndUndo() {
+    @Test fun stableAncestorAliasSupportsPreviewAndUndo() {
         if (System.getProperty("os.name").startsWith("Windows")) throw org.testng.SkipException("Requires a directory symlink")
         val temp = java.nio.file.Files.createTempDirectory("ragon-aliased-project").toRealPath()
         try {
