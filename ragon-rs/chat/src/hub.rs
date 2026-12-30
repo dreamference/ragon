@@ -4950,6 +4950,48 @@ mod tests {
         assert!(hub.group_queue.get("thread1").is_none_or(|waiting| waiting.is_empty()));
     }
 
+    #[tokio::test(start_paused = true)]
+    #[should_panic(expected = "bug #5647: the short tick did not deliver the approval")]
+    async fn sync_notice_poll_delivers_approval_after_hub_generation_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (agent, mut commands) = AgentHandle::channel();
+        let mut config = HubConfig::new(dir.path().into());
+        config.settings.sync_notices_to = vec!["matrix".into()];
+        let mut hub = Hub::new(config, agent, Box::new(|| false));
+        hub.threads.chats.insert("matrix:owner".into(), Default::default());
+        let (out, mut notices) = mpsc::unbounded_channel();
+        hub.add_adapter("matrix", out);
+        std::fs::write(dir.path().join("sync-notice-seen"), "first 5").unwrap();
+        let service = tokio::spawn(async move {
+            while let Some(command) = commands.recv().await {
+                if let crate::agent::AgentCommand::Web { path, reply, .. } = command {
+                    let answer = match path.as_str() {
+                        "/api/sync/notices?after=5&generation=first" => json!({
+                            "generation": "second", "seq": 11, "latest": 1,
+                            "notices": [{ "seq": 1, "text": "Approval needed: Build" }],
+                        }),
+                        "/api/sync/notices?after=11&generation=second" => json!({
+                            "generation": "second", "seq": 11, "latest": 1, "notices": [],
+                        }),
+                        _ => json!({}),
+                    };
+                    let _ = reply.send(Ok(answer));
+                }
+            }
+        });
+        let (inbound, input) = mpsc::unbounded_channel();
+        let (_events, event_input) = mpsc::unbounded_channel();
+        let bridge = tokio::spawn(hub.run(input, event_input));
+        let sent = tokio::time::timeout(Duration::from_secs(3), notices.recv()).await
+            .expect("bug #5647: the short tick did not deliver the approval").unwrap();
+        assert!(matches!(sent, Outbound::Notice { chat, text } if chat == "matrix:owner" && text.starts_with("Approval needed: Build")));
+        assert!(tokio::time::timeout(Duration::from_secs(3), notices.recv()).await.is_err());
+        assert_eq!(std::fs::read_to_string(dir.path().join("sync-notice-seen")).unwrap(), "second 11");
+        drop(inbound);
+        bridge.await.unwrap();
+        service.await.unwrap();
+    }
+
     /// Tracker #425: a one-shot answer to an unnamed group member leaves no subscription behind,
     /// whether it is answered, fails to start or is cut off; the group's own one stands.
     #[tokio::test]

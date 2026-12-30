@@ -419,3 +419,42 @@ async fn sync_notices_route_serves_primary_gate_cloud_task_notices() {
     let (_, again) = ask(&server, "GET", &format!("/api/sync/notices?after={latest}"), &owner, "").await;
     assert_eq!(again["notices"], json!([]));
 }
+
+#[tokio::test]
+#[should_panic(expected = "bug #5647: approval from the restarted hub was missed")]
+async fn sync_notices_recover_after_a_restart_overtakes_the_cursor() {
+    async fn publish(server: &Arc<Server>, request: u64, before: usize, after: usize) {
+        let (_, secret) = agent(server, "laptop");
+        let (status, _) = ask(server, "PUT", &upload_uri(&format!("offset=0&prefix={}&thread={THREAD}&file={FILE}", empty())), &secret, "{}\n").await;
+        assert_eq!(status, StatusCode::OK);
+        let ordinary = || json!({ "thread": THREAD, "message": { "method": "item/completed", "params": {} } });
+        let approval = json!({ "thread": THREAD, "message": { "id": request, "method": "item/commandExecution/requestApproval", "params": { "threadId": THREAD } } });
+        let events: Vec<_> = (0..before).map(|_| ordinary()).chain([approval]).chain((0..after).map(|_| ordinary())).collect();
+        let body = json!({ "host": "app", "kind": "desktop", "events": events });
+        let (status, _) = ask(server, "POST", "/api/sync/host", &secret, &body.to_string()).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let (_old_home, old) = world("notice-old", true);
+    publish(&old, 1, 4, 0).await;
+    let (_, first) = ask(&old, "GET", "/api/sync/notices?after=0", &sign_in(&old).await, "").await;
+    assert_eq!(first["notices"].as_array().unwrap().len(), 1);
+    let old_seq = first["seq"].as_u64().unwrap_or_else(|| first["latest"].as_u64().unwrap());
+    let old_gen = first["generation"].as_str().unwrap_or("legacy");
+
+    let (_new_home, new) = world("notice-new", true);
+    publish(&new, 2, 0, 10).await;
+    let owner = sign_in(&new).await;
+    let (_, numeric) = ask(&new, "GET", &format!("/api/sync/notices?after={old_seq}"), &owner, "").await;
+    assert_eq!(numeric["notices"], json!([]), "a numeric cursor cannot detect this restart");
+    let (status, recovered) = ask(&new, "GET", &format!("/api/sync/notices?after={old_seq}&generation={old_gen}"), &owner, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(recovered["notices"].as_array().unwrap().len(), 1, "bug #5647: approval from the restarted hub was missed");
+    assert!(recovered["notices"][0]["text"].as_str().unwrap().starts_with("Approval needed:"));
+    let new_gen = recovered["generation"].as_str().unwrap();
+    let new_seq = recovered["seq"].as_u64().unwrap();
+    assert_ne!(old_gen, new_gen);
+    assert!(new_seq > old_seq);
+    let (_, repeated) = ask(&new, "GET", &format!("/api/sync/notices?after={new_seq}&generation={new_gen}"), &owner, "").await;
+    assert_eq!(repeated["notices"], json!([]));
+}
