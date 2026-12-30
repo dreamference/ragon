@@ -334,6 +334,7 @@ pub struct ForgeRepo {
     pub mirror: bool,
     pub read_only: bool,
     pub clone_url: String,
+    pub public_url: Option<String>,
 }
 
 /// One checkout entry stored in `$CODEX_HOME/chat-repos/index.json`.
@@ -652,7 +653,6 @@ pub struct ChatRepos {
     tab_threads: Mutex<HashMap<u64, std::collections::HashSet<String>>>,
     running_threads: Mutex<HashMap<String, bool>>,
     thread_places: Mutex<HashMap<String, PathBuf>>,
-    turn_warnings: Mutex<HashMap<String, Vec<String>>>,
     full_access_grants: Mutex<std::collections::HashSet<String>>,
     sandbox_resets_due: Mutex<HashMap<String, u64>>,
 }
@@ -681,7 +681,6 @@ impl ChatRepos {
             tab_threads: Mutex::new(HashMap::new()),
             running_threads: Mutex::new(HashMap::new()),
             thread_places: Mutex::new(HashMap::new()),
-            turn_warnings: Mutex::new(HashMap::new()),
             full_access_grants: Mutex::new(std::collections::HashSet::new()),
             sandbox_resets_due: Mutex::new(HashMap::new()),
         }
@@ -1184,7 +1183,6 @@ impl ChatRepos {
     /// for `turn_id`. Returns `true` when `tab` became the owner of the new watch.
     pub fn register_turn_watch(
         &self,
-        codex_home: &Path,
         record: &CheckoutRecord,
         turn_id: &str,
         thread_id: &str,
@@ -1212,7 +1210,6 @@ impl ChatRepos {
                 },
             );
         }
-        self.note_turn_started(codex_home, record);
         true
     }
 
@@ -1497,36 +1494,8 @@ impl ChatRepos {
         }
     }
 
-    /// Computes and stores the concurrency warnings (§8.1) when a turn starts on `record`.
-    pub fn note_turn_started(&self, codex_home: &Path, record: &CheckoutRecord) -> Vec<String> {
-        let warnings = self.compute_live_warnings(codex_home, record);
-        self.turn_warnings
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(record.thread.clone(), warnings.clone());
-        warnings
-    }
-
-    /// Returns the concurrency warnings for `record` (combining warnings recorded when the current
-    /// turn started with any live concurrent turns running now).
-    pub fn warnings_for(&self, codex_home: &Path, record: &CheckoutRecord) -> Vec<String> {
-        let mut warnings = self
-            .turn_warnings
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&record.thread)
-            .cloned()
-            .unwrap_or_default();
-        for w in self.compute_live_warnings(codex_home, record) {
-            if !warnings.contains(&w) {
-                warnings.push(w);
-            }
-        }
-        warnings
-    }
-
-    /// Computes live concurrency warnings (§8.1) for `record` against currently running threads.
-    pub fn compute_live_warnings(&self, codex_home: &Path, record: &CheckoutRecord) -> Vec<String> {
+    /// Computes concurrency warnings (§8.1) from the current running threads.
+    async fn warnings_for(&self, server: &Server, record: &CheckoutRecord, forge_repo: Option<&ForgeRepo>) -> Vec<String> {
         let running = self
             .running_threads
             .lock()
@@ -1538,15 +1507,16 @@ impl ChatRepos {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         let record_dir = Path::new(&record.dir);
+        let records = load_index(&server.config.codex_home);
 
-        let same_checkout = running.iter().any(|(tid, &is_running)| {
+        let mut same_checkout = running.iter().any(|(tid, &is_running)| {
             if !is_running || record.has_app_thread(tid) || tid.as_str() == record.thread.as_str() {
                 return false;
             }
             if places.get(tid).is_some_and(|cwd| same_worktree_dir(cwd, record_dir)) {
                 return true;
             }
-            load_index(codex_home).iter().any(|r| {
+            records.iter().any(|r| {
                 (r.has_app_thread(tid) || r.thread == *tid)
                     && same_worktree_dir(Path::new(&r.dir), record_dir)
             })
@@ -1554,7 +1524,7 @@ impl ChatRepos {
 
         let mut other_checkout_warnings = Vec::new();
         let this_branch = record.branch.as_deref().unwrap_or(&record.base);
-        for other in load_index(codex_home) {
+        for other in &records {
             if other.repo == record.repo
                 && other.thread != record.thread
                 && !same_worktree_dir(Path::new(&other.dir), record_dir)
@@ -1577,6 +1547,70 @@ impl ChatRepos {
             }
         }
 
+        if let Some(repo) = forge_repo {
+            let remotes = [Some(repo.clone_url.as_str()), repo.public_url.as_deref()]
+                .into_iter()
+                .flatten()
+                .filter_map(normalize_checkout_remote)
+                .collect::<Vec<_>>();
+            let places: std::collections::BTreeSet<_> = places
+                .iter()
+                .filter_map(|(id, cwd)| {
+                    (running.get(id).copied().unwrap_or(false)
+                        && !records.iter().any(|r| r.thread == *id || r.has_app_thread(id))
+                        && !same_worktree_dir(cwd, record_dir))
+                    .then_some(cwd)
+                })
+                .collect();
+            // The checks are advisory. A disconnected folder or slow Git command must not hold up state.
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                let mut roots = std::collections::BTreeSet::new();
+                for cwd in places {
+                    let Ok(root) = run_git_checked(server, Some(cwd), &["rev-parse", "--show-toplevel"], false).await else {
+                        continue;
+                    };
+                    let root = PathBuf::from(root.trim_end());
+                    if same_worktree_dir(&root, record_dir) {
+                        same_checkout = true;
+                        continue;
+                    }
+                    if !roots.insert(root.clone()) {
+                        continue;
+                    }
+                    let configured = run_git_checked(
+                        server,
+                        Some(&root),
+                        &["config", "--get-regexp", r"^remote\.(forge|origin)\.url$"],
+                        false,
+                    )
+                    .await;
+                    if !configured.is_ok_and(|configured| {
+                        configured
+                            .lines()
+                            .filter_map(|line| line.split_once(' '))
+                            .filter_map(|(_, url)| normalize_checkout_remote(url))
+                            .any(|url| remotes.contains(&url))
+                    }) {
+                        continue;
+                    }
+                    let branch = run_git_checked(
+                        server, Some(&root), &["symbolic-ref", "--short", "--quiet", "HEAD"], false,
+                    )
+                    .await
+                    .map(|branch| branch.trim_end().to_string())
+                    .unwrap_or_else(|_| "detached HEAD".to_string());
+                    let msg = format!(
+                        "{} is also being worked on in another checkout (branch {branch}, running). Phone edits stay on {this_branch}.",
+                        record.repo
+                    );
+                    if !other_checkout_warnings.contains(&msg) {
+                        other_checkout_warnings.push(msg);
+                    }
+                }
+            })
+            .await;
+        }
+
         let mut warnings = Vec::new();
         if same_checkout {
             warnings.push("Another thread is running in this checkout.".to_string());
@@ -1588,6 +1622,21 @@ impl ChatRepos {
         }
         warnings
     }
+}
+
+fn normalize_checkout_remote(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/');
+    if url.starts_with("file://") {
+        return Some(url.to_string());
+    }
+    let (authority, path) = if let Some((_, rest)) = url.split_once("://") {
+        rest.split_once('/')?
+    } else {
+        url.split_once(':')?
+    };
+    let authority = authority.rsplit('@').next()?.to_ascii_lowercase();
+    let path = path.trim_start_matches('/').trim_end_matches(".git");
+    (!authority.is_empty() && !path.is_empty()).then(|| format!("{authority}/{path}"))
 }
 
 fn same_worktree_dir(a: &Path, b: &Path) -> bool {
@@ -2219,6 +2268,7 @@ fn parse_forge_repo(base_url: &str, item: &Value, allow_file: bool) -> Option<Fo
         mirror,
         read_only,
         clone_url,
+        public_url: item.get("html_url").and_then(Value::as_str).map(str::to_string),
     })
 }
 
@@ -3644,11 +3694,11 @@ async fn repo_state(
         return full_access_bridge_refusal();
     }
 
-    let private = get_or_fetch_listing(&server, &base_url, &token)
+    let forge_repo = get_or_fetch_listing(&server, &base_url, &token)
         .await
         .ok()
-        .and_then(|list| list.into_iter().find(|r| r.repo == record.repo).map(|r| r.private))
-        .unwrap_or(false);
+        .and_then(|list| list.into_iter().find(|r| r.repo == record.repo));
+    let private = forge_repo.as_ref().is_some_and(|repo| repo.private);
 
     let (ahead, behind) = ahead_behind(&server, &worktree_dir, &record.base).await;
     let uncommitted = match uncommitted_stats(&server, &worktree_dir).await {
@@ -3657,7 +3707,9 @@ async fn repo_state(
     };
 
     let (used, limit, resets_at) = server.chat_repos.budget_snapshot(&record, settings.tokens_per_day);
-    let warnings = server.chat_repos.warnings_for(&server.config.codex_home, &record);
+    let warnings = server.chat_repos
+        .warnings_for(&server, &record, forge_repo.as_ref())
+        .await;
     let allow_main = settings.allow_main.iter().any(|r| r == &record.repo);
     let full_access = server.chat_repos.effective_full_access(&settings, &record);
     let merge_in_progress = run_git(&server, Some(&worktree_dir), &["rev-parse", "-q", "--verify", "MERGE_HEAD"], false)
@@ -8334,7 +8386,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #5923"]
     async fn checkout_warning_clears_after_other_turn_finishes() {
         let s = scratch("live-checkout-warnings");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -8380,7 +8431,7 @@ mod tests {
         let rec = load_index(&server.config.codex_home).into_iter().find(|r| r.thread == thread1).unwrap();
         let watch = crate::repo_limits::RepoWatch::new(0, crate::repo_limits::RepoLimits::default());
         assert!(server.chat_repos.register_turn_watch(
-            &server.config.codex_home, &rec, "turn-one", &thread1, 1, watch,
+            &rec, "turn-one", &thread1, 1, watch,
         ));
         let state_uri = format!("/api/repos/state?thread={thread1}");
         let (status, state, _) = get_json(&server, &cookie, &state_uri).await;
@@ -10838,6 +10889,7 @@ mod tests {
             mirror: false,
             read_only: false,
             clone_url: format!("file://{}", bare.display()),
+            public_url: None,
         };
         let err = ensure_worktree(&server, &bare, &non_wt, "deadbeef", &forge_repo, None)
             .await
