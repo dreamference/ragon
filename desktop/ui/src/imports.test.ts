@@ -33,6 +33,7 @@ describe("shortPaths", () => {
     [String.raw`Open C:\one\two\three`, "Open two/three"],
     ["See ~/one/two/three", "See two/three"],
     ["(relative/one/two/three),./one/two/three", "(relative/one/two/three),./one/two/three"],
+    ["relative/one+/two/three/four", "relative/one+three/four"],
     ["/one/two", "/one/two"],
     ["Open (/one/two/three); then '/four/five/six'", "Open (two/three); then 'five/six'"],
   ])("shortens %s to %s", (source, expected) => {

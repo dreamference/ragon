@@ -50,7 +50,8 @@ export function itemTitle(item: Pick<ExternalAgentConfigMigrationItem, "itemType
 
 /** A description without its long paths: each absolute path by its last two parts (`.claude/skills`); the row's tooltip has it whole. */
 export function shortPaths(text: string): string {
-  return text.replace(/(?<![\w:/\\.~-])(?:~|[A-Za-z]:)?(?:[\\/][^\s\\/,;:()"'`]+){3,}/g, (path) => path.split(/[\\/]/).slice(-2).join("/"));
+  return text.replace(/(^|[^\w:/\\.~-])((?:~|[A-Za-z]:)?(?:[\\/][^\s\\/,;:()"'`]+){3,})/g,
+    (_, prefix: string, path: string) => prefix + path.split(/[\\/]/).slice(-2).join("/"));
 }
 
 /** "3 imported", or "3 imported, 1 failed". */
