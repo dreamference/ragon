@@ -700,6 +700,32 @@ describe("worktrees", { timeout: 120_000 }, () => {
 
   const follow = (link: { cwd?: string; origin?: string; prompt?: string; page?: string; thread?: string; send?: boolean; automationRun?: string }) =>
     act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "link", payload: { cwd: null, thread: null, page: null, ...link } } })); });
+  it.fails("warns for siblings in one checkout and excludes a linked worktree (#5925)", async () => {
+    const current = path.join(repo, "current");
+    const sibling = path.join(repo, "sibling");
+    const linked = path.join(dir, "linked");
+    fs.mkdirSync(current);
+    fs.mkdirSync(sibling);
+    run(repo, "worktree", "add", "-q", "--detach", linked);
+    const chats = [
+      thread("thread-0", repo),
+      thread("current", current),
+      { ...thread("sibling", sibling), status: { type: "active", activeFlags: [] } },
+      { ...thread("separate", linked), status: { type: "active", activeFlags: [] } },
+    ];
+    appServer["thread/list"] = () => ({ data: chats, nextCursor: null });
+    appServer["thread/read"] = appServer["thread/resume"] = ({ threadId }) => ({
+      thread: chats.find((chat) => chat.id === threadId),
+    });
+
+    await open(4);
+    await follow({ thread: "current", page: "work" });
+    await settle();
+    const warning = host.querySelector(".checkout-clash");
+    expect(warning?.textContent).toContain("Another chat is working in this checkout: sibling");
+    expect(warning?.textContent).not.toContain("separate");
+  });
+
   const startedWith = () => requests.filter((request) => request.method === "thread/start").map((request) => ({ cwd: request.params.cwd, projectId: request.params.projectId ?? null }));
   const composer = () => host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
   const REMOTE = "https://example.invalid/team/project.git";
