@@ -505,10 +505,11 @@ impl JsonOptions {
 /// Parses `--json`'s options; `None` for anything else, a repeated option or a bad pid.
 fn json_options(args: &[String]) -> Option<JsonOptions> {
     let mut options = JsonOptions::default();
+    let mut seen_json = false;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
-            "--json" => {}
+            "--json" if !seen_json => seen_json = true,
             "--thread" if options.thread.is_none() => options.thread = Some(words.next()?.clone()),
             "--cwd" if options.cwd.is_none() => options.cwd = Some(words.next()?.into()),
             "--sealed-by" if options.sealed_by.is_none() => options.sealed_by = Some(words.next()?.parse().ok()?),
@@ -1308,7 +1309,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #4886"]
     fn repeated_json_option_is_a_usage_error() {
         let args = ["--json".to_owned(), "--json".to_owned()];
         assert_eq!(run_cli(&args), 2);
