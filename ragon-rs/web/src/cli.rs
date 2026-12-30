@@ -2269,6 +2269,31 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #4637"]
+    fn overlay_and_setup_agree_on_a_remote_record_with_a_large_extension_number() {
+        use ragon_remote_node::paths::RemoteDirs;
+        use ragon_remote_node::record_fault::Records;
+
+        let home = tempfile::tempdir().unwrap();
+        let dirs = RemoteDirs::unix(home.path());
+        std::fs::create_dir_all(&dirs.state).unwrap();
+        let name = "ragon-00000000-0000-4000-8000-000000000000.netbird.selfhosted";
+        let read = |number| {
+            let text = format!(
+                r#"{{"dns_name":"remote.example.org","overlay_name":"{name}","node_peer":true,"future":{number}}}"#
+            );
+            std::fs::write(dirs.record(), text).unwrap();
+            let setup = Records::read(&dirs, &[]).refusal().is_none();
+            let overlay = overlay_name_in(home.path(), false, None);
+            (setup, overlay)
+        };
+
+        assert_eq!(read("42"), (true, Some(name.to_owned())));
+        let (setup_accepts, overlay) = read("1e400");
+        assert_eq!(overlay.as_deref(), setup_accepts.then_some(name), "readers disagree on 1e400");
+    }
+
+    #[test]
     fn the_reader_and_the_writer_agree_on_where_remote_json_is() {
         use ragon_remote_node::paths::RemoteDirs;
         let node = Path::new("/node-data");
