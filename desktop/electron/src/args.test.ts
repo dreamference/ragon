@@ -19,7 +19,7 @@ describe("what ragon app asks for", () => {
     expect(workTarget(args("--work --thread 019a-thread"))).toEqual({ cwd: null, thread: "019a-thread" });
   });
 
-  it.fails("recognizes the Windows launcher's ordinary drive folder (bug #5624)", () => {
+  it("recognizes the Windows launcher's ordinary drive folder (bug #5624)", () => {
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
     Object.defineProperty(process, "platform", { ...platform, value: "win32" });
     try {
