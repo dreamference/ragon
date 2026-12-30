@@ -134,7 +134,7 @@ it("offers the PDF download when Safari 15.4 cannot preview it (#5860)", async (
     const link = host.querySelector<HTMLAnchorElement>("a[download]");
     expect(link?.download).toBe("report.pdf");
     expect(link?.href).toMatch(/^blob:/);
-    const [download] = createUrl.mock.calls.find(([blob]) => blob.type === "application/pdf")!;
+    const download = createUrl.mock.calls.map(([made]) => made as Blob).find((made) => made.type === "application/pdf")!;
     expect(await download.text()).toBe(pdf);
     expect(host.querySelector(".pdf-pages")).toBeNull();
   } finally {
