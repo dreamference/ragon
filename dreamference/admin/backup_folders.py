@@ -7,7 +7,9 @@ Its key is random and is kept in the encrypted backup.
 
 import contextlib
 import io
+import json
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -20,7 +22,13 @@ from dreamference.admin.sealed_file import CHUNK, DAMAGED, SealedFile
 
 SUFFIX: Final[str] = ".folders"
 HOME: Final[str] = ".ragon"
-NAMES: Final[tuple[str, ...]] = ("ask", "sessions", "archived_sessions", "session_index.jsonl")
+ROLLOUT_DIRS: Final[tuple[str, ...]] = ("sessions", "archived_sessions")
+TITLE_INDEX: Final[str] = "session_index.jsonl"
+NAMES: Final[tuple[str, ...]] = ("ask", *ROLLOUT_DIRS, TITLE_INDEX)
+UUID: Final[str] = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+ROLLOUT: Final[re.Pattern[str]] = re.compile(
+    rf"rollout-.{{19}}-(?:{UUID}_)?({UUID})\.jsonl(?:\.zst)?"
+)
 OTHER_HOMES: Final[str] = "/var/lib/ragon-accounts"  # as accounts_home.HOMES
 PARENT: Final[str] = ".."
 RESERVE_BYTES: Final[int] = 2 * 1024**3
@@ -117,16 +125,68 @@ class BackupFolders:
         for _entry, _source in self._entries(folder, name, key):
             pass
 
+    def _live_rollouts(self) -> set[str]:
+        ids = set()
+        for directory in ROLLOUT_DIRS:
+            top = self.root / directory
+            if top.is_symlink():
+                continue
+            paths = (Path(folder) / name for folder, _, names in os.walk(top) for name in names)
+            for path in paths:
+                match = ROLLOUT.fullmatch(path.name)
+                if match and not path.is_symlink() and path.is_file():
+                    ids.add(match[1])
+        return ids
+
+    @staticmethod
+    def _title_lines(data: bytes) -> dict[str, bytes]:
+        entries: dict[str, bytes] = {}
+        for line in data.splitlines():
+            entry = json.loads(line.decode("utf-8"))
+            if (
+                not isinstance(entry, dict)
+                or not isinstance(entry.get("id"), str)
+                or not isinstance(entry.get("thread_name"), str)
+                or not isinstance(entry.get("updated_at"), str)
+            ):
+                raise ValueError("invalid session index entry")
+            entries[entry["id"]] = line + b"\n"
+        return entries
+
+    @classmethod
+    def _restore_titles(cls, target: Path, source: IO[bytes]) -> None:
+        if target.is_symlink() or not target.is_file():
+            return
+        try:
+            titles = cls._title_lines(source.read())
+            # Append to the existing index so concurrent appends are not lost to a rewrite.
+            descriptor = os.open(target, os.O_APPEND | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(descriptor, "r+b", buffering=0) as index:
+                live = index.read()
+                if live and not live.endswith(b"\n"):
+                    return
+                known = cls._title_lines(live)
+                missing = b"".join(line for thread, line in titles.items() if thread not in known)
+                index.write(missing)
+        except (ValueError, FileNotFoundError):
+            # Leave unreadable index entries and a concurrently removed index alone.
+            return
+
     def restore(self, folder: Path, name: str, key: bytes) -> int:
-        """Puts the folders back; a file that is there already stays as it is.
+        """Restores missing files and titles while keeping the live rollout locations.
 
         Returns:
             int: How many files were not put back because they were there.
         """
         kept = 0
+        live_rollouts = self._live_rollouts()
         for entry, source in self._entries(folder, name, key):
             target = self.root / entry.name
-            if target.exists() or target.is_symlink():
+            inner = PurePosixPath(entry.name)
+            rollout = ROLLOUT.fullmatch(inner.name) if inner.parts[0] in ROLLOUT_DIRS else None
+            if target.exists() or target.is_symlink() or (rollout and rollout[1] in live_rollouts):
+                if entry.name == TITLE_INDEX:
+                    self._restore_titles(target, source)
                 kept += 1
                 continue
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

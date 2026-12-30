@@ -671,7 +671,6 @@ def test_a_session_that_starts_during_the_restore_is_kept(tmp_path, monkeypatch)
     assert [path.name for path in target.parent.iterdir()] == ["x"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5796: restore duplicates rollouts and skips titles")
 def test_older_folder_restore_respects_archived_rollouts_and_merges_missing_titles(tmp_path):
     folders = BackupFolders(tmp_path)
     root = folders.root
