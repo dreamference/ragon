@@ -233,7 +233,6 @@ fn enable_installs_and_starts_the_timer_and_disable_removes_it() {
 }
 
 #[test]
-#[ignore = "bug #6012: disable reports success when systemctl fails"]
 fn disable_reports_a_timer_that_could_not_be_stopped() {
     let home = Home::new("disable-failed");
     let timer = home.write(".config/systemd/user/ragon-monitor.timer", "");

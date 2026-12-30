@@ -61,10 +61,16 @@ pub fn write(dir: &Path, exec_prefix: &[String]) -> std::io::Result<()> {
 }
 
 /// Removes the unit files from `dir`; a missing one is fine.
-pub fn remove(dir: &Path) {
+pub fn remove(dir: &Path) -> Result<bool, String> {
+    let mut removed = false;
     for (name, _) in files(&[]) {
-        let _ = std::fs::remove_file(dir.join(name));
+        match std::fs::remove_file(dir.join(name)) {
+            Ok(()) => removed = true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("could not remove {name}: {error}")),
+        }
     }
+    Ok(removed)
 }
 
 #[cfg(test)]

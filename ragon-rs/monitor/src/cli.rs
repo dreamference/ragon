@@ -117,14 +117,16 @@ pub fn run(args: &[String], exec_prefix: &[String]) -> i32 {
         "doctor" => doctor(&config, now),
         "replay" => replay_cli(&config, rest),
         "enable" => enable(&home, exec_prefix),
-        "disable" => {
-            let _ = systemctl(&["disable", "--now", units::CHECK_TIMER]);
-            let _ = systemctl(&["disable", "--now", units::DIGEST_TIMER]);
-            units::remove(&units::unit_dir(&home));
-            let _ = systemctl(&["daemon-reload"]);
-            println!("✅ The monitor's timer is stopped and its units removed; its state stays in {}.", config.state_dir.display());
-            0
-        }
+        "disable" => match disable(&units::unit_dir(&home)) {
+            Ok(()) => {
+                println!("✅ The monitor's timer is stopped and its units removed; its state stays in {}.", config.state_dir.display());
+                0
+            }
+            Err(error) => {
+                eprintln!("ragon monitor disable: {error}");
+                1
+            }
+        },
         "notify-test" => match &config.notify_command {
             Some(command) => {
                 if notify(command, "monitor: test alert; checks run every 5 min") {
@@ -223,6 +225,24 @@ fn enable(home: &Path, exec_prefix: &[String]) -> i32 {
     }
     println!("✅ The monitor checks every 5 minutes ({}); `ragon monitor status` shows its summary.", units::CHECK_TIMER);
     0
+}
+
+fn disable(dir: &Path) -> Result<(), String> {
+    for timer in [units::CHECK_TIMER, units::DIGEST_TIMER] {
+        match std::fs::symlink_metadata(dir.join(timer)) {
+            Ok(_) => {
+                if !systemctl(&["disable", "--now", timer]) {
+                    return Err(format!("systemctl --user could not stop {timer}"));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("could not inspect {timer}: {error}")),
+        }
+    }
+    if units::remove(dir)? && !systemctl(&["daemon-reload"]) {
+        return Err("systemctl --user daemon-reload failed".to_string());
+    }
+    Ok(())
 }
 
 fn load_state(path: &Path) -> Option<State> {
