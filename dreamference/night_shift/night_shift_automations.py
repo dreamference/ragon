@@ -544,15 +544,17 @@ class NightShiftAutomations:
         return None
 
     @classmethod
-    def active_window(cls, codex_home: Path) -> str:
-        """Resolves the `HH:MM-HH:MM` window to time template RRULEs at (§4.8)."""
+    def saved_window(cls, codex_home: Path) -> str | None:
+        """Returns the saved automation window or the legacy timer's window."""
         from_auto = cls.window_from_automation(codex_home)
         if from_auto is not None:
             return from_auto[1]
-        marker = cls._read_timer_marker(
-            Path("~/.config/systemd/user/ragon-night.timer").expanduser()
-        )
-        return marker or NightShiftSettings().automation_window
+        return cls._read_timer_marker(Path("~/.config/systemd/user/ragon-night.timer").expanduser())
+
+    @classmethod
+    def active_window(cls, codex_home: Path) -> str:
+        """Resolves the `HH:MM-HH:MM` window to time template RRULEs at (§4.8)."""
+        return cls.saved_window(codex_home) or NightShiftSettings().automation_window
 
     @classmethod
     def first_night_date(cls, now: datetime, start_hour: int, start_minute: int) -> date:

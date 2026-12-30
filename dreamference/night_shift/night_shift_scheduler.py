@@ -371,11 +371,15 @@ class NightShiftScheduler:
         if cls._uses_automations():
             with cls.legacy_unit_lock():
                 if window is None:
-                    window = NightShiftAutomations.active_window(NightShiftAutomations.codex_home())
+                    window = (
+                        NightShiftAutomations.saved_window(NightShiftAutomations.codex_home())
+                        or NightShiftSettings().window
+                    )
                 return cls._enable_linux(window)
 
         if window is None:
-            window = NightShiftSettings().window
+            marker = NightShiftAutomations._read_timer_marker(cls.unit_dir() / f"{UNIT}.timer")
+            window = marker or NightShiftSettings().window
         try:
             timer, service = cls.render_units(window, cls.admin_executable())
         except ValueError as error:

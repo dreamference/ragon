@@ -31,7 +31,7 @@ In a `ragon` session the same commands are `/night add`, `/night report` and `/n
 
 ## When it runs
 
-On a Linux node the default window is 20:00 to 08:00. A Windows primary uses 01:00 to 07:00 for tasks sent to it. On Linux, use these commands to choose a different window:
+The default window is 01:00 to 07:00. Night Shift keeps your saved window when you enable it again. On Linux, use these commands to choose a different window:
 
 ```bash
 ragon-admin night enable --window 23:00-06:00

@@ -192,7 +192,6 @@ def test_linux_enable_disable_and_status_manage_night_shift_automation(
     assert "not enabled" in NightShiftScheduler.status()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4840: documented default window differs from Linux")
 def test_documented_default_window_matches_linux_night_status(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -330,7 +329,6 @@ def test_windows_platform_keeps_legacy_scheduler_path_until_phase_12(
     assert len(commands) == EXPECTED_TWO_RUNS
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4840: enable resets a saved legacy window")
 def test_legacy_enable_preserves_its_saved_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1295,7 +1293,7 @@ def test_a_run_log_line_that_is_not_an_object_is_skipped(tmp_path):
 @pytest.mark.parametrize(
     ("table", "argv", "expected", "attempts"),
     [
-        ({}, [], "20:00-08:00", BEST_OF_THREE),
+        ({}, [], "01:00-07:00", BEST_OF_THREE),
         ({"window": "01:00-07:00"}, [], "01:00-07:00", BEST_OF_THREE),
         ({"window": "20:00-08:00"}, [], "20:00-08:00", BEST_OF_THREE),
         ({"window": WINDOW_CUSTOM, "best_of": 1}, [], WINDOW_CUSTOM, 1),

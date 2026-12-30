@@ -2848,7 +2848,7 @@ class DreamferenceCLIController:
         night_enable_parser.add_argument(
             "--window",
             default=None,
-            help="HH:MM-HH:MM (defaults to the configured Night Shift window)",
+            help="HH:MM-HH:MM (saved window, or 01:00-07:00 on first enable)",
         )
         night_subparsers.add_parser("disable", help="Remove the Night Shift timer")
         night_status_parser = night_subparsers.add_parser(
