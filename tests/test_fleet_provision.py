@@ -584,8 +584,6 @@ class FakeSession:
             self.machine.state["searxng"] = "true"
         if "main-model set" in script:
             self.machine.state["model"] = script.split()[-1]
-        if "server stop" in script and self.machine.stop_fails:
-            return subprocess.CompletedProcess(script, 1, "", "refused")
         if "host check" in script:
             return subprocess.CompletedProcess(
                 script, 0 if self.machine.state["linger"] == "1" else 1, "", ""
@@ -593,7 +591,10 @@ class FakeSession:
         return subprocess.CompletedProcess(script, 0, "", "")
 
     def run_admin(self, arguments, timeout=None, docker=False):
-        return self.run("ragon-admin " + " ".join(arguments))
+        ran = self.run("ragon-admin " + " ".join(arguments))
+        if arguments == ["server", "stop"] and self.machine.stop_fails:
+            return subprocess.CompletedProcess(arguments, 1, "", "refused")
+        return ran
 
     def sudo(self, line, password):
         self.machine.commands.append(f"sudo {line}")
