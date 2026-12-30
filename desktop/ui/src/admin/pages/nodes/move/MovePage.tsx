@@ -18,8 +18,8 @@ function ManualStep({ line }: { line: string }) {
 }
 
 /** The view of one wizard page, with no hooks of its own: the page and the tests share it. */
-export function MoveBody({ state, primary, accounts = true, name = id => id, onPick, onStart, onBack, onProof }: {
-  state: MoveState; primary: string; accounts?: boolean; name?(id: string): string; onPick(target: string): void; onStart(): void; onBack(): void; onProof(password: string): void;
+export function MoveBody({ state, primary, accounts = true, busy = false, name = id => id, onPick, onStart, onBack, onProof }: {
+  state: MoveState; primary: string; accounts?: boolean; busy?: boolean; name?(id: string): string; onPick(target: string): void; onStart(): void; onBack(): void; onProof(password: string): void;
 }) {
   return <section className="admin-move">
     <h2>{t.title}</h2>
@@ -41,7 +41,7 @@ export function MoveBody({ state, primary, accounts = true, name = id => id, onP
       const proof = String(new FormData(e.currentTarget).get("password") ?? "");
       if (proof && (accounts || proof === primary)) onProof(proof); }}>
       <label>{accounts ? t.stepUp : t.localConfirm(primary)} <input name="password" required type={accounts ? "password" : "text"} autoComplete={accounts ? "current-password" : "off"} /></label>
-      <button data-admin-control="nodes.move-confirm" type="submit">{t.start}</button>
+      <button data-admin-control="nodes.move-confirm" type="submit" disabled={busy}>{t.start}</button>
     </form>}
     {state.phase === "running" && <p role="status">{t.running(name(state.target))}</p>}
     {state.phase === "moved" && <p role="status">{state.line}</p>}
@@ -61,6 +61,9 @@ export function MovePage({ nodes, primary: current, transport, accounts = true }
   // The primary this move was chosen for. When it changes meanwhile, nothing goes to the new one: Back chooses again.
   const [primary, setPrimary] = useState(current);
   const [tick, setTick] = useState(0);
+  // One move at a time: a second submit before the first is answered is no second request.
+  const sending = useRef(false);
+  const [busy, setBusy] = useState(false);
   const name = (id: string) => nodes.find(n => n.id === id)?.name ?? id;
   // While the job runs the job is read again every few seconds; while the primary is out of reach
   // (spec 4.6) the reads back off for five minutes, then the page shows the last known state.
@@ -73,13 +76,17 @@ export function MovePage({ nodes, primary: current, transport, accounts = true }
     return () => clearTimeout(timer);
   }, [state, tick, transport, primary]);
   const target = "target" in state ? state.target : "";
-  return <MoveBody state={state} primary={name(primary)} name={name} accounts={accounts}
+  return <MoveBody state={state} primary={name(primary)} name={name} accounts={accounts} busy={busy}
     onPick={id => setState(confirm(nodes, primary, id))}
     onBack={() => { setPrimary(current); setState(choose(nodes, current)); }}
     onStart={() => setState({ phase: "step-up", target })}
     onProof={password => {
+      if (sending.current) return;
+      sending.current = true;
+      setBusy(true);
       void transport.stepUp(moveRequest(primary, target), password)
         .then(token => start(transport, primary, target, token), () => ({ phase: "failed", line: t.failed }) as MoveState)
-        .then(setState);
+        .then(setState)
+        .finally(() => { sending.current = false; setBusy(false); });
     }} />;
 }

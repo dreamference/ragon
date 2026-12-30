@@ -44,7 +44,7 @@ async function atPassword(transport: MoveTransport) {
   host.querySelector<HTMLInputElement>("input[name=password]")!.value = "sample";
 }
 
-it.fails("#6092 sends one move when the password form is submitted twice", async () => {
+it("#6092 sends one move when the password form is submitted twice", async () => {
   let sent = 0;
   const proofs: ((token: string) => void)[] = [];
   await atPassword({
