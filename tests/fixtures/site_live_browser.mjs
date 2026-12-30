@@ -58,7 +58,17 @@ function viewViolations() {
   return problems;
 }
 
-export async function checkLivePage({send, evaluate, navigate, point, text, visible, requests, errors}, mode, fixture) {
+export function controlRequestUrls(requestEvents, before, icons) {
+  // Chromium's favicon downloader uses an uninitiated Other request. Page image
+  // loads use Image even when a stylesheet names the very same URL.
+  return requestEvents
+    .slice(before)
+    .filter(event => !(event.type === "Other" && event.initiator?.type === "other" &&
+      icons.has(event.request.url)))
+    .map(event => event.request.url);
+}
+
+export async function checkLivePage({send, evaluate, navigate, point, text, visible, requestEvents, errors}, mode, fixture) {
   await navigate();
   if (mode === "pictures") {
     const root = join(dirname(fixture), "next");
@@ -95,14 +105,20 @@ export async function checkLivePage({send, evaluate, navigate, point, text, visi
   assert.deepEqual(await evaluate("(" + viewViolations + ")()"), []);
   assert.equal(await evaluate('document.querySelectorAll("[data-product-view]").length'), 12);
   await evaluate('document.documentElement.style.scrollBehavior="auto"');
-  // The app's picture loads when the reader comes near it: load it now, so that only the controls are counted.
-  await evaluate(`new Promise(done => {
-    const picture = document.querySelector("#desktop-app img");
-    picture.onload = picture.onerror = done;
-    picture.loading = "eager";
-    if (picture.complete) done();
-  })`);
-  const before = requests.length;
+  // Settle fonts and every lazy page image before counting control requests; Chromium's
+  // favicon downloader may still fetch <link rel="icon"> asynchronously after Page.loadEventFired.
+  const icons = new Set(
+    await evaluate('[...document.querySelectorAll("link[rel~=icon]")].map(el => el.href)')
+  );
+  await evaluate(`Promise.all([
+    document.fonts.ready,
+    ...Array.from(document.images, picture => new Promise(done => {
+      picture.onload = picture.onerror = done;
+      picture.loading = "eager";
+      if (picture.complete) done();
+    })),
+  ])`);
+  const before = requestEvents.length;
   const visited = new Set();
   async function act(selector) {
     const view = selector.split(" ")[0];
@@ -155,6 +171,7 @@ export async function checkLivePage({send, evaluate, navigate, point, text, visi
   }
   const covered = [...visited].map(s => "document.querySelector("+JSON.stringify(s)+")").join(",");
   assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("[data-product-view]:not([data-product-view=workspace]) :is(button,input,a)")).filter(el=>!['+covered+'].includes(el)).map(el=>el.outerHTML)'), []);
-  assert.equal(requests.length, before, "product controls must operate offline");
+  assert.deepEqual(controlRequestUrls(requestEvents, before, icons), [],
+    "product controls must operate offline");
   assert.deepEqual(errors, []);
 }
