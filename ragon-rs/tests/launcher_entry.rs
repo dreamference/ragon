@@ -13,6 +13,8 @@ mod launcher_test_home;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const WORDS: &str = "RAGON_ENTRY_WORDS";
@@ -100,11 +102,14 @@ fn ended(child: std::process::Child) -> Run {
 }
 
 /// A model server on loopback: it lists one model and knows nothing else.
-fn model_server() -> String {
+fn model_server() -> (String, Arc<AtomicUsize>) {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let observed = requests.clone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let host = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
+            observed.fetch_add(1, Ordering::Relaxed);
             std::thread::spawn(move || {
                 let mut head = Vec::new();
                 let mut buffer = [0; 4096];
@@ -127,7 +132,7 @@ fn model_server() -> String {
             });
         }
     });
-    host
+    (host, requests)
 }
 
 fn program(path: &Path, script: &str) {
@@ -179,12 +184,24 @@ fn machine() -> PathBuf {
     );
     set_env("RAGON_CODE_BIN", bin.join("ragon-code"));
     set_env("RAGON_DOCS_BIN", bin.join("ragon-docs"));
-    set_env("DREAMFERENCE_VLLM_HOST", model_server());
+    set_env("DREAMFERENCE_VLLM_HOST", model_server().0);
     project
 }
 
 fn called(name: &str) -> String {
     std::fs::read_to_string(home().join("stand-ins").join(format!("{name}.log"))).unwrap_or_default()
+}
+
+#[test]
+#[ignore = "bug #5616: an unknown option reaches the model"]
+fn unknown_root_option_skips_model_discovery() {
+    let project = machine();
+    let (host, requests) = model_server();
+    set_env("DREAMFERENCE_VLLM_HOST", host);
+    let run = ragon(&project, &["--definitely-unknown"]);
+    assert_eq!(requests.load(Ordering::Relaxed), 0, "{}{}", run.out, run.err);
+    assert_eq!(run.code, Some(2), "{}{}", run.out, run.err);
+    assert!(run.err.contains("unexpected argument '--definitely-unknown'"), "{}", run.err);
 }
 
 #[test]
