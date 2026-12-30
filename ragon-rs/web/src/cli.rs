@@ -2704,6 +2704,57 @@ mod tests {
         assert!(!port_is_held(ErrorKind::AddrNotAvailable, true));
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "bug #6086"]
+    async fn linux_web_start_fails_when_service_never_becomes_ready() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "RAGON_WEB_READINESS_TEST_HOME";
+        if let Some(home) = std::env::var_os(CHILD).map(PathBuf::from) {
+            let args = ["--port".to_string(), std::env::var("RAGON_WEB_READINESS_TEST_PORT").unwrap()];
+            let environment = Environment { codex_home: home.join(".ragon"), ragon: home.join("bin/ragon"), home, child_env: vec![] };
+            if std::env::var_os("RAGON_WEB_READINESS_TEST_SERVE").is_some() {
+                let gate = RunnerGate::for_ragon_path(environment.ragon.clone());
+                let code = serve_command(&args, &environment, gate).await;
+                std::process::exit(code);
+            }
+            std::process::exit(start(&args, &environment));
+        }
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let home = scratch("web-readiness");
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::create_dir_all(home.join(".ragon")).unwrap();
+        let systemctl = home.join("bin/systemctl");
+        // Type=simple acknowledges the restart independently of the child. For Type=notify the
+        // manager waits and reports failure when the real serving command exits before readiness.
+        std::fs::write(&systemctl, r#"#!/bin/sh
+if [ "$2" = restart ] && /bin/grep -qx 'Type=notify' "$RAGON_WEB_READINESS_TEST_HOME/.config/systemd/user/$3"; then
+    RAGON_WEB_READINESS_TEST_SERVE=1 "$RAGON_WEB_READINESS_TEST_EXE" cli::tests::linux_web_start_fails_when_service_never_becomes_ready --exact --include-ignored --nocapture
+    exit $?
+fi
+exit 0
+"#).unwrap();
+        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let output = std::process::Command::new(&exe)
+            .args(["cli::tests::linux_web_start_fails_when_service_never_becomes_ready", "--exact", "--include-ignored", "--nocapture"])
+            .env(CHILD, &home)
+            .env("RAGON_WEB_READINESS_TEST_EXE", &exe)
+            .env("RAGON_WEB_READINESS_TEST_PORT", port.to_string())
+            .env("HOME", &home)
+            .env("PATH", home.join("bin"))
+            .env_remove("NOTIFY_SOCKET")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stdout}{stderr}");
+        assert!(!stdout.contains("Ragon web server started"), "{stdout}");
+        assert!(stderr.contains("Could not listen on port"), "{stderr}");
+    }
+
     /// Bug #2662: `ragon web start` and `stop` with another `CODEX_HOME` leave the user's own agent or
     /// unit alone. The real commands, in a child process whose only `launchctl` and `systemctl` are
     /// stand-ins that write down what they were asked.
