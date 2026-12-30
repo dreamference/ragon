@@ -338,7 +338,7 @@ def test_fit_copy_buttons_copy_exact_command_in_browser() -> None:
 
 def test_the_published_script_and_style_are_what_the_source_builds(tmp_path: Path) -> None:
     """A change made only in the built file is lost with the next build (#5810)."""
-    _load_builder_module().WebsiteBuilder.build_next(tmp_path)
+    _load_builder_module().WebsiteBuilder.build_front(tmp_path)
     for name in ("next.js", "next.css"):
         built = (tmp_path / "next" / name).read_text(encoding="utf-8")
         published = (WEBSITE / "next" / name).read_text(encoding="utf-8")
