@@ -1050,3 +1050,482 @@ fn the_store_and_the_senders_open_only_local_sockets_and_a_second_socket_fails()
     linux_sockets::finish_all(senders);
     assert_eq!(store.stop(), (Some(0), String::new()));
 }
+
+fn run_monitor_traces(home: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_ragon-node-monitor"))
+        .arg("traces")
+        .args(args)
+        .env("HOME", home)
+        .env_remove("XDG_STATE_HOME")
+        .output()
+        .unwrap()
+}
+
+fn snapshot_tree(root: &Path) -> Vec<(String, u64)> {
+    let mut entries = Vec::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(current) = dirs.pop() {
+        for entry in fs::read_dir(&current).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            assert!(
+                !rel.ends_with(".sock") && rel != "writer.lock",
+                "unexpected socket or lock file in telemetry tree: {rel}"
+            );
+            if meta.is_dir() {
+                dirs.push(path);
+            } else {
+                entries.push((rel, meta.len()));
+            }
+        }
+    }
+    entries.sort();
+    entries
+}
+
+fn set_tree_readonly(root: &Path, readonly: bool) {
+    let (dir_mode, file_mode) = if readonly {
+        (0o500, 0o400)
+    } else {
+        (0o700, 0o600)
+    };
+    if !readonly {
+        fs::set_permissions(root, fs::Permissions::from_mode(dir_mode)).unwrap();
+    }
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if fs::symlink_metadata(&path).unwrap().is_dir() {
+            set_tree_readonly(&path, readonly);
+        } else {
+            fs::set_permissions(&path, fs::Permissions::from_mode(file_mode)).unwrap();
+        }
+    }
+    if readonly {
+        fs::set_permissions(root, fs::Permissions::from_mode(dir_mode)).unwrap();
+    }
+}
+
+#[test]
+fn the_monitor_query_command_reads_a_rotated_set_a_half_written_last_line_and_0912_files() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".local/state/dreamference/logs/telemetry");
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let old1_ms = now_ms - 120_000;
+    let old2_ms = now_ms - 60_000;
+
+    let web_submit = Operation::registered("web", "web.submit").unwrap();
+    let web_turn = Operation::registered("web", "web.turn").unwrap();
+    let gate_route = Operation::registered("gate", "gate.route").unwrap();
+    let engine_req = Operation::registered("engine", "engine.request").unwrap();
+
+    // 1. 0.9.12 `traces/<ms>-<number>.jsonl` segments and `counters.json`, with a half-written
+    //    last line in segment 2 and a root span whose child span + first-word event land in
+    //    rotated 0.9.13 `otlp/` segments. No socket or store daemon is started.
+    let old_only = TraceContext::root().unwrap();
+    let split_root = TraceContext::root().unwrap();
+    let split_child = split_root.child().unwrap();
+    let old_second = TraceContext::root().unwrap();
+    let old_torn = TraceContext::root().unwrap();
+
+    let rec_old_only = Record::span(
+        web_turn,
+        &old_only,
+        None,
+        old1_ms * 1_000_000,
+        12_000_000,
+        Outcome::Ok,
+    );
+    let rec_split_root = Record::span(
+        web_submit,
+        &split_root,
+        None,
+        (old1_ms + 100) * 1_000_000,
+        90_000_000,
+        Outcome::Ok,
+    );
+    let rec_old_second = Record::span(
+        gate_route,
+        &old_second,
+        None,
+        old2_ms * 1_000_000,
+        20_000_000,
+        Outcome::Ok,
+    );
+    let rec_old_torn = Record::span(
+        web_turn,
+        &old_torn,
+        None,
+        (old2_ms + 50) * 1_000_000,
+        10_000_000,
+        Outcome::Ok,
+    )
+    .to_json();
+
+    let traces_dir = dir.join("traces");
+    fs::create_dir_all(&traces_dir).unwrap();
+    fs::write(
+        traces_dir.join(format!("{old1_ms:013}-000001.jsonl")),
+        format!("{}\n{}\n", rec_old_only.to_json(), rec_split_root.to_json()),
+    )
+    .unwrap();
+    fs::write(
+        traces_dir.join(format!("{old2_ms:013}-000002.jsonl")),
+        format!(
+            "{}\n{}",
+            rec_old_second.to_json(),
+            &rec_old_torn[..rec_old_torn.len() / 2]
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join(COUNTERS_FILE),
+        format!(
+            "{}\n",
+            json!({
+                "schema_version": 1,
+                "written": 3,
+                "dropped": { "queue_full": 2 },
+                "reported": []
+            })
+        ),
+    )
+    .unwrap();
+
+    // 2. Rotated 0.9.13 `otlp/traces-*` and `otlp/logs-*` segment set written directly on disk
+    //    (continuing numbering at `000003..`), followed by half-written last lines on both
+    //    newest OTLP signal segments.
+    let otlp_first = TraceContext::root().unwrap();
+    let otlp_second = TraceContext::root().unwrap();
+    let torn_otlp = TraceContext::root().unwrap();
+    let one_max = s_line_len(&web_submit) + 1;
+    let rot_limits = Limits {
+        segment_bytes: one_max + 16,
+        ..Limits::default()
+    };
+    let mut writer = FileWriter::open(&dir, rot_limits, now_ms - 5_000).unwrap();
+    assert_eq!(
+        writer
+            .write(
+                &Batch {
+                    records: vec![
+                        Record::span(
+                            gate_route,
+                            &split_child,
+                            Some(&split_root),
+                            (now_ms - 5_000) * 1_000_000,
+                            40_000_000,
+                            Outcome::Ok,
+                        ),
+                        Record::event(web_submit, Severity::Info, (now_ms - 4_900) * 1_000_000)
+                            .in_span(&split_root)
+                            .duration_ns(15_000_000),
+                    ],
+                },
+                now_ms - 5_000,
+            )
+            .len(),
+        2
+    );
+    assert_eq!(
+        writer
+            .write(
+                &Batch {
+                    records: vec![
+                        Record::span(
+                            web_submit,
+                            &otlp_first,
+                            None,
+                            (now_ms - 4_000) * 1_000_000,
+                            30_000_000,
+                            Outcome::Ok,
+                        ),
+                        Record::event(gate_route, Severity::Warn, (now_ms - 3_900) * 1_000_000)
+                            .in_span(&otlp_first)
+                            .duration_ns(1_000),
+                    ],
+                },
+                now_ms - 4_000,
+            )
+            .len(),
+        2
+    );
+    assert_eq!(
+        writer
+            .write(
+                &Batch {
+                    records: vec![
+                        Record::span(
+                            web_submit,
+                            &otlp_second,
+                            None,
+                            (now_ms - 3_000) * 1_000_000,
+                            50_000_000,
+                            Outcome::Timeout,
+                        ),
+                        Record::event(web_submit, Severity::Info, (now_ms - 2_900) * 1_000_000)
+                            .in_span(&otlp_second)
+                            .duration_ns(22_000_000),
+                    ],
+                },
+                now_ms - 3_000,
+            )
+            .len(),
+        2
+    );
+    writer.close().unwrap();
+    let _ = fs::remove_file(dir.join("writer.lock"));
+
+    let mut otlp_traces: Vec<PathBuf> = Vec::new();
+    let mut otlp_logs: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(dir.join("otlp")).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if name.starts_with("traces-") {
+            otlp_traces.push(path);
+        } else if name.starts_with("logs-") {
+            otlp_logs.push(path);
+        }
+    }
+    otlp_traces.sort();
+    otlp_logs.sort();
+    assert!(
+        otlp_traces.len() >= 3 && otlp_logs.len() >= 3,
+        "expected rotated OTLP trace and log segments, got traces={otlp_traces:?} logs={otlp_logs:?}"
+    );
+
+    let torn_span_line = encode_batch(&[Record::span(
+        engine_req,
+        &torn_otlp,
+        None,
+        (now_ms - 2_000) * 1_000_000,
+        10_000,
+        Outcome::Ok,
+    )])
+    .0
+    .unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(otlp_traces.last().unwrap())
+        .unwrap()
+        .write_all(&torn_span_line.as_bytes()[..torn_span_line.len() / 2])
+        .unwrap();
+
+    let torn_log_line =
+        encode_batch(&[
+            Record::event(web_submit, Severity::Info, (now_ms - 2_000) * 1_000_000)
+                .in_span(&otlp_first)
+                .duration_ns(999_000_000),
+        ])
+        .1
+        .unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(otlp_logs.last().unwrap())
+        .unwrap()
+        .write_all(&torn_log_line.as_bytes()[..torn_log_line.len() / 2])
+        .unwrap();
+
+    let before = snapshot_tree(&dir);
+    set_tree_readonly(&dir, true);
+
+    // 3. Query exclusively through `ragon-node-monitor traces` (both default HOME resolution
+    //    and explicit `--dir`), with the tree read-only and zero sockets anywhere.
+    let default_out = run_monitor_traces(home.path(), &["--days", "1"]);
+    assert!(
+        default_out.status.success(),
+        "ragon-node-monitor traces failed: status={} stderr={}",
+        default_out.status,
+        String::from_utf8_lossy(&default_out.stderr)
+    );
+    assert!(default_out.stderr.is_empty());
+    let default_overview: Value = serde_json::from_slice(&default_out.stdout).unwrap();
+
+    let dir_str = dir.to_str().unwrap();
+    let dir_out = run_monitor_traces(home.path(), &["--days", "1", "--dir", dir_str]);
+    assert!(dir_out.status.success());
+    let overview: Value = serde_json::from_slice(&dir_out.stdout).unwrap();
+    assert_eq!(default_overview["total"], overview["total"]);
+    assert_eq!(default_overview["traces"], overview["traces"]);
+
+    assert_eq!(overview["total"], 5);
+    assert_eq!(overview["written"], 9);
+    assert_eq!(overview["dropped"]["queue_full"], 2);
+    assert!(
+        !overview["charts"]["ragon.client.first_word"]["points"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !overview["charts"]["ragon.gate.queue.wait"]["points"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !overview["charts"]["ragon.errors"]["points"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let listed = overview["traces"].as_array().unwrap();
+    let find_listed = |id: &str| listed.iter().find(|item| item["id"] == id);
+    for present in [
+        &old_only,
+        &old_second,
+        &split_root,
+        &otlp_first,
+        &otlp_second,
+    ] {
+        assert!(
+            find_listed(&present.trace_id()).is_some(),
+            "monitor overview missing trace {}",
+            present.trace_id()
+        );
+        let one = run_monitor_traces(
+            home.path(),
+            &["--trace", &present.trace_id(), "--dir", dir_str],
+        );
+        assert!(
+            one.status.success(),
+            "monitor --trace failed for {}: {}",
+            present.trace_id(),
+            String::from_utf8_lossy(&one.stderr)
+        );
+        let doc: Value = serde_json::from_slice(&one.stdout).unwrap();
+        assert_eq!(doc["id"], present.trace_id());
+    }
+    for cut in [&old_torn, &torn_otlp] {
+        assert!(
+            find_listed(&cut.trace_id()).is_none(),
+            "half-written trace must be skipped in overview: {}",
+            cut.trace_id()
+        );
+        let one = run_monitor_traces(home.path(), &["--trace", &cut.trace_id(), "--dir", dir_str]);
+        assert_eq!(one.status.code(), Some(1));
+        assert!(one.stdout.is_empty());
+    }
+
+    let split_out = run_monitor_traces(
+        home.path(),
+        &["--trace", &split_root.trace_id(), "--dir", dir_str],
+    );
+    let joined: Value = serde_json::from_slice(&split_out.stdout).unwrap();
+    assert_eq!(joined["total"], 2);
+    assert_eq!(joined["spans"].as_array().unwrap().len(), 2);
+    assert_eq!(joined["first_word_ns"], 15_000_000);
+    assert_eq!(joined["queue_wait_ns"], 40_000_000);
+
+    let first_out = run_monitor_traces(
+        home.path(),
+        &["--trace", &otlp_first.trace_id(), "--dir", dir_str],
+    );
+    let first_doc: Value = serde_json::from_slice(&first_out.stdout).unwrap();
+    assert_eq!(first_doc["first_word_ns"], Value::Null);
+
+    let second_out = run_monitor_traces(
+        home.path(),
+        &["--trace", &otlp_second.trace_id(), "--dir", dir_str],
+    );
+    let second_doc: Value = serde_json::from_slice(&second_out.stdout).unwrap();
+    assert_eq!(second_doc["first_word_ns"], 22_000_000);
+    assert_eq!(find_listed(&otlp_second.trace_id()).unwrap()["errors"], 1);
+
+    set_tree_readonly(&dir, false);
+    assert_eq!(snapshot_tree(&dir), before);
+
+    // 4. Size-rotated and partially evicted OTLP set queried via `ragon-node-monitor traces`.
+    let rotated_dir = home.path().join("rotated-monitor");
+    fs::create_dir_all(&rotated_dir).unwrap();
+    let sample_ctx = TraceContext::root().unwrap();
+    let sample_ts = (now_ms - 1_000) * 1_000_000;
+    let (s_line, e_line) = encode_batch(&[
+        Record::span(
+            web_submit,
+            &sample_ctx,
+            None,
+            sample_ts,
+            10_000_000,
+            Outcome::Ok,
+        ),
+        Record::event(web_submit, Severity::Info, sample_ts + 100)
+            .in_span(&sample_ctx)
+            .duration_ns(9_000_000),
+    ]);
+    let pair_bytes = (s_line.unwrap().len() + e_line.unwrap().len() + 2) as u64;
+    let evict_limits = Limits {
+        segment_bytes: one_max + 16,
+        trace_bytes: 3 * pair_bytes + 32,
+        ..Limits::default()
+    };
+    let mut rot_writer = FileWriter::open(&rotated_dir, evict_limits, now_ms - 1_000).unwrap();
+    let mut rotated_ids = Vec::new();
+    for step in 0..5u64 {
+        let ctx = TraceContext::root().unwrap();
+        rotated_ids.push(ctx.trace_id());
+        let ts_ns = (now_ms - 1_000 + step) * 1_000_000;
+        let span = Record::span(web_submit, &ctx, None, ts_ns, 10_000_000, Outcome::Ok);
+        let ev = Record::event(web_submit, Severity::Info, ts_ns + 100)
+            .in_span(&ctx)
+            .duration_ns((step + 1) * 1_000_000);
+        assert_eq!(
+            rot_writer
+                .write(
+                    &Batch {
+                        records: vec![span, ev]
+                    },
+                    now_ms - 1_000 + step,
+                )
+                .len(),
+            2
+        );
+    }
+    rot_writer.close().unwrap();
+    let _ = fs::remove_file(rotated_dir.join("writer.lock"));
+
+    let rot_str = rotated_dir.to_str().unwrap();
+    let rot_out = run_monitor_traces(home.path(), &["--days", "1", "--dir", rot_str]);
+    assert!(rot_out.status.success());
+    let rot_overview: Value = serde_json::from_slice(&rot_out.stdout).unwrap();
+    assert_eq!(rot_overview["total"], 3);
+    assert!(rot_overview["dropped"]["storage_evicted"].as_u64().unwrap() >= 4);
+    for evicted in &rotated_ids[..2] {
+        let miss = run_monitor_traces(home.path(), &["--trace", evicted, "--dir", rot_str]);
+        assert_eq!(miss.status.code(), Some(1));
+    }
+    for (idx, kept) in rotated_ids[2..].iter().enumerate() {
+        let hit = run_monitor_traces(home.path(), &["--trace", kept, "--dir", rot_str]);
+        assert!(hit.status.success());
+        let doc: Value = serde_json::from_slice(&hit.stdout).unwrap();
+        assert_eq!(doc["first_word_ns"], (idx as u64 + 3) * 1_000_000);
+    }
+
+    // 5. Missing store directory returns an empty overview (exit 0); invalid flags exit 2.
+    let missing_dir = home.path().join("missing-telemetry");
+    let missing_out = run_monitor_traces(home.path(), &["--dir", missing_dir.to_str().unwrap()]);
+    assert!(missing_out.status.success());
+    let missing_doc: Value = serde_json::from_slice(&missing_out.stdout).unwrap();
+    assert_eq!(missing_doc["total"], 0);
+    assert_eq!(missing_doc["traces"], json!([]));
+
+    let valid_id = old_only.trace_id();
+    for bad in [
+        &["--days", "0"][..],
+        &["--days", "15"][..],
+        &["--trace", "not-a-trace-id"][..],
+        &["--days", "1", "--trace", &valid_id][..],
+        &["--unknown"][..],
+    ] {
+        assert_eq!(run_monitor_traces(home.path(), bad).status.code(), Some(2));
+    }
+}
