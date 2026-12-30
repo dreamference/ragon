@@ -1,5 +1,7 @@
 # Ragon on KakaoTalk and WeChat: two more adapters for `ragon chat`
 
+For 0.9.13, shared sessions, commands, approvals and delivery follow [Views](./DREAMFERENCE_RAGON_CHAT.md#views) in the chat spec.
+
 **Status:** written 2026-11-27 on branch `spec/kakao-wechat` for 1.0; landed 2026-12-07 for **0.9.11**, which the owner moved both bridges into on 2026-12-07, with Telegram's feature set (text, approvals, files, images, message edits) as the first version (§16). Nothing built. The owner's answers of 2026-11-27 are in §0; the 0.9.11 requirements, rows and open points are in §16, with every owner answer of 2026-12-07 up to Q124 folded in; Q124 is a coordinator default the owner may veto.
 
 **Spec owner:** the owner. **Depends on:** [RAGON_CHAT](./DREAMFERENCE_RAGON_CHAT.md) (the bridge, its hub, threads, approvals, rendering, splitting, bounds), [RAGON_DISCORD](./DREAMFERENCE_RAGON_DISCORD.md) (the shape of a third-party adapter, "the vendor reads it" consent), [RAGON_SIGNAL](./DREAMFERENCE_RAGON_SIGNAL.md) §8 (approvals by typed YES/NO), [RAGON_REMOTE_ACCESS](./DREAMFERENCE_RAGON_REMOTE_ACCESS.md) §2, §15 (the user's relay box, its SNI pass-through on 443, public certificates issued on the node), [RAGON_EGRESS](./DREAMFERENCE_RAGON_EGRESS.md) §10.9 (declared exceptions), [RAGON_AIRGAPPED](./DREAMFERENCE_RAGON_AIRGAPPED.md).
@@ -128,8 +130,8 @@ The WeChat text names Tencent and Chinese law instead. Setup refuses without a t
 ```
 
 - **One process, more adapters.** `ragon chat serve` (`ragon-chat.service`) runs each enabled adapter as a task with the shared back-off; one failing never stops another (CHAT §2).
-- **Hub keys:** `kakao:<botUserKey>`, `wechat:<ilink_user_id>`, `wecom:<chatid>` (a single chat) or `wecom:<chatid>/<userid>` (an internal group). `threads.json` and the bindings (AUTH §14.1, `bindings.rs`) need nothing new beyond the kinds.
-- **Phone threads** are Ask threads with `approval_policy = "never"` and the chat prompt, as for every phone messenger (CHAT §16.3).
+- ~~**Hub keys:** `kakao:<botUserKey>`, `wechat:<ilink_user_id>`, `wecom:<chatid>` (a single chat) or `wecom:<chatid>/<userid>` (an internal group). `threads.json` and the bindings (AUTH §14.1, `bindings.rs`) need nothing new beyond the kinds.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**Phone threads** are Ask threads with `approval_policy = "never"` and the chat prompt, as for every phone messenger (CHAT §16.3).~~ (2026-12-30, replaced by 0.1 / Views)
 
 ## 4. The inbound path through the user's relay box (KakaoTalk only)
 

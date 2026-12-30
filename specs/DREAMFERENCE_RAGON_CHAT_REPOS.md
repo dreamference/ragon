@@ -1,5 +1,7 @@
 # Ragon Chat Repos: Work mode on a forge repository from a phone
 
+For 0.9.13, shared sessions, commands, approvals and delivery follow [Views](./DREAMFERENCE_RAGON_CHAT.md#views) in the chat spec.
+
 **Status:** proposed and decided by the owner (§0.1). The same day the owner ordered the Mini App's missing pieces built (§10), together with the `ragon web` repository service they need (§4). Phase 1 (G1–G14) and Phase 3's Full Access, worktree pruning and `allow_main` forge branch protection were built and merged (`ragon-rs/web/src/chat_repos.rs`, `repo_limits.rs`, `telegram_app.rs`, `ragon-rs/src/chat.rs`, `ragon-rs/chat/src/repo_notice.rs`, `desktop/ui/`, `dreamference/forge/forge_phone.py`). Phase 0's live measurements, Phase 2 (Signal and Matrix text commands) and G11 (Discord's front) remain (§13).
 
 **Spec owner:** the owner. **Names:** post-rename (`ragon`, `ragon-admin`, `~/.ragon`). Machines use the repository's placeholders: `gx10-1a2b` is the main node, `node-b` another node, and `<front>` is `ragon web`'s HTTPS front on the owner's tailnet. Real names and addresses are never written here.
@@ -27,10 +29,10 @@
 1. **A phone chat can switch between forge repositories and work in the chosen one in full Work mode,** as in the desktop app's Work view. The agent edits a checkout of the repository, and approvals are answered on the phone. `/repo off` goes back to Ask.
 2. **Every forge repository is reachable, private ones included,** the pre-rewrite archive among them. Nothing outside the forge is reachable: no GitHub URL, no folder path, no other host.
 3. **Phone edits land in a checkout of their own, on their own branch.** Each thread gets a worktree under `~/.ragon/chat-repos/<org>/<repo>/<thread>` on the node, on the branch `phone/<thread>`, cloned from the forge of record. The owner's own working tree is never touched. `/merge` brings the branch in when the owner is happy. Working on `main` directly is an opt-in per repository, never the default (§3.3).
-4. **On Telegram and Discord, repo work is private by design, not by consent.**
-   - **Where the work happens:** Work mode, diffs, code, file contents and any approval that shows code happen only inside `ragon web`'s own page. On Telegram that's the Mini App, which the phone loads straight from the node over the tailnet (MOONSHOT §15). On Discord it's the link button that opens `<front>` (DISCORD §3.11).
-   - **What the bot sends:** only fixed-template notices, such as "Turn finished in ragon: 3 files changed", with a button that opens the page. It never sends code, file text, file names, commands or the model's words. A typed test proves this (§12.2).
-   - **No consent line:** because no code reaches Telegram's or Discord's servers, private repositories need none.
+4. ~~**On Telegram and Discord, repo work is private by design, not by consent.**~~ (2026-12-30, replaced by 0.1 / Views)
+   - ~~**Where the work happens:** Work mode, diffs, code, file contents and any approval that shows code happen only inside `ragon web`'s own page. On Telegram that's the Mini App, which the phone loads straight from the node over the tailnet (MOONSHOT §15). On Discord it's the link button that opens `<front>` (DISCORD §3.11).~~ (2026-12-30, replaced by 0.1 / Views)
+   - ~~**What the bot sends:** only fixed-template notices, such as "Turn finished in ragon: 3 files changed", with a button that opens the page. It never sends code, file text, file names, commands or the model's words. A typed test proves this (§12.2).~~ (2026-12-30, replaced by 0.1 / Views)
+   - ~~**No consent line:** because no code reaches Telegram's or Discord's servers, private repositories need none.~~ (2026-12-30, replaced by 0.1 / Views)
 5. **On Signal and Matrix, code can be shown inline.**
    - **Signal** is end-to-end encrypted. Matrix stays on the owner's own machines (CHAT §5.4).
    - **Text commands** carry the whole flow on both, including diffs, approvals with commands, and the agent's answers.
@@ -54,7 +56,7 @@
 | R1 | What may a chat do in a repository? | **Full Work mode**, as the desktop app's Work: edits in a checkout, approvals on the phone |
 | R2 | Which repositories? | **Every forge repository, private ones included** (the pre-rewrite archive too) |
 | R3 | Where phone edits land | **A separate checkout, on `phone/<thread>`**, so the owner's desk work is never clobbered; `/merge` brings them in; working on `main` is not the default |
-| R4 | Private repositories on Telegram and Discord | **Reachable, and private by design:** repo work runs in the Mini App (Telegram) or the `ragon web` link (Discord), which load from the node; bot messages carry titles and short status only. No consent line |
+| R4 | Private repositories on Telegram and Discord | ~~**Reachable, and private by design:** repo work runs in the Mini App (Telegram) or the `ragon web` link (Discord), which load from the node; bot messages carry titles and short status only. No consent line~~ (2026-12-30, replaced by 0.1 / Views) |
 | R5 | Signal and Matrix | **Code inline**, as specified (§5.2) |
 | R6 | The Mini App's gaps | **Build them** (§10), in the order given there |
 
@@ -97,7 +99,7 @@
 
 - **Parsing is shared.** It lives in the hub (`ragon-rs/chat`), which serves Matrix, Telegram and Discord, and in the Signal bridge.
 - **The routes behind each command are one set,** `ragon web`'s (§4.7).
-- **A message typed in the Telegram or Discord chat while a repository is current** is never sent to a Work thread. The bot answers "Repo work happens in the app" with the Open button, because an answer there could carry code. Ask works there as before.
+- ~~**A message typed in the Telegram or Discord chat while a repository is current** is never sent to a Work thread. The bot answers "Repo work happens in the app" with the Open button, because an answer there could carry code. Ask works there as before.~~ (2026-12-30, replaced by 0.1 / Views)
 
 ### 2.1 Each bridge's own affordances
 
@@ -288,7 +290,7 @@ The repository service is one more module, `ragon-rs/web/src/chat_repos.rs`. Its
 
 ### 5.3 What Telegram and Discord receive
 
-The bot receives only `RepoNotice` values (§12.2), each built from a fixed template:
+~~The bot receives only `RepoNotice` values (§12.2), each built from a fixed template:~~ (2026-12-30, replaced by 0.1 / Views)
 
 | Notice | Text (all of it) |
 |---|---|
@@ -326,10 +328,10 @@ Phone Work threads start in **workspace-write** with **on-request** approvals, t
 Every turn on a repository thread carries an explicit sandbox, written by the policy in both enforcers whatever the page sent: the user's own `[sandbox_workspace_write]` from `$CODEX_HOME/config.toml` (its writable roots, and the network on, as the launcher writes it, unless the thread's air gap is `on`), `readOnly` with the same network in a read-only checkout, and `dangerFullAccess` only under §6.3. A turn's sandbox holds for the turns after it, so writing it on every turn is what keeps a thread from keeping a wider one.
 
 Approvals, on every bridge:
-- **Commands and file changes:** relayed as today, Approve means once, with nonces. `acceptForSession` and policy amendments are never offered from a phone.
+- ~~**Commands and file changes:** relayed as today, Approve means once, with nonces. `acceptForSession` and policy amendments are never offered from a phone.~~ (2026-12-30, replaced by 0.1 / Views)
 - **`item/permissions/requestApproval`** (more network or file access) is relayed with `scope: "turn"`, on every bridge for Work threads. This changes SIGNAL §8, which declines it, and the change applies to `chat-work` threads only.
-- **On Telegram and Discord** every approval is answered in the page, since it shows a command or a patch. The bot sends the "Approval waiting" notice.
-- **A secret question** (`isSecret`) is still refused from a messenger. In the page it's answered like any field, since the page loads straight from the node.
+- ~~**On Telegram and Discord** every approval is answered in the page, since it shows a command or a patch. The bot sends the "Approval waiting" notice.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**A secret question** (`isSecret`) is still refused from a messenger. In the page it's answered like any field, since the page loads straight from the node.~~ (2026-12-30, replaced by 0.1 / Views)
 
 ### 6.2 The air gap
 
@@ -414,8 +416,8 @@ The Ask bounds of CHAT §16.3 (180 s, 25 tool calls) would cut an edit in half, 
 
 - **Reachable on every bridge (R2, R4).**
 - **Signal and Matrix show their code inline** (R5). Signal keeps it in the owner's end-to-end encrypted history, including Note to Self on every linked device. Matrix keeps it on the node's homeserver.
-- **Telegram and Discord never see it,** by construction (§5.3, §12.2).
-- **What those two servers do learn** is listed here once:
+- ~~**Telegram and Discord never see it,** by construction (§5.3, §12.2).~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**What those two servers do learn** is listed here once:~~ (2026-12-30, replaced by 0.1 / Views)
   - repository and branch names (one is `archive-pre-rewrite`);
   - counts, and the times of turns and approvals;
   - that the Mini App or link was opened.
@@ -515,14 +517,14 @@ All tests use a scratch `HOME`, a forge stand-in, local bare repositories, and s
 - **Nights:** a turn failing with the gate's benchmark 503 is reported with SIGNAL §17.3's line, and `/push` still works.
 - **G2:** launch pairing is refused for an unpaired Telegram user, a stale or forged launch, or a host other than the front, and isn't approved without the bot's Approve. An approved device can be revoked.
 
-### 12.2 No file content reaches Telegram or Discord (`cargo test -p ragon-chat`)
+### ~~12.2 No file content reaches Telegram or Discord (`cargo test -p ragon-chat`)~~ (2026-12-30, replaced by 0.1 / Views)
 
 - **By type:** the Telegram and Discord adapters take repository events only as `RepoNotice`. Its fields are a forge name, a branch name, counts, and an enum of actions. The type has no free-text field, so no code path can put a string from a file, a diff, a command or the model into it.
 - **By test**, `repo_turns_send_no_content_to_telegram_or_discord`:
   - **Setup:** a scripted agent runs a full repository turn (a command, a file change, an approval, a streamed answer, a commit, a push, a refused push, a merge) in a stand-in checkout. Distinct sentinel strings sit in a file's contents, the file's name, its diff, the command, the command's output, the model's answer, the commit message, the thread's name and a denylisted line.
   - **Checked:** every request body the Telegram stand-in and the Discord stand-in receive, including `callback_data`, button labels, topic names, drafts and rich blocks.
-  - **The assertion:** no sentinel appears anywhere. The same turn through the Signal and Matrix stand-ins does show the answer and the diff, which proves the sentinels were really produced.
-- **A typed message in a repository's topic,** Telegram or Discord, is never forwarded to a Work thread.
+  - ~~**The assertion:** no sentinel appears anywhere. The same turn through the Signal and Matrix stand-ins does show the answer and the diff, which proves the sentinels were really produced.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**A typed message in a repository's topic,** Telegram or Discord, is never forwarded to a Work thread.~~ (2026-12-30, replaced by 0.1 / Views)
 
 ### 12.3 Bridges
 
