@@ -32,7 +32,7 @@ impl Machine for Held {
     fn project_problem(&self, _file: &AutomationFile) -> Option<String> {
         None
     }
-    fn start(&mut self, _file: &AutomationFile, _sidecar: &Sidecar, _record: &RunRecord) -> Result<(), String> {
+    fn start(&mut self, _file: &AutomationFile, _sidecar: &Sidecar, _record: &RunRecord, _project_index: usize) -> Result<(), String> {
         unreachable!("a benchmark holds the machine")
     }
 }
@@ -56,7 +56,7 @@ impl Machine for Unknown {
     fn project_problem(&self, _file: &AutomationFile) -> Option<String> {
         None
     }
-    fn start(&mut self, _file: &AutomationFile, _sidecar: &Sidecar, _record: &RunRecord) -> Result<(), String> {
+    fn start(&mut self, _file: &AutomationFile, _sidecar: &Sidecar, _record: &RunRecord, _project_index: usize) -> Result<(), String> {
         unreachable!("never asked to")
     }
 }

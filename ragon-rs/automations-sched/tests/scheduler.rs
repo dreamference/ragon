@@ -24,6 +24,7 @@ struct Fake {
     model_up: bool,
     project_missing: bool,
     started: Vec<String>,
+    started_automations: Vec<String>,
     started_projects: Vec<String>,
     alive: bool,
     /// What the machine's queue of agent runs answers.
@@ -50,7 +51,7 @@ impl Fake {
         }
     }
     fn new() -> Self {
-        Self { running: 0, active_automation: None, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), started_projects: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0 }
+        Self { running: 0, active_automation: None, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), started_automations: Vec::new(), started_projects: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0 }
     }
 }
 
@@ -62,7 +63,13 @@ impl Machine for Fake {
         if night { 0 } else { self.running }
     }
     fn automation_running(&self, id: &str) -> bool {
-        self.running > 0 && self.active_automation.is_none_or(|active| active == id)
+        self.running > 0 && self.active_automation.map_or_else(
+            || {
+                self.started_automations.iter().rev().take(self.running).any(|started| started == id)
+                    || (self.started_automations.is_empty() && id == "watch")
+            },
+            |active| active == id,
+        )
     }
     fn benchmark(&self) -> Option<String> {
         self.benchmark.clone()
@@ -96,9 +103,10 @@ impl Machine for Fake {
     fn leave(&mut self, run_id: &str) {
         self.left.push(run_id.to_string());
     }
-    fn start(&mut self, file: &AutomationFile, _sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
-        self.started_projects.extend(file.cwds.first().cloned());
+    fn start(&mut self, file: &AutomationFile, _sidecar: &Sidecar, record: &RunRecord, project_index: usize) -> Result<(), String> {
+        self.started_projects.extend(file.cwds.get(project_index).cloned());
         self.started.push(record.run_id.clone());
+        self.started_automations.push(file.id.clone());
         self.running += 1;
         Ok(())
     }
@@ -505,7 +513,6 @@ fn standalone_run_now_waits_for_same_automation() {
 }
 
 #[test]
-#[ignore = "bug #5753: a scheduled firing only starts the first project"]
 fn multi_project_firing_runs_each_existing_project_in_order() {
     for second_exists in [true, false] {
         let mut rig = rig(HOURLY);
@@ -757,7 +764,7 @@ fn night_templates_fire_ahead_of_night_shift_window_on_same_tick() {
         fn project_problem(&self, _file: &AutomationFile) -> Option<String> {
             None
         }
-        fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, _record: &RunRecord) -> Result<(), String> {
+        fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, _record: &RunRecord, _project_index: usize) -> Result<(), String> {
             self.order.push(file.id.clone());
             if sidecar.is_night() && sidecar.role == Some(ragon_automations::NightRole::Window) {
                 self.night_running += 1;
@@ -860,6 +867,7 @@ fn heartbeat_admission_enforces_five_minute_floor_and_never_catches_up_on_busy_b
             _file: &AutomationFile,
             _sidecar: &Sidecar,
             _record: &RunRecord,
+            _project_index: usize,
         ) -> Result<(), String> {
             unreachable!("slot is full")
         }
@@ -921,6 +929,7 @@ fn heartbeats_never_run_two_at_once_on_same_thread_or_mid_turn_thread() {
             file: &AutomationFile,
             _sidecar: &Sidecar,
             _record: &RunRecord,
+            _project_index: usize,
         ) -> Result<(), String> {
             if let Some(tid) = &file.target_thread_id {
                 self.active_threads.insert(tid.clone());
