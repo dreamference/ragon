@@ -57,6 +57,11 @@ fn is_executable(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn is_executable(path: &Path) -> bool {
     let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+    is_windows_executable(path, &extensions)
+}
+
+#[cfg(any(not(unix), test))]
+fn is_windows_executable(path: &Path, extensions: &str) -> bool {
     extensions
         .split(';')
         .filter_map(|extension| extension.strip_prefix('.'))
@@ -162,6 +167,21 @@ mod tests {
         // A file on PATH that cannot be executed is not a program, and a path is not looked up.
         assert!(!host.has_program("not-executable"));
         assert!(!host.has_program("../gh"));
+    }
+
+    #[test]
+    #[ignore = "bug #6243"]
+    fn windows_preflight_accepts_explicit_exe_name() {
+        let dir = crate::testing::scratch("preflight-windows-extension");
+        let executable = dir.join("git.exe");
+        std::fs::write(&executable, "").unwrap();
+        let data = dir.join("notes.txt");
+        std::fs::write(&data, "").unwrap();
+        let extensions = ".EXE;.CMD";
+
+        assert!(is_windows_executable(&dir.join("git"), extensions));
+        assert!(is_windows_executable(&executable, extensions));
+        assert!(!is_windows_executable(&data, extensions));
     }
 
     #[test]
