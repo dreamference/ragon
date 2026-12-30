@@ -779,9 +779,9 @@ fn run_session(
     let schema_file = match &request.json_schema {
         Some(schema) => {
             serde_json::from_str::<Value>(schema).map_err(|err| anyhow::anyhow!("--json-schema is not JSON: {err}"))?;
-            let path = schema_dir.join(format!("ragon-compat-schema-{}.json", std::process::id()));
-            std::fs::write(&path, schema)?;
-            Some(path)
+            let mut file = tempfile::Builder::new().prefix("ragon-compat-schema-").suffix(".json").tempfile_in(schema_dir)?;
+            file.write_all(schema.as_bytes())?;
+            Some(file.into_temp_path())
         }
         None => None,
     };
@@ -789,24 +789,28 @@ fn run_session(
     command.args(args.iter().map(OsString::from));
     let started = Instant::now();
     let mut child = command.spawn()?;
-    let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("the session's output could not be read"))?;
-    for line in std::io::BufReader::new(stdout).lines() {
-        let Ok(line) = line else { break };
-        let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
-        let (lines, step) = translator.on_event(&event, Instant::now());
-        for message in lines {
-            writeln!(out, "{message}")?;
+    let stream = (|| -> std::io::Result<()> {
+        let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("the session's output could not be read"))?;
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(event) = serde_json::from_str::<Value>(&line?) else { continue };
+            let (lines, step) = translator.on_event(&event, Instant::now());
+            for message in lines {
+                writeln!(out, "{message}")?;
+            }
+            out.flush()?;
+            if step == Step::Stop {
+                interrupt(&mut child);
+                break;
+            }
         }
-        out.flush()?;
-        if step == Step::Stop {
-            interrupt(&mut child);
-            break;
-        }
+        Ok(())
+    })();
+    if stream.is_err() {
+        interrupt(&mut child);
     }
-    let status = child.wait()?;
-    if let Some(path) = &schema_file {
-        let _ = std::fs::remove_file(path);
-    }
+    let status = child.wait();
+    stream?;
+    let status = status?;
     let structured = schema_file
         .as_ref()
         .and_then(|_| translator.last_text())
@@ -1000,7 +1004,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #5818: a closed print reader skips child and schema cleanup"]
     fn broken_pipe_stops_child_and_removes_schema() {
         struct CloseAfterInit {
             reader: Option<std::io::PipeReader>,
