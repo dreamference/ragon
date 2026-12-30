@@ -137,6 +137,32 @@ fn refresh_tokens(fx: &Fixture, user: &str) -> Vec<String> {
     fx.refresh[user].as_array().unwrap().iter().map(|t| t.as_str().unwrap().to_string()).collect()
 }
 
+/// Exercise the chunks embedded in this server, including their production transforms.
+fn bundled_chunk(prefix: &str) -> String {
+    let (path, _) = ragon_web_server::assets::UI_ASSETS.iter()
+        .find(|(path, bytes)| path.starts_with(prefix) && path.ends_with(".js") && bytes.len() > 1024)
+        .expect("production UI with its lazy chunks embedded");
+    format!("/{path}")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn safari_mermaid_draws_without_a_constructable_sheet() {
+    if !enabled() { return; }
+    let fx = fixture("safari-mermaid", &["reader:reader-pw-1"]).await;
+    let chunk = bundled_chunk("assets/mermaid.core-");
+    let result = drive(&fx, "safariMermaid", &[&chunk]).await;
+    assert_eq!(result["drawn"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn safari_pdf_worker_sends_ready_under_the_document_policy() {
+    if !enabled() { return; }
+    let fx = fixture("safari-pdf", &["reader:reader-pw-1"]).await;
+    let chunk = bundled_chunk("assets/pdf.worker.min-");
+    let result = drive(&fx, "safariPdfWorker", &[&chunk]).await;
+    assert_eq!(result["action"], "ready");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn account_page_revokes_exactly_the_session_it_names() {
     if !enabled() {
