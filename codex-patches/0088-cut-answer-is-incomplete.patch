@@ -13,3 +13,10 @@ diff --git a/codex-rs/codex-api/src/sse/responses.rs b/codex-rs/codex-api/src/ss
 +                    .is_some_and(|response| response["status"] == "incomplete") =>
 +        {
              let reason = event.response.as_ref().and_then(|response| {
+@@ -505,2 +512,6 @@ pub fn process_responses_event(
+             let message = format!("Incomplete response returned, reason: {reason}");
++            // The same request would be cut at the same place.
++            if reason == "max_output_tokens" {
++                return Err(ResponsesEventError::Api(ApiError::InvalidRequest { message }));
++            }
+             return Err(ResponsesEventError::Api(ApiError::Stream(message)));

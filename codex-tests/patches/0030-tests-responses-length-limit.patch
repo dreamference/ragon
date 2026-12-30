@@ -20,7 +20,7 @@ diff --git a/codex-rs/codex-api/src/sse/responses.rs b/codex-rs/codex-api/src/ss
 +        let events = collect_events(&[sse.as_bytes()]).await;
 +        assert_eq!(events.len(), 2);
 +        assert_matches!(&events[0], Ok(ResponseEvent::OutputTextDelta(delta)) if delta == "Before the call. ");
-+        assert_matches!(&events[1], Err(ApiError::Stream(message)) if message.contains("max_output_tokens"));
++        assert_matches!(&events[1], Err(ApiError::InvalidRequest { message }) if message.contains("max_output_tokens"));
 +    }
 +
 +    #[tokio::test]

@@ -94,7 +94,8 @@ pub const WORKLOAD_KEY: &str = "ragon_workload";
 /// every `ragon` surface runs the model (reasoning effort `none`).
 pub const NONTHINKING: &str = "nonthinking";
 
-/// The prefix of the error Codex makes of a `response.incomplete` event (codex-api's SSE parser).
+/// The prefix of the error Codex makes of a `response.incomplete` event (codex-api's SSE parser): an invalid request
+/// for a length cut, which Codex does not retry (patch 0088), a stream error for any other reason.
 const INCOMPLETE_PREFIX: &str = "Incomplete response returned";
 /// The largest `max_pattern_size` a file may set. The detector keeps three rings of this many
 /// entries for every watched response, and no reply repeats a pattern of more pieces than this.
@@ -456,7 +457,9 @@ impl Watch {
     pub fn on_event(&mut self, event: Result<ResponseEvent, ModelResponseError>) -> (Vec<Result<ResponseEvent, ModelResponseError>>, bool) {
         let event = match event {
             Ok(event) => event,
-            Err(ModelResponseError::Stream(message)) if message.starts_with(INCOMPLETE_PREFIX) => {
+            Err(ModelResponseError::Stream(message) | ModelResponseError::InvalidRequest { message })
+                if message.starts_with(INCOMPLETE_PREFIX) =>
+            {
                 let reason = message.rsplit("reason: ").next().unwrap_or("unknown").trim().to_string();
                 return (self.stop(Stop::Incomplete(reason)), true);
             }
@@ -1010,13 +1013,17 @@ mod tests {
         assert!(!flag.load(Ordering::SeqCst));
     }
 
+    fn length_cut() -> ModelResponseError {
+        ModelResponseError::InvalidRequest { message: "Incomplete response returned, reason: max_output_tokens".into() }
+    }
+
     #[test]
     fn an_incomplete_response_is_not_retried_and_its_cut_tool_call_never_runs() {
         let (nudged, _) = memory();
         let call = item(json!({"type": "function_call", "name": "exec_command", "arguments": "{\"cmd\": \"python3 - <<EOF\\nprint(1)\\nprint(1)", "call_id": "c1"}));
         let events = vec![
             Ok(ResponseEvent::OutputItemDone(call)),
-            Err(ModelResponseError::Stream("Incomplete response returned, reason: max_output_tokens".into())),
+            Err(length_cut()),
         ];
         let out = run(events, nudged, true);
         assert!(out.iter().all(|e| e.is_ok()), "the error never reaches Codex");
@@ -1115,7 +1122,7 @@ mod tests {
             Ok(message_added()),
             Ok(ResponseEvent::OutputTextDelta("Done.".into())),
             Ok(ResponseEvent::OutputItemDone(item(json!({"type": "message", "id": "msg_1", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]})))),
-            Err(ModelResponseError::Stream("Incomplete response returned, reason: max_output_tokens".into())),
+            Err(length_cut()),
         ];
         let out = run(events, nudged, true);
         assert_eq!(
@@ -1172,7 +1179,7 @@ mod tests {
         let mut watch = Watch::new("t".into(), Surface::Ask, Thresholds::default(), true, nudged);
         let call = item(json!({"type": "function_call", "name": "exec_command", "arguments": "{\"cmd\": \"ls\"}", "call_id": "c1"}));
         assert!(watch.on_event(Ok(ResponseEvent::OutputItemDone(call))).0.is_empty());
-        let (_, over) = watch.on_event(Err(ModelResponseError::Stream("Incomplete response returned, reason: max_output_tokens".into())));
+        let (_, over) = watch.on_event(Err(length_cut()));
         assert!(over);
         assert!(watch.on_end().is_empty());
     }

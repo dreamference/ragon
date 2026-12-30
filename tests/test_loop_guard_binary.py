@@ -200,6 +200,10 @@ class StandIn(BaseHTTPRequestHandler):
         # An engine before #6378 named the same end "completed".
         self.engine_cut(rid, "response.completed")
 
+    def broken(self, rid):
+        # The connection ends before the answer does.
+        self.close_connection = True
+
     def answer(self, rid):
         item = {
             "type": "message",
@@ -328,13 +332,20 @@ def test_engine_length_cut_does_not_complete_a_tool_turn(server, tmp_path, cut):
 
 
 @pytest.mark.parametrize("cut", ["engine_cut", "older_engine_cut"])
-def test_without_the_guard_a_length_cut_is_an_error_after_five_retries(server, tmp_path, cut):
+def test_without_the_guard_a_length_cut_is_an_error_and_is_not_sent_again(server, tmp_path, cut):
     StandIn.script = [cut]
     result, last = run_ragon(server, tmp_path, UNTOUCHED)
     assert result.returncode != 0
     assert "max_output_tokens" in result.stdout + result.stderr
-    assert len(StandIn.bodies) == 6
+    assert len(StandIn.bodies) == 1, "the same request would be cut at the same place"
     assert not last.strip()
+
+def test_without_the_guard_a_broken_answer_is_sent_again(server, tmp_path):
+    StandIn.script = ["broken", "answer"]
+    result, last = run_ragon(server, tmp_path, UNTOUCHED)
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert last.strip() == "pong"
+    assert len(StandIn.bodies) == 2
 
 
 def test_a_second_stop_in_a_row_ends_the_turn_with_the_plain_message(server, tmp_path):
