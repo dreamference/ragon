@@ -190,7 +190,7 @@ def reconnects(tmp_path, devices, gateways):
         f"  *' -f TYPE,STATE dev') printf '%s' '{listing}' | cut -d: -f2,3 ;;\n"
         f"  *' -f DEVICE,TYPE,STATE dev') printf '%s' '{listing}' ;;\n"
         f"{cases}"
-        "  ' device connect '*) echo \"$3\" >>\"$CONNECTED\" ;;\n"
+        '  \' device connect \'*) echo "$3" >>"$CONNECTED" ;;\n'
         "  *) exit 2 ;;\n"
         "esac\n"
     )
