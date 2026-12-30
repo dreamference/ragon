@@ -54,6 +54,10 @@ MODEL = "qwen3.8-27b-nvfp4-dflash2"
 needs_proc = pytest.mark.skipif(
     not Path("/proc/net/tcp").exists(), reason="reads which process holds a port from /proc"
 )
+OTHER_LOCAL = "127.0.0.2"  # another address of this machine, as a Docker network's gateway is
+needs_other_local = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="only Linux answers on all of 127.0.0.0/8"
+)
 
 
 def served(port, process=None):
@@ -340,6 +344,56 @@ def test_a_gate_that_serves_goes_on_when_a_new_docker_network_is_taken(monkeypat
     assert [line for line in said if PortClaim.advice(port) in line] == said[:1]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6050: a failed look at the networks ends the follower")
+@needs_other_local
+def test_a_local_gate_retries_a_failed_network_enumeration(monkeypatch):
+    """The bridge that serves stays open over one failed look, and a later look adds another."""
+    looks = []
+
+    def interfaces():
+        looks.append(1)
+        if len(looks) == 1:
+            raise OSError(errno.ENOBUFS, "No buffer space available")
+        return []
+
+    def gateways(real=ModelGateDoor.docker_gateways):
+        real()  # the look itself; this machine's own networks do not count here
+        return {LOCAL: "net", OTHER_LOCAL: "other"}
+
+    monkeypatch.setattr(model_gate_door, "LOOK_S", 0.02)
+    monkeypatch.setattr(socket, "if_nameindex", interfaces)
+    monkeypatch.setattr(ModelGateDoor, "docker_gateways", staticmethod(gateways))
+    bridges = {}
+
+    async def handler(reader, writer):
+        writer.close()
+
+    async def opener(address, _network, handle):
+        return await asyncio.start_server(handle, *address)
+
+    async def follow():
+        bridges[LOCAL] = first = await opener((LOCAL, 0), "net", handler)
+        port = first.sockets[0].getsockname()[1]
+        task = asyncio.create_task(
+            ModelGateDoor.follow_docker(bridges, port, handler, opener, lambda _line: None)
+        )
+        limit = time.monotonic() + DEADLINE
+        while OTHER_LOCAL not in bridges and not task.done() and time.monotonic() < limit:
+            await asyncio.sleep(0.02)
+        try:
+            assert not task.done(), "the follower ended"
+            assert bridges[LOCAL] is first
+            assert first.is_serving()
+            assert OTHER_LOCAL in bridges
+            assert len(looks) > 1
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert not first.is_serving(), "a cancelled follower closes what it served"
+
+    asyncio.run(follow())
+
+
 @pytest.mark.parametrize(
     ("problem", "made", "removed"),
     [
@@ -364,11 +418,7 @@ def test_only_the_container_this_start_made_is_removed(monkeypatch, problem, mad
     assert (result.stderr == PortClaim.advice(4711)) is ("allocated" in problem)
 
 
-OTHER_LOCAL = "127.0.0.2"  # another address of this machine, as a Docker network's gateway is
 NO_PROCESS = 2**22 + 1  # above the highest process number of Linux
-needs_other_local = pytest.mark.skipif(
-    not sys.platform.startswith("linux"), reason="only Linux answers on all of 127.0.0.0/8"
-)
 
 
 @needs_proc
