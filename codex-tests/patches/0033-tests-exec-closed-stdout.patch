@@ -3,14 +3,13 @@ new file mode 100644
 index 0000000..514252d
 --- /dev/null
 +++ b/codex-rs/exec/tests/suite/closed_stdout.rs
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,38 @@
 +#![allow(clippy::unwrap_used)]
 +
 +use core_test_support::responses;
 +use core_test_support::test_codex_exec::test_codex_exec;
 +
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+#[ignore = "bug #6477"]
 +async fn a_closed_event_reader_ends_the_json_stream_without_a_panic() -> anyhow::Result<()> {
 +    let test = test_codex_exec();
 +    let server = responses::start_mock_server().await;
