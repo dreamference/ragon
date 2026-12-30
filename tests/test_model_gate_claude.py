@@ -483,6 +483,20 @@ def test_tool_results_in_any_order_reach_the_engine_in_the_order_of_the_calls(ga
     ]
 
 
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5901: duplicate tool results")
+def test_a_duplicate_tool_result_is_rejected_before_forwarding(gate, split):
+    first = {"type": "tool_result", "tool_use_id": "a", "content": "first result"}
+    again = {**first, "content": "second result"}
+    blocks = [[first], [again]] if split else [[first, again]]
+    messages = [USER, CALL, *({"role": "user", "content": group} for group in blocks)]
+    status, _, body = gate.ask(messages=messages)
+    assert status == 400, body
+    assert body["error"]["type"] == "invalid_request_error"
+    assert "duplicate" in body["error"]["message"]
+    assert gate.engine.generated == []
+
+
 def test_sampling_and_the_output_format_reach_the_engine(gate):
     schema = {"type": "object", "properties": {"a": {"type": "integer"}}}
     asked, compat = gate.sent(
