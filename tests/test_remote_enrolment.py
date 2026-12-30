@@ -29,15 +29,9 @@ def _good(client="laptop", nonce=NONCE):
     return {"nonce": nonce, "proof": RemoteEnrolment.client_proof(CODE, nonce), "client": client}
 
 
-def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 class _Listener:
-    def __init__(self, make_bundle=lambda client: {"setup_key": "K"}, *, minutes=1):
-        self.port = _free_port()
+    def __init__(self, port, make_bundle=lambda client: {"setup_key": "K"}, *, minutes=1):
+        self.port = port
         self.minted = []
         self.result = {}
         tls, self.pin = RemoteEnrolment.pairing_tls()
@@ -94,8 +88,8 @@ class _Listener:
         return self.result["outcome"]
 
 
-def test_protected_pairing_uses_tls_and_issues_the_served_certificate_pin():
-    listener = _Listener(minutes=0.1)
+def test_protected_pairing_uses_tls_and_issues_the_served_certificate_pin(claim):
+    listener = _Listener(claim(), minutes=0.1)
     body = json.dumps(_good()).encode()
     # The fixture verifies the pin from the generated code before sending the proof.
     client = http.client.HTTPSConnection(
@@ -129,8 +123,8 @@ def _post_without_tls(listener, request):
         client.close()
 
 
-def test_an_older_client_is_refused_in_plain_words_and_its_code_is_withdrawn():
-    listener = _Listener()
+def test_an_older_client_is_refused_in_plain_words_and_its_code_is_withdrawn(claim):
+    listener = _Listener(claim())
     refusal = (426, {"error": module.OLDER_CLIENT_ANSWER})
     assert _post_without_tls(listener, {**_good(), "proof": "0" * 64}) == refusal
     assert listener.thread.is_alive()  # a wrong proof is one attempt, not the end
@@ -139,8 +133,8 @@ def test_an_older_client_is_refused_in_plain_words_and_its_code_is_withdrawn():
     assert listener.minted == []
 
 
-def test_ten_wrong_proofs_without_tls_withdraw_the_code():
-    listener = _Listener()
+def test_ten_wrong_proofs_without_tls_withdraw_the_code(claim):
+    listener = _Listener(claim())
     for _ in range(10):
         assert _post_without_tls(listener, {**_good(), "proof": "0" * 64})[0] == 426
     listener.thread.join(5)
@@ -250,8 +244,8 @@ def test_a_proof_with_letters_outside_ascii_is_one_wrong_attempt_not_a_crash():
 # -- the listener
 
 
-def test_a_request_for_another_path_is_a_404_and_does_not_count_against_the_code():
-    listener = _Listener()
+def test_a_request_for_another_path_is_a_404_and_does_not_count_against_the_code(claim):
+    listener = _Listener(claim())
     assert listener.post(_good(), path="/other")[0] == 404
     assert listener.minted == []
     assert listener.post({"nonce": "1" * 32, "proof": "0" * 64})[1]["attempts_left"] == 9
@@ -259,9 +253,9 @@ def test_a_request_for_another_path_is_a_404_and_does_not_count_against_the_code
     assert listener.finish() == "enrolled:laptop"
 
 
-def test_a_request_from_outside_the_lan_is_a_403_and_mints_nothing(monkeypatch):
+def test_a_request_from_outside_the_lan_is_a_403_and_mints_nothing(claim, monkeypatch):
     monkeypatch.setattr(RemoteEnrolment, "lan_address", classmethod(lambda cls, address: False))
-    listener = _Listener()
+    listener = _Listener(claim())
     status, body = listener.post(_good())
     assert status == 403 and "local network" in body["error"] and listener.minted == []
     monkeypatch.setattr(RemoteEnrolment, "lan_address", classmethod(lambda cls, address: True))
@@ -278,16 +272,16 @@ def test_a_request_from_outside_the_lan_is_a_403_and_mints_nothing(monkeypatch):
         ("", b""),
     ],
 )
-def test_a_body_that_is_not_a_json_object_is_one_wrong_attempt_not_a_crash(head, body):
-    listener = _Listener()
+def test_a_body_that_is_not_a_json_object_is_one_wrong_attempt_not_a_crash(claim, head, body):
+    listener = _Listener(claim())
     status, answer = listener.raw(head, body)
     assert status == 401 and answer["attempts_left"] == 9
     assert listener.post(_good())[0] == 200, "the listener is still serving"
     assert listener.finish() == "enrolled:laptop"
 
 
-def test_a_negative_content_length_does_not_lift_the_body_limit():
-    listener = _Listener()
+def test_a_negative_content_length_does_not_lift_the_body_limit(claim):
+    listener = _Listener(claim())
     body = json.dumps(_good()).encode().rjust(module.MAX_BODY + 500, b" ")
     status, _ = listener.raw("Content-Length: -1\r\n", body)
     assert status == 401 and listener.minted == [], "a body past the cap is not read"
@@ -295,8 +289,8 @@ def test_a_negative_content_length_does_not_lift_the_body_limit():
     assert listener.finish() == "enrolled:laptop"
 
 
-def test_a_body_past_the_limit_is_cut_not_read_whole():
-    listener = _Listener()
+def test_a_body_past_the_limit_is_cut_not_read_whole(claim):
+    listener = _Listener(claim())
     body = json.dumps(_good()).encode().rjust(module.MAX_BODY + 500, b" ")
     status, _ = listener.raw(f"Content-Length: {len(body)}\r\n", body)
     assert status == 401 and listener.minted == []
@@ -304,9 +298,9 @@ def test_a_body_past_the_limit_is_cut_not_read_whole():
     assert listener.finish() == "enrolled:laptop"
 
 
-def test_a_client_that_connects_and_says_nothing_cannot_hold_the_listener(monkeypatch):
+def test_a_client_that_connects_and_says_nothing_cannot_hold_the_listener(claim, monkeypatch):
     monkeypatch.setattr(module, "REQUEST_TIMEOUT_S", 0.5)
-    listener = _Listener()
+    listener = _Listener(claim())
     idle = socket.create_connection(("127.0.0.1", listener.port), timeout=5)
     try:
         status, _ = listener.post(_good(), timeout=5)
@@ -316,14 +310,12 @@ def test_a_client_that_connects_and_says_nothing_cannot_hold_the_listener(monkey
     assert listener.finish() == "enrolled:laptop"
 
 
-def test_an_unused_code_expires(monkeypatch):
+def test_an_unused_code_expires(claim, monkeypatch):
     tls, _ = RemoteEnrolment.pairing_tls()
     clock = iter([0.0, 0.0, 61.0, 61.0, 61.0])
     monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
     assert (
-        RemoteEnrolment.serve(
-            CODE, lambda c: {}, port=_free_port(), minutes=1, host="127.0.0.1", tls=tls
-        )
+        RemoteEnrolment.serve(CODE, lambda c: {}, port=0, minutes=1, host="127.0.0.1", tls=tls)
         == "expired"
     )
 

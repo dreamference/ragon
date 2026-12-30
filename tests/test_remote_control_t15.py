@@ -376,7 +376,7 @@ class Controller:
         return lambda m: m.get("method") == name
 
 
-def run(body, tmp_path, *, host_via="direct"):
+def run(body, tmp_path, *, host_via="direct", forward_port=None):
     async def main():
         primary = await Primary(tmp_path).start()
         forwarder = None
@@ -386,7 +386,7 @@ def run(body, tmp_path, *, host_via="direct"):
             forwarder = await (
                 stand_in_forwarder(primary)
                 if host_via == "forwarder"
-                else binary_forwarder(primary, tmp_path)
+                else binary_forwarder(primary, tmp_path, forward_port)
             )
             port = forwarder[0]
             host = CodexHost(
@@ -433,14 +433,10 @@ async def stand_in_forwarder(primary):
     return server.sockets[0].getsockname()[1], stop
 
 
-async def binary_forwarder(primary, tmp_path):
+async def binary_forwarder(primary, tmp_path, port):
     """`ragon relay-forward --port P --to https://localhost:<gate>` under a home that pins the CA."""
     home = tmp_path / "ragon-home"
     bind(home, PRIMARY_ID, Path(primary.ca))
-    probe = await asyncio.start_server(lambda _r, w: w.close(), "127.0.0.1", 0)
-    port = probe.sockets[0].getsockname()[1]
-    probe.close()
-    await probe.wait_closed()
     process = await asyncio.create_subprocess_exec(
         relay_forward_binary(),
         "relay-forward",
@@ -544,7 +540,7 @@ def require_ragon_binary() -> str:
 
 
 @pytest.mark.installed_binary
-def test_t15_a_host_through_the_ragon_relay_forward_binary(tmp_path):
+def test_t15_a_host_through_the_ragon_relay_forward_binary(claim, tmp_path):
     require_ragon_binary()
 
     async def body(primary, host, _server_id):
@@ -552,7 +548,7 @@ def test_t15_a_host_through_the_ragon_relay_forward_binary(tmp_path):
         assert status == 101
         await one_turn(controller, host)
 
-    run(body, tmp_path, host_via="binary")
+    run(body, tmp_path, host_via="binary", forward_port=claim())
 
 
 def test_t15_a_controller_that_drops_mid_turn_reconnects_and_resumes_the_thread(tmp_path):

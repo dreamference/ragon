@@ -76,7 +76,7 @@ def _checkout(target: Path) -> Path:
 
 
 @pytest.fixture
-def node(tmp_path, monkeypatch):
+def node(claim, tmp_path, monkeypatch):
     assert (REPO / "codex" / "codex-rs").is_dir(), "the codex submodule is not checked out"
     monkeypatch.setenv("DREAMFERENCE_SCCACHE", "off")
     calls = tmp_path / "calls.jsonl"
@@ -85,7 +85,7 @@ def node(tmp_path, monkeypatch):
     repo = _checkout(tmp_path / "checkout")
     tool = TOOL.format(python=sys.executable, calls=str(calls), ragon=shlex.quote(RAGON))
     commands = dict.fromkeys(("cargo", "npm", "systemd-run"), tool)
-    with admin_node(tmp_path, repo, commands) as served:
+    with admin_node(claim, tmp_path, repo, commands) as served:
         installed = served["home"] / ".local" / "share" / "dreamference" / "ragon" / "bin"
         installed.mkdir(parents=True)
         (installed / "ragon").symlink_to(RAGON)

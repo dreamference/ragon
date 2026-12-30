@@ -46,12 +46,6 @@ pytestmark = [
 ]
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def _until(what, holds, seconds=30.0):
     deadline = time.monotonic() + seconds
     while not holds():
@@ -143,8 +137,8 @@ def user(tmp_path):
         shutil.rmtree(runtime, ignore_errors=True)
 
 
-def test_the_service_starts_serves_sign_in_stops_and_starts_again(user):
-    port = _free_port()
+def test_the_service_starts_serves_sign_in_stops_and_starts_again(claim, user):
+    port = claim()
 
     def started():
         done = user("start", "--port", str(port))

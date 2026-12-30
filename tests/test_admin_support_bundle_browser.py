@@ -31,7 +31,6 @@ from tests.test_accounts_page_browser import (
     PASSWORD,
     PLAYWRIGHT_DIR,
     RAGON,
-    _free_port,
 )
 from tests.test_accounts_page_browser import pytestmark as browser_marks
 
@@ -70,7 +69,7 @@ def _script(path: Path, text: str) -> Path:
 
 
 @contextlib.contextmanager
-def admin_node(tmp_path, repo=REPO, commands=None):
+def admin_node(claim, tmp_path, repo=REPO, commands=None):
     """Serve a signed-in node whose `ragon-admin` runs `repo`; yields its base URL, HOME and logs.
 
     `commands` maps names to scripts that stand in for programs on the node's PATH.
@@ -113,7 +112,7 @@ def admin_node(tmp_path, repo=REPO, commands=None):
     for name, text in (commands or {}).items():
         _script(fakes / name, text)
 
-    port = _free_port()
+    port = claim()
     env = dict(
         os.environ,
         HOME=str(home),
@@ -158,8 +157,8 @@ def admin_node(tmp_path, repo=REPO, commands=None):
 
 
 @pytest.fixture
-def node(tmp_path):
-    with admin_node(tmp_path) as served:
+def node(claim, tmp_path):
+    with admin_node(claim, tmp_path) as served:
         yield {**served, "save": tmp_path / "downloaded.tar.gz"}
 
 

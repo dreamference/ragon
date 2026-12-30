@@ -722,9 +722,9 @@ def test_a_silent_netstat_and_no_interface_listed_refuses(monkeypatch):
         live.listening("forge", process=proc, system=system)
 
 
-def test_port_probe_tells_a_held_port_from_a_free_one():
-    with socket.create_server((sc.LOOPBACK, 0)) as server:
-        port = server.getsockname()[1]
+def test_port_probe_tells_a_held_port_from_a_free_one(claim):
+    port = claim()
+    with socket.create_server((sc.LOOPBACK, port)):
         assert sc._port_held(sc.LOOPBACK, port)
     assert not sc._port_held(sc.LOOPBACK, port)
 

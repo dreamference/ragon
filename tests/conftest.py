@@ -820,16 +820,11 @@ _MATRIX_CONTAINER = pytest.StashKey[tuple[str, int]]()
 
 
 @pytest.fixture
-def matrix_container(request):
+def matrix_container(request, claim):  # noqa: F811 - shared fixture
     """Allocate this test's container name and loopback port for the Docker guard."""
     import secrets
-    import socket
-    from ipaddress import IPv4Address
 
-    with socket.socket() as probe:
-        probe.bind((str(IPv4Address(socket.INADDR_LOOPBACK)), 0))
-        port = probe.getsockname()[1]
-    container = (THROWAWAY_MATRIX_PREFIX + secrets.token_hex(8), port)
+    container = (THROWAWAY_MATRIX_PREFIX + secrets.token_hex(8), claim())
     request.node.stash[_MATRIX_CONTAINER] = container
     return container
 

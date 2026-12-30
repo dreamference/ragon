@@ -30,8 +30,8 @@ MEMBER = "22222222-3333-4444-8555-666666666666"
 
 
 @pytest.fixture
-def primary(tmp_path):
-    with admin_node(tmp_path, commands={"ssh": "#!/bin/sh\nexit 255\n"}) as served:
+def primary(claim, tmp_path):
+    with admin_node(claim, tmp_path, commands={"ssh": "#!/bin/sh\nexit 255\n"}) as served:
         paired = served["home"] / ".config" / "dreamference" / "nodes"
         paired.mkdir()
         record = {"node": MEMBER, "name": "Attic", "user": "sample", "address": "127.0.0.1"}

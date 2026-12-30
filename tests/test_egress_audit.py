@@ -2826,11 +2826,10 @@ class TestNightlyEgressAuditWiring:
         ],
     )
     def test_script_passes_only_when_both_modes_pass_and_both_controls_catch_target(
-        self, tmp_path, monkeypatch, outcomes, expected_code, expected_message
+        self, claim, tmp_path, monkeypatch, outcomes, expected_code, expected_message
     ):
         if shutil.which("curl") is None:
             pytest.skip("curl is not installed")
-        import socket
 
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
@@ -2877,9 +2876,7 @@ class TestNightlyEgressAuditWiring:
             encoding="utf-8",
         )
         fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
+        port = claim()
         expected_host = f"http://127.0.0.1:{port}"
         monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
         monkeypatch.setenv("EGRESS_AUDIT_STUB_PORT", str(port))

@@ -252,17 +252,11 @@ def test_the_cap_is_per_ipv6_64_and_per_ipv4_address(
         assert _through(stack, tunnel, address, second) is not shared
 
 
-def _free_port() -> int:
-    """A port that is free for IPv4 and IPv6 at once."""
-    with socket.create_server(("::", 0), family=socket.AF_INET6, dualstack_ipv6=True) as probe:
-        return probe.getsockname()[1]
-
-
 @pytest.mark.skipif(not socket.has_dualstack_ipv6(), reason="no IPv6 on this machine")
-def test_the_relay_listens_for_ipv4_and_ipv6_clients(tmp_path) -> None:
+def test_the_relay_listens_for_ipv4_and_ipv6_clients(claim, tmp_path) -> None:
     """Tracker #1436: the generated bind lines, on free ports in place of 443 and 80."""
     assert HAPROXY, "RAGON_REQUIRE_HAPROXY is set but haproxy is not on PATH"
-    ports = {"443": _free_port(), "80": _free_port()}
+    ports = {"443": claim(), "80": claim()}
     config = RemotePublicRoute.haproxy_config(
         "relay.example.org", "home.example.net", box_log=False, route_secret=SECRET
     ).replace("    user haproxy\n    group haproxy\n", "    nbthread 1\n")
