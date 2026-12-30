@@ -388,6 +388,21 @@ def test_a_task_that_never_starts_is_deleted_and_the_start_fails(monkeypatch, ma
     assert _verbs(calls) == ["/Create", "/Run", "powershell", "/Delete"]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6343: a task that never ran is active for ever")
+def test_a_task_left_unrun_by_a_dead_caller_ends_after_the_grace(monkeypatch, manager):
+    """Created but never run (the caller died between the two): the job must not hold the node."""
+    _, answers = manager
+    _on(monkeypatch, "win32")
+    _task_defined()
+    answers["powershell"] = (0, "3 267011")
+    # Just registered: the Task Scheduler may still be about to start it.
+    assert _state("active", "win32") == "active"
+    definition = AdminJobs.job_dir(JOB) / "task.xml"
+    long_ago = time.time() - 600
+    os.utime(definition, (long_ago, long_ago))
+    assert _state("failed", "win32") == "failed"
+
+
 def test_a_definition_the_manager_refuses_is_not_run(monkeypatch, manager):
     calls, answers = manager
     _on(monkeypatch, "win32")
