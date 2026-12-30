@@ -772,24 +772,33 @@ class RemotePublicCertificate:
     def refresh_alert(cls, names: dict[str, str]) -> None:
         """Puts the days left into the notice that `OnFailure=` sends, before a renewal runs.
 
-        Only an alert unit that `issue` already installed is rewritten.
+        Only an alert unit that `issue` already installed is rewritten. A failure here is said in one
+        line and nothing else: the renewal matters more than the number in its notice.
 
         Args:
             names: What the notice calls each certificate → the name it is for.
         """
         path = RemoteControlPlane.unit_dir() / CERTIFICATE_ALERT_UNIT
-        if not path.is_file():
-            return
-        days = []
-        for label, name in names.items():
-            certificate = cls.files(name)[0]
-            facts = cls.describe(certificate) if certificate.is_file() else None
-            if facts:
-                days.append(f"{label} certificate: {facts['days']} days left")
-        text = cls.timer_units("; ".join(days))[CERTIFICATE_ALERT_UNIT]
-        if text != path.read_text():
+        stale = "⚠️  The failure notice could not be updated with the days left"
+        try:
+            if not path.is_file():
+                return
+            days = []
+            for label, name in names.items():
+                certificate = cls.files(name)[0]
+                facts = cls.describe(certificate) if certificate.is_file() else None
+                if facts:
+                    days.append(f"{label} certificate: {facts['days']} days left")
+            text = cls.timer_units("; ".join(days))[CERTIFICATE_ALERT_UNIT]
+            if text == path.read_text():
+                return
             path.write_text(text)
-            cls._run(["systemctl", "--user", "daemon-reload"], timeout=60)
+        except (OSError, ValueError) as error:
+            LOG.warning(f"{stale}: {error}")
+            return
+        reload = cls._run(["systemctl", "--user", "daemon-reload"], timeout=60)
+        if reload.returncode != 0:
+            LOG.warning(f"{stale}: daemon-reload: {cls._tail(reload)}")
 
     @classmethod
     def install_timer(cls) -> bool:
