@@ -1216,6 +1216,23 @@ def test_a_peer_prefers_the_wired_address_and_falls_back_to_wifi():
     assert node["address"] == wifi
 
 
+@pytest.mark.xfail(strict=True, reason="bug #4474: wired records are not merged across answers")
+def test_wired_txt_from_another_answer_prefers_ipv6_over_wifi():
+    wifi = (
+        '=;wlan0;IPv4;example;_ragon-node._tcp;local;example.local;192.0.2.10;8000;'
+        '"node=example-node" "wired=2001:db8::20"'
+    )
+    wired = (
+        '=;wlan0;IPv6;example;_ragon-node._tcp;local;example.local;2001:db8::20;8000;'
+        '"node=example-node"'
+    )
+    for answers in ((wifi, wired), (wired, wifi)):
+        (node,) = NodeBrowser.parse("\n".join(answers))
+        assert node["address"] == "2001:db8::20"
+    (node,) = NodeBrowser.parse(wifi)
+    assert node["address"] == "192.0.2.10"
+
+
 def test_addresses_rank_ipv4_then_global_ipv6_then_link_local_then_anything_else():
     addresses = ("10.0.0.5", "2001:db8::5", "fe80::5%eth0", "gx10-1a2b.local")
     assert [NodeBrowser.rank(address) for address in addresses] == [0, 1, 2, 3]

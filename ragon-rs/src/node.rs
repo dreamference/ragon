@@ -3035,6 +3035,48 @@ mod tests {
         assert_eq!(after_answer(Some(&named("192.168.50.105")), &[spark1()]), Listen::Stop);
     }
 
+    #[::core::prelude::v1::test]
+    #[should_panic(expected = "bug #4474: advertised wired IPv6 lost to Wi-Fi IPv4")]
+    fn browse_merges_wired_records_and_addresses_across_families() {
+        let wifi = advert_from(
+            "example", 8000, &["192.0.2.10".parse().unwrap()],
+            &[("wired".into(), "2001:db8::20".into())],
+        ).unwrap();
+        let wired = advert_from(
+            "example", 8000, &["2001:db8::20".parse().unwrap()], &[],
+        ).unwrap();
+        for (first, second) in [(wifi.clone(), wired.clone()), (wired.clone(), wifi.clone())] {
+            let mut found = vec![first];
+            merge(&mut found, second, false);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].node.address, "2001:db8::20", "bug #4474: advertised wired IPv6 lost to Wi-Fi IPv4");
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    #[should_panic(expected = "bug #4474: remembered or named browse ended before the wired answer")]
+    fn targeted_browse_settles_for_a_preferred_wired_address_and_keeps_wifi_if_absent() {
+        let wifi = advert_from(
+            "example", 8000, &["192.0.2.10".parse().unwrap()],
+            &[("node".into(), "example-node".into()), ("wired".into(), "2001:db8::20".into())],
+        ).unwrap();
+        let wired = advert_from(
+            "example", 8000, &["2001:db8::20".parse().unwrap()],
+            &[("node".into(), "example-node".into())],
+        ).unwrap();
+        for wanted in [&wifi.node, &named("example")] {
+            let mut found = vec![wifi.clone()];
+            assert_eq!(found[0].node.address, "192.0.2.10");
+            assert_eq!(
+                after_answer(Some(wanted), &found), Listen::Settle,
+                "bug #4474: remembered or named browse ended before the wired answer"
+            );
+            merge(&mut found, wired.clone(), false);
+            assert_eq!(after_answer(Some(wanted), &found), Listen::Stop);
+            assert_eq!(found[0].node.address, "2001:db8::20");
+        }
+    }
+
     fn stopped(advert: Advert) -> Advert {
         Advert { state: "stopped".into(), ..advert }
     }
