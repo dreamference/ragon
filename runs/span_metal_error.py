@@ -1,9 +1,9 @@
 """Exercise a Metal stream that emits visible text and then fails a model forward."""
 
 import json
-from pathlib import Path
 import sys
 import tempfile
+from pathlib import Path
 
 
 def stream_result(raw):

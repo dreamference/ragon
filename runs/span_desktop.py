@@ -5,12 +5,12 @@ import hashlib
 import http.client
 import json
 import os
-from pathlib import Path
 import platform
 import re
 import socket
 import subprocess
 import time
+from pathlib import Path
 
 SERVED = "RadixArk/Qwen3.8-27B-NVFP4"
 DIAGNOSTIC = "telemetry: the engine runs without --telemetry: its requests leave no span"
