@@ -19,6 +19,22 @@ describe("what ragon app asks for", () => {
     expect(workTarget(args("--work --thread 019a-thread"))).toEqual({ cwd: null, thread: "019a-thread" });
   });
 
+  it.fails("recognizes the Windows launcher's ordinary drive folder (bug #5624)", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    try {
+      const drive = String.raw`C:\Work Folder\project`;
+      const extended = "\\\\?\\";
+      expect(workTarget(["--work", "--cwd", extended + drive])?.cwd).toBe(drive);
+      const long = drive + ("\\folder".repeat(45));
+      for (const special of [long, drive + ".", drive + "\\NUL", String.raw`UNC\server\share`]) {
+        expect(workTarget(["--work", "--cwd", extended + special])?.cwd).toBe(extended + special);
+      }
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+
   it("reads a ragon:// link", () => {
     expect(linkTarget("ragon://thread/019a-thread")).toEqual({ cwd: null, thread: "019a-thread" });
     expect(linkTarget("ragon://work?cwd=%2Fhome%2Fu%2Fp")).toEqual({ cwd: "/home/u/p", thread: null });
