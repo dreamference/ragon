@@ -425,7 +425,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
   }
   const named = () => [{ id: "p1", name: "Named", roots: [{ path: repo }], metadata: {}, position: 0 }];
 
-  it.fails("reopens a permanent worktree at the source subdirectory (#5650)", async () => {
+  it("reopens a permanent worktree at the source subdirectory (#5650)", async () => {
     repo = path.join(repo, "nested");
     fs.mkdirSync(repo);
     fs.writeFileSync(path.join(repo, "b.txt"), "nested\n");

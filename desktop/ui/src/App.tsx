@@ -697,7 +697,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** A permanent worktree is being made: one at a time, so a second click makes no second one. */
   const makingPermanent = useRef(false);
   /** The permanent worktrees made in this window: they are kept as such though saving the preference failed (#3795). */
-  const [madePermanent, setMadePermanent] = useState<string[]>([]);
+  const [madePermanent, setMadePermanent] = useState<Record<string, string>>({});
   const [projectMenu, setProjectMenu] = useState<string | null>(null);
   /** The thread being exported (exportthread.ts) and the home folder its paths are redacted against. */
   /** The menu on a file's path (DESKTOP §16 B14). */
@@ -886,7 +886,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const startingProject = projectNamed(next.project);
   /** The folder the next chat starts in: the project's own, or the one that was chosen. */
   const newCwd = (startingProject ? primaryFolder(startingProject) : null) ?? next.folder;
-  const permanentWorktrees = useMemo(() => [...new Set([...prefs.permanentWorktrees, ...madePermanent])], [prefs.permanentWorktrees, madePermanent]);
+  const permanentWorktrees = useMemo(() => [...new Set([...prefs.permanentWorktrees, ...Object.keys(madePermanent)])], [prefs.permanentWorktrees, madePermanent]);
   // A permanent worktree is itself the checkout to work in: a chat started there makes no second one and does not go to the
   // cloud, unless that was picked after the worktree was chosen. The window's own choice is kept for other folders (#3795).
   // An opened message brings its own, and leaves the window's alone.
@@ -3589,9 +3589,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       const created = await bridge.worktrees.create(project, null, false, wtSettings.root, true);
       claim.resolve({ folder: created.cwd, checkout: true });
-      setMadePermanent((roots) => [...roots, created.root]);
-      // With those a refused write left out, so that the next one saves them too.
-      updatePrefs({ permanentWorktrees: [...new Set([...prefsRef.current.permanentWorktrees, ...madePermanent, created.root])] });
+      const made = { ...madePermanent, [created.root]: created.cwd };
+      setMadePermanent(made);
+      // Include worktrees whose previous preference write was refused.
+      updatePrefs({
+        permanentWorktrees: [...new Set([...prefsRef.current.permanentWorktrees, ...Object.keys(made)])],
+        permanentWorktreeCwds: { ...prefsRef.current.permanentWorktreeCwds, ...made },
+      });
     } catch (error) {
       claim.resolve({ folder: project });
       notice(error);
@@ -4730,11 +4734,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {view === "work" && permanentWorktrees.length > 0 ? (
           <section className="project permanent">
             <h2>Permanent worktrees</h2>
-            {permanentWorktrees.map((checkout) => (
-              <button key={checkout} className="thread" title={checkout} onClick={() => newChatIn(destination.asks(), checkout, true)}>
-                <span className="thread-label"><Icon name="gitFork" size={12} /> {checkout.split(/[\\/]/).slice(-2).join("/")}</span>
-              </button>
-            ))}
+            {permanentWorktrees.map((checkout) => {
+              const cwd = madePermanent[checkout] ?? prefs.permanentWorktreeCwds[checkout];
+              return (
+                <button key={checkout} className="thread" title={checkout} onClick={() => newChatIn(destination.asks(), typeof cwd === "string" ? cwd : checkout, true)}>
+                  <span className="thread-label"><Icon name="gitFork" size={12} /> {checkout.split(/[\\/]/).slice(-2).join("/")}</span>
+                </button>
+              );
+            })}
           </section>
         ) : null}
         <span className="sidebar-spacer" />
