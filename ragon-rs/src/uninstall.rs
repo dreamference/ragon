@@ -532,6 +532,11 @@ pub fn run_cli(args: &[String]) -> i32 {
         return 2;
     }
     if options.node && !is_node {
+        #[cfg(target_os = "linux")]
+        if ragon_node_locator::home_dir().as_deref().is_some_and(venv::unfinished_node_install) {
+            eprintln!("❌ Not uninstalled: the first node install did not finish. Run the node installer again with the same options, then retry `ragon uninstall --node`.");
+            return 1;
+        }
         eprintln!("❌ Not uninstalled: this machine is not a Ragon node (no ~/.config/dreamference/node-id); `ragon uninstall` removes the client.");
         return 1;
     }
@@ -1095,7 +1100,7 @@ mod platform {
         }
 
         let mut left = Vec::new();
-        left.extend(remove_web_service(home, codex_home));
+        left.extend(remove_web_service(home, codex_home, bin));
         // First: it would start the services below again.
         if let Some((sudo, program)) = &watchdog {
             left.extend(remove_watchdog(sudo, program, options));
@@ -1270,10 +1275,9 @@ fn kept_watchdog_line(program: &Path) -> String {
     )
 }
 
-/// What starts `ragon web` at the user's sign-in on a Mac and on Windows, which would look for a
-/// `ragon` that is gone; the line for what could not be removed.
-fn remove_web_service(home: Option<&Path>, codex_home: Option<&Path>) -> Option<String> {
-    match ragon_web_server::remove_service(home?, codex_home?) {
+/// Removes this install's web service and returns the line for what could not be removed.
+fn remove_web_service(home: Option<&Path>, codex_home: Option<&Path>, bin: &Path) -> Option<String> {
+    match ragon_web_server::remove_service(home?, codex_home?, &bin.join("ragon")) {
         Ok(true) => println!("✅ Web server: stopped, and no longer started at your sign-in."),
         Ok(false) => {}
         Err(why) => return Some(format!("the web server's start at your sign-in: {why}")),
@@ -1358,7 +1362,7 @@ mod platform {
         }
 
         let mut left = Vec::new();
-        left.extend(remove_web_service(ragon_node_locator::home_dir().as_deref(), codex_home));
+        left.extend(remove_web_service(ragon_node_locator::home_dir().as_deref(), codex_home, bin));
         windows_client_admin_cleanup(&rule_dirs, run_elevated, &mut left);
         match registry::remove_from_user_path(bin) {
             Ok(true) => println!("✅ Path: {} removed (new terminals see it).", bin.display()),

@@ -2359,12 +2359,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     # question (the sandbox check of every run asks one at a terminal).
     admin() { "$VENV_DIR/bin/ragon-admin" "$@" < /dev/null; }
 
-    # The binary updater from earlier Linux releases cannot refresh the admin wheel.
-    # A node package upgrade has both components installed here, before host provisioning.
     if [ "$existing_admin" = 1 ]; then
-        if ! CODEX_HOME="$HOME/.ragon" admin night migrate --from-update; then
-            say "⚠️  Night Shift migration did not complete. Run \`ragon update\` again to retry."
-        fi
         # A node updated from 0.9.9.2: the bridges bound there hold keys the accounts service
         # (0.9.10.1 and later) refuses; each gets a new one (nothing to do on any other node).
         if ! admin node user rekey-bridges; then
@@ -2638,6 +2633,14 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         fi
     else
         step off "model: --no-model (\`ragon-admin server start\` downloads and serves it)"
+    fi
+
+    # Advertising can restart the running web service on the new scheduler. The migration
+    # itself keeps the old timer if there is still no scheduler, including with --no-advertise.
+    if [ "$existing_admin" = 1 ]; then
+        if ! CODEX_HOME="$HOME/.ragon" admin night migrate --from-update; then
+            say "⚠️  Night Shift migration did not complete. Run \`ragon-admin night migrate --from-update\` after the automation scheduler starts."
+        fi
     fi
 fi
 

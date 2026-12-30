@@ -863,11 +863,51 @@ fn write_output_to(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Stops and removes only this install's generated user unit.
+#[cfg(target_os = "linux")]
+fn remove_linux_service(home: &Path, ragon: &Path, own: bool) -> Result<bool, String> {
+    let path = home.join(".config/systemd/user").join(UNIT_NAME);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    }
+    let text = std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let command = format!("ExecStart={} web serve", exec_path(ragon));
+    if !text.starts_with("# Written by `ragon web start`;")
+        || !text.lines().any(|line| line == command || line.strip_prefix(&command).is_some_and(|args| args.starts_with(' ')))
+    {
+        return Ok(false);
+    }
+    let there = || Some(format!("systemctl --user disable --now {UNIT_NAME}"));
+    let remove = || {
+        let fragment = ragon_safegit::programs::start("systemctl")
+            .args(["--user", "show", "--property=FragmentPath", "--value", UNIT_NAME])
+            .output()
+            .map_err(|error| format!("could not run systemctl: {error}"))?;
+        if !fragment.status.success() {
+            return Err(format!("could not identify the loaded {UNIT_NAME} ({})", fragment.status));
+        }
+        let loaded = String::from_utf8_lossy(&fragment.stdout);
+        if Path::new(loaded.trim()) != path {
+            return Ok(false);
+        }
+        systemctl(&["disable", "--now", UNIT_NAME])?;
+        std::fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        systemctl(&["daemon-reload"])?;
+        Ok(true)
+    };
+    remove_for(own, there, remove, || Ok(false))
+}
+
 /// For `ragon uninstall`: ends the server and takes away what `ragon web start` left to start it at the
 /// next sign-in. False when there was nothing; an error when `codex_home` is not the user's own and
 /// that start stays.
-pub fn remove_service(home: &Path, codex_home: &Path) -> Result<bool, String> {
+pub fn remove_service(home: &Path, codex_home: &Path, _ragon: &Path) -> Result<bool, String> {
     let own = ragon_automations_sched::host::is_owner_home(codex_home, home);
+    #[cfg(target_os = "linux")]
+    return remove_linux_service(home, _ragon, own);
     #[cfg(windows)]
     {
         use crate::page_process::Task;
@@ -881,7 +921,7 @@ pub fn remove_service(home: &Path, codex_home: &Path) -> Result<bool, String> {
         let removed = running.remove_task(&powershell);
         remove_for(own, there, || removed, || running.end(&state, &Windows))
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let agent = launchd_plist_path(home);
         if !cfg!(target_os = "macos") || !agent.is_file() {

@@ -177,7 +177,7 @@ def node_home(tmp_path, release_server, node_assets):
     )
     assert install.returncode == 0, install.stdout + install.stderr
     assert (tmp_path / "admin.log").read_text(encoding="utf-8").splitlines() == INSTALL_CALLS
-    assert {path.name for path in (home / INSTALL / "bin").iterdir()} == set(RELEASE_BINARIES)
+    assert {path.name for path in (home / INSTALL / "bin").iterdir()} == {*RELEASE_BINARIES, ".install.lock"}
     assert (home / INSTALL / MIRROR).read_bytes() == node_assets[MIRROR]
     assert (home / ".config/dreamference/node-id").read_text(encoding="utf-8").strip() == NODE_ID
     assert not (home / ".config/dreamference/node-advertise.json").exists()
@@ -197,7 +197,12 @@ def node_home(tmp_path, release_server, node_assets):
     return home
 
 
-def uninstall(home, *args, as_root=False, ragon=None, mounted=None, **env):
+def uninstall(home, *args, **kwargs):
+    """Remove a node with its installed launcher."""
+    return installed_cli(home, "uninstall", "--node", "--yes", *args, **kwargs)
+
+
+def installed_cli(home, *args, as_root=False, ragon=None, mounted=None, **env):
     """Invoke the installed CLI in an isolated filesystem and network namespace.
 
     `as_root` maps the test's user to root in there, so the test's files are root's. `mounted` is a
@@ -236,9 +241,6 @@ def uninstall(home, *args, as_root=False, ragon=None, mounted=None, **env):
             *sandbox,
             "--",
             str(ragon or home / ".local/bin/ragon"),
-            "uninstall",
-            "--node",
-            "--yes",
             *args,
         ],
         cwd=home,
@@ -302,6 +304,85 @@ def test_node_uninstall_rejects_disabled_switch(node_home, setting):
     assert (node_home.parent / "admin.log").read_text(
         encoding="utf-8"
     ).splitlines() == INSTALL_CALLS
+
+
+@pytest.mark.parametrize("unfinished", [True, False])
+def test_partial_node_install_can_be_removed_before_node_id(node_home, unfinished):
+    """A first install that linked Admin can be resumed without losing the client."""
+    (node_home / ".config/dreamference/config.toml").write_text(
+        "[features]\nnode_uninstall = true\n"
+    )
+    (node_home / ".config/dreamference/node-id").unlink()
+    if unfinished:
+        (node_home / VENV / "first-install-unfinished").touch()
+    before = home_tree(node_home)
+
+    result = uninstall(node_home)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert home_tree(node_home) == before
+    if unfinished:
+        assert "Run the node installer again" in result.stderr
+        assert "removes the client" not in result.stderr
+    else:
+        assert "this machine is not a Ragon node" in result.stderr
+        assert "removes the client" in result.stderr
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_linux_client_uninstall_removes_owned_web_unit(
+    tmp_path, release_server, node_assets, owned
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    install = run_install(
+        home,
+        release_server(node_assets),
+        "--role",
+        "client",
+        "--no-app",
+        uname_m=platform.machine(),
+    )
+    assert install.returncode == 0, install.stdout + install.stderr
+    tools = home / "fakebin"
+    tools.rename(tmp_path / "fakebin")
+    systemctl = tmp_path / "fakebin/systemctl"
+    systemctl.write_text(
+        """#!/bin/sh
+unit="$HOME/.config/systemd/user/ragon-web.service"
+case "$*" in
+    "--user daemon-reload") ;;
+    "--user restart ragon-web.service") touch "$HOME/web-active";;
+    "--user show --property=FragmentPath --value ragon-web.service") printf '%s\n' "$unit";;
+    "--user disable --now ragon-web.service")
+        test -f "$unit" && test -x "$HOME/.local/bin/ragon" || exit 1
+        rm "$HOME/web-active" "$HOME/web-enabled";;
+    *) exit 1;;
+esac
+""",
+        encoding="utf-8",
+    )
+    systemctl.chmod(0o755)
+    started = installed_cli(home, "web", "start", "--port", "3107")
+    assert started.returncode == 0, started.stdout + started.stderr
+    assert (home / "web-active").is_file()
+    (home / "web-enabled").touch()
+    unit = home / ".config/systemd/user/ragon-web.service"
+    if not owned:
+        text = unit.read_text(encoding="utf-8")
+        unit.write_text(
+            re.sub(r"(?m)^ExecStart=.*$", "ExecStart=/usr/bin/true", text), encoding="utf-8"
+        )
+
+    removed = installed_cli(home, "uninstall", "--yes")
+
+    assert removed.returncode == 0, removed.stdout + removed.stderr
+    assert not (home / ".local/bin/ragon").exists()
+    assert (unit.exists(), (home / "web-enabled").exists(), (home / "web-active").exists()) == (
+        not owned,
+        not owned,
+        not owned,
+    )
 
 
 def test_node_uninstall_removes_node_and_keeps_user_data(node_home):

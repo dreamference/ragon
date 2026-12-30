@@ -2606,6 +2606,29 @@ def test_node_package_upgrade_runs_guarded_migration_after_installing_the_wheel(
     )
 
 
+def test_existing_node_migrates_night_shift_after_scheduler_is_ready(tmp_path, release_server):
+    options = ("--role", "node", "--no-host-setup", "--no-model", "--no-app")
+    old_release = release_server(node_release(), tag="v9.9.8")
+    initial = run_install(tmp_path, old_release, *options, "--no-advertise")
+    assert initial.returncode == 0, initial.stdout + initial.stderr
+    (tmp_path / "ragon-night.timer").touch()
+    admin = """#!/bin/sh
+case "$*" in
+    "node enable --yes") touch "$HOME/scheduler-ready";;
+    "night migrate --from-update")
+        [ -f "$HOME/scheduler-ready" ] || exit 1
+        rm "$HOME/ragon-night.timer";;
+esac
+exit 0
+"""
+    upgraded = run_install(
+        tmp_path, release_server(node_release()), *options, env_extra={"FAKE_ADMIN_SCRIPT": admin}
+    )
+    assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
+    assert (tmp_path / "scheduler-ready").is_file()
+    assert not (tmp_path / "ragon-night.timer").exists()
+
+
 def test_node_package_upgrade_reissues_the_bridge_keys_and_a_failure_only_warns(
     tmp_path, release_server
 ):

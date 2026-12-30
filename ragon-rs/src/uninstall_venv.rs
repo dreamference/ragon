@@ -198,6 +198,23 @@ fn source(path: &Path) -> Option<PathBuf> {
     name.contains(".pyc").then(|| cache.with_file_name(format!("{}.py", name.split('.').next().unwrap_or_default())))
 }
 
+/// Whether the installer linked Admin but has not finished the node setup.
+#[cfg(target_os = "linux")]
+pub fn unfinished_node_install(home: &Path) -> bool {
+    let Ok(admin) = std::fs::read_link(home.join(".local/bin/ragon-admin")) else {
+        return false;
+    };
+    if !admin.is_absolute() || !admin.ends_with(ADMIN) {
+        return false;
+    }
+    let Some(folder) = admin.ancestors().nth(2) else {
+        return false;
+    };
+    std::fs::symlink_metadata(&admin).is_ok_and(|meta| meta.is_file())
+        && std::fs::symlink_metadata(folder.join(UNFINISHED)).is_ok_and(|meta| meta.is_file())
+        && survey(folder, home).is_ok()
+}
+
 /// What goes of `ragon-admin`'s venv in `folder`, or why all of it stays.
 pub fn survey(folder: &Path, home: &Path) -> Result<Survey, String> {
     if folder.is_absolute() && is_absent(folder) {
