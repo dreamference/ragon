@@ -312,6 +312,28 @@ def test_the_command_it_names_exists_with_the_pairing_switch_on_and_off():
             assert DreamferenceCLIController.build_parser().parse_args(words[1:])
 
 
+@pytest.mark.xfail(
+    strict=True, reason="bug #5619: an accounts file that was never filled counts as unreadable"
+)
+def test_interrupted_empty_accounts_initialization_is_recoverable(capsys):
+    store = AccountsStore.default_path()
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.touch(mode=0o600)  # what a start leaves that ends before the first table
+    assert admin("node", "wait") == 0, capsys.readouterr().out
+    assert NodeSettings.unpaired() and store.stat().st_size == 0
+    assert AccountsStore(store).list_users() == []
+
+
+@pytest.mark.parametrize("damage", [b"\0", b"SQLite format 3\0", b"no database" * 100])
+def test_a_damaged_accounts_file_is_not_an_empty_one(damage, capsys):
+    store = AccountsStore.default_path()
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_bytes(damage)
+    assert admin("node", "wait") == 1 and not NodeSettings.unpaired()
+    assert "cannot be read" in capsys.readouterr().out
+    assert store.read_bytes() == damage
+
+
 def test_a_primary_a_paired_node_and_a_box_with_accounts_do_not_become_one(capsys):
     NodeSettings.set_self_primary()
     assert admin("node", "wait") == 1 and not NodeSettings.unpaired()
