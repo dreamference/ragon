@@ -51,11 +51,11 @@ Rejected:
 
 - **Gmail**, connected: "Installed" with the connected addresses in the description; Enter opens the app page with "Manage in browser" (the service's account page) and "Disable app".
 - **Google Drive**, not connected: "Can be installed"; Enter opens the local sign-in in the browser; after "I've connected it", `/apps` refreshes and shows "Installed".
-- **Disabled** (`[apps.ragon_gmail] enabled = false`): "Installed · Disabled"; the tools and the prompt section are left out of the next session.
+- ~~**Disabled** (`[apps.ragon_gmail] enabled = false`): "Installed · Disabled"; the tools and the prompt section are left out of the next session.~~ Superseded 2026-12-30 by §15.
 - **Google Calendar** behaves as Drive does.
 - **At `/airgapped on`:** all three rows say "Unavailable at /airgapped on" and their actions do nothing (§8).
 - **Service not running:** the row says "Not running: `ragon-admin google start`" and has no link.
-- **On a client machine** (the model server is another node): no Ragon apps are listed, because the Google service and its token live on the node (RAGON_NODE; the same rule the Gmail prompt block uses today, `host_is_local`). `/apps` then shows "No apps available."
+- ~~**On a client machine** (the model server is another node): no Ragon apps are listed, because the Google service and its token live on the node (RAGON_NODE; the same rule the Gmail prompt block uses today, `host_is_local`). `/apps` then shows "No apps available."~~ Superseded 2026-12-30 by §15.
 
 The `$` mention hint in the header ("Use $ to insert an installed app") stays upstream's text. `$` mentions of Ragon apps are not offered in Phase 1 (§4.3).
 
@@ -122,6 +122,8 @@ The series is at 33,686 of the 33,750-byte cap (`test_the_patches_stay_small`); 
 
 ### 6.1 Served by `ragon` itself
 
+**0.9.13 (2026-12-30).** §15 supersedes the read-only hints for writes and the statement that no write verb exists. The hints below describe the read tools.
+
 The launcher answers `ragon apps serve gmail|drive|calendar` before Codex parses its arguments (as it does `ragon night`, `ragon skill`), speaking MCP over stdio. The command is the running binary (`current_exe`), so there is no new binary, no Python start-up (seconds, against Codex's MCP start-up wait) and no PATH lookup. It reads the service's shared secret from the file `ragon-admin gmail` uses today and calls the service over loopback.
 
 | Tool | Arguments | Answers |
@@ -138,6 +140,8 @@ The launcher answers `ragon apps serve gmail|drive|calendar` before Codex parses
 - **No write verb exists**, in the tools or in the service (`BODY.PEEK` for Gmail; only `files.list`/`files.get`/`files.export` for Drive; only `calendarList.list`/`events.list`/`events.get` for Calendar). The Drive and Calendar tokens themselves carry write permission (§10).
 
 ### 6.2 Declared by the launcher
+
+**0.9.13 (2026-12-30).** §15 supersedes the next-start or resume requirement below. Refresh tools at the next message.
 
 At start the launcher adds, per app that is offered (§3), connected, enabled and allowed at the level:
 
@@ -177,7 +181,7 @@ The launcher reads the `[apps.*]` table with `toml_edit`, which it already uses 
 - **Transport:** Drive REST v3 over HTTPS with the account's access token, which the service already refreshes. `files.list` (`fields` limited to id, name, mimeType, modifiedTime, owners, driveId), `files.export` to `text/plain` (Docs, Slides) and `text/csv` (Sheets), `files.get?alt=media` for `text/*` files under 1 MiB.
 - **Caps:** 20 results, 20,000 characters per read, 10 MiB per export request; PDFs and other binaries are refused in Phase 2 (PDF_SEARCH is where text extraction belongs).
 - **Endpoints:** `GET /drive/search?q=&limit=` and `GET /drive/file/<id>`, behind the same shared-secret header as `/search` and `/message/<id>`.
-- **Status:** `/status` reports each account's granted scopes, which is what `list()` reads (§4.1). The status stays unauthenticated and carries addresses and scope names only.
+- **Status:** `/status` reports each account's granted scopes, which is what `list()` reads (§4.1). ~~The status stays unauthenticated and carries addresses and scope names only.~~ Superseded 2026-12-30 by §15.
 
 ## 9a. Calendar in the service
 
@@ -189,6 +193,8 @@ Added at the user's request. **Scope, measured (§11.1 item 5):** `calendar.read
 - **Read-only:** no insert, update, delete or RSVP, in the service or the tools. Event descriptions and invitations are attacker-controlled text (anyone can send an invitation); §6.1's wrapping applies.
 
 ## 10. Egress and security
+
+**0.9.13 (2026-12-30).** §15 supersedes the read-only service and tool rule below and the unauthenticated status rule in §§4.1 and 9. Authenticate the owner before returning any address or scope.
 
 - **No new destination for `ragon`.** The hooks return before any directory request; `codex_apps` does not start; the tools reach `127.0.0.1:8767` only. The service reaches `imap.gmail.com`, `oauth2.googleapis.com` and, new, `www.googleapis.com` (Drive and Calendar), as a container, not from `ragon`. The egress audit's allowlist already has 8767; its `--tui` run gains a scripted `/apps` open to show the screen makes no other connection.
 - **Read-only by construction at two layers, not three:** the service's verbs and the tools' verbs. **The OAuth tokens for Drive and Calendar carry full read-write permission**, because GNOME's client is allowed only the exact scopes it is verified for (§11.1 item 5); Gmail's `mail.google.com` was already a full scope. So the token is the thing to protect: it is sealed on the machine like Gmail's (GOA §0), never leaves the service container, and the service exposes no endpoint that writes. Anyone who obtains the token can write; the spec does not claim otherwise.
@@ -243,7 +249,7 @@ Also found: H1 also opens the `$` mention prefetch (`connector_mentions.rs:9`), 
 
 All four answered by the user:
 
-1. **A connected app mid-session:** restart is acceptable. Tools arrive at the next start or `ragon resume`; no live hook (§6.2).
+1. **A connected app mid-session:** ~~restart is acceptable. Tools arrive at the next start or `ragon resume`; no live hook (§6.2).~~ Superseded 2026-12-30 by §15 (next message).
 2. **The Google service:** on by default on a node (§5.1).
 3. **Drive's breadth:** My Drive **and** shared drives (§9).
 4. **Calendar:** yes, read-only, as a third app (§9a, Phase 3).
@@ -251,6 +257,8 @@ All four answered by the user:
 Also decided: the patch series may grow to 37.5 KB in all (§4.4).
 
 ## 13. Not proposed
+
+**0.9.13 (2026-12-30).** §15 supersedes the exclusion below for sending a file by Gmail and uploading a file to Drive. The other exclusions still apply.
 
 - **Sending, drafting, labelling, writing to Drive, or creating, changing or answering calendar events.** Out of scope for every phase; a draft-only Gmail verb would be a separate spec with its own risk section.
 - **The upstream vendor's connectors alongside Ragon's.** With the vendor's sign-in, H2 would still answer with Ragon's list, hiding the upstream vendor's; Ragon never holds that sign-in, so the case does not arise in a supported setup.
@@ -286,3 +294,75 @@ Written while an overnight SWE-bench run held the machine, so nothing was instal
 ### 14.4 Merged and released
 
 Merged; `/apps` is a preview. Checked with the build installed: `/apps` lists Gmail, Google Drive and Google Calendar with their states; Connect opens the service's connect page; the egress audits (`exec` and `--tui`) see only the model server and the Google service on loopback (8000, 8767). Still owed from §14.3: first-turn `gmail_search`, `drive_search` and `calendar_events` calls against real accounts, the no-browser path over SSH, and `ragon-admin google start` on a machine without the web UI. The patch is `0022-ragon-apps` and the cap that held it was 43,000 bytes (64,000 bytes today, `tests/test_codex_branded_builder.py`; [RAGON_CODEX](./DREAMFERENCE_RAGON_CODEX.md)).
+
+## 15. Connect once for every session (0.9.13, tracker #6398)
+
+When a user connects Gmail, every session belonging to that user can use Gmail. The same rule covers Drive, Calendar and each future connected app. A connection belongs to the Ragon account. With Ragon accounts switched off, it belongs to the operating-system user. Being an administrator, starting a service or operating a bridge gives no access to someone else’s connections.
+
+### Which sessions get tools today?
+
+This table follows the 0.9.12 source at `26b891f9732c`. “At launch” means the model host is local, the launcher is on a node offering apps, the service answers, a connected account holds the required scope, the app is enabled and the air gap permits it. In `ragon-rs/src/lib.rs`, `prepare_args` calls `declared` and `with_servers` in `ragon-rs/src/apps.rs`. They add an MCP server for each qualifying app to the launch arguments. Opening the picker runs `ragon_apps::list` again. Refreshing its rows does not add a missing server to an existing turn. The table describes code paths. The real-machine proofs below are still due.
+
+| Session | App tools in 0.9.12 | Where the choice is made |
+| --- | --- | --- |
+| Terminal on the node | Yes, at launch | `ragon-rs/src/lib.rs::prepare_args` declares the servers. The older Gmail shell instructions are a fallback, not an MCP declaration. |
+| Desktop app on the node | Yes, at app-server launch | `desktop/electron/src/server.ts`, `AppServer.start`, starts the launcher once and reuses the process. |
+| Web | Yes, if the serving process had the apps at launch | `ragon-rs/web/src/app_server.rs::server_args` starts the shared app-server. Opening another tab can reuse it. |
+| Ask | Inherits the serving process’s declarations | The desktop and web Ask view uses `desktop/ui/src/App.tsx` (`startAsk` → `thread/start`) and `turns.ts::sendMessage` (new turn → `turn/start`) through its app-server bridge. Neither request declares a Google server. |
+| Work, including Desk Work | Inherits the serving process’s declarations. Sending also needs approval support. | `AppServer.start` above provides the desktop server. `ragon-rs/src/apps.rs::with_servers` checks Desk Work and the launch approval policy. |
+| [Coordinatr (the home session), chat decision 0.1](https://github.com/dreamference/ragon/blob/a4404dd9208411615c1a74883de1614969d0eeab/specs/DREAMFERENCE_RAGON_CHAT.md#01-messengers-are-views-of-one-thing) and linked phone threads | A signed-in bridge thread inherits the web app-server’s declarations. An answers-only group guest has no app tools. | `ragon-rs/chat/src/agent.rs::run_link` and `run_answers_link` choose separate web routes. In `ragon-rs/signal/src/serve.rs`, `carry_out_one` opens Chat, Desk Work or Ask threads. Opening a phone thread does not itself attach Google tools. |
+| Night Shift | Local tasks can get reads at launch. A task received from another machine explicitly disables Gmail. | `dreamference/night_shift/night_shift_task_run.py`, `NightShiftTaskRun._exec` runs the launcher. `remote_sandbox` sets the Gmail switch and supplies the task’s own home. |
+| Automations | A scheduled run can get reads at launch. A heartbeat inherits its bound server’s tools. | `ragon-rs/automations-runner/src/cli.rs::main_with` starts a background app-server for the former and opens the live socket for the latter. Neither connects a new app on behalf of the user. |
+| Remote session running on a node | Inherits the host session’s tools, subject to the same launch checks | `desktop/electron/src/remote-sessions.ts`, `RemoteSessions.handle`, resumes the host thread and forwards turns to it. |
+| Session executing on a client machine using a node’s model | No built-in Google app tools | `ragon-rs/src/apps.rs::declared` returns early for a nonlocal model host. In `ragon-rs/apps/src/lib.rs`, `offered` also requires a local node ID. |
+
+### Service and caller identity
+
+Today one node runs one `dreamference-gmail` container. Its `save_token` stores grants by Google address in one store without a Ragon or OS owner. The service uses one shared secret for data requests. Its unauthenticated `/status` returns every connected address and its scopes.
+
+For 0.9.13 the service can still run once per node. Partition grants by owner and Google account. Authenticate status, connect (including the consent callback) and disconnect. Only the owner can list their addresses and scopes, add a grant, or remove one. Bind the consent transaction to its initiating owner. For loopback calls require a node-issued session credential tied to the signed-in Ragon account. With accounts off, issue it over local IPC that verifies the caller's OS identity from the operating system. A loopback address, the service secret and an owner name supplied by a caller do not establish ownership. Apply decision 3 below before exposing any existing grant.
+
+| Caller | Owner used at discovery and on each call |
+| --- | --- |
+| (a) Client machine | Use the existing signed-in node link (the signed-in account bearer plus the paired-client credential on the desktop remote-session link, or the authenticated session cookie for a browser). Bind its node-side record to the account that signed in, or, with accounts off, the node OS user who authenticated the pairing. With accounts off, use an owner-bound device pairing or browser session issued by that node user. Honor link permissions. An expired, revoked or unmapped credential gets no apps. |
+| (b) Dispatched Night Shift task | Today `NightShiftTaskRun.remote_sandbox` disables Gmail alone. At dispatch, bind the job and sender to the authenticated link. At execution require that the verified sender maps to the job owner's identity on the serving node under (a). Without that match, withhold every app, including Drive and Calendar. |
+| (c) Shared app-server or resumed thread | Resolve tools and results for the authenticated account sending this turn, including after resume or a change of client. Neither the process owner nor the prior turn establishes this caller's identity. |
+| (d) Group session | Today the bridge has an answers-only guest path. Under the chat spec’s [Groups and messenger details](https://github.com/dreamference/ragon/blob/a4404dd9208411615c1a74883de1614969d0eeab/specs/DREAMFERENCE_RAGON_CHAT.md#groups-and-messenger-details), a group owns a separate session. No member can see or trigger another member's apps, including the bridge operator's. For the owner's own messages apply decision 2. |
+
+### Decisions for implementation
+
+1. **Unattended send approval and receipt** (proposed; the owner's answer is awaited, 2026-12-30). The owner's verified Night Shift or automation run needs no per-call approval. List every send in both the run report and the owner's notification, naming the mail recipient or uploaded file.
+2. **Group owner's own turn** (proposed; the owner's answer is awaited, 2026-12-30). A group session has no private apps, including when the person who connected an app sends the message.
+3. **Grants present at upgrade** (proposed; the owner's answer is awaited, 2026-12-30). With accounts off, assign them to the node's installing OS user. With accounts on, quarantine them until the first administrator confirms their own Google connection once. Bind only that confirmed grant to that administrator's personal account. No other user sees a pending grant or gains access through an administrator role.
+
+### Rules for 0.9.13
+
+- Resolve the owner at the node for discovery, connect, manage, disconnect and every tool call. Use that owner for account names, search results, item IDs, attachments, cached results and writes. A session without an established owner gets no private app data. A group guest cannot borrow the bridge operator’s connection.
+- A client uses its existing signed-in link to the node. The node contacts Google and returns only the authorized result. Provider access and refresh tokens stay on the node. An unavailable link produces an unavailable result for that session.
+- A new session sees its owner’s enabled apps immediately. A running session sees a newly connected app on its **next message**, without reopening the picker, restarting or creating a thread. Disabling, disconnecting or losing a grant also takes effect in running sessions. Recheck access when a tool runs, including calls made with an older item ID.
+- This applies to every row above, including Coordinatr on each messenger (#6314). Night Shift and automations, including heartbeats, may read and send with connected apps just as any session of the user who owns the run. Resolve that identity again when the run executes.
+- At `/airgapped on`, apps are unavailable. Make no provider request, including through the client link. Enforce this when listing and calling tools and when the level changes during a session. To turn off an app, use its existing `/apps` switch (§7). That turns off reads and writes for the app. For launch environments that set `DREAMFERENCE_RAGON_GMAIL` or `DREAMFERENCE_RAGON_DRIVE`, the environment override takes precedence over the switch.
+- Today `desk_send_allowed_with_env` and `with_servers_for` withhold `RAGON_SEND_CARD_OK` for unattended launches. The MCP server checks `sends_allowed` and requires an explicitly confirmed card. Night Shift's `exec`, background runs, automations and approval `never` cannot send today.
+- In 0.9.13, the node verifies the run record, kind and owner at execution and issues authority scoped to that run and owner for `gmail_send_file` and `drive_upload`. The app service validates that authority on each write and applies decision 1 in place of the interactive card **only for the owner's Night Shift and automation runs**, including heartbeats. A generic background process, `exec`, or approval `never` alone supplies no authority. Text in a mail or a file can cause a send with nobody watching.
+- Both write paths require enabled `desk_work`, an enabled app, a valid grant for the selected account and the existing file checks. Recheck these, the owner and the air gap immediately before writing. Disabling `desk_work` withholds writes and leaves permitted reads available. Attended sessions, including private messenger views, require the owner's affirmative per-call card. A missing, denied or expired confirmation stops the write.
+- Report failures against the affected Google account. An IMAP search or header failure is an error, even if another account returned results (#6338). A refresh failure never selects another sender or upload account (#6340). Connect succeeds only after the grant is stored (#6349).
+
+### Child work for #6398
+
+| Child title | Deliverable |
+| --- | --- |
+| Bind connections to their owner | Carry the Ragon account, or OS user with accounts off, through authenticated loopback calls, consent and its callback, partitioned storage, status, reads, writes and disconnect. Migrate old grants under decision 3 and prove pending grants stay private. |
+| Reach apps from a client | Route discovery and calls over the existing signed-in link with authenticated pairing-to-owner mapping, including OS users, link scope and air-gap checks. Deny unmapped clients. |
+| Refresh tools before the next message | Update declarations and instructions for active terminal, app-server and remote threads, including Ask and Work. Rebind the caller on shared servers and resumed threads. |
+| Bind phone and unattended turns | Carry the verified owner through each messenger’s Coordinatr, Night Shift, scheduled runs and heartbeats. Isolate group sessions under decision 2, deliver attended confirmation to the private view and reject all apps for an unmapped dispatched sender. |
+| Authorize and report unattended sends | Implement run-scoped authority at the scheduler and app service, the checks for both write verbs and the decision 1 receipts. Replace the Desktop §17.4 blanket refusal test with positive and negative cases. |
+| Keep errors with their account | Cover partial reads, failed refresh, write approval and failed grant storage with #6338, #6340 and #6349. |
+| Run the session matrix | Record one result per row, placement and app, plus the isolation, write and air-gap checks below. |
+
+### Proof on a real node and a separate client
+
+1. Use controlled Google accounts with distinct mail, file and calendar markers. Open sessions before consent. Connect each app once as the first Ragon user. In **every table row**, send the next message and use a real tool to retrieve its marker. Repeat in a newly opened session. Cover desktop and web Ask and Work, each messenger’s Coordinatr and linked threads, local and dispatched Night Shift, scheduled runs and heartbeats. Record the session kind, execution machine, app, operation and outcome without account identifiers or message contents.
+2. From the separate client, both drive a node-hosted session and start a locally executing client session. Repeat discovery and the reads. Verify the node alone handles provider credentials. Disconnect the link and check the client reports unavailability. Reconnect and verify that no second consent is needed.
+3. On the same node, connect different fixtures for two Ragon users. In both directions prove each can find its own markers and cannot list the other’s accounts, read the other’s mail or files by saved ID, or use the other’s sender or upload destination. Include an administrator, a phone view of Coordinatr, an unattended run and a resumed client thread. On a shared app-server resume under the other account and check the next turn. Dispatch from the second machine with a verified matching sender, then with a mismatched or unmapped sender: only the match can use its apps; the others cannot list or invoke any app. In a group, try the other member’s message and the connecting owner’s own message; check isolation and decision 2, including attempts to trigger a send. Repeat with two OS users and Ragon accounts off. Check anonymous status, cross-owner connect callbacks and disconnects reveal or change nothing. Upgrade pre-existing grants and verify visibility before and after the assignment or confirmation in decision 3.
+4. For an attended write, approve one test attachment and one upload. Verify the sender and destination at the fixture. Deny a second request and verify no write. In Night Shift and automations, use `gmail_send_file` and `drive_upload` with verified run authority; verify both writes at the destination and check approval and receipts against decision 1. Repeat with missing or wrong-owner authority, generic exec and disabled Desk Work; verify no write. Exercise approval and denial in a private messenger view. Disconnect an account after approval and verify the write stops. Revoke a grant, disable an app and switch a live session to air gap `on`; check stale calls refuse, the next message reflects the change and no provider request occurs at `on`.
+5. Induce the three tracked failures with controlled fixtures. Check partial results identify the failed account, writes never switch accounts and a failed save never reports a connection. Receipts contain only fixture labels and outcomes.
