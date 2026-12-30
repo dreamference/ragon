@@ -1192,6 +1192,8 @@ pub async fn run(which: &str, args: &[String], gate: &str, codex_home: &Path, io
             }
         };
     }
+    let had_sync = which == "logout" && codex_home.join("sync/device.toml").is_file();
+    const PAIR_SYNC: &str = "To pair sync again, run `ragon web pair` on your node, then `ragon sync enable` on this device.";
     if which == "logout" && args.is_empty() {
         if let Some(record) = store::primary(codex_home)? {
             // The primary ends the session too when it answers; signing out here never waits on it.
@@ -1214,6 +1216,7 @@ pub async fn run(which: &str, args: &[String], gate: &str, codex_home: &Path, io
             }
             writeln!(io.out, "Signed out.")?;
         }
+        if had_sync { writeln!(io.out, "{PAIR_SYNC}")?; }
         return Ok(Outcome::done(0));
     }
     let cmd = match which {
@@ -1235,7 +1238,9 @@ pub async fn run(which: &str, args: &[String], gate: &str, codex_home: &Path, io
     let primary = connect(gate, codex_home).await?;
     if let Cmd::LogoutAll = cmd {
         let code = logout_all(&primary, io).await?;
-        if code == 0 && let Some(bound) = &primary.previous { store::sign_out(codex_home, bound)?; }
+        if code == 0 && let Some(bound) = &primary.previous && store::sign_out(codex_home, bound)? && had_sync {
+            writeln!(io.out, "{PAIR_SYNC}")?;
+        }
         return Ok(Outcome::done(code));
     }
     run_login(&primary, cmd, io).await

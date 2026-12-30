@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -149,6 +150,31 @@ def places_of(token, folder):
     return [str(path) for path in files if token.encode() in path.read_bytes()]
 
 
+def note_tokens(patch, tokens):
+    """Add every token the worker is given to `tokens`."""
+    shipped = cjc.Sandbox.prepare
+
+    def prepared(sandbox, token):
+        tokens.append(token)
+        return shipped(sandbox, token)
+
+    patch.setattr(cjc.Sandbox, "prepare", prepared)
+
+
+def note_worker(patch, raised):
+    """Add to `raised` what ends the worker early: its job keeps no output, and says only `failed`."""
+    shipped = cjc.run_unit_job
+
+    def run(*args, **given):
+        try:
+            return shipped(*args, **given)
+        except BaseException:
+            raised.append(traceback.format_exc())
+            raise
+
+    patch.setattr(cjc, "run_unit_job", run)
+
+
 async def one_task(cluster, port, folder, units, steps):
     """Send one task as a signed-in user and run the consumer until it has ended."""
     engine = Engine()
@@ -211,15 +237,11 @@ def main():
         patch.setenv("RAGON_NODE_TOKEN", CANARY)
         patch.setenv("HOME", home)  # podman's own files are there
         patch.setattr(AdminJobs, "state_dir", classmethod(lambda _cls: folder / "admin"))
-        shipped, prepare = cjc.subprocess_step, getattr(cjc.Sandbox, "prepare", None)
+        shipped = cjc.subprocess_step
         tokens, shown = [], []  # each task's token, and every argument and environment outside
-
-        def prepared(sandbox, space, token):
-            tokens.append(token)
-            return prepare(sandbox, space, token)
-
-        if prepare is not None:
-            patch.setattr(cjc.Sandbox, "prepare", prepared)
+        raised = []
+        note_tokens(patch, tokens)
+        note_worker(patch, raised)
 
         def seen(argv, **given):
             shown.append(json.dumps([argv, given["env"]]))
@@ -236,6 +258,7 @@ def main():
                     return await one_task(cluster, port, folder, units, steps)
 
             said = asyncio.run(asyncio.wait_for(go(), LIMIT_S + 30))
+            said["worker"] = raised
             said["tokens"] = len(tokens)
             said["token_left"] = [p for token in tokens for p in places_of(token, folder)]
             said["token_shown"] = sum(token in text for token in tokens for text in shown)

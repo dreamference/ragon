@@ -191,6 +191,21 @@ def test_the_archive_is_uploaded_only_after_its_sidecars_answered():
     assert not {"if", "continue-on-error"} & (set(steps[proof]) | set(steps[-1]))
 
 
+def test_archive_proof_memory_is_only_read_by_the_standalone_supervisor():
+    variable = "RAGON_SUPERVISOR_PROOF_AVAILABLE_BYTES"
+    proof = (ROOT / "tests/windows/sidecar-archive-proof.ps1").read_text(encoding="utf-8")
+    assert f"$env:{variable} = [string](32GB)" in proof
+    sources = ROOT / "ragon-rs"
+    product_and_supervisor = (
+        *(sources / "src").rglob("*.rs"),
+        *(sources / "supervisor/src").rglob("*.rs"),
+    )
+    readers = {
+        path for path in product_and_supervisor if variable in path.read_text(encoding="utf-8")
+    }
+    assert readers == {sources / "supervisor/src/main.rs"}
+
+
 def test_the_programs_job_requires_the_forge_test_step():
     """The forge's tests must pass before the Windows programs can be uploaded."""
     steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["programs"]["steps"]

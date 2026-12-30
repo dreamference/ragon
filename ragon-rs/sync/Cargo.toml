@@ -19,6 +19,7 @@ path = "src/lib.rs"
 [dependencies]
 futures = { version = "0.3", default-features = false, features = ["std"] }
 ragon-airgapped = { path = "../airgapped" }
+ragon-primary-store = { path = "../primary-store" }
 ragon-remote-node = { path = "../remote-node" }
 ragon-safegit = { path = "../safegit" }
 ragon-web-server = { path = "../web" }
@@ -33,6 +34,3 @@ toml = "0.9.5"
 toml_edit = "0.24.0"
 # Rollouts Codex compressed (`.jsonl.zst`, Phase 0: the same bytes, zstd level 3).
 zstd = "0.13"
-
-[dev-dependencies]
-ragon-primary-store = { path = "../primary-store" }

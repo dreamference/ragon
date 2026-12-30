@@ -221,6 +221,11 @@ pub trait NodeHooks {
     fn airgap_reader(&self) -> Option<AirgapReader> {
         None
     }
+    /// A fixed available-memory reading for the standalone sidecar proof. By default the fleet
+    /// samples the host.
+    fn sidecar_available_memory_override(&self) -> Option<u64> {
+        None
+    }
     /// The node-record entries of the running sidecars (`(key, port)`: `web`, `search`, `forge`,
     /// `forge-ssh`; [`crate::sidecar_run::record_ports`]), on each change; [`NodeHooks::on_state`]
     /// is called right after, so the record follows at once.
@@ -771,6 +776,9 @@ fn supervise_engine(
         }
     };
     let mut fleet = crate::sidecar_run::build_with_level(&opts.state_dir, opts.sidecars_dir.as_deref(), hooks.sidecars(), hooks.browser(), hooks.airgap_reader(), &say);
+    if let Some(bytes) = hooks.sidecar_available_memory_override() {
+        fleet = fleet.with_memory(std::sync::Arc::new(crate::sidecar_run::memory_of), Box::new(move || Some(bytes)));
+    }
     let mut fleet_lines = String::new();
     let mut advertised: Vec<(String, u16)> = Vec::new();
     let mut airgap_read_at: Option<Instant> = None;

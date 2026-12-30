@@ -889,3 +889,72 @@ async fn sync_rereads_its_pairing() {
     assert!(!sent, "a thread written after the pairing was removed reached the hub (agent ended: {ended})");
     assert!(ended, "the agent is still running without its pairing");
 }
+
+#[cfg(unix)]
+async fn check_pairing_after_sign_out(next: Option<&str>, read_only: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = scratch(&format!("pairing-{}-{read_only}", next.unwrap_or("none")));
+    let home = &scratch.dir;
+    let authority = |id: &str| ragon_primary_store::Primary {
+        primary_id: id.into(), primary_name: id.into(), authority_sha256: "a".repeat(64),
+        machine_sha256: None, kind: None, generation: None, key_mark: None,
+    };
+    let entry = serde_json::json!({"OPENAI_API_KEY": "fixture"});
+    let first = ragon_primary_store::replace(home, None, authority("first"), &entry, false).unwrap();
+    let device = DeviceFile { device: "fixture".into(), name: "fixture".into(), secret: "first".into(), port: 0, local: false };
+    device.save(home).unwrap();
+    let resolutions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = resolutions.clone();
+    let environment = ragon_sync::Environment {
+        codex_home: home.clone(), home: home.clone(), ragon: home.join("ragon"), is_node: false,
+        resolve_node: Arc::new(move |_| {
+            observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err("fixture has no network endpoint".into())
+        }),
+    };
+    let running = tokio::spawn(async move { ragon_sync::run_cli(&["agent".into()], environment).await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !ragon_sync::agent::status_path(home).exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    let before = resolutions.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(before > 0);
+    let dir = home.join("sync");
+    let permissions = std::fs::metadata(&dir).unwrap().permissions();
+    if read_only {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    }
+    let signed_out = ragon_primary_store::sign_out(home, &first);
+    std::fs::set_permissions(&dir, permissions).unwrap();
+    assert!(signed_out.unwrap());
+    if let Some(id) = next {
+        ragon_primary_store::replace(home, None, authority(id), &entry, false).unwrap();
+    }
+    assert!(DeviceFile::load(home).is_none());
+    // Failed discovery sleeps for 30 seconds before the next pairing check.
+    assert_eq!(tokio::time::timeout(Duration::from_secs(40), running).await.unwrap().unwrap(), 0);
+    assert_eq!(resolutions.load(std::sync::atomic::Ordering::SeqCst), before);
+    if read_only {
+        assert!(dir.join("device.toml").is_file());
+    }
+    let paired = DeviceFile { secret: "second".into(), ..device };
+    paired.save(home).unwrap();
+    assert_eq!(DeviceFile::load(home), Some(paired));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sync_rechecks_after_sign_out() { check_pairing_after_sign_out(None, false).await; }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sync_rechecks_at_the_same_primary() { check_pairing_after_sign_out(Some("first"), false).await; }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sync_rechecks_at_another_primary() { check_pairing_after_sign_out(Some("second"), false).await; }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sync_rechecks_with_a_read_only_directory() { check_pairing_after_sign_out(None, true).await; }

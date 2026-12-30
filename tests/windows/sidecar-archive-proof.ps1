@@ -91,7 +91,14 @@ if ($Told -eq $Text) { throw "forge.json has no {port:ssh} argument" }
 [IO.File]::WriteAllText($Forge, $Told)
 [IO.File]::WriteAllText((Join-Path $State "found.json"), "[]")
 $Line = "server run --state-dir `"$State`" --port 18000 --sidecars-dir `"$Bin\sidecars`" -- `"$Bin\ragon-standin-engine.exe`" --port 18000"
-$Node = Start-Process $Supervisor -ArgumentList $Line -PassThru -NoNewWindow
+# Give the archive proof a fixed fleet memory reading on shared hosted runners.
+$SavedProofMemory = $env:RAGON_SUPERVISOR_PROOF_AVAILABLE_BYTES
+try {
+    $env:RAGON_SUPERVISOR_PROOF_AVAILABLE_BYTES = [string](32GB)
+    $Node = Start-Process $Supervisor -ArgumentList $Line -PassThru -NoNewWindow
+} finally {
+    $env:RAGON_SUPERVISOR_PROOF_AVAILABLE_BYTES = $SavedProofMemory
+}
 try {
     Step "every sidecar of the archive becomes healthy" { & $Package health --state-dir $State --ragon $Supervisor --bin $Bin --since-s 60 }
     Step "search answers" { & curl.exe -sS --fail --max-time 10 http://127.0.0.1:8888/config }

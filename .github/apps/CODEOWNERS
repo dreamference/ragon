@@ -2685,3 +2685,5 @@
 /codex-patches/0088-restored-home-rollouts.patch @dreamference/agent
 /ragon-rs/relocated_rollouts.rs @dreamference/agent
 /runs/6464.sh @dreamference/agent
+/runs/6467.sh                                      @dreamference/nodes
+/runs/6454.sh                                              @dreamference/nodes

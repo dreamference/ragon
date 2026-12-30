@@ -4,6 +4,8 @@
 //! platform `cargo test` runs on; on Windows they are the bar rows W9 and W11 drills, and the W16
 //! access-violation restart on a node that runs jobs.
 
+use ragon_supervisor::fleet::{MEMORY_SAMPLE, SHED_BELOW_BYTES, mib};
+use ragon_supervisor::sidecar_run::available_memory;
 use std::collections::HashSet;
 use std::net::TcpListener;
 mod support;
@@ -18,6 +20,7 @@ const SUPERVISOR: &str = env!("CARGO_BIN_EXE_ragon-supervisor");
 const STANDIN: &str = env!("CARGO_BIN_EXE_ragon-standin-engine");
 const DESCRIPTOR: &str = include_str!("sidecars/standin.json");
 const POLICY: &str = include_str!("../sidecars/policy.json");
+const PROOF_MEMORY: &str = "RAGON_SUPERVISOR_PROOF_AVAILABLE_BYTES";
 
 static USED_PORTS: LazyLock<Mutex<HashSet<u16>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
@@ -64,12 +67,17 @@ fn spawn(command: &mut Command, state: &Path) -> Supervisor {
 }
 
 fn run(state: &Path, dir: &Path) -> Supervisor {
-    run_with(state, dir, &[])
+    run_with(state, dir, &[], None)
 }
 
-fn run_with(state: &Path, dir: &Path, extra: &[&str]) -> Supervisor {
+fn run_with(state: &Path, dir: &Path, extra: &[&str], memory: Option<u64>) -> Supervisor {
     let engine_port = free_port();
     let mut command = Command::new(SUPERVISOR);
+    if let Some(bytes) = memory {
+        command.env(PROOF_MEMORY, bytes.to_string());
+    } else {
+        command.env_remove(PROOF_MEMORY);
+    }
     command
         .args(["server", "run", "--state-dir"])
         .arg(state)
@@ -161,6 +169,65 @@ fn kill_pid(pid: u32) {
         Command::new("kill").args(["-9", &pid.to_string()]).output().unwrap().status
     };
     assert!(status.success(), "could not kill {pid}");
+}
+
+#[test]
+fn proof_memory_below_the_floor_sheds_a_running_sidecar() {
+    let bytes = 4 << 30;
+    let (sup, state) = with_free_ports(|[port]| {
+        let (state, dir) = layout("proof-memory-low", port, &[("standin", DESCRIPTOR.to_string())]);
+        let sup = run_with(&state, &dir, &[], Some(bytes));
+        wait_ready(&state, "standin", 30, "running")?;
+        Ok((sup, state))
+    });
+    wait_for(&state, "standin", 15, &format!("shed: memory short ({} available)", mib(bytes)));
+    stop(sup, &state);
+}
+
+#[test]
+fn proof_memory_with_headroom_keeps_the_sidecar_running() {
+    let (sup, state) = with_free_ports(|[port]| {
+        let (state, dir) = layout("proof-memory-high", port, &[("standin", DESCRIPTOR.to_string())]);
+        let sup = run_with(&state, &dir, &[], Some(32 << 30));
+        wait_ready(&state, "standin", 30, "running")?;
+        Ok((sup, state))
+    });
+    let until = Instant::now() + MEMORY_SAMPLE * 2 + Duration::from_secs(2);
+    while Instant::now() < until {
+        let status = line(&state, "standin");
+        assert!(status.contains("): running"), "{status}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    stop(sup, &state);
+}
+
+#[test]
+fn proof_memory_unset_uses_the_host_reading() {
+    let (sup, state) = with_free_ports(|[port]| {
+        let (state, dir) = layout("proof-memory-unset", port, &[("standin", DESCRIPTOR.to_string())]);
+        let sup = run(&state, &dir);
+        wait_ready(&state, "standin", 30, "running")?;
+        Ok((sup, state))
+    });
+    // Observe the host over two fleet samples. A crossing of the threshold can legitimately
+    // produce either outcome, depending on when the fleet sampled.
+    let mut all_short = true;
+    let mut all_plenty_or_unavailable = true;
+    let until = Instant::now() + MEMORY_SAMPLE * 2 + Duration::from_secs(2);
+    while Instant::now() < until {
+        let short = available_memory().is_some_and(|bytes| bytes < SHED_BELOW_BYTES);
+        all_short &= short;
+        all_plenty_or_unavailable &= !short;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let status = line(&state, "standin");
+    if all_short {
+        assert!(status.contains("shed: memory short"), "{status}");
+    }
+    if all_plenty_or_unavailable {
+        assert!(status.contains("): running"), "{status}");
+    }
+    stop(sup, &state);
 }
 
 /// A stderr that refuses writes (here a pipe nobody reads; on Windows a service's stderr once the
@@ -290,7 +357,7 @@ fn an_access_violation_after_an_on_demand_switch_is_restarted_and_the_status_sta
         std::fs::write(dir.join("policy.json"), policy).unwrap();
         std::fs::write(root.join("sidecars.json"), format!("{{\"images\": {{\"ports\": {{\"http\": {images_port}}}}}, \"speech\": {{\"ports\": {{\"http\": {voice_port}}}}}}}")).unwrap();
         let jobs = root.join("jobs");
-        let sup = run_with(&state, &dir, &["--jobs-dir", &jobs.display().to_string()]);
+        let sup = run_with(&state, &dir, &["--jobs-dir", &jobs.display().to_string()], None);
         let request = |id: &str| {
             let out = Command::new(SUPERVISOR).args(["server", "sidecar", "start", id, "--state-dir"]).arg(&state).output().unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));

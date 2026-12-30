@@ -11,8 +11,6 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-use ragon_web_server::auth;
-
 /// The sync folder under `ragon`'s home: the device file, the agent's state, and on the node the hub.
 pub fn sync_dir(codex_home: &Path) -> PathBuf {
     codex_home.join("sync")
@@ -40,6 +38,9 @@ impl DeviceFile {
     }
 
     fn read(codex_home: &Path) -> std::io::Result<DeviceFile> {
+        if codex_home.join(ragon_primary_store::SYNC_DISABLED).try_exists()? {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
         let text = std::fs::read_to_string(device_path(codex_home))?;
         Self::parse(&text).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid sync pairing"))
     }
@@ -77,7 +78,7 @@ impl DeviceFile {
              # hub's routes on the node (`/api/sync/`) and nothing else; `ragon web revoke` ends it.\n{}",
             toml::to_string(&table).unwrap_or_default()
         );
-        auth::write_private(&device_path(codex_home), &text)
+        ragon_primary_store::save_sync_pairing(codex_home, &text)
     }
 }
 

@@ -472,8 +472,8 @@ fn publish(
         if home.join(DEVICE_COOKIE).try_exists()? {
             links.push((DEVICE_COOKIE, "Paired device"));
         }
-        if home.join("sync/device.toml").try_exists()? {
-            links.push(("sync/device.toml", "Sync"));
+        if home.join(SYNC_PAIRING).try_exists()? {
+            links.push((SYNC_PAIRING, "Sync"));
         }
         // These stay where they are: the primary alone keeps the sessions, and a bridge stops by itself.
         let mut stopped = Vec::new();
@@ -738,7 +738,30 @@ pub fn sign_out_unbound(home: &Path) -> io::Result<bool> {
     remove_sign_in(home)
 }
 
+const SYNC_PAIRING: &str = "sync/device.toml";
+/// A sign-out that could not unlink the pairing still ends its use.
+pub const SYNC_DISABLED: &str = ".sync-pairing-disabled";
+
+/// Install an explicitly paired device before lifting a previous sign-out.
+pub fn save_sync_pairing(home: &Path, text: &str) -> io::Result<()> {
+    // A standalone sync device has no sign-in lock. Only a locked writer may
+    // lift a revocation that could have arrived while the device file was saved.
+    let guard = if home.join("sign-in.lock").try_exists()? || home.join(SYNC_DISABLED).try_exists()? {
+        Some(lock(home)?)
+    } else {
+        None
+    };
+    private_file::write(&home.join(SYNC_PAIRING), text.as_bytes())?;
+    if guard.is_some() {
+        remove(&home.join(SYNC_DISABLED))?;
+    }
+    Ok(())
+}
+
 fn remove_sign_in(home: &Path) -> io::Result<bool> {
+    if remove(&home.join(SYNC_PAIRING)).is_err() {
+        private_file::write(&home.join(SYNC_DISABLED), b"")?;
+    }
     let served = read_file::<Value>(&home.join("auth.json"))?
         .map(|entry| serves_account(home, &entry))
         .transpose()?
