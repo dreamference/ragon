@@ -143,7 +143,7 @@ described in §17.
 
 | Format | Extractor | Locator kept |
 |---|---|---|
-| `.txt .md .rst .org .tex` | UTF-8 text (NUL-byte sniff as in the context engine) | line range, heading path |
+| `.txt .md .rst .org .tex` | Text with the encoding and NUL checks below | line range, heading path |
 | `.pdf` | PDFium (`pdfium-render`, prebuilt PDFium `chromium/8076` for linux-arm64/x86_64 only: `ragon-docs` is Linux-only, §17), text layer only, read character by character with the reading-order pass of §15.2 (stream order for lines, out-of-place runs put back, the bidi algorithm on right-to-left lines) | page number |
 | `.docx .odt` | ZIP + XML (`zip`, `quick-xml`, streamed): paragraphs, headings by outline level, tables a row a paragraph, text boxes, notes; built in Phase 2 (§18.1) | heading path, paragraph range (`para 12-30`) |
 | `.html .htm .xhtml` | html5ever (`scraper`), as `ragon-fetch` parses, with its non-content subtrees and a readability pass dropped (§18.1) | heading path, paragraph range |
@@ -152,6 +152,14 @@ described in §17.
 | `.xlsx .xlsm .xlsb .xls .ods` | `calamine` (pure Rust): each worksheet as a CSV is read, its stored values (a formula's last result); built in Phase 3 (§19.1) | sheet and its own rows (`sheet Budget, rows 2-21`) |
 | `.pptx .odp` | ZIP + XML as for DOCX: each slide's text frames and tables, then its speaker notes (§19.1) | slide (`slide 4`) |
 
+- **A byte-order mark decides the encoding of a text file (#5834)**, for the text kinds and
+  `.csv .tsv`, standalone or as a mail attachment: `FF FE` is UTF-16LE and `FE FF` UTF-16BE (the
+  `encoding_rs` the HTML extractor already uses), looked for before the NUL-byte sniff, which
+  then runs on the decoded text. Check the UTF-32 BOMs `FF FE 00 00` and `00 00 FE FF` first
+  and keep those files binary, as with malformed UTF-16. For files without a UTF-16 BOM, keep
+  the existing NUL sniff and decoding: the index tries UTF-8 with its Latin-1 fallback, and
+  Desktop's Source view (`desktop/ui/src/files.ts`) requires valid UTF-8. Source view also
+  accepts BOM-marked UTF-16. In-app editing stays UTF-8 only.
 - Extraction of untrusted files is attack surface (PDF parsers especially). Every extractor runs
   in a **bwrap scope with no network, the collection root read-only, no home directory, a memory
   cap and a per-file timeout** (default 30 s). A file that crashes or times out is recorded as
