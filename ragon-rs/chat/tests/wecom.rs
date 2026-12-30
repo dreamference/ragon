@@ -1574,6 +1574,32 @@ async fn bug_3730_a_yes_written_under_a_question_that_is_gone_needs_the_code_of_
     }
 }
 
+/// The approval waits for the connection, and what waited is dropped when it opens.
+#[tokio::test]
+#[ignore = "bug #6047: an approval lost with the connection is not reported as unshown"]
+async fn an_approval_dropped_with_the_connection_is_reported_to_the_hub() {
+    let stand = Stand::default();
+    stand_secret(&stand);
+    let url = serve(&stand).await;
+    let dir = scratch("dropped-approval");
+    config().save(dir.path()).unwrap();
+    let timing = fast();
+    let (tx, frames) = mpsc::channel(8);
+    let (events, _events) = mpsc::channel(8);
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let mut renderer = wecom::Renderer::new(dir.path().into(), Arc::default(), wecom::Replier::new(tx, &timing), &timing).with_hub(&hub);
+    let chat = format!("wecom:{OWNER}");
+    let request = ragon_chat::hub::WecomRequest { id: "r1".into(), member: OWNER.into() };
+    renderer.render(Outbound::WecomCallback { chat: chat.clone(), request }).await;
+    renderer.render(Outbound::Approval { chat: chat.clone(), id: "ab".into(), text: "Run?".into(), options: vec!["Approve once".into(), "Decline".into()] }).await;
+    assert!(inbound.try_recv().is_err(), "the frame is queued");
+    tokio::spawn(wecom::Link::new(&url, &config(), dir.path().into(), events, frames, timing).run());
+    until("the subscription", || stand.subscriptions() == 1).await;
+    settle().await;
+    assert!(stand.responses().is_empty(), "what waited is not replayed");
+    assert_eq!(inbound.try_recv().ok(), Some(ragon_chat::hub::Inbound::NotShown { chat, approval: "ab".into() }));
+}
+
 #[tokio::test]
 async fn bug_3729_an_approval_that_wecom_does_not_take_is_reported_to_the_hub() {
     let dir = scratch("not-shown");
