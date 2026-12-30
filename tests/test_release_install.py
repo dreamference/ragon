@@ -359,7 +359,12 @@ printf 'png' > "$3/usr/share/icons/hicolor/256x256/apps/ragon.png"
     "apt-get": r"""
 echo "apt-get $*" >> "$HOME/apt.log"
 case " $* " in
-    *" -s "*) cat "$HOME/upgrades" 2>/dev/null;;
+    *" -s "*)
+        if [ -f "$HOME/apt-simulation-error" ]; then
+            cat "$HOME/apt-simulation-error" >&2
+            exit 100
+        fi
+        cat "$HOME/upgrades" 2>/dev/null;;
     *" -y full-upgrade "*) [ -f "$HOME/apt-fail" ] && exit 100;;
     *" install "*python3-venv*) touch "$HOME/venv-installed";;
 esac
@@ -2095,6 +2100,19 @@ def test_the_update_question_defaults_to_no(tmp_path, release_server):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "-y full-upgrade" not in logged(tmp_path, "sudo.log")
     assert "available, not installed" in result.stdout
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4759: failed apt simulation reports no updates")
+def test_failed_apt_simulation_does_not_report_no_system_updates(tmp_path, release_server):
+    diagnostic = "E: Unable to correct problems, you have held broken packages."
+    (tmp_path / "apt-simulation-error").write_text(diagnostic + "\n", encoding="utf-8")
+    result = run_install(tmp_path, release_server(node_release()), gpu="NVIDIA GB10")
+    output = result.stdout + result.stderr
+    assert "apt-get -o DPkg::Lock::Timeout=300 -qq update" in logged(tmp_path, "apt.log")
+    assert "apt-get -s -o Debug::NoLocking=1 full-upgrade" in logged(tmp_path, "apt.log")
+    assert "get-updates" in logged(tmp_path, "fwupd.log")
+    assert "No system updates." not in output, output
+    assert diagnostic in output, output
 
 
 def test_firmware_updates_alone_are_listed_too(tmp_path, release_server):
