@@ -5188,6 +5188,42 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6459"]
+    fn url_login_to_same_primary_keeps_overlay_name_and_ports() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(locator::NODE_FILE);
+        let mut enrolled = enrolled();
+        enrolled.web_port = Some(8081);
+        enrolled.search_port = Some(8082);
+        write_node_file(&path, &enrolled).unwrap();
+
+        let by_url = Node {
+            node: enrolled.node.clone(),
+            address: "primary.example".into(),
+            model_port: 8443,
+            ..Node::default()
+        };
+        write_node_file(&path, &by_url).unwrap();
+        let saved = locator::remembered_at(&path).unwrap();
+        assert_eq!(
+            (saved.remote.as_str(), saved.web_port, saved.search_port),
+            (enrolled.remote.as_str(), enrolled.web_port, enrolled.search_port),
+        );
+        assert_eq!((saved.address.as_str(), saved.model_port), ("primary.example", 8443));
+
+        // An advertisement may omit its version, as well as ports it no longer offers.
+        write_node_file(&path, &by_url).unwrap();
+        let saved = locator::remembered_at(&path).unwrap();
+        assert_eq!((saved.remote.as_str(), saved.web_port, saved.search_port), ("", None, None));
+
+        write_node_file(&path, &enrolled).unwrap();
+        let other = Node { node: "another".into(), ..by_url };
+        write_node_file(&path, &other).unwrap();
+        let saved = locator::remembered_at(&path).unwrap();
+        assert_eq!((saved.remote.as_str(), saved.web_port, saved.search_port), ("", None, None));
+    }
+
+    #[test]
     fn the_overlay_name_comes_before_any_browse() {
         let browser = Fixed::new(vec![spark1()]);
         let inputs = Inputs { remembered: Some(enrolled()), overlay: true, ..Inputs::default() };
