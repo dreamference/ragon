@@ -158,6 +158,21 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    #[ignore = "bug #5982: configured Docker data root is not sampled"]
+    fn the_configured_docker_data_root_is_watched() {
+        let h = host()
+            .file("/etc/docker/daemon.json", r#"{"data-root": "/volumes/docker"}"#)
+            .volume("/", 1, 900, 400)
+            .volume("/var/lib/docker", 1, 900, 400)
+            .volume("/volumes/docker", 2, 900, 20);
+
+        let items = probe(&h);
+        let docker = items.iter().find(|item| item.name == "disk:/volumes/docker");
+        assert_eq!(docker.map(|item| item.state), Some(State::Degraded));
+    }
+
+    #[test]
     fn no_home_is_unknown() {
         let h = FakeHost::default();
         assert_eq!(probe(&h)[0].state, State::Unknown);
