@@ -3,6 +3,8 @@
 import argparse
 import os
 import subprocess
+import sys
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -145,6 +147,19 @@ def test_the_first_upload_asks_for_the_host_typed(repo: Path) -> None:
     with patch("builtins.input", return_value="gpu1"):
         assert AdapterCommand._consent(run, "gpu1") is True
     assert AdapterCommand._consent(run, "gpu1") is True
+
+
+def test_remote_trainer_confirmation_eof_refuses_cleanly(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = AdapterTrainRun("mine")
+    before = run.state()
+    monkeypatch.setattr(sys, "stdin", StringIO(""))
+    with patch("dreamference.cli.adapter_command.importlib.import_module") as import_stage:
+        assert AdapterCommand._dispatch("train", run, "trainer.example") == 1
+    import_stage.assert_not_called()
+    assert run.state() == before
+    assert "Not confirmed; nothing was sent." in capsys.readouterr().out
 
 
 def test_the_estimate_follows_the_plan() -> None:
