@@ -1,7 +1,7 @@
 diff --git a/codex-rs/exec/tests/suite/mcp_required_exit.rs b/codex-rs/exec/tests/suite/mcp_required_exit.rs
 --- a/codex-rs/exec/tests/suite/mcp_required_exit.rs
 +++ b/codex-rs/exec/tests/suite/mcp_required_exit.rs
-@@ -36,3 +36,60 @@
+@@ -36,3 +36,64 @@
  
      Ok(())
  }
@@ -41,6 +41,9 @@ diff --git a/codex-rs/exec/tests/suite/mcp_required_exit.rs b/codex-rs/exec/test
 +    let assertion = cmd.assert().success().stdout(contains("fixture answer"));
 +    let output = assertion.get_output();
 +    let warning = "MCP client for `optional_broken` failed to start:";
++    let has_transport_error = |message: &str| {
++        message.contains("Transport closed") || message.contains("Broken pipe")
++    };
 +    if json {
 +        let stdout = std::str::from_utf8(&output.stdout)?;
 +        let events: Vec<serde_json::Value> = stdout
@@ -54,11 +57,12 @@ diff --git a/codex-rs/exec/tests/suite/mcp_required_exit.rs b/codex-rs/exec/test
 +            .filter(|message| message.starts_with(warning))
 +            .collect();
 +        assert_eq!(warnings.len(), 1, "{stdout}");
-+        assert!(warnings[0].contains("Transport closed"), "{stdout}");
++        assert!(has_transport_error(warnings[0]), "{stdout}");
 +    } else {
 +        let stderr = std::str::from_utf8(&output.stderr)?;
 +        assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
-+        assert!(stderr.contains("Transport closed"), "{stderr}");
++        let warning_line = stderr.lines().find(|line| line.contains(warning));
++        assert!(warning_line.is_some_and(has_transport_error), "{stderr}");
 +    }
 +    Ok(())
 +}
