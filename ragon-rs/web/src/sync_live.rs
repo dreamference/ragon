@@ -1205,6 +1205,41 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5646: a start can be delivered to a host without its project"]
+    fn start_routes_to_the_host_offering_its_project() {
+        let live = Live::new(scratch("start-project"));
+        let laptop = device("lap", auth::Scope::Control, true);
+        let phone = device("ph", auth::Scope::Control, false);
+        let shared_project = "/projects/shared".to_string();
+        let agent_project = "/projects/agent".to_string();
+        let mut desktop = post(vec![], &[]);
+        desktop.projects.push(shared_project.clone());
+        let agent = HostPost {
+            host: "agent-1".to_string(),
+            kind: "agent".to_string(),
+            projects: vec![agent_project.clone(), shared_project.clone()],
+            ..HostPost::default()
+        };
+        assert!(live.host_post(&laptop, desktop.clone(), &owners, &title).is_empty());
+        assert!(live.host_post(&laptop, agent.clone(), &owners, &title).is_empty());
+        assert!(live.presence("lap").projects.contains(&agent_project));
+
+        let start = |cwd| live.command(&phone, Ask {
+            kind: "start".to_string(),
+            cwd: Some(cwd),
+            text: Some("go".to_string()),
+            ..Ask::default()
+        }, "lap").unwrap().id;
+        let agent_command = start(agent_project);
+        let shared_command = start(shared_project);
+
+        let desktop_commands = live.host_post(&laptop, desktop, &owners, &title);
+        assert_eq!(desktop_commands.iter().map(|command| command.id).collect::<Vec<_>>(), [shared_command]);
+        let agent_commands = live.host_post(&laptop, agent, &owners, &title);
+        assert_eq!(agent_commands.iter().map(|command| command.id).collect::<Vec<_>>(), [agent_command]);
+    }
+
+    #[test]
     fn the_queue_for_an_offline_device_is_counted_per_thread_and_a_device_is_online_by_its_own_hosts() {
         let live = Live::new(scratch("per-thread"));
         let phone = device("ph", auth::Scope::Control, false);
