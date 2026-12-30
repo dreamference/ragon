@@ -3658,6 +3658,51 @@ mod tests {
     }
 
     #[test]
+    fn native_backup_mutations_refuse_without_writing() {
+        let home = tempfile::tempdir().unwrap();
+        let destination = home.path().join("ragon-backups");
+        std::fs::create_dir(&destination).unwrap();
+        for (action, inputs) in [
+            ("backup.now", json!({})),
+            ("backup.set", json!({"every": "day", "at": "02:30"})),
+            ("backup.destination", json!({"destination": destination, "passphrase": "test passphrase"})),
+            ("backup.restore", json!({"backup": "backup-1.tar.gz"})),
+        ] {
+            let answer = run_one(home.path(), &json!({"action": action, "inputs": inputs}));
+            assert_eq!(answer["greyed"], true, "{action}: {answer}");
+            assert_eq!(answer["ok"], false);
+            assert_eq!(answer["reason"], "Backups from this page require a Linux node in this version.");
+            assert!(!state_dir(home.path()).join("backups/state.json").exists());
+            assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 0);
+            let status = run_one(home.path(), &json!({"action": "backup.status"}));
+            assert!(status["fields"]["last"].is_null());
+        }
+    }
+
+    #[test]
+    fn native_backup_status_ignores_old_success_and_archive() {
+        let home = tempfile::tempdir().unwrap();
+        let archive = home.path().join("backup-1.tar.gz");
+        std::fs::write(&archive, b"old summary").unwrap();
+        let path = state_dir(home.path()).join("backups/state.json");
+        atomic_write_json(&path, &json!({"destination": home.path(), "last": {
+            "ok": true, "file": "backup-1.tar.gz", "createdAt": "yesterday", "message": "Backup completed."
+        }})).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        let status = run_one(home.path(), &json!({"action": "backup.status"}));
+        assert_eq!(status["ok"], true);
+        let fields = &status["fields"];
+        assert_eq!(fields["unavailableReason"], "Backups from this page require a Linux node in this version.");
+        for key in ["destination", "next", "fingerprint"] {
+            assert_eq!(fields[key], "");
+        }
+        assert!(fields["last"].is_null() && fields["schedule"].is_null());
+        assert_eq!(fields["backups"], json!([]));
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert_eq!(std::fs::read(&archive).unwrap(), b"old summary");
+    }
+
+    #[test]
     fn windows_and_mac_availability_has_no_platform_greyed_core_actions() {
         let home = temp_home("avail");
         for plat in ["win32", "darwin"] {
