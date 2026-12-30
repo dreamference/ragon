@@ -1494,6 +1494,57 @@ async fn the_supervised_telegram_bridge_answers_an_unnamed_group_member_on_the_a
     an_unnamed_member_is_answered(true).await;
 }
 
+#[tokio::test]
+#[ignore = "bug #6131"]
+async fn an_adapter_that_fails_to_start_is_started_once_it_answers() {
+    use axum::{Json, Router, http::StatusCode, routing::get};
+    use ragon_chat::cli::{Environment, SupervisedDirs, serve_at};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let scratch = scratch("matrix-start-retry");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let homeserver = format!("http://{}", listener.local_addr().unwrap());
+    let whoami = Arc::new(AtomicUsize::new(0));
+    let calls = whoami.clone();
+    let sync = Arc::new(tokio::sync::Notify::new());
+    let synced = sync.clone();
+    let matrix = Router::new()
+        .route("/_matrix/client/v3/account/whoami", get(move || {
+            let attempt = calls.fetch_add(1, Ordering::Relaxed);
+            async move {
+                if attempt == 0 {
+                    return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "errcode": "M_UNKNOWN" })));
+                }
+                (StatusCode::OK, Json(json!({ "user_id": "@bridge:fixture" })))
+            }
+        }))
+        .route("/_matrix/client/v3/sync", get(move || {
+            let synced = synced.clone();
+            async move {
+                synced.notify_one();
+                std::future::pending::<Json<Value>>().await
+            }
+        }));
+    let server = tokio::spawn(async move { axum::serve(listener, matrix).await.unwrap() });
+    let home = scratch.dir.join("home");
+    let dir = scratch.dir.join("chat");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("matrix.json"), json!({
+        "homeserver": homeserver, "user_id": "@bridge:fixture", "access_token": "fixture",
+    }).to_string()).unwrap();
+    let environment = Environment { codex_home: home.join(".ragon"), ragon: home.join("no-ragon"), home, accounts: Some(false) };
+    let dirs = SupervisedDirs { chat_dir: Some(dir), node_dir: None, state_dir: None };
+    let mut bridge = tokio::spawn(async move { serve_at(&environment, &dirs, "http://127.0.0.1:1").await });
+    let continued = tokio::select! {
+        result = &mut bridge => Err(format!("bridge exited before syncing: {result:?}")),
+        result = tokio::time::timeout(Duration::from_secs(8), sync.notified()) => result.map_err(|_| "Matrix never started syncing".to_string()),
+    };
+    bridge.abort();
+    server.abort();
+    assert!(continued.is_ok(), "{continued:?}");
+    assert_eq!(whoami.load(Ordering::Relaxed), 2);
+}
+
 async fn an_unnamed_member_is_answered(supervised: bool) {
     use ragon_chat::cli::{Environment, SupervisedDirs, serve_at};
     use ragon_chat::groups::{Change, Groups};
