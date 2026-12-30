@@ -491,7 +491,10 @@ fn a_time_range_no_engine_can_apply_is_said_and_is_not_an_outage() {
 
     // Any other refusal is still an outage, a 422 without the service's words too.
     for (status, body) in [
-        ("503 Service Unavailable", &br#"{"error":"Search busy"}"#[..]),
+        (
+            "503 Service Unavailable",
+            &br#"{"error":"Search busy"}"#[..],
+        ),
         ("422 Unprocessable Entity", &b"<html>"[..]),
     ] {
         let down = Server::start(move |_| response(status, "application/json", body, ""));

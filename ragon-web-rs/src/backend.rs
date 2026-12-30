@@ -24,6 +24,10 @@ pub const ROUTER: &str = "router";
 /// The key under which a backend's answer carries what the reader should be told (a fallback).
 pub const NOTE_KEY: &str = "ragon_note";
 
+/// Said when no engine can apply the time range (the native service's 422): not an outage.
+const TIME_RANGE_HINT: &str =
+    "Search again without a time range and check the dates of the results yourself.";
+
 /// The most pages one router answer may have fetched to verify them.
 const MAX_VERIFIED: usize = 10;
 
@@ -97,11 +101,21 @@ impl SearchBackend for SearxngBackend<'_> {
                 response.into_string()
             }
             Err(ureq::Error::Status(status, response)) => {
+                let error = format!(
+                    "SearXNG at {base_url} answered HTTP {status} {}",
+                    response.status_text()
+                );
+                if status == 422
+                    && !time_range.is_empty()
+                    && let Some(reason) = refusal_reason(response)
+                {
+                    return Err(SearchError {
+                        error: reason,
+                        hint: Some(TIME_RANGE_HINT.to_string()),
+                    });
+                }
                 return Err(SearchError {
-                    error: format!(
-                        "SearXNG at {base_url} answered HTTP {status} {}",
-                        response.status_text()
-                    ),
+                    error,
                     hint: if status == 403 {
                         Some(JSON_FORMAT_HINT.to_string())
                     } else if matches!(status, 407 | 511) {
@@ -126,6 +140,12 @@ impl SearchBackend for SearxngBackend<'_> {
                 hint: Some(JSON_FORMAT_HINT.to_string()),
             })
     }
+}
+
+/// The `error` text of a search service's refusal, when its body has one.
+fn refusal_reason(response: ureq::Response) -> Option<String> {
+    let body: Value = serde_json::from_str(&response.into_string().ok()?).ok()?;
+    body.get("error")?.as_str().map(str::to_string)
 }
 
 /// The value of `key` under `[search]` in a config file's text, unquoted and with any comment

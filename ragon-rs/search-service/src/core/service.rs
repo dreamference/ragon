@@ -155,7 +155,7 @@ impl Service {
             .collect();
         if q.time_range.is_some() && engines.is_empty() {
             return error(
-                StatusCode::SERVICE_UNAVAILABLE,
+                StatusCode::UNPROCESSABLE_ENTITY,
                 "No selected search engine can apply the requested time range",
             );
         }
