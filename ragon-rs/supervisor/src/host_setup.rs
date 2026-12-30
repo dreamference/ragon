@@ -547,7 +547,6 @@ pub fn run_cli(words: &[String]) -> i32 {
 /// The node a readings file describes. Nothing in it can be changed.
 fn from_file(all: &Value) -> Result<Box<dyn Node>, String> {
     match all.get("system").and_then(Value::as_str) {
-        #[cfg(unix)]
         Some("mac") => Ok(Box::new(crate::host_setup_mac::from_file(all))),
         Some("windows") => Ok(Box::new(crate::host_setup_windows::from_file(all)?)),
         _ => Err("it does not say which system it is of".into()),

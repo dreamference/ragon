@@ -4,6 +4,7 @@
 //!
 //! `run` runs `pmset` and `sysctl`; a test and a readings file answer in their place.
 
+#[cfg(unix)]
 use crate::held_folder::Folder;
 use crate::host_setup::{Node, Row, Setting, State};
 use crate::json::Value;
@@ -12,8 +13,10 @@ use crate::macos_power::{self as power, NODE_SETTINGS, PowerSource};
 pub struct MacNode<R> {
     pub run: R,
     /// The node's state folder, where the old values are kept; or why there is none.
+    #[cfg(unix)]
     pub folder: Result<Folder, String>,
     /// Who writes the record: root.
+    #[cfg(unix)]
     pub writer: u32,
     pub no_rights: Option<String>,
     pub command: String,
@@ -79,6 +82,7 @@ impl<R: FnMut(&str, &[String]) -> Result<String, String>> Node for MacNode<R> {
         (self.run)("pmset", &words(&["-c", id, value])).map(|_| ())
     }
 
+    #[cfg(unix)]
     fn record(&mut self) -> Result<Vec<Row>, String> {
         let folder = self.folder.as_ref().map_err(String::clone)?;
         let saved = power::read_saved(folder, self.writer).map_err(|e| e.to_string())?.unwrap_or_default();
@@ -89,14 +93,28 @@ impl<R: FnMut(&str, &[String]) -> Result<String, String>> Node for MacNode<R> {
         Ok(saved.into_iter().filter_map(row).collect())
     }
 
+    #[cfg(unix)]
     fn keep(&mut self, rows: &[Row]) -> Result<(), String> {
         let folder = self.folder.as_ref().map_err(String::clone)?;
         let values: Vec<_> = rows.iter().map(|row| (row.id.clone(), row.before.clone())).collect();
         power::write_saved(folder, &values)
     }
 
+    #[cfg(not(unix))]
+    fn record(&mut self) -> Result<Vec<Row>, String> {
+        Err(ONLY_READ.into())
+    }
+
+    #[cfg(not(unix))]
+    fn keep(&mut self, _: &[Row]) -> Result<(), String> {
+        Err(ONLY_READ.into())
+    }
+
     fn no_rights(&mut self) -> Option<String> {
-        self.no_rights.clone().or_else(|| self.folder.as_ref().err().cloned())
+        #[cfg(unix)]
+        return self.no_rights.clone().or_else(|| self.folder.as_ref().err().cloned());
+        #[cfg(not(unix))]
+        Some(ONLY_READ.into())
     }
 
     fn restore_needs_elevation(&self) -> Option<String> {
@@ -117,15 +135,18 @@ pub fn from_file(all: &Value) -> impl Node + use<> {
             ("pmset", Some("custom")) => custom.clone(),
             ("pmset", Some("batt")) => batt.clone(),
             ("sysctl", _) => limit.clone(),
-            _ => Err("these are the readings of a file".into()),
+            _ => Err(ONLY_READ.into()),
         },
-        folder: Err("these are the readings of a file".into()),
+        #[cfg(unix)]
+        folder: Err(ONLY_READ.into()),
+        #[cfg(unix)]
         writer: 0,
         no_rights: None,
         command: COMMAND.into(),
     }
 }
 
+const ONLY_READ: &str = "these are the readings of a file";
 const COMMAND: &str = "`sudo ragon server setup`";
 
 #[cfg(target_os = "macos")]

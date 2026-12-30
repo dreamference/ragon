@@ -23,7 +23,6 @@ pub mod fleet;
 pub mod followed_primary;
 pub mod host;
 pub mod host_setup;
-#[cfg(unix)]
 pub mod host_setup_mac;
 pub mod host_setup_windows;
 pub mod host_watch;

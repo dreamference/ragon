@@ -11,7 +11,7 @@
 //! that let only that primary in (src/node_link.rs).
 //!
 //! macOS goes through src/supervisor_macos.rs (same crate). On Linux the model server is
-//! `ragon-admin server start` (the Python node tooling), so `ragon server` says so and exits 2.
+//! `ragon-admin server start` (the Python node tooling). Only offline server plans run here.
 
 // The job store is the supervisor crate's, a Windows-only dependency of the launcher.
 #[cfg(windows)]
@@ -51,7 +51,19 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
     #[cfg(not(windows))]
     {
-        let _ = args;
+        use ragon_supervisor::{host_setup, memory_setup};
+
+        if let Some((command, words)) = args.split_first() {
+            match command.as_str() {
+                "setup" if matches!(host_setup::parse(words), Ok(host_setup::Form::Plan(Some(_)))) => {
+                    return host_setup::run_cli(words);
+                }
+                "memory" if matches!(memory_setup::parse(words), Ok(memory_setup::Form::Plan(Some(_)))) => {
+                    return memory_setup::run_cli(words);
+                }
+                _ => {}
+            }
+        }
         eprintln!("`ragon server` is the Windows and Mac node's supervisor; on this platform the model server is `ragon-admin server start`.");
         2
     }
@@ -540,7 +552,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6287: the launcher rejects offline server plans on Linux"]
     fn offline_server_plans_reach_the_supervisor() {
         let path = std::env::temp_dir().join(format!("ragon-server-plan-{}.json", std::process::id()));
         let mac = r#"{"system":"mac","pmset_custom":"AC Power:\n sleep 10\n womp 1\n","pmset_batt":"Now drawing from 'AC Power'","gpu_limit_mb":"0"}"#;

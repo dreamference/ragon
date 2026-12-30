@@ -77,10 +77,8 @@ fn a_mac_that_names_no_power_settings_is_missing_something_and_changes_nothing()
     assert!(said.contains("Nothing was changed: Ragon cannot set what is missing."), "{said}");
 }
 
-#[cfg(windows)]
 #[test]
-#[ignore = "bug #6287: the Windows supervisor rejects Mac readings"]
-fn mac_readings_work_on_windows() {
+fn mac_readings_work_on_every_platform() {
     let readings = r#"{"system":"mac","pmset_custom":"AC Power:\n sleep 10\n womp 1\n","pmset_batt":"Now drawing from 'AC Power'","gpu_limit_mb":"0"}"#;
     let (code, said) = plan("mac-on-windows", readings);
     assert_eq!(code, Some(3), "{said}");
