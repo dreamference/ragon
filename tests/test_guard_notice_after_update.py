@@ -256,7 +256,9 @@ if "ragon-admin server start" in words:
     dreamference.hardware.download_model = lambda *args, **kwargs: None
     box = HardwareTelemetry(is_gb10=True, gpu_name="NVIDIA GB10", driver_version="0", arch="aarch64",
         total_unified_memory_gb=128.0, available_memory_gb=128.0, used_memory_gb=0.0, vram_gb=0.0)
-    ready = SimpleNamespace(server_ready=True, fatal=None, stop=lambda: None)
+    ready = SimpleNamespace(
+        server_ready=True, fatal=None, start=lambda: None, stop=lambda: None
+    )
     HardwareManager.detect_gb10_hardware = classmethod(lambda cls: box)
     model_disk_check.check_model_disk = lambda model: None
     ReleaseAssetDownloader.ensure = classmethod(lambda cls, *args: True)  # 1.7 GB otherwise.
