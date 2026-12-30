@@ -122,8 +122,16 @@ class EmbeddingService:
     def gone(cls, caller: socket.socket) -> bool:
         """Whether the caller has closed its connection."""
         try:
-            ready, _, _ = select.select([caller], [], [], 0)
-            return bool(ready) and not caller.recv(1, socket.MSG_PEEK)
+            if hasattr(select, "poll"):
+                # POSIX select cannot represent sockets above FD_SETSIZE.
+                poller = select.poll()
+                poller.register(caller, select.POLLIN)
+                ready = bool(poller.poll(0))
+            else:
+                # Winsock select limits the number of sockets, not their handle values.
+                readable, _, _ = select.select([caller], [], [], 0)
+                ready = bool(readable)
+            return ready and not caller.recv(1, socket.MSG_PEEK)
         except OSError:
             return True
 

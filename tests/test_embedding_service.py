@@ -169,8 +169,6 @@ def test_the_work_ends_when_the_caller_has_hung_up(served):
     assert len(served.embedder.asked) < 50
 
 
-
-@pytest.mark.xfail(strict=True, raises=ValueError, reason="bug #5772: select rejects high descriptors")
 def test_embedding_caller_check_accepts_high_descriptor():
     fcntl = pytest.importorskip("fcntl")
     service = EmbeddingService(Words())
