@@ -46,7 +46,7 @@ export function postText(payload: string): string {
   }
 }
 
-/** Every board's channels and its latest posts (500 at most in all), newest first; none when the file does not exist. */
+/** Every board's channels and its latest posts (up to 500 per channel), newest first; none when the file does not exist. */
 export function readBoards(file: string, limit = 500): Board[] {
   if (!fs.existsSync(file)) return [];
   const db = new DatabaseSync(file, { readOnly: true });
@@ -64,9 +64,18 @@ export function readBoards(file: string, limit = 500): Board[] {
       if (deleted.has(row.board)) continue;
       boardOf(row.board).channels.push({ name: row.name, author: row.author, posts: count.get(`${row.board}␟${row.name}`) ?? 0 });
     }
-    const rows = db.prepare("SELECT board, id, channel, root, author, timestamp, payload FROM posts ORDER BY seq DESC LIMIT ?").all(limit) as { board: string; id: string; channel: string; root: string; author: string; timestamp: number; payload: string }[];
+    const rows = db.prepare(`
+      WITH ranked AS (
+        SELECT seq, ROW_NUMBER() OVER (PARTITION BY board, channel ORDER BY seq DESC) AS position
+        FROM posts
+        WHERE NOT EXISTS (SELECT 1 FROM deleted_boards WHERE deleted_boards.board = posts.board)
+      )
+      SELECT board, id, channel, root, author, timestamp, payload
+      FROM ranked JOIN posts USING (seq)
+      WHERE position <= ?
+      ORDER BY seq DESC
+    `).all(limit) as { board: string; id: string; channel: string; root: string; author: string; timestamp: number; payload: string }[];
     for (const row of rows) {
-      if (deleted.has(row.board)) continue;
       boardOf(row.board).posts.push({ id: row.id, channel: row.channel, root: row.root, author: row.author, at: Math.floor(Number(row.timestamp) / 1000), text: postText(row.payload) });
     }
     return [...boards.values()].sort((a, b) => (b.posts[0]?.at ?? 0) - (a.posts[0]?.at ?? 0));

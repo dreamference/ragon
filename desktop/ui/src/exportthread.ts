@@ -48,7 +48,8 @@ export function redact(text: string, options: ExportOptions, places: { cwd: stri
 }
 
 const fence = (text: string, language = "") => {
-  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
+  let longest = 2;
+  for (const match of text.matchAll(/`+/g)) longest = Math.max(longest, match[0].length);
   const ticks = "`".repeat(longest + 1);
   return `${ticks}${language}\n${text}\n${ticks}`;
 };
@@ -71,7 +72,7 @@ function itemMarkdown(item: ThreadItem, options: ExportOptions): string | null {
       return parts.length ? parts.join("\n\n") : null;
     }
     case "commandExecution":
-      return options.includeCommands ? `**Ran** \`${item.command}\`${item.exitCode !== null && item.exitCode !== 0 ? ` (exit ${item.exitCode})` : ""}${item.aggregatedOutput ? `\n\n${fence(item.aggregatedOutput.slice(-8000))}` : ""}` : null;
+      return options.includeCommands ? `**Ran** \`${item.command}\`${item.exitCode !== null && item.exitCode !== 0 ? ` (exit ${item.exitCode})` : ""}${item.aggregatedOutput ? `\n\n${fence(item.aggregatedOutput)}` : ""}` : null;
     default:
       return null;
   }

@@ -255,11 +255,27 @@ export function mergedTurns(snapshot: TurnView[], known: TurnView[]): TurnView[]
   return [...merged, ...known.filter((turn) => turn.status === "inProgress" && !inSnapshot.has(turn.id))];
 }
 
+// Turn-only updates replace the view record while keeping its chat metadata.
+const metadataByThreads = new WeakMap<WorkState["threads"], Thread[]>();
+
+export function threadMetadata(threads: WorkState["threads"]): Thread[] {
+  let metadata = metadataByThreads.get(threads);
+  if (!metadata) {
+    metadata = Object.values(threads).map((view) => view.thread);
+    metadataByThreads.set(threads, metadata);
+  }
+  return metadata;
+}
+
 /** Applies `change` to the thread `threadId`, if this window knows it. */
 function withThread(state: WorkState, threadId: string, change: (view: ThreadView) => ThreadView): WorkState {
   const view = state.threads[threadId];
   if (!view) return state;
-  return { ...state, threads: { ...state.threads, [threadId]: change(view) } };
+  const next = change(view);
+  const threads = { ...state.threads, [threadId]: next };
+  const metadata = metadataByThreads.get(state.threads);
+  if (metadata && next.thread === view.thread) metadataByThreads.set(threads, metadata);
+  return { ...state, threads };
 }
 
 /** Applies `change` to the turn `turnId`, creating it when a notification names a turn not yet seen. */
@@ -711,13 +727,17 @@ export function reduce(state: WorkState, action: Action): WorkState {
  * have a list of their own (ask.ts), not one "project" per scratch folder.
  */
 export function projects(state: WorkState, askRoot: string | null = null, folderOf: (thread: Thread) => string = (thread) => thread.cwd): { cwd: string; threads: Thread[] }[] {
+  return projectFolders(threadMetadata(state.threads), askRoot, folderOf);
+}
+
+export function projectFolders(threads: Thread[], askRoot: string | null, folderOf: (thread: Thread) => string): { cwd: string; threads: Thread[] }[] {
   const byCwd = new Map<string, Thread[]>();
-  for (const view of Object.values(state.threads)) {
-    if (view.thread.ephemeral || view.thread.parentThreadId || isAskThread(view.thread, askRoot)) continue;
+  for (const thread of threads) {
+    if (thread.ephemeral || thread.parentThreadId || isAskThread(thread, askRoot)) continue;
     // A thread in a managed worktree is listed under the project it was started for (DESKTOP_PARITY §2.6).
-    const folder = folderOf(view.thread);
+    const folder = folderOf(thread);
     const list = byCwd.get(folder) ?? [];
-    list.push(view.thread);
+    list.push(thread);
     byCwd.set(folder, list);
   }
   const recency = (thread: Thread) => thread.recencyAt ?? thread.updatedAt;

@@ -17,6 +17,9 @@ import {
 import type { Thread } from "./protocol/v2/Thread";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
 import { initialState, reduce } from "./store";
+import { adminLocaleAttributes } from "./i18n";
+import { DesktopLanguage } from "./i18n/desktop";
+import { TitleRow } from "./TitleRow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -110,6 +113,31 @@ describe("OutputView (G8)", () => {
     expect(host.querySelectorAll("mark")).toHaveLength(2_000);
     expect(host.querySelector(".output-view-count")?.textContent).toBe("1 of 2000 (limit reached)");
     expect(host.querySelector("pre")?.textContent).toBe(output);
+  });
+
+  it("isolates literal output inside Arabic and Urdu shells (bug #5777)", () => {
+    const thread = makeThread("thread-1", makeCommandItem("cmd-1", "--check ./report", "(stderr) --check"));
+    const { threads } = reduce(initialState, { type: "opened", thread });
+    const fixture = document.createElement("div");
+    for (const locale of ["ar", "ur"] as const) {
+      fixture.innerHTML = renderToStaticMarkup(createElement("main", adminLocaleAttributes(locale),
+        createElement(OutputView, { threads, threadId: "thread-1", itemId: "cmd-1", onClose: () => {} })));
+      expect(fixture.querySelector("main")?.dir).toBe("rtl");
+      for (const [selector, text] of [[".output-view-command code", "--check ./report"], [".output-view-log", "(stderr) --check"]]) {
+        const literal = fixture.querySelector<HTMLElement>(selector);
+        expect(literal?.textContent?.trim()).toBe(text);
+        expect(literal?.dir).toBe("ltr");
+      }
+    }
+  });
+
+  it("applies the selected direction to the separate title row (bug #5777)", () => {
+    const fixture = document.createElement("div");
+    for (const locale of ["ar", "ur", "en"] as const) {
+      fixture.innerHTML = renderToStaticMarkup(createElement(DesktopLanguage.Provider, { value: locale },
+        createElement(TitleRow, { mac: false, onMenu: () => {}, onMaximize: () => {}, children: null })));
+      expect(fixture.querySelector<HTMLElement>(".title-row")?.dir).toBe(adminLocaleAttributes(locale).dir);
+    }
   });
 
   it("reads the command item live from the store by threadId and itemId as deltas stream in", () => {

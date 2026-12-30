@@ -54,7 +54,7 @@ import type { ThreadResumeResponse } from "./protocol/v2/ThreadResumeResponse";
 import type { UserInput } from "./protocol/v2/UserInput";
 import type { Project } from "./protocol/v2/Project";
 import {
-  contextUse, initialState, isWorking, pauseLine, permissionChoices, projects, reduce, rowMark, SERVER_EXITED, subagents, workingCount,
+  contextUse, initialState, isWorking, pauseLine, permissionChoices, projectFolders, projects, reduce, rowMark, SERVER_EXITED, subagents, threadMetadata, workingCount,
   type PendingRequest, type ThreadView, type TurnView,
   keepStops,
   readStops,
@@ -4432,6 +4432,28 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const front = destination.asks();
     bridge.cloud.task({ id: row.id, environmentId: "", environmentLabel: row.environmentLabel, branch: "", prompt: row.title }).then((task) => showCloudTask(front, task)).catch(notice);
   };
+  // Keep the sidebar data stable as turn content streams into the active chat.
+  const allThreads = threadMetadata(state.threads);
+  const listedProjects = useMemo(() => ordered(shownProjects(serverProjects), (project) => `project:${project.id}`, prefs.projectOrder), [serverProjects, prefs.projectOrder]);
+  const folderGroups = useMemo(() => ordered(projectFolders(allThreads, askRoot, (thread) => projectFolder(thread, links)), (group) => `folder:${group.cwd}`, prefs.projectOrder), [allThreads, askRoot, links, prefs.projectOrder]);
+  const knownProjects = useMemo(() => new Set(serverProjects.map((project) => project.id)), [serverProjects]);
+  const inProject = useCallback((thread: Thread) => Boolean(thread.projectId && knownProjects.has(thread.projectId)), [knownProjects]);
+  const standaloneFolders = useMemo(() => folderGroups.map((group) => ({ ...group, threads: group.threads.filter((thread) => !inProject(thread)) })), [folderGroups, inProject]);
+  const workThreads = useMemo(() => allThreads.filter((thread) => !thread.ephemeral && !thread.parentThreadId && !isAskThread(thread, askRoot)), [allThreads, askRoot]);
+  const sectioned = useMemo(() => new Set(prefs.sections.flatMap((section) => section.threads)), [prefs.sections]);
+  const workByProject = useMemo(() => {
+    const pinned = new Set(prefs.pinnedThreads);
+    const byProject = new Map<string, Thread[]>();
+    for (const thread of workThreads) {
+      const projectId = thread.projectId;
+      if (!projectId || pinned.has(thread.id) || sectioned.has(thread.id)) continue;
+      const chats = byProject.get(projectId);
+      if (chats) chats.push(thread);
+      else byProject.set(projectId, [thread]);
+    }
+    return byProject;
+  }, [workThreads, prefs.pinnedThreads, sectioned]);
+
   if (adminOpen && webSignInRequired) {
     return <main className="startup">
       <RagonMark size={24} />
@@ -4494,13 +4516,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const reviewFindings = latestFindings(selected?.turns ?? []);
   const usage = contextUse(selected?.usage ?? null);
   const otherRequests = state.requests.length - threadRequests.length;
-  const allThreads = Object.values(state.threads).map((entry) => entry.thread);
   // Projects (projects.ts): the shown ones, and every thread that belongs to a project the server knows
   // (shown or removed), which leaves the folder groups and the plain question list.
   // Threads waiting for the user or unread, counted on the sidebar's Activity row (item 17).
   const attentionCount = new Set([...state.requests.map((request) => request.threadId).filter((id): id is string => Boolean(id)), ...prefs.unreadThreads.filter((id) => state.threads[id] && !state.threads[id].thread.ephemeral)]).size;
-  const listedProjects = ordered(shownProjects(serverProjects), (project) => `project:${project.id}`, prefs.projectOrder);
-  const folderGroups = ordered(projects(state, askRoot, (thread) => projectFolder(thread, links)), (group) => `folder:${group.cwd}`, prefs.projectOrder);
   /** Dragging a project or folder header onto another puts it just before that one, kept in the window's preferences. */
   const dragHeader = (key: string) => ({
     draggable: true,
@@ -4520,8 +4539,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       updatePrefs({ projectOrder: movedBefore(shownKeys, prefsRef.current.projectOrder, moved, key) });
     },
   });
-  const knownProjects = new Set(serverProjects.map((project) => project.id));
-  const inProject = (thread: Thread) => Boolean(thread.projectId && knownProjects.has(thread.projectId));
   const asks = askThreads(allThreads, askRoot).filter((thread) => !inProject(thread));
   const askOfProject = (projectId: string) => askThreads(allThreads, askRoot).filter((thread) => thread.projectId === projectId);
   /** Summaries of finished chats (DESKTOP §16 B43): shown while Settings has them on. */
@@ -4538,9 +4555,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const unread = new Set(prefs.unreadThreads);
   const chosen = new Set(present(choice, (id) => Boolean(state.threads[id])).ids);
   const waiting = new Set(state.requests.map((request) => request.threadId).filter((id): id is string => Boolean(id)));
-  const workThreads = Object.values(state.threads).map((entry) => entry.thread).filter((thread) => !thread.ephemeral && !thread.parentThreadId && !isAskThread(thread, askRoot));
   const pinnedHere = prefs.pinnedThreads.map((id) => state.threads[id]?.thread).filter((thread): thread is Thread => Boolean(thread) && !thread!.ephemeral && isAskThread(thread!, askRoot) === (view === "ask"));
-  const sectioned = new Set(prefs.sections.flatMap((section) => section.threads));
   const workLabel = (thread: Thread) => thread.name || thread.preview || "(new chat)";
   const folderName = (folder: string) => folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
   /** Where a chat is: its project's name, or its folder's; an Ask chat outside a project is just in Ask. */
@@ -4858,8 +4873,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             {sshProjectsEnabled ? (
               <button className="nav-row new-project-button" onClick={() => setSshProjectOpen(true)}><Icon name="folderTree" />Open SSH project</button>
             ) : null}
-            {!prefs.projectsOpen || prefs.threadOrder === "chronological" ? null : listedProjects.map((project) => projectSection(project, workThreads.filter((thread) => thread.projectId === project.id && !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)), "work"))}
-            {!prefs.projectsOpen || prefs.threadOrder === "chronological" ? null : pinnedFirst(folderGroups.map((group) => ({ ...group, threads: group.threads.filter((thread) => !inProject(thread)) })), prefs.pinnedProjects, (project) => project.cwd)
+            {!prefs.projectsOpen || prefs.threadOrder === "chronological" ? null : listedProjects.map((project) => projectSection(project, workByProject.get(project.id) ?? [], "work"))}
+            {!prefs.projectsOpen || prefs.threadOrder === "chronological" ? null : pinnedFirst(standaloneFolders, prefs.pinnedProjects, (project) => project.cwd)
               .filter((project) => project.threads.some((thread) => !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)) || prefs.pinnedProjects.includes(project.cwd)).map((project) => (
               <section key={project.cwd} className="project">
                 <h2 title={project.cwd} {...dragHeader(`folder:${project.cwd}`)} onClick={() => newChatIn(destination.asks(), project.cwd)}>
@@ -5890,7 +5905,7 @@ function Steps(props: { items: Extract<ThreadItem, { type: "commandExecution" }>
       <button type="button" className="steps-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Icon name={open ? "chevronDown" : "chevronRight"} size={14} />
         <span>{label.text}</span>
-        {label.command ? <code>{label.command}</code> : null}
+        {label.command ? <code dir="ltr">{label.command}</code> : null}
       </button>
       {open ? <div className="steps-body">{props.items.map((item) => <Item key={item.id} item={item} folded={props.folded} onOpenOutput={props.onOpenOutput} />)}</div> : null}
     </div>
@@ -6000,13 +6015,13 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
       return (
         // A `!` command is the user's own: its output stays open, as the Codex app shows it.
         <details className={`item command status-${item.status}${item.source === "userShell" ? " user-shell" : ""}`} open={item.source === "userShell" || (!folded && item.status === "inProgress")}>
-          <summary><Icon name="terminal" size={14} />{item.source === "userShell" ? <span className="shell-mark" title="Your command, run in your shell">!</span> : null}<code>{item.command}</code>{item.exitCode !== null && item.exitCode !== 0 ? <span className="exit"> exit {item.exitCode}</span> : null}
+          <summary><Icon name="terminal" size={14} />{item.source === "userShell" ? <span className="shell-mark" title="Your command, run in your shell">!</span> : null}<code dir="ltr">{item.command}</code>{item.exitCode !== null && item.exitCode !== 0 ? <span className="exit"> exit {item.exitCode}</span> : null}
             {onOpenOutput ? (
               <button type="button" className="ghost open-output" title="Open full-screen read-only output"
                 onClick={(event) => { event.preventDefault(); event.stopPropagation(); onOpenOutput(item.id); }}>Open output</button>
             ) : null}
           </summary>
-          {item.aggregatedOutput ? <pre>{item.aggregatedOutput}</pre> : null}
+          {item.aggregatedOutput ? <pre dir="ltr">{item.aggregatedOutput}</pre> : null}
         </details>
       );
     case "fileChange": {
