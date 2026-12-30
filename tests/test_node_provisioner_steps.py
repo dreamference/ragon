@@ -224,6 +224,7 @@ class Session:
     def run_admin(self, args, docker=False):
         """Records an admin command."""
         self.ran.append(" ".join(args))
+        return subprocess.CompletedProcess(args, 0, "", "")
 
     def close(self):
         """Records the close."""
