@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=linux,mac scope=shared
+# est_minutes=5 needs=none platform=linux,mac scope=shared
 set -eu
 
 platform=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}
@@ -23,3 +23,9 @@ tar -xf "$fixture/source.tar" -C "$fixture"
 cd "$fixture/ide/vscode"
 npm ci --ignore-scripts --no-audit --no-fund
 npm test -- src/extension.test.ts -t '#6076'
+# The open panel: New chat starts in the folder of the file that is active now, through the mounted window.
+cd "$fixture/desktop/electron"
+npm ci --ignore-scripts --no-audit --no-fund
+cd "$fixture/desktop/ui"
+npm ci --ignore-scripts --no-audit --no-fund
+npm test -- src/appFolderPlace.test.tsx -t '#6076'

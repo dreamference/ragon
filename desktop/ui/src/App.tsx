@@ -1866,7 +1866,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       notice(held);
       return null;
     }
-    const cwd = newCwd;
+    let cwd = newCwd;
     if (startingProject && !primaryFolder(startingProject)) {
       notice(`The project ${startingProject.name} has no folder: add one in Edit project, or ask in Ask.`);
       return null;
@@ -1885,6 +1885,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         notice(`${message.gone} ${USE_HERE}`);
         return null;
       }
+      // Read again here: the file may have been focused after New chat. A message sent again stays where it was written for.
+      if (!message?.again) cwd = (await followEditor()) ?? cwd;
       const choice = await settledChoice(cwd);
       if (message) message.choice = choice;
       if (choice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd, choice, front, browserUse, message);
@@ -2040,12 +2042,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     setDrawer(false);
   };
 
+  /** In the editor panel, until a place is chosen, a new chat is in the folder of the file that is active now (#6076). */
+  const followEditor = async (): Promise<string | null> => {
+    if (!IN_EDITOR || destination.current.turn !== AT_START.turn) return null;
+    const folder = (await bridge.workTarget())?.cwd ?? null;
+    if (folder) destination.relaunch(folder);
+    return folder;
+  };
+
   // New thread, like Ctrl+N, only clears the selection: the thread starts with its first message
   // (`sendWork`), so a click never leaves an empty "(new thread)" behind.
   const newThread = (front: Front) => {
     showCloudTask(front, null);
     select(front, null);
     setDrawer(false);
+    void followEditor().catch(notice);
   };
 
   /** A folder chosen as where to work: a new chat there, so nothing goes on to a chat or a project left behind (#3874). */
@@ -3442,7 +3453,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const threadCommands: Record<string, () => void> = {
-    newChat: () => (view === "ask" ? newQuestion(destination.asks()) : select(destination.asks(), null)),
+    newChat: () => {
+      if (view === "ask") return newQuestion(destination.asks());
+      select(destination.asks(), null);
+      void followEditor().catch(notice);
+    },
     standaloneChat: () => void standaloneThread(),
     quickChat: () => { const front = destination.asks(); showView(front, "ask"); newQuestion(front); },
     // File > New Temporary Chat (Codex's Ctrl+Shift+N): an Ask question that is never saved, where the app can keep one so.
