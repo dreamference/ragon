@@ -7128,6 +7128,66 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "bug #5916"]
+    async fn repo_commit_refuses_detached_checkout_before_staging() {
+        let s = scratch("detached-commit");
+        let bare = make_bare_repo(&s.dir, "org/widget");
+        let (forge_url, _forge, _forge_task) = start_fake_forge_with_state(json!([
+            {
+                "full_name": "org/widget",
+                "default_branch": "main",
+                "private": true,
+                "archived": false,
+                "mirror": false,
+                "updated_at": "2015-10-20T12:00:00Z",
+                "permissions": { "push": true },
+                "clone_url": format!("file://{}", bare.display())
+            }
+        ]))
+        .await;
+
+        let (server, _probe) = test_server(&s.dir, Some(forge_url), true);
+        let cookie = owner_cookie(&server).await;
+
+        let (_, open, _) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/open",
+            json!({ "repo": "org/widget", "bridge": "signal", "chat": "c1" }),
+        )
+        .await;
+        let thread = open["thread"].as_str().unwrap().to_string();
+        let wt = PathBuf::from(open["cwd"].as_str().unwrap());
+
+        std::fs::write(
+            s.dir.join("user/.gitconfig"),
+            "[user]\nname = Test\nemail = test@example.invalid\n",
+        )
+        .unwrap();
+        let branch = format!("refs/heads/phone/{thread}");
+        let before = git_stdout(&wt, &["rev-parse", &branch]);
+        git_sync(&wt, &["checkout", "--detach"]);
+        std::fs::write(wt.join("detached.txt"), "preserve this work\n").unwrap();
+
+        let (_, state, _) = get_json(&server, &cookie, &format!("/api/repos/state?thread={thread}")).await;
+        let confirm = get_nonce(&server, &cookie, &thread, "commit").await;
+        let (status, _, body) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/commit",
+            json!({ "thread": thread, "message": "detached work", "confirm": confirm }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("detached"), "{body}");
+        assert!(state["branch_mismatch"].as_str().is_some_and(|warning| warning.contains("detached")), "{state}");
+        assert_eq!(git_stdout(&wt, &["rev-parse", "HEAD"]), before);
+        assert_eq!(git_stdout(&wt, &["rev-parse", &branch]), before);
+        assert!(git_stdout(&wt, &["diff", "--cached", "--name-only"]).is_empty());
+        assert_eq!(std::fs::read_to_string(wt.join("detached.txt")).unwrap(), "preserve this work\n");
+    }
+
+    #[tokio::test]
     async fn commit_uses_owner_identity_without_trailers_and_refuses_missing_identity_or_empty() {
         let s = scratch("commit");
         let bare = make_bare_repo(&s.dir, "org/widget");
