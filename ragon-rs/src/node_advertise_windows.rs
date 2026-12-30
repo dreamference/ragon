@@ -209,16 +209,20 @@ impl Registration {
     /// a Wi-Fi reconnect, are announced by the daemon without a call here. An empty `addresses`
     /// lets the daemon use every interface address.
     pub fn start(ad: &Advertisement, host_name: &str, addresses: &str) -> Result<Self, String> {
-        let daemon = ServiceDaemon::new().map_err(|e| e.to_string())?;
         let mut infos = vec![node_service(ad, host_name, addresses)?];
         if let Some(forge) = forge_service(ad, host_name, addresses) {
             infos.push(forge?);
         }
+        let daemon = ServiceDaemon::new().map_err(|e| e.to_string())?;
         let mut fullnames = Vec::new();
         for info in infos {
             let info = if addresses.is_empty() { info.enable_addr_auto() } else { info };
             fullnames.push(info.get_fullname().to_string());
-            daemon.register(info).map_err(|e| e.to_string())?;
+            // A failed start is tried again: it must not leave a responder running each time.
+            if let Err(e) = daemon.register(info) {
+                let _ = daemon.shutdown();
+                return Err(e.to_string());
+            }
         }
         Ok(Self { daemon, fullnames })
     }

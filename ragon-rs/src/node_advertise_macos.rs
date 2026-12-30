@@ -204,9 +204,15 @@ pub fn register_changed<R>(
     if let Some(old) = registration.take() {
         stop(old);
     }
-    let started = ad.as_ref().map(start).transpose().map(Option::flatten);
+    match ad.as_ref().map(start).transpose() {
+        Ok(made) => *registration = made.flatten(),
+        // Not remembered as announced: the next look, a minute on, tries again.
+        Err(why) => {
+            *advertised = None;
+            return Err(why);
+        }
+    }
     *advertised = ad;
-    *registration = started?;
     Ok(registration.is_some())
 }
 
@@ -214,8 +220,17 @@ pub fn register_changed<R>(
 mod register_tests {
     use super::*;
 
+    /// A public network is no failure: what was looked at is remembered and not tried again.
     #[test]
-    #[ignore = "bug #6119"]
+    fn a_network_nothing_is_announced_on_is_not_tried_again() {
+        let ad = Some(Advertisement { node_id: "node1".into(), ..Default::default() });
+        let (mut advertised, mut registration) = (None, None::<u8>);
+        assert_eq!(register_changed(&mut advertised, &mut registration, ad.clone(), drop, |_| Ok(None)), Ok(false));
+        let again = register_changed(&mut advertised, &mut registration, ad, drop, |_| panic!("tried again"));
+        assert_eq!((again, registration), (Ok(false), None));
+    }
+
+    #[test]
     fn failed_mdns_start_is_retried_on_next_recheck() {
         let ad = Some(Advertisement { node_id: "node1".into(), ..Default::default() });
         let (mut advertised, mut registration) = (None, None::<u8>);
