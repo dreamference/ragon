@@ -383,10 +383,9 @@ def test_the_shown_training_command_names_the_forge(monkeypatch):
     assert shown == "ragon-admin adapter train --repo forge:team/app tidy"
 
 
-@pytest.mark.xfail(
-    sys.platform == "darwin", strict=True, reason="bug #6496: the picker test inherits macOS"
-)
 def test_a_list_that_cannot_be_read_refuses_the_pick(node, reached, monkeypatch):
+    _on_platform(monkeypatch, "linux")
+
     def broken() -> dict[str, Any]:
         print("noise on the answer channel")
         raise RuntimeError("unreadable")
@@ -500,12 +499,16 @@ def test_remove_matrix_answers_the_question_the_page_already_asked(reached):
     assert AdminRunner.show_command("matrix.remove", {}) == "ragon-admin matrix remove --yes"
 
 
-def _registered(home: Path) -> tuple[Path, str]:
+def _registered(home: Path, monkeypatch) -> tuple[Path, str]:
     from dreamference.admin.cluster_index_actions import (
         CONTEXT_REGISTRY_DIR,
         AdminClusterIndexActions,
     )
 
+    monkeypatch.setattr(
+        "dreamference.config.config_path_resolver.GLOBAL_DREAMFERENCE_CONFIG_PATH",
+        home / ".config" / "dreamference" / "config.toml",
+    )
     folder = home / "project"
     folder.mkdir()
     registry = AdminClusterIndexActions._config_dir() / CONTEXT_REGISTRY_DIR
@@ -517,7 +520,7 @@ def _registered(home: Path) -> tuple[Path, str]:
 def test_the_index_is_built_in_the_picked_folder(monkeypatch, tmp_path, reached):
     """The list offers ids, so that no path leaves the node; the command gets the folder (#4095)."""
     monkeypatch.setenv("HOME", str(tmp_path))
-    folder, picked = _registered(tmp_path)
+    folder, picked = _registered(tmp_path, monkeypatch)
     assert AdminLocalReads.choices("index.dirs") == [picked]
     answer = _send("index", {"dir": picked})
     assert answer["ok"] is True, answer
@@ -526,7 +529,6 @@ def test_the_index_is_built_in_the_picked_folder(monkeypatch, tmp_path, reached)
     assert str(folder) not in AdminRunner.show_command("index", {"dir": picked})
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6496: the fixture reuses a shared config folder")
 def test_a_picked_folder_that_is_gone_is_an_error(monkeypatch, tmp_path, reached):
     monkeypatch.setenv("HOME", str(tmp_path))
     shared = tmp_path / "shared-config"
@@ -535,7 +537,7 @@ def test_a_picked_folder_that_is_gone_is_an_error(monkeypatch, tmp_path, reached
         "dreamference.config.config_path_resolver.GLOBAL_DREAMFERENCE_CONFIG_PATH",
         shared / "config.toml",
     )
-    folder, picked = _registered(tmp_path)
+    folder, picked = _registered(tmp_path, monkeypatch)
     folder.rmdir()
     answer = _send("index", {"dir": picked})
     assert answer["ok"] is False and answer["refused"] == "inputs"
