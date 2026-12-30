@@ -22,6 +22,7 @@ pub const DEFAULT_SEARXNG_URL: &str = "http://127.0.0.1:8888";
 /// line: a container started by hand lands on Docker's default bridge, whose DNS servers are a
 /// copy taken at start, and after a reboot that copy was empty.
 pub const SEARXNG_START_HINT: &str = "ragon-admin searxng start";
+const MAC_SEARCH_HINT: &str = "ragon server status (see docs/nodes/mac-sidecars.md)";
 
 /// SearXNG answers HTML, or refuses with 403, unless `json` is among its `search.formats`, which
 /// the settings `ragon-admin searxng start` writes include.
@@ -280,11 +281,10 @@ pub fn searxng_url_from(configured: Option<&str>, node: Option<&Node>) -> String
         .unwrap_or_else(|| DEFAULT_SEARXNG_URL.to_string())
 }
 
-/// What to say when SearXNG does not answer. On a node, the command that starts it. On a client,
-/// the same command and where to type it: web search runs on the node, so nothing typed on the
-/// client can start it.
+/// Recovery guidance when SearXNG does not answer. A discovered node's OS is unknown.
 pub fn start_hint(node: Option<&Node>) -> String {
     match node {
+        None if cfg!(target_os = "macos") => format!("Check it with: {MAC_SEARCH_HINT}"),
         None => format!("Start it with: {SEARXNG_START_HINT}"),
         Some(node) if node.leads_nowhere() => format!(
             "Web search runs on the Ragon node ({}). It is not reached from here, and nothing was searched.",
@@ -295,7 +295,7 @@ pub fn start_hint(node: Option<&Node>) -> String {
             node_label(node)
         ),
         Some(node) => format!(
-            "Web search runs on the Ragon node ({}). On the node: {SEARXNG_START_HINT}",
+            "Web search runs on the Ragon node ({}). On the node: Linux: {SEARXNG_START_HINT}. macOS: {MAC_SEARCH_HINT}",
             node_label(node)
         ),
     }
@@ -756,7 +756,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5665"]
     fn remote_search_recovery_names_both_platforms() {
         let hint = start_hint(Some(&remote()));
         assert!(hint.contains("On the node: Linux: ragon-admin searxng start"), "{hint}");
@@ -766,11 +765,11 @@ mod tests {
 
     #[test]
     fn on_a_client_the_hint_says_where_to_type_the_command() {
-        assert_eq!(start_hint(None), "Start it with: ragon-admin searxng start");
-        assert_eq!(
-            start_hint(Some(&remote())),
-            "Web search runs on the Ragon node (gx10-1a2b). On the node: ragon-admin searxng start"
-        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(start_hint(None), format!("Check it with: {MAC_SEARCH_HINT}"));
+        } else {
+            assert_eq!(start_hint(None), "Start it with: ragon-admin searxng start");
+        }
         let unshared = Node {
             search_port: None,
             name: String::new(),
