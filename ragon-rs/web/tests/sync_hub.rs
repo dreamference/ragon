@@ -264,7 +264,6 @@ async fn an_upload_carries_its_thread_and_archive_flag_and_a_read_starts_where_i
 }
 
 #[tokio::test]
-#[ignore = "bug #5622: mixed rollouts hide legacy messages"]
 async fn mixed_rollout_retains_legacy_messages() {
     let (_scratch, server) = world("mixed-rollout", true);
     let owner = sign_in(&server).await;
