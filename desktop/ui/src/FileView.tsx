@@ -19,7 +19,7 @@ type Loaded =
   | { status: "error"; message: string }
   | { status: "large"; bytes: number }
   | { status: "binary"; bytes: number }
-  | { status: "text"; text: string; bytes: number; data: string };
+  | { status: "text"; text: string; bytes: number; data: string; utf16?: true };
 
 let nextWatch = 1;
 
@@ -53,7 +53,7 @@ export function FileView(props: FileViewProps) {
       if (size !== null && size > LARGEST_SHOWN && !force) return setLoaded({ status: "large", bytes: size });
       const answer = await client.request("fs/readFile", { path });
       const file = decodeFile(answer.dataBase64);
-      setLoaded(file.text === null ? { status: "binary", bytes: file.bytes } : { status: "text", text: file.text, bytes: file.bytes, data: answer.dataBase64 });
+      setLoaded(file.text === null ? { status: "binary", bytes: file.bytes } : { status: "text", text: file.text, bytes: file.bytes, data: answer.dataBase64, utf16: file.utf16 });
     } catch (error) {
       setLoaded({ status: "error", message: error instanceof Error ? error.message : String(error) });
     }
@@ -64,19 +64,20 @@ export function FileView(props: FileViewProps) {
     void load();
   }, [load]);
 
+  const editableText = loaded.status === "text" && !loaded.utf16;
   useEffect(() => {
     let current = true;
     setEditable(false);
-    if (loaded.status === "text") {
+    if (editableText) {
       void bridge.fileEditable(path).then((allowed) => {
         if (current) setEditable(allowed);
       }).catch(() => {});
     }
     return () => { current = false; };
-  }, [path, props.root, loaded.status]);
+  }, [path, props.root, editableText]);
 
   const beginEdit = () => {
-    if (loaded.status !== "text") return;
+    if (loaded.status !== "text" || loaded.utf16) return;
     setEdit({
       base: loaded.data,
       text: loaded.text,
@@ -156,7 +157,7 @@ export function FileView(props: FileViewProps) {
             <button className="link-button" disabled={saving || conflict !== null} onClick={() => void save(edit.base)}>Save</button>
             <button className="link-button" disabled={saving} onClick={() => { setEdit(null); setConflict(null); }}>Cancel edit</button>
           </>
-        ) : editable && loaded.status === "text" ? (
+        ) : editable && editableText ? (
           <button className="link-button" onClick={beginEdit}>Edit</button>
         ) : null}
         <button className="icon" title="Read the file again" aria-label="Reload the file" disabled={edit !== null} onClick={() => void load()}><Icon name="undo" size={14} /></button>

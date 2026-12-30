@@ -164,7 +164,7 @@ describe("FileView", () => {
     expect(host.querySelector(".notice")?.textContent).toBe("no such file");
   });
 
-  it.fails("#5834 shows UTF-16 in Source without offering UTF-8 editing", async () => {
+  it("#5834 shows UTF-16 in Source without offering UTF-8 editing", async () => {
     request.mockResolvedValue({ dataBase64: btoa("\xff\xfeh\0\xe9\0") });
     vi.mocked(bridge.fileEditable).mockResolvedValue(true);
     await renderView();

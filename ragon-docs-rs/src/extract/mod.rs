@@ -35,11 +35,11 @@ use crate::discover::Kind;
 /// engine's version as well, since OCR reads their pages.
 pub fn extractor_version(kind: Kind) -> String {
     let version: u32 = match kind {
-        Kind::Text | Kind::Markdown | Kind::Rst | Kind::Org | Kind::Tex => 1,
+        Kind::Text | Kind::Markdown | Kind::Rst | Kind::Org | Kind::Tex | Kind::Csv => 2,
         Kind::Pdf => 1,
         Kind::Docx | Kind::Odt | Kind::Html => 1,
-        Kind::Eml | Kind::Mbox => 1,
-        Kind::Csv | Kind::Xlsx | Kind::Xls | Kind::Ods => 1,
+        Kind::Eml | Kind::Mbox => 2,
+        Kind::Xlsx | Kind::Xls | Kind::Ods => 1,
         Kind::Pptx | Kind::Odp => 1,
         Kind::Image => 1,
     };
@@ -190,6 +190,41 @@ pub fn decode(bytes: &[u8]) -> String {
     }
 }
 
+/// Recognizes the BOM of a UTF-16 text file, or rejects a UTF-32 BOM. A sniff may end
+/// mid-character, so only a complete read passes `last = true`.
+pub(crate) fn decode_utf16_bom(bytes: &[u8], last: bool) -> Option<Result<String, &'static str>> {
+    use encoding_rs::{DecoderResult, Encoding, UTF_16BE, UTF_16LE};
+
+    const INVALID: &str = "binary content (invalid UTF-16)";
+    if bytes.starts_with(b"\xff\xfe\0\0") || bytes.starts_with(b"\0\0\xfe\xff") {
+        return Some(Err("binary content (UTF-32 BOM)"));
+    }
+    let (encoding, skip) = Encoding::for_bom(bytes)?;
+    if encoding != UTF_16LE && encoding != UTF_16BE {
+        return None;
+    }
+    let mut decoder = encoding.new_decoder_without_bom_handling();
+    let bytes = &bytes[skip..];
+    let capacity = decoder.max_utf8_buffer_length_without_replacement(bytes.len());
+    let Some(capacity) = capacity else {
+        return Some(Err(INVALID));
+    };
+    let mut text = String::with_capacity(capacity);
+    let (result, _) = decoder.decode_to_string_without_replacement(bytes, &mut text, last);
+    Some(match result {
+        DecoderResult::InputEmpty if !text.contains('\0') => Ok(text),
+        DecoderResult::InputEmpty => Err("binary content (NUL character)"),
+        _ => Err(INVALID),
+    })
+}
+
+fn decode_text(bytes: &[u8]) -> Result<String> {
+    match decode_utf16_bom(bytes, true) {
+        Some(decoded) => decoded.map_err(anyhow::Error::msg),
+        None => Ok(decode(bytes)),
+    }
+}
+
 /// Extracts one file; of a PDF, at most `max_pages` pages from the first.
 pub fn extract_file(
     path: &Path,
@@ -235,17 +270,20 @@ pub fn extract_bytes(
         Kind::Html => html::html(bytes),
         Kind::Eml => mail::eml(bytes, readers),
         Kind::Mbox => mail::mbox(bytes, readers),
-        Kind::Csv => csv::csv(&decode(bytes), name.to_ascii_lowercase().ends_with(".tsv")),
+        Kind::Csv => csv::csv(
+            &decode_text(bytes)?,
+            name.to_ascii_lowercase().ends_with(".tsv"),
+        ),
         Kind::Xlsx | Kind::Xls | Kind::Ods => sheets::sheets(bytes)?,
         Kind::Pptx => slides::pptx(bytes)?,
         Kind::Odp => slides::odp(bytes)?,
         // An image inside a mail is not read: OCR reads files of a collection only.
         Kind::Image => Vec::new(),
-        Kind::Markdown => text::markdown(&decode(bytes)),
-        Kind::Rst => text::rst(&decode(bytes)),
-        Kind::Org => text::org(&decode(bytes)),
-        Kind::Tex => text::tex(&decode(bytes)),
-        Kind::Text => text::plain(&decode(bytes)),
+        Kind::Markdown => text::markdown(&decode_text(bytes)?),
+        Kind::Rst => text::rst(&decode_text(bytes)?),
+        Kind::Org => text::org(&decode_text(bytes)?),
+        Kind::Tex => text::tex(&decode_text(bytes)?),
+        Kind::Text => text::plain(&decode_text(bytes)?),
     };
     Ok(Extracted {
         units,

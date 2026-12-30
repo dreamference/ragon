@@ -537,6 +537,13 @@ pub fn sniff_bytes(head: &[u8], kind: Kind) -> std::result::Result<(), &'static 
                 Err("not a mailbox (no `From ` line first)")
             }
         }
+        Kind::Text | Kind::Markdown | Kind::Rst | Kind::Org | Kind::Tex | Kind::Csv => {
+            match crate::extract::decode_utf16_bom(head, head.len() < SNIFF_BYTES) {
+                Some(decoded) => decoded.map(|_| ()),
+                None if head.contains(&0) => Err("binary content (NUL byte)"),
+                None => Ok(()),
+            }
+        }
         _ => {
             if head.contains(&0) {
                 Err("binary content (NUL byte)")
@@ -860,7 +867,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5834"]
     fn bom_marked_utf16_text_is_indexable() {
         use crate::extract::{extract_file, Readers};
 

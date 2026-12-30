@@ -1,6 +1,6 @@
 // Files read through the server (DESKTOP_PARITY §2.8): the file tree's entries, a file tab's text
 // and its highlighting. `fs/readFile` answers base64; a file with a NUL byte in its first 8 KB, or
-// that is not UTF-8, is shown as binary rather than as mojibake. Highlighting is highlight.js's core
+// that is neither UTF-8 nor BOM-marked UTF-16, is shown as binary. Highlighting is highlight.js's core
 // with the languages the agent edits most, registered here once (BSD-3-Clause, bundled).
 
 import hljs from "highlight.js/lib/core";
@@ -97,6 +97,7 @@ export interface FileText {
   /** The text, or null for a binary file. */
   text: string | null;
   bytes: number;
+  utf16?: true;
 }
 
 /** Decodes what `fs/readFile` answered. */
@@ -104,11 +105,19 @@ export function decodeFile(dataBase64: string): FileText {
   const raw = atob(dataBase64);
   const bytes = new Uint8Array(raw.length);
   for (let index = 0; index < raw.length; index++) bytes[index] = raw.charCodeAt(index);
-  if (bytes.subarray(0, 8192).includes(0)) return { text: null, bytes: bytes.length };
+  const binary = { text: null, bytes: bytes.length };
+  const [first, second, third, fourth] = bytes;
+  if ((first === 0xff && second === 0xfe && third === 0 && fourth === 0)
+    || (first === 0 && second === 0 && third === 0xfe && fourth === 0xff)) return binary;
+  const utf16 = first === 0xff && second === 0xfe ? "utf-16le"
+    : first === 0xfe && second === 0xff ? "utf-16be" : null;
+  if (!utf16 && bytes.subarray(0, 8192).includes(0)) return binary;
   try {
-    return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), bytes: bytes.length };
+    const text = new TextDecoder(utf16 ?? "utf-8", { fatal: true }).decode(bytes);
+    if (!utf16) return { text, bytes: bytes.length };
+    return text.includes("\0") ? binary : { text, bytes: bytes.length, utf16: true };
   } catch {
-    return { text: null, bytes: bytes.length };
+    return binary;
   }
 }
 

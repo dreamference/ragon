@@ -41,7 +41,7 @@ describe("files", () => {
     expect(treeEntries(entries).map((entry) => entry.fileName)).toEqual(["docs", "Src", "A.md", "b.py"]);
   });
 
-  it.fails("#5834 shows both UTF-16 byte orders and rejects binary exports", () => {
+  it("#5834 shows both UTF-16 byte orders and rejects binary exports", () => {
     for (const raw of ["\xff\xfeh\0\xe9\0", "\xfe\xff\0h\0\xe9"]) {
       expect(decodeFile(btoa(raw))).toMatchObject({ text: "hé", bytes: raw.length });
     }
