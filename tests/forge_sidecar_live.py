@@ -16,7 +16,6 @@ import argparse
 import contextlib
 import json
 import os
-import socket
 import subprocess
 import sys
 import tempfile
@@ -29,19 +28,11 @@ import psutil
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sidecar_conformance as sc
+from port_claims import claim_port
 
 ROOT = Path(__file__).resolve().parent.parent
 SUITE = "tests/test_sidecar_conformance.py"
 READY_SECONDS = 150
-
-
-def free_ports(count: int) -> list[int]:
-    """Ports nothing listens on now, all different."""
-    held = [socket.create_server((sc.LOOPBACK, 0)) for _ in range(count)]
-    ports = [server.getsockname()[1] for server in held]
-    for server in held:
-        server.close()
-    return ports
 
 
 def boot(stage: Path, work: Path, http: int, ssh: int) -> subprocess.Popen[bytes]:
@@ -137,11 +128,18 @@ def main() -> int:
     parser.add_argument("--http", type=int)
     parser.add_argument("--ssh", type=int)
     args = parser.parse_args()
-    free = free_ports(2)
-    http, ssh = args.http or free[0], args.ssh or free[1]
-    os.environ["RAGON_SIDECAR_LIVE"] = args.platform
-    os.environ["RAGON_SIDECAR_PORTS"] = json.dumps({"forge": http, "forge-ssh": ssh})
-    with tempfile.TemporaryDirectory(prefix="ragon-forge-", ignore_cleanup_errors=True) as folder:
+    with (
+        contextlib.ExitStack() as claims,
+        tempfile.TemporaryDirectory(prefix="ragon-forge-", ignore_cleanup_errors=True) as folder,
+    ):
+        http = args.http or claims.enter_context(claim_port())
+        ssh = args.ssh or claims.enter_context(claim_port())
+        if http == ssh and not (args.http and args.ssh):
+            # A caller can name a port from the claim pool for just one listener.
+            spare = claims.enter_context(claim_port())
+            http, ssh = args.http or spare, args.ssh or spare
+        os.environ["RAGON_SIDECAR_LIVE"] = args.platform
+        os.environ["RAGON_SIDECAR_PORTS"] = json.dumps({"forge": http, "forge-ssh": ssh})
         work = Path(folder)
         process = boot(args.stage.resolve(), work, http, ssh)
         try:
