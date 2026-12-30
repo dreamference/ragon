@@ -41,14 +41,26 @@ if ($Phase -eq 1) {
     Set-Content "$Root\ignored.txt" $Filters
     Set-Content "$Root\inner.ps1" -Encoding utf8 -Value @'
 $R = 'C:\run-5580'
-$env:PATH = "$R\kit\bin;$env:PATH"
+# The machine's own search paths: a PowerShell that started this adds folders its children cannot use.
+$env:PATH = "$R\kit\bin;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+$env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+function Set-Helpers($Extracted) {
+    # Where the test programs look for the two helpers the archive carries.
+    foreach ($Name in 'codex-windows-sandbox-setup', 'codex-command-runner') {
+        foreach ($Var in "CARGO_BIN_EXE_$Name", ('CARGO_BIN_EXE_' + $Name.Replace('-', '_'))) {
+            [Environment]::SetEnvironmentVariable($Var, "$Extracted\target\ci-test\$Name.exe", 'Process')
+        }
+    }
+}
 $env:INSTA_WORKSPACE_ROOT = "$R\ws"
 $env:INSTA_UPDATE = 'no'
 $env:RAGON_UPSTREAM_TESTS = '1'
 $env:RUST_MIN_STACK = '8388608'
 $env:TEMP = $env:TMP = "$R\tmp"
 $Common = @('nextest', 'run', '--archive-file', "$R\kit\sandbox-nextest.tar.zst", '--workspace-remap', "$R\kit\ws", '--no-fail-fast', '--test-threads', '4', '--status-level', 'fail', '--final-status-level', 'fail')
+Set-Helpers "$R\x1"
 & "$R\kit\bin\cargo-nextest.exe" @Common --extract-to "$R\x1" *> "$R\out\active.txt"
+Set-Helpers "$R\x2"
 & "$R\kit\bin\cargo-nextest.exe" @Common --extract-to "$R\x2" --run-ignored only -E (Get-Content "$R\ignored.txt") *> "$R\out\ignored.txt"
 Set-Content "$R\out\done" 'done'
 '@
