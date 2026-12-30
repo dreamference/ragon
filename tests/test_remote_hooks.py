@@ -522,6 +522,26 @@ def test_renewal_copies_a_new_leaf_for_the_listener_and_sends_nothing_to_the_box
     )
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6301: renew compares only the certificate")
+def test_renew_repairs_a_certificate_left_without_its_key(world, monkeypatch):
+    assert RemoteHooks.on() == 0
+    key = RemoteSettings.folder() / "hooks_key.pem"
+    RemoteSettings.write_private("hooks_key.pem", KEY_TEXT.replace("key-1", "key-0"))
+    world.cert = CERT_TEXT.replace("leaf-1", "leaf-2")
+    write = RemoteSettings.write_private.__func__
+
+    def disk_full_at_the_key(cls, name, text):
+        if name == "hooks_key.pem":
+            raise OSError("no space left on device")
+        return write(cls, name, text)
+
+    with monkeypatch.context() as once:
+        once.setattr(RemoteSettings, "write_private", classmethod(disk_full_at_the_key))
+        assert RemoteHooks.renew(_record()) is False
+    assert RemoteHooks.renew(_record()) is True
+    assert key.read_text(encoding="utf-8") == KEY_TEXT
+
+
 def test_the_daily_renewal_reaches_the_hooks_certificate(world, monkeypatch):
     seen = []
     monkeypatch.setattr(
