@@ -2854,19 +2854,40 @@ impl BrowserSession {
         result
     }
 
+    fn close_target(&mut self, target: &str) -> io::Result<()> {
+        match self.send_command("Target.closeTarget", json!({"targetId": target}), None) {
+            Ok(reply) if reply["success"] == false => {
+                Err(io::Error::other("DevTools declined to close a tab"))
+            }
+            Ok(_) => Ok(()),
+            Err(error)
+                if matches!(
+                    error.to_string().as_str(),
+                    "Target.closeTarget failed: No target with given id found"
+                        | "Target.closeTarget failed: No such target"
+                        | "Target.closeTarget failed: unknown target"
+                ) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Closes every queued pop-up target without resuming or adopting it.
-    fn close_queued_popups(&mut self) {
+    fn close_queued_popups(&mut self) -> io::Result<()> {
+        let mut result = Ok(());
         // A closeTarget reply can queue another pop-up: sweep until none is left.
         for _ in 0..MAX_AGENT_TABS + 1 {
             let popups = std::mem::take(&mut self.popups);
             if popups.is_empty() {
-                return;
+                return result;
             }
             for (target_id, _) in popups {
-                let _ =
-                    self.send_command("Target.closeTarget", json!({"targetId": target_id}), None);
+                result = result.and(self.close_target(&target_id));
             }
         }
+        result
     }
 
     fn close_all_inner(&mut self) -> io::Result<()> {
@@ -2879,12 +2900,9 @@ impl BrowserSession {
             && runtime.is_attached()
         {
             // Attached mode: close ONLY the agent's own targets; leave the user's browser intact.
+            let mut result = Ok(());
             for tab in tabs {
-                let _ = self.send_command(
-                    "Target.closeTarget",
-                    json!({"targetId": tab.target_id}),
-                    None,
-                );
+                result = result.and(self.close_target(&tab.target_id));
             }
             // A pop-up of an agent tab is the agent's too: it goes with the window.
             let leftover = self
@@ -2892,10 +2910,11 @@ impl BrowserSession {
                 .as_mut()
                 .map(|runtime| runtime.devtools().owned_targets());
             for target in leftover.unwrap_or_default() {
-                let _ = self.send_command("Target.closeTarget", json!({"targetId": target}), None);
+                result = result.and(self.close_target(&target));
             }
-            self.close_queued_popups();
-            return Ok(());
+            return result.and(self.close_queued_popups()).map_err(|error| {
+                io::Error::new(error.kind(), format!("some browser tabs may still be open: {error}"))
+            });
         }
         for tab in tabs {
             let _ = self.send_command(
@@ -2904,7 +2923,7 @@ impl BrowserSession {
                 None,
             );
         }
-        self.close_queued_popups();
+        let _ = self.close_queued_popups();
         self.hardened = false;
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown()?;
@@ -7530,7 +7549,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6252: browser_close reports success after losing DevTools"]
     fn browser_close_reports_a_lost_attached_transport() {
         let (_dir, dispatcher, _, _injector, channel, _turn) = bu18_dispatcher(true);
         let (browser_read, client_write) = io::pipe().unwrap();
