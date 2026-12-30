@@ -4426,7 +4426,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
   it.fails("does not offer Restore when reopening a worktree under a linked folder (bug #5005)", async () => {
     const linkedRoot = path.join(dir, "linked-checkouts");
     fs.symlinkSync(checkouts, linkedRoot, "junction");
-    await open(3, linkedRoot);
+    await open(3, undefined, false, linkedRoot);
 
     const checkout = await chat("Worktree", "worktree through a linked folder", repo);
     const id = started[0].id;
