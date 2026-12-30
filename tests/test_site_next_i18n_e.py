@@ -18,6 +18,7 @@ SECTIONS = sorted(p.name for p in NEXT_DIR.iterdir() if (p / "en.json").is_file(
 
 # Brand, product and place names that stay as written in every language.
 NAMES = {
+    "Ask and Work",
     "Ragon",
     "SGLang",
     "Claude Code",
