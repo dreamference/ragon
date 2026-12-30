@@ -63,7 +63,10 @@ function fakeBridge(pinned: string[], more: Record<string, unknown> = {}) {
         if (!request || request.id === undefined || !request.method) return undefined;
         requests.push(request);
         const read = request.method === "thread/read" || request.method === "thread/resume";
-        queueMicrotask(() => say(request.id, read ? { thread: threads[String(request.params.threadId)] } : answers[request.method] ?? {}));
+        const answer = answers[request.method];
+        const result = read ? { thread: threads[String(request.params.threadId)] }
+          : typeof answer === "function" ? (answer as (request: Request) => unknown)(request) : answer;
+        void Promise.resolve(result).then((value) => say(request.id, value ?? {}));
         return undefined;
       }
       asked.push(message);
@@ -532,6 +535,27 @@ describe("find and search chats (#3623)", () => {
       return found;
     };
   }
+
+  it.fails("bug #6176: shows that older chats are loading before showing an empty search", async () => {
+    const older = question(10, { name: "Oldest glasshouse chat" });
+    let finishPage!: (page: { data: typeof CHATS; nextCursor: null }) => void;
+    const pendingPage = new Promise<{ data: typeof CHATS; nextCursor: null }>((resolve) => { finishPage = resolve; });
+    const server = await start({ answers: {
+      "thread/list": (request: Request) => request.params.cursor === "older"
+        ? pendingPage : { data: CHATS, nextCursor: "older" },
+    } });
+    await vi.waitFor(() => expect(server.of("thread/list").some((request) => request.params.cursor === "older")).toBe(true));
+    const listed = await search("glasshouse");
+    expect(listed()).toHaveLength(0);
+    expect(host.querySelector(".palette [role=status]")?.textContent).toMatch(/loading/i);
+    expect(host.querySelector(".palette .empty")?.textContent).not.toBe("Nothing matches.");
+
+    await act(async () => finishPage({ data: [older], nextCursor: null }));
+    await vi.waitFor(() => expect(listed().map((option) => option.querySelector(".palette-title")?.textContent)).toEqual([older.name]));
+    expect(host.querySelector(".palette [role=status]")).toBeNull();
+    await act(async () => type(host.querySelector<HTMLInputElement>('.palette input')!, "no-such-chat"));
+    expect(host.querySelector(".palette .empty")?.textContent).toBe("Nothing matches.");
+  }, 20_000);
 
   it("lists the chats with the words in their title, whatever the case, and opens the one clicked (#3118)", async () => {
     const chats = [question(1, { name: "Bake bread" }), question(2, { name: "Fix the BREADcrumbs" }), question(3, { name: "Paint a wall" })];
