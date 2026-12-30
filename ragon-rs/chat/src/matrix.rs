@@ -1014,6 +1014,28 @@ pub fn pair_for_tests(api: MatrixApi, dir: PathBuf, user_id: &str, hub: mpsc::Un
 mod tests {
     use super::*;
 
+    /// A rebind makes a new client for the same token in the same process: the homeserver must not
+    /// take its first message for one it already has.
+    #[tokio::test]
+    #[ignore = "bug #6376: a rebound bridge reuses send transaction ids"]
+    async fn a_new_client_of_the_same_token_uses_a_new_send_transaction_id() {
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let record = seen.clone();
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            record.lock().unwrap().push(uri.path().to_string());
+            async { axum::Json(serde_json::json!({ "event_id": "$e" })) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for body in ["before the rebind", "after it"] {
+            MatrixApi::new(&root, "bot-token").send("!room:x", serde_json::json!({ "body": body })).await.unwrap();
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert_ne!(seen[0], seen[1], "the second message reused the first one's transaction id");
+    }
+
     #[test]
     fn plain_http_is_for_this_machine_only() {
         for ok in ["http://127.0.0.1:6167", "http://localhost:6167/", "http://[::1]:6167", "https://node.example:8448"] {
