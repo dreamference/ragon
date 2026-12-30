@@ -2606,7 +2606,6 @@ def test_node_package_upgrade_runs_guarded_migration_after_installing_the_wheel(
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5741: migration runs before the new scheduler starts")
 def test_existing_node_migrates_night_shift_after_scheduler_is_ready(tmp_path, release_server):
     options = ("--role", "node", "--no-host-setup", "--no-model", "--no-app")
     old_release = release_server(node_release(), tag="v9.9.8")
