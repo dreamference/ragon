@@ -8,7 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { readFileSync } from "node:fs";
-import { minimum, ratio } from "./admin/palette/contrast";
+import { minimum, ratio, tokens } from "./admin/palette/contrast";
 
 // App.tsx reads the kind of window once, when it is loaded.
 vi.hoisted(() => {
@@ -356,6 +356,15 @@ it("bug #5804: a custom canvas and text keep Export readable", async () => {
   } finally {
     style.remove();
     html.style.cssText = previous;
+  }
+});
+
+it("bug #5804: the Desk new-file mark uses the contrast-safe accent", () => {
+  expect(readFileSync("src/styles/p21-pages.css", "utf8")).toMatch(/\.desk-mark\.mark-new\s*\{\s*color:\s*var\(--accent-text\)/);
+  const design = readFileSync("../../ragon-rs/web/static/design.css", "utf8");
+  for (const theme of ["light", "dark"] as const) {
+    const palette = tokens(design, theme);
+    expect(ratio(palette["--accent-text"], palette["--panel"])).toBeGreaterThanOrEqual(minimum);
   }
 });
 
