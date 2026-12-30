@@ -297,3 +297,67 @@ diff --git a/codex-rs/exec-server/tests/file_system_unix.rs b/codex-rs/exec-serv
 +    assert_eq!(std::fs::read_dir(&folder)?.count(), 1);
 +    Ok(())
 +}
+diff --git a/codex-rs/apply-patch/src/file_update_tests.rs b/codex-rs/apply-patch/src/file_update_tests.rs
+--- a/codex-rs/apply-patch/src/file_update_tests.rs
++++ b/codex-rs/apply-patch/src/file_update_tests.rs
+@@ -276,3 +276,60 @@ g
+ "#
+     );
+ }
++
++#[tokio::test]
++async fn first_line_edit_preserves_utf8_bom() {
++    for (ending, mode, expected_ending) in [
++        ("\n", ApplyPatchFileUpdateMode::NormalizeToLf, "\n"),
++        ("\r\n", ApplyPatchFileUpdateMode::NormalizeToLf, "\n"),
++        (
++            "\r\n",
++            ApplyPatchFileUpdateMode::PreserveLineEndings,
++            "\r\n",
++        ),
++    ] {
++        for (original, change, expected) in [
++            (
++                format!("\u{feff}before{ending}in\u{feff}terior{ending}"),
++                "@@\n-before\n+after",
++                format!("\u{feff}after{expected_ending}in\u{feff}terior{ending}"),
++            ),
++            (
++                format!("\u{feff}before{ending}"),
++                "@@\n-\u{feff}before\n+\u{feff}after",
++                format!("\u{feff}after{expected_ending}"),
++            ),
++            (
++                format!("\u{feff}\u{feff}before{ending}"),
++                "@@\n-\u{feff}before\n+\u{feff}after",
++                format!("\u{feff}\u{feff}after{expected_ending}"),
++            ),
++            (
++                "\u{feff}".to_string(),
++                "@@\n+after",
++                "\u{feff}after\n".to_string(),
++            ),
++        ] {
++            let dir = tempdir().unwrap();
++            let file = dir.path().join("smoke.txt");
++            fs::write(&file, original).unwrap();
++            let cwd = PathUri::from_host_native_path(dir.path()).unwrap();
++            let patch = wrap_patch(&format!("*** Update File: smoke.txt\n{change}"));
++            crate::apply_patch_with_options(
++                &patch,
++                crate::ApplyPatchOptions {
++                    update_file_mode: mode,
++                    ..Default::default()
++                },
++                &cwd,
++                &mut Vec::new(),
++                &mut Vec::new(),
++                LOCAL_FS.as_ref(),
++                /*sandbox*/ None,
++            )
++            .await
++            .expect("first visible line should match");
++            assert_eq!(fs::read_to_string(file).unwrap(), expected);
++        }
++    }
++}

@@ -41,6 +41,41 @@ fn written_alike(one: &PathUri, other: &PathUri) -> bool {
     one.to_string() == other.to_string()
 }
 
+/// Apply a text patch with the first UTF-8 BOM treated as file metadata.
+pub fn preserve_patch_bom<'a, E>(
+    original: &str,
+    first_pattern: impl FnOnce() -> Option<&'a String>,
+    apply: impl Fn(&str) -> Result<String, E>,
+) -> Result<String, E> {
+    const BOM: char = '\u{feff}';
+    let Some(visible) = original.strip_prefix(BOM) else {
+        return apply(original);
+    };
+    let patch = first_pattern().map(String::as_str);
+    // Existing patches may spell the first line including its BOM. Keep using
+    // the original representation when that line is explicitly requested.
+    let explicitly_matches_first = patch
+        .filter(|line| line.starts_with(BOM))
+        .zip(original.lines().next())
+        .is_some_and(|(pattern, line)| pattern.trim_end() == line.trim_end());
+    let keep_bom = |mut patched: String, includes_metadata: bool| {
+        if !includes_metadata || !patched.starts_with(BOM) {
+            patched.insert(0, BOM);
+        }
+        patched
+    };
+    if explicitly_matches_first {
+        return apply(original).map(|result| keep_bom(result, true));
+    }
+    match apply(visible) {
+        Ok(result) => Ok(keep_bom(result, false)),
+        Err(error) if patch.is_some_and(|line| line.starts_with(BOM)) => apply(original)
+            .map(|result| keep_bom(result, true))
+            .map_err(|_| error),
+        Err(error) => Err(error),
+    }
+}
+
 /// A name as a disk that ignores letter case compares it.
 fn fold(name: &str) -> String {
     let upper = name.nfd().collect::<String>().to_uppercase();
