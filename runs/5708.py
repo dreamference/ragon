@@ -161,6 +161,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    module.LOG.error = module.LOG.warning = print  # the reason of a refused step belongs in the log
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
         authority = Authority(folder)
@@ -179,11 +180,19 @@ def main():
         module.CLOUDFLARE_TOKEN_FILE = str(token)
         # The CAA record lives at Cloudflare; this run is about the order alone.
         RemotePublicCertificate.ensure_caa = classmethod(lambda cls, name, urls: True)
+        # lego names an account's folder host_port; Let's Encrypt's URL has no port, this one has.
+        RemotePublicCertificate.account_url = classmethod(account_url)
         try:
             for case, (name, account) in NAMES.items():
                 run_case(authority, case, name, account)
         finally:
             server.shutdown()
+
+
+def account_url(cls, staging=False, account_id="ragon-node"):
+    for path in cls.folder(staging).glob(f"accounts/localhost_*/{account_id}/account.json"):
+        return json.loads(path.read_text())["registration"]["accountURL"]
+    return None
 
 
 def run_case(authority, case, name, account):
