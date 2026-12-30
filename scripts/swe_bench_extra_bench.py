@@ -229,13 +229,14 @@ class RagonAgent:
         from dreamference.node.service_key import ServiceKey  # noqa: PLC0415
         from dreamference.swe_bench import swe_bench_settings  # noqa: PLC0415
         from dreamference.swe_bench.swe_bench_docker import SweBenchDocker  # noqa: PLC0415
+        from dreamference.swe_bench.swe_bench_node_route import SweBenchNodeRoute  # noqa: PLC0415
         from dreamference.swe_bench.swe_bench_runtime import CONTAINER_MOUNT, SweBenchRuntime  # noqa: PLC0415
 
         self.network = swe_bench_settings.NETWORK_NAME
         gateway = SweBenchDocker.ensure_network(self.network)
         if not gateway:
             raise RuntimeError("the internal network could not be created")
-        self.model_url = f"http://{gateway}:{MODEL_PORT}"
+        self.route = SweBenchNodeRoute.local(gateway, MODEL_PORT)
         self.mount = CONTAINER_MOUNT
         self.runtime = str(SweBenchRuntime.directory())
         self.context = swe_bench_settings.SweBenchSettings().task_context
@@ -255,13 +256,13 @@ class RagonAgent:
             "PATH": path,
             "HOME": f"{SCRATCH}/home",
             "CODEX_HOME": f"{SCRATCH}/codex-home",
-            "DREAMFERENCE_VLLM_HOST": self.model_url,
+            **self.route.environment(),
             "GIT_TERMINAL_PROMPT": "0",
             "RAGON_BENCH_AGENT": "1",
             **self.service_env,
         }
         env.update({key: os.environ[key] for key in ("NO_PROXY", "no_proxy") if key in os.environ})
-        ProxyBypass.apply(env, self.model_url)
+        ProxyBypass.apply(env, self.route.url)
         args = [
             "--init",
             "--pids-limit",
