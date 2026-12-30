@@ -17,6 +17,26 @@ describe("the window's preferences", () => {
     expect(prefs.read().followUp).toBe("steer");
   });
 
+  it.fails("bug #5842: migrates_legacy_completed_checklist", () => {
+    const folder = scratch();
+    const file = path.join(folder, "prefs.json");
+    const prefs = new Prefs(folder);
+    try {
+      fs.writeFileSync(file, JSON.stringify({ gettingStarted: "collapsed" }));
+      expect(prefs.read().firstStepsHidden).toBe(false);
+      fs.writeFileSync(file, JSON.stringify({ gettingStarted: "done", firstStepsHidden: false }));
+      expect(prefs.read().firstStepsHidden).toBe(false);
+      fs.writeFileSync(file, JSON.stringify({ gettingStarted: "done", firstStepsHidden: true }));
+      expect(prefs.read().firstStepsHidden).toBe(true);
+      fs.writeFileSync(file, JSON.stringify({ gettingStarted: "done", followUp: "queue" }));
+      expect(prefs.read()).toMatchObject({ firstStepsHidden: true, followUp: "queue" });
+      prefs.write({ enterBehaviour: "multiline" });
+      expect(JSON.parse(fs.readFileSync(file, "utf8"))).toMatchObject({ firstStepsHidden: true, followUp: "queue" });
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
   it("write some keys and keep the others, in a file only the user reads", () => {
     const folder = scratch();
     const prefs = new Prefs(folder);
