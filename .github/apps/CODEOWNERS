@@ -989,6 +989,7 @@
 /tests/test_group_endpoint_door_parts.py         @dreamference/nodes
 /tests/test_front_door.py                        @dreamference/nodes
 /tests/test_front_door_gate.py                   @dreamference/nodes
+/tests/test_front_door_receipts.py              @dreamference/nodes
 /tests/test_usage_counting.py                    @dreamference/nodes
 /runs/2242-meter.sh                              @dreamference/nodes
 /tests/test_front_door_advisor.py                @dreamference/nodes
