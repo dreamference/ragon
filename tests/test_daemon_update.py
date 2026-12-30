@@ -242,7 +242,6 @@ def environment_digest(node):
     return (node.state / "environment").read_text(encoding="utf-8").split()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5961: PATH takes precedence over the invoked installation")
 def test_the_invoking_install_is_updated_when_another_is_first_on_path(node):
     node.switch(True)
     reply(node.daemon("update"))

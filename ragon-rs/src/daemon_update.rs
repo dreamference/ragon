@@ -364,10 +364,12 @@ fn run_script(script: &[u8], home: &Path, ragon: &Path) -> anyhow::Result<()> {
         command.arg("try { Invoke-Expression ([Console]::In.ReadToEnd()) } catch { Write-Error $_; exit 1 }");
         command
     };
-    // The script looks for `ragon` in PATH: this one is found there last, if no other is.
+    // Both primary install scripts resolve `ragon` on PATH. Put the invoked install first.
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let own = ragon.parent().map(Path::to_path_buf);
-    command.env("PATH", std::env::join_paths(std::env::split_paths(&path).chain(own)).unwrap_or(path));
+    let own = ragon.parent().context("the installed ragon has no parent directory")?;
+    let path = std::env::join_paths(std::iter::once(own.to_path_buf()).chain(std::env::split_paths(&path)))
+        .context("could not set PATH for the update script")?;
+    command.env("PATH", path);
     let mut child = command
         .env("CODEX_HOME", home)
         .env("CODEX_INSTALL_IF_LATEST", "1")
