@@ -1,17 +1,9 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none tools=pwsh
+# est_minutes=1 needs=none platform=linux scope=platform-specific kit=none tools=pwsh
 set -euo pipefail
-
-root=$(cd "$(dirname "$0")/.." && pwd)
-head=$(git -C "$root" rev-parse HEAD)
-platform=${RUN_PLATFORM:-$(uname -s)}
-finish() {
-    local status=$? result=FAIL
-    trap - EXIT
-    if [[ $status == 0 ]]; then result=PASS; fi
-    printf 'RUN-RESULT issue=6455 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
-    [[ $result == PASS ]]
-}
-trap finish EXIT
-
-pwsh -NoLogo -NoProfile -File "$root/tests/windows/install-node.tests.ps1" -FreshSidecarsOnly
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 6455 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+copy_source install.ps1 tests/windows/install-node.tests.ps1
+cd "$fixture/source"
+POWERSHELL_TELEMETRY_OPTOUT=1 pwsh -NoLogo -NoProfile -File tests/windows/install-node.tests.ps1 -FreshSidecarsOnly
+finish_run
