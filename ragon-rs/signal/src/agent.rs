@@ -223,11 +223,24 @@ impl Translator {
                         vec![Translated::Event(AgentEvent::ToolCompleted { thread, item })]
                     }
                     "error" => {
+                        let message = params.pointer("/error/message").and_then(Value::as_str);
                         if params.get("willRetry") != Some(&Value::Bool(true)) {
-                            let text = params.pointer("/error/message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| params.to_string());
-                            self.errors.insert(thread, text);
+                            self.errors.insert(thread, message.map(str::to_string).unwrap_or_else(|| params.to_string()));
+                            return Vec::new();
                         }
-                        Vec::new()
+                        let Some(turn) = params.get("turnId").and_then(Value::as_str) else { return Vec::new() };
+                        let position = match (params.pointer("/error/codexErrorInfo").and_then(Value::as_str), message) {
+                            (Some("serverOverloaded"), Some(message)) => {
+                                let Some(position) = message.strip_prefix("You are number ")
+                                    .and_then(|line| line.strip_suffix(" in the queue"))
+                                    .and_then(|number| number.parse::<u64>().ok()) else { return Vec::new() };
+                                Some(position)
+                            }
+                            // The FrontDoor watcher emits this when the request gets a seat.
+                            (None, Some("Working")) => None,
+                            _ => return Vec::new(),
+                        };
+                        vec![Translated::Event(AgentEvent::QueuePosition { thread, turn: turn.to_string(), position })]
                     }
                     "turn/completed" => {
                         let status = params.pointer("/turn/status").and_then(Value::as_str).unwrap_or("completed");

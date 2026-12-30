@@ -72,6 +72,7 @@ fn thread_of(event: &AgentEvent) -> Option<&str> {
     match event {
         AgentEvent::TurnStarted { thread, .. }
         | AgentEvent::Activity { thread, .. }
+        | AgentEvent::QueuePosition { thread, .. }
         | AgentEvent::Delta { thread, .. }
         | AgentEvent::TurnCompleted { thread, .. }
         | AgentEvent::Approval { thread, .. }

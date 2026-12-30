@@ -355,6 +355,7 @@ pub enum AgentEvent {
     TurnStarted { thread: String, turn: String },
     /// What the agent is doing now, e.g. a command it started.
     Activity { thread: String, text: String },
+    QueuePosition { thread: String, turn: String, position: Option<u64> },
     Delta { thread: String, text: String },
     TurnCompleted { thread: String, error: Option<String> },
     Approval { id: Value, thread: String, turn: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, host: Option<String>, reason: Option<String>, item: String, files: Vec<FileChange> },
@@ -657,6 +658,7 @@ enum Phase {
         next_progress_ms: u64,
         answer: String,
         activity: Option<String>,
+        queue_position: Option<u64>,
         stopping: bool,
         /// The owner's text while their attachments are uploaded; the turn starts after.
         uploading: Option<String>,
@@ -1138,6 +1140,7 @@ impl Bridge {
             next_progress_ms: self.first_progress(now),
             answer: String::new(),
             activity: None,
+            queue_position: None,
             stopping: false,
             uploading: with_attachments.then(|| message.text.clone()),
             watch: Watch::new(now),
@@ -1403,6 +1406,13 @@ impl Bridge {
                     *activity = Some(text);
                 }
             }
+            AgentEvent::QueuePosition { thread, turn, position } => {
+                if let Phase::Running { thread: running, turn: Some(active), queue_position, .. } = &mut self.phase
+                    && *running == thread && *active == turn
+                {
+                    *queue_position = position;
+                }
+            }
             AgentEvent::Delta { thread, text } => {
                 if let Phase::Running { thread: running, answer, .. } = &mut self.phase
                     && *running == thread
@@ -1433,6 +1443,7 @@ impl Bridge {
                                 next_progress_ms: self.first_progress(now),
                                 answer: String::new(),
                                 activity: None,
+                                queue_position: None,
                                 stopping: false,
                                 uploading: None,
                                 watch: Watch::final_turn(now),
@@ -1785,7 +1796,7 @@ impl Bridge {
                 None => {}
             }
         }
-        if let Phase::Running { started_ms, last_typing_ms, next_progress_ms, activity, answer, stopping: false, .. } = &mut self.phase {
+        if let Phase::Running { started_ms, last_typing_ms, next_progress_ms, activity, queue_position, answer, stopping: false, .. } = &mut self.phase {
             // Typing until the answer's message is open (dedicated mode; Note to Self shows none).
             if self.status.is_none() && now >= *last_typing_ms + TYPING_EVERY_MS {
                 *last_typing_ms = now;
@@ -1801,7 +1812,9 @@ impl Bridge {
                     *next_progress_ms = u64::MAX;
                     if written.is_empty() {
                         let mut text = format!("Still working ({elapsed})");
-                        if let Some(activity) = activity {
+                        if let Some(position) = queue_position {
+                            text.push_str(&format!(": You are number {position} in the queue"));
+                        } else if let Some(activity) = activity {
                             text.push_str(&format!(": {activity}"));
                         }
                         actions.push(Action::Notice(text));
@@ -2727,7 +2740,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5776: the phone progress message omits the queue position"]
     fn messages_delivery_shows_the_queue_position_once() {
         use crate::agent::{Translated, Translator};
 
