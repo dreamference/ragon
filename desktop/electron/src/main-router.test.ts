@@ -1191,7 +1191,7 @@ const cases = {
     fs.mkdirSync(folder);
     const memory = path.join(folder, "MEMORY.md");
     fs.writeFileSync(memory, "before");
-    return [{ name: "MEMORY.md", text: "after" }, value(null, () => expect(fs.readFileSync(memory, "utf8")).toBe("after"))];
+    return [{ name: "MEMORY.md", text: "after", expectedText: "before" }, value(null, () => expect(fs.readFileSync(memory, "utf8")).toBe("after"))];
   },
   "mcpb/pick": ({ home }) => {
     chooseBundle(home);
@@ -1433,7 +1433,7 @@ it("routes Admin reads through the real forwarder without contacting a node", as
   }));
 });
 
-it.fails("#6356 refuses a memory edit if the listed text has changed", async () => {
+it("#6356 refuses a memory edit if the listed text has changed", async () => {
   const { agent, handle, own } = fixture();
   const folder = path.join(agent, "memories");
   const file = path.join(folder, "MEMORY.md");

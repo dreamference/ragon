@@ -402,7 +402,7 @@ describe("RpcClient and window/IPC bridge routes", () => {
     await incognito.forget("t1");
     expect(memoryFiles.available()).toBe(true);
     await memoryFiles.list();
-    await memoryFiles.save("MEMORY.md", "# test");
+    await memoryFiles.save("MEMORY.md", "# test", "# previous");
     expect(mcpBundles.available()).toBe(true);
     await mcpBundles.list();
     await mcpBundles.pick();

@@ -1072,7 +1072,7 @@ export const account = {
 export const memoryFiles = {
   available: () => host() === "electron",
   list: () => send<MemoryFile[]>({ type: "memories/files" }),
-  save: (name: string, text: string) => send<null>({ type: "memories/save", name, text }),
+  save: (name: string, text: string, expectedText: string) => send<null | "changed">({ type: "memories/save", name, text, expectedText }),
 };
 
 /** A setting an MCP bundle asks for (desktop/electron/src/mcpb.ts `BundleSetting`). */

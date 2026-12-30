@@ -1332,9 +1332,11 @@ function MemoryFiles({ notice }: { notice: (error: unknown) => void }) {
             </label>
             {file.cut ? <p className="dialog-note">{t("memoryTooLong")}</p> : (
               <div className="buttons">
-                <button disabled={!changed} onClick={() => void bridge.memoryFiles.save(file.name, text).then(() => bridge.memoryFiles.list()).then((list) => {
-                  // Only the saved file's draft goes: what is being written in the others stays.
-                  setFiles(list);
+                <button disabled={!changed} onClick={() => void bridge.memoryFiles.save(file.name, text, file.text).then(async (result) => {
+                  if (result === "changed") notice(new Error("The memory file changed. Your edit was not saved."));
+                  const current = (await bridge.memoryFiles.list()).find((item) => item.name === file.name);
+                  // Other drafts keep the versions they were edited from.
+                  setFiles((now) => now?.flatMap((item) => item.name === file.name ? (current ? [current] : []) : [item]) ?? null);
                   setDrafts(({ [file.name]: _saved, ...rest }) => rest);
                 }).catch(notice)}>{t("save")}</button>
                 <button disabled={!changed} onClick={() => setDrafts(({ [file.name]: _gone, ...rest }) => rest)}>{t("undo")}</button>

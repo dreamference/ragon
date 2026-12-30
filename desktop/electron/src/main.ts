@@ -64,7 +64,7 @@ import { accountMessage, companyEnded, followedAccount, type AccountMessage, typ
 import { CompanyLogin } from "./company-login";
 import { ARCHIVE, nightUnread, searchArchive } from "./nightinbox";
 import { writeWorkAttachment } from "./attachments";
-import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
+import { listMemoryFiles, MEMORY_FILE_CAP, writeMemoryFile } from "./memoryfiles";
 import * as mcpb from "./mcpb";
 import { installQuestion, listNodes, saveInstallKind, statusText } from "./nodes";
 import { RemoteAwake, watchExternalPower } from "./remote-awake";
@@ -1449,7 +1449,11 @@ export function createMessageHandler({
         // Memories one by one (DESKTOP §16 B17): the consolidated summary and index, nothing else.
         const home = codexHome();
         if (!home) throw new Error("ragon's home folder is unknown: HOME is not set");
-        return message.type === "memories/files" ? listMemoryFiles(home) : writeMemoryFile(home, message.name, message.text);
+        if (message.type === "memories/files") return listMemoryFiles(home);
+        if (typeof message.expectedText !== "string" || Buffer.byteLength(message.expectedText) > MEMORY_FILE_CAP) {
+          throw new Error("Read the memory file before saving it");
+        }
+        return writeMemoryFile(home, message.name, message.text, message.expectedText);
       }
       case "mcpb/pick":
       case "mcpb/install":

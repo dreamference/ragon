@@ -46,7 +46,7 @@ export async function listMemoryFiles(codexHome: string): Promise<{ name: Memory
 }
 
 /** Saves the user's edit of one memory file, replacing it whole (written beside it, then renamed). */
-export async function writeMemoryFile(codexHome: string, name: unknown, text: unknown): Promise<null> {
+export async function writeMemoryFile(codexHome: string, name: unknown, text: unknown, expectedText?: string): Promise<null | "changed"> {
   if (!known(name)) throw new Error("not a memory file");
   if (typeof text !== "string" || Buffer.byteLength(text) > MEMORY_FILE_CAP) throw new Error(`a memory file holds at most ${MEMORY_FILE_CAP >> 10} KB`);
   const root = path.join(codexHome, "memories");
@@ -55,16 +55,33 @@ export async function writeMemoryFile(codexHome: string, name: unknown, text: un
   if (!stat || !stat.isFile()) throw new Error("that memory file is not there any more");
   const temp = `${full}.ragon-${randomUUID()}.tmp`;
   const handle = await fs.promises.open(temp, "wx", 0o600);
+  let published = false;
   try {
     try {
       await handle.writeFile(text);
     } finally {
       await handle.close();
     }
-    await fs.promises.rename(temp, full);
-  } catch (error) {
-    await fs.promises.rm(temp, { force: true }).catch(() => undefined);
-    throw error;
+    if (expectedText === undefined) {
+      await fs.promises.rename(temp, full);
+    } else {
+      // Keep the comparison and publish together in this process, after the temporary file is ready.
+      const expected = Buffer.from(expectedText);
+      const current = fs.lstatSync(full, { throwIfNoEntry: false });
+      if (!current?.isFile() || current.size !== expected.length) return "changed";
+      const file = fs.openSync(full, "r");
+      try {
+        const bytes = Buffer.alloc(expected.length + 1);
+        const count = fs.readSync(file, bytes);
+        if (!expected.equals(bytes.subarray(0, count))) return "changed";
+      } finally {
+        fs.closeSync(file);
+      }
+      fs.renameSync(temp, full);
+    }
+    published = true;
+    return null;
+  } finally {
+    if (!published) await fs.promises.rm(temp, { force: true }).catch(() => undefined);
   }
-  return null;
 }
