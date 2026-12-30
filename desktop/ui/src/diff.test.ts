@@ -33,7 +33,7 @@ index 0000000..ce01362
 `;
 
 describe("the diff reader", () => {
-  it.fails.each([
+  it.each([
     `index 1111111..2222222 160000
 --- a/lib
 +++ b/lib

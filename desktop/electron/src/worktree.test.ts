@@ -283,7 +283,7 @@ describe("managed worktrees", () => {
       if (submodule) run(checkout, ...local, "submodule", "--quiet", "update", "--init", ...update);
       return { source, root, checkout, lib: path.join(checkout, "lib") };
     }
-    it.fails("refuses handoff with only dirty submodule contents (#5927)", async () => {
+    it("refuses handoff with only dirty submodule contents (#5927)", async () => {
       const { source, root, checkout, lib } = await nested("tip");
       run(checkout, "config", "submodule.lib.ignore", "all");
       await worktree.createBranch(checkout, "agent/nested");

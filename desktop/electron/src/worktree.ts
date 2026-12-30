@@ -593,6 +593,19 @@ async function clean(checkout: string): Promise<boolean> {
   return (await git(checkout, ["status", "--porcelain", "--untracked-files=all"])).trim() === "";
 }
 
+/** Gitlinks and embedded repositories cannot be carried as files in a hand-off patch. */
+async function checkNestedHandoff(checkout: string): Promise<void> {
+  const status = await git(checkout, ["status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none"]);
+  for (const entry of status.split("\0")) {
+    const fields = entry.split(" ");
+    const modeEnd = fields[0] === "1" ? 6 : fields[0] === "u" ? 7 : 3;
+    const nested = fields.slice(3, modeEnd).includes("160000")
+      ? fields.slice(modeEnd + (fields[0] === "u" ? 3 : 2)).join(" ")
+      : entry.startsWith("? ") && entry.endsWith("/") ? entry.slice(2, -1) : null;
+    if (nested) throw new GitError(`cannot hand off changes in nested Git repository ${nested}`);
+  }
+}
+
 async function branchOf(checkout: string): Promise<string | null> {
   try {
     return (await git(checkout, ["symbolic-ref", "--quiet", "--short", "HEAD"])).trim() || null;
@@ -621,6 +634,7 @@ export async function handOff(direction: "toLocal" | "toWorktree", worktree: str
       ? "the local checkout has uncommitted changes: commit or stash them first"
       : "the worktree has uncommitted changes of its own");
   }
+  await checkNestedHandoff(from);
   const saved = await snapshot(from, `${threadId}-${direction}-${Date.now()}`, false, checkStagedVersions);
   const fromHead = (await git(from, ["rev-parse", "HEAD"])).trim();
   const toHead = (await git(to, ["rev-parse", "HEAD"])).trim();

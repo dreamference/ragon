@@ -175,13 +175,21 @@ export function hunkPatch(file: FileDiff, index: number): string {
   return [...header, hunkText(file.hunks[index])].join("\n") + "\n";
 }
 
+/** Gitlinks, symlinks, and synthetic previews have no ordinary text hunk to apply. */
+export function canPatchHunk(file: FileDiff, index: number): boolean {
+  const hunk = file.hunks[index];
+  if (!hunk || file.binary || file.header.some((line) => /^(?:index |(?:new file |deleted file |old |new )?mode ).*\b(?:160000|120000)$/.test(line))) return false;
+  return !(file.status === "added" && !file.header.some((line) => line.startsWith("index "))
+    && hunk.lines.length === 1 && hunk.lines[0].kind === "add" && hunk.lines[0].text.startsWith("(not shown: "));
+}
+
 /**
  * Whether a hunk can be edited in place (DESKTOP_PARITY §4.5 item 16): a text file that is still there,
  * and no "\ No newline at end of file" line in the hunk, whose ending the edit could not keep.
  */
 export function editable(file: FileDiff, index: number): boolean {
   const hunk = file.hunks[index];
-  if (!hunk || file.binary || file.status === "deleted" || hunk.lines.some((line) => line.kind === "note")) return false;
+  if (!canPatchHunk(file, index) || file.status === "deleted" || hunk.lines.some((line) => line.kind === "note")) return false;
   // The text box cannot show which lines ended in CRLF, so a hunk that mixes CRLF and LF is not edited.
   const now = newSide(hunk);
   return now.every((line) => line.endsWith("\r")) || !now.some((line) => line.endsWith("\r"));

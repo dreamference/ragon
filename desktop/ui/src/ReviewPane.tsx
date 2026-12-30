@@ -10,7 +10,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type Mouse
 
 import * as bridge from "./bridge";
 import { anchorLine, findingMessage, repoPath, type Finding } from "./findings";
-import { commentsMessage, editable, editPatch, zeroContext, fingerprint, hunkNewText, hunkPatch, parseDiff, splitRows, type DiffLine, type FileDiff, type ReviewComment } from "./diff";
+import { canPatchHunk, commentsMessage, editable, editPatch, zeroContext, fingerprint, hunkNewText, hunkPatch, parseDiff, splitRows, type DiffLine, type FileDiff, type ReviewComment } from "./diff";
 import { Icon } from "./icons";
 import { keyLabel } from "./keymap";
 import { filesIn, repoName, repoOption, turnBase, turnLines, type Lines } from "./repos";
@@ -339,6 +339,7 @@ export function ReviewPane(props: ReviewPaneProps) {
   const hunkActions = (file: FileDiff, index: number) => {
     if (currentHost !== "electron" || !root || (scope !== "unstaged" && scope !== "staged")) return null;
     if (conflicts.has(file.path)) return null;
+    if (!canPatchHunk(file, index)) return null;
     const patch = hunkPatch(file, index);
     if (scope === "unstaged") {
       return (
