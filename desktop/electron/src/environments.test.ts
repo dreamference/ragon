@@ -75,7 +75,7 @@ describe("environments", () => {
 });
 
 describe("writeEnvironment", () => {
-  it.fails("bug #5941: saves edits to the displayed Ragon environment", async () => {
+  it("saves edits to the displayed Ragon environment (#5941)", async () => {
     const root = project();
     for (const file of [".ragon/environment.toml", ".ragon/environments/app.toml"]) {
       put(root, file, '[[actions]]\nname = "Run"\nscript = "npm start"\n');

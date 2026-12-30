@@ -134,13 +134,14 @@ export function actionIcon(icon: string): "arrowUp" | "check" | "terminal" | "se
   }
 }
 
-/** The environment editor: writes `.ragon/environments/default.toml`; `.codex/` files are read, never written. */
+/** Edits a Ragon environment or saves a new Ragon copy of an imported environment. */
 export function EnvironmentEditor(props: {
   project: string;
   initial: bridge.LocalEnvironment | null;
-  onSave: (environment: { name: string; setup: string; actions: bridge.EnvironmentAction[] }) => void;
+  onSave: (environment: bridge.EnvironmentEdit) => void;
   onClose: () => void;
 }) {
+  const target = props.initial?.folder === ".ragon" ? props.initial.file : ".ragon/environments/default.toml";
   const [name, setName] = useState(props.initial?.name ?? "Default");
   const [setup, setSetup] = useState(props.initial?.setup ?? "");
   const [actions, setActions] = useState<bridge.EnvironmentAction[]>(props.initial?.actions ?? []);
@@ -149,7 +150,7 @@ export function EnvironmentEditor(props: {
     <div className="dialog-backdrop" onClick={props.onClose}>
       <section className="dialog environment-editor" role="dialog" aria-label="Local environment" onClick={(event) => event.stopPropagation()}>
         <header><h2>Local environment</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
-        <p className="dialog-note">For {props.project}. Saved to <code>.ragon/environments/default.toml</code>, which you can commit to share; environments in <code>.codex/</code> are read too, never written.{props.initial && props.initial.folder === ".codex" ? " This one was read from .codex/; saving writes a copy to .ragon/." : ""}</p>
+        <p className="dialog-note">For {props.project}. Saved to <code>{target}</code>, which you can commit to share; environments in <code>.codex/</code> are read too, never written.{props.initial && props.initial.folder === ".codex" ? " This one was read from .codex/; saving writes a copy to .ragon/." : ""}</p>
         <label className="field">Name <input value={name} onChange={(event) => setName(event.target.value)} aria-label="Environment name" /></label>
         <label className="field">Setup script, run when a worktree is made <textarea rows={3} value={setup} onChange={(event) => setSetup(event.target.value)} aria-label="Setup script" placeholder="npm install" /></label>
         <h3>Actions</h3>
@@ -165,7 +166,7 @@ export function EnvironmentEditor(props: {
         ))}
         <button className="link-button" onClick={() => setActions((list) => [...list, { name: "", icon: "play", script: "" }])}>Add an action</button>
         <div className="buttons dialog-buttons">
-          <button className="primary" onClick={() => props.onSave({ name, setup, actions: actions.filter((action) => action.script.trim()) })}>Save</button>
+          <button className="primary" onClick={() => props.onSave({ file: props.initial?.file, name, setup, actions: actions.filter((action) => action.script.trim()) })}>Save</button>
           <button onClick={props.onClose}>Cancel</button>
         </div>
       </section>

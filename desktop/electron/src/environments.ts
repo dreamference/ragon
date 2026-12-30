@@ -106,14 +106,21 @@ export async function environments(project: string, platform: NodeJS.Platform = 
 }
 
 export interface EnvironmentEdit {
+  file?: string;
   name: string;
   setup: string;
   actions: { name: string; icon: string; script: string }[];
 }
 
-/** Writes Ragon's environment file, `.ragon/environments/default.toml`; never `.codex/`. */
+const ENVIRONMENT_FILE = /^\.(ragon|codex)\/(?:environment\.toml|environments\/[^\x00-\x1f<>:"/\\|?*]*\.toml)$/;
+
+/** Writes the edited Ragon environment, or creates one when there is no Ragon source. */
 export async function writeEnvironment(project: string, edit: unknown): Promise<string> {
   if (!isTable(edit)) throw new Error("an environment is an object");
+  if (edit.file !== undefined && (typeof edit.file !== "string" || !edit.file.endsWith(".toml") || !ENVIRONMENT_FILE.test(edit.file))) {
+    throw new Error("not a project environment file");
+  }
+  const file = typeof edit.file === "string" && edit.file.startsWith(".ragon/") ? edit.file : WRITE_FILE;
   const name = typeof edit.name === "string" && edit.name.trim() ? edit.name.trim().slice(0, 100) : "Default";
   const setup = typeof edit.setup === "string" ? edit.setup.slice(0, 64 * 1024) : "";
   const actions = (Array.isArray(edit.actions) ? edit.actions : []).slice(0, 20).flatMap((entry) => {
@@ -127,9 +134,9 @@ export async function writeEnvironment(project: string, edit: unknown): Promise<
   const document: Table = { name };
   if (setup.trim()) document.setup = { script: setup };
   if (actions.length) document.actions = actions;
-  const target = path.join(project, WRITE_FILE);
+  const target = path.join(project, file);
   // The project's folders may be links: the file goes inside the project, and replaces a link rather than writing through it.
-  for (let folder = path.dirname(WRITE_FILE); folder !== "."; folder = path.dirname(folder)) {
+  for (let folder = path.dirname(file); folder !== "."; folder = path.dirname(folder)) {
     if ((await userFs.lstatOrNull(path.join(project, folder)))?.isSymbolicLink()) throw new Error(`${folder} is a link, not a folder of the project`);
   }
   await userFs.mkdir(path.dirname(target));
@@ -142,5 +149,5 @@ export async function writeEnvironment(project: string, edit: unknown): Promise<
     await fsp.rm(partial, { force: true });
     throw error;
   }
-  return WRITE_FILE;
+  return file;
 }

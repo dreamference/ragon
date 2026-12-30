@@ -21,7 +21,7 @@ const ACTIONS: EnvironmentAction[] = [
   { name: "Tests", icon: "test", script: "npm test" },
   { name: "Deploy", icon: "build", script: "npm run deploy" },
 ];
-const ENVIRONMENT: LocalEnvironment = { file: `${PROJECT}/.ragon/environments/default.toml`, folder: ".ragon", name: "Fetcher", setup: "npm install", actions: ACTIONS };
+const ENVIRONMENT: LocalEnvironment = { file: ".ragon/environments/app.toml", folder: ".ragon", name: "Fetcher", setup: "npm install", actions: ACTIONS };
 /** A task as the panel lists it: still running, or ended with code 0. */
 const task = (id: string, label: string, running: boolean): TaskView => ({ id, label, cwd: PROJECT, output: `$ ${label}\n`, running, code: running ? null : 0 });
 
@@ -150,7 +150,7 @@ describe("EnvironmentEditor", () => {
     expect(host.querySelector('[aria-label="Remove action 3"]')).toBeNull();
     act(() => button("Save").click());
     expect(props.onSave).toHaveBeenCalledOnce();
-    expect(props.onSave).toHaveBeenCalledWith({ name: "Fetcher", setup: "npm install", actions: [ACTIONS[0], ACTIONS[2]] });
+    expect(props.onSave).toHaveBeenCalledWith({ file: ENVIRONMENT.file, name: "Fetcher", setup: "npm install", actions: [ACTIONS[0], ACTIONS[2]] });
   });
 
   it("adds a blank action with the play icon after the last, and saves what is typed into it (#3600)", () => {
@@ -163,7 +163,7 @@ describe("EnvironmentEditor", () => {
     type("Action 4 script", "npm run lint");
     act(() => button("Save").click());
     expect(props.onSave).toHaveBeenCalledOnce();
-    expect(props.onSave).toHaveBeenCalledWith({ name: "Fetcher", setup: "npm install", actions: [...ACTIONS, { name: "Lint", icon: "play", script: "npm run lint" }] });
+    expect(props.onSave).toHaveBeenCalledWith({ file: ENVIRONMENT.file, name: "Fetcher", setup: "npm install", actions: [...ACTIONS, { name: "Lint", icon: "play", script: "npm run lint" }] });
   });
 
   it("closes from Cancel with nothing saved, once: the click does not also reach the backdrop behind the dialog (#3597)", () => {

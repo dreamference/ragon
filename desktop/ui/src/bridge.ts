@@ -516,7 +516,8 @@ export interface LocalEnvironment {
 
 /** A project's local environments, read from .codex/ and .ragon/; written to .ragon/ only. */
 export const localEnvironments = (project: string) => send<{ found: LocalEnvironment[]; problems: string[] }>({ type: "env/list", project });
-export const writeEnvironment = (project: string, environment: { name: string; setup: string; actions: EnvironmentAction[] }) =>
+export type EnvironmentEdit = Pick<LocalEnvironment, "name" | "setup" | "actions"> & { file?: string };
+export const writeEnvironment = (project: string, environment: EnvironmentEdit) =>
   send<string>({ type: "env/write", project, environment });
 
 /**
