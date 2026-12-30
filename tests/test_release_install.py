@@ -3841,7 +3841,6 @@ def test_a_real_deb_is_unpacked_by_the_real_dpkg_deb_and_the_app_answers(tmp_pat
 
 
 @pytest.mark.skipif(shutil.which("dpkg-deb") is None, reason="needs the real dpkg-deb")
-@pytest.mark.xfail(strict=True, reason="bug #5628: failed client Desktop probe reports success")
 def test_client_app_probe_failure_is_reported(tmp_path, release_server, monkeypatch):
     # The fixture executable is a script. Give the installer's external library probe
     # the output an ELF executable with a missing runtime library would produce.
