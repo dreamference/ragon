@@ -1383,8 +1383,10 @@ pub async fn bind(port: u16, lan: bool) -> std::io::Result<Vec<tokio::net::TcpLi
         let mut listeners = vec![v4];
         // A device that resolved this node to an IPv6 address (`ragon sync`, a browser) connects
         // to `[addr]:port`: serve the IPv6 interfaces too, where the machine has them.
-        if let Ok(v6) = bind_ipv6_only(port) {
-            listeners.push(v6);
+        match bind_ipv6_only(port) {
+            Ok(v6) => listeners.push(v6),
+            Err(err) if port_is_held(err.kind(), cfg!(windows)) => return Err(err),
+            Err(_) => {}
         }
         return Ok(listeners);
     }
@@ -2569,7 +2571,6 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    #[ignore = "bug #5458"]
     async fn lan_start_rejects_an_occupied_ipv6_only_port() {
         use std::io::ErrorKind;
 
