@@ -2,7 +2,7 @@
 // server runs with command/exec under the composer's permissions, its keystrokes and size go back,
 // its output reaches the tab (also what came before the tab was drawn), Close terminates it, and
 // Send to the thread gives the agent the recent output without the terminal's control sequences.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ScriptedServer } from "./scripted-server";
 import { TerminalHub, decode, encode, plainTail, shellCommand, terminalMessage } from "./terminal";
@@ -58,6 +58,29 @@ describe("a terminal tab", () => {
     expect(shellCommand("/usr/bin/fish")).toEqual(["/usr/bin/fish", "-l"]);
     expect(shellCommand("/usr/bin/fish", "npm start")).toEqual(["/usr/bin/fish", "-l", "-c", "npm start"]);
     expect(shellCommand(null, "npm start")).toEqual(["/bin/sh", "-c", 'exec "${SHELL:-/bin/bash}" -l -c "$0"', "npm start"]);
+  });
+
+  it("starts at a usual size when no pane shows it, and never later by itself (#5904)", async () => {
+    vi.useFakeTimers();
+    try {
+      const server = new ScriptedServer({ "command/exec": () => new Promise(() => {}), "command/exec/resize": () => ({}) });
+      const hub = new TerminalHub(server.client);
+      const options = { threadId: "t", cwd: "/w", profile: null, shell: null, script: "make check" };
+      const hidden = hub.start(options, () => {});
+      const closed = hub.start(options, () => {});
+      await hub.terminate(closed.processId);
+      const forgotten = hub.start(options, () => {});
+      hub.forget(forgotten.processId);
+      vi.advanceTimersByTime(1000);
+      expect(server.sent.map(({ method, params }) => [method, (params as { processId: string }).processId, (params as { size: object }).size]))
+        .toEqual([["command/exec", hidden.processId, { rows: 24, cols: 100 }]]);
+      // The pane shown later only gives the running command its size.
+      await hub.resize(hidden.processId, 10, 40);
+      vi.advanceTimersByTime(5000);
+      expect(server.sent.map(({ method }) => method)).toEqual(["command/exec", "command/exec/resize"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reports a refused command/exec as the tab's error", async () => {
