@@ -1332,3 +1332,89 @@ async fn sync_rechecks_at_another_primary() { check_pairing_after_sign_out(Some(
 #[cfg(unix)]
 #[tokio::test]
 async fn sync_rechecks_with_a_read_only_directory() { check_pairing_after_sign_out(None, true).await; }
+
+#[cfg(unix)]
+fn child_meta(child: &str, parent: &str) -> String {
+    meta_line(child, "cli", "/w").replace("\"cwd\"", &format!("\"parent_thread_id\":\"{parent}\",\"cwd\""))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn review_5615_incomplete_family_retries_without_deleting() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = scratch("family-unreadable");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    let root = rollout_path(&home, THREAD);
+    let child = rollout_path(&home, EXEC);
+    write(&root, &meta_line(THREAD, "cli", "/w"));
+    write(&child, &child_meta(EXEC, THREAD));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle(&client).await;
+    deleted_elsewhere(&hub, THREAD).await;
+    append(&child, "offline");
+    let perms = child.metadata().unwrap().permissions();
+    std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0)).unwrap();
+    assert!(std::fs::File::open(&child).is_err(), "fixture requires an unprivileged user");
+    writer.cycle(&client).await;
+    std::fs::set_permissions(&child, perms).unwrap();
+    assert!(root.exists(), "incomplete scan deleted the readable parent");
+    let hidden = home.join("sessions/hidden");
+    std::fs::create_dir(&hidden).unwrap();
+    std::fs::rename(&child, hidden.join(child.file_name().unwrap())).unwrap();
+    std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0)).unwrap();
+    writer.cycle(&client).await;
+    std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(calls(ragon.parent().unwrap()).is_empty());
+    writer.cycle(&client).await;
+    assert!(writer.state.kept.contains_key(THREAD), "retry must discover the offline child");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn review_5615_turn_started_inside_delete_survives_restart() {
+    let scratch = scratch("delete-barrier");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    let root = rollout_path(&home, THREAD);
+    write(&root, &meta_line(THREAD, "cli", "/w"));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle(&client).await;
+    deleted_elsewhere(&hub, THREAD).await;
+    // Process entry is the barrier: sync has finished its last check, Codex has yet to unlink.
+    // Opening the original path for append also models reopening it after a quarantine rename.
+    std::fs::write(&ragon, format!("#!/bin/sh\nset -eu\nprintf '%s\\n' 'late user turn' >> '{}'\nrm '{}'\n", root.display(), root.display())).unwrap();
+    writer.cycle(&client).await;
+    drop(writer);
+    agent(&home, &ragon, Settings::default()).cycle(&client).await;
+    assert!(std::fs::read_to_string(&root).unwrap_or_default().contains("late user turn"), "turn written after final check was lost");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn review_5615_kept_grandchild_is_private_in_every_cycle() {
+    let scratch = scratch("private-grandchild");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    let root = rollout_path(&home, THREAD);
+    write(&root, &meta_line(THREAD, "cli", "/w"));
+    let client = client(&hub, &home);
+    let mut writer = agent(&home, &ragon, Settings::default());
+    writer.cycle(&client).await;
+    append(&root, "offline");
+    deleted_elsewhere(&hub, THREAD).await;
+    writer.cycle(&client).await;
+    assert!(writer.state.kept.contains_key(THREAD));
+    assert!(REVERTED < EXEC);
+    write(&rollout_path(&home, EXEC), &child_meta(EXEC, THREAD));
+    let leaf = rollout_path(&home, REVERTED);
+    write(&leaf, &child_meta(REVERTED, EXEC));
+    for n in 0..3 {
+        if n == 1 { writer = agent(&home, &ragon, Settings::default()); }
+        append(&leaf, &said("AgentMessage", "private"));
+        let report = writer.cycle(&client).await;
+        assert!(report.published.is_empty() && hub.server.sync_store().unwrap().threads().is_empty(), "private descendant published in cycle {n}");
+    }
+}
