@@ -1,4 +1,4 @@
-"""`ragon desk check` on Windows paths past the old 260 character limit (#6488).
+"""`ragon desk check` on Windows paths past the old 260 character limit (#6488, #6486).
 
 The checker is the bundled script itself. The filesystem stands in for Windows without long paths
 enabled: it refuses a long path unless it carries the extended prefix, so the tests run anywhere.
@@ -113,3 +113,31 @@ def test_a_short_input_publishes_three_real_previews_twice(
     for image in first + second:
         with Path(PREFIX + str(image)).open("rb") as stream:
             assert stream.read(8) == b"\x89PNG\r\n\x1a\n"
+
+
+def _long_directory(root: Path) -> Path:
+    directory = root / ("a" * 114) / ("b" * 114)
+    extended = Path(PREFIX + str(directory)) if os.name == "nt" else directory
+    extended.mkdir(parents=True)
+    return directory
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6486: a long ordinary Windows path is not opened")
+def test_an_existing_pdf_at_a_long_ordinary_path_is_opened(
+    desk_check, tmp_path, monkeypatch, capsys, request
+):
+    file = _long_directory(tmp_path) / "packet.pdf"
+    file.write_bytes(b"%PDF-1.4")
+    request.getfixturevalue("windows_paths")
+    opened = []
+
+    def stage(command, root, scratch, source, mode, action, *args):
+        opened.append(str(source))
+        raise desk_check.CheckError("stopped after the path reached the reader")
+
+    monkeypatch.setattr(desk_check, "_stage", stage)
+
+    desk_check.check([str(file)], root=tmp_path, worker_command=None, docs_command=None)
+
+    assert opened == [PREFIX + str(file)], capsys.readouterr().out
+    assert "Could not open packet.pdf:" in capsys.readouterr().out
