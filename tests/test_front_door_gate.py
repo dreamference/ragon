@@ -77,6 +77,7 @@ class Engine:
     """An engine: it lists its model, tells its load, and answers model requests."""
 
     ROOM = 1000  # tokens
+    running_metric = "sglang:num_running_reqs"
 
     def __init__(self, model="m", cap=2):
         self.model, self.cap = model, cap
@@ -109,7 +110,9 @@ class Engine:
                 if self.path == "/v1/models":
                     self.reply(200, json.dumps({"data": [row]}).encode())
                 elif self.path == "/metrics":
-                    text = f"sglang:num_running_reqs {engine.load}\nragon:batch {engine.cap}\n"
+                    text = f"{engine.running_metric} {engine.load}\n"
+                    if engine.cap is not None:
+                        text += f"ragon:batch {engine.cap}\n"
                     self.reply(200, text.encode(), "text/plain")
                 else:
                     # As the real engine answers a route it does not have.
@@ -413,6 +416,35 @@ def admin(machines, monkeypatch):
         return done["fields"]
 
     return run
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #5755: measured seats are ignored"
+)
+@pytest.mark.parametrize("metric", ["sglang:num_running_reqs", "vllm:num_requests_running"])
+def test_measured_seat_cap_without_engine_capacity_metric(machines, admin, metric):
+    front, paired, other = machines
+    for machine, seats in ((front, 4), (paired, 3), (other, 2)):
+        machine.stop()
+        machine.engine.running_metric = metric
+        machine.engine.cap = 1 if machine is other else None
+        (machine.folder / SERVED_FILE).write_text(json.dumps({**SERVED, "seats": seats}))
+    start_all(front, paired, other)
+
+    def rows():
+        return {row["id"]: row for row in admin("fleet.nodes")["nodes"]}
+
+    def fresh():
+        offered = rows()
+        return (
+            offered[OTHER]["state"] == offered[NODE]["state"] == "ready"
+            and offered[OTHER]["seats"] == 1
+        )
+
+    front.until(fresh)
+    offered = rows()
+    own = next(row for row in offered.values() if row["primary"])
+    assert (own["seats"], offered[NODE]["seats"], offered[OTHER]["seats"]) == (4, 3, 1)
 
 
 def test_the_gate_uses_a_cap_and_a_drain_that_admin_saves(machines, admin):
