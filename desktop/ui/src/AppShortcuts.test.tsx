@@ -285,7 +285,7 @@ describe("Work's header", () => {
 });
 
 
-it.fails("bug #5804: a custom canvas and text keep Export readable", async () => {
+it("bug #5804: a custom canvas and text keep Export readable", async () => {
   const html = document.documentElement;
   const previous = html.style.cssText;
   const style = document.head.appendChild(document.createElement("style"));

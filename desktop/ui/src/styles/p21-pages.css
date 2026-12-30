@@ -157,7 +157,7 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
 .desk-files .tree-row { padding-right: 6px; }
 .desk-files .desk-file-name, .desk-preview-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .desk-mark { font-size: 12px; color: var(--muted); }
-.desk-mark.mark-new { color: var(--accent); }
+.desk-mark.mark-new { color: var(--accent-text); }
 .desk-files .tree-row:disabled .desk-file-name { text-decoration: line-through; }
 .desk-preview, .desk-steps { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .desk-steps { border-left: 1px solid var(--line); }

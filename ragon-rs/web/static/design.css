@@ -12,6 +12,7 @@
   --raised: #ffffff;
   --code-bg: #f6f6f6;
   --text: #1a1c1f;
+  --dialog-text: var(--text);
   --muted: #616366;
   --faint: #6d6f72;
   --line: #ebebeb;
@@ -217,7 +218,7 @@ select:where(:not([multiple])) { appearance: none; -webkit-appearance: none; min
 code, pre { font-family: var(--font-code); font-size: 13px; font-variant-ligatures: none; }
 pre { white-space: pre-wrap; word-break: break-word; margin: 6px 0; }
 
-:is(.dialog, .admin-dialog) { width: min(640px, calc(100vw - 32px)); max-height: 80vh; overflow: auto; background: var(--raised); border-radius: var(--radius-lg); box-shadow: var(--shadow-focus); padding: 16px 20px 20px; }
+:is(.dialog, .admin-dialog) { --text: var(--dialog-text); color: var(--text); width: min(640px, calc(100vw - 32px)); max-height: 80vh; overflow: auto; background: var(--raised); border-radius: var(--radius-lg); box-shadow: var(--shadow-focus); padding: 16px 20px 20px; }
 /* Menus and dialogs come in with a short fade and rise. */
 @keyframes surface-in { from { opacity: 0; translate: 0 4px; } }
 @media (prefers-reduced-motion: no-preference) { :is(.menu, .picker, .completions, .dialog, .admin-dialog) { animation: surface-in var(--motion-fast) ease; } }

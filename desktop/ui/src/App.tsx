@@ -31,6 +31,7 @@ import { ThreadLoader, readThread } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
 import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, macKeys, shortcutLabel } from "./keymap";
 import { renderMarkdown } from "./markdown";
+import { minimum as minimumTextContrast, ratio as textContrast } from "./admin/palette/contrast";
 import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, savePrefs, type Prefs, type WorktreeLink } from "./prefs";
 import { offeredPlugins, pluginMentions, type OfferedPlugin } from "./plugins";
 import type { PluginMarketplaceEntry } from "./protocol/v2/PluginMarketplaceEntry";
@@ -2703,6 +2704,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   useEffect(() => {
     const root = document.documentElement;
     const chosen = appearanceFor(prefs.appearance, shownTheme);
+    root.style.removeProperty("--dialog-text");
+    if (chosen.text) {
+      root.style.removeProperty("--text");
+      const palette = getComputedStyle(root);
+      const text = chosen.text.length === 4 ? chosen.text.replace(/[0-9a-f]/gi, (digit) => digit + digit) : chosen.text;
+      const fallsBelowMinimum = ["--raised", "--panel", "--code-bg"].some((surface) =>
+        textContrast(text, palette.getPropertyValue(surface).trim()) < minimumTextContrast);
+      if (fallsBelowMinimum) root.style.setProperty("--dialog-text", palette.getPropertyValue("--text").trim());
+    }
     for (const [key, token] of Object.entries(APPEARANCE_TOKENS)) {
       const value = chosen[key as keyof typeof chosen];
       if (value) root.style.setProperty(token, value);
