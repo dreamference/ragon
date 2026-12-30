@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=2
+# est_minutes=2 platform=linux
 # needs=none
 # scope=shared
 set -u
