@@ -635,6 +635,8 @@ pub struct BrowserSession {
     approved_downloads: Vec<ApprovedDownload>,
     /// What happened to downloads and uploads, appended to the tool result (`BU18`).
     notes: Vec<String>,
+    /// The session and kind of a dialog the browser would not dismiss.
+    stuck_dialog: Option<(String, &'static str)>,
     /// Home directory holding `Downloads/Ragon`; `$HOME` when unset.
     download_home: Option<PathBuf>,
     /// Where each download of the current call was saved, for a navigation that ended in one.
@@ -733,6 +735,7 @@ impl BrowserSession {
             resolving: false,
             approved_downloads: Vec::new(),
             notes: Vec::new(),
+            stuck_dialog: None,
             download_home: None,
             saved_downloads: Vec::new(),
             hardened: false,
@@ -840,6 +843,7 @@ impl BrowserSession {
             resolving: false,
             approved_downloads: Vec::new(),
             notes: Vec::new(),
+            stuck_dialog: None,
             download_home: None,
             saved_downloads: Vec::new(),
             hardened: false,
@@ -940,7 +944,16 @@ impl BrowserSession {
 
     /// Take what happened to downloads and uploads since the last call, for the tool result.
     pub fn take_notes(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.notes)
+        let mut notes = std::mem::take(&mut self.notes);
+        // Said on every call until the tab is gone or the dialog closes.
+        if let Some((session, kind)) = &self.stuck_dialog
+            && self.tabs.iter().any(|tab| &tab.session_id == session)
+        {
+            notes.push(format!(
+                "the page opened {kind} dialog and it could not be dismissed; if the tab does not answer, call browser_close, then browser_open"
+            ));
+        }
+        notes
     }
 
     fn note(&mut self, text: impl Into<String>) {
@@ -2132,17 +2145,26 @@ impl BrowserSession {
         let Some(method) = event.get("method").and_then(Value::as_str) else {
             return;
         };
-        if method == "Page.javascriptDialogOpening" {
-            // [`DevToolsPipe::receive`] has dismissed it. Its message is the page's text.
-            if !matches!(self.runtime, Some(BrowserRuntime::Pipe { attached: true, .. })) {
-                let kind = match event["params"]["type"].as_str() {
-                    Some("alert") => "an alert",
-                    Some("confirm") => "a confirm",
-                    Some("prompt") => "a prompt",
-                    Some("beforeunload") => "a leave-page",
-                    _ => "a",
-                };
+        if method == "Ragon.dialogAnswered" {
+            // [`DevToolsPipe::receive`] asked for the dismissal. The dialog's message is the
+            // page's text and is not repeated.
+            let kind = match event["params"]["type"].as_str() {
+                Some("alert") => "an alert",
+                Some("confirm") => "a confirm",
+                Some("prompt") => "a prompt",
+                Some("beforeunload") => "a leave-page",
+                _ => "a",
+            };
+            if event["params"]["dismissed"].as_bool() == Some(true) {
                 self.note(format!("the page opened {kind} dialog; it was dismissed without accepting it"));
+            } else if let Some(session) = event["sessionId"].as_str() {
+                self.stuck_dialog = Some((session.to_owned(), kind));
+            }
+            return;
+        }
+        if method == "Page.javascriptDialogClosed" {
+            if self.stuck_dialog.as_ref().is_some_and(|(session, _)| event["sessionId"] == session.as_str()) {
+                self.stuck_dialog = None;
             }
             return;
         }

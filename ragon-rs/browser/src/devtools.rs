@@ -4,6 +4,7 @@ use crate::scope::{TargetScope, Verdict};
 use crate::snapshot::SnapshotQuery;
 use crate::websocket::WebSocket;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io;
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Write};
@@ -33,6 +34,15 @@ pub struct DevToolsPipe {
     failed: bool,
     /// What may be sent, and about which targets (`BU13`).
     scope: TargetScope,
+    /// Dismissals the browser has not answered yet: command id to the tab's session and the
+    /// dialog's kind.
+    dialogs: HashMap<u64, (String, Value)>,
+}
+
+/// The event [`DevToolsPipe::receive`] makes of the browser's answer to a dismissal.
+fn dialog_answered(session: &str, kind: Value, dismissed: bool) -> Value {
+    json!({"method": "Ragon.dialogAnswered", "sessionId": session,
+        "params": {"type": kind, "dismissed": dismissed}})
 }
 
 /// What the commands travel over.
@@ -92,6 +102,7 @@ impl DevToolsPipe {
                 next_id: 1,
                 failed: false,
                 scope: TargetScope::new(false),
+                dialogs: HashMap::new(),
             },
         ))
     }
@@ -106,6 +117,7 @@ impl DevToolsPipe {
             next_id: 1,
             failed: false,
             scope: TargetScope::new(false),
+            dialogs: HashMap::new(),
         })
     }
 
@@ -131,6 +143,7 @@ impl DevToolsPipe {
             next_id: 1,
             failed: false,
             scope: TargetScope::new(true),
+            dialogs: HashMap::new(),
         }
     }
 
@@ -271,8 +284,11 @@ impl DevToolsPipe {
             let message = self.receive_frame(deadline)?;
             match self.scope.admit(&message) {
                 Verdict::Keep => {
-                    self.dismiss_dialog(&message, deadline);
-                    return Ok(message);
+                    let answered = message["id"].as_u64().and_then(|id| self.dialogs.remove(&id));
+                    if let Some((session, kind)) = answered {
+                        return Ok(dialog_answered(&session, kind, message.get("error").is_none()));
+                    }
+                    return Ok(self.dismiss_dialog(&message, deadline).unwrap_or(message));
                 }
                 Verdict::Drop => {}
                 Verdict::RefusePopup(target) => {
@@ -290,19 +306,26 @@ impl DevToolsPipe {
     }
 
     /// A page's dialog holds its tab until it is answered. In a browser the server owns it is
-    /// dismissed at once, never accepted; in the person's browser it is theirs to answer.
-    fn dismiss_dialog(&mut self, message: &Value, deadline: Instant) {
+    /// dismissed at once, never accepted; in the person's browser it is theirs to answer. What
+    /// came of it is passed on when the browser answers; a command that cannot be written is
+    /// reported in place of the opening.
+    fn dismiss_dialog(&mut self, message: &Value, deadline: Instant) -> Option<Value> {
         if self.scope.is_attached() || message["method"] != "Page.javascriptDialogOpening" {
-            return;
+            return None;
         }
-        if let Some(session) = message["sessionId"].as_str() {
-            // A browser that cannot be written to fails the read that follows.
-            let _ = self.write_command(
-                "Page.handleJavaScriptDialog",
-                json!({"accept": false}),
-                Some(session),
-                deadline,
-            );
+        let session = message["sessionId"].as_str()?;
+        let kind = message["params"]["type"].clone();
+        match self.write_command(
+            "Page.handleJavaScriptDialog",
+            json!({"accept": false}),
+            Some(session),
+            deadline,
+        ) {
+            Ok(id) => {
+                self.dialogs.insert(id, (session.to_owned(), kind));
+                None
+            }
+            Err(_) => Some(dialog_answered(session, kind, false)),
         }
     }
 
@@ -540,6 +563,7 @@ mod tests {
                 next_id: 1,
                 failed: false,
                 scope: TargetScope::open_for_framing_tests(),
+                dialogs: HashMap::new(),
             },
             browser_read,
             browser_write,
