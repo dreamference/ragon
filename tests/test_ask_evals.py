@@ -981,6 +981,16 @@ def test_a_citation_not_fetched_or_not_supporting_is_a_failure():
     assert any("does not support" in f for f in again["failures"])
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5462: inline marker hides a bare URL")
+def test_inline_marker_does_not_hide_unfetched_forbidden_bare_url():
+    answer = f"Launch time [1] is confirmed at {_PAGE_B}.\n\n[1] Schedule - {_PAGE_A}"
+    report = checks.citation_report(answer, _log(_PAGE_A), {"forbid": [_PAGE_B]})
+    assert report["failures"] == [
+        f"cites {_PAGE_B}, which the session did not fetch",
+        f"cites {_PAGE_B}, which it must not",
+    ]
+
+
 def test_an_answer_without_citations_fails_a_minimum_and_a_bare_url_is_one():
     checks = _cite_checks()
     assert checks.citation_report("No idea.", [], {"min": 1})["failures"] == [
