@@ -390,7 +390,7 @@ def test_a_task_that_never_starts_is_deleted_and_the_start_fails(monkeypatch, ma
 
 def test_a_task_left_unrun_by_a_dead_caller_ends_after_the_grace(monkeypatch, manager):
     """Created but never run (the caller died between the two): the job must not hold the node."""
-    _, answers = manager
+    calls, answers = manager
     _on(monkeypatch, "win32")
     _task_defined()
     answers["powershell"] = (0, "3 267011")
@@ -400,6 +400,10 @@ def test_a_task_left_unrun_by_a_dead_caller_ends_after_the_grace(monkeypatch, ma
     long_ago = time.time() - 600
     os.utime(definition, (long_ago, long_ago))
     assert _state("failed", "win32") == "failed"
+    assert "/Delete" not in _verbs(calls)
+    assert NativeJobUnits.release(JOB, definition.parent.parent, wait=0)
+    assert _verbs(calls)[-1] == "/Delete"
+    assert not definition.exists()
 
 
 def test_a_definition_the_manager_refuses_is_not_run(monkeypatch, manager):
