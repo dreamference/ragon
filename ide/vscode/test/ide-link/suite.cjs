@@ -125,9 +125,7 @@ async function checkStartupActivation(extension) {
 async function checkInstalledContext(extension, workspace, filename, selected) {
   assert.equal(path.dirname(fs.realpathSync(extension.extensionPath)), fs.realpathSync(process.env.RAGON_IE8_INSTALLED_DIR),
     "VS Code loaded the extension installed from the VSIX");
-  // Expected failure (#6069) until the installed VSIX declares startup activation.
-  await assert.rejects(() => checkStartupActivation(extension), /activated before opening its panel/);
-  await extension.activate();
+  await checkStartupActivation(extension);
   // The manifest shows these to the user; the entry point must answer each one. The commands of the
   // switched-off native diffs exist only with their switch.
   const { commands, menus } = extension.packageJSON.contributes;
