@@ -360,6 +360,65 @@ async fn device_refusal_keeps_its_status_and_styles_only_the_browser_document() 
     }
 }
 
+// The signed-in WebKit document enforces both its response header and its meta policy.
+#[tokio::test]
+async fn safari_socket_policy_names_only_the_requested_authority() {
+    let dir = scratch("safari-socket");
+    let mut cfg = config(&dir.dir, 3100, vec!["node.local".into()]);
+    cfg.public_names = vec!["front.example".into()];
+    let server = Server::new(cfg).unwrap();
+    let cookie = sign_in(&server).await;
+    for (host, tls, public, scheme) in [
+        (HOST, false, false, "ws"),
+        ("node.local:3100", false, false, "ws"),
+        ("node.local:3100", true, false, "wss"),
+        ("front.example", false, true, "wss"),
+    ] {
+        let mut req = Request::get("/").header(header::HOST, host).header(header::COOKIE, &cookie)
+            .extension(ragon_web_server::tls::Encrypted(tls)).body(Body::empty()).unwrap();
+        if public { req.extensions_mut().insert(ragon_web_server::public::FromPublic); }
+        let mut app = server::router(server.clone());
+        if public {
+            let config = ragon_web_server::public::PublicConfig::new(host, false).unwrap();
+            app = ragon_web_server::public::public_router(config, app);
+        }
+        let response = app.oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers().get_all(header::CONTENT_SECURITY_POLICY).iter().count(), 1);
+        let policy = response.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_owned();
+        let page = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let page = String::from_utf8(page.to_vec()).unwrap();
+        let connect = format!("connect-src 'self' {scheme}://{host}");
+        assert_eq!(policy.split(';').map(str::trim).find(|d| d.starts_with("connect-src")), Some(connect.as_str()));
+        for tag in page.split('<').filter(|tag| tag.starts_with("meta ") && tag.to_ascii_lowercase().contains("content-security-policy")) {
+            assert!(tag.contains(&format!("{connect};")), "{tag}");
+        }
+    }
+    for (host, origin) in [("unserved.example", None), (HOST, Some("https://unserved.example"))] {
+        let mut req = Request::get("/").header(header::HOST, host).header(header::COOKIE, &cookie);
+        if let Some(origin) = origin { req = req.header(header::ORIGIN, origin); }
+        let (_, headers, _) = call(&server, req.body(Body::empty()).unwrap()).await;
+        let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert_eq!(policy.split(';').map(str::trim).find(|d| d.starts_with("connect-src")), Some("connect-src 'self'"));
+    }
+}
+
+#[tokio::test]
+async fn safari_pdf_worker_is_allowed_without_opening_frames() {
+    let dir = scratch("safari-child");
+    let server = Server::new(config(&dir.dir, 3100, Vec::new())).unwrap();
+    let req = request("GET", "/").header(header::COOKIE, sign_in(&server).await).body(Body::empty()).unwrap();
+    let (status, headers, page) = call(&server, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    for directive in ["child-src 'self'", "frame-src 'none'"] {
+        assert!(policy.split(';').any(|d| d.trim() == directive), "missing {directive} in {policy}");
+        for meta in page.split('<').filter(|t| t.starts_with("meta ") && t.to_ascii_lowercase().contains("content-security-policy")) {
+            assert!(meta.contains(&format!("{directive};")), "{meta}");
+        }
+    }
+}
+
 /// A build with the UI embedded (`RAGON_WEB_UI_DIST`, as every `ragon` build sets it) serves the
 /// UI's page with the bridge first, and every asset the page names. Without it there is nothing
 /// to check but the placeholder.

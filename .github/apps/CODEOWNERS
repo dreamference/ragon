@@ -718,6 +718,10 @@
 /desktop/electron/e2e/pet-picture-edit.e2e.ts     @dreamference/desktop
 /desktop/electron/src/mcp-signin.ts             @dreamference/desktop
 /desktop/electron/src/renderer-styles.test.ts    @dreamference/desktop
+/desktop/ui/src/safari-apis.test.ts              @dreamference/desktop
+/desktop/ui/src/safari-apis.ts                   @dreamference/desktop
+/desktop/ui/src/safari-compat.test.ts            @dreamference/desktop
+/desktop/ui/safari-compat.ts                     @dreamference/desktop
 /desktop/ui/workspace-styles.ts                  @dreamference/desktop
 /desktop/                                       @dreamference/desktop
 /desktop/ui/src/styles/                         @dreamference/desktop
@@ -1909,6 +1913,8 @@
 /runs/3347.sh @dreamference/quality
 
 /runs/ @dreamference/release
+/runs/5714.sh                                   @dreamference/desktop
+/runs/5729.sh                                   @dreamference/web
 /runs/5280.sh                                    @dreamference/nodes
 /runs/898.sh                                      @dreamference/docs
 /runs/4761.sh @dreamference/release
