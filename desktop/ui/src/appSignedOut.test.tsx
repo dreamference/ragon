@@ -530,6 +530,36 @@ describe("the window while nobody is signed in (#4314)", () => {
       expect(out.filter((what) => what === "work/attach" || what === "turn/start")).toEqual(["work/attach", "turn/start"]);
     });
 
+    it("#6120 keeps a new Ask draft and its attachments after refusal and sends after removal", async () => {
+      account = ANN;
+      await open();
+      await news("link", { page: "ask", prompt: "Review these notes" });
+      await settle();
+      const large = new File([], "oversized.csv", { type: "text/csv" });
+      Object.defineProperty(large, "size", { value: 200 * 1024 * 1024 });
+      const read = vi.spyOn(large, "arrayBuffer").mockRejectedValue(new Error("oversized attachment was read"));
+      await pick([large, new File(["notes"], "notes.txt", { type: "text/plain" })]);
+      const send = () => document.querySelector<HTMLButtonElement>('.composer button[aria-label="Send"]')!;
+      const removal = (name: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="Remove ${name}"]`)!;
+      answers["ask/upload"] = () => ({ path: "/scratch/ask/notes.txt", bytes: 5 });
+
+      await click(send());
+      expect(page()).toContain("The limit is 100 MB.");
+      expect(read).not.toHaveBeenCalled();
+      expect(sent.filter((message) => message.type === "ask/upload")).toEqual([]);
+      expect(left()).toEqual([]);
+      expect(composer().value).toBe("Review these notes");
+      expect(removal("notes.txt")).not.toBeNull();
+      expect(removal("oversized.csv")).not.toBeNull();
+
+      await click(removal("oversized.csv"));
+      expect(send().disabled).toBe(false);
+      await click(send());
+      await vi.waitFor(() => expect(left()).toEqual(["thread/start", "turn/start"]));
+      expect(sent.filter((message) => message.type === "ask/upload").map((message) => message.name)).toEqual(["notes.txt"]);
+      expect(JSON.stringify(requests("turn/start")[0])).toContain("Review these notes");
+    });
+
     it("sends no file of a question whose account changed while its chat was made", async () => {
       account = ANN;
       await open();
@@ -778,5 +808,35 @@ describe("a new project saved while another account signs in (#4288)", () => {
     const finish = await create();
     await finish("/projects/delta");
     expect(requests("project/create").map((message) => message.message!.params!.metadata)).toEqual([{ "ragon.instructions": "Ann's private plan" }]);
+  });
+});
+
+describe("#6120 Work attachment refusal", () => {
+  it.each([
+    { scenario: "a new chat with a folder", folder: true, mixed: false },
+    { scenario: "a new chat without a folder", folder: false, mixed: false },
+    { scenario: "a new chat with only one oversized image in the batch", folder: true, mixed: true },
+  ])("keeps the draft and attachments in $scenario", async ({ folder, mixed }) => {
+    if (!folder) target = {};
+    account = ANN;
+    await open();
+    await write(composer(), "Review these notes");
+
+    const large = new File([], "oversized.png", { type: "image/png" });
+    Object.defineProperty(large, "size", { value: 20 * 1024 * 1024 + 1 });
+    const files = mixed ? [new File(["pixels"], "small.png", { type: "image/png" }), large] : [large];
+    const reads = files.map((file) => vi.spyOn(file, "arrayBuffer"));
+    await pick(files);
+    await click(document.querySelector<HTMLButtonElement>('.composer button[aria-label="Send"]')!);
+    await settle();
+
+    expect(composer().value).toBe("Review these notes");
+    expect(page()).toContain("The limit is 20 MB.");
+    for (const file of files) {
+      expect(document.querySelector(`.composer button[aria-label="Remove ${file.name}"]`)).not.toBeNull();
+    }
+    for (const read of reads) expect(read).not.toHaveBeenCalled();
+    expect(left()).toEqual([]);
+    expect(sent.filter((message) => message.type === "work/attach" || message.type === "ask/upload")).toEqual([]);
   });
 });

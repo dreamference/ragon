@@ -3,7 +3,7 @@
 // changes and `.worktreeinclude`, snapshot before removal and Restore, Create branch here, hand-off
 // both ways, environments read from .codex/ and .ragon/ and written to .ragon/ only, and a
 // task's output. Each repository lives in a temporary folder with no global git configuration.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -743,6 +743,63 @@ describe("managed worktrees", () => {
       expect((await transfer()).snapshot).toBeTruthy();
       expect(fs.readFileSync(path.join(to, tracked), "utf8")).toBe("transfer me");
       expect(run(from, "status", "--porcelain")).toBe("");
+    });
+  });
+
+  describe.each(["toLocal", "toWorktree"] as const)("Hand off with unfinished Git work (#6265) %s", (direction) => {
+    it.each([
+      { operation: "merge", args: ["merge"], marker: "MERGE_HEAD" },
+      { operation: "rebase", args: ["rebase", "--merge"], marker: "rebase-merge" },
+      { operation: "cherry-pick", args: ["cherry-pick"], marker: "CHERRY_PICK_HEAD" },
+    ])("refuses a stopped $operation and preserves both checkouts", async ({ operation, args, marker }) => {
+      const { source, root } = repo();
+      const tracked = path.join("src", "main.py");
+      run(source, "switch", "-qc", "conflict");
+      fs.writeFileSync(path.join(source, tracked), "other commit\n");
+      run(source, "commit", "-qam", "other side");
+      run(source, "switch", "-q", "main");
+      const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      const [from, to] = direction === "toLocal" ? [created.root, source] : [source, created.root];
+      fs.writeFileSync(path.join(from, tracked), "current commit\n");
+      run(from, "commit", "-qam", "current side");
+      const stopped = spawnSync("git", [...args, "conflict"], { cwd: from, encoding: "utf8", env: gitEnv() });
+      expect(stopped.status, stopped.stderr).toBe(1);
+      expect(run(from, "ls-files", "--unmerged")).toContain("src/main.py");
+      const gitDir = run(from, "rev-parse", "--absolute-git-dir");
+      expect(fs.existsSync(path.join(gitDir, marker))).toBe(true);
+      // Resolve the conflict without finishing the operation. The staged content matches the file,
+      // so the staged-version guard still allows a transfer unless the operation itself is checked.
+      fs.writeFileSync(path.join(from, tracked), "resolved content\n");
+      run(from, "add", "--", tracked);
+      fs.writeFileSync(path.join(from, "untracked.txt"), "untracked content\n");
+
+      function files(folder: string, omitGit = false): Record<string, unknown> {
+        return Object.fromEntries(fs.readdirSync(folder, { withFileTypes: true })
+          .filter((entry) => !omitGit || entry.name !== ".git")
+          .map((entry) => {
+            const file = path.join(folder, entry.name);
+            return [entry.name, entry.isDirectory() ? files(file) : fs.readFileSync(file)];
+          }));
+      }
+      function state(checkout: string) {
+        const gitDir = run(checkout, "rev-parse", "--absolute-git-dir");
+        const names = /^(HEAD|index|ORIG_HEAD|AUTO_MERGE|MERGE_.+|REBASE_HEAD|CHERRY_PICK_HEAD|rebase-.+|sequencer)$/;
+        return {
+          refs: run(checkout, "show-ref"),
+          commit: run(checkout, "rev-parse", "HEAD"),
+          metadata: Object.fromEntries(fs.readdirSync(gitDir, { withFileTypes: true })
+            .filter((entry) => names.test(entry.name))
+            .map((entry) => {
+              const file = path.join(gitDir, entry.name);
+              return [entry.name, entry.isDirectory() ? files(file) : fs.readFileSync(file)];
+            })),
+          files: files(checkout, true),
+        };
+      }
+      const before = [state(from), state(to)];
+      await expect(worktree.handOff(direction, created.root, source, root, "thread"))
+        .rejects.toThrow(`Finish or abort the ${operation} in this project before handing off.`);
+      expect([state(from), state(to)]).toEqual(before);
     });
   });
 

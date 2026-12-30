@@ -6,7 +6,7 @@
 import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import type { LinkTarget } from "./bridge";
@@ -1065,7 +1065,7 @@ type MainMessage = { type: string; [field: string]: unknown };
  * its own. `requests` holds every request the server got, `asked` every other message. With `thread`
  * null, no chat is open.
  */
-async function openWorkChat(answers: Record<string, unknown> = {}, main?: (message: MainMessage) => unknown, thread: string | null = CHAT.id) {
+async function openWorkChat(answers: Record<string, unknown> = {}, main?: (message: MainMessage) => unknown, thread: string | null = CHAT.id, Window = App) {
   const requests = fakeBridge();
   window.location.hash = "#work";
   const forward = window.electronBridge!.sendMessageFromView;
@@ -1089,7 +1089,7 @@ async function openWorkChat(answers: Record<string, unknown> = {}, main?: (messa
     }
     return forward(sent);
   };
-  await act(async () => root.render(<App />));
+  await act(async () => root.render(<Window />));
   await vi.waitFor(() => {
     expect(host.querySelector(".composer textarea")).not.toBeNull();
     if (thread) expect(host.querySelector(".worktree-header")).not.toBeNull();
@@ -1141,6 +1141,157 @@ const slashMainProcess = (message: MainMessage): unknown => {
   if (message.type === "prefs/write") return message.values;
   return undefined;
 };
+
+describe("Hand off checkout guard (#6264)", () => {
+  let DesktopApp: typeof App;
+  beforeAll(async () => {
+    // App reads its host at import time. Start an Electron window for its checkout banner.
+    window.ragonWindowType = "electron";
+    try {
+      vi.resetModules();
+      ({ App: DesktopApp } = await import("./App"));
+    } finally {
+      delete window.ragonWindowType;
+    }
+  });
+  afterEach(() => { window.location.hash = ""; });
+
+  const message = "Stop the other chat in this checkout before handing off.";
+  const other = { ...CHAT, id: "thread-other", name: "Other chat" };
+  const link = { checkout: WORKTREE.root, cwd: WORKTREE.cwd, source: SLASH_FOLDER, sourceCwd: SLASH_FOLDER, location: "worktree", snapshot: null };
+  const transfers = (asked: MainMessage[]) => asked.filter(({ type }) => type === "worktree/create" || type === "worktree/handoff");
+  const button = (where: string, label: string) => Array.from(host.querySelectorAll<HTMLButtonElement>(where))
+    .find((entry) => entry.textContent === label)!;
+  const start = (id: string) => act(async () => {
+    window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload: {
+      method: "turn/started", params: { threadId: id, turn: { id: "turn-other", items: [], status: "inProgress", error: null } },
+    } } }));
+  });
+
+  async function arrange(
+    location: "local" | "worktree",
+    second = other,
+    main = slashMainProcess,
+    chat = CHAT,
+    selectedLink: typeof link | null = location === "worktree" ? link : null,
+    otherLink: typeof link | null = null,
+  ) {
+    const { asked } = await openWorkChat(
+      { "thread/list": { data: [chat, second], nextCursor: null }, "thread/resume": { thread: chat } },
+      (request) => {
+        if (request.type === "prefs/read") {
+          return { welcomed: true, worktreeThreads: {
+            ...(selectedLink ? { [chat.id]: selectedLink } : {}),
+            ...(otherLink ? { [second.id]: otherLink } : {}),
+          } };
+        }
+        if (request.type === "env/list") return { found: [], problems: [] };
+        if (request.type.startsWith("cloud/")) return { enabled: false, environments: [], tasks: [] };
+        return main(request);
+      },
+      chat.id,
+      DesktopApp,
+    );
+    await vi.waitFor(() => expect(host.querySelector(".chip.location")?.textContent?.trim()).toBe(`${location} · main`));
+    return asked;
+  }
+
+  const folderA = `${SLASH_FOLDER}/a`;
+  const folderB = `${SLASH_FOLDER}/b`;
+  const separateWorktree = "/scratch/worktrees/other";
+  const nestedWorktree = `${SLASH_FOLDER}/worktrees/other`;
+  const checkoutRoots = (request: MainMessage) => {
+    if (request.type === "git/enclosing") {
+      const cwd = String(request.cwd);
+      const root = [nestedWorktree, separateWorktree, WORKTREE.root, SLASH_FOLDER]
+        .find((entry) => cwd === entry || cwd.startsWith(`${entry}/`)) ?? cwd;
+      return { root, inside: cwd.slice(root.length + 1) };
+    }
+    return slashMainProcess(request);
+  };
+
+  it.each([
+    { kind: "sibling source subfolders", location: "local", cwd: folderA, otherCwd: folderB, selectedLink: null },
+    { kind: "source subfolder and root", location: "local", cwd: folderA, otherCwd: SLASH_FOLDER, selectedLink: null },
+    { kind: "source root and subfolder", location: "local", cwd: SLASH_FOLDER, otherCwd: folderB, selectedLink: null },
+    { kind: "clean local destination root", location: "worktree", cwd: folderA, otherCwd: SLASH_FOLDER, selectedLink: { ...link, sourceCwd: folderA } },
+    { kind: "clean local destination subfolder", location: "worktree", cwd: folderA, otherCwd: folderB, selectedLink: { ...link, sourceCwd: folderA } },
+    { kind: "existing worktree destination", location: "local", cwd: folderA, otherCwd: `${WORKTREE.root}/b`, selectedLink: { ...link, sourceCwd: folderA, location: "local" } },
+  ] as const)("refuses hand off with $kind", async ({ location, cwd, otherCwd, selectedLink }) => {
+    const asked = await arrange(location, { ...other, cwd: otherCwd }, checkoutRoots, { ...CHAT, cwd }, selectedLink);
+    await start(other.id);
+    await runSlash(location === "local" ? "worktree" : "local");
+    expect(transfers(asked)).toEqual([]);
+    expect(host.querySelector(".toasts")?.textContent).toContain(message);
+  });
+
+  it.each([
+    { kind: "a different worktree of the same repository", cwd: separateWorktree, linked: true },
+    { kind: "a different worktree inside the repository folder", cwd: nestedWorktree, linked: false },
+    { kind: "a repository with a shared path prefix", cwd: `${SLASH_FOLDER}-2`, linked: false },
+  ])("allows the transfer with $kind", async ({ cwd, linked }) => {
+    const otherLink = linked ? { ...link, checkout: cwd, cwd: `${cwd}/b` } : null;
+    const asked = await arrange("local", { ...other, cwd: linked ? SLASH_FOLDER : `${cwd}/b` }, checkoutRoots, CHAT, null, otherLink);
+    await start(other.id);
+    await runSlash("worktree");
+    expect(transfers(asked).map(({ type }) => type)).toEqual(["worktree/create", "worktree/handoff"]);
+    expect(host.querySelector(".chip.location")?.textContent?.trim()).toBe("worktree · main");
+  });
+
+  it("disables the banner button and leaves Open it available", async () => {
+    const asked = await arrange("local");
+    await start(other.id);
+    const handoff = button(".checkout-clash button", "Hand off to a worktree");
+    expect(host.querySelector(".checkout-clash")?.textContent).toContain(other.name);
+    await act(async () => { handoff.click(); });
+    expect(transfers(asked)).toEqual([]);
+    expect(handoff.disabled).toBe(true);
+    expect(handoff.title).toBe(message);
+    expect(button(".checkout-clash button", "Open it").disabled).toBe(false);
+  });
+
+  it.each([
+    ["local", "header"], ["worktree", "header"], ["local", "slash"], ["worktree", "slash"],
+  ] as const)("refuses from %s via %s while another chat is working there", async (location, entry) => {
+    const asked = await arrange(location, { ...other, cwd: location === "local" ? SLASH_FOLDER : WORKTREE.cwd });
+    await start(other.id);
+    if (entry === "header") {
+      await act(async () => { button(".worktree-header button", "Hand off").click(); });
+      await act(async () => {
+        button('.worktree-header [role="menuitem"]', location === "local" ? "To a new worktree" : "To the local checkout").click();
+      });
+    } else {
+      await runSlash(location === "local" ? "worktree" : "local");
+    }
+    expect(transfers(asked)).toEqual([]);
+    expect(host.querySelector(".toasts")?.textContent).toContain(message);
+  });
+
+  it("checks again when another chat starts while the worktree is being created", async () => {
+    let finish!: (created: typeof WORKTREE) => void;
+    const creating = new Promise<typeof WORKTREE>((resolve) => { finish = resolve; });
+    const asked = await arrange("local", other, (request) =>
+      request.type === "worktree/create" ? creating : slashMainProcess(request));
+    await runSlash("worktree");
+    expect(transfers(asked).map(({ type }) => type)).toEqual(["worktree/create"]);
+    await start(other.id);
+    await act(async () => { finish(WORKTREE); });
+    expect(transfers(asked).map(({ type }) => type)).toEqual(["worktree/create"]);
+    expect(host.querySelector(".toasts")?.textContent).toContain(message);
+  });
+
+  it.each([
+    { kind: "its subagent", second: { ...SUBAGENT, name: "Scout" }, working: true },
+    { kind: "an idle chat", second: other, working: false },
+    { kind: "a chat in another folder", second: { ...other, cwd: "/scratch/other-project" }, working: true },
+  ])("allows the transfer with $kind", async ({ second, working }) => {
+    const asked = await arrange("local", second);
+    if (working) await start(second.id);
+    await runSlash("worktree");
+    expect(transfers(asked).map(({ type }) => type)).toEqual(["worktree/create", "worktree/handoff"]);
+    expect(host.querySelector(".chip.location")?.textContent?.trim()).toBe("worktree · main");
+  });
+});
 
 describe("slash commands typed into the composer", () => {
   // Each test opens Work (`#work`): the hash is put back, as the bridge is above.

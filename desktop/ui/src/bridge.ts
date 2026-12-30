@@ -3,6 +3,7 @@
 // for what the main process sends — the Codex app's shape, so this page could also run in a
 // browser against another transport. Nothing else in the UI touches Electron.
 
+import { checkAttachmentSize } from "../../shared/attachment-limits";
 import type { RemoteSessionEvent } from "../../shared/remote-sessions";
 import type { SshConnection } from "../../shared/ssh-connection";
 import type { PrimaryAnswer, PrimaryChoice, PrimaryLook } from "./primary";
@@ -977,6 +978,7 @@ export interface Uploaded {
  */
 export async function workAttach(file: Blob & { name?: string }, kind: "image" | "file", name: string): Promise<string> {
   if (host() === "web") throw new Error("Pasted images reach Work in the desktop app; in a browser, drop the image's file or ask in Ask.");
+  checkAttachmentSize(file.size, kind);
   return (await send<{ path: string }>({ type: "work/attach", name, kind, data: await base64(file) })).path;
 }
 
@@ -1125,6 +1127,7 @@ export const recall = {
 export async function upload(thread: string, file: Blob & { name?: string }, kind: "image" | "file", name?: string): Promise<Uploaded> {
   const fileName = name ?? file.name ?? "attachment";
   if (host() === "electron") {
+    checkAttachmentSize(file.size, kind);
     return send<Uploaded>({ type: "ask/upload", thread, name: fileName, kind, data: await base64(file) });
   }
   if (host() === "ide") throw new Error("Uploads are not in the editor.");
