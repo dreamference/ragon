@@ -146,6 +146,13 @@ describe("the app's host", () => {
     slow.mockRestore();
   });
 
+  it.fails("#6134 tells the user to reattach a changed or unreadable local file", async () => {
+    stubWindow(undefined);
+    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await expect(upload("thread-1", new Blob(["data"]), "file", "a.bin"))
+      .rejects.toThrow("If the local file changed or could not be read, attach it again and retry.");
+  });
+
   it("encodes large files whole", async () => {
     const bytes = new Uint8Array(100_000).map((_, index) => index % 251);
     const expected = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
