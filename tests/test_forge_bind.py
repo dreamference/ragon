@@ -44,6 +44,7 @@ def test_the_interfaces_are_ip_s_list(monkeypatch):
 
 
 def test_an_unreadable_avahi_conf_allows_and_denies_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(forge_bind.subprocess, "run", answering(""))
     monkeypatch.setattr(forge_bind, "AVAHI_CONF", tmp_path / "missing.conf")
     assert ForgeBind.avahi_rules() == ([], [])
 
@@ -72,7 +73,6 @@ def test_only_each_ipv4_address_is_kept_once(monkeypatch):
     assert ForgeBind.lan_addresses(interfaces, avahi_text="") == ["lan-a", "lan-b"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4677: forge ignores the active Avahi configuration")
 def test_forge_leaves_out_interfaces_denied_by_the_running_avahi(monkeypatch, tmp_path):
     default = tmp_path / "avahi-daemon.conf"
     active = tmp_path / "avahi-daemon-active.conf"
