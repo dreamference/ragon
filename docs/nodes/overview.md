@@ -13,7 +13,7 @@ See [Connect from another computer](connect.md) for what `node enable` opens up.
 
 ## What can be a node
 
-A node needs 64 GB of memory or more. Smaller machines, including 32 GiB ones, are clients, with two Mac exceptions: a 48 GB Mac with an Apple M3 or later chip is an entry node with a warning, and an Apple M5 Mac with 32 GB to below 48 GB can be set up by hand ([Apple silicon Mac](mac.md)).
+A node needs 64 GB of memory or more. Smaller machines, including 32 GiB ones, are clients, with two Mac exceptions: a 48 GB Mac with an Apple M2 or later chip is an entry node with a warning (M2, M3 and M4 are untested), and an Apple M5 Mac with 32 GB to below 48 GB can be set up by hand ([Apple silicon Mac](mac.md)).
 
 | Node platform | Memory tiers | Engine & capabilities | Status |
 | --- | --- | --- | --- |
