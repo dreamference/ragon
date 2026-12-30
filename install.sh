@@ -860,7 +860,8 @@ mac_root() { $SUDO "$@" >> "$LOG" 2>&1 < /dev/null; }
 
 mac_install_daemon() {
     # The launcher sets up its Ragon home before it dispatches the server command.
-    local root_home=(env -u CODEX_HOME HOME=~root)
+    local root_account_home=~root
+    local root_home=(env -u CODEX_HOME "HOME=$root_account_home")
     [ -z "$SUDO" ] || root_home=(-H env -u CODEX_HOME)
     mac_root "${root_home[@]}" $(mac_mode_env) "$MAC_PREFIX/bin/ragon" server install
 }
