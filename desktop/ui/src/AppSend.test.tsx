@@ -165,15 +165,13 @@ describe("App", () => {
     return { question, requests, opened, say, followUp };
   }
 
-  // bug #5671
-  it.fails("receives a follow-up when another browser already loaded the idle Ask question", async () => {
+  it("receives a follow-up when another browser already loaded the idle Ask question", async () => {
     const observer = await openAskObserver("idle");
     await observer.followUp();
     expect(observer.opened()).toHaveLength(1);
   });
 
-  // bug #5671
-  it.fails("joins an Ask question read from history when another browser starts a turn", async () => {
+  it("joins an Ask question read from history when another browser starts a turn", async () => {
     const observer = await openAskObserver("notLoaded");
     expect(observer.requests.some((request) => request.method === "thread/read" && request.params.threadId === observer.question.id)).toBe(true);
     expect(observer.opened()).toHaveLength(0);
