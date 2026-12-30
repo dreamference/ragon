@@ -1080,6 +1080,49 @@ mod tests {
         assert_eq!(plain(PathBuf::from("/home/a/repo")), PathBuf::from("/home/a/repo"));
     }
 
+    #[test]
+    #[ignore = "bug #6442"]
+    fn write_mode_preserves_inline_desktop_settings() {
+        let fx = Fixture::new("inline-desktop");
+        let home = fx.root.join("home");
+        let config = home.join("config.toml");
+        let inline = "# user's note\ndesktop = { ragon-worktree-mode = \"local\", ragon-language = \"de\", unrelated = 23 } # inline table\n";
+        std::fs::write(&config, inline).unwrap();
+        write_mode(&home, Mode::Worktree).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), inline.replace("\"local\"", "\"worktree\""));
+
+        let table = "[desktop]\nragon-worktree-mode = \"local\" # why\nunrelated = 23\n";
+        std::fs::write(&config, table).unwrap();
+        write_mode(&home, Mode::Worktree).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), table.replace("\"local\"", "\"worktree\""));
+
+        // A `desktop` that is no table is the user's to sort out, not ours to replace.
+        std::fs::write(&config, "desktop = 1\n").unwrap();
+        assert!(write_mode(&home, Mode::Worktree).is_err());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "desktop = 1\n");
+    }
+
+    #[test]
+    #[ignore = "bug #6442"]
+    fn an_empty_worktree_variable_is_not_a_setting() {
+        const FIXTURE: &str = "RAGON_TEST_WORKTREE_EMPTY_HOME";
+        if let Some(home) = std::env::var_os(FIXTURE) {
+            assert_eq!(mode_now(Path::new(&home)).0, Mode::Worktree);
+            return;
+        }
+        // In a process of its own: the variable is the whole process's.
+        let fx = Fixture::new("empty-variable");
+        let home = fx.root.join("home");
+        write_mode(&home, Mode::Worktree).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "worktree::tests::an_empty_worktree_variable_is_not_a_setting", "--include-ignored"])
+            .env(FIXTURE, &home)
+            .env(ENV_VAR, "")
+            .status()
+            .unwrap();
+        assert!(status.success(), "an empty variable overrode the setting");
+    }
+
     /// How many sessions the clean-up at a start keeps, for whatever reason.
     fn prune(codex_home: &Path, dir: &Path) -> usize {
         let (changed, held) = clean_up(codex_home, dir);
