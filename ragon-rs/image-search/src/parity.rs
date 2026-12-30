@@ -4,6 +4,7 @@
 //! transformers, ranked by cosine as the funnel ranks) into a folder with `manifest.json`; this module
 //! ranks the same thumbnails with [`crate::onnx::OnnxEmbedder`] and measures the overlap.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde_json::Value;
@@ -16,7 +17,7 @@ pub const BAR: f64 = 0.90;
 /// One query's overlap: shared indices of the two top lists over the reference list's length.
 pub fn overlap(reference: &[usize], native: &[usize]) -> f64 {
     if reference.is_empty() {
-        return 1.0;
+        return 0.0;
     }
     let shared = reference.iter().filter(|i| native.contains(i)).count();
     shared as f64 / reference.len() as f64
@@ -37,17 +38,29 @@ pub fn measure(dir: &Path, embedder: &dyn Embedder) -> Result<(Vec<(String, f64)
     let mut rows = Vec::new();
     for entry in manifest["queries"].as_array().ok_or("manifest without queries")? {
         let query = entry["query"].as_str().unwrap_or_default().to_string();
-        let Some(reference) = entry["reference_top10"].as_array() else { continue };
-        let reference: Vec<usize> = reference.iter().filter_map(Value::as_u64).map(|i| i as usize).collect();
-        let thumbs: Vec<Vec<u8>> = entry["thumbnails"]
+        let invalid_reference = || format!("invalid reference_top10 for query {query:?}");
+        let reference: Vec<usize> = entry["reference_top10"]
             .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(|name| std::fs::read(dir.join(name)).unwrap_or_default())
-            .collect();
+            .ok_or_else(invalid_reference)?
+            .iter()
+            .map(|value| value.as_u64().and_then(|index| usize::try_from(index).ok()).ok_or_else(invalid_reference))
+            .collect::<Result<_, _>>()?;
+        let thumbnails = entry["thumbnails"].as_array().ok_or_else(|| format!("missing thumbnails for query {query:?}"))?;
+        let mut unique = HashSet::new();
+        if reference.is_empty() || reference.len() > TOP
+            || reference.iter().any(|&index| index >= thumbnails.len() || !unique.insert(index))
+        {
+            return Err(invalid_reference());
+        }
+        let thumbs: Vec<Vec<u8>> = thumbnails
+            .iter()
+            .map(|value| {
+                let name = value.as_str().ok_or_else(|| format!("invalid thumbnail name for query {query:?}"))?;
+                std::fs::read(dir.join(name)).map_err(|error| format!("cannot read thumbnail {name:?}: {error}"))
+            })
+            .collect::<Result<_, _>>()?;
         let scores = embedder.score(&query, &thumbs)?;
-        rows.push((query, overlap(&reference, &top(&scores, reference.len().min(TOP)))));
+        rows.push((query, overlap(&reference, &top(&scores, reference.len()))));
     }
     if rows.is_empty() {
         return Err("no ranked queries in the manifest".into());
@@ -88,7 +101,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5969"]
     fn an_empty_reference_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("thumb.jpg"), b"fixture").unwrap();
