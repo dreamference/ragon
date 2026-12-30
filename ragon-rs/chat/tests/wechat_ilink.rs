@@ -1814,3 +1814,21 @@ async fn bug_3730_a_yes_written_under_a_question_that_is_gone_needs_the_code_of_
         assert_eq!((id, result["decision"].as_str()), (json!(72), Some("accept")));
     }
 }
+
+/// The bare code `ragon pair` prints pairs a revoked binder again, as it does one never paired.
+#[tokio::test]
+#[ignore = "bug #6045"]
+async fn a_revoked_binder_pairs_again_with_the_bare_code() {
+    use std::sync::atomic::Ordering;
+    let (stand, dir, mut poller) = unpaired_poller("bare-again").await;
+    let (gate, _status, hits) = redeem_primary().await;
+    ragon_chat::bindings::write_primary(&dir, &gate, "node", None).unwrap();
+    let mut bindings = Bindings::default();
+    bindings.bind("wechat", USER, Binding { username: "ada".into(), key: "sk-ragon-old".into(), chat: format!("wechat:{USER}") });
+    bindings.save(&dir).unwrap();
+    stand.queue_updates(batch("c1", vec![msg(1, USER, "ABC234", "ctx-1")]));
+    poller.step().await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "the code reaches the primary");
+    assert_ne!(Bindings::load(&dir).get("wechat", USER).map(|b| b.key.clone()).as_deref(), Some("sk-ragon-old"));
+    assert!(paired(&dir));
+}
