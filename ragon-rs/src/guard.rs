@@ -1242,6 +1242,20 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5962"]
+    fn an_untested_new_untracked_file_is_held() {
+        let (repo, home) = repository("untracked");
+        // Here before the session's first call: not this session's work.
+        std::fs::write(repo.join("scratch.py"), "pass\n").unwrap_or_default();
+        assert_eq!(post(&home, &repo, "finish", "Bash", json!({"command": "cat pkg/thing.py"})), None);
+        std::fs::write(repo.join("pkg/new_module.py"), "def double(x):\n    return 2 * x\n").unwrap_or_default();
+        assert_eq!(post(&home, &repo, "finish", "apply_patch", json!({"command": "*** Begin Patch"})), None);
+        let text = reason(&stop_event(&home, &repo, "finish", "Added double.", false));
+        assert!(text.contains("`pkg/new_module.py`"), "{text:?}");
+        assert!(!text.contains("scratch.py"), "{text:?}");
+    }
+
+    #[test]
     fn an_unknown_event_or_no_guard_lets_everything_through() {
         let (repo, home) = repository("unknown-event");
         let event = json!({
