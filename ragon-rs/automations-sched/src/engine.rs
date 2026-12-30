@@ -268,6 +268,7 @@ impl Control {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Wait {
     Slot,
+    Automation,
     Model,
     Gate,
 }
@@ -849,6 +850,12 @@ impl Scheduler {
             return Decision::Wait(Wait::Model);
         }
         let night = automation.sidecar.is_night();
+        if !heartbeat && !night && machine.automation_running(&automation.id) {
+            return match self.no_room(file, pending, now_ms, None) {
+                Decision::Wait(_) => Decision::Wait(Wait::Automation),
+                decision => decision,
+            };
+        }
         // AU-3: the node's session pool minus the sessions kept for people. The result may be zero
         // (the runs wait until the pool grows), and so it is while the engine does not answer.
         let (cap, shut) = if night {
@@ -944,7 +951,7 @@ impl Scheduler {
                     }
                 }
                 Decision::Wait(wait) => {
-                    if wait == Wait::Gate {
+                    if matches!(wait, Wait::Gate | Wait::Automation) {
                         pending.in_line = false;
                     }
                     if wait == Wait::Model && (pending.wait != Wait::Model || now_ms >= pending.next_check_ms) {

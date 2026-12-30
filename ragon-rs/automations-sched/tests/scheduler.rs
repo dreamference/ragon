@@ -478,7 +478,6 @@ fn run_now_goes_through_admission() {
 }
 
 #[test]
-#[ignore = "bug #5758: repeated standalone firings can share a checkout concurrently"]
 fn standalone_run_now_waits_for_same_automation() {
     let mut rig = rig(HOURLY);
     create(&rig.store, "other", AutomationKind::Cron, HOURLY, T0, None);
