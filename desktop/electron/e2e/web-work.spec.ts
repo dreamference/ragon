@@ -1,0 +1,84 @@
+import { resolve } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import { createServer, type ViteDevServer } from "vite";
+
+const ui = resolve(__dirname, "../../ui");
+let server: ViteDevServer;
+let origin: string;
+
+test.beforeAll(async () => {
+  server = await createServer({ root: ui, server: { host: "127.0.0.1", port: 0, hmr: false, watch: null }, logLevel: "error" });
+  await server.listen();
+  origin = new URL(server.resolvedUrls!.local[0]).origin;
+});
+
+test.afterAll(async () => server?.close());
+
+async function openWork(page: Page, { width, height, work = false, prefs = {} }: {
+  width: number; height: number; work?: boolean; prefs?: Record<string, unknown>;
+}) {
+  await page.setViewportSize({ width, height });
+  await page.route("**/ragon/v1/setup", (route) => route.fulfill({ json: { accounts: false, local: true } }));
+  await page.addInitScript(({ work, prefs }) => {
+    localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true, ...prefs }));
+    const folder = "/work/project";
+    const replies: Record<string, unknown> = {
+      "config/read": { config: {} },
+      "configRequirements/read": { requirements: null },
+      "thread/list": { data: [], nextCursor: null },
+      "model/list": { data: [] },
+      "permissionProfile/list": { data: [] },
+      "fs/readDirectory": { entries: [] },
+      "command/exec": { exitCode: 0 },
+    };
+    // Only the app-server transport is replaced. Without a desktop host marker this is the Web renderer.
+    Object.defineProperty(window, "electronBridge", { value: {
+      async sendMessageFromView({ type, message }: { type: string; message?: { id?: number; method?: string } }) {
+        if (type === "work/start") return { started: true, served_model: "test-model", ask_root: "/work/ask" };
+        if (type === "work/target") return { cwd: work ? folder : null, thread: null };
+        if (type === "work/airgapped") return { level: "off", source: "fixture" };
+        if (type === "editors/list") return [];
+        if (type !== "work/send" || message?.id === undefined || !message.method) return null;
+        const { id, method } = message;
+        if (method === "command/exec") document.documentElement.dataset.terminalStarted = "true";
+        const result = replies[method] ?? {};
+        queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", {
+          data: { channel: "work://message", payload: { id, result } },
+        })));
+        return undefined;
+      },
+    } });
+  }, { work, prefs });
+  await page.goto(`${origin}/${work ? "#work" : ""}`);
+  await expect(page.locator(work ? ".work.view-work" : ".work.view-ask")).toBeVisible();
+  await expect(page.locator(".composer")).toBeVisible();
+}
+
+test("closed narrow Chats drawer is skipped by Tab and Shift+Tab (#6094)", async ({ page }) => {
+  await openWork(page, { width: 360, height: 640 });
+  const chats = page.locator(".menu-toggle");
+  await expect(chats).toBeVisible();
+  const work = page.locator(".work");
+  await expect(work).not.toHaveClass(/drawer-open/);
+
+  test.fail(true, "bug #6094: a translated drawer remains in the tab order");
+  for (const key of ["Tab", "Shift+Tab"]) {
+    await chats.focus();
+    for (let step = 0; step < 24; step++) {
+      await page.keyboard.press(key);
+      await expect(page.locator(".sidebar :focus")).toHaveCount(0);
+    }
+  }
+
+  await page.keyboard.press("ControlOrMeta+Comma");
+  const settings = page.getByRole("navigation", { name: "Settings pages" });
+  await expect(settings).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+
+  await chats.click();
+  const search = page.locator(".sidebar").getByRole("button", { name: "Search", exact: true });
+  await expect(search).toBeVisible();
+  await search.focus();
+  await expect(search).toBeFocused();
+});
