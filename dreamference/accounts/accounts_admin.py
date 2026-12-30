@@ -34,6 +34,11 @@ from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.accounts.refresh_rotation import RefreshRotation
 
 CMD_LOG: Final[str] = "log"
+NO_PASSWORD_INPUT: Final[str] = (
+    "No password was entered: the input ended at the prompt. Run this command in a terminal, or"
+    " add --no-password and give the user a one-time password with `ragon-admin node user reset`."
+    " No account was created."
+)
 CREATION_REFUSED_CLI: Final[str] = (
     "Company sign-in is required: the person signs in with the company account, which makes"
     " their account (`ragon-admin node sso mode` shows the policy)."
@@ -299,8 +304,12 @@ class AccountsAdmin:
             # password, and that sign-in must set their own.
             password = secrets.token_urlsafe(32)
         else:
-            password = getpass.getpass("Password: ")
-            if password != getpass.getpass("Again: "):
+            try:
+                password = getpass.getpass("Password: ")
+                again = getpass.getpass("Again: ")
+            except EOFError as error:
+                raise AccountsError(NO_PASSWORD_INPUT) from error
+            if password != again:
                 raise AccountsError("The two passwords differ.")
         first = store.first_account_open()
         user = store.create_user(args.name, password)

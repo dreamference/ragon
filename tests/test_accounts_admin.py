@@ -131,9 +131,6 @@ def test_node_user_add_without_a_node_id_says_what_to_run(tmp_path, capsys, monk
     assert "run ragon-admin node migrate" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #5833: a password prompt without input ends in a traceback"
-)
 @pytest.mark.skipif(os.name == "nt", reason="Windows reads a password from the console only")
 @pytest.mark.parametrize("typed", ["", "a-chosen-secret\n"])
 def test_add_eof_leaves_account_store_untouched(typed):
