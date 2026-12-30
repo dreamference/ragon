@@ -151,6 +151,7 @@ export interface ChatRepoState {
   full_access_allowed?: boolean;
   full_access?: boolean;
   merge_in_progress?: boolean;
+  branch_mismatch?: string;
   cwd?: string;
 }
 

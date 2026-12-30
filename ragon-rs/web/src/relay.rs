@@ -1352,7 +1352,6 @@ pub fn handle_notification_repo_limits(
                     let now_ms = server.chat_repos.now_ms();
                     let watch = RepoWatch::new(now_ms, limits);
                     if server.chat_repos.register_turn_watch(
-                        &server.config.codex_home,
                         &record,
                         turn_id,
                         thread_id,

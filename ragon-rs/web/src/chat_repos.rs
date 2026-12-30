@@ -334,6 +334,7 @@ pub struct ForgeRepo {
     pub mirror: bool,
     pub read_only: bool,
     pub clone_url: String,
+    pub public_url: Option<String>,
 }
 
 /// One checkout entry stored in `$CODEX_HOME/chat-repos/index.json`.
@@ -652,7 +653,6 @@ pub struct ChatRepos {
     tab_threads: Mutex<HashMap<u64, std::collections::HashSet<String>>>,
     running_threads: Mutex<HashMap<String, bool>>,
     thread_places: Mutex<HashMap<String, PathBuf>>,
-    turn_warnings: Mutex<HashMap<String, Vec<String>>>,
     full_access_grants: Mutex<std::collections::HashSet<String>>,
     sandbox_resets_due: Mutex<HashMap<String, u64>>,
 }
@@ -681,7 +681,6 @@ impl ChatRepos {
             tab_threads: Mutex::new(HashMap::new()),
             running_threads: Mutex::new(HashMap::new()),
             thread_places: Mutex::new(HashMap::new()),
-            turn_warnings: Mutex::new(HashMap::new()),
             full_access_grants: Mutex::new(std::collections::HashSet::new()),
             sandbox_resets_due: Mutex::new(HashMap::new()),
         }
@@ -1184,7 +1183,6 @@ impl ChatRepos {
     /// for `turn_id`. Returns `true` when `tab` became the owner of the new watch.
     pub fn register_turn_watch(
         &self,
-        codex_home: &Path,
         record: &CheckoutRecord,
         turn_id: &str,
         thread_id: &str,
@@ -1212,7 +1210,6 @@ impl ChatRepos {
                 },
             );
         }
-        self.note_turn_started(codex_home, record);
         true
     }
 
@@ -1497,36 +1494,8 @@ impl ChatRepos {
         }
     }
 
-    /// Computes and stores the concurrency warnings (§8.1) when a turn starts on `record`.
-    pub fn note_turn_started(&self, codex_home: &Path, record: &CheckoutRecord) -> Vec<String> {
-        let warnings = self.compute_live_warnings(codex_home, record);
-        self.turn_warnings
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(record.thread.clone(), warnings.clone());
-        warnings
-    }
-
-    /// Returns the concurrency warnings for `record` (combining warnings recorded when the current
-    /// turn started with any live concurrent turns running now).
-    pub fn warnings_for(&self, codex_home: &Path, record: &CheckoutRecord) -> Vec<String> {
-        let mut warnings = self
-            .turn_warnings
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&record.thread)
-            .cloned()
-            .unwrap_or_default();
-        for w in self.compute_live_warnings(codex_home, record) {
-            if !warnings.contains(&w) {
-                warnings.push(w);
-            }
-        }
-        warnings
-    }
-
-    /// Computes live concurrency warnings (§8.1) for `record` against currently running threads.
-    pub fn compute_live_warnings(&self, codex_home: &Path, record: &CheckoutRecord) -> Vec<String> {
+    /// Computes concurrency warnings (§8.1) from the current running threads.
+    async fn warnings_for(&self, server: &Server, record: &CheckoutRecord, forge_repo: Option<&ForgeRepo>) -> Vec<String> {
         let running = self
             .running_threads
             .lock()
@@ -1538,15 +1507,16 @@ impl ChatRepos {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         let record_dir = Path::new(&record.dir);
+        let records = load_index(&server.config.codex_home);
 
-        let same_checkout = running.iter().any(|(tid, &is_running)| {
+        let mut same_checkout = running.iter().any(|(tid, &is_running)| {
             if !is_running || record.has_app_thread(tid) || tid.as_str() == record.thread.as_str() {
                 return false;
             }
             if places.get(tid).is_some_and(|cwd| same_worktree_dir(cwd, record_dir)) {
                 return true;
             }
-            load_index(codex_home).iter().any(|r| {
+            records.iter().any(|r| {
                 (r.has_app_thread(tid) || r.thread == *tid)
                     && same_worktree_dir(Path::new(&r.dir), record_dir)
             })
@@ -1554,7 +1524,7 @@ impl ChatRepos {
 
         let mut other_checkout_warnings = Vec::new();
         let this_branch = record.branch.as_deref().unwrap_or(&record.base);
-        for other in load_index(codex_home) {
+        for other in &records {
             if other.repo == record.repo
                 && other.thread != record.thread
                 && !same_worktree_dir(Path::new(&other.dir), record_dir)
@@ -1577,6 +1547,70 @@ impl ChatRepos {
             }
         }
 
+        if let Some(repo) = forge_repo {
+            let remotes = [Some(repo.clone_url.as_str()), repo.public_url.as_deref()]
+                .into_iter()
+                .flatten()
+                .filter_map(normalize_checkout_remote)
+                .collect::<Vec<_>>();
+            let places: std::collections::BTreeSet<_> = places
+                .iter()
+                .filter_map(|(id, cwd)| {
+                    (running.get(id).copied().unwrap_or(false)
+                        && !records.iter().any(|r| r.thread == *id || r.has_app_thread(id))
+                        && !same_worktree_dir(cwd, record_dir))
+                    .then_some(cwd)
+                })
+                .collect();
+            // The checks are advisory. A disconnected folder or slow Git command must not hold up state.
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                let mut roots = std::collections::BTreeSet::new();
+                for cwd in places {
+                    let Ok(root) = run_git_checked(server, Some(cwd), &["rev-parse", "--show-toplevel"], false).await else {
+                        continue;
+                    };
+                    let root = PathBuf::from(root.trim_end());
+                    if same_worktree_dir(&root, record_dir) {
+                        same_checkout = true;
+                        continue;
+                    }
+                    if !roots.insert(root.clone()) {
+                        continue;
+                    }
+                    let configured = run_git_checked(
+                        server,
+                        Some(&root),
+                        &["config", "--get-regexp", r"^remote\.(forge|origin)\.url$"],
+                        false,
+                    )
+                    .await;
+                    if !configured.is_ok_and(|configured| {
+                        configured
+                            .lines()
+                            .filter_map(|line| line.split_once(' '))
+                            .filter_map(|(_, url)| normalize_checkout_remote(url))
+                            .any(|url| remotes.contains(&url))
+                    }) {
+                        continue;
+                    }
+                    let branch = run_git_checked(
+                        server, Some(&root), &["symbolic-ref", "--short", "--quiet", "HEAD"], false,
+                    )
+                    .await
+                    .map(|branch| branch.trim_end().to_string())
+                    .unwrap_or_else(|_| "detached HEAD".to_string());
+                    let msg = format!(
+                        "{} is also being worked on in another checkout (branch {branch}, running). Phone edits stay on {this_branch}.",
+                        record.repo
+                    );
+                    if !other_checkout_warnings.contains(&msg) {
+                        other_checkout_warnings.push(msg);
+                    }
+                }
+            })
+            .await;
+        }
+
         let mut warnings = Vec::new();
         if same_checkout {
             warnings.push("Another thread is running in this checkout.".to_string());
@@ -1588,6 +1622,21 @@ impl ChatRepos {
         }
         warnings
     }
+}
+
+fn normalize_checkout_remote(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/');
+    if url.starts_with("file://") {
+        return Some(url.to_string());
+    }
+    let (authority, path) = if let Some((_, rest)) = url.split_once("://") {
+        rest.split_once('/')?
+    } else {
+        url.split_once(':')?
+    };
+    let authority = authority.rsplit('@').next()?.to_ascii_lowercase();
+    let path = path.trim_start_matches('/').trim_end_matches(".git");
+    (!authority.is_empty() && !path.is_empty()).then(|| format!("{authority}/{path}"))
 }
 
 fn same_worktree_dir(a: &Path, b: &Path) -> bool {
@@ -2214,6 +2263,7 @@ fn parse_forge_repo(base_url: &str, item: &Value, allow_file: bool) -> Option<Fo
         mirror,
         read_only,
         clone_url,
+        public_url: item.get("html_url").and_then(Value::as_str).map(str::to_string),
     })
 }
 
@@ -3580,6 +3630,26 @@ fn find_checked_out_thread(server: &Server, thread: &str) -> Result<(CheckoutRec
     Ok((record, dir))
 }
 
+/// Reports why a writable checkout is no longer on the branch recorded for it.
+async fn checkout_branch_mismatch(server: &Server, dir: &Path, tracked: Option<&str>) -> Option<String> {
+    let Some(tracked) = tracked else {
+        return Some("This checkout has no recorded branch. Reopen it before using Commit.".to_string());
+    };
+    match run_git(server, Some(dir), &["symbolic-ref", "--quiet", "HEAD"], false).await {
+        Ok(out) if out.status.success() => {
+            let head = String::from_utf8_lossy(&out.stdout);
+            let current = head.trim_end().strip_prefix("refs/heads/").unwrap_or(head.trim_end());
+            (current != tracked).then(|| {
+                format!("This checkout is on {current}. Preserve your work and switch back to {tracked} before using Commit.")
+            })
+        }
+        Ok(out) if out.status.code() == Some(1) => Some(format!(
+            "This checkout has a detached HEAD. Save your detached work on a branch and switch back to {tracked} before using Commit."
+        )),
+        _ => Some("Could not verify the checkout branch. Check Git status before using Commit.".to_string()),
+    }
+}
+
 /// `GET /api/repos/state?thread=&intent=`: branch, ahead/behind against `base.git`'s default branch
 /// tip, uncommitted file stat list, `read_only`, `private`, `budget`, `warnings`, `allow_main`,
 /// `merge_in_progress`, and (when `intent` is given) a single-use 32-hex confirmation nonce `confirm`.
@@ -3616,11 +3686,11 @@ async fn repo_state(
         return full_access_bridge_refusal();
     }
 
-    let private = get_or_fetch_listing(&server, &base_url, &token)
+    let forge_repo = get_or_fetch_listing(&server, &base_url, &token)
         .await
         .ok()
-        .and_then(|list| list.into_iter().find(|r| r.repo == record.repo).map(|r| r.private))
-        .unwrap_or(false);
+        .and_then(|list| list.into_iter().find(|r| r.repo == record.repo));
+    let private = forge_repo.as_ref().is_some_and(|repo| repo.private);
 
     let (ahead, behind) = ahead_behind(&server, &worktree_dir, &record.base).await;
     let uncommitted = match uncommitted_stats(&server, &worktree_dir).await {
@@ -3629,7 +3699,9 @@ async fn repo_state(
     };
 
     let (used, limit, resets_at) = server.chat_repos.budget_snapshot(&record, settings.tokens_per_day);
-    let warnings = server.chat_repos.warnings_for(&server.config.codex_home, &record);
+    let warnings = server.chat_repos
+        .warnings_for(&server, &record, forge_repo.as_ref())
+        .await;
     let allow_main = settings.allow_main.iter().any(|r| r == &record.repo);
     let full_access = server.chat_repos.effective_full_access(&settings, &record);
     let merge_in_progress = run_git(&server, Some(&worktree_dir), &["rev-parse", "-q", "--verify", "MERGE_HEAD"], false)
@@ -3656,6 +3728,11 @@ async fn repo_state(
         "full_access": full_access,
         "merge_in_progress": merge_in_progress,
     });
+    if !record.read_only
+        && let Some(warning) = checkout_branch_mismatch(&server, &worktree_dir, record.branch.as_deref()).await
+    {
+        payload["branch_mismatch"] = json!(warning);
+    }
     let head = worktree_head(&server, &worktree_dir).await.ok();
     if let (Some(branch), Some(head)) = (record.branch.as_deref(), head.as_deref()) {
         payload["head"] = json!(head);
@@ -4273,6 +4350,21 @@ async fn repo_commit(State(server): State<Arc<Server>>, headers: HeaderMap, body
 
     let repo_lock = server.chat_repos.repo_mutex(&record.repo);
     let _repo_guard = repo_lock.lock().await;
+
+    if let Some(error) = checkout_branch_mismatch(&server, &worktree_dir, record.branch.as_deref()).await {
+        return json_response(StatusCode::CONFLICT, json!({ "error": error }));
+    }
+
+    match run_git_checked(&server, Some(&worktree_dir), &["ls-files", "--unmerged", "-z"], false).await {
+        Ok(entries) if !entries.is_empty() => {
+            return json_response(
+                StatusCode::CONFLICT,
+                json!({ "error": "Resolve and stage the unmerged files before committing." }),
+            );
+        }
+        Ok(_) => {}
+        Err(err) => return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err })),
+    }
 
     if let Err(err) = run_git_checked(&server, Some(&worktree_dir), &["add", "-A"], false).await {
         return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err }));
@@ -7122,6 +7214,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repo_commit_refuses_detached_checkout_before_staging() {
+        let s = scratch("detached-commit");
+        let bare = make_bare_repo(&s.dir, "org/widget");
+        let (forge_url, _forge, _forge_task) = start_fake_forge_with_state(json!([
+            {
+                "full_name": "org/widget",
+                "default_branch": "main",
+                "private": true,
+                "archived": false,
+                "mirror": false,
+                "updated_at": "2015-10-20T12:00:00Z",
+                "permissions": { "push": true },
+                "clone_url": format!("file://{}", bare.display())
+            }
+        ]))
+        .await;
+
+        let (server, _probe) = test_server(&s.dir, Some(forge_url), true);
+        let cookie = owner_cookie(&server).await;
+
+        let (_, open, _) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/open",
+            json!({ "repo": "org/widget", "bridge": "signal", "chat": "c1" }),
+        )
+        .await;
+        let thread = open["thread"].as_str().unwrap().to_string();
+        let wt = PathBuf::from(open["cwd"].as_str().unwrap());
+
+        std::fs::write(
+            s.dir.join("user/.gitconfig"),
+            "[user]\nname = Test\nemail = test@example.invalid\n",
+        )
+        .unwrap();
+        let branch = format!("refs/heads/phone/{thread}");
+        let before = git_stdout(&wt, &["rev-parse", &branch]);
+        git_sync(&wt, &["checkout", "--detach"]);
+        std::fs::write(wt.join("detached.txt"), "preserve this work\n").unwrap();
+
+        let (_, state, _) = get_json(&server, &cookie, &format!("/api/repos/state?thread={thread}")).await;
+        let confirm = get_nonce(&server, &cookie, &thread, "commit").await;
+        let (status, _, body) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/commit",
+            json!({ "thread": thread, "message": "detached work", "confirm": confirm }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("detached"), "{body}");
+        assert!(state["branch_mismatch"].as_str().is_some_and(|warning| warning.contains("detached")), "{state}");
+        assert_eq!(git_stdout(&wt, &["rev-parse", "HEAD"]), before);
+        assert_eq!(git_stdout(&wt, &["rev-parse", &branch]), before);
+        assert!(git_stdout(&wt, &["diff", "--cached", "--name-only"]).is_empty());
+        assert_eq!(std::fs::read_to_string(wt.join("detached.txt")).unwrap(), "preserve this work\n");
+    }
+
+    #[tokio::test]
     async fn commit_uses_owner_identity_without_trailers_and_refuses_missing_identity_or_empty() {
         let s = scratch("commit");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -7502,6 +7653,101 @@ mod tests {
             assert_eq!(st, StatusCode::FORBIDDEN, "expected 403 on {uri}: {body}");
             assert!(body.contains("this repository is read-only on the forge"), "{body}");
         }
+    }
+
+    #[tokio::test]
+    async fn repo_commit_refuses_unmerged_index() {
+        let s = scratch("unmerged-commit");
+        let bare = make_bare_repo(&s.dir, "org/widget");
+        let (forge_url, _forge, _forge_task) = start_fake_forge_with_state(json!([
+            {
+                "full_name": "org/widget",
+                "default_branch": "main",
+                "private": true,
+                "archived": false,
+                "mirror": false,
+                "updated_at": "2015-10-20T12:00:00Z",
+                "permissions": { "push": true },
+                "clone_url": format!("file://{}", bare.display())
+            }
+        ]))
+        .await;
+
+        let (server, _probe) = test_server(&s.dir, Some(forge_url), true);
+        std::fs::write(
+            s.dir.join("user/.gitconfig"),
+            "[user]\n\tname = Test\n\temail = test@example.invalid\n",
+        )
+        .unwrap();
+        let cookie = owner_cookie(&server).await;
+
+        let (_, open, _) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/open",
+            json!({ "repo": "org/widget", "bridge": "signal", "chat": "c1" }),
+        )
+        .await;
+        let thread = open["thread"].as_str().unwrap().to_string();
+        let wt = PathBuf::from(open["cwd"].as_str().unwrap());
+
+        // Advance `main` on the forge bare repo with a conflicting edit to README.md.
+        let seed_work = s.dir.join("seed-work").join("org_widget");
+        std::fs::write(seed_work.join("README.md"), "# Demo\nmain branch change\n").unwrap();
+        git_sync(&seed_work, &["add", "README.md"]);
+        git_sync(&seed_work, &["commit", "-m", "main edit"]);
+        git_sync(&seed_work, &["push", "origin", "main"]);
+
+        // Make a conflicting commit on phone/<thread>.
+        std::fs::write(wt.join("README.md"), "# Demo\nphone branch change\n").unwrap();
+        let c_nonce = get_nonce(&server, &cookie, &thread, "commit").await;
+        let (st, _, _) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/commit",
+            json!({ "thread": thread, "message": "phone edit", "confirm": c_nonce }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        let nonce = get_nonce(&server, &cookie, &thread, "update").await;
+        let (status, _, body) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/update",
+            json!({ "thread": thread, "confirm": nonce }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let before = git_stdout(&wt, &["rev-parse", "HEAD"]);
+        let unmerged = git_stdout(&wt, &["ls-files", "-u"]);
+        assert_eq!(unmerged.lines().count(), 3, "{unmerged}");
+
+        let nonce = get_nonce(&server, &cookie, &thread, "commit").await;
+        let (status, _, body) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/commit",
+            json!({ "thread": thread, "message": "merge", "confirm": nonce }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("unmerged"), "{body}");
+        assert_eq!(git_stdout(&wt, &["rev-parse", "HEAD"]), before);
+        assert_eq!(git_stdout(&wt, &["ls-files", "-u"]), unmerged);
+
+        std::fs::write(wt.join("README.md"), "# Demo\nresolved\n").unwrap();
+        git_sync(&wt, &["add", "README.md"]);
+        let nonce = get_nonce(&server, &cookie, &thread, "commit").await;
+        let (status, _, body) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/commit",
+            json!({ "thread": thread, "message": "resolved merge", "confirm": nonce }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(git_stdout(&wt, &["rev-list", "--parents", "-n", "1", "HEAD"]).split_whitespace().count(), 3);
     }
 
     #[tokio::test]
@@ -8131,6 +8377,79 @@ mod tests {
         assert!(is_repo_thread(&home, "thr-100"));
         let loaded = load_index(&home);
         assert_eq!(loaded[0].app_threads, vec!["thr-99".to_string(), "thr-100".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn checkout_warning_clears_after_other_turn_finishes() {
+        let s = scratch("live-checkout-warnings");
+        let bare = make_bare_repo(&s.dir, "org/widget");
+        let repos_json = json!([
+            {
+                "full_name": "org/widget",
+                "default_branch": "main",
+                "updated_at": "2015-10-20T10:00:00Z",
+                "private": false,
+                "archived": false,
+                "mirror": false,
+                "permissions": { "pull": true, "push": true, "admin": true },
+                "clone_url": format!("file://{}", bare.display()),
+                "html_url": "https://forge.example.invalid/forge/org/widget",
+            }
+        ]);
+        let (forge_url, _forge_handle) = start_fake_forge(repos_json).await;
+        let (server, _probe) = test_server(&s.dir, Some(forge_url), true);
+        let cookie = owner_cookie(&server).await;
+
+        // Open checkout 1 for signal:chat1
+        let (_, open1, _) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/open",
+            json!({ "repo": "org/widget", "bridge": "signal", "chat": "chat1" }),
+        )
+        .await;
+        let thread1 = open1["thread"].as_str().unwrap().to_string();
+
+        // Open checkout 2 for signal:chat2 (same repo org/widget, different checkout)
+        let (_, open2, _) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/open",
+            json!({ "repo": "org/widget", "bridge": "signal", "chat": "chat2" }),
+        )
+        .await;
+        let thread2 = open2["thread"].as_str().unwrap().to_string();
+
+        let params2 = json!({ "threadId": thread2 });
+        server.observe_busy(2, "turn/started", Some(&params2));
+        let rec = load_index(&server.config.codex_home).into_iter().find(|r| r.thread == thread1).unwrap();
+        let watch = crate::repo_limits::RepoWatch::new(0, crate::repo_limits::RepoLimits::default());
+        assert!(server.chat_repos.register_turn_watch(
+            &rec, "turn-one", &thread1, 1, watch,
+        ));
+        let state_uri = format!("/api/repos/state?thread={thread1}");
+        let (status, state, _) = get_json(&server, &cookie, &state_uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state["warnings"].as_array().unwrap().len(), 1, "{state}");
+
+        server.observe_busy(2, "turn/completed", Some(&params2));
+        let (_, state, _) = get_json(&server, &cookie, &state_uri).await;
+        assert_eq!(state["warnings"], json!([]), "{state}");
+
+        let desk = s.dir.join("seed-work").join("org_widget");
+        git_sync(&desk, &[
+            "remote", "add", "forge", "https://FORGE.example.invalid/forge/org/widget.git/",
+        ]);
+        server.chat_repos.record_thread_place("desk-thread", desk);
+        let desk_params = json!({ "threadId": "desk-thread" });
+        server.observe_busy(3, "turn/started", Some(&desk_params));
+        let (_, state, _) = get_json(&server, &cookie, &state_uri).await;
+        assert!(state["warnings"].as_array().unwrap().iter().any(|w| {
+            w.as_str().is_some_and(|w| w.contains("another checkout") && w.contains("branch main"))
+        }), "{state}");
+        server.observe_busy(3, "turn/completed", Some(&desk_params));
+        let (_, state, _) = get_json(&server, &cookie, &state_uri).await;
+        assert_eq!(state["warnings"], json!([]), "{state}");
     }
 
     #[tokio::test]
@@ -8877,6 +9196,7 @@ mod tests {
 
         // Resolve conflict by introducing `box-sentinel-merge` in the merge commit itself.
         std::fs::write(wt.join("README.md"), "# Demo\nmerged with box-sentinel-merge\n").unwrap();
+        git_sync(&wt, &["add", "--", "README.md"]);
         let c_nonce = get_nonce(&server, &cookie, &thread, "commit").await;
         let (st, _, body) = post_json(
             &server,
@@ -10632,6 +10952,7 @@ mod tests {
             mirror: false,
             read_only: false,
             clone_url: format!("file://{}", bare.display()),
+            public_url: None,
         };
         let err = ensure_worktree(&server, &bare, &non_wt, "deadbeef", &forge_repo, None)
             .await

@@ -55,6 +55,7 @@ export interface ReviewPaneProps {
   setEditor: (editor: string | null) => void;
   /** Bumped when a turn ends, so the pane reads the repository again. */
   refreshKey: number;
+  onRefresh?: () => void;
   onComments: (text: string) => void;
   onRevertTurn: (() => void) | null;
   generateMessage: (root: string, diff: string) => Promise<string>;
@@ -552,7 +553,8 @@ export function ReviewPane(props: ReviewPaneProps) {
 
   const stagedCount = status?.files.filter((file) => file.staged !== "." && file.staged !== "?").length ?? 0;
   const changedCount = status?.files.length ?? 0;
-  const canCommit = Boolean(root) && message.trim() !== "" && (stagedCount > 0 || (includeUnstaged && changedCount > 0));
+  const unmerged = status?.files.filter((file) => file.staged === "U" && file.unstaged === "U") ?? [];
+  const canCommit = unmerged.length === 0 && Boolean(root) && message.trim() !== "" && (stagedCount > 0 || (includeUnstaged && changedCount > 0));
 
   const generate = async () => {
     if (!root) return;
@@ -601,6 +603,7 @@ export function ReviewPane(props: ReviewPaneProps) {
         <button className="icon" title={props.layout === "split" ? "Show the diff in one column" : "Show the old and the new side by side"} aria-label="Switch the view" onClick={() => props.setLayout(props.layout === "split" ? "unified" : "split")}>{props.layout === "split" ? "One column" : "Side by side"}</button>
         <button className="icon" title="Read the repository again" aria-label="Refresh" onClick={() => {
           setLinesTick((tick) => tick + 1);
+          props.onRefresh?.();
           void load();
         }}><Icon name="undo" size={14} /></button>
       </header>
@@ -648,7 +651,13 @@ export function ReviewPane(props: ReviewPaneProps) {
         </section>
       ) : null}
       <div className="review-files">
-        {files.length === 0 ? (scope === "turn" || (ready && !error && !gitMissing) ? (
+        {scope !== "turn" && ready && unmerged.length > 0 ? (
+          <section className="notice" aria-label="Unmerged files">
+            <strong>Unmerged files</strong>
+            <ul>{unmerged.map((file) => <li key={file.path}>{file.path}</li>)}</ul>
+          </section>
+        ) : null}
+        {files.length === 0 ? (scope === "turn" || (ready && !error && !gitMissing && unmerged.length === 0) ? (
           <div className="review-empty">
             <span className="review-empty-icon" aria-hidden="true"><Icon name="fileDiff" size={20} /></span>
             <h3>Nothing to review</h3>

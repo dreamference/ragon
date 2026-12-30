@@ -5524,6 +5524,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               layout={prefs.diffLayout} setLayout={(diffLayout) => updatePrefs({ diffLayout })}
               editor={prefs.editor} setEditor={(editor) => updatePrefs({ editor })}
               refreshKey={turnsDone(selected)}
+              onRefresh={selectedChatRepoThread ? () => setGitTick((tick) => tick + 1) : undefined}
               onComments={(comments) => setDraft((text) => (text.trim() ? `${text.trimEnd()}\n\n${comments}` : comments))}
               onRevertTurn={selected && selected.turns.length > 0 && !selected.activeTurnId ? () => {
                 void revertTurn(selected.turns[selected.turns.length - 1]).catch(notice);

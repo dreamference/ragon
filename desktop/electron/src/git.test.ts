@@ -51,6 +51,35 @@ function repo(): string {
   return root;
 }
 
+it("commit all preserves an unmerged index (bug #5914)", async () => {
+  const root = repo();
+  try {
+    run(root, "reset", "--hard", "HEAD");
+    const branch = run(root, "branch", "--show-current").trim();
+    run(root, "checkout", "-b", "other");
+    fs.writeFileSync(path.join(root, "a.txt"), "other\n");
+    run(root, "commit", "-am", "Other side");
+    run(root, "checkout", branch);
+    fs.writeFileSync(path.join(root, "a.txt"), "current\n");
+    run(root, "commit", "-am", "Current side");
+    expect(() => run(root, "merge", "other")).toThrow();
+
+    const before = run(root, "rev-parse", "HEAD");
+    const unmerged = run(root, "ls-files", "-u");
+    expect(unmerged.trim().split("\n")).toHaveLength(3);
+    await expect(git.commit(root, "Merge", true)).rejects.toThrow(/unmerged/i);
+    expect(run(root, "rev-parse", "HEAD")).toBe(before);
+    expect(run(root, "ls-files", "-u")).toBe(unmerged);
+
+    fs.writeFileSync(path.join(root, "a.txt"), "resolved\n");
+    run(root, "add", "a.txt");
+    await git.commit(root, "Resolved merge", true);
+    expect(run(root, "rev-list", "--parents", "-n", "1", "HEAD").trim().split(/\s+/)).toHaveLength(3);
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
 /** The hunks of a one-file diff, each as a patch of its own (what the page sends: desktop/ui/src/diff.ts). */
 function hunkPatches(diff: string): string[] {
   const header = diff.slice(0, diff.indexOf("\n@@") + 1);

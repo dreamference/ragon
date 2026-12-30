@@ -144,7 +144,7 @@ export function GitBar(props: GitBarProps) {
       </span>
 
       <span className="git-bar-actions">
-        <button disabled={readOnly || busy} onClick={() => void startAction("commit")}>Commit</button>
+        <button disabled={readOnly || busy || Boolean(state.branch_mismatch)} onClick={() => void startAction("commit")}>Commit</button>
         <button disabled={readOnly || busy} onClick={() => void startAction("push")}>Push</button>
         <button disabled={readOnly || busy} onClick={() => void startAction("update")}>Update</button>
         {mergeInProgress ? (
@@ -162,6 +162,7 @@ export function GitBar(props: GitBarProps) {
         ) : null}
       </span>
 
+      {state.branch_mismatch ? <span className="git-bar-outcome" role="status">{state.branch_mismatch}</span> : null}
       {readOnly ? (
         <span className="git-bar-readonly" role="status">This repository is read-only on the forge</span>
       ) : null}
