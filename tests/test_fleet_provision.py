@@ -21,7 +21,7 @@ from dreamference.node import fleet_session as fleet_session_module
 from dreamference.node.fleet_askpass import FleetAskpass
 from dreamference.node.fleet_model_plan import FleetModelPlan
 from dreamference.node.fleet_probe import FleetProbe
-from dreamference.node.fleet_session import FleetSession
+from dreamference.node.fleet_session import REMOTE_ADMIN, FleetSession
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_prepare import FORBIDDEN, NodePrepare
