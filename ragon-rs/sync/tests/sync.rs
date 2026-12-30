@@ -1367,6 +1367,17 @@ async fn review_5615_incomplete_family_retries_without_deleting() {
     writer.cycle(&client).await;
     std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(calls(ragon.parent().unwrap()).is_empty());
+    let moved = hidden.join(child.file_name().unwrap());
+    std::fs::copy(&moved, &child).unwrap();
+    writer.cycle(&client).await;
+    assert!(root.exists() && !writer.state.kept.contains_key(THREAD), "duplicate rollout must defer the decision");
+    std::fs::remove_file(&child).unwrap();
+    let bytes = std::fs::read(&moved).unwrap();
+    let long = child_meta(EXEC, THREAD).replace("/w", &"x".repeat(1 << 20));
+    write(&moved, &long);
+    writer.cycle(&client).await;
+    assert!(root.exists() && !writer.state.kept.contains_key(THREAD), "overlong metadata must defer the decision");
+    std::fs::write(&moved, bytes).unwrap();
     writer.cycle(&client).await;
     assert!(writer.state.kept.contains_key(THREAD), "retry must discover the offline child");
 }
@@ -1408,13 +1419,20 @@ async fn review_5615_kept_grandchild_is_private_in_every_cycle() {
     writer.cycle(&client).await;
     assert!(writer.state.kept.contains_key(THREAD));
     assert!(REVERTED < EXEC);
-    write(&rollout_path(&home, EXEC), &child_meta(EXEC, THREAD));
     let leaf = rollout_path(&home, REVERTED);
     write(&leaf, &child_meta(REVERTED, EXEC));
+    writer.cycle(&client).await;
+    assert!(hub.server.sync_store().unwrap().threads().is_empty(), "ancestor not visible yet");
+    write(&rollout_path(&home, EXEC), &child_meta(EXEC, THREAD));
     for n in 0..3 {
         if n == 1 { writer = agent(&home, &ragon, Settings::default()); }
         append(&leaf, &said("AgentMessage", "private"));
         let report = writer.cycle(&client).await;
         assert!(report.published.is_empty() && hub.server.sync_store().unwrap().threads().is_empty(), "private descendant published in cycle {n}");
     }
+
+    let fork = meta_line(SECRET_PROJECT, "cli", "/w").replace("\"cwd\"", &format!("\"forked_from_id\":\"{THREAD}\",\"cwd\""));
+    write(&rollout_path(&home, SECRET_PROJECT), &fork);
+    writer.cycle(&client).await;
+    assert!(hub.server.sync_store().unwrap().record(SECRET_PROJECT).is_some());
 }

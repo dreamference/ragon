@@ -180,23 +180,63 @@ fn parent_of(meta: &Value) -> Option<&str> {
     meta.get("parent_thread_id").or_else(|| meta.pointer("/source/subagent/thread_spawn/parent_thread_id"))?.as_str()
 }
 
-/// `thread` and every sub-agent's thread below it: what Codex's `delete` removes.
-fn subtree(locals: &[Local], thread: &str) -> BTreeSet<String> {
-    let parents: Vec<(&str, String)> = locals
-        .iter()
-        .filter_map(|local| {
-            let mut line = String::new();
-            BufReader::new(scan::reader_from(local, 0).ok()?.0.take(1 << 20)).read_line(&mut line).ok()?;
-            let line: Value = serde_json::from_str(&line).ok()?;
-            Some((local.thread.as_str(), parent_of(line.get("payload")?)?.to_string()))
-        })
-        .collect();
-    let mut found = BTreeSet::from([thread.to_string()]);
+/// Verify the inventory used for a family decision. The ordinary display scan
+/// skips unreadable entries and coalesces plain and compressed copies.
+fn family_edges(home: &Path, locals: &[Local]) -> Result<Vec<(String, String)>, String> {
+    let uncertain = || "incomplete rollout family; sync will retry the scan".to_string();
+    let mut files: BTreeSet<_> = locals.iter().map(|local| local.path.clone()).collect();
+    let mut dirs = Vec::new();
+    for root in ["sessions", "archived_sessions"] {
+        let path = home.join(root);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => dirs.push(path),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(uncertain()),
+        }
+    }
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).map_err(|_| uncertain())? {
+            let entry = entry.map_err(|_| uncertain())?;
+            let kind = entry.file_type().map_err(|_| uncertain())?;
+            if kind.is_dir() {
+                dirs.push(entry.path());
+            } else if kind.is_symlink() || (scan::parse_name(&entry.file_name().to_string_lossy()).is_some()
+                && (!kind.is_file() || !files.remove(&entry.path()))) {
+                return Err(uncertain());
+            }
+        }
+    }
+    if !files.is_empty() {
+        return Err(uncertain());
+    }
+
+    let mut edges = Vec::new();
+    for local in locals {
+        let mut line = Vec::new();
+        let reader = scan::reader_from(local, 0).map_err(|_| uncertain())?.0;
+        BufReader::new(reader.take(1 << 20)).read_until(b'\n', &mut line).map_err(|_| uncertain())?;
+        if line.last() != Some(&b'\n') {
+            return Err(uncertain());
+        }
+        let line: Value = serde_json::from_slice(&line).map_err(|_| uncertain())?;
+        let meta = line.get("payload").ok_or_else(uncertain)?;
+        if line["type"] != "session_meta" || meta["id"].as_str() != Some(local.thread.as_str()) || meta["source"].is_null() {
+            return Err(uncertain());
+        }
+        if let Some(parent) = parent_of(meta) {
+            edges.push((local.thread.clone(), parent.to_string()));
+        }
+    }
+    Ok(edges)
+}
+
+fn descendants(edges: &[(String, String)], roots: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut found = roots.clone();
     loop {
         let before = found.len();
-        for (child, parent) in &parents {
+        for (child, parent) in edges {
             if found.contains(parent) {
-                found.insert(child.to_string());
+                found.insert(child.clone());
             }
         }
         if found.len() == before {
@@ -240,8 +280,34 @@ impl Agent {
         let mut report = Report::default();
         let locals = scan::scan(&self.codex_home);
         self.notice_forks(&locals);
-        self.publish(hub, &locals, &mut report).await;
-        self.publish_meta(hub, &locals, &mut report).await;
+        let mut publishable = std::borrow::Cow::Borrowed(&locals);
+        if !self.state.deleted.is_empty() {
+            let edges = match family_edges(&self.codex_home, &locals) {
+                Ok(edges) => edges,
+                Err(err) => {
+                    report.errors.push(err);
+                    return report;
+                }
+            };
+            let present: BTreeSet<&str> = locals.iter().map(|local| local.thread.as_str()).collect();
+            let missing = edges.iter().filter(|(_, parent)| !present.contains(parent.as_str()) && !self.state.deleted.contains(parent))
+                .map(|(_, parent)| parent.clone()).collect();
+            let unresolved = descendants(&edges, &missing);
+            if !unresolved.is_empty() {
+                publishable.to_mut().retain(|local| !unresolved.contains(&local.thread));
+            }
+            let private = descendants(&edges, &self.state.deleted);
+            for (child, parent) in &edges {
+                if private.contains(parent) {
+                    if let Some(state) = self.state.threads.get_mut(child) {
+                        state.parent_deleted = true;
+                    }
+                }
+            }
+            self.state.deleted = private;
+        }
+        self.publish(hub, &publishable, &mut report).await;
+        self.publish_meta(hub, &publishable, &mut report).await;
         self.notice_deletions(hub, &locals, &mut report).await;
         if let Err(err) = self.apply_manifest(hub, &mut report).await {
             report.errors.push(err);
@@ -284,10 +350,6 @@ impl Agent {
         for local in locals {
             let entry = self.state.rollouts.entry(local.rollout.clone()).or_insert_with(|| {
                 let meta = scan::session_meta(local).unwrap_or_default();
-                if parent_of(&meta).is_some_and(|parent| self.state.deleted.contains(parent)) {
-                    // Spawned by a deleted thread that was kept here: as private as that one.
-                    self.state.deleted.insert(local.thread.clone());
-                }
                 RolloutState {
                     thread: local.thread.clone(),
                     hub_rollout: local.rollout.clone(),
@@ -303,9 +365,6 @@ impl Agent {
             if entry.source.is_empty() && entry.offset == 0 {
                 // Codex writes `session_meta` first; a file caught before it is read again.
                 let meta = scan::session_meta(local).unwrap_or_default();
-                if parent_of(&meta).is_some_and(|parent| self.state.deleted.contains(parent)) {
-                    self.state.deleted.insert(local.thread.clone());
-                }
                 entry.source = meta.get("source").map(sync_store::source_name).unwrap_or_default();
                 entry.cwd = meta.get("cwd").and_then(Value::as_str).unwrap_or_default().to_string();
             }
@@ -441,6 +500,7 @@ impl Agent {
         let names = scan::names(&self.codex_home);
         let threads: Vec<String> = self.state.threads.keys().cloned().collect();
         for thread in threads {
+            if self.state.deleted.contains(&thread) { continue; }
             let mine: Vec<&Local> = locals.iter().filter(|local| local.thread == thread).collect();
             let Some(newest) = mine.iter().max_by(|a, b| a.file.cmp(&b.file)) else { continue };
             let Some(state) = self.state.threads.get(&thread).cloned() else { continue };
@@ -512,20 +572,26 @@ impl Agent {
         self.state.threads.iter().find(|(_, state)| state.hub_thread == hub_thread).map(|(thread, _)| thread.clone())
     }
 
-    /// Whether a rollout holds anything but what the hub acknowledged. One that cannot be read may.
-    fn unsent(&self, local: &Local) -> bool {
-        let Some(state) = self.state.rollouts.get(&local.rollout) else { return true };
-        chain_of(local, u64::MAX).map_or(true, |chain| chain.len() != state.offset || chain.digest() != state.hash)
+    /// Whether a rollout contains bytes beyond or different from the acknowledged copy.
+    fn unsent(&self, local: &Local) -> Result<bool, String> {
+        let Some(state) = self.state.rollouts.get(&local.rollout) else { return Ok(true) };
+        let chain = chain_of(local, u64::MAX).map_err(|err| format!("could not verify {}: {err}", local.file))?;
+        Ok(chain.len() != state.offset || chain.digest() != state.hash)
     }
 
     /// Keeps a thread deleted elsewhere when deleting it would destroy turns only this device has:
     /// its own, or a sub-agent's. False when there are none.
-    fn keep_unsent(&mut self, thread: &str, report: &mut Report) -> bool {
+    fn keep_unsent(&mut self, thread: &str, report: &mut Report) -> Result<bool, String> {
         // Scanned again: a turn may have ended since this cycle's uploads.
         let locals = scan::scan(&self.codex_home);
-        let family = subtree(&locals, thread);
-        if !locals.iter().any(|local| family.contains(&local.thread) && self.unsent(local)) {
-            return false;
+        let edges = family_edges(&self.codex_home, &locals)?;
+        let family = descendants(&edges, &BTreeSet::from([thread.to_string()]));
+        let mut unsent = false;
+        for local in locals.iter().filter(|local| family.contains(&local.thread)) {
+            unsent |= self.unsent(local)?;
+        }
+        if !unsent {
+            return Ok(false);
         }
         for child in family.iter().filter(|child| *child != thread) {
             self.state.deleted.insert(child.clone());
@@ -539,7 +605,7 @@ impl Agent {
         );
         report.errors.push(told.clone());
         self.state.kept.insert(thread.to_string(), told);
-        true
+        Ok(true)
     }
 
     /// What other devices decided about this device's threads.
@@ -553,7 +619,7 @@ impl Agent {
                 continue;
             }
             let Some(thread) = self.local_thread(hub_thread) else { continue };
-            if !self.keep_unsent(&thread, report) {
+            if !self.keep_unsent(&thread, report)? {
                 match self.codex(&["delete", "--force", &thread]).await {
                     Ok(()) => report.applied.push(format!("deleted {thread}")),
                     Err(err) => report.errors.push(format!("could not delete {thread} here: {err}")),

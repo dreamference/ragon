@@ -7,7 +7,10 @@ start_run 5615 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source ragon-rs
 # The parent launcher manifest inherits its settings from the exported workspace.
 rm "$fixture/source/ragon-rs/Cargo.toml"
-for name in tombstone_preserves_unsynced_offline_turns \
+for name in review_5615_incomplete_family_retries_without_deleting \
+    review_5615_kept_grandchild_is_private_in_every_cycle \
+    review_5615_turn_started_inside_delete_survives_restart \
+    tombstone_preserves_unsynced_offline_turns \
     tombstone_preserves_a_rollout_the_hub_never_had \
     tombstone_preserves_unsynced_turns_of_a_subagent \
     a_kept_conversation_is_told_once_and_named_in_the_status_while_it_is_here \
