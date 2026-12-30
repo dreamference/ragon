@@ -173,7 +173,7 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
     expect(host.textContent).toContain("Undoing a turn's file changes is unavailable in the browser.");
   });
 
-  it.fails("shell_edit_does_not_reuse_prior_patch (#6446)", async () => {
+  it("shell_edit_does_not_reuse_prior_patch (#6446)", async () => {
     await showChangedTurn(false);
     await act(async () => host.querySelector<HTMLButtonElement>('button.bar-action[aria-label="Review"]')!.click());
     const lastTurn = await vi.waitFor(() => {

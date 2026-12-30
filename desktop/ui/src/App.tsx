@@ -2178,6 +2178,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (mentions.length) setDraft((text) => `${text}${text && !/\s$/.test(text) ? " " : ""}${mentions.join(" ")} `);
   };
 
+  const reviewTurn = selected?.turns.at(-1);
+
   const effort = (() => {
     const model = pickerModels.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? pickerModels[0] ?? null;
     return effortFor(model, prefs.effort);
@@ -5554,7 +5556,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           ) : tab.kind === "review" ? (
             <Kept key={tenure}><ReviewPane
               cwd={composeRoot} threadId={selected?.thread.id ?? null}
-              turnDiff={lastTurnDiff(selected)} findings={reviewFindings}
+              turnDiff={reviewTurn?.diff ?? null} findings={reviewFindings}
+              turnDiffUnavailable={reviewTurn?.items.some((item) => item.type === "commandExecution")}
               airgapOn={airgap?.level === "on"}
               layout={prefs.diffLayout} setLayout={(diffLayout) => updatePrefs({ diffLayout })}
               editor={prefs.editor} setEditor={(editor) => updatePrefs({ editor })}

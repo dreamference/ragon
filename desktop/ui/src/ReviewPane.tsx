@@ -48,6 +48,8 @@ export interface ReviewPaneProps {
   threadId: string | null;
   /** The shown thread's last turn's diff, for the Last turn scope. */
   turnDiff: string | null;
+  /** Shell changes cannot be attributed from the turn's patch. */
+  turnDiffUnavailable?: boolean;
   airgapOn: boolean;
   layout: "unified" | "split";
   setLayout: (layout: "unified" | "split") => void;
@@ -278,6 +280,9 @@ export function ReviewPane(props: ReviewPaneProps) {
   // frame of the last thread's repository with live buttons). Last turn is the thread's own diff.
   const ready = props.initialDiff !== undefined || (!windowGit && scope === "turn") || (windowGit && resolvedCwd === props.cwd && shown !== null && shown.cwd === props.cwd && shown.root === root && shown.scope === scope && shown.commit === commit);
   const turnFiles = useMemo(() => parseDiff(props.turnDiff ?? ""), [props.turnDiff]);
+  const turnUnavailable = props.turnDiffUnavailable && turnFiles.length === 0;
+  const emptyTurnMessage = turnUnavailable ? "The last turn ran commands whose file changes are unavailable." :
+    turnFiles.length > 0 && turnRepo ? `The last turn changed nothing in ${repoName(turnRepo)}.` : "The last turn changed no files.";
   const turnCounts = useMemo(() => turnLines(turnFiles, props.cwd, repos), [turnFiles, props.cwd, repos]);
   const files = useMemo(() => (scope === "turn" ? filesIn(turnFiles, props.cwd, repos, repos.length > 1 && turnRepo && repos.includes(turnRepo) ? turnRepo : null) : ready ? filesFromGit : []),
     [scope, turnFiles, props.cwd, repos, turnRepo, ready, filesFromGit]);
@@ -629,7 +634,7 @@ export function ReviewPane(props: ReviewPaneProps) {
         </select>
       ) : null}
       <div className="review-status">
-        {scope === "turn" ? "What the last turn changed, from the agent." : !ready ? "Reading this folder's repository…" : status ? (
+        {scope === "turn" ? (turnUnavailable ? "Last turn changes unavailable." : "What the last turn changed, from the agent.") : !ready ? "Reading this folder's repository…" : status ? (
           <>
             {status.branch ? <span><Icon name="gitFork" size={12} /> {status.branch}</span> : <span>detached at {status.head?.slice(0, 8) ?? "nothing yet"}</span>}
             {status.upstream ? <span>{status.ahead ? ` ↑${status.ahead}` : ""}{status.behind ? ` ↓${status.behind}` : ""}{!status.ahead && !status.behind ? " up to date" : ""} with {status.upstream}</span> : null}
@@ -671,7 +676,7 @@ export function ReviewPane(props: ReviewPaneProps) {
           <div className="review-empty">
             <span className="review-empty-icon" aria-hidden="true"><Icon name="fileDiff" size={20} /></span>
             <h3>Nothing to review</h3>
-            <p>{scope === "turn" ? (turnFiles.length > 0 && turnRepo ? `The last turn changed nothing in ${repoName(turnRepo)}.` : "The last turn changed no files.") : root ? "No changes." : "There is no repository here to compare."}</p>
+            <p>{scope === "turn" ? emptyTurnMessage : root ? "No changes." : "There is no repository here to compare."}</p>
             <div className="review-empty-actions">
               {scope === "turn" || !root ? null : <button onClick={() => { setLinesTick((tick) => tick + 1); void load(); }}>Read again</button>}
               {shownScopes.filter((entry) => entry.id !== scope && ((entry.id === "branch" && root) || entry.id === "turn")).map((entry) => <button key={entry.id} onClick={() => setScope(entry.id)}>{entry.id === "branch" ? "Show the branch" : "Show the last turn"}</button>)}
