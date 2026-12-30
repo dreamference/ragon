@@ -23,6 +23,8 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
+from tests.port_claims import claim_port
+
 RAGON = os.environ.get("RAGON_E2E_RAGON", "")
 NODE_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 NODE_USER = "ragon-e2e"
@@ -165,9 +167,7 @@ def _start_node(stack, tools, root, public_key):
     bootstrap = node / ".ssh/bootstrap_keys"
     bootstrap.write_text(public_key)
     _key(tools, run / "host_key")
-    with socket.socket() as sock:
-        sock.bind((LOOPBACK, 0))
-        port = sock.getsockname()[1]
+    port = stack.enter_context(claim_port())
     settings = run / "sshd_config"
     settings.write_text(
         f"Port {port}\nListenAddress {LOOPBACK}\nHostKey {run}/host_key\nPidFile {run}/sshd.pid\n"

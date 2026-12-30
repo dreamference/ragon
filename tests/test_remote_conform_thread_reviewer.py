@@ -9,7 +9,7 @@ sandbox. Needs RAGON_CONFORM_RAGON (tests/remote_conform.py).
 import asyncio
 
 import pytest
-from remote_conform import MockModel, Rpc, app_server, binary, free_port
+from remote_conform import MockModel, Rpc, app_server, binary
 from remote_conform_runs import listens, prepare
 from test_remote_conform_t6_t7 import APPROVAL, command_call
 
@@ -32,7 +32,9 @@ async def turn(rpc, thread: str, **params) -> dict | None:
             return asked
 
 
-async def reopened_chat(ragon: str, tmp_path, config: str) -> tuple[str, dict | None, int, bool]:
+async def reopened_chat(
+    claim, ragon: str, tmp_path, config: str
+) -> tuple[str, dict | None, int, bool]:
     """(reviewer after the resume, the approval asked for, model requests of that turn, command ran)."""
     home = tmp_path / "home"
     done = {"type": "message", "role": "assistant", "id": "m0"}
@@ -45,7 +47,7 @@ async def reopened_chat(ragon: str, tmp_path, config: str) -> tuple[str, dict | 
     token.write_text("secret", encoding="utf-8")
 
     async def session(body):
-        port = free_port()
+        port = claim()
         listen = ("--listen", f"ws://127.0.0.1:{port}", "--ws-auth", "capability-token")
         with app_server(
             ragon, home, *listen, "--ws-token-file", str(token),
@@ -77,8 +79,10 @@ async def reopened_chat(ragon: str, tmp_path, config: str) -> tuple[str, dict | 
         await model.stop()
 
 
-def test_a_chat_left_in_approve_for_me_asks_the_user_on_its_first_turn(tmp_path):
-    reviewer, asked, requests, ran = asyncio.run(reopened_chat(binary("ragon"), tmp_path, ""))
+def test_a_chat_left_in_approve_for_me_asks_the_user_on_its_first_turn(claim, tmp_path):
+    reviewer, asked, requests, ran = asyncio.run(
+        reopened_chat(claim, binary("ragon"), tmp_path, "")
+    )
     # The server did restore the automatic reviewer, so the question below is not the ordinary one.
     assert reviewer in ("auto_review", "guardian_subagent")
     assert asked is not None and asked["itemId"] == "c1", "nobody asked the user"
@@ -86,8 +90,8 @@ def test_a_chat_left_in_approve_for_me_asks_the_user_on_its_first_turn(tmp_path)
     assert (requests, ran) == (2, True)
 
 
-def test_the_automatic_reviewer_from_the_users_own_configuration_is_kept(tmp_path):
+def test_the_automatic_reviewer_from_the_users_own_configuration_is_kept(claim, tmp_path):
     own = 'approvals_reviewer = "auto_review"\n'
-    reviewer, asked, requests, _ = asyncio.run(reopened_chat(binary("ragon"), tmp_path, own))
+    reviewer, asked, requests, _ = asyncio.run(reopened_chat(claim, binary("ragon"), tmp_path, own))
     assert reviewer in ("auto_review", "guardian_subagent")
     assert asked is None and requests > 2

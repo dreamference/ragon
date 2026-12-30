@@ -467,8 +467,8 @@ def test_plain_http_from_loopback_reaches_the_device_sign_in(tls_gate, method, p
     with socket.socket() as spare:
         spare.bind(("127.0.0.1", 0))
         tls_gate["service"].accounts = spare.getsockname()
-    # Nothing listens there: 503 is the gate's word for an accounts service it could not reach.
-    assert ask(tls_gate["port"], path, method=method)[0] == 503
+        # Nothing listens there: 503 is the gate's word for an accounts service it could not reach.
+        assert ask(tls_gate["port"], path, method=method)[0] == 503
 
 
 def test_plain_http_from_loopback_keeps_its_credentials(tls_gate, signed_in):
@@ -622,7 +622,7 @@ def test_web_is_left_alone_when_it_serves_https_or_does_not_run_under_its_unit(
     assert ("try-restart", "ragon-web.service") not in calls
 
 
-def test_the_copied_service_serves_https_on_its_own_as_the_container_runs_it(tmp_path):
+def test_the_copied_service_serves_https_on_its_own_as_the_container_runs_it(claim, tmp_path):
     """The files ModelGate.start copies, run without the package, find the staged certificate."""
     copy = tmp_path / "copy"
     copy.mkdir()
@@ -658,10 +658,7 @@ def test_the_copied_service_serves_https_on_its_own_as_the_container_runs_it(tmp
     state.mkdir()
     folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)
     assert ModelGateTls.stage(folder, state)
-    probe = socket.socket()
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
+    port = claim()
     process = subprocess.Popen(
         [
             sys.executable,

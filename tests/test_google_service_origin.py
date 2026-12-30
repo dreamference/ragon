@@ -25,15 +25,9 @@ def test_only_the_service_itself_and_programs_may_post():
     assert GmailSearchService.post_refusal("null") is not None
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 @pytest.fixture
-def service_port():
-    port = _free_port()
+def service_port(claim):
+    port = claim()
     thread = threading.Thread(
         target=GmailSearchService.serve, kwargs={"port": port, "secret": "s3cret"}, daemon=True
     )
@@ -112,12 +106,12 @@ def test_a_rebinding_page_cannot_read_the_connected_accounts(service_port):
     assert _post(service_port, "/disconnect") in (200, 400)
 
 
-def test_a_service_started_without_a_secret_serves_nothing(monkeypatch):
+def test_a_service_started_without_a_secret_serves_nothing(claim, monkeypatch):
     # Without a secret it must refuse, not serve mail openly.
     from dreamference.chat.gmail_search_service import AUTH_HEADER, NO_SECRET_ERROR
 
     monkeypatch.delenv("RAGON_GMAIL_SECRET", raising=False)
-    port = _free_port()
+    port = claim()
     threading.Thread(target=GmailSearchService.serve, kwargs={"port": port}, daemon=True).start()
     for _ in range(50):
         try:
@@ -292,7 +286,7 @@ def test_the_shared_secret_is_compared_in_constant_time(service_port, monkeypatc
     assert compared
 
 
-def test_gmail_search_service_parse_request_refuses_before_any_route(monkeypatch):
+def test_gmail_search_service_parse_request_refuses_before_any_route(claim, monkeypatch):
     # `parse_request` runs before any `do_*` method, so a refused Host must be answered there, not
     # by a route. Stub the base-class request reader so only the service's `parse_request` and its
     # Host check can answer; a well-formed GET is parsed, then refused by the Host.
@@ -307,7 +301,7 @@ def test_gmail_search_service_parse_request_refuses_before_any_route(monkeypatch
             return
 
     monkeypatch.setattr(BaseHTTPRequestHandler, "handle_one_request", fake_handle_one_request)
-    port = _free_port()
+    port = claim()
     thread = threading.Thread(
         target=GmailSearchService.serve, kwargs={"port": port, "secret": "s3cret"}, daemon=True
     )

@@ -471,24 +471,25 @@ def test_a_forge_that_lost_its_source_gets_it_again(loaded, kept):
 def test_a_forge_is_not_restarted_while_a_new_start_would_miss_the_node_too(
     loaded, kept, monkeypatch, tmp_path, fault
 ):
-    loaded["page"].broken = True
-    if fault == "down":
-        with socket.create_server(("127.0.0.1", 0)) as closed:
+    with socket.socket() as closed:
+        loaded["page"].broken = True
+        if fault == "down":
+            closed.bind(("127.0.0.1", 0))
             port = closed.getsockname()[1]
-        issuer = f"https://primary.local:{port}"
-        monkeypatch.setattr(ForgeOauthClient, "issuer", classmethod(lambda c: issuer))
-        kept.state.update({module.STATE_TRUST: issuer, module.STATE_ISSUER: issuer})
-    elif fault == "another CA":
-        loaded["ca"] = ModelGateTls.ensure(tmp_path / "other", ["primary.local"]) / "ca.pem"
-    else:
-        monkeypatch.setattr(ForgeOauthClient, "resolve", classmethod(lambda c, host: None))
-    lines, changed = ticks()
-    assert not changed and lines[0].startswith("⚠️") and "ten minutes" in lines[0]
-    assert module.STATE_RELOAD not in kept.state
+            issuer = f"https://primary.local:{port}"
+            monkeypatch.setattr(ForgeOauthClient, "issuer", classmethod(lambda c: issuer))
+            kept.state.update({module.STATE_TRUST: issuer, module.STATE_ISSUER: issuer})
+        elif fault == "another CA":
+            loaded["ca"] = ModelGateTls.ensure(tmp_path / "other", ["primary.local"]) / "ca.pem"
+        else:
+            monkeypatch.setattr(ForgeOauthClient, "resolve", classmethod(lambda c, host: None))
+        lines, changed = ticks()
+        assert not changed and lines[0].startswith("⚠️") and "ten minutes" in lines[0]
+        assert module.STATE_RELOAD not in kept.state
 
 
 def test_a_forge_that_does_not_answer_is_not_restarted_for_its_sign_in(loaded, monkeypatch):
-    with socket.create_server(("127.0.0.1", 0)) as closed:
-        port = closed.getsockname()[1]
-    monkeypatch.setattr(module.ForgeContainer, "http_port", port)
-    assert ticks() == ([], False)
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        monkeypatch.setattr(module.ForgeContainer, "http_port", closed.getsockname()[1])
+        assert ticks() == ([], False)

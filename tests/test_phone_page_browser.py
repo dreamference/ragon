@@ -43,7 +43,6 @@ from tests.test_accounts_page_browser import (  # noqa: F401 - the gate and the 
     PASSWORD,
     PLAYWRIGHT_DIR,
     RAGON,
-    _free_port,
     pytestmark,
     stack,
 )
@@ -495,6 +494,7 @@ def relay() -> Iterator[int]:
 
 @pytest.fixture
 def outside(
+    claim,
     stack: dict[str, Any],  # noqa: F811
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -516,7 +516,7 @@ def outside(
     log = tmp_path / "public.log"
     with log.open("w") as out:
         web = subprocess.Popen(
-            [RAGON, "web", "serve", "--port", str(_free_port()), "--accounts-port", port],
+            [RAGON, "web", "serve", "--port", str(claim()), "--accounts-port", port],
             env={**os.environ, "HOME": str(home), "RAGON_ACCOUNTS_URL": stack["accounts"]},
             stdout=out,
             stderr=out,

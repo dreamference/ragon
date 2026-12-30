@@ -11,7 +11,6 @@ sends a shared repository's branches and never the private one's.
 import argparse
 import os
 import shlex
-import socket
 import subprocess
 import sys
 import time
@@ -196,14 +195,8 @@ def test_an_archive_forgejo_would_not_make_private_is_not_reported_private(
 # -- a throwaway Forgejo -----------------------------------------------------------------------------
 
 
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 @pytest.fixture
-def throwaway_forge(monkeypatch, request):
+def throwaway_forge(claim, monkeypatch, request):
     """A Forgejo of the pinned image on free loopback ports, removed afterwards."""
     if os.environ.get("RAGON_FORGE_CONTAINER_TESTS") != "1":
         # A release-gate run (RAGON_RELEASE_GATE=1, the forge-container workflow) must run the
@@ -216,8 +209,8 @@ def throwaway_forge(monkeypatch, request):
     name = f"ragon-forge-test-{os.getpid()}"
     monkeypatch.setattr(ForgeContainer, "name", name)
     monkeypatch.setattr(ForgeContainer, "network", name)
-    monkeypatch.setattr(ForgeContainer, "http_port", free_port())
-    monkeypatch.setattr(ForgeContainer, "ssh_port", free_port())
+    monkeypatch.setattr(ForgeContainer, "http_port", claim())
+    monkeypatch.setattr(ForgeContainer, "ssh_port", claim())
     data = ForgeSettings.make_private_dirs()
     ForgeAppIni.write(data, "forge-test", "record")
     assert ForgeContainer.ensure_image() and ForgeContainer.ensure_network()

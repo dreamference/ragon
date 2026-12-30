@@ -10,7 +10,7 @@ import time
 
 import pytest
 import requests
-from remote_conform import MockModel, environment, free_port, write_config
+from remote_conform import MockModel, environment, write_config
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
 from dreamference.audit.sync_egress_audit import PAIRING_CODE
@@ -101,7 +101,7 @@ def sign_in(phone, base, url):
 
 
 @pytest.mark.installed_binary
-def test_sync_cli_applies_hub_actions_to_saved_session(tmp_path):
+def test_sync_cli_applies_hub_actions_to_saved_session(claim, tmp_path):
     binary = os.environ.get("RAGON_E2E_RAGON")
     if not binary:
         pytest.skip("set RAGON_E2E_RAGON to the release candidate")
@@ -116,7 +116,7 @@ def test_sync_cli_applies_hub_actions_to_saved_session(tmp_path):
     node_id = node / ".config" / "dreamference" / "node-id"
     node_id.parent.mkdir(parents=True)
     node_id.write_text("test-node\n")
-    port = str(free_port())
+    port = str(claim())
     base = f"http://localhost:{port}"
 
     def code():

@@ -9,7 +9,6 @@ import importlib.util
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -155,12 +154,6 @@ def test_a_cleanup_step_that_times_out_does_not_skip_the_removal(monkeypatch):
     assert box.ssh("h", "kill -- -1", check=False) == ""
     with pytest.raises(subprocess.TimeoutExpired):
         box.ssh("h", "kill -- -1")
-
-
-def _free_tcp_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
 
 
 def _bwrap_usable(tmp_path: Path) -> bool:
@@ -416,7 +409,7 @@ def _unmodified_codex() -> str:
 
 
 @pytest.mark.installed_binary
-def test_the_stand_and_both_real_binary_legs_pass_in_loopback_containers(tmp_path):
+def test_the_stand_and_both_real_binary_legs_pass_in_loopback_containers(claim, tmp_path):
     ragon_bin = require_ragon_binary()
     codex_bin = _unmodified_codex()
     use_bwrap = _bwrap_usable(tmp_path)
@@ -478,7 +471,7 @@ def test_the_stand_and_both_real_binary_legs_pass_in_loopback_containers(tmp_pat
         front = proof.Front("localhost", ready["port"], str(ca), ready["entries"])
         audit_path = str(primary_tmp / "work" / "audit.jsonl")
 
-        forward_port = _free_tcp_port()
+        forward_port = claim()
         _stage_host_homes(host_tmp, ready, forward_port)
         codex_procs = _start_staged_codex_leg(
             use_bwrap, host_tmp, (ragon_bin, codex_bin), (ready["port"], forward_port)

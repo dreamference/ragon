@@ -675,7 +675,7 @@ def test_the_probe_answers_from_the_gate_itself(live, monkeypatch):
     assert ModelGate.probe(f"http://127.0.0.1:{live['upstream'].server_address[1]}") is None
 
 
-def test_the_service_runs_on_its_own_as_the_container_runs_it(tmp_path):
+def test_the_service_runs_on_its_own_as_the_container_runs_it(claim, tmp_path):
     """The file is copied into the engine's image and run there, without the package."""
     copy = tmp_path / "model_gate_service.py"
     copy.write_text(SERVICE.read_text(encoding="utf-8"), encoding="utf-8")
@@ -706,10 +706,7 @@ def test_the_service_runs_on_its_own_as_the_container_runs_it(tmp_path):
         )
     for helper in model_gate.PORT_SOURCES:
         shutil.copy(helper, tmp_path)
-    probe = socket.socket()
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
+    port = claim()
     state = tmp_path / "state"
     write(state, RUN_FILE, run_record())
     process = subprocess.Popen(
@@ -1289,21 +1286,21 @@ def test_an_auth_route_with_no_accounts_service_answers_503_unreachable(tmp_path
     with socket.socket() as spare:
         spare.bind(("127.0.0.1", 0))
         dead = spare.getsockname()[1]
-    service = ModelGateService(
-        ("127.0.0.1", 0), ("127.0.0.1", dead), str(tmp_path), accounts=("127.0.0.1", dead)
-    )
-    port = loop.run_until_complete(service.start())
-    thread = threading.Thread(target=loop.run_forever, daemon=True)
-    thread.start()
-    try:
-        with pytest.raises(urllib.error.HTTPError) as answer:
-            post(port, "/oauth/token", b'{"grant_type": "password"}')
-        assert answer.value.code == 503
-        assert json.loads(answer.value.read())["error"]["message"] == (
-            "authentication server unreachable"
+        service = ModelGateService(
+            ("127.0.0.1", 0), ("127.0.0.1", dead), str(tmp_path), accounts=("127.0.0.1", dead)
         )
-    finally:
-        stop_gate(loop, thread, service)
+        port = loop.run_until_complete(service.start())
+        thread = threading.Thread(target=loop.run_forever, daemon=True)
+        thread.start()
+        try:
+            with pytest.raises(urllib.error.HTTPError) as answer:
+                post(port, "/oauth/token", b'{"grant_type": "password"}')
+            assert answer.value.code == 503
+            assert json.loads(answer.value.read())["error"]["message"] == (
+                "authentication server unreachable"
+            )
+        finally:
+            stop_gate(loop, thread, service)
 
 
 def test_only_the_auth_routes_go_to_the_accounts_service():

@@ -22,9 +22,9 @@ pytestmark = pytest.mark.installed_binary
 OVERLOADED = -32001
 
 
-def run_both(codex, tmp_path, scenario):
+def run_both(claim, codex, tmp_path, scenario):
     return (
-        asyncio.run(direct(codex, tmp_path, scenario)),
+        asyncio.run(direct(claim, codex, tmp_path, scenario)),
         asyncio.run(gated(codex, tmp_path, scenario)),
     )
 
@@ -84,14 +84,14 @@ async def unread_answers(attach, home, model):
     }
 
 
-def test_t8_a_flood_gets_the_overload_answer_as_on_loopback(tmp_path, quiet, signed_in):  # noqa: F811
-    want, got = run_both(server_binary(), tmp_path, flood)
+def test_t8_a_flood_gets_the_overload_answer_as_on_loopback(claim, tmp_path, quiet, signed_in):  # noqa: F811
+    want, got = run_both(claim, server_binary(), tmp_path, flood)
     assert want["overload_code"] == [OVERLOADED], "the flood must overload Codex itself"
     assert got == want, (want, got)
 
 
-def test_t8_unread_answers_end_as_on_loopback(tmp_path, quiet, signed_in):  # noqa: F811
-    want, got = run_both(server_binary(), tmp_path, unread_answers)
+def test_t8_unread_answers_end_as_on_loopback(claim, tmp_path, quiet, signed_in):  # noqa: F811
+    want, got = run_both(claim, server_binary(), tmp_path, unread_answers)
     assert got == want, (want, got)
     assert want["other_client_ok"]
 
@@ -131,8 +131,13 @@ async def files_and_exec(attach, home, model):
     return steps
 
 
-def test_t9_files_and_exec_answer_the_same_through_the_front_door(tmp_path, quiet, signed_in):  # noqa: F811
-    want, got = run_both(server_binary(), tmp_path, files_and_exec)
+def test_t9_files_and_exec_answer_the_same_through_the_front_door(
+    claim,
+    tmp_path,
+    quiet,  # noqa: F811 - imported fixture
+    signed_in,  # noqa: F811 - imported fixture
+):
+    want, got = run_both(claim, server_binary(), tmp_path, files_and_exec)
     methods = [step[0] for step in want]
     assert methods.count("command/exec") == 3 and methods.count("fs/readFile") == 2
     assert first_difference(got, want) is None, first_difference(got, want)
@@ -217,10 +222,10 @@ def pty_output(rpc, handle):
     )
 
 
-def test_spawned_pty_resize_matches_the_pinned_server(tmp_path, quiet, signed_in):  # noqa: F811
+def test_spawned_pty_resize_matches_the_pinned_server(claim, tmp_path, quiet, signed_in):  # noqa: F811
     reference = server_binary()
     candidate = binary("ragon")
-    want = asyncio.run(direct(reference, tmp_path, spawned_pty_sizes))
+    want = asyncio.run(direct(claim, reference, tmp_path, spawned_pty_sizes))
     got = asyncio.run(gated(candidate, tmp_path, spawned_pty_sizes))
     assert want[0] == [b"24 80", b"41 113"], want
     assert got == want, (want, got)
@@ -304,8 +309,8 @@ async def stdin_without_opt_in(attach, home, _model):
     assert command["result"]["stdout"] == "legacy\n", command
 
 
-def test_t9_remote_stdin_is_echoed_and_connection_scoped(tmp_path, quiet, signed_in):  # noqa: F811
-    want = asyncio.run(direct(server_binary(), tmp_path, pipe_stdin))
+def test_t9_remote_stdin_is_echoed_and_connection_scoped(claim, tmp_path, quiet, signed_in):  # noqa: F811
+    want = asyncio.run(direct(claim, server_binary(), tmp_path, pipe_stdin))
     got = asyncio.run(gated(binary("ragon"), tmp_path, pipe_stdin))
     assert got == want, (want, got)
 

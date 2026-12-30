@@ -81,7 +81,7 @@ def model_server():
 
 
 @pytest.fixture()
-def server(tmp_path, model_server):
+def server(claim, tmp_path, model_server):
     if not RAGON or not Path(RAGON).is_file():
         if os.environ.get("RAGON_E2E_REQUIRE") == "1":
             pytest.fail("RAGON_E2E_RAGON does not name a built ragon")
@@ -91,9 +91,7 @@ def server(tmp_path, model_server):
     (home / ".ragon").mkdir(parents=True)
     token_file = tmp_path / "token"
     token = _write_token(token_file)
-    with socket.socket() as s:
-        s.bind((LOOPBACK, 0))
-        port = s.getsockname()[1]
+    port = claim()
     env = {
         **os.environ,
         "HOME": str(home),

@@ -184,7 +184,7 @@ def _await_health(daemon: Daemon, log: Path) -> None:
 
 
 @pytest.fixture
-def daemon(tmp_path: Path) -> Iterator[Daemon]:
+def daemon(claim, tmp_path: Path) -> Iterator[Daemon]:
     """The daemon as launchd starts it, on free ports, with nine pictures in its store."""
     python = _python()
     models = tmp_path / "images"
@@ -205,7 +205,7 @@ def daemon(tmp_path: Path) -> Iterator[Daemon]:
     upstreams.script({"searxng": {"results": results}})
 
     job = plistlib.loads(mac_sidecars.images_plist(python, str(models), str(tmp_path), 1 << 30))
-    embedder, search = ic.free_port(), ic.free_port()
+    embedder, search = claim(), claim()
     argv = job["ProgramArguments"]
     argv[argv.index("--image-search-port") + 1] = str(search)
     environment = job["EnvironmentVariables"] | {
