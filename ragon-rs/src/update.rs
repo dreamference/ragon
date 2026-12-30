@@ -3379,6 +3379,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[ignore = "bug #4863"]
+    fn scoop_owns_updates_when_its_install_and_manifest_records_are_present() {
+        let version_dir = tempfile::tempdir().unwrap();
+        let install = version_dir.path().join("install.json");
+        let manifest = version_dir.path().join("manifest.json");
+
+        std::fs::write(&install, br#"{"architecture":"64bit","bucket":"dreamference"}"#).unwrap();
+        assert!(ensure_self_update_allowed(version_dir.path()).is_ok());
+        std::fs::remove_file(&install).unwrap();
+
+        std::fs::write(&manifest, br#"{"version":"0.9.12","bin":["ragon.exe"]}"#).unwrap();
+        assert!(ensure_self_update_allowed(version_dir.path()).is_ok());
+
+        std::fs::write(&install, br#"{"architecture":"64bit","bucket":"dreamference"}"#).unwrap();
+        let error = ensure_self_update_allowed(version_dir.path())
+            .expect_err("self-update must leave a Scoop-managed installation to Scoop");
+        assert!(error.to_string().contains("scoop update ragon"), "{error:#}");
+    }
+
+    #[test]
     fn anonymous_downloads_prefer_browser_download_url_and_authenticated_ones_keep_the_api_url() {
         let both = serde_json::json!({
             "name": "ragon.gz",
