@@ -764,7 +764,10 @@ pub enum Caller<'a> {
 /// `ragon compat hook-shim -- <command>`: runs the user's command with Claude Code's input and
 /// passes its result back to Codex.
 pub fn run_shim(args: &[String], caller: Caller) -> i32 {
-    use std::io::Read;
+    run_shim_with(args, caller, std::io::stdin(), |stdout| print!("{stdout}"))
+}
+
+fn run_shim_with(args: &[String], caller: Caller, mut source: impl std::io::Read, emit: impl FnOnce(&str)) -> i32 {
     use std::io::Write;
     let command = match args {
         [dashes, command] if dashes == "--" => Some(command.clone()),
@@ -776,7 +779,7 @@ pub fn run_shim(args: &[String], caller: Caller) -> i32 {
         return 2;
     };
     let mut raw = String::new();
-    let _ = std::io::stdin().read_to_string(&mut raw);
+    let _ = source.read_to_string(&mut raw);
     let input = serde_json::from_str::<Value>(&raw).map(translate_input).unwrap_or(Value::Null);
     let event = input["hook_event_name"].as_str().unwrap_or_default().to_string();
     let cwd = input["cwd"].as_str().map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
@@ -827,7 +830,7 @@ pub fn run_shim(args: &[String], caller: Caller) -> i32 {
         stdout = value.to_string();
     }
     let (stdout, notes) = if code == 0 { translate_output(&stdout, &event) } else { (stdout, Vec::new()) };
-    print!("{stdout}");
+    emit(&stdout);
     for note in notes {
         eprintln!("{note}");
     }
@@ -840,6 +843,53 @@ mod tests {
 
     fn shim(_: Origin, command: &str) -> String {
         shim_command_for(Path::new("/opt/ragon"), command, false)
+    }
+
+    #[cfg(unix)]
+    const STREAMING_HOOK_FIXTURE: &str = "compat_hooks::tests::streaming_hook_fixture";
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "fixture invoked as a subprocess by the streaming hook test"]
+    fn streaming_hook_fixture() {
+        use std::io::{Read, Write};
+
+        // Make a blocked shim test fail in bounded time on the unfixed code.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(8));
+            std::process::exit(99);
+        });
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(&vec![b'x'; 2 * 1024 * 1024]).unwrap();
+        stdout.flush().unwrap();
+
+        let mut input = String::new();
+        std::io::stdin().read_to_string(&mut input).unwrap();
+        let event: Value = serde_json::from_str(&input).unwrap();
+        assert_eq!(event["large_input"].as_str().unwrap().len(), 2 * 1024 * 1024);
+        writeln!(stdout, "fixture-read-all-input").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #5817: synchronous pipe I/O stalls a streaming hook"]
+    fn streaming_hook_can_read_and_write_large_tool_results() {
+        let executable = std::env::current_exe().unwrap();
+        // Keep the fixture in this case's private home without the launcher test
+        // wrapper replacing its piped stdin and stdout.
+        let case = tempfile::NamedTempFile::new_in(std::env::var_os("HOME").unwrap()).unwrap();
+        std::fs::write(case.path(), STREAMING_HOOK_FIXTURE).unwrap();
+        let command = format!(
+            "RAGON_TEST_CASE_FILE={} exec {} --exact {STREAMING_HOOK_FIXTURE} --ignored --nocapture",
+            shell_word(case.path().to_str().unwrap()),
+            shell_word(executable.to_str().unwrap()),
+        );
+        let input = json!({"hook_event_name":"PostToolUse", "large_input":"y".repeat(2 * 1024 * 1024)}).to_string();
+        let mut output = String::new();
+        let code = run_shim_with(&["--".into(), command], Caller::Mode, input.as_bytes(), |stdout| output.push_str(stdout));
+        assert_eq!(code, 0, "the hook did not finish its pipe exchange");
+        assert!(output.contains(&"x".repeat(2 * 1024 * 1024)));
+        assert!(output.contains("fixture-read-all-input"));
     }
 
     #[test]
