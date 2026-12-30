@@ -969,11 +969,6 @@ def test_pairing_stops_when_ssh_keygen_cannot_make_the_key(monkeypatch, capsys):
 
 
 @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6117: a pairing key without its .pub file is deleted",
-)
 def test_ensure_key_rebuilds_missing_pub_from_private_key():
     made = NodePairing.ensure_key()
     key = NodePairing.key_path()
@@ -986,15 +981,27 @@ def test_ensure_key_rebuilds_missing_pub_from_private_key():
     assert public.read_text(encoding="utf-8").strip() == made
 
 
-def test_a_half_written_key_pair_is_replaced_and_a_failing_ssh_keygen_is_reported(monkeypatch):
+def test_a_private_key_that_ssh_keygen_cannot_read_is_kept_and_reported(monkeypatch):
     key = NodePairing.key_path()
     key.parent.mkdir(parents=True, exist_ok=True)
     key.write_text("private, without its public half", encoding="utf-8")
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda argv, **_: calls.append(argv) or answer(1))
     assert NodePairing.ensure_key() is None
-    assert not key.exists()
-    assert calls[0][0] == "ssh-keygen"
+    assert key.read_text(encoding="utf-8") == "private, without its public half"
+    assert not Path(f"{key}.pub").exists()
+    assert [call[:2] for call in calls] == [["ssh-keygen", "-y"]]
+
+
+def test_a_failing_ssh_keygen_is_reported_when_there_is_no_key(monkeypatch):
+    public = Path(f"{NodePairing.key_path()}.pub")
+    public.parent.mkdir(parents=True, exist_ok=True)
+    public.write_text("a public key without its private half", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **_: calls.append(argv) or answer(1))
+    assert NodePairing.ensure_key() is None
+    assert not public.exists()
+    assert [call[:2] for call in calls] == [["ssh-keygen", "-q"]]
 
 
 def test_a_login_that_fails_leaves_no_run_folder(monkeypatch, capsys):
