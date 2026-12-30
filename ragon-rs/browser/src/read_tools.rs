@@ -10703,6 +10703,12 @@ mod airgap_layers_tests {
         assert_eq!(chosen(), Some(inside));
         let chrome = put("usr/bin/google-chrome-stable", "chrome");
         assert_eq!(chosen(), Some(chrome));
+        // A wrapper that runs snap itself is a launcher too.
+        put("usr/bin/chromium-browser", "#!/bin/sh\nexec /usr/bin/snap run chromium \"$@\"\n");
+        assert_eq!(chosen(), Some(root.path().join("usr/bin/google-chrome-stable")), "a wrapper around snap won");
+        // A native wrapper that only mentions the snap in a comment is not one.
+        let commented = put("usr/bin/chromium-browser", "#!/bin/sh\n# not /snap/bin/chromium\nexec /usr/lib64/chromium-browser/chromium-browser\n");
+        assert_eq!(chosen(), Some(commented), "a comment disqualified a native browser");
         // Where the distribution's `chromium-browser` is a browser of its own, it stays first.
         let own = put("usr/bin/chromium-browser", "#!/bin/sh\nexec /usr/lib64/chromium-browser/chromium-browser\n");
         assert_eq!(chosen(), Some(own));
