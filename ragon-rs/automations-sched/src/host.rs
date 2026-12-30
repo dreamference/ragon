@@ -136,11 +136,16 @@ const PROC_LOCKS_READS: usize = 5;
 /// `None` when it cannot be told (not Linux, no such file, `/proc/locks` unreadable).
 #[cfg(target_os = "linux")]
 pub fn lock_held(path: &Path) -> Option<bool> {
+    lock_held_with(path, |path| std::fs::read_to_string(path).ok())
+}
+
+#[cfg(target_os = "linux")]
+fn lock_held_with(path: &Path, read: impl Fn(&str) -> Option<String>) -> Option<bool> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path).ok()?;
     let (dev, inode) = (meta.dev(), meta.ino());
     let key = format!("{:02x}:{:02x}:{inode}", libc::major(dev), libc::minor(dev));
-    lock_held_in(&key, || std::fs::read_to_string("/proc/locks").ok())
+    lock_held_in(&key, || read("/proc/locks"))
 }
 
 /// `lock_held` with the reader passed in: up to `PROC_LOCKS_READS` reads, stopping at the first that
@@ -1953,7 +1958,7 @@ pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod lock_tests {
-    use super::lock_held_in;
+    use super::{lock_held_in, lock_held_with};
 
     const LOCK_LINE: &str = "1: FLOCK  ADVISORY  WRITE 1234 00:2a:5678 0 EOF\n";
 
@@ -1965,6 +1970,32 @@ mod lock_tests {
             Some(if reads >= from { LOCK_LINE } else { "" }.to_string())
         });
         (held, reads)
+    }
+
+    #[test]
+    #[ignore = "bug #6220"]
+    fn lock_held_matches_mountinfo_device_when_st_dev_differs_on_btrfs() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("scheduler.lock");
+        std::fs::File::create(&lock).unwrap();
+        let metadata = std::fs::metadata(&lock).unwrap();
+        let minor = libc::minor(metadata.dev()) ^ 1;
+        let inode = metadata.ino();
+        let held = |device| lock_held_with(&lock, |path| {
+            if path.starts_with("/proc/self/fdinfo/") {
+                Some("mnt_id:\t62\n".into())
+            } else if path == "/proc/self/mountinfo" {
+                Some(format!("62 1 0:{minor} / /mount rw - btrfs none rw\n"))
+            } else if path == "/proc/locks" {
+                Some(format!("1: FLOCK ADVISORY WRITE 1234 00:{device:02x}:{inode} 0 EOF\n"))
+            } else {
+                None
+            }
+        });
+        assert_eq!(held(minor), Some(true));
+        assert_eq!(held(minor ^ 2), Some(false));
     }
 
     #[test]

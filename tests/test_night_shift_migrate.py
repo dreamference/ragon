@@ -1404,3 +1404,31 @@ def test_an_oversized_or_non_regular_timer_marker_yields_no_window(tmp_path: Pat
     link = tmp_path / "link.timer"
     link.symlink_to(binary)
     assert NightShiftAutomations._read_timer_marker(link) is None
+
+
+@pytest.mark.skipif(not hasattr(os, "O_PATH"), reason="requires Linux procfs lock identity")
+@pytest.mark.xfail(strict=True, reason="bug #6220: btrfs subvolume st_dev differs from mount device")
+def test_lock_held_uses_mountinfo_device_on_btrfs_subvolume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock = tmp_path / "scheduler.lock"
+    lock.touch()
+    metadata = lock.stat()
+    minor = os.minor(metadata.st_dev) ^ 1
+    original_read = Path.read_text
+    lock_line = f"1: FLOCK ADVISORY WRITE 1234 00:{minor:02x}:{metadata.st_ino} 0 EOF\n"
+
+    def read_proc(path: Path, *args: Any, **kwargs: Any) -> str:
+        value = str(path)
+        if value == "/proc/locks":
+            return lock_line
+        if value.startswith("/proc/self/fdinfo/"):
+            return "mnt_id:\t62\n"
+        if value == "/proc/self/mountinfo":
+            return f"62 1 0:{minor} / /mount rw - btrfs none rw\n"
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_proc)
+    assert NightShiftMigrate.lock_held(lock)
+    lock_line = f"1: FLOCK ADVISORY WRITE 1234 00:{minor ^ 2:02x}:{metadata.st_ino} 0 EOF\n"
+    assert not NightShiftMigrate.lock_held(lock)
