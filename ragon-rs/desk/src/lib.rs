@@ -284,6 +284,24 @@ mod tests {
         assert_eq!(never.asked.get(), 0);
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6489"]
+    fn a_pdf_check_never_offers_the_office_install() {
+        let home = tempfile::tempdir().unwrap();
+        installed_desk(home.path());
+        let env = env::testing::env(home.path(), false, "http://127.0.0.1:9");
+        let source = Office { asked: std::cell::Cell::new(0), accept: false };
+        for file in ["packet.pdf", "PACKET.PDF"] {
+            assert_eq!(check_with_office(&env, file, &source, &[]), 0);
+        }
+        assert_eq!(source.asked.get(), 0, "a PDF is rendered without LibreOffice");
+        for file in ["a.docx", "a.XLSX", "a.pptx"] {
+            assert_eq!(check_with_office(&env, file, &source, &[]), 0);
+        }
+        assert_eq!(source.asked.get(), 3);
+    }
+
     #[test]
     fn setup_and_add_dispatch_and_refuse_without_a_home_or_a_verifier() {
         assert_eq!(run(&["setup".into()], None), 2);
