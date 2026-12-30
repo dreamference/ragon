@@ -166,7 +166,7 @@ describe("follow-ups against the scripted server", () => {
     expect(state.queues.t).toEqual([]);
   });
 
-  it.fails("bug #5659: Stop drops the waiting follow-ups before the next turn", async () => {
+  it("bug #5659: Stop drops the waiting follow-ups before the next turn", async () => {
     const queue = [
       { id: "q1", input: [text("first follow-up")], clientUserMessageId: "first" },
       { id: "q2", input: [text("second follow-up")], clientUserMessageId: "second" },
@@ -190,6 +190,7 @@ describe("follow-ups against the scripted server", () => {
     await interruptTurn(server.client, () => {}, "t", "turn-1");
     await sendMessage(server.client, { threadId: "t", activeTurnId: null, input: [text("fresh turn")], followUp: "queue" });
     expect(started).toEqual(["q3"]);
+    expect(await listQueue(server.client, "other")).toEqual([other]);
   });
 
   it("a queued message can be sent into the running turn now", async () => {

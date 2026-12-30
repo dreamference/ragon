@@ -7,6 +7,7 @@
 import type { RpcClient } from "./rpc";
 import type { CollaborationMode } from "./protocol/CollaborationMode";
 import type { ServerNotification } from "./protocol/ServerNotification";
+import type { ThreadQueueListResponse } from "./protocol/v2/ThreadQueueListResponse";
 import type { QueuedSubmission } from "./protocol/v2/QueuedSubmission";
 import type { Thread } from "./protocol/v2/Thread";
 import type { UserInput } from "./protocol/v2/UserInput";
@@ -14,12 +15,23 @@ import { lastUserTurn } from "./composer";
 import { wellFormed } from "./diff";
 import type { ThreadView, Update } from "./store";
 
-/** Stop the turn and its commands through the normal interrupt, discarding advisor previews already in transit. */
-export function interruptTurn(client: RpcClient, dispatch: (action: Update) => void, threadId: string, turnId: string) {
-  dispatch({ type: "advisorInterrupted", threadId, turnId, interrupted: true });
-  return client.interruptTurn(threadId, turnId, () => {
-    dispatch({ type: "advisorInterrupted", threadId, turnId, interrupted: false });
-  });
+/** Stops the turn and drops the messages that were waiting when Stop was requested. */
+export async function interruptTurn(client: RpcClient, dispatch: (action: Update) => void, threadId: string, turnId: string) {
+  const waiting: QueuedSubmission[] = [];
+  let cursor: string | null = null;
+  try {
+    do {
+      const page = await client.request("thread/queue/list", { threadId, cursor }) as ThreadQueueListResponse;
+      waiting.push(...page.data);
+      cursor = page.nextCursor ?? null;
+    } while (cursor !== null);
+  } finally {
+    // A missing queue service must still let the user interrupt the turn.
+    dispatch({ type: "advisorInterrupted", threadId, turnId, interrupted: true });
+    await client.interruptTurn(threadId, turnId, () => {
+      dispatch({ type: "advisorInterrupted", threadId, turnId, interrupted: false });
+    }, () => Promise.all(waiting.map((item) => dropQueued(client, threadId, item))));
+  }
 }
 
 export interface SendOptions {

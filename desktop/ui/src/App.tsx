@@ -2450,9 +2450,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return held ?? (next.project && !startingProject && !(view === "ask" && incognitoOn) ? PROJECT_GONE : null) ?? reading;
   };
 
+  const stopping = useRef(new Set<string>());
   const send = async (text: string, mode: "default" | "steer" | "queue") => {
     const message = text.trim();
-    if (sending) return;
+    if (sending || (selected && stopping.current.has(selected.thread.id))) return;
     // Before anything is run, written or cleared: the words and files stay in the composer.
     const refused = refusal.current();
     if (refused) return notice(refused);
@@ -2476,7 +2477,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const stop = () => {
     if (!selected?.activeTurnId || !composerHere) return;
-    interruptTurn(client, dispatch, selected.thread.id, selected.activeTurnId).catch(notice);
+    const threadId = selected.thread.id;
+    if (stopping.current.has(threadId)) return;
+    stopping.current.add(threadId);
+    void interruptTurn(client, dispatch, threadId, selected.activeTurnId)
+      .catch(notice)
+      .finally(() => stopping.current.delete(threadId));
   };
 
   const setName = async (threadId: string, name: string) => {
