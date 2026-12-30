@@ -33,6 +33,7 @@ fi
     tests/test_admin_signin_page_browser.py \
     tests/test_admin_support_bundle_browser.py \
     tests/test_admin_ui_contract.py \
+    tests/test_amd_linux_release_check.py \
     tests/test_advisor_link_server.py \
     tests/test_advisor_real.py \
     tests/test_advisor_shipped.py \

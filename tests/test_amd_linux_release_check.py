@@ -303,9 +303,13 @@ def test_passes_and_prints_one_line(box):
 def test_the_operator_side_hands_its_options_to_the_box(box, no_pull):
     """The operator may sit at a Mac: this half runs under bash 3.2, which stops at an empty array."""
     env, _, tmp = box
-    _exe(tmp / "bin" / "ssh", '#!/bin/bash\nprintf "%s\\n" "$@" > "$FAKE_IDS.ssh"\n')
+    _exe(
+        tmp / "bin" / "ssh",
+        '#!/bin/bash\nprintf "%s\\n" "$@" > "$FAKE_IDS.ssh"\ncat > "$FAKE_IDS.stdin"\n',
+    )
     out = _run(env, tmp, *(["--no-pull"] if no_pull else []))
     assert out.returncode == 0, out.stdout + out.stderr
+    assert (tmp / "ids.stdin").read_bytes() == SCRIPT.read_bytes()
     host, program = (tmp / "ids.ssh").read_text(encoding="utf-8").splitlines()
     assert host == "box" and program.startswith("bash -s -- --remote ")
     assert ("--no-pull" in program.split()) is no_pull
