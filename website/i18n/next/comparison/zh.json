@@ -5,7 +5,7 @@
   "comparison.row.phone_home": "回传连接",
   "comparison.ragon.licence": "AGPL-3.0-or-later",
   "comparison.ragon.where": "在您的机器上",
-  "comparison.ragon.phone_home": "0，经审计出口检查验证",
+  "comparison.ragon.phone_home": "0，经出站审计（audit egress）验证",
   "comparison.ollama.licence": "MIT",
   "comparison.ollama.where": "本地或云端",
   "comparison.ollama.phone_home": "未说明",

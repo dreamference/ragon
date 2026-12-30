@@ -1,6 +1,6 @@
 {
   "benchmarks.headline": "在我们的机器上测得",
-  "benchmarks.lead": "每台受支持机器的速度和编程任务结果,每个数值旁都附有方法链接。编程任务数值比较的是我们机器上的各种配置,不是排行榜得分。",
+  "benchmarks.lead": "每台受支持机器的速度和编程任务结果，每个数值旁都附有方法链接。编程任务数值比较的是我们机器上的各种配置，不是排行榜得分。",
   "benchmarks.col.machine": "机器",
   "benchmarks.col.speed": "速度（每秒词元数）",
   "benchmarks.col.tasks": "已解决的编程任务",

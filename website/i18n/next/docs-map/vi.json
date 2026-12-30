@@ -13,7 +13,7 @@
   "docs-map.use_3": "Tài liệu của bạn",
   "docs-map.use_4": "Ứng dụng nhắn tin trên điện thoại",
   "docs-map.use_5": "Khi ở xa nhà",
-  "docs-map.run_1": "Ca đêm",
+  "docs-map.run_1": "Night Shift",
   "docs-map.run_2": "ragon-admin",
   "docs-map.run_3": "Mô hình",
   "docs-map.run_4": "Giám sát nút",
@@ -21,5 +21,5 @@
   "docs-map.build_2": "Benchmark",
   "docs-map.build_3": "Lịch sử SWE-bench",
   "docs-map.build_4": "Lộ trình",
-  "docs-map.lede": "Từ lần cài đặt đầu tiên đến việc chạy node của riêng bạn, các hướng dẫn bao quát từng phần của hệ thống."
+  "docs-map.lede": "Từ lần cài đặt đầu tiên đến việc chạy nút của riêng bạn, các hướng dẫn bao quát từng phần của hệ thống."
 }

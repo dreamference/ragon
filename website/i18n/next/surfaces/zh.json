@@ -10,11 +10,11 @@
   "surfaces.desktop.body": "独立窗口中的 Ask 和 Work，为智能体会话提供审批、差异审阅与撤销。Admin 模式、文档技能及 Work 文件附件。",
   "surfaces.desktop.alt": "桌面窗口，显示会话列表和一个差异视图",
   "surfaces.phone.title": "手机消息",
-  "surfaces.phone.body": "通过按账户配对并由你亲自启用的即时通讯应用从手机提问；Admin 显示桥接与节点通知。所有通讯桥接在你配置前均处于关闭状态。",
+  "surfaces.phone.body": "通过按账户配对并由您亲自启用的即时通讯应用从手机提问；Admin 显示桥接与节点通知。所有通讯桥接在您配置前均处于关闭状态。",
   "surfaces.phone.alt": "手机聊天：一个问题和来自本机的状态行",
   "surfaces.phone.status": "正在运行代码仓库中的测试",
   "surfaces.remote.title": "另一台电脑",
-  "surfaces.remote.body": "运行 Linux、macOS 与 Windows 11 的其他电脑可在局域网内使用你 DGX Spark、AMD Ryzen AI Max（Linux 或 Windows 11）或 Apple silicon Mac 节点上的模型。",
+  "surfaces.remote.body": "运行 Linux、macOS 与 Windows 11 的其他电脑可在局域网内使用您的 DGX Spark、AMD Ryzen AI Max（Linux 或 Windows 11）或 Apple silicon Mac 节点上的模型。",
   "surfaces.remote.alt": "一台笔记本通过一条线连接到 DGX Spark",
   "surfaces.remote.client": "笔记本",
   "surfaces.remote.server": "DGX Spark",
@@ -39,7 +39,7 @@
   "surfaces.diff_add": "+ retry = 3",
   "surfaces.diff_run": "  run = tests()",
   "surfaces.status_command": "/status",
-  "surfaces.phone_reply": "对话：parser-kit\n正在回答：是\n物理隔离：关",
+  "surfaces.phone_reply": "对话：parser-kit\n正在回答：是\n网络隔离：关",
   "surfaces.client_command": "ragon exec \"say hi\"",
   "surfaces.client_answer": "你好！"
 }
