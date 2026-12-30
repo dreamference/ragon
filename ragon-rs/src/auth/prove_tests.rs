@@ -141,3 +141,329 @@ fn a_silent_door_is_no_changed_identity() {
     let changed = said(candidate(port, &foreign, &foreign, true), record(&cluster, Some(&machine)));
     assert!(changed.starts_with("The cluster's identity changed: "), "{changed}");
 }
+
+/// A gate with a DNS-only leaf and a request log that records the transport and credential presence.
+struct AddressGate {
+    address: std::net::SocketAddr,
+    requests: Arc<Mutex<Vec<(String, bool, bool)>>>,
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl AddressGate {
+    fn start(bind: &str, authority: &Authority, certificate_node: &str) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let key = KeyPair::generate().unwrap();
+        let node_name =
+            ragon_remote_node::cluster_certificate::node_name(certificate_node).unwrap();
+        let mut params = CertificateParams::new(vec!["localhost".to_owned(), node_name]).unwrap();
+        params
+            .distinguished_name
+            .push(DnType::OrganizationName, "ragon-primary");
+        let cert = params.signed_by(&key, &authority.issuer).unwrap();
+        let private = rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into();
+        let config = Arc::new(
+            ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.der().clone()], private)
+            .unwrap(),
+        );
+        let listener = TcpListener::bind(bind).unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (log, stop, pem) = (requests.clone(), shutdown.clone(), authority.pem.clone());
+        let worker = std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut first = [0];
+                if stream.peek(&mut first).unwrap_or_default() == 0 {
+                    continue;
+                }
+                if first[0] == 0x16 {
+                    let session = rustls::ServerConnection::new(config.clone()).unwrap();
+                    let mut tls = rustls::StreamOwned::new(session, stream);
+                    Self::answer(&mut tls, &log, true, &pem);
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                } else {
+                    Self::answer(stream, &log, false, &pem);
+                }
+            }
+        });
+        Self {
+            address,
+            requests,
+            shutdown,
+            worker: Some(worker),
+        }
+    }
+
+    fn answer(
+        mut stream: impl std::io::Read + Write,
+        log: &Mutex<Vec<(String, bool, bool)>>,
+        tls: bool,
+        pem: &str,
+    ) {
+        let mut reader = BufReader::new(&mut stream);
+        let mut first = String::new();
+        if !reader.read_line(&mut first).is_ok_and(|n| n > 0) {
+            return;
+        }
+        let Some(path) = first.split_whitespace().nth(1) else {
+            return;
+        };
+        let mut credential = false;
+        loop {
+            let mut line = String::new();
+            if !reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                break;
+            }
+            if let Some((name, _)) = line.split_once(':') {
+                credential |= ["authorization", "api-key", "x-api-key"]
+                    .iter()
+                    .any(|header| name.eq_ignore_ascii_case(header));
+            }
+        }
+        log.lock().unwrap().push((path.to_owned(), tls, credential));
+        let body = match path {
+            "/ragon/v1/info" => {
+                r#"{"node_id":"one","node_name":"one","primary_id":"one","primary_name":"one","accounts":true,"tls":true}"#
+            }
+            "/ragon/v1/ca.pem" => pem,
+            _ => "{}",
+        };
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.flush();
+    }
+}
+
+impl Drop for AddressGate {
+    fn drop(&mut self) {
+        self.shutdown
+            .store(true, std::sync::atomic::Ordering::Release);
+        let _ = std::net::TcpStream::connect(self.address);
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+
+// Start writes the credential environment and the session TLS configuration. Run each case in
+// its own process so those writes never race the rest of the launcher's tests.
+fn address_case(name: &str, bind: &str, case: &str) {
+    const CHILD: &str = "RAGON_TEST_ADDRESS_CHILD";
+    let home = tempfile::tempdir().unwrap();
+    if std::env::var(CHILD).as_deref() != Ok(name) {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{}::{name}", module_path!().split_once("::").unwrap().1),
+                "--include-ignored",
+                "--nocapture",
+            ])
+            .env(CHILD, name)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("CODEX_HOME", home.path())
+            .env_remove("RAGON_CLUSTER_FINGERPRINT")
+            .env("RAGON_API_KEY", "sk-ragon-address-fixture")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{stderr}"
+        );
+        return;
+    }
+    crate::destination::without_vpn();
+    let trusted = Authority::new("trusted fixture");
+    let other = Authority::new("other fixture");
+    let served = if matches!(case, "authority" | "no-http-fallback") {
+        &other
+    } else {
+        &trusted
+    };
+    let gate = AddressGate::start(bind, served, if case == "node" { "two" } else { "one" });
+    let url = if case == "dns" {
+        format!("https://localhost:{}", gate.address.port())
+    } else {
+        format!("https://{}", gate.address)
+    };
+    if case != "unconfirmed" {
+        // This subprocess runs one test, before the runtime or HTTP client starts.
+        unsafe {
+            std::env::set_var("RAGON_CLUSTER_FINGERPRINT", pin::fingerprint(&trusted.pem));
+        }
+    }
+    if case == "node" {
+        std::fs::write(
+            home.path().join("primary.json"),
+            serde_json::to_vec(&record(&trusted, None)).unwrap(),
+        )
+        .unwrap();
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let result = runtime.block_on(crate::auth::start_session(&url, home.path(), false));
+    let before_model = gate.requests.lock().unwrap().clone();
+    assert!(
+        before_model
+            .iter()
+            .any(|(path, _, _)| path == "/ragon/v1/info"),
+        "the gate was never reached"
+    );
+    assert!(
+        before_model
+            .iter()
+            .all(|(_, tls, credential)| *tls && !credential),
+        "start used plaintext or sent a credential before proof: {before_model:?}"
+    );
+    match case {
+        "authority" | "node" => {
+            let error =
+                format!("{:#}", result.expect_err("an unproven node was accepted")).to_lowercase();
+            assert!(
+                error.contains("authority")
+                    || error.contains("fingerprint")
+                    || error.contains("identity"),
+                "expected an authority or node identity refusal, got: {error}"
+            );
+        }
+        "unconfirmed" => {
+            let error = format!(
+                "{:#}",
+                result.expect_err("an unconfirmed authority was accepted")
+            );
+            assert!(
+                error.contains("RAGON_CLUSTER_FINGERPRINT") && error.contains("confirm"),
+                "expected instructions to confirm the authority, got: {error}"
+            );
+        }
+        "no-http-fallback" => {
+            assert!(
+                result.is_err(),
+                "an HTTPS origin with the wrong identity was accepted"
+            );
+            assert!(session(home.path(), &url).is_none());
+        }
+        _ => {
+            assert_eq!(
+                result.unwrap_or_else(|error| panic!(
+                    "the confirmed node failed to start: {error:#}"
+                )),
+                (url.clone(), true)
+            );
+            let proof = session(home.path(), &url).expect("start left no proven session");
+            assert_eq!(proof.info().node_id, "one");
+            let bearer = proof
+                .bearer(home.path())
+                .expect("no key for the proven node");
+            runtime.block_on(async {
+                let route = crate::destination::require_direct(&url, home.path()).unwrap();
+                let client = route
+                    .apply(crate::proxy::direct_client_builder(Duration::from_secs(3)))
+                    .build()
+                    .unwrap();
+                client
+                    .get(format!("{url}/v1/models"))
+                    .bearer_auth(bearer)
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+            });
+            assert_eq!(
+                gate.requests.lock().unwrap().last(),
+                Some(&("/v1/models".to_owned(), true, true))
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "bug #5935"]
+fn an_ipv4_address_accepts_the_confirmed_node() {
+    address_case(
+        "an_ipv4_address_accepts_the_confirmed_node",
+        "127.0.0.1:0",
+        "valid",
+    );
+}
+
+#[test]
+#[ignore = "bug #5935"]
+fn an_ipv6_address_accepts_the_confirmed_node() {
+    address_case(
+        "an_ipv6_address_accepts_the_confirmed_node",
+        "[::1]:0",
+        "valid",
+    );
+}
+
+#[test]
+#[ignore = "bug #5935"]
+fn an_address_with_a_different_authority_receives_no_credentials() {
+    address_case(
+        "an_address_with_a_different_authority_receives_no_credentials",
+        "127.0.0.1:0",
+        "authority",
+    );
+}
+
+#[test]
+#[ignore = "bug #5935"]
+fn an_address_with_the_right_authority_and_wrong_node_receives_no_credentials() {
+    address_case(
+        "an_address_with_the_right_authority_and_wrong_node_receives_no_credentials",
+        "127.0.0.1:0",
+        "node",
+    );
+}
+
+#[test]
+#[ignore = "bug #5935"]
+fn an_unattended_address_without_trust_explains_how_to_confirm() {
+    address_case(
+        "an_unattended_address_without_trust_explains_how_to_confirm",
+        "127.0.0.1:0",
+        "unconfirmed",
+    );
+}
+
+#[test]
+fn refused_address_does_not_fall_back_to_http() {
+    address_case(
+        "refused_address_does_not_fall_back_to_http",
+        "127.0.0.1:0",
+        "no-http-fallback",
+    );
+}
+
+#[test]
+fn a_dns_name_accepts_the_confirmed_node() {
+    address_case(
+        "a_dns_name_accepts_the_confirmed_node",
+        "127.0.0.1:0",
+        "dns",
+    );
+}
