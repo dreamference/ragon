@@ -97,7 +97,7 @@ def post_after_previous(
 def test_a_slot_that_is_never_released_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     busy = (429, "application/json", '{"error": "busy"}')
     monkeypatch.setitem(globals(), "post", lambda pair, stream: busy)
-    with pytest.raises(AssertionError, match="still taken after 0.05 seconds"):
+    with pytest.raises(AssertionError, match="the slot was still taken"):
         post_after_previous([], True, seconds=0.05)
 
 
