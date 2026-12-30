@@ -62,6 +62,7 @@ case "$mode" in
     msg='Changed hello.txt.'
     ;;
   stall) msg="I'll make the change now." ;;
+  held) mkdir "$wt/held"; echo x > "$wt/held/file"; echo held/ >> "$root/repo/.git/info/exclude"; chmod 500 "$wt/held"; msg='Nothing needed changing.' ;;
   *) msg='Nothing needed changing.' ;;
 esac
 printf '%s' "$msg" > "$last"
@@ -559,4 +560,29 @@ fn apply_config_matches_python_duration_rules() {
         let log = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && log.contains("1 passed"), "{table}: {log}");
     }
+}
+
+/// A checkout that cannot be removed (on Windows, one with a file held open; here, a folder
+/// without write access) is named in the report; the attempt's own outcome stands.
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #5980"]
+fn reports_pending_cleanup_for_a_checkout_that_stays() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (repo, dir, fake) = setup("held", &["held", "nothing"]);
+    let id = queue(&dir, &repo, None, "Add hello.txt");
+    let mut options = options(&fake);
+    options.best_of = 2;
+    options.nudges = 0;
+    let outcome = run(&dir, &options);
+    let left = worktrees(&dir, None).join(format!("{id}-a1"));
+    let held = left.join("held");
+    let stayed = held.join("file").exists();
+    let report = read(outcome.report.as_deref().unwrap_or(Path::new("/nonexistent")));
+    let _ = std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o700));
+    assert!(stayed, "the fixture did not hold the checkout (run as root?)");
+    assert_eq!(outcome.lines[0], format!("{id}: no-change"));
+    assert!(branches(&repo).trim().is_empty());
+    assert_eq!(report.matches("could not be removed").count(), 1, "{report}");
+    assert!(report.contains(&format!("its checkout `{}` could not be removed", left.display())), "{report}");
 }
