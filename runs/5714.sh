@@ -19,5 +19,17 @@ if grep -rqE 'URL\.canParse\(|Object\.groupBy\(' dist/assets; then echo 'a funct
 for name in 'pdf-*.js' 'pdf.worker.min-*js'; do
     find dist/assets -name "$name" -size +100k -exec grep -lF 'withResolvers:function' {} + | grep -q . || exit 1
 done
+# Monterey checks module-worker imports against child-src. The PDF worker must load alone.
+node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { parseAst } from "vite";
+const assets = "dist/assets";
+const workers = readdirSync(assets).filter(name => /^pdf\.worker\.min-.*\.js$/.test(name));
+assert.equal(workers.length, 1, "expected one production PDF worker");
+const module = parseAst(readFileSync(assets + "/" + workers[0], "utf8"));
+assert.deepEqual(module.body.filter(node => node.type === "ImportDeclaration").map(node => node.source.value), [],
+  "the production PDF worker must not request helper modules on Safari 15.4");
+JS
 npm test -- src/safari-apis.test.ts | tee "$RUN_EVIDENCE/safari-apis.log"
 finish_run
