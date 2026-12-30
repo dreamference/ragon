@@ -402,6 +402,8 @@ struct Turn {
     limit_reason: Option<String>,
     /// The chat stopped it, so an end that reads as interrupted is its end.
     stopped: bool,
+    /// A group stop requested before this turn has an id.
+    stop_pending: bool,
     /// When to look again at how it ended, and how often after that (`Hub::look_at_end`).
     recheck: Option<(Instant, u8)>,
     /// The air gap came on while it ran: nothing more of it goes to its messenger, also when the
@@ -563,6 +565,7 @@ impl Turn {
             watch: Watch::new(now_ms()),
             limit_reason: None,
             stopped: false,
+            stop_pending: false,
             recheck: None,
             withheld: false,
             sealed: Arc::default(),
@@ -1744,7 +1747,7 @@ impl Hub {
                 }
                 self.confirm_owner(&chat, &sender).await;
                 if self.group_role(&chat, &sender) == Role::Member {
-                    self.stop(&chat, &to).await;
+                    self.stop_group(&chat, &to).await;
                 } else {
                     self.refuse(&chat, &sender, "stop");
                 }
@@ -1811,6 +1814,14 @@ impl Hub {
             return;
         }
         self.confirm_owner(chat, sender).await;
+        if text.eq_ignore_ascii_case("/stop") {
+            if self.group_role(chat, sender) == Role::Member {
+                self.stop_group(chat, to).await;
+            } else {
+                self.refuse(chat, sender, "stop");
+            }
+            return;
+        }
         // A typed yes or no while the group's task asks (GR-7).
         if self.group_text_answer(chat, to, sender, text) {
             return;
@@ -2347,6 +2358,24 @@ impl Hub {
         self.notice(chat, "This chat is already paired.");
     }
 
+    async fn stop_group(&mut self, chat: &str, to: &str) {
+        let Some(thread) = self.current(chat) else { return };
+        if let Some(waiting) = self.group_queue.get_mut(&thread) {
+            waiting.retain(|(_, destination, _, _)| destination != to);
+        }
+        let Some(turn) = self.turns.get_mut(&thread).filter(|turn| turn.to == to && turn.role == Some(Role::Member)) else {
+            return;
+        };
+        if turn.stopped {
+            return;
+        }
+        if turn.id.is_none() {
+            turn.stop_pending = true;
+        } else {
+            self.stop(chat, to).await;
+        }
+    }
+
     async fn stop(&mut self, chat: &str, to: &str) {
         let Some(thread) = self.current(chat) else { return };
         let Some(turn) = self.turns.get(&thread).and_then(|t| t.id.clone()) else {
@@ -2835,6 +2864,10 @@ impl Hub {
             "turn/started" => {
                 if let (Some(turn), Some(id)) = (self.turns.get_mut(&thread), params.pointer("/turn/id").and_then(Value::as_str)) {
                     turn.id = Some(id.to_string());
+                    if std::mem::take(&mut turn.stop_pending) {
+                        let (chat, to) = (turn.chat.clone(), turn.to.clone());
+                        self.stop(&chat, &to).await;
+                    }
                 }
             }
             "item/agentMessage/delta" => {
@@ -4813,7 +4846,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #5655: a tagged group stop enters the message queue"]
     async fn group_stop_does_not_enqueue_a_prompt() {
         let dir = tempfile::tempdir().unwrap();
         let group = "telegram:-100";
@@ -4928,6 +4960,7 @@ mod tests {
             watch: Watch::new(0),
             limit_reason: None,
             stopped: false,
+            stop_pending: false,
             recheck: None,
             withheld: false,
             sealed: Arc::default(),

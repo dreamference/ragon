@@ -904,6 +904,9 @@ impl Daemon {
     /// A tag of someone who may only get answers (GR-9). It never reaches `group_turns` or the
     /// bridge's own link: neither the group's thread nor a named member's later turn holds it (GR-10).
     async fn on_stranger(&mut self, group: &str, sender: &str, text: &str) {
+        if text.trim().eq_ignore_ascii_case("/stop") {
+            return;
+        }
         if self.answers_allowed(group) {
             let next = self.strangers.message(group, sender, text, now_ms());
             if let Some(kind) = self.strangers.refusal_line(group, sender, now_ms()) {
@@ -1003,6 +1006,9 @@ impl Daemon {
                     }
                     let input = agent::turn_input(&text, &[]);
                     self.start_turn(Some(group), thread, input).await;
+                }
+                Do::Interrupt { thread, turn } => {
+                    self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other).await;
                 }
                 Do::Send { group, sender, parts } => {
                     for part in parts {

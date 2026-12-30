@@ -33,6 +33,8 @@ pub enum Do {
     OpenThread { group: String, sender: String },
     /// `turn/start` on the group's thread.
     StartTurn { group: String, sender: String, thread: String, text: String },
+    /// Interrupts the running turn in this group.
+    Interrupt { thread: String, turn: String },
     /// One message into the group, each part already carrying the prefix.
     Send { group: String, sender: String, parts: Vec<Styled> },
     /// Answer a server request with its method's refusal payload.
@@ -48,6 +50,8 @@ struct State {
     thread: Option<String>,
     opening: bool,
     running: Option<String>,
+    turn: Option<String>,
+    stop_pending: bool,
     answer: String,
     waiting: VecDeque<(String, String)>,
 }
@@ -119,6 +123,8 @@ impl GroupTurns {
     pub fn give_up(&mut self, group: &str) {
         if let Some(state) = self.groups.get_mut(group) {
             state.running = None;
+            state.turn = None;
+            state.stop_pending = false;
             state.opening = false;
             state.answer.clear();
             state.waiting.clear();
@@ -132,6 +138,17 @@ impl GroupTurns {
 
     /// A tagged message of an allowed group.
     pub fn message(&mut self, group: &str, sender: &str, text: &str) -> Vec<Do> {
+        if text.trim().eq_ignore_ascii_case("/stop") {
+            let Some(state) = self.groups.get_mut(group) else { return Vec::new() };
+            state.waiting.clear();
+            if state.running.is_some() && !state.stop_pending {
+                state.stop_pending = true;
+                if let (Some(thread), Some(turn)) = (&state.thread, &state.turn) {
+                    return vec![Do::Interrupt { thread: thread.clone(), turn: turn.clone() }];
+                }
+            }
+            return Vec::new();
+        }
         if self.groups.len() >= 256 && !self.groups.contains_key(group) { return Vec::new(); }
         let state = self.groups.entry(group.to_owned()).or_default();
         if state.waiting.len() >= WAITING {
@@ -184,6 +201,16 @@ impl GroupTurns {
         let Some(thread) = thread_of(event) else { return Vec::new() };
         let Some(group) = self.groups.iter().find(|(_, s)| s.thread.as_deref() == Some(thread)).map(|(g, _)| g.clone()) else { return Vec::new() };
         match event {
+            AgentEvent::TurnStarted { turn, .. } => {
+                let state = self.groups.get_mut(&group).expect("group owning this thread");
+                if state.running.is_some() && state.turn.is_none() {
+                    state.turn = Some(turn.clone());
+                    if state.stop_pending {
+                        return vec![Do::Interrupt { thread: thread.to_owned(), turn: turn.clone() }];
+                    }
+                }
+                Vec::new()
+            }
             AgentEvent::Delta { text, .. } => {
                 if let Some(state) = self.groups.get_mut(&group)
                     && state.running.is_some()
@@ -208,6 +235,8 @@ impl GroupTurns {
             AgentEvent::TurnCompleted { error, .. } => {
                 let state = self.groups.get_mut(&group).expect("group owning this thread");
                 let Some(sender) = state.running.take() else { return Vec::new() };
+                state.turn = None;
+                state.stop_pending = false;
                 let answer = std::mem::take(&mut state.answer);
                 let mut done = match error {
                     Some(_) => vec![notice(&group, &sender, "I could not answer that.")],
@@ -235,7 +264,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5655: a tagged group stop enters the message queue"]
     fn group_stop_waits_for_the_turn_id_and_clears_only_its_group() {
         let mut turns = GroupTurns::default();
         let thread = open(&mut turns, "g1");
@@ -245,8 +273,7 @@ mod tests {
         assert!(turns.message("g1", "member", "/stop").is_empty());
         let started = AgentEvent::TurnStarted { thread: thread.clone(), turn: "turn".into() };
         let actions = turns.event(&started);
-        assert_eq!(actions.len(), 1, "the pending Stop must interrupt the newly named turn");
-        assert!(format!("{:?}", actions[0]).contains("Interrupt"));
+        assert_eq!(actions, [Do::Interrupt { thread: thread.clone(), turn: "turn".into() }]);
         assert!(turns.event(&started).is_empty());
         assert!(!turns.event(&AgentEvent::TurnCompleted { thread, error: None }).iter()
             .any(|action| matches!(action, Do::StartTurn { .. })));
