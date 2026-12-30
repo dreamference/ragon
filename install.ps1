@@ -2823,7 +2823,8 @@ if ($Role -eq "node") {
     Say "Weights: from a Linux node, ragon-admin node sync-model <this node> qwen3.8-27b-nvfp4-dflash2 copies them into $($NodePaths.Models) and restarts the engine on them."
     # The job account's password: the first pairing's ssh login asks for it once. Shown here only.
     if ($script:NodeJobPassword) {
-        Say "Pairing: on the primary, ragon node add asks once for the password of $NodeJobAccount on this PC:"
+        Say "Pairing: on the primary, run ragon-admin node add <node> --user $NodeJobAccount"
+        Say "SSH asks once for the password of $NodeJobAccount on this PC:"
         Say "  $script:NodeJobPassword"
         Say "  It is shown only now and stored nowhere. A new one: net user $NodeJobAccount * (elevated)."
     } elseif (& $NodeHooks.UserExists $NodeJobAccount) {

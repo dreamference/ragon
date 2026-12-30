@@ -764,7 +764,6 @@ $env:KNOWS = " server memory [--plan] server setup [--plan | --yes]"
 
 
 @pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
-@pytest.mark.xfail(strict=True, reason="bug #5644: pairing receipt names the wrong CLI")
 def test_first_pairing_receipt_names_primary_admin_command(tmp_path: Path) -> None:
     """Execute the installer's first-pairing receipt and parse the command it prints."""
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
