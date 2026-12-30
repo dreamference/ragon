@@ -1008,7 +1008,9 @@ class ApprovalCoordinator(
         val views = ArrayList<FileView>()
         val fallback = ArrayList<Pair<String, String>>()
         for (c in record.changes) {
-            val file = places[c.path] ?: return null
+            // Once a move is applied, the file is at its target.
+            val name = UnifiedDiff.moveTargetOf(c.kind)?.takeIf { applied } ?: c.path
+            val file = places[name] ?: return null
             val disk = try { fs.readText(file.diskPath) } catch (_: java.io.IOException) {
                 fallback.add(file.displayPath to c.diff)
                 continue

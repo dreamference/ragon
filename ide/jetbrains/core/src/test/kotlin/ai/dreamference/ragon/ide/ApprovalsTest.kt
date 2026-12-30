@@ -573,17 +573,15 @@ class ApprovalsTest {
     }
 
     @Test fun diffOfACompletedMoveReadsTheNewPath() {
-        assertFailsWith<AssertionError> {   // bug #6066
-            for ((patch, after) in listOf(diff to "a\nB\n", "" to "a\nb\n")) {
-                val r = Rig(); r.disk.files.remove("/work/p/f.txt"); r.disk.files["/work/p/g.txt"] = after
-                r.c.handleServerMessage(mapOf("method" to "item/completed", "params" to mapOf("threadId" to "th", "turnId" to "t1", "item" to mapOf(
-                    "type" to "fileChange", "id" to "m1", "status" to "completed", "changes" to listOf(mapOf("path" to "f.txt", "kind" to mapOf("type" to "update", "move_path" to "g.txt"), "diff" to patch))))))
-                val view = assertIs<ApprovalCoordinator.DiffView.Files>(r.c.diffView("th", "t1", "m1"))
-                val file = view.files.single()
-                assertEquals("a\nb\n", file.left)
-                assertEquals(after, file.right)
-                assertEquals("/work/p/g.txt", file.fsPath)
-            }
+        for ((patch, after) in listOf(diff to "a\nB\n", "" to "a\nb\n")) {
+            val r = Rig(); r.disk.files.remove("/work/p/f.txt"); r.disk.files["/work/p/g.txt"] = after
+            r.c.handleServerMessage(mapOf("method" to "item/completed", "params" to mapOf("threadId" to "th", "turnId" to "t1", "item" to mapOf(
+                "type" to "fileChange", "id" to "m1", "status" to "completed", "changes" to listOf(mapOf("path" to "f.txt", "kind" to mapOf("type" to "update", "move_path" to "g.txt"), "diff" to patch))))))
+            val view = assertIs<ApprovalCoordinator.DiffView.Files>(r.c.diffView("th", "t1", "m1"))
+            val file = view.files.single()
+            assertEquals("a\nb\n", file.left)
+            assertEquals(after, file.right)
+            assertEquals("/work/p/g.txt", file.fsPath)
         }
     }
 }
