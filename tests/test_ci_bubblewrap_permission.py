@@ -103,6 +103,34 @@ SHARED = [
         ("bwrap",),
         "python -m pytest tests/test_node_run_through_serve_job.py",
     ),
+    (
+        "release-build.yml",
+        "desktop",
+        "The sandbox the launcher runs under",
+        ("bwrap",),
+        None,
+    ),
+    (
+        "release-build.yml",
+        "ragon",
+        "Test model load stops the code index",
+        ("bwrap",),
+        "tests/test_code_index.py::test_model_load_stops_a_running_code_index",
+    ),
+    (
+        "release-dry-run.yml",
+        "codex-tests",
+        "User service manager and bubblewrap",
+        ("bwrap",),
+        "sudo loginctl enable-linger",
+    ),
+    (
+        "unrun-tests.yml",
+        "built-ragon",
+        "b-file-01 ragon docs add / reindex / remove (tracker 23)",
+        ("bwrap",),
+        "npx vitest run src/real-ragon.test.ts",
+    ),
 ]
 SCRIPT = "scripts/ci/userns_profiles.sh"
 
@@ -137,6 +165,8 @@ def _run(
         programs,
         work / "scripts/ci",
         work / "scripts/qa",
+        work / "ragon-docs-rs",
+        work / "desktop/electron",
         home / ".cargo/bin",
         export,
         tmp_path / "jdk/bin",
@@ -199,7 +229,10 @@ bwrap traced""",
         work / "scripts" / "ci_egress_audit.sh": f"{record}\nbwrap a-test",
         work / "scripts/qa/post_build_airgapped_sandbox_network.sh": record,
         work / "scripts/qa/post_build_sandbox_host_sockets.sh": record,
-        home / ".cargo/bin/cargo": f"{record}\nbwrap a-test",
+        # The index crate's own tests run before the step installs bubblewrap.
+        home / ".cargo/bin/cargo": f'{record}\ncase "$*" in *"--test index") ;; *) bwrap a-test ;; esac',
+        programs / "npm": record,
+        programs / "npx": f"{record}\nbwrap a-test",
     }
     for path, body in stubs.items():
         path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
@@ -211,6 +244,8 @@ bwrap traced""",
             "PATH": f"{programs}:/usr/bin:/bin",
             "HOME": str(home),
             "RAGON_BIN": str(programs),
+            "RAGON_DIR": str(programs),
+            "GITHUB_ENV": str(tmp_path / "github-env"),
             "RUNNER_TEMP": str(tmp_path),
             "APPARMOR_DIR": str(apparmor),
             "JAVA_HOME_17_X64": str(tmp_path / "jdk"),
@@ -429,6 +464,18 @@ def test_a_loaded_profile_that_does_not_confine_the_program_ends_the_step(tmp_pa
     assert done.returncode != 0, log
     assert "runs as unconfined, not under ragon-bwrap" in done.stderr
     assert "sysctl" not in log
+
+
+def test_no_step_adds_a_bubblewrap_profile_without_asking_whether_it_needs_one() -> None:
+    """One duplicate on a runner breaks every later step of the same job (tracker #4472)."""
+    unasked = {
+        (path.name, job, step.get("name"))
+        for path in sorted(WORKFLOWS.glob("*.y*ml"))
+        for job, step in _steps(path)
+        if "/etc/apparmor.d/ragon-bwrap" in step.get("run", "")
+        and "if ! sandboxed; then" not in step["run"]
+    }
+    assert unasked == set()
 
 
 def test_no_step_turns_the_rule_off_for_the_whole_runner() -> None:
