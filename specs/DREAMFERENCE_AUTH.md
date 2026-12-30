@@ -788,6 +788,131 @@ The plan is `backlog/plan-auth-1.md`. Its rows form five lanes that run in paral
 - **Egress.** The login trace of §16 stays on the allowed addresses.
 - **Live.** A nightly run of the compatibility tests against a real gate, and the end-to-end gate of §17.
 
+### 18.1 First sign-in on a fresh machine (release gate from 0.9.13)
+
+Every release must prove the first sign-in for each offered combination below
+([#5886](https://github.com/dreamference/ragon-tracker/issues/5886)).
+A method is the way the person authenticates. In a **code** row a local account
+approves the code. In a **company** row the provider authenticates the person
+before approval. The two rows need separate fresh starts even when they use
+the same device-code transport.
+
+**Current entry points.** The terminal picker and its dispatch are in
+`ragon-rs/src/auth/screen.rs:420-427,554-560`. Company sign-in uses that
+picker's device-code choice and the primary's verification page
+(`specs/DREAMFERENCE_ENTERPRISE_AUTH.md:58-59`). The desktop password form
+and conditional company button are in `desktop/ui/src/AccountGate.tsx:250,279-309`.
+The company button starts the device flow in `desktop/electron/src/company-login.ts:47-69`.
+**D** below cites the desktop's complete signed-out form at
+`desktop/ui/src/AccountGate.tsx:279-309` and its bridge at
+`desktop/ui/src/bridge.ts:1023-1042`. The form has no independent local
+device-code action or API-key input. A terminal instruction in the app
+(`desktop/ui/src/PrimaryDialog.tsx:106`) belongs to the terminal surface.
+
+**Default 1 for the issue lead — row and script names.** Each code span in
+the matrix is a distinct required row ID. Run it as
+`python runs/5886.py <row-id>` on the named system using its candidate kit.
+This is the script to implement for #5886. It must reject a mismatched host
+or unknown row ID.
+
+| Surface | Method | Linux | Mac | Windows |
+| --- | --- | --- | --- | --- |
+| Terminal first-run screen | Password | `terminal-password-linux` | `terminal-password-mac` | `terminal-password-windows` |
+| Terminal first-run screen | One-time code | `terminal-code-linux` | `terminal-code-mac` | `terminal-code-windows` |
+| Terminal first-run screen | API key | `terminal-key-linux` | `terminal-key-mac` | `terminal-key-windows` |
+| Terminal first-run screen | Company sign-in | `terminal-company-linux` | `terminal-company-mac` | `terminal-company-windows` |
+| Desktop app | Password | `desktop-password-linux` | `desktop-password-mac` | `desktop-password-windows` |
+| Desktop app | One-time code (local account) | not offered (D) | not offered (D) | not offered (D) |
+| Desktop app | API key | not offered (D) | not offered (D) | not offered (D) |
+| Desktop app | Company sign-in | `desktop-company-linux` | `desktop-company-mac` | `desktop-company-windows` |
+
+**What one passing row proves**
+
+1. Start a disposable OS user or equivalent isolated profile on the named
+   system. Before launching the candidate, verify the Ragon home is absent,
+   the credential store and browser profile are empty, and there is no stored
+   key, pin, previous primary, login cookie, or credential inherited from the
+   environment. Provision the expected account or key on the fixture primary
+   only. Record the expected primary ID, certificate fingerprint and account ID.
+2. Launch the signed-out surface, select the fixture primary and confirm its
+   fingerprint through the normal first-contact path. Drive the named action:
+   submit the password, approve the displayed code, submit the fixture key,
+   or complete company sign-in. Require the candidate to report success.
+   A key must be accepted by the confirmed primary before it can be stored.
+3. Check that the home now contains the one expected credential kind and its
+   bound primary record (§11). Shut down the client and its app-server.
+   Start the same installed surface in a new process with the same home,
+   without entering credentials. Require signed-in status and an authenticated
+   request to the confirmed primary returning the expected account ID. Check
+   both the recorded primary ID and fingerprint. For a key, check its owner
+   using that request.
+4. Scan client, server and provider logs, stdout/stderr, traces and receipt
+   artifacts for the fixture password, key, codes, cookies and issued tokens.
+   Fail on a match, naming only the leaking artifact and secret type. Keep
+   the credential store and unsanitized capture out of published evidence.
+
+**Default 2 for the issue lead — company fixture.** Run a disposable OIDC issuer
+on loopback with a known issuer, client and subject. Configure the fixture
+primary with that provider and enable company sign-in. Use the actual verification
+page, match the displayed code, authenticate at the fixture issuer, complete
+the callback and approve the originating request. Check that the primary
+maps the subject to the expected Ragon account and that the client completes
+its poll. Only the upstream identity provider is simulated. A browser fixture
+already exercises the authorization redirect and first account mapping in
+`tests/test_accounts_signin_company_browser.py:71-74,150-165`.
+
+**Default 3 for the issue lead — execution venue.** All terminal rows may run
+on a hosted runner of the matching OS using a PTY (ConPTY on Windows) and an
+automated browser for approval. Desktop rows may also run hosted when they
+exercise the packaged desktop's production form action or its shared call,
+including the desktop bridge, first-contact, storage and restart paths.
+Use a real logged-in desktop session on that OS if the package needs a window
+server, system browser or native credential store unavailable on the hosted
+runner. An instrumented desktop session can run unattended.
+[#5660, ruling 7](https://github.com/dreamference/ragon-tracker/issues/5660)
+allows shared-call proof without manual clicks. A raw app-server RPC alone
+does not establish which desktop action invoked it.
+
+**Existing proof and its limits.** At the #5660 repair
+`5a7f4ae4e2b28d7ac55702f434fadbac433893b7`, `runs/5660.sh:8-17`
+invokes the real app-server. `runs/5660.py:48-59,134-159` supplies the trusted
+fingerprint and verifies code/key persistence on restart.
+`ragon-rs/tests/auth_signin_rpc.rs:330,361,373` covers first RPC sign-in by
+code/key, password and browser. `runs/5076.sh:9-18` and
+`runs/5076.py:651-696,1092-1099` cover password first contact, private
+storage, status and terminal confirmation, with two terminal cases omitted
+on Windows. The browser notice in `ragon-rs/src/browser_first_run.rs:537,652`
+concerns browser selection. On the spec base, `ragon-rs/tests/auth_screen.rs:59,91`
+checks picker dispatch and the password form. The packaged desktop password
+case checks account identity and storage at
+`desktop/electron/e2e/gate-signin.e2e.ts:57-79,134-145`. These checks supply
+fixtures and assertions for the rows. The Linux-only closeout in #5660 ruling 9
+applies to that repair.
+
+**Release preflight.** The existing required build steps include packaged
+desktop sign-in for three platforms in `scripts/required_ci_jobs.py:102,115-117`,
+enforced by `.github/workflows/release-build.yml:1962,1993`. The 0.9.12
+promotion check compares the approved head with the candidate at
+`.github/workflows/release-promote.yml:34-40`; its artifact proof uses the
+candidate checksum manifest (`docs/dev/release-on-green.md:90-106`).
+Neither the packaged step name nor the aggregate approval identifies these
+18 first-sign-in receipts.
+
+**Default 4 for the issue lead — required receipt list.** Keep the 18 row IDs
+and their scripts in a versioned required list beside the build-step list in
+`scripts/required_ci_jobs.py`. Preflight must enumerate this list independently
+of available receipts. Require a completed, passing receipt for each ID with
+its OS, surface, method, full candidate commit, candidate checksum-manifest
+digest and tested package digest matching that candidate's manifest. Record
+the evidence location and script exit status. Rebuilding different artifacts
+or changing the head requires receipts for the new candidate. Before release
+approval, fail and print every affected row ID and reason for missing,
+skipped, failed, malformed, conflicting or mismatched evidence. Apply this
+from the first 0.9.13 candidate: an unwritten script or unavailable runner
+holds the release and the refusal names its row. Only the six explicitly
+unoffered cells are outside the list. When a surface offers one of them,
+add its row and receipt requirement in the same change.
+
 ## 19. Out of scope, and the 3.0 list
 
 0.9.11 adds [enterprise sign-in](./DREAMFERENCE_ENTERPRISE_AUTH.md) with one outside OpenID Connect provider, decided by the owner on 2026-12-16. It builds on the client contract in §5 and brings three hardening items forward from 3.0 into 0.9.11: lockout and rate limits, refresh-token rotation with signing-key rollover, and a local password policy when enterprise sign-in is on.
