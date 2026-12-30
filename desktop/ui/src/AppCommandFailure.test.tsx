@@ -108,6 +108,32 @@ async function openWindow(requests: Request[]): Promise<void> {
   await vi.waitFor(() => expect(host.querySelector(".thread-pane .turns .item.user")).not.toBeNull());
 }
 
+describe("a slash command refused by the window keeps the draft", () => {
+  // Expected failure, bug #6190.
+  it.fails.each([
+    ["work", "/goal fix the tests", "Open a chat to set its goal."],
+    ["work", "/rename draft name", "Open a chat to rename it."],
+    ["work", "/plan think this through", "The server offers no Plan mode."],
+    ["work", "/night add update the docs", "Open a chat in a project to queue a task for it."],
+    ["ask", "/init keep these words", "/init is Work's: open a chat in a project."],
+  ])("in %s keeps %s when the window refuses it (#6190)", async (view, words, message) => {
+    window.location.hash = `#${view}`;
+    const requests = fakeBridge({ answers: { "thread/list": { data: [], nextCursor: null } } });
+    const bridge = window.electronBridge!;
+    const send = bridge.sendMessageFromView.bind(bridge);
+    bridge.sendMessageFromView = async (value) =>
+      (value as { type: string }).type === "work/target" ? { cwd: null } : send(value);
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(methods(requests)).toContain("thread/list"));
+    await vi.waitFor(() => expect(composer()?.disabled).toBe(false));
+    await typeInComposer(words);
+    expect(composer().value).toBe(words);
+    await press("Enter", composer());
+    expect(composer().value).toBe(words);
+    expect(host.querySelector(".toast.notice")?.textContent).toContain(message);
+  });
+});
+
 describe("a command the server refuses gives its words back", () => {
   it("puts /goal and its words back in the composer when thread/goal/set is refused (#4134)", async () => {
     const requests = fakeBridge({ refused: ["thread/goal/set"] });
