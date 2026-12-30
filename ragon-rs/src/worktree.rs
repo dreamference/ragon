@@ -1036,7 +1036,11 @@ fn current_tree(checkout: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("could not read the changes in {}", checkout.display()))
 }
 
-fn apply_session(mut session: Session, into: &Path) -> (Vec<String>, i32) {
+fn apply_session(session: Session, into: &Path) -> (Vec<String>, i32) {
+    apply_session_with(session, into, || {})
+}
+
+fn apply_session_with(mut session: Session, into: &Path, after_apply: impl FnOnce()) -> (Vec<String>, i32) {
     // Before the tree: a commit made in between is then not taken for applied.
     let commit = git_text(&session.checkout, &["rev-parse", "--verify", "--quiet", "HEAD"]);
     let tree = match current_tree(&session.checkout) {
@@ -1046,6 +1050,7 @@ fn apply_session(mut session: Session, into: &Path) -> (Vec<String>, i32) {
     let from = session.applied.clone().unwrap_or_else(|| session.base.clone());
     match apply_between(into, &from, &tree, &session.branch) {
         Ok(lines) => {
+            after_apply();
             // With nothing new, commits made since the last apply were not applied.
             // A read that fails, of a folder that just vanished say, tells nothing.
             if git_text(&session.checkout, &["rev-parse", &format!("{from}^{{tree}}")]).is_some_and(|before| before != tree) {
@@ -2004,6 +2009,32 @@ mod tests {
         assert_eq!(git_text(&session.checkout, &["status", "--porcelain"]).as_deref(), Some("?? new.py"));
         let (lines, _) = command(&home, &cwd, "status", true);
         assert!(lines.iter().any(|line| line == "Nothing to apply."), "{lines:?}");
+    }
+
+    #[test]
+    #[ignore = "bug #6499: Apply loses its receipt when interrupted after Git writes"]
+    fn apply_recovers_after_patch_write_before_receipt() {
+        let fixture = Fixture::new("apply-receipt");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        let changed = "def login():\n    return True\n";
+        std::fs::write(session.checkout.join("auth.py"), changed).unwrap();
+        let index = git_text(&repo, &["ls-files", "--stage"]).unwrap();
+        let interrupted = std::panic::catch_unwind(|| {
+            apply_session_with(session.clone(), &repo, || panic!("interrupted after Git wrote"));
+        });
+        assert!(interrupted.is_err());
+        assert_eq!(std::fs::read_to_string(repo.join("auth.py")).unwrap(), changed);
+        std::fs::write(repo.join("unrelated.txt"), "keep this edit\n").unwrap();
+
+        let (lines, code) = command(&home, &repo, &format!("apply {}", session.id), false);
+
+        assert_eq!(code, 0, "{lines:?}");
+        assert_eq!(std::fs::read_to_string(repo.join("auth.py")).unwrap(), changed);
+        assert_eq!(std::fs::read_to_string(session.checkout.join("auth.py")).unwrap(), changed);
+        assert_eq!(std::fs::read_to_string(repo.join("unrelated.txt")).unwrap(), "keep this edit\n");
+        assert_eq!(git_text(&repo, &["ls-files", "--stage"]).unwrap(), index);
+        assert!(Session::read(&session.home).unwrap().applied.is_some());
     }
 
     #[test]
