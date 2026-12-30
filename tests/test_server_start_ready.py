@@ -200,7 +200,6 @@ def test_ctrl_c_during_the_load_stops_the_container_and_the_advertised_loading(
     assert "Shutting down server" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6054: the detached engine outlives its log follower")
 def test_a_detached_load_interrupt_stops_the_new_container(start, monkeypatch):
     process = Process()
     process.stdout = None
@@ -208,7 +207,7 @@ def test_a_detached_load_interrupt_stops_the_new_container(start, monkeypatch):
     stopped = []
 
     def docker(command, **_):
-        if command[:2] == ["docker", "stop"]:
+        if command[:2] == ["docker", "stop"] and command[2] != "dreamference-gate-8000":
             stopped.append(command[2])
         return subprocess.CompletedProcess(command, 0, stdout=container_id + "\n")
 

@@ -5703,14 +5703,12 @@ class DreamferenceCLIController:
 
             diffusion_mgr = cls._start_diffusion_sidecar(args, config, engine)
 
-            # Start monitoring thread before server launch
             from dreamference.hardware import get_model_launch_overrides
 
             recipe = get_model_launch_overrides(args.model, engine)
             monitor = create_model_loading_monitor(
                 vllm_mgr, recipe_env_keys=set(recipe.get("env", {}).keys())
             )
-            monitor.start()
             return diffusion_mgr, monitor
         except BaseException:
             # Ctrl-C while a sidecar is set up: nothing was launched, so, as after a
@@ -5796,6 +5794,8 @@ class DreamferenceCLIController:
             # Again: a setup may have begun since, and stops nothing that this start brings up later.
             cls._refuse_on_an_advisor_machine()
             cls._launch_model_server(vllm_mgr, args, config, engine)
+            # Health checks belong to the new engine once it has replaced the old one.
+            monitor.start()
             cls._wait_for_model_server(monitor, vllm_mgr)
 
             if monitor.server_ready:
@@ -5828,6 +5828,8 @@ class DreamferenceCLIController:
         except KeyboardInterrupt:
             print("\n⏹️  Shutting down server...")
             cls._terminate_server_process(vllm_mgr)
+            if not monitor.server_ready and vllm_mgr.launched_container_id:
+                vllm_mgr.stop_server(port=args.port, container_id=vllm_mgr.launched_container_id)
             diffusion_mgr = None  # no download for someone who is leaving
         finally:
             monitor.stop()

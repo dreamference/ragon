@@ -312,6 +312,7 @@ class VLLMServerManager:
         """
         self.host: str = host.rstrip("/")
         self.process: subprocess.Popen | None = None
+        self.launched_container_id: str | None = None
         self.streamer: VLLMLogStreamer = VLLMLogStreamer()
         # Armed at launch and left armed for the life of the container: a serving process that
         # stalls the whole host is as dangerous as one that stalls while loading.
@@ -2994,7 +2995,10 @@ class VLLMServerManager:
                     cmd[2:2] = ContainerRecord.args(container_name)
                 if background:
                     cmd.insert(2, "-d")
-            if in_docker or not background:
+            if in_docker and background:
+                result = subprocess.run(cmd, check=True, env=env, stdout=subprocess.PIPE, text=True)
+                self.launched_container_id = (result.stdout or "").strip() or None
+            elif in_docker or not background:
                 subprocess.run(cmd, check=True, env=env)
         except BaseException:
             # There is one guard for all servers. Cut off anywhere in here, it can watch the engine
@@ -3314,10 +3318,14 @@ class VLLMServerManager:
             ModelGate.stop_accounts()
             ModelGate.stop_web()
 
-    def stop_server(self, port: int = DEFAULT_MODEL_PORT) -> bool:
+    def stop_server(self, port: int = DEFAULT_MODEL_PORT, *, container_id: str | None = None) -> bool:
         """Stops the vLLM Docker container for the given port.
 
         Safe no-op if container is not running.
+
+        Args:
+            port: Public port of the engine.
+            container_id: If supplied, stop only this launch's Docker container.
 
         Returns:
             bool: False when docker refused to stop the container (it still runs).
@@ -3327,7 +3335,7 @@ class VLLMServerManager:
         # Disarmed only once docker says that it is gone: a stop can be refused or cut off, and the
         # server then runs on. Pressure that lasts through a stop still ends the container.
         result = subprocess.run(
-            ["docker", "stop", container_name],
+            ["docker", "stop", container_id or container_name],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
@@ -3339,6 +3347,9 @@ class VLLMServerManager:
                 f"❌ Container {container_name} is still running: {reason or 'docker stop failed'}"
             )
             return False
+        if result.returncode and container_id is not None:
+            # This launch's container is gone. Its name and gate may belong to another launch.
+            return True
         self._disarm(container_name)
         from dreamference.vllm_server.model_gate import ModelGate
 
