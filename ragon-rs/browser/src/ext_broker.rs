@@ -667,6 +667,32 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6032: stale socket recovery is not serialized"]
+    fn only_one_pairing_recovers_a_stale_socket() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = broker_dir(home.path());
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).unwrap();
+        let path = socket_path(home.path());
+        drop(UnixListener::bind(&path).unwrap());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        // Model another pairing between taking ownership and binding the new listener.
+        use std::os::unix::fs::OpenOptionsExt;
+        let lock = fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+            .open(dir.join("link.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let error = Broker::bind(home.path()).err().expect("another pairing already owns recovery");
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+        assert!(path.exists(), "contender changed the socket path");
+        drop(lock);
+
+        let broker = Broker::bind(home.path()).unwrap();
+        assert!(UnixStream::connect(&path).is_ok());
+        drop(broker);
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn an_airgapped_conversation_ends_the_pairing_while_idle() {
         let home = tempfile::tempdir().unwrap();
         let broker = Broker::bind(home.path()).unwrap();
