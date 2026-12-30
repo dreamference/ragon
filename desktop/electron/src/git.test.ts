@@ -547,7 +547,7 @@ describe("editors", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it.fails("discovers code.cmd on an absolute Windows PATH (bug #5639)", () => {
+  it("discovers code.cmd on an absolute Windows PATH (bug #5639)", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-editors-cmd-"));
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
     const originalStat = fs.statSync.bind(fs);

@@ -106,6 +106,16 @@ export function findEditors(home: string = os.homedir(), dataDirs: string[] = sy
       const command = onPath(bin);
       if (command) take(kind, command);
     }
+    if (process.platform === "win32" && !found.has(kind.id)) {
+      for (const bin of kind.bins) {
+        if (path.win32.extname(bin)) continue;
+        const script = onPath(`${bin}.cmd`) ?? onPath(`${bin}.bat`);
+        if (script) {
+          take(kind, script);
+          break;
+        }
+      }
+    }
   }
   return KINDS.filter((kind) => found.has(kind.id)).map((kind) => found.get(kind.id) as Editor);
 }
