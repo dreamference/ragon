@@ -4596,6 +4596,25 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #4427"]
+    fn an_audit_retention_answer_in_other_words_still_cites_the_retention_fact() {
+        let q = question("audit", "How long is the admin audit kept?");
+        let reply = checked(
+            reference(),
+            &catalogue(),
+            &q,
+            r#"{"answer":"The admin audit is kept for 90 days; lines older than that are removed."}"#,
+        );
+        assert_eq!(reply.status, 200);
+        assert!(reply.body["summary"].as_str().unwrap().contains("90 days"));
+        let citations = reply.body["citations"].as_array().expect("Ask citations");
+        assert!(
+            citations.iter().any(|citation| citation["id"] == "fact.audit.retention"),
+            "evidence not cited: fact.audit.retention; {}", reply.body
+        );
+    }
+
+    #[test]
     fn an_answer_that_states_a_fact_of_the_node_in_view_cites_it() {
         let reference = reference();
         let catalogue = catalogue();
