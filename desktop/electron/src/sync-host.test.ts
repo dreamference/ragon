@@ -41,7 +41,7 @@ const scratch = (tag: string) => {
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   vi.clearAllMocks();
-  for (const dir of scratches.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of scratches.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   for (const key of Object.keys(process.env)) if (!(key in savedEnv)) delete process.env[key];
   Object.assign(process.env, savedEnv);
 });
