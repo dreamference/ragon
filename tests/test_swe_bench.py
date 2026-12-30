@@ -3,7 +3,7 @@
 A stand-in plays `docker`: a "container" is a scratch git repository on the host, the scripts the
 runner executes in a container run against it with bash, and `ragon exec` is a scripted agent
 that edits it. Another stand-in plays the upstream harness. Nothing here starts a container,
-pulls an image, installs a package or reaches the network.
+pulls an image, installs a package or reaches a server beyond loopback.
 """
 
 import contextlib
@@ -18,13 +18,16 @@ import threading
 import time
 import types
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
 
 import pytest
+from conftest import REAL_GATE_PROBE
 
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.night_shift import NightShiftQueue, background_quiet_hours
+from dreamference.night_shift.night_shift_host import NightShiftHost
 from dreamference.night_shift.night_shift_task_run import NUDGE
 from dreamference.night_shift.refine_prompt import (
     FIX_RULES,
@@ -90,6 +93,7 @@ from dreamference.swe_bench.swe_bench_runner import (
     SAMPLING_ENV,
     TEST_GUARD_ENV,
 )
+from dreamference.vllm_server.model_gate import ModelGate
 
 REPOSITORY = "greynewell/swe-bench-arm64"
 # CreateDirectory without long paths: MAX_PATH less the room it keeps for an 8.3 file name.
@@ -1371,6 +1375,100 @@ def run(bench, **arguments):
     arguments.setdefault("name", "r1")
     arguments.setdefault("settings", bench["settings"])
     return SweBenchRunner.run(**arguments)
+
+
+@pytest.fixture
+def bench_model_http(monkeypatch):
+    """Serve the model and node metadata on loopback while the runner uses its normal URL."""
+    routes = {"/v1/models": {"data": [{"id": "test-model", "max_model_len": 262144}]}}
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            if self.path not in routes:
+                self.send_error(404)
+                return
+            body = json.dumps(routes[self.path]).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setattr(FakeHost, "served_model", staticmethod(NightShiftHost.served_model))
+    monkeypatch.setattr(ModelGate, "probe", REAL_GATE_PROBE)
+    monkeypatch.setenv("no_proxy", "localhost")
+    with ThreadingHTTPServer(("localhost", 0), Handler) as server:
+        monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", f"http://localhost:{server.server_port}")
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+        thread.start()
+        try:
+            yield routes, requests
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def _bench_node_info(*, follows=None):
+    # model_gate.py's node_info makes primary_id null on a pinned follower; the gate
+    # emits follows only when set (model_gate_service.py's node_info).
+    return {
+        "node_id": "fixture-node",
+        "name": "fixture-node",
+        "primary_id": None if follows else "fixture-node",
+        "primary_name": None if follows else "fixture-node",
+        "issuer": None if follows else "https://fixture-node.local:8000",
+        "cluster": None if follows else "fixture-cluster",
+        "accounts": True,
+        "tls": False,
+        "ca_fingerprint_sha256": None,
+        **({"follows": follows} if follows else {}),
+    }
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6098: a follower is admitted and every task errors")
+def test_benchmark_refuses_follower_before_starting_any_task(bench, bench_model_http, capsys):
+    routes, requests = bench_model_http
+    routes["/ragon/v1/info"] = _bench_node_info(follows="fixture-primary")
+    routes["/ragon-gate"] = {"gate": "ragon", "state": "open"}
+    # Stand in for the launcher exiting before it can produce a patch.
+    bench["docker"].default_mode = "error"
+
+    code = run(bench, instances=IDS[:2])
+    store = SweBenchRunStore("r1")
+    started = sum(call[0] == "run" for call in bench["docker"].calls)
+    statuses = {instance: state["status"] for instance, state in store.states().items()}
+    assert (code != 0, started, statuses) == (True, 0, {})
+    assert store.predictions() == []
+    assert "/ragon/v1/info" in requests
+    captured = capsys.readouterr()
+    refusals = re.findall(
+        r"^[^.!?\n]*\bfollow(?:s|ing)? another primary\b[^.!?\n]*[.!?]$",
+        captured.out + "\n" + captured.err,
+        flags=re.IGNORECASE | re.MULTILINE,
+    )
+    assert len(refusals) == 1, captured.out + captured.err
+
+
+@pytest.mark.parametrize("node", ["primary", "legacy", "plain-model"])
+def test_benchmark_starts_both_tasks_without_a_follower_marker(bench, bench_model_http, node):
+    routes, requests = bench_model_http
+    if node == "primary":
+        routes["/ragon/v1/info"] = _bench_node_info()
+        routes["/ragon-gate"] = {"gate": "ragon", "state": "open"}
+    elif node == "legacy":
+        routes["/ragon/v1/info"] = {"node_id": "fixture-node", "name": "fixture-node"}
+
+    assert run(bench, instances=IDS[:2]) == 0
+    assert "/v1/models" in requests
+    assert sum(call[0] == "run" for call in bench["docker"].calls) == 2
+    assert {
+        instance: state["status"] for instance, state in SweBenchRunStore("r1").states().items()
+    } == dict.fromkeys(IDS[:2], "done")
 
 
 def test_benchmark_rechecks_quiet_hours_after_idle_admission(bench, monkeypatch, capsys):
