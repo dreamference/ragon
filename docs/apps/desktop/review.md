@@ -23,4 +23,4 @@ If you share the working copy with an editor or another chat, **Unstaged** can i
 
 Choose **Branch** to compare your branch with its base. This helps you read the changes together before sharing them with your team.
 
-A dedicated pull-request tab is planned for general availability. The review pane works with the Git repository on your computer. On macOS, if Git controls are unavailable, see [Install the desktop app](install.md#on-a-mac-preview).
+A pull-request tab is switched off by default; turn on **A pull-request tab** in **Settings › Git** to use it through your signed-in GitHub CLI (`gh`) when the session is not air-gapped. The review pane works with the Git repository on your computer. On macOS, if Git controls are unavailable, see [Install the desktop app](install.md#on-a-mac-preview).
