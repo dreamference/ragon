@@ -2149,3 +2149,4 @@
 /runs/4788.sh                                  @dreamference/release
 /runs/4792.sh                                  @dreamference/release
 /ragon-rs/web/src/public_log.rs                @dreamference/web
+/desktop/ui/src/ScheduledView.test.tsx @dreamference/desktop
