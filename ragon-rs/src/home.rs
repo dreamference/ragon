@@ -102,10 +102,7 @@ fn set_codex_home() {
     if !ragon_home.exists() {
         if upstream.is_dir() {
             // Publish a whole first-run copy. A stopped copy must not look like a migrated home.
-            if let Ok(staging) = tempfile::Builder::new().prefix(".ragon-import-").tempdir_in(&home)
-                && create_private_dir(&staging.path().join("home")).is_ok()
-                && let Ok(carried) = migrate(&upstream, &staging.path().join("home"))
-                && std::fs::rename(staging.path().join("home"), &ragon_home).is_ok()
+            if let Ok(carried) = publish_first_home(&home, &upstream, &ragon_home)
                 && carried > 0
             {
                 eprintln!(
@@ -119,7 +116,7 @@ fn set_codex_home() {
             let _ = create_private_dir(&ragon_home);
         }
     }
-    migrated_rollouts::repair(&upstream, &ragon_home);
+    migrated_rollouts::repair(&upstream, &ragon_home, &ragon_home);
     if let Some(old) = ragon_airgapped::old_home_dir() {
         tell_of_old_home(&old, &ragon_home, std::io::stderr().is_terminal(), &mut std::io::stderr());
     }
@@ -128,6 +125,16 @@ fn set_codex_home() {
     unsafe {
         std::env::set_var("CODEX_HOME", &ragon_home);
     }
+}
+
+fn publish_first_home(parent: &Path, old: &Path, home: &Path) -> io::Result<usize> {
+    let staging = tempfile::Builder::new().prefix(".ragon-import-").tempdir_in(parent)?;
+    let directory = staging.path().join("home");
+    create_private_dir(&directory)?;
+    let carried = migrate(old, &directory)?;
+    migrated_rollouts::repair(old, &directory, home);
+    std::fs::rename(directory, home)?;
+    Ok(carried)
 }
 
 /// In `~/.ragon`: the old home folder that the user was told of, here or by the desktop app.
