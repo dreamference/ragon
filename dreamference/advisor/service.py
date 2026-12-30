@@ -81,7 +81,11 @@ PEER_CHANGED: Final = "the pairing with that node changed while this setup ran; 
 NOT_STARTED: Final = (
     "❌ Advisor setup failed: {error}. The stage was not started. " + WITHOUT_ADVICE
 )
-STAGE_STOPPED: Final = "The stage is stopped again, so nothing is set up on this box."
+STAGE_STOPPED: Final = "The stage is stopped again."
+STAGE_KEPT: Final = (
+    "It stays registered on this box, so no model server can start here. Run the setup again, or "
+    f"give the box back to the model server with: {REMOVE_HINT}"
+)
 STAGE_GONE: Final = "No stage is registered on this box, so nothing is set up on it."
 STAGE_RUNS: Final = (
     "❌ The stage still runs: {error} Nothing is recorded as set up on this box. Run: "
@@ -966,9 +970,9 @@ class AdvisorService:
                 state.write(self.env.root)
             except BaseException as error:
                 signals.hold_off()
-                self._end_windows_setup(manager, state, error)
-                if made and not registered and (not ran or NATIVE_SERVER in state.services_off):
-                    self._undo_new_windows_stage(state)
+                new = made and not registered
+                undo = new and (not ran or NATIVE_SERVER in state.services_off)
+                self._end_windows_setup(manager, state, error, undo=undo)
                 if isinstance(error, WINDOWS_ERRORS):
                     return 1
                 raise
@@ -1010,9 +1014,21 @@ class AdvisorService:
             self._windows_remove(state, False, box_held=True)
 
     def _end_windows_setup(
-        self, manager: WindowsServiceManager, state: AdvisorState, error: BaseException
+        self,
+        manager: WindowsServiceManager,
+        state: AdvisorState,
+        error: BaseException,
+        *,
+        undo: bool,
     ) -> None:
-        """Says why the setup failed, stops its stage, and says what is left of it."""
+        """Says why the setup failed, stops its stage, and says what is left of it.
+
+        Args:
+            manager: Has the service.
+            state: What the setup recorded.
+            error: What ended it.
+            undo: Remove the stage too, as this setup registered it.
+        """
         why = "it was interrupted" if isinstance(error, KeyboardInterrupt) else str(error)
         self.say(f"❌ Advisor setup failed: {(why or type(error).__name__).rstrip('.')}.")
         try:
@@ -1021,7 +1037,20 @@ class AdvisorService:
                 state.write(self.env.root)
         except OSError as problem:
             self.say(f"❌ Not everything could be put back: {problem}. Run: {REMOVE_HINT}")
-        self.say(f"{self._stop_own_windows_stage(manager)} {WITHOUT_ADVICE}")
+        outcome = self._stop_own_windows_stage(manager)
+        self.say(f"{outcome} {WITHOUT_ADVICE}")
+        try:
+            if undo:
+                self._undo_new_windows_stage(state)
+        finally:  # an undo that fails leaves it registered too
+            if outcome == STAGE_STOPPED:
+                self._say_what_is_registered(manager)
+
+    def _say_what_is_registered(self, manager: WindowsServiceManager) -> None:
+        """Says that the stopped stage still keeps the model server off, and both ways on."""
+        with contextlib.suppress(OSError):  # it does not answer; `status` asks again
+            if OwnStage(self.env.root, manager).registered:
+                self.say(STAGE_KEPT)
 
     def _stop_own_windows_stage(self, manager: WindowsServiceManager) -> str:
         """Stops the stage of this profile's setup and no other; what the user has to know of it."""

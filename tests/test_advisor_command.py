@@ -1989,14 +1989,33 @@ def test_a_windows_setup_that_is_refused_keeps_no_model_server_off(
 
 @pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
 def test_a_windows_setup_cut_off_after_registration_restores_the_model_server(
-    windows_box, native_stage
+    windows_box, native_stage, capsys
 ):
     windows_box.fail = "Start-Service"
+    capsys.readouterr()
     assert native_stage.setup() == 1
+    said = capsys.readouterr().out
+    assert "Advisor removed" in said and "stays registered" not in said
     assert windows_box.image is None and _admits_a_server()
     assert native_stage.running and native_stage.actions == ["stop", "stage", "start"]
     assert native_stage.remove() == 0
     assert native_stage.actions.count("start") == 1
+
+
+@pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
+def test_a_windows_setup_whose_undo_fails_says_that_the_stage_stays_registered(
+    windows_box, native_stage, monkeypatch, capsys
+):
+    """#6078: the model server it stopped cannot come back while the registration is there."""
+    windows_box.says = "loading"
+    windows_box.fail = "delete"
+    monkeypatch.setattr(windows_stage_load, "LOAD_WAIT_S", 0.0)
+    monkeypatch.setattr(windows_stage_load, "LOOK_EVERY_S", 0.01)
+    assert native_stage.setup() == 1
+    said = capsys.readouterr().out
+    assert windows_box.image is not None and not _admits_a_server()
+    assert "stays registered on this box" in said and "ragon-admin advisor remove" in said
+    assert "Advisor removed" not in said and "nothing is set up" not in said
 
 
 @pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
@@ -5043,7 +5062,6 @@ def _fail_first_windows_stage_load(env, windows_box, windows_setup, monkeypatch)
     assert not AdvisorState.read(env.root).installed
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6078: failed setup hides retained registration")
 def test_failed_first_windows_setup_explains_retained_registration(
     env, windows_box, windows_setup, monkeypatch, capsys
 ):
@@ -5171,7 +5189,8 @@ def test_a_windows_start_that_did_not_end_well_leaves_nothing_set_up(
     assert recorded == [False]
     said = _nothing_is_set_up(env, windows_scm, capsys)
     assert f"Advisor setup failed: {STARTS[how]}" in said and "without advice" in said
-    assert "The stage is stopped again, so nothing is set up on this box." in said
+    assert "The stage is stopped again." in said and "It stays registered on this box" in said
+    assert "nothing is set up" not in said
     assert run(env, *windows_setup) == 0 and run(env, "status") == 0
 
 
@@ -5410,7 +5429,7 @@ def test_a_windows_setup_over_another_one_that_ends_at_any_step(
     assert AdvisorState.read(env.root).installed is untouched
     assert windows_scm.running is (case[0] == "the record")  # nothing was changed yet
     assert (UNFINISHED in said) is (case == ("the record", "took effect without an answer"))
-    assert ("so nothing is set up on this box" in said) is (case[0] != "the record")
+    assert ("It stays registered on this box" in said) is (case[0] != "the record")
     if not untouched:
         starts = windows_scm.starts
         assert run(env, "start") == 1 and windows_scm.starts == starts
