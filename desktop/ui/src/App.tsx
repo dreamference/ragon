@@ -1676,7 +1676,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const thread = selected.thread;
     const diff = turn.diff?.trim() ? turn.diff : null;
     // What shell commands changed is in no diff: the question says so when the turns ran any.
-    if (!window.confirm(revertQuestion(selected.turns, selected.turns.findIndex((entry) => entry.id === turn.id)))) return;
+    const locale = language.locale;
+    const question = revertQuestion(
+      selected.turns,
+      selected.turns.findIndex((entry) => entry.id === turn.id),
+      locale && locale !== "en" ? (key, values = {}) => desktopLine(key, locale, values) : undefined,
+    );
+    if (!window.confirm(question)) return;
     if (diff) {
       const place = bridge.git.available() ? await bridge.git.enclosing(thread.cwd) : null;
       if (!place) throw new Error("Undoing a turn's file changes needs its folder in a git repository: nothing was changed.");

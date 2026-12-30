@@ -136,7 +136,7 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
     await revertLastTurn();
   });
 
-  it.fails("undo confirmation follows the selected Desktop language (bug #5874)", async () => {
+  it("undo confirmation follows the selected Desktop language (bug #5874)", async () => {
     const confirm = await revertLastTurn("ja");
     expect(confirm).toHaveBeenCalledWith(
       "このターンをチャットから削除しますか？ このターンで行ったファイルの変更を元に戻します。 会話を復元することはできません。",
