@@ -3539,6 +3539,26 @@ for line in sys.stdin:
         local_task.await.unwrap().unwrap();
     }
 
+    #[tokio::test]
+    #[ignore = "bug #6088: LAN startup cannot recover a mismatched leaf pair"]
+    async fn lan_start_repairs_a_mismatched_leaf_pair() {
+        let dir = scratch("renewal-pair");
+        let other = scratch("other-pair");
+        let names = crate::node_tls::names("fixture", None);
+        crate::node_tls::ensure(&dir, "fixture", &names).unwrap();
+        crate::node_tls::ensure(&other, "fixture", &names).unwrap();
+        let original_ca = std::fs::read(dir.join(crate::node_tls::CA_CERT)).unwrap();
+        std::fs::copy(
+            other.join(crate::node_tls::SERVER_KEY),
+            dir.join(crate::node_tls::SERVER_KEY),
+        ).unwrap();
+
+        let opened = open_listeners(0, true, true, &dir, "fixture", &names).await
+            .expect("LAN startup repairs its leaf pair");
+        assert!(opened.tls.is_some());
+        assert_eq!(std::fs::read(dir.join(crate::node_tls::CA_CERT)).unwrap(), original_ca);
+    }
+
     /// rel11-rv3-x-webui finding 3: a renewal that fails leaves an old leaf that still loads; a
     /// Windows node serving the LAN then listens on nothing, so the supervisor's TCP check fails.
     #[tokio::test]
