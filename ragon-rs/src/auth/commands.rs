@@ -1518,6 +1518,31 @@ fn user_service_key(profile: Option<&Path>) -> Option<String> {
     }
 }
 
+fn telegram_pair_node_dir() -> Result<Option<PathBuf>, &'static str> {
+    if let Some(dir) = std::env::var_os("RAGON_NODE_DIR").filter(|dir| !dir.is_empty()) {
+        return Ok(Some(PathBuf::from(dir)));
+    }
+    #[cfg(windows)]
+    {
+        let default = std::env::var_os("ProgramData")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+            .join("Ragon");
+        let marker = default.join("node-id").try_exists();
+        if matches!(marker, Ok(true)) {
+            return Ok(Some(default));
+        }
+        let unclear = "Could not identify the supervised Telegram bridge. Check the Ragon node setup from an elevated prompt and retry.";
+        match ragon_supervisor::installed_node::find() {
+            Ok(Some(node)) => return Ok(Some(node.state)),
+            Ok(None) if matches!(marker, Ok(false)) => {}
+            _ => return Err(unclear),
+        }
+    }
+    Ok(None)
+}
+
 /// [`run_pair`] with the user's profile ([`user_profile`]) and the Signal private-writer
 /// capability flag given, so tests choose where the user's key is and, on any platform, can
 /// exercise the refusal on a platform without a writer ([`create_secret_file`]: Unix and Windows).
@@ -1595,26 +1620,24 @@ async fn run_pair_with_primary(
     ragon_chat::bindings::write_primary(&codex_home.join("chat"), &primary.gate, &primary.node_name(), authority)?;
     let mut node_service_root = None;
     if kind == "telegram" {
-        let node_root = std::env::var_os("RAGON_NODE_DIR")
-            .filter(|d| !d.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                cfg!(windows).then(|| {
-                    std::env::var_os("ProgramData")
-                        .filter(|d| !d.is_empty())
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
-                        .join("Ragon")
-                })
-                .filter(|r| r.join("node-id").exists())
-            });
+        let node_root = match telegram_pair_node_dir() {
+            Ok(root) => root,
+            Err(why) => {
+                writeln!(io.out, "{why}")?;
+                return Ok(Outcome::done(1));
+            }
+        };
         if let Some(root) = node_root {
-            let _ = ragon_chat::bindings::write_primary(
+            if let Err(why) = ragon_chat::bindings::write_primary(
                 &root.join(ragon_chat::sidecar::SIDECAR_ID),
                 &primary.gate,
                 &primary.node_name(),
                 authority,
-            );
+            ) {
+                writeln!(io.out, "Could not prepare the supervised Telegram bridge ({why}). Check the node setup{} and retry.",
+                    if cfg!(windows) { " from an elevated prompt" } else { "" })?;
+                return Ok(Outcome::done(1));
+            }
             node_service_root = Some(root);
         }
     }

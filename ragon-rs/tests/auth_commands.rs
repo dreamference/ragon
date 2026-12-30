@@ -782,7 +782,6 @@ async fn pair_in(args: &[&str], stub: &Stub, home: &Path, profile: &Path, stdin:
 }
 
 #[test]
-#[ignore = "bug #6129"]
 async fn pair_telegram_on_unwritable_supervised_node_dir_does_not_silently_drop_missing_bridge_primary() {
     let (stub, base) = (stub(&[]), tempdir("pair-node-bridge-unwritable"));
     let (home, node) = (base.join("client"), base.join("node"));
