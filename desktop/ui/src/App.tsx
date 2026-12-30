@@ -1145,6 +1145,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       // Deep links (`?open=repos|repo:<org>/<repo>|thread:<id>&approval=1`, CHAT_REPOS §12.4 G3),
       // read only after the launch check has passed and the page has its session.
       if (!POPOUT && !linkFollowed.current) await firstAccount.current.waiting;
+      if (!POPOUT && !linkFollowed.current && front.holds() && target?.page === "ask" && target.prompt) {
+        linkRef.current(target, front);
+      }
       const deepLink = linkFollowed.current || refusal.current() ? null : bridge.openTarget();
       let deepLinkThread: string | null = null;
       bridge.applyOpenTarget(deepLink, {

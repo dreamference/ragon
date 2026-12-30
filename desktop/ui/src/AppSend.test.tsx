@@ -217,7 +217,7 @@ describe("App", () => {
     expect(requests.indexOf(started[0])).toBeLessThan(requests.indexOf(turn));
   });
 
-  it.fails("sends the Quick Entry question when it opens the first Ask window (bug #4509)", async () => {
+  it("sends the Quick Entry question when it opens the first Ask window (bug #4509)", async () => {
     const prompt = "What is new?";
     const requests = fakeBridge({ launchTarget: { cwd: null, thread: null, page: "ask", prompt, send: true } });
     await act(async () => root.render(<App />));
