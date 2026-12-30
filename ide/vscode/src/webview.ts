@@ -37,16 +37,17 @@ export function contentSecurityPolicy(cspSource: string): string {
 export function webviewHtml(cspSource: string, scriptUri: string, styleUri: string, language?: string, preloadUri?: string): string {
   const lang = languageOf(language);
   const text = stringsFor(language);
+  const direction = RTL.includes(lang) ? ' dir="rtl"' : "";
   return [
     "<!DOCTYPE html>",
-    `<html lang="${lang}"${RTL.includes(lang) ? ' dir="rtl"' : ""}>`,
+    `<html lang="${lang}"${direction}>`,
     "<head>",
     '<meta charset="utf-8">',
     `<meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(cspSource)}">`,
     `<link rel="stylesheet" href="${styleUri}">`,
     `<title>${text.panelTitle}</title>`,
     "</head>",
-    `<body><div id="root">${text.emptyBundle}</div>${preloadUri ? `<script src="${preloadUri}"></script>` : ""}<script src="${scriptUri}"></script></body>`,
+    `<body><div id="root" lang="en" dir="ltr"><div lang="${lang}"${direction}>${text.emptyBundle}</div></div>${preloadUri ? `<script src="${preloadUri}"></script>` : ""}<script src="${scriptUri}"></script></body>`,
     "</html>",
   ].join("\n");
 }

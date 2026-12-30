@@ -198,7 +198,7 @@ test("the editor tab, the page and the panel's refusals follow the editor's lang
   await vi.waitFor(() => expect(view.webview.posted).toContainEqual({ ragonReply: 1, error: stringsFor("ar").unsupportedMessage.replace("{type}", "made/up") }));
 });
 
-test.fails("bug #5766: the English panel has English direction in an Arabic editor", () => {
+test("bug #5766: the English panel has English direction in an Arabic editor", () => {
   registered.language = "ar";
   activate(context);
   const view = { webview: new FakeWebview() };
