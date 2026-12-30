@@ -350,7 +350,7 @@ describe("Undo one file, one hunk, or all unstaged changes", { timeout: 60_000 }
     expect(read(dir, "b.txt")).toBe("bee\n");
     expect(run(dir, "status", "--porcelain").trim()).toBe("");
   });
-  it.fails("bug #5967: Undo all explains why submodule edits remain", async () => {
+  it("bug #5967: Undo all explains why submodule edits remain", async () => {
     const dir = scratch(repo());
     const child = scratch(repo());
     run(dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", child, "module");

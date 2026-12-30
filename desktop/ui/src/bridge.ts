@@ -352,6 +352,7 @@ export interface GitFile {
   path: string;
   staged: string;
   unstaged: string;
+  submoduleDirty?: true;
   from: string | null;
 }
 

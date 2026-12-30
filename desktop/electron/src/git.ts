@@ -385,6 +385,8 @@ export interface FileStatus {
   /** Index (staged) and work-tree (unstaged) states, git's letters: M, A, D, R, C, U, or "." for none; "?" for untracked. */
   staged: string;
   unstaged: string;
+  /** The submodule has modified or untracked content in its own checkout. */
+  submoduleDirty?: true;
   /** The old path of a rename. */
   from: string | null;
 }
@@ -397,6 +399,11 @@ export interface Status {
   ahead: number;
   behind: number;
   files: FileStatus[];
+}
+
+function dirtySubmodule(field: string): { submoduleDirty?: true } {
+  // Porcelain v2 spells a submodule S<c><m><u>. A changed commit alone is a parent gitlink change.
+  return field[0] === "S" && (field[2] === "M" || field[3] === "U") ? { submoduleDirty: true } : {};
 }
 
 /** `git status --porcelain=v2 --branch -z`, parsed. */
@@ -414,10 +421,10 @@ export function parseStatus(root: string, text: string): Status {
       if (match) [status.ahead, status.behind] = [Number(match[1]), Number(match[2])];
     } else if (line.startsWith("1 ")) {
       const parts = line.split(" ");
-      status.files.push({ path: parts.slice(8).join(" "), staged: parts[1][0], unstaged: parts[1][1], from: null });
+      status.files.push({ path: parts.slice(8).join(" "), staged: parts[1][0], unstaged: parts[1][1], from: null, ...dirtySubmodule(parts[2]) });
     } else if (line.startsWith("2 ")) {
       const parts = line.split(" ");
-      status.files.push({ path: parts.slice(9).join(" "), staged: parts[1][0], unstaged: parts[1][1], from: fields[++index] ?? null });
+      status.files.push({ path: parts.slice(9).join(" "), staged: parts[1][0], unstaged: parts[1][1], from: fields[++index] ?? null, ...dirtySubmodule(parts[2]) });
     } else if (line.startsWith("u ")) {
       const parts = line.split(" ");
       status.files.push({ path: parts.slice(10).join(" "), staged: "U", unstaged: "U", from: null });

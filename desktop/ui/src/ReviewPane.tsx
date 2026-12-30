@@ -662,6 +662,9 @@ export function ReviewPane(props: ReviewPaneProps) {
         ) : !windowGit ? null : root ? "…" : gitMissing ? "Git is unavailable on this machine." : !props.cwd ? "Name the project folder to see its changes." : "This folder is not in a git repository."}
       </div>
       {gitMissing && scope !== "turn" ? <div className="notice">{gitMissing}</div> : error ? <div className="notice">{error}</div> : null}
+      {ready && scope === "unstaged" && status?.files.some((file) => file.submoduleDirty) ? (
+        <div className="notice" role="status">Undo all applies to this checkout. Changes inside submodules are kept.</div>
+      ) : null}
       {ready && scope === "unstaged" && omittedUntracked > 0 ? (
         <div className="notice">{omittedUntracked === 1 ? "1 untracked file is" : `${omittedUntracked} untracked files are`} outside this preview.</div>
       ) : null}
