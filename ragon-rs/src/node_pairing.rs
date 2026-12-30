@@ -2238,6 +2238,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[test]
+    fn authorize_leaves_a_key_file_it_cannot_read() {
+        let home = tempfile::tempdir().unwrap();
+        let keys = authorized_keys_path(home.path());
+        authorize(&keys, KEY, &command).unwrap();
+        assert_eq!(std::fs::read_to_string(&keys).unwrap(), with_authorised("", KEY, &command).unwrap());
+
+        let before = b"ssh-ed25519 AAAAown \xff\n";
+        std::fs::write(&keys, before).unwrap();
+        let result = authorize(&keys, KEY, &command);
+        assert_eq!(std::fs::read(&keys).unwrap(), before);
+        assert!(result.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn authorize_leaves_a_key_file_without_read_permission() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let keys = authorized_keys_path(home.path());
+        std::fs::create_dir(keys.parent().unwrap()).unwrap();
+        let before = b"ssh-ed25519 AAAAown owned\n";
+        std::fs::write(&keys, before).unwrap();
+        let original_permissions = std::fs::metadata(&keys).unwrap().permissions();
+        std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o200)).unwrap();
+        if std::fs::read(&keys).is_ok() {
+            // A privileged test account may read despite the mode bits.
+            return;
+        }
+        let result = authorize(&keys, KEY, &command);
+        std::fs::set_permissions(&keys, original_permissions).unwrap();
+        assert_eq!(std::fs::read(&keys).unwrap(), before);
+        assert!(result.is_err());
+    }
+
     /// Tracker #1559: what a pairing request asks before it says that the primary's key is gone.
     #[test]
     fn a_key_is_looked_for_in_full_and_staged() {
