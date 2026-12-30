@@ -258,12 +258,22 @@ def test_a_front_that_serves_goes_on_when_its_new_link_port_is_taken(
     certificates_of(monkeypatch, later)
     front = AdvisorHttpServer(Generator(), lambda: True, 0)
     port = claim(derived=True)
+    refused, opened = [], AdvisorLinkServer._opened
+
+    def count_refusals(cls, *args):
+        try:
+            return opened(*args)
+        except PortTakenError:
+            refused.append(None)
+            raise
+
+    monkeypatch.setattr(AdvisorLinkServer, "_opened", classmethod(count_refusals))
     with socket.create_server(("127.0.0.1", port)):
         AdvisorLinkServer.follow(front.httpd, tmp_path, port)
         later.folder = certified[OTHER].folder
         deadline = time.monotonic() + 10
         diagnostic = ""
-        while PortClaim.advice(port) not in diagnostic:
+        while len(refused) < 3 or PortClaim.advice(port) not in diagnostic:  # tried again, twice
             assert time.monotonic() < deadline, diagnostic
             time.sleep(0.02)
             diagnostic += capsys.readouterr().err
@@ -277,8 +287,13 @@ def test_a_front_that_serves_goes_on_when_its_new_link_port_is_taken(
 
 def test_a_gate_that_serves_goes_on_when_a_new_docker_network_is_taken(monkeypatch, claim):
     monkeypatch.setattr(model_gate_door, "LOOK_S", 0.02)
-    monkeypatch.setattr(ModelGateDoor, "docker_gateways", staticmethod(lambda: {LOCAL: "net"}))
-    said, bridges = [], {}
+    said, bridges, looks = [], {}, []
+
+    def gateways():
+        looks.append(None)
+        return {LOCAL: "net"}
+
+    monkeypatch.setattr(ModelGateDoor, "docker_gateways", staticmethod(gateways))
 
     async def handler(reader, writer):
         writer.close()
@@ -302,6 +317,10 @@ def test_a_gate_that_serves_goes_on_when_a_new_docker_network_is_taken(monkeypat
             )
             try:
                 await asyncio.wait_for(reported.wait(), 10)
+                seen = len(looks)
+                async with asyncio.timeout(10):
+                    while len(looks) < seen + 3:  # refused again, and not said again
+                        await asyncio.sleep(0.01)
                 assert not bridges and not task.done()
             except BaseException:
                 task.cancel()
