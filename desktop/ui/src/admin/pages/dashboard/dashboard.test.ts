@@ -19,18 +19,29 @@ const admin: Session = {
 };
 
 describe("T15 dashboard and fleet table (row A26)", () => {
-  it("shows that a node's chip is untested, on that node only", async () => {
-    const { transport } = mockFleet(2, {
+  it("shows the chip name even when an older node sends an extra GPU field", async () => {
+    const { transport } = mockFleet(3, {
       overrides: {
-        0: { gpuName: "Apple M4 Pro", gpuInUse: true, gpuUntested: true },
-        1: { gpuName: "Apple M5 Max", gpuInUse: true, gpuUntested: false },
+        0: { gpuName: "Apple M2 Ultra", gpuInUse: true },
+        1: { gpuName: "Apple M3 Max", gpuInUse: true },
+        2: { gpuName: "Apple M4 Pro", gpuInUse: true },
       },
     });
+    const read = transport.read.bind(transport);
+    transport.read = async (node, action, args) => {
+      const result = await read(node, action, args);
+      if (action === "dashboard.summary") {
+        const card = result as { gpu: Record<string, unknown> };
+        return { ...card, gpu: { ...card.gpu, untested: true } };
+      }
+      return result;
+    };
     await dashboardFor(transport).load();
     const html = render(h(AdminShell, { session: admin, transport, modes: null }));
-    expect(html).toContain("Apple M4 Pro · in use · untested chip</dd>");
-    expect(html).toContain("Apple M5 Max · in use</dd>");
-    expect(html.match(/untested chip/g)).toHaveLength(1);
+    expect(html).toContain("Apple M2 Ultra · in use</dd>");
+    expect(html).toContain("Apple M3 Max · in use</dd>");
+    expect(html).toContain("Apple M4 Pro · in use</dd>");
+    expect(html).not.toContain("untested chip");
   });
 
   it("mounts Dashboard first in AdminShell with 3 mocked nodes as cards showing every RQ-11.1 field", async () => {
