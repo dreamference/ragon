@@ -720,6 +720,7 @@
 /desktop/electron/src/mcp-signin.ts             @dreamference/desktop
 /desktop/electron/src/renderer-styles.test.ts    @dreamference/desktop
 /desktop/ui/src/safari-apis.ts                   @dreamference/desktop
+/desktop/ui/src/safari-compat.test.ts            @dreamference/desktop
 /desktop/ui/safari-compat.ts                     @dreamference/desktop
 /desktop/ui/workspace-styles.ts                  @dreamference/desktop
 /desktop/                                       @dreamference/desktop
