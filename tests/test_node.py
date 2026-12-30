@@ -5276,3 +5276,19 @@ def test_received_file_count_uses_final_extracted_names(tmp_path, monkeypatch, l
         patch.setattr(Path, "is_file", inside_fixture)
         assert NodeJobSender._read_out(stream, target) == (2 if layout == "link-first" else 1)
     assert (target / "model").read_bytes() == b"x"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6283: a killed receive leaves its staging folder")
+def test_receive_removes_the_staging_folder_of_a_dead_process(tmp_path, monkeypatch):
+    from dreamference.config.file_lock import FileLock
+
+    hub = tmp_path / "hub"
+    dead, live = hub / ".ragon-sync-999999", hub / ".ragon-sync-999998"
+    for folder in (dead, live):
+        folder.mkdir(parents=True)
+        (folder / "part").write_bytes(b"left")
+    with (hub / f"{live.name}.lock").open("a") as held:
+        FileLock.lock(held)  # what a running receive holds
+        receive(monkeypatch, hub, [])
+    assert not dead.exists()
+    assert (live / "part").is_file()
