@@ -172,7 +172,9 @@ describe("the request router", () => {
       payload: { id: 1, result: { userAgent: "ragon" } },
       also: [{ to: "2", payload: { id: 3, result: { userAgent: "ragon" } } }],
     });
-    expect(router.outgoing("2", { method: "initialized" })).toEqual({ send: null, reply: null });
+    // One initialized for the connection: whichever window says it first.
+    expect(router.outgoing("2", { method: "initialized" })).toEqual({ send: { method: "initialized" }, reply: null });
+    expect(router.outgoing("1", { method: "initialized" })).toEqual({ send: null, reply: null });
 
     // An initialize the server refused is refused to the windows held with it; the next one is sent again.
     const again = new RequestRouter();
@@ -182,7 +184,7 @@ describe("the request router", () => {
     expect(again.outgoing("2", { id: 2, method: "initialize", params: {} }).send).toEqual({ id: "2␟2", method: "initialize", params: {} });
   });
 
-  it.fails("forwards one initialized when the first window closed before sending its own (#5952)", () => {
+  it("forwards one initialized when the first window closed before sending its own (#5952)", () => {
     const router = new RequestRouter();
     const sent = router.outgoing("1", { id: 1, method: "initialize", params: {} }).send as { id: string };
     router.outgoing("2", { id: 3, method: "initialize", params: {} });

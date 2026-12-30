@@ -46,13 +46,14 @@ export class RequestRouter {
       this.held.push({ window, id: message.id });
       return { send: null, reply: null };
     }
-    if (method === "initialized" && !("id" in message) && this.initialized !== null && window !== this.first) {
-      return { send: null, reply: null };
+    // One for the connection, from whichever window is there to send it.
+    if (method === "initialized" && !("id" in message) && this.initialized !== null) {
+      if (this.acknowledged) return { send: null, reply: null };
+      this.acknowledged = true;
     }
     if (method !== null && "id" in message) {
       const tagged = `${window}${SEPARATOR}${JSON.stringify(message.id)}`;
       if (method === "initialize") {
-        this.first = window;
         this.initializeId = tagged;
       }
       return { send: { ...message, id: tagged }, reply: null };
@@ -60,7 +61,8 @@ export class RequestRouter {
     return { send: message, reply: null };
   }
 
-  private first: string | null = null;
+  /** An `initialized` has gone to this server. */
+  private acknowledged = false;
   private initializeId: string | null = null;
   /** Later windows' initialize requests, held until the first one's answer: each window and its own id. */
   private held: { window: string; id: unknown }[] = [];
@@ -82,10 +84,7 @@ export class RequestRouter {
     if (message.id !== this.initializeId) return { to: window, payload: { ...message, id } };
     // The answer to the initialize that was sent: kept for later windows, and given to those held.
     if ("result" in message) this.initialized = message.result;
-    else {
-      this.first = null;
-      this.initializeId = null;
-    }
+    else this.initializeId = null;
     const also = this.held.map((entry) => ({ to: entry.window, payload: { ...message, id: entry.id } }));
     this.held = [];
     return also.length > 0 ? { to: window, payload: { ...message, id }, also } : { to: window, payload: { ...message, id } };
@@ -94,7 +93,7 @@ export class RequestRouter {
   /** The server went away: the next window to initialize sends its own `initialize` again. */
   reset(): void {
     this.initialized = null;
-    this.first = null;
+    this.acknowledged = false;
     this.initializeId = null;
     this.held = [];
   }
