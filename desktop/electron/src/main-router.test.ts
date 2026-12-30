@@ -810,9 +810,22 @@ const cases = {
   "night/archive": () => [{ query: "fixture" }, value({ tasks: [], reports: [] })],
   "night/run": ({ home }) => {
     const admin = fixtureProgram(home, "RAGON_ADMIN");
-    spawnFixture();
+    const { child } = fakeChild();
+    desktop.spawn.mockImplementationOnce((_file, _args, options: { env: { RAGON_NIGHT_STARTUP_RESULT: string } }) => {
+      const result = options.env.RAGON_NIGHT_STARTUP_RESULT;
+      setImmediate(() => {
+        child.emit("spawn");
+        fs.writeFileSync(result + ".tmp", "accepted");
+        fs.renameSync(result + ".tmp", result);
+        child.emit("exit", 0);
+      });
+      return child;
+    });
     return [{}, value(null, () => {
-      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(admin, ["night", "run"], { detached: true, stdio: "ignore" });
+      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(admin, ["night", "run"], {
+        detached: true, stdio: "ignore",
+        env: expect.objectContaining({ RAGON_NIGHT_STARTUP_RESULT: expect.any(String) }),
+      });
     })];
   },
   "automations/request": async (f) => {
@@ -1310,7 +1323,7 @@ it.each(Object.entries(cases))("routes %s", async (type, scenario) => {
   }
 });
 
-it.fails("reports an unconfirmed Night Shift start within 30 seconds (bug #5634)", async () => {
+it("reports an unconfirmed Night Shift start within 30 seconds (bug #5634)", async () => {
   const f = fixture();
   fixtureProgram(f.home, "RAGON_ADMIN");
   const { child } = fakeChild();

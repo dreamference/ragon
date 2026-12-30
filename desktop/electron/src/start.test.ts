@@ -101,6 +101,15 @@ describe.skipIf(windows)("a start on Windows", () => {
     Object.defineProperty(process, "platform", real);
   });
 
+  const nightRunner = () => `/${nodeScript(bin, "night.exe", `
+    setTimeout(() => {
+      const fs = require("node:fs");
+      const result = process.env.RAGON_NIGHT_STARTUP_RESULT;
+      fs.writeFileSync(result + ".tmp", "accepted");
+      fs.renameSync(result + ".tmp", result);
+    }, 350);
+  `)}`;
+
   const quiet = { line: () => undefined, stderr: () => undefined, exit: () => undefined };
   const failed = (promise: Promise<unknown>) => promise.then(() => undefined, () => undefined);
   const starts: [what: string, start: () => unknown, program: () => string, hold: string, window?: string][] = [
@@ -113,7 +122,7 @@ describe.skipIf(windows)("a start on Windows", () => {
     ["gh", () => { vi.stubEnv("RAGON_GH", tool); return failed(listPrs(dir, "open")); }, () => tool, "tree"],
     ["ssh -G", () => failed(sshConfigDump(["-G", "host"], dir)), () => `/${bin}/ssh.exe`, "alone"],
     ["an editor", () => launch(tool, ["x"], dir), () => tool, "free", "detached"],
-    ["Night Shift's run now", () => runNow(tool), () => tool, "free", "detached"],
+    ["Night Shift's run now", () => runNow(nightRunner()), () => `/${bin}/night.exe`, "watched", "detached"],
     ["the installed version", () => startInstead([tool], ["x"]), () => tool, "watched", "detached"],
     ["the helper that names it", () => { try { installedVersion("own", { platform: "win32", state: dir, rescue: tool }); } catch { /* Its answer is no command. */ } }, () => tool, "tree"],
     ["a question to PowerShell", () => failed(windowsServiceCommand("ragon")), () => systemProgram("WindowsPowerShell\\v1.0\\powershell.exe"), "tree"],
@@ -126,16 +135,7 @@ describe.skipIf(windows)("a start on Windows", () => {
     expect(new Set(node.files)).toEqual(new Set([systemProgram("WindowsPowerShell\\v1.0\\powershell.exe")]));
   }, 20_000);
 
-  const nightRunner = () => `/${nodeScript(bin, "night.exe", `
-    setTimeout(() => {
-      const fs = require("node:fs");
-      const result = process.env.RAGON_NIGHT_STARTUP_RESULT;
-      fs.writeFileSync(result + ".tmp", "accepted");
-      fs.renameSync(result + ".tmp", result);
-    }, 350);
-  `)}`;
-
-  it.fails("waits for Night Shift admission after the Windows holder starts it (bug #5634)", async () => {
+  it("waits for Night Shift admission after the Windows holder starts it (bug #5634)", async () => {
     await expect(runNow(nightRunner())).resolves.toBeUndefined();
   });
 

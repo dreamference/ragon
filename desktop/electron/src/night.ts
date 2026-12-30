@@ -300,6 +300,7 @@ export async function runNow(admin: string): Promise<void> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-startup-"));
   const file = path.join(dir, "result");
   let watcher: fs.FSWatcher | undefined;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   const cleanup = () => fs.rmSync(dir, { recursive: true, force: true });
   process.once("exit", cleanup);
   try {
@@ -322,7 +323,9 @@ export async function runNow(admin: string): Promise<void> {
       const child = startProgram(admin, ["night", "run"], {
         detached: true,
         stdio: "ignore",
-        hold: "free",
+        // On Windows a free holder reports only spawn. A watched runner remains independent
+        // of the app and reports if it exits before writing the admission result.
+        hold: "watched",
         env: { ...process.env, RAGON_NIGHT_STARTUP_RESULT: file },
       });
       const onExit = () => {
@@ -330,9 +333,15 @@ export async function runNow(admin: string): Promise<void> {
       };
       child.once("error", reject);
       child.once("exit", onExit);
+      deadline = setTimeout(() => {
+        if (!readResult()) reject(new Error(
+          "Night Shift did not confirm startup within 30 seconds. It may still be waiting for the model to become idle.",
+        ));
+      }, 30_000).unref();
       child.unref();
     });
   } finally {
+    clearTimeout(deadline);
     watcher?.close();
     process.off("exit", cleanup);
     cleanup();
