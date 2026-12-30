@@ -88,7 +88,7 @@ function choose(files: File[]): void {
 }
 
 describe("ProjectDialog", () => {
-  it.fails("bug #5748: candidate confirmation does not create a project", async () => {
+  it("bug #5748: candidate confirmation does not create a project", async () => {
     renderDialog();
     type("Name", "Delta");
     const press = async (isComposing: boolean) => {

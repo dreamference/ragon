@@ -9,6 +9,7 @@
 // (ragon-rs/web/src/policy.rs) and the desktop app's main process (desktop/electron/src/policy.ts).
 // So both show Ask by default and Work one click away (`#work`).
 
+import { isImeKey } from "./ime";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 
 import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, isAskThread, turnInput, viewTabs, within, type Attached } from "./ask";
@@ -4034,7 +4035,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const keys = useRef<(event: KeyboardEvent) => void>(() => {});
   keys.current = (event: KeyboardEvent) => {
     // A field that already acted on the key (the composer's menus, its approval keys) has the last word.
-    if (event.defaultPrevented || (adminOpen && allowed)) return;
+    if (event.defaultPrevented || isImeKey(event) || (adminOpen && allowed)) return;
     // Shell commands from the keymap; Ctrl+Z and Ctrl+Shift+Z belong to a text field when one has focus.
     const typing = (() => {
       const element = document.activeElement as HTMLElement | null;

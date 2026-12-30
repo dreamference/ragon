@@ -52,7 +52,7 @@ function pressKey(input: HTMLInputElement, key: string, isComposing = false): Ke
 }
 
 describe("CommandMenu", () => {
-  it.fails.each(["Enter", "Escape"])("bug #5748: composing %s leaves the command menu open", (key) => {
+  it.each(["Enter", "Escape"])("bug #5748: composing %s leaves the command menu open", (key) => {
     const { input, onClose, onRun } = renderMenu();
     expect(pressKey(input, key, true).defaultPrevented).toBe(false);
     expect(onClose).not.toHaveBeenCalled();

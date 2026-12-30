@@ -10,7 +10,7 @@ import { commandsFor } from "./commands";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe("N5 palette shortcut on a mounted page", () => {
-  it.fails.each(["Enter", "Escape"])("bug #5748: composing %s leaves the Admin palette open", async (key) => {
+  it.each(["Enter", "Escape"])("bug #5748: composing %s leaves the Admin palette open", async (key) => {
     const transport = mockPrimary();
     const catalogue = transport.catalogue(transport.nodes[0].id);
     const visibleAreas = [...new Set(commandsFor(catalogue).map(command => command.area))];

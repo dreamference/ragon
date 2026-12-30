@@ -1,3 +1,4 @@
+import { isImeKey } from "../../ime";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Dialog } from "../ActionForm";
 import type { Area } from "../english";
@@ -17,6 +18,7 @@ export function PaletteView({ commands, state, setState, choose }: {
   if (!state.open) return null;
   return <Dialog title={palette.title} close={() => setState(closed)} className="admin-palette"
     onKeyDown={event => {
+      if (isImeKey(event.nativeEvent)) return;
       if (event.key === "Enter" && active) { event.preventDefault(); setState(closed); choose(active); return; }
       const next = press(state, event.key, shown.length);
       if (next !== state) { event.preventDefault(); setState(next); }
