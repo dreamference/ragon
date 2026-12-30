@@ -135,15 +135,24 @@ pub fn git_command() -> ragon_safegit::programs::Given {
     let mut command = ragon_safegit::programs::start("git");
     command
         .args(["-c", hooks, "-c", "safe.directory=*", "-c", "core.fsmonitor=false"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_OBJECT_DIRECTORY")
-        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_NAMESPACE");
+        .env("GIT_TERMINAL_PROMPT", "0");
+    remove_git_repo_env(&mut command);
     command
+}
+
+/// Keeps a command's Git repository selection independent of the node's inherited environment.
+pub fn remove_git_repo_env(command: &mut ragon_safegit::programs::Given) {
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_INDEX_FILE",
+        "GIT_NAMESPACE",
+    ] {
+        command.env_remove(name);
+    }
 }
 
 /// Runs git as [`git_command`] sets it up and collects its output.
@@ -298,6 +307,7 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
         .env("CUDA_VISIBLE_DEVICES", "")
         .env("NVIDIA_VISIBLE_DEVICES", "none")
         .env("HIP_VISIBLE_DEVICES", "");
+    remove_git_repo_env(&mut command);
     if let Some(tmp) = tmpdir {
         command.env("TMPDIR", tmp);
     }
@@ -801,7 +811,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6300: a job stage inherits its parent's Git repository"]
     fn a_job_stage_does_not_inherit_git_repository_variables() {
         const TREE: &str = "RAGON_TEST_JOB_TREE";
         if let Some(tree) = std::env::var_os(TREE) {
