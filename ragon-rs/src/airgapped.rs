@@ -689,7 +689,11 @@ fn set_default(thread_id: Option<&str>, level: Level) -> Result<Vec<String>, Not
 /// is inserted before the first table, where a top-level key has to be.
 fn with_default(existing: &str, level: Level) -> Result<String, toml_edit::TomlError> {
     let mut document: toml_edit::DocumentMut = existing.parse()?;
-    document[TOML_KEY] = toml_edit::value(level.name());
+    let mut value = toml_edit::Value::from(level.name());
+    if let Some(previous) = document.get(TOML_KEY).and_then(toml_edit::Item::as_value) {
+        *value.decor_mut() = previous.decor().clone();
+    }
+    document[TOML_KEY] = toml_edit::Item::Value(value);
     Ok(document.to_string())
 }
 
@@ -1390,7 +1394,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6448: saving the default drops its inline TOML comment"]
     fn default_keeps_the_inline_comment() {
         let config = "# Network policy for this machine\nragon_airgapped  =  \"off\" # reason\nother = 123\n";
         let updated = with_default(config, Level::On).unwrap();
