@@ -4,17 +4,17 @@
 //! waits for it: a store that cannot start is one line in the log and is tried again.
 
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use ragon_log::telemetry;
-use ragon_telemetry_store::Keeper;
+use ragon_telemetry_store::{Keeper, WHILE_IT_STOPS};
 
 use crate::telemetry_export::{self, Exporter};
 
 /// How often the switch is read.
 pub const RECHECK: Duration = Duration::from_secs(5);
-/// How often a store that runs is looked at: one that was asked to stop has two seconds, and the exporter
-/// waits for its lines.
+/// How often a store that runs is looked at: the exporter waits for its lines.
 const WHILE_IT_RUNS: Duration = Duration::from_secs(1);
 
 /// ragon-serve's flag that names the store's endpoint. The engines of the Mac and Windows nodes are
@@ -33,7 +33,46 @@ pub fn on() -> bool {
     telemetry::default_config().is_some_and(|config| telemetry::enabled_in(&config))
 }
 
-/// The store and the exporter, or their absence, as the supervision loop holds them.
+/// How long a supervisor that ends waits for the store: its time to stop, and its end by force.
+const LAST_WAIT: Duration = Duration::from_millis(2500);
+
+/// The thread that alone follows the switch and holds the store and the exporter: a file, a log or a process
+/// that is held there holds neither the engine nor its watchdog. Dropping this tells it to end.
+pub struct Worker {
+    tell: Sender<()>,
+    /// Closed at the end of the thread, also at that by a panic, after the store's leash.
+    ended: Receiver<()>,
+}
+
+impl Worker {
+    pub fn start(lifecycle: Lifecycle, say: impl Fn(&str) + Send + 'static) -> std::io::Result<Worker> {
+        let ((tell, told), (end, ended)) = (channel::<()>(), channel::<()>());
+        std::thread::Builder::new().name("telemetry".into()).spawn(move || {
+            // Dropped in the reverse order: the store's leash first.
+            let _end = end;
+            let mut lifecycle = lifecycle;
+            let mut wait = Duration::ZERO;
+            while told.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+                wait = lifecycle.tick(Instant::now(), &say);
+            }
+            lifecycle.finish();
+        })?;
+        Ok(Worker { tell, ended })
+    }
+
+    /// Whether the thread is gone, which only a panic does before [`Worker::finish`].
+    pub fn has_ended(&self) -> bool {
+        self.ended.try_recv() == Err(TryRecvError::Disconnected)
+    }
+
+    /// For a supervisor that ends: a last word to the store, and its time to act on it.
+    pub fn finish(self) {
+        drop(self.tell);
+        let _ = self.ended.recv_timeout(LAST_WAIT);
+    }
+}
+
+/// The store and the exporter, or their absence, as the [`Worker`] holds them.
 pub struct Lifecycle {
     /// The config file and the store's directory; `None` for an account without a home.
     place: Option<(PathBuf, PathBuf)>,
@@ -46,6 +85,8 @@ pub struct Lifecycle {
     /// The program that exports, beside this one; run only while `telemetry_export` is on too.
     program: Option<PathBuf>,
     exporter: Option<Exporter>,
+    /// One that was ended and is not reaped: no other one starts before.
+    leaving: Option<Exporter>,
     /// Whether the store served at the last tick: without it an exporter has nothing to send.
     served: bool,
     /// The last line said about the export, so that a restart does not say it again.
@@ -65,6 +106,7 @@ impl Lifecycle {
             engine_sends: false,
             program: telemetry_export::beside_this_program(),
             exporter: None,
+            leaving: None,
             served: false,
             export_said: None,
         }
@@ -82,14 +124,13 @@ impl Lifecycle {
     }
 
     /// Follows the switch, which is read at most once per [`RECHECK`], and hands on what was stored. Returns
-    /// when it wants to be called again at the latest. Nothing here waits for the store.
+    /// when it wants to be called again at the latest. Nothing here waits for the store or the exporter, and
+    /// while the store stops nothing is read, started or said.
     pub fn tick(&mut self, now: Instant, say: &dyn Fn(&str)) -> Duration {
         let (Some((config, _)), Some(store)) = (&self.place, &mut self.store) else {
             return RECHECK;
         };
-        let due = self
-            .checked
-            .is_none_or(|at| now.duration_since(at) >= RECHECK);
+        let due = !store.stops() && self.checked.is_none_or(|at| now.duration_since(at) >= RECHECK);
         if due {
             self.checked = Some(now);
             let was_on = std::mem::replace(&mut self.on, telemetry::enabled_in(config));
@@ -99,23 +140,40 @@ impl Lifecycle {
         }
         store.tick(self.on, now, say);
         let lines = store.take_lines();
-        let wait = if store.runs() { WHILE_IT_RUNS } else { RECHECK };
+        let (stops, wait) = (store.stops(), if store.runs() { WHILE_IT_RUNS } else { RECHECK });
         let serves = store.serves();
         let served = std::mem::replace(&mut self.served, serves);
+        let reaped = self.leaving.as_mut().is_some_and(|exporter| !exporter.running());
+        if reaped {
+            self.leaving = None;
+        }
         if !serves {
-            self.exporter = None;
-        } else if due || !served {
+            self.end_exporter();
+        } else if due || !served || reaped {
             self.export(say);
         }
         if let Some(exporter) = &self.exporter {
             exporter.give(lines);
         }
-        wait
+        if stops || self.leaving.is_some() { WHILE_IT_STOPS } else { wait }
     }
 
-    /// For a supervisor that ends: a last word to the store, and its time to act on it.
-    pub fn finish(&mut self) {
-        self.exporter = None;
+    /// Returns at once, and whether there was one. A later tick reaps it.
+    fn end_exporter(&mut self) -> bool {
+        let Some(mut exporter) = self.exporter.take() else {
+            return false;
+        };
+        exporter.end();
+        self.leaving = Some(exporter);
+        true
+    }
+
+    /// Stops the store, then the exporter, and waits for the store no longer than its time to stop.
+    fn finish(&mut self) {
+        if let Some(store) = &mut self.store {
+            store.stop(Instant::now());
+        }
+        self.end_exporter();
         if let Some(store) = &mut self.store {
             store.finish();
         }
@@ -137,17 +195,17 @@ impl Lifecycle {
             return;
         };
         if !telemetry::export_enabled_in(config) || !telemetry_export::collector_is_set(dir) {
-            if self.exporter.take().is_some() {
+            if self.end_exporter() {
                 tell(&mut self.export_said, "off".into());
             }
             return;
         }
         if telemetry_export::waits_for_the_admin(dir) {
-            self.exporter = None;
+            self.end_exporter();
             tell(&mut self.export_said, "held: the air gap is not confirmed".into());
             return;
         }
-        if self.exporter.as_mut().is_some_and(Exporter::running) {
+        if self.leaving.is_some() || self.exporter.as_mut().is_some_and(Exporter::running) {
             return;
         }
         self.exporter = match Exporter::start(program) {

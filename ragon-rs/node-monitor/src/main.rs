@@ -13,7 +13,7 @@ use ragon_node_monitor::{
     status_json, status_text,
     store::Store,
 };
-use ragon_telemetry_store::Keeper;
+use ragon_telemetry_store::{Keeper, WHILE_IT_STOPS};
 use std::ffi::OsStr;
 use std::io;
 #[cfg(unix)]
@@ -430,13 +430,15 @@ fn run_sampler(args: Vec<String>) -> i32 {
         .parent()
         .filter(|_| health_worker.is_some())
         .map(|dir| Reporter::new(dir, format!("{}-{}", now(), std::process::id())));
-    let mut telemetry = telemetry_store();
+    let mut telemetry_worker =
+        telemetry_store().map(|(config, store)| std::thread::spawn(move || keep_telemetry(&config, store)));
     loop {
         for worker in [
             &mut fleet_worker,
             &mut health_worker,
             &mut repair_worker,
             &mut container_worker,
+            &mut telemetry_worker,
         ] {
             if let Some(code) = check_fleet_worker(worker) {
                 return code;
@@ -463,12 +465,6 @@ fn run_sampler(args: Vec<String>) -> i32 {
             }
             Err(e) => eprintln!("sample not stored: {e}"),
         }
-        if let Some((config, store)) = &mut telemetry {
-            let on = telemetry::enabled_in(config);
-            store.tick(on, Instant::now(), &|line| eprintln!("{line}"));
-            // Only the supervisor has an exporter to give them to.
-            store.take_lines();
-        }
         if let Some(socket) = &notifier {
             let _ = socket.send(b"WATCHDOG=1");
         }
@@ -486,6 +482,25 @@ fn telemetry_store() -> Option<(PathBuf, Keeper)> {
     let program = std::env::current_exe().ok()?;
     let store = Keeper::new(program, telemetry::default_dir()?);
     Some((telemetry::default_config()?, store))
+}
+
+/// The telemetry store's thread: the switch's file, the log or the start of a process may hold it, and never
+/// the watchdog's loop.
+fn keep_telemetry(config: &std::path::Path, mut store: Keeper) -> io::Result<()> {
+    let mut on = false;
+    loop {
+        if !store.stops() {
+            on = telemetry::enabled_in(config);
+        }
+        store.tick(on, Instant::now(), &|line| eprintln!("{line}"));
+        // Only the supervisor has an exporter to give them to.
+        store.take_lines();
+        std::thread::sleep(if store.stops() {
+            WHILE_IT_STOPS
+        } else {
+            std::time::Duration::from_secs(1)
+        });
+    }
 }
 
 fn check_fleet_worker(

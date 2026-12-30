@@ -45,7 +45,8 @@ pub fn waits_for_the_admin(dir: &Path) -> bool {
     held && !there("air-gap-asked").is_some_and(|found| found.unwrap_or(false))
 }
 
-/// A running exporter; dropping it ends it, and with it its connection and its queue.
+/// A running exporter; dropping it ends it, and with it its connection and its queue. Nothing here waits for
+/// its end.
 pub struct Exporter {
     child: Child,
     said: Receiver<String>,
@@ -108,6 +109,11 @@ impl Exporter {
         }
     }
 
+    /// Ends it by force. It is gone, and reaped, once [`Exporter::running`] says so.
+    pub fn end(&mut self) {
+        let _ = self.child.kill();
+    }
+
     pub fn running(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
@@ -120,7 +126,6 @@ impl Exporter {
 
 impl Drop for Exporter {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.end();
     }
 }
