@@ -8,7 +8,6 @@ import json
 import os
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import time
@@ -143,7 +142,7 @@ class MessengerEndpoint(MockEngineHandler):
 
 
 @contextmanager
-def endpoint(*, slow):
+def endpoint(claim, *, slow):
     with ThreadingHTTPServer(("localhost", 0), MessengerEndpoint) as server:
         server.slow = slow
         server.seen = []
@@ -152,10 +151,7 @@ def endpoint(*, slow):
         server.outbox = Queue()
         server.interrupted = Event()
         server.stopping = Event()
-        with socket.socket() as sock:
-            # The model port is supplied to the binary explicitly. Leave its default ports alone.
-            sock.bind(("localhost", 0))
-            web_port = sock.getsockname()[1]
+        web_port = claim()
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
@@ -261,7 +257,7 @@ def model_saw_phone(request, text):
 
 
 @pytest.mark.parametrize("slow", [False, True], ids=["answer", "time-limit"])
-def test_phone_message_round_trip(tmp_path, slow):
+def test_phone_message_round_trip(claim, tmp_path, slow):
     binary_name = os.environ.get("RAGON_MESSENGER_BIN")
     if not binary_name:
         if os.environ.get("RAGON_RELEASE_GATE") == "1":
@@ -286,7 +282,7 @@ def test_phone_message_round_trip(tmp_path, slow):
     )
     with ExitStack() as stack:
         runtime = stack.enter_context(TemporaryDirectory(prefix="ragon-msg-"))
-        server, port = stack.enter_context(endpoint(slow=slow))
+        server, port = stack.enter_context(endpoint(claim, slow=slow))
         (chat / "matrix.json").write_text(
             json.dumps(
                 {

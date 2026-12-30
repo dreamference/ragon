@@ -2199,7 +2199,7 @@ def test_account_level_requests_from_a_non_home_node_are_dropped_with_superfluou
             dropped = await seen(rig.driver, lambda m: m.get("method") == name)
             approval = "item/commandExecution/requestApproval"
             await liar.say({"id": "r3", "method": approval, "params": {"threadId": "B-t1"}})
-            control = await seen(rig.driver, lambda m: m.get("method") == approval)
+            control = await seen(rig.driver, lambda m: m.get("method") == approval, wait=10)
             return dropped, control
 
     dropped, control = run(go())
@@ -2267,7 +2267,7 @@ def test_host_scoped_notifications_from_a_non_home_node_are_dropped_whatever_thr
             await liar.say({"method": method, "params": {"threadId": "B-t1", "n": 1}})
             dropped = await seen(rig.driver, lambda m: m.get("method") == method)
             await home.say({"method": method, "params": {"n": 2}})
-            passed = await seen(rig.driver, lambda m: m.get("method") == method)
+            passed = await seen(rig.driver, lambda m: m.get("method") == method, wait=10)
             return dropped, passed
 
     dropped, passed = run(go())
@@ -2316,7 +2316,7 @@ def test_the_holder_raises_a_thread_request_named_in_its_versions_field(method, 
             await rig.start()
             await rig.driver.call("thread/start", {})
             await liar.say({"id": "r1", "method": method, "params": params})
-            return await seen(rig.driver, lambda m: m.get("method") == method)
+            return await seen(rig.driver, lambda m: m.get("method") == method, wait=10)
 
     passed = run(go())
     assert passed is not None and passed["params"] == params
@@ -2343,7 +2343,9 @@ def test_the_home_node_may_raise_device_attestation():
         async with rig:
             await rig.start()
             await home.say({"id": "r4", "method": "attestation/generate", "params": {}})
-            return await seen(rig.driver, lambda m: m.get("method") == "attestation/generate")
+            return await seen(
+                rig.driver, lambda m: m.get("method") == "attestation/generate", wait=10
+            )
 
     assert run(go()) is not None
 
@@ -2637,7 +2639,9 @@ def test_a_node_that_never_returns_leaves_its_threads_paused_and_its_input_kept(
             await subscribe(rig, "b1")
             await drop(rig, nodes, "B")
             await rig.driver.send({"id": 701, "method": "turn/start", "params": {"threadId": "b1"}})
-            await asyncio.sleep(0.3)  # several redials fail
+            async with asyncio.timeout(10):
+                while rig.opened.count("B") < 3 or not rig.router.held:
+                    await asyncio.sleep(0.01)
             assert "B" in rig.router.paused
             assert rig.router.threads["b1"] == "B"
             assert [entry[2][1] for entry in rig.router.held] == [701]

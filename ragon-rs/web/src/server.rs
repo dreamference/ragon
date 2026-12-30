@@ -1627,8 +1627,51 @@ fn json_response(status: StatusCode, value: serde_json::Value) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], value.to_string()).into_response()
 }
 
-async fn index(headers: HeaderMap) -> Response {
-    html_localized(StatusCode::OK, &assets::index_page(&headers))
+/// Only the signed-in UI document gets the explicit same-origin WebSocket source
+/// required by Safari 15.4. The public guard recognises this locally built response.
+#[derive(Clone)]
+pub(crate) struct UiDocumentPolicy(pub HeaderValue);
+
+fn ui_socket(server: &Server, request: &Request) -> Option<String> {
+    let headers = request.headers();
+    let host = crate::public::single(headers, header::HOST)?.to_ascii_lowercase();
+    // Only literal authorities can go into a CSP source and a quoted HTML attribute.
+    if !server.addresses.host_ok(Some(&host))
+        || !host.bytes().all(|c| c.is_ascii_alphanumeric() || b".-:[]".contains(&c))
+        || host.parse::<axum::http::uri::Authority>().is_err()
+    {
+        return None;
+    }
+    let extensions = request.extensions();
+    let loopback = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .is_some_and(|peer| peer.0.ip().to_canonical().is_loopback());
+    let https = extensions.get::<crate::public::FromPublic>().is_some()
+        || extensions.get::<crate::tls::Encrypted>().is_some_and(|connection| connection.0)
+        || server.proxied_over_https(headers, loopback) == Some(true);
+    if headers.contains_key(header::ORIGIN) {
+        let origin = crate::public::single(headers, header::ORIGIN)?;
+        let scheme = if https { "https" } else { "http" };
+        if !origin.eq_ignore_ascii_case(&format!("{scheme}://{host}")) {
+            return None;
+        }
+    }
+    Some(format!("{}://{host}", if https { "wss" } else { "ws" }))
+}
+
+async fn index(State(server): State<Arc<Server>>, request: Request) -> Response {
+    let page = assets::index_page(request.headers());
+    let Some(socket) = ui_socket(&server, &request) else {
+        return html_localized(StatusCode::OK, &page);
+    };
+    // Older WebKit checks child-src for the bundled PDF worker. Preserve the
+    // existing frame restriction explicitly when adding the worker fallback.
+    let directives = format!("connect-src 'self' {socket}; child-src 'self'; frame-src 'none';");
+    let policy = CSP.replace("connect-src 'self';", &directives);
+    let mut response = html_localized(StatusCode::OK, &page.replace("connect-src 'self';", &directives));
+    let policy = HeaderValue::from_str(&policy).expect("validated socket source");
+    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, policy.clone());
+    response.extensions_mut().insert(UiDocumentPolicy(policy));
+    response
 }
 
 async fn asset(headers: HeaderMap, axum::extract::Path(path): axum::extract::Path<String>) -> Response {

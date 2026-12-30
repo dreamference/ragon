@@ -6,7 +6,6 @@ import json
 import os
 import runpy
 import shlex
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -503,10 +502,8 @@ def test_values_without_the_node_are_refused_at_the_start(tmp_path, monkeypatch)
         run.use({})
 
 
-def test_the_proxy_takes_the_port_the_node_asks(tmp_path):
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
+def test_the_proxy_takes_the_port_the_node_asks(claim, tmp_path):
+    port = claim()
     needed = ["--home", "h", "--log", "l", "--out", "o", "--values", "v", "--url", "u"]
     options = RUN["arguments"](
         [*needed, "--platform", "linux", "--surface", "browser", "--model-port", str(port)]

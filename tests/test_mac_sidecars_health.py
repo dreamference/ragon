@@ -55,10 +55,9 @@ def test_a_port_already_served_is_reported_not_accepted():
     assert not health.port_in_use(port)
 
 
-def test_probe_refuses_a_busy_port_and_starts_nothing(tmp_path, capsys):
+def test_probe_refuses_a_busy_port_and_starts_nothing(claim, tmp_path, capsys):
     import http.server
     import plistlib
-    import socket
     import threading
 
     class Ok(http.server.BaseHTTPRequestHandler):
@@ -72,9 +71,7 @@ def test_probe_refuses_a_busy_port_and_starts_nothing(tmp_path, capsys):
 
     server = http.server.HTTPServer(("127.0.0.1", 0), Ok)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    with socket.socket() as spare:
-        spare.bind(("127.0.0.1", 0))
-        free = spare.getsockname()[1]
+    free = claim()
     marker = tmp_path / "started"
     plist = plistlib.dumps(
         {"ProgramArguments": [sys.executable, "-c", f"open({str(marker)!r}, 'w')"]}

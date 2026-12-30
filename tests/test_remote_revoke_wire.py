@@ -64,6 +64,7 @@ from dreamference.cli import main as cli_main
 from dreamference.remote import RemoteAccess, RemoteCertificateAuthority, RemoteEnrolment
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_settings import SERVER_IMAGE, RemoteSettings
+from tests.port_claims import claim_port
 
 BOX_DNS: Final[str] = "box.test"
 NODE_ID: Final[str] = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
@@ -95,12 +96,6 @@ CONNECT_FAILURE_ERRNOS: Final[frozenset[int]] = frozenset(
         getattr(errno, "ENOKEY", 126),
     }
 )
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
 
 
 def _cli_exit(argv: list[str]) -> int:
@@ -153,7 +148,7 @@ def _make_control_handler(fixture: _LoopbackOverlayFixture) -> type[BaseHTTPRequ
 class _LoopbackOverlayFixture:
     """Disposable loopback control plane (TLS) + peer-gated node web listener."""
 
-    def __init__(self) -> None:
+    def __init__(self, web_port: int) -> None:
         assert RemoteCertificateAuthority.ensure(BOX_DNS)
         issued = RemoteCertificateAuthority.issue("control-plane", [BOX_DNS])
         assert issued is not None
@@ -183,7 +178,7 @@ class _LoopbackOverlayFixture:
         self._mgmt_thread = threading.Thread(target=self._mgmt.serve_forever, daemon=True)
         self._mgmt_thread.start()
 
-        self.web_port = _free_port()
+        self.web_port = web_port
         self._web: HTTPServer | None = None
         self._web_thread: threading.Thread | None = None
         self.sync_web_gate()
@@ -267,10 +262,11 @@ def _assert_peer_cut_off_after_revoke(
 
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
 def test_cli_remote_revoke_cuts_off_joined_peer_from_node_web_port(
+    claim,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`ragon-admin remote revoke laptop` deletes the peer over TLS and refuses its web connection."""
-    fixture = _LoopbackOverlayFixture()
+    fixture = _LoopbackOverlayFixture(claim())
     try:
         monkeypatch.setattr(control_plane_module, "CONTROL_PLANE_PORT", fixture.mgmt_port)
         _assert_peer_cut_off_after_revoke(
@@ -283,10 +279,11 @@ def test_cli_remote_revoke_cuts_off_joined_peer_from_node_web_port(
 
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
 def test_revoke_wire_check_fails_when_revoke_only_writes_a_record(
+    claim,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Negative control: if `revoke` only writes a local record and leaves the peer, the test fails."""
-    fixture = _LoopbackOverlayFixture()
+    fixture = _LoopbackOverlayFixture(claim())
     try:
         monkeypatch.setattr(control_plane_module, "CONTROL_PLANE_PORT", fixture.mgmt_port)
 
@@ -301,9 +298,9 @@ def test_revoke_wire_check_fails_when_revoke_only_writes_a_record(
 
 
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
-def test_loopback_wire_check_rejects_http_and_non_refusal_url_errors() -> None:
+def test_loopback_wire_check_rejects_http_and_non_refusal_url_errors(claim) -> None:
     """Negative control: HTTP responses and non-refusal URLErrors do not pass the loopback check."""
-    fixture = _LoopbackOverlayFixture()
+    fixture = _LoopbackOverlayFixture(claim())
     try:
         bad_errors: tuple[urllib.error.URLError, ...] = (
             urllib.error.HTTPError(
@@ -552,12 +549,12 @@ class _LoopbackDockerProxy:
     """Forwards `127.0.0.1:<port>` into `container` -> `box.test:443` via `docker exec` stdio."""
 
     def __init__(self, container: str) -> None:
-        self.port = _free_port()
         self._container = container
         self._stop = threading.Event()
         self._listener = socket.socket()
         self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._listener.bind(("127.0.0.1", self.port))
+        self._listener.bind(("127.0.0.1", 0))
+        self.port = self._listener.getsockname()[1]
         self._listener.listen(16)
         self._listener.settimeout(0.2)
         self._thread = threading.Thread(target=self._accept_loop, daemon=True)
@@ -746,8 +743,7 @@ def _teardown_revoke_resources(resources: _RemoteRevokeResources) -> None:
         )
 
 
-def _enrol_laptop_setup_key(record: dict[str, Any], token: str) -> str:
-    enrol_port = _free_port()
+def _enrol_laptop_setup_key(enrol_port: int, record: dict[str, Any], token: str) -> str:
     tls, pin = RemoteEnrolment.pairing_tls()
     enrol_outcome: dict[str, str] = {}
     enrol_thread = threading.Thread(
@@ -1582,7 +1578,8 @@ def _exercise_live_netbird_revoke(
 
         node_key = RemoteControlPlane.setup_key(BOX_DNS, token, NODE_PEER_NAME, ephemeral=True)
         assert node_key
-        laptop_key = _enrol_laptop_setup_key(record, token)
+        with claim_port() as enrol_port:
+            laptop_key = _enrol_laptop_setup_key(enrol_port, record, token)
 
         _join_container_peer(node_c, NODE_PEER_NAME, node_key)
         _join_container_peer(peer_c, "laptop", laptop_key)

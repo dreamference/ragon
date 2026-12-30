@@ -905,7 +905,7 @@ def test_every_top_level_field_of_the_reference_is_served_or_named(gate):
         assert gate.sent(**{name: {}})[1] == f"ignored={name}"
 
 
-def test_the_copied_files_serve_the_routes_as_the_container_runs_them(tmp_path, monkeypatch):
+def test_the_copied_files_serve_the_routes_as_the_container_runs_them(claim, tmp_path, monkeypatch):
     """`ModelGate.start` copies every file the switched-on gate needs, and they run on their own."""
     folder = tmp_path / "gate"
     monkeypatch.setattr(model_gate, "GATE_DIR", folder)
@@ -916,9 +916,7 @@ def test_the_copied_files_serve_the_routes_as_the_container_runs_them(tmp_path, 
     assert model_gate.ModelGate.start(8000, "image") is False  # no container here: files only
     (folder / "node.json").write_text('{"claude_api": true}')
     engine = RecordedEngine().start()
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = claim()
     store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
     user = store.create_user("t-alice", "correct horse battery")
     key = store.mint_key("t-alice", "work")

@@ -601,8 +601,10 @@ describe.runIf(windows)("a start on Windows itself", () => {
 
   it("starts what outlives the app, and stays with it no longer than its start", async () => {
     const [js, log] = [path.join(dir, "editor.js"), path.join(dir, "log")];
+    // A detached editor holds its current directory open on Windows until the OS releases its process.
+    // Use the fixture for its files and a separate working directory for its lifetime.
     fs.writeFileSync(js, `require("fs").writeFileSync(${JSON.stringify(log)}, process.pid + " " + process.ppid); setTimeout(() => {}, 20000);\n`);
-    await launch(process.execPath, [js], dir);
+    await launch(process.execPath, [js], os.tmpdir());
     await until(() => fs.existsSync(log) && fs.readFileSync(log, "utf8").includes(" "));
     const [pid, holder] = fs.readFileSync(log, "utf8").split(" ").map(Number);
     try {
@@ -611,6 +613,13 @@ describe.runIf(windows)("a start on Windows itself", () => {
       expect(await startInstead([process.execPath, "-e", "process.exit(5)"], [], 30_000)).toBe(5);
     } finally {
       process.kill(pid);
+      await until(() => {
+        try { process.kill(pid, 0); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+          throw error;
+        }
+        return false;
+      });
     }
   }, 90_000);
 

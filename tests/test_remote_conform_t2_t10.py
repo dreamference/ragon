@@ -15,7 +15,6 @@ from remote_conform import (
     app_server,
     binary,
     first_difference,
-    free_port,
     http,
     optional_binary,
     run,
@@ -139,12 +138,12 @@ REQUESTS = {
 }
 
 
-def test_t10_the_front_door_answers_as_codexs_own_listener(tmp_path, quiet, signed_in):  # noqa: F811
+def test_t10_the_front_door_answers_as_codexs_own_listener(claim, tmp_path, quiet, signed_in):  # noqa: F811
     codex = server_binary()
     model = asyncio.run(MockModel().start())
     token = "capability-token-for-the-test"
     (tmp_path / "ws-token").write_text(token, encoding="utf-8")
-    port = free_port()
+    port = claim()
     listening = lambda: _listens(port)  # noqa: E731
     requests = {k: v.replace(b"%s", GOOD.encode()) for k, v in REQUESTS.items()}
 
@@ -200,7 +199,7 @@ def _ws_listen(port):
     return lambda: _listens(port)
 
 
-async def _direct_run(codex, tmp_path):
+async def _direct_run(claim, codex, tmp_path):
     """The script against an unmodified `codex app-server` on loopback with a capability token."""
     from remote_conform import MockModel, Rpc, normalize, session_script, write_config
 
@@ -208,7 +207,7 @@ async def _direct_run(codex, tmp_path):
     model = await MockModel().start()
     write_config(home, model.port)
     (tmp_path / "ws-token").write_text("direct-token", encoding="utf-8")
-    port = free_port()
+    port = claim()
     try:
         with app_server(
             codex, home, "--listen", f"ws://127.0.0.1:{port}", "--ws-auth", "capability-token",
@@ -250,10 +249,15 @@ async def _gate_run(codex, tmp_path, script=None):
     return normalize(out, str(home))
 
 
-def test_t4_the_front_door_carries_the_session_script_as_codex_does(tmp_path, quiet, signed_in):  # noqa: F811
+def test_t4_the_front_door_carries_the_session_script_as_codex_does(
+    claim,
+    tmp_path,
+    quiet,  # noqa: F811 - imported fixture
+    signed_in,  # noqa: F811 - imported fixture
+):
     codex = server_binary()
     (tmp_path / "gate").mkdir()
-    direct = asyncio.run(_direct_run(codex, tmp_path))
+    direct = asyncio.run(_direct_run(claim, codex, tmp_path))
     gated = asyncio.run(_gate_run(codex, tmp_path))
     methods = [step[0] for step in gated[0]]
     assert (

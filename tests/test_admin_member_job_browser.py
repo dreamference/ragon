@@ -100,7 +100,7 @@ def _python(home: Path, code: str, given: str = "") -> str:
 
 
 @pytest.fixture
-def nodes(tmp_path):
+def nodes(claim, tmp_path):
     """A primary that serves the web app and a member paired with it; yields where each keeps its state."""
     home, state, commands = (tmp_path / name for name in ("member", "member-state", "member-bin"))
     config = home / ".config" / "dreamference"
@@ -120,7 +120,7 @@ def nodes(tmp_path):
     paths = {"home": home, "state": state, "commands": commands, "admin": admin}
     _script(commands / "systemctl", SYSTEMCTL.format(**paths))
     _script(commands / "docker", DOCKER.format(**paths))
-    with admin_node(tmp_path, commands={"ssh": SSH.format(**paths)}) as primary:
+    with admin_node(claim, tmp_path, commands={"ssh": SSH.format(**paths)}) as primary:
         key = _python(primary["home"], KEY.format(member=MEMBER)).splitlines()[-1]
         _python(home, PIN.format(member=MEMBER, primary=PRIMARY, pairing=PAIRING), key)
         paired = primary["home"] / ".config" / "dreamference" / "nodes"

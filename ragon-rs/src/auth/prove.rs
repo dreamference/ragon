@@ -1,5 +1,6 @@
 //! A bearer can be used at a gate only after the gate proves the authority bound to it.
 
+use super::strings::{self, Key};
 use super::{Info, pin, store};
 use anyhow::{Context, bail};
 use reqwest::{Client, Method, RequestBuilder};
@@ -182,6 +183,12 @@ pub struct Proven {
 static SESSION: Mutex<Option<(PathBuf, Proven)>> = Mutex::new(None);
 
 pub(super) fn set_session(home: &Path, peer: Option<Proven>) {
+    store::confirm_session(home, peer.clone().map(|peer| {
+        let (home, asked) = (home.to_owned(), peer.clone());
+        let check = move |key: &str| asked.accepts_key_now(key);
+        let save = move |stored: Option<&store::Primary>, entry: &serde_json::Value| peer.first_sign_in(&home, stored, entry);
+        (Arc::new(check) as store::KeyCheck, Arc::new(save) as store::FirstSignIn)
+    }));
     *SESSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = peer.map(|peer| (home.to_owned(), peer));
 }
 
@@ -242,6 +249,51 @@ impl Proven {
         *self.binding.write().unwrap_or_else(std::sync::PoisonError::into_inner) = saved;
         Ok(())
     }
+
+    /// Refuses a key that this primary does not know. Every way in asks this before it saves a key: a
+    /// mistyped one must not take the place of a sign-in that works, or look like one.
+    pub(super) async fn accepts_key(&self, key: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(super::commands::is_ragon_key(key), super::commands::NOT_A_KEY);
+        let request = self.request(Method::GET, "/ragon/v1/users/me")?.bearer_auth(key);
+        let status = request.send().await.map_err(|_| Away)?.status();
+        anyhow::ensure!(status.is_success(), strings::fmt(Key::KeyRefused, &[&self.info().primary_name, status.as_str()]));
+        Ok(())
+    }
+
+    /// [`Self::accepts_key`] for a caller that cannot wait: Codex saves a sign-in from inside its own
+    /// runtime, which cannot block on another future, so this has a thread and a runtime of its own.
+    fn accepts_key_now(&self, key: &str) -> std::io::Result<()> {
+        let answer = std::thread::scope(|scope| {
+            let asked = scope.spawn(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+                runtime.block_on(self.accepts_key(key))
+            });
+            asked.join().unwrap_or_else(|_| bail!("The key could not be checked."))
+        });
+        answer.map_err(|error| std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("{error:#}")))
+    }
+
+    /// Save a sign-in that Codex completed while none was here. `stored` is the record now: one of another
+    /// primary, account or key came after this process started, and stays.
+    fn first_sign_in(&self, home: &Path, stored: Option<&store::Primary>, entry: &serde_json::Value) -> std::io::Result<()> {
+        let refused = |text: String| std::io::Error::new(std::io::ErrorKind::PermissionDenied, text);
+        if environment_key().map_err(|error| refused(format!("{error:#}")))?.is_some() {
+            return Err(refused(strings::t(Key::EnvironmentKeySet).to_owned()));
+        }
+        if let Some(bound) = stored.filter(|bound| !self.peer.matches(bound)) {
+            return Err(refused(strings::fmt(Key::PrimaryConfirmed, &[&bound.primary_name, &short_fingerprint(&bound.authority_sha256)])));
+        }
+        if let Some(key) = entry["OPENAI_API_KEY"].as_str() {
+            self.accepts_key_now(key)?;
+        }
+        if let Some(bound) = stored.filter(|bound| bound.kind.is_some())
+            && !store::read_bound(home, bound)?.is_some_and(|former| store::same_identity(&former, entry))
+        {
+            return Err(refused(strings::fmt(Key::OtherAccount, &[&bound.primary_name])));
+        }
+        self.install(home, stored, entry, false).map_err(|error| refused(format!("{error:#}")))
+    }
+
     /// Save what this primary just granted; `false` when another account is signed in here and the user
     /// did not agree to replace it. A grant that is not saved is ended at the primary again, and so is
     /// the session of an account that it replaces.

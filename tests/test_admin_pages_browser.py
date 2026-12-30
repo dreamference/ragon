@@ -31,7 +31,6 @@ from tests.test_accounts_page_browser import (
     PASSWORD,
     PLAYWRIGHT_DIR,
     RAGON,
-    _free_port,
 )
 from tests.test_accounts_page_browser import pytestmark as browser_marks
 
@@ -77,7 +76,7 @@ def executable(path, text):
 class AdminNode:
     """A node's home, its `ragon web`, and the commands it was asked to run."""
 
-    def __init__(self, tmp_path, monkeypatch):
+    def __init__(self, claim, tmp_path, monkeypatch):
         self.home = tmp_path / "home"
         monkeypatch.setenv("HOME", str(self.home))
         self.log = tmp_path / "commands.log"
@@ -110,7 +109,7 @@ class AdminNode:
         installed = self.home / ".local" / "share" / "dreamference" / "ragon" / "bin" / "ragon"
         installed.parent.mkdir(parents=True)
         installed.symlink_to(Path(RAGON).resolve())
-        self.base = f"http://127.0.0.1:{_free_port()}"
+        self.base = f"http://127.0.0.1:{claim()}"
 
     def serve(self, tmp_path):
         """Starts the accounts service and the web server; returns what stops them."""
@@ -193,7 +192,7 @@ class AdminNode:
 
 
 @pytest.fixture
-def node(tmp_path, monkeypatch):
+def node(claim, tmp_path, monkeypatch):
     assert GATE, (
         "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
     )
@@ -201,7 +200,7 @@ def node(tmp_path, monkeypatch):
     browsers = Path.home() / ".cache" / "ms-playwright"
     if "PLAYWRIGHT_BROWSERS_PATH" not in os.environ and browsers.is_dir():
         monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(browsers))
-    node = AdminNode(tmp_path, monkeypatch)
+    node = AdminNode(claim, tmp_path, monkeypatch)
     stop = node.serve(tmp_path)
     yield node
     stop()

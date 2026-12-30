@@ -29,7 +29,7 @@ from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.forge import ForgeAccounts, ForgeAppIni, ForgeContainer, ForgeSettings
 from dreamference.forge.forge_oauth_client import ForgeOauthClient
 from tests.test_accounts_page_browser import GATE, NODE, PASSWORD, PLAYWRIGHT_DIR, RAGON
-from tests.test_forge_private import free_port, throwaway_forge  # noqa: F401 - the real Forgejo
+from tests.test_forge_private import throwaway_forge  # noqa: F401 - the real Forgejo
 
 DRIVER = Path(__file__).with_name("forge_signin_driver.js")
 MEMBER = "alice"
@@ -52,9 +52,9 @@ def _wait(url: str) -> None:
 
 
 @pytest.fixture
-def forge_node(request, tmp_path, monkeypatch):
+def forge_node(claim, request, tmp_path, monkeypatch):
     """A node whose web server mounts the throwaway Forgejo, with Ragon as its sign-in source."""
-    web_port = free_port()
+    web_port = claim()
     base = f"http://127.0.0.1:{web_port}"
     render = ForgeAppIni.render
     monkeypatch.setattr(
@@ -77,7 +77,7 @@ def forge_node(request, tmp_path, monkeypatch):
         ["network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", ForgeContainer.network]
     )
     gateway = found.stdout.strip()
-    issuer = f"http://{gateway}:{free_port()}"
+    issuer = f"http://{gateway}:{claim()}"
     store = AccountsStore(
         tmp_path / "accounts.db", primary_name=PRIMARY, audit_sink=lambda _l: None
     )

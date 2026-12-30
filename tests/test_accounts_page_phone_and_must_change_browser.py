@@ -16,7 +16,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import threading
 import time
@@ -59,12 +58,6 @@ PASSWORD = "first-password-long-enough"
 NEW_PASSWORD = "second-password-long-enough"
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def _wait_for_web(base: str) -> None:
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
@@ -78,7 +71,7 @@ def _wait_for_web(base: str) -> None:
 
 
 @pytest.fixture
-def stack(tmp_path):
+def stack(claim, tmp_path):
     assert GATE, (
         "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
     )
@@ -98,7 +91,7 @@ def stack(tmp_path):
         )
 
     serve("alice")
-    port = _free_port()
+    port = claim()
     env = dict(
         os.environ,
         HOME=str(home),

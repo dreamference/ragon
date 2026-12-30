@@ -5321,32 +5321,34 @@ async fn repo_main(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         }
     };
     if let Some((status, err)) = save_err {
-        match prev_branch.as_deref() {
-            Some(branch) if branch == default_branch => {
-                let _ = run_git_checked(
-                    &server,
-                    Some(&worktree_dir),
-                    &["checkout", "-B", &default_branch, "--no-track", &prev_head],
-                    false,
-                )
-                .await;
+        let rollback = async {
+            let checkout: &[&str] = match prev_branch.as_deref() {
+                Some(branch) if branch == default_branch => &["checkout", "-B", branch, "--no-track", &prev_head],
+                Some(branch) => &["checkout", branch],
+                None => &["checkout", "--detach", &prev_head],
+            };
+            run_git_checked(&server, Some(&worktree_dir), checkout, false)
+                .await
+                .map_err(|detail| format!("git checkout of `{}`: {detail}", prev_branch.as_deref().unwrap_or(&prev_head)))?;
+            // Only restore the default ref after leaving it. Moving it under a still-attached
+            // worktree would make HEAD disagree with the files or leave the branch unborn.
+            if prev_branch.as_deref() != Some(default_branch.as_str()) {
+                let update: &[&str] = match prev_default_tip.as_deref() {
+                    Some(tip) => &["update-ref", &default_ref, tip],
+                    None => &["update-ref", "-d", &default_ref],
+                };
+                run_git_checked(&server, Some(&base_git), update, false)
+                    .await
+                    .map_err(|detail| format!("git update-ref of `{default_ref}`: {detail}"))?;
             }
-            Some(branch) => {
-                let _ = run_git_checked(&server, Some(&worktree_dir), &["checkout", branch], false).await;
-                if let Some(ref tip) = prev_default_tip {
-                    let _ = run_git(&server, Some(&base_git), &["update-ref", &default_ref, tip], false).await;
-                } else {
-                    let _ = run_git(&server, Some(&base_git), &["update-ref", "-d", &default_ref], false).await;
-                }
-            }
-            None => {
-                let _ = run_git_checked(&server, Some(&worktree_dir), &["checkout", "--detach", &prev_head], false).await;
-                if let Some(ref tip) = prev_default_tip {
-                    let _ = run_git(&server, Some(&base_git), &["update-ref", &default_ref, tip], false).await;
-                } else {
-                    let _ = run_git(&server, Some(&base_git), &["update-ref", "-d", &default_ref], false).await;
-                }
-            }
+            Ok::<(), String>(())
+        }
+        .await;
+        if let Err(detail) = rollback {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": format!("{err}; rollback failed during {detail}") }),
+            );
         }
         return json_response(status, json!({ "error": err }));
     }
@@ -9274,6 +9276,74 @@ mod tests {
             old_branch,
             "the worktree switched branches although the index could not be saved"
         );
+    }
+
+    struct RollbackLockProbe {
+        index: PathBuf,
+        lock: PathBuf,
+        command: &'static str,
+        switched: std::sync::atomic::AtomicBool,
+    }
+
+    impl HostProbe for RollbackLockProbe {
+        fn free_bytes(&self, _path: &Path) -> Result<u64, String> {
+            Ok(500 * GB)
+        }
+
+        fn swe_night_running(&self) -> bool {
+            false
+        }
+
+        fn git_timeout(&self, subcommand: &str) -> Duration {
+            if subcommand == "checkout" && !self.switched.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                std::fs::write(&self.index, b"\xff").unwrap();
+            } else if subcommand == self.command && self.switched.load(std::sync::atomic::Ordering::SeqCst) {
+                std::fs::write(&self.lock, b"").unwrap();
+            }
+            Duration::from_secs(60)
+        }
+    }
+
+    async fn assert_main_reports_rollback_failure(command: &'static str) {
+        let s = scratch(&format!("main-rollback-{command}"));
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        std::fs::write(server.config.user_config.as_ref().unwrap(), "[chat_repos]\nallow_main = [\"org/first\"]\n").unwrap();
+        let thread = first["thread"].as_str().unwrap();
+        let wt = PathBuf::from(first["cwd"].as_str().unwrap());
+        let index = index_path(&server.config.codex_home);
+        let lock_name = if command == "checkout" { "index.lock" } else { "refs/heads/main.lock" };
+        let lock = wt.join(git_stdout(&wt, &["rev-parse", "--git-path", lock_name]).trim());
+        let nonce = get_nonce(&server, &cookie, thread, "main").await;
+        server.chat_repos.set_probe(Arc::new(RollbackLockProbe {
+            index: index.clone(),
+            lock: lock.clone(),
+            command,
+            switched: false.into(),
+        }));
+
+        let (status, resp, body) = post_json(
+            &server, &cookie, "/api/repos/main", json!({ "thread": thread, "confirm": nonce }),
+        ).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert!(lock.exists(), "rollback did not reach git {command}");
+        assert_eq!(std::fs::read(index).unwrap(), b"\xff");
+        let err = resp["error"].as_str().unwrap();
+        assert!(err.contains("chat-repos/index.json cannot be read"), "{err}");
+        assert!(err.contains("rollback") && err.contains(command) && err.contains(lock_name), "{err}");
+        let expected = if command == "checkout" { "main" } else { first["branch"].as_str().unwrap() };
+        assert_eq!(git_stdout(&wt, &["symbolic-ref", "--short", "HEAD"]).trim(), expected);
+        // Even when checkout back failed, HEAD must still resolve to the checked-out main commit.
+        assert!(!git_stdout(&wt, &["rev-parse", "--verify", "HEAD"]).trim().is_empty());
+    }
+
+    #[tokio::test]
+    async fn main_reports_save_and_rollback_checkout_errors() {
+        assert_main_reports_rollback_failure("checkout").await;
+    }
+
+    #[tokio::test]
+    async fn main_reports_save_and_rollback_update_ref_errors() {
+        assert_main_reports_rollback_failure("update-ref").await;
     }
 
     #[tokio::test]

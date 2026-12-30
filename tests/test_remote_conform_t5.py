@@ -18,7 +18,6 @@ from remote_conform import (
     app_server,
     binary,
     environment,
-    free_port,
     optional_binary,
     run,
 )
@@ -41,13 +40,13 @@ def clean(text: str, thread: str = "") -> str:
     return re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<id>", text)
 
 
-async def one_client(codex, client, tmp_path, tag):
+async def one_client(claim, codex, client, tmp_path, tag):
     """A fresh Codex app-server, one saved thread, then the client's subcommands against it."""
     home = tmp_path / tag
     model = await MockModel().start()
     prepare(home, model.port, "never")
     (tmp_path / f"{tag}-token").write_text(TOKEN, encoding="utf-8")
-    port = free_port()
+    port = claim()
     remote = ["--remote", f"ws://127.0.0.1:{port}", "--remote-auth-token-env", "CONFORM_T5_TOKEN"]
     transcript = []
 
@@ -96,23 +95,23 @@ async def one_client(codex, client, tmp_path, tag):
     return transcript
 
 
-def test_t5_remote_subcommands_agree_with_codex_as_client(tmp_path):
+def test_t5_remote_subcommands_agree_with_codex_as_client(claim, tmp_path):
     ragon = binary("ragon")
     codex = optional_binary("codex")
-    got = asyncio.run(one_client(codex or ragon, ragon, tmp_path, "ragon"))
+    got = asyncio.run(one_client(claim, codex or ragon, ragon, tmp_path, "ragon"))
     assert [row[0] for row in got] == ["archive", "unarchive", "archive", "delete"], got
     assert [row[1] for row in got] == [0, 0, 0, 0], got
     assert [row[3] for row in got] == [True, True, True, False], got
     if codex is not None:
-        want = asyncio.run(one_client(codex, codex, tmp_path, "codex"))
+        want = asyncio.run(one_client(claim, codex, codex, tmp_path, "codex"))
         assert got == want
 
 
-def test_t5_a_wrong_token_and_a_refused_subcommand_read_the_same(tmp_path):
+def test_t5_a_wrong_token_and_a_refused_subcommand_read_the_same(claim, tmp_path):
     ragon = binary("ragon")
     codex = optional_binary("codex")
     model = asyncio.run(MockModel().start())
-    port = free_port()
+    port = claim()
     for tag in ("a", "b"):
         (tmp_path / tag).mkdir()
     cases = [

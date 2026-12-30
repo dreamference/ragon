@@ -393,7 +393,7 @@ def test_the_gate_at_the_door_shows_the_clusters_authority(door):
 
 
 @pytest.mark.parametrize("address", ["127.0.0.1", "localhost"])
-def test_a_machine_asks_to_pair_at_the_door(door, address, monkeypatch):
+def test_a_machine_asks_to_pair_at_the_door(door, address, monkeypatch, request):
     """#2049, on the wire: the model port refuses, and the door is sent no server name.
 
     It keeps one name, `localhost`, for the model port's own certificate (#2047), and a relay on this
@@ -410,8 +410,10 @@ def test_a_machine_asks_to_pair_at_the_door(door, address, monkeypatch):
     key = public.public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode()
     monkeypatch.setattr(NodePairing, "ensure_key", lambda: key)
     monkeypatch.setattr(SecondaryPairing, "_host_key", lambda: key)
-    with socket.create_server(("127.0.0.1", 0)) as closed:
-        refusing = closed.getsockname()[1]
+    closed = socket.socket()
+    request.addfinalizer(closed.close)
+    closed.bind(("127.0.0.1", 0))
+    refusing = closed.getsockname()[1]
     monkeypatch.setattr(secondary_pairing, "DOOR_PORT", door.relay(door.address), raising=False)
     monkeypatch.setattr(secondary_pairing, "DEFAULT_MODEL_PORT", refusing)
     store = accounts_store.AccountsStore(

@@ -14,7 +14,6 @@ from advisor_stage_peer import StagePeer, public_line, write_key
 from test_advisor_real import (
     FAKE_STAGE,
     _chat,
-    _free_port,
     _tokenizer_json,
     fake_get,
     needs_proc,
@@ -128,7 +127,7 @@ time.sleep(60)
 
 
 @pytest.fixture
-def paired(shipped, tmp_path: Path, monkeypatch) -> Path:
+def paired(claim, shipped, tmp_path: Path, monkeypatch) -> Path:
     """A box paired with "peer"; the network's far ends (ssh, the checkpoint) are fixtures."""
     from dreamference.advisor import hf_model_source, process_engine
     from dreamference.advisor.ssh_reply import SshReply
@@ -161,7 +160,7 @@ def paired(shipped, tmp_path: Path, monkeypatch) -> Path:
         return real_urlopen(url, *args, **kwargs)
 
     monkeypatch.setattr(hf_model_source.urllib.request, "urlopen", urlopen)
-    monkeypatch.setattr(process_engine, "DEFAULT_PORT", _free_port())
+    monkeypatch.setattr(process_engine, "DEFAULT_PORT", claim(derived=True))
     # The front is started as `python -m`: it finds the package from the checkout.
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parent.parent))
     return root
@@ -324,8 +323,8 @@ def test_the_shipped_setup_runs_a_real_engine_and_remove_stops_it(
 
 @needs_proc
 @pytest.mark.parametrize("name", ["peer", "new-name"])
-def test_the_shipped_half_1_is_healthy_only_when_half_0_says_so(
-    shipped, paired: Path, tmp_path: Path, monkeypatch, capsys, name: str
+def test_the_shipped_half_1_is_healthy_only_when_half_0_says_so(  # noqa: PLR0913 - fixtures and parameter
+    claim, shipped, paired: Path, tmp_path: Path, monkeypatch, capsys, name: str
 ) -> None:
     """Also when the peer was renamed since the pairing, and setup names it as it was paired."""
     from dreamference.advisor import process_engine, ssh_link_probe
@@ -334,7 +333,7 @@ def test_the_shipped_half_1_is_healthy_only_when_half_0_says_so(
     _advertises(monkeypatch, {"address": "localhost", "name": name})
     _program(tmp_path / INSTALLED, "ragon-glm53-pair", LISTENING_STAGE)
     (tmp_path / "bin" / "peer").write_text("ssh-ed25519 AAAApeer")
-    monkeypatch.setattr(process_engine, "LINK_PORT", _free_port())
+    monkeypatch.setattr(process_engine, "LINK_PORT", claim())
     try:
         with socket.create_server(("localhost", 0)) as ssh:
             monkeypatch.setattr(ssh_link_probe, "SSH_PORT", ssh.getsockname()[1])

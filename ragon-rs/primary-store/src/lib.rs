@@ -649,6 +649,51 @@ pub fn session_delete(home: &Path) -> io::Result<bool> {
     sign_out(home, &binding)
 }
 
+/// Saves a first sign-in at the primary that the launcher confirmed, given the record stored now.
+pub type FirstSignIn =
+    std::sync::Arc<dyn Fn(Option<&Primary>, &Value) -> io::Result<()> + Send + Sync>;
+
+/// Asks the primary that the launcher confirmed whether it accepts a key.
+pub type KeyCheck = std::sync::Arc<dyn Fn(&str) -> io::Result<()> + Send + Sync>;
+
+static CONFIRMED: std::sync::Mutex<Option<(std::path::PathBuf, KeyCheck, FirstSignIn)>> =
+    std::sync::Mutex::new(None);
+
+/// The launcher holds a confirmed primary for `home` in this process, or, with `None`, holds none.
+pub fn confirm_session(home: &Path, confirmed: Option<(KeyCheck, FirstSignIn)>) {
+    *CONFIRMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        confirmed.map(|(check, first)| (home.to_owned(), check, first));
+}
+
+/// What a person's sign-in in Codex saves (one-time code, browser, API key). Beside this session's own
+/// sign-in it is a renewal of that, for a key once the primary accepted it; otherwise it is a first one,
+/// and the launcher saves it. A token refresh never comes here: it calls [`renew`], so it asks nothing
+/// more and cannot bring back a sign-in that was removed.
+pub fn sign_in(home: &Path, entry: &Value) -> io::Result<()> {
+    let own = session_pair(home)?;
+    let confirmed = CONFIRMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|(path, ..)| path == home)
+        .map(|(_, check, first)| (check.clone(), first.clone()))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "No primary is confirmed here. Sign in with ragon login.",
+            )
+        });
+    if let Some((binding, _)) = own {
+        if let Some(key) = entry["OPENAI_API_KEY"].as_str() {
+            (confirmed?.0)(key)?;
+        }
+        return renew_bound(home, &binding, entry);
+    }
+    (confirmed?.1)(primary(home)?.as_ref(), entry)
+}
+
 /// Codex may save an account renewal or the same key. Changing identities requires a launcher sign-in.
 pub fn renew(home: &Path, entry: &Value) -> io::Result<()> {
     let (binding, _) = session_pair(home)?.ok_or_else(refused)?;
@@ -711,6 +756,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A process has one session: the tests that adopt one take turns.
+    static ONE_SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn one_session() -> std::sync::MutexGuard<'static, ()> {
+        ONE_SESSION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn authority(id: &str) -> Primary {
         Primary {
             primary_id: id.into(),
@@ -721,6 +775,78 @@ mod tests {
             key_mark: None,
             machine_sha256: None,
         }
+    }
+
+    #[test]
+    fn a_first_sign_in_needs_the_confirmed_primary_and_a_refresh_never_makes_one() {
+        let _turn = one_session();
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().to_owned();
+        let entry = json!({"OPENAI_API_KEY":"fixture"});
+        let error = sign_in(&path, &entry).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains("No primary is confirmed here"));
+
+        let confirmed: FirstSignIn = std::sync::Arc::new({
+            let path = path.clone();
+            move |stored, entry| {
+                let saved = replace(&path, stored, authority("one"), entry, false)?;
+                adopt_session(&path, &saved, entry);
+                Ok(())
+            }
+        });
+        let asked = std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), true)));
+        let check: KeyCheck = std::sync::Arc::new({
+            let (asked, path) = (asked.clone(), path.clone());
+            move |key: &str| {
+                // The primary is asked while nobody is kept from the store.
+                drop(writer_lock(&path)?);
+                let mut asked = asked.lock().unwrap();
+                asked.0.push(key.to_owned());
+                asked.1.then_some(()).ok_or_else(refused)
+            }
+        });
+        // One for another home is none for this.
+        confirm_session(
+            Path::new("elsewhere"),
+            Some((check.clone(), confirmed.clone())),
+        );
+        assert!(sign_in(&path, &entry).is_err());
+        confirm_session(&path, Some((check.clone(), confirmed.clone())));
+        assert!(renew(&path, &entry).is_err());
+        assert!(read(&path).unwrap().is_none());
+
+        sign_in(&path, &entry).unwrap();
+        assert_eq!(session_read(&path).unwrap(), Some(entry.clone()));
+        let generation = primary(&path).unwrap().unwrap().generation;
+        // Beside the session's own sign-in this is a renewal: of the same identity alone.
+        sign_in(&path, &entry).unwrap();
+        assert!(sign_in(&path, &json!({"OPENAI_API_KEY":"other"})).is_err());
+        assert_eq!(primary(&path).unwrap().unwrap().generation, generation);
+        assert_eq!(asked.lock().unwrap().0, ["fixture", "other"]);
+
+        // The stored key is refused once the primary refuses it, or when none is confirmed.
+        let files = || ["primary.json", "auth.json"].map(|name| fs::read(path.join(name)).unwrap());
+        let before = files();
+        let again = json!({"OPENAI_API_KEY":"fixture","last_refresh":"later"});
+        asked.lock().unwrap().1 = false;
+        assert!(sign_in(&path, &again).is_err());
+        confirm_session(&path, None);
+        assert!(sign_in(&path, &again).is_err());
+        assert_eq!(files(), before);
+        // A refresh asks nothing.
+        renew(&path, &entry).unwrap();
+        assert_eq!(asked.lock().unwrap().0, ["fixture", "other", "fixture"]);
+        confirm_session(&path, Some((check, confirmed)));
+
+        assert!(session_delete(&path).unwrap());
+        assert!(renew(&path, &entry).is_err());
+        assert!(read(&path).unwrap().is_none());
+        let next = json!({"OPENAI_API_KEY":"next"});
+        sign_in(&path, &next).unwrap();
+        assert_eq!(session_read(&path).unwrap(), Some(next));
+        confirm_session(&path, None);
+        reset_session();
     }
 
     #[test]
@@ -1009,6 +1135,7 @@ input()
 
     #[test]
     fn a_running_session_goes_on_when_its_primary_proves_the_cluster_authority() {
+        let _turn = one_session();
         let home = tempfile::tempdir().unwrap();
         let entry = json!({"OPENAI_API_KEY":"fixture"});
         let first = replace(home.path(), None, authority("first"), &entry, false).unwrap();

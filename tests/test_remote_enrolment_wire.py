@@ -60,7 +60,7 @@ def _post_when_listening(request: urllib.request.Request) -> dict:
             time.sleep(0.05)
 
 
-def _answer_over_https(monkeypatch) -> dict:
+def _answer_over_https(claim, monkeypatch) -> dict:
     monkeypatch.setattr(socket, "gethostname", lambda: "member-node")  # the bundle's `name`
     RemoteSettings.write(
         {
@@ -77,9 +77,7 @@ def _answer_over_https(monkeypatch) -> dict:
         "setup_key",
         classmethod(lambda cls, domain, token, name, ephemeral=False, **kw: "SETUPKEY-0001"),
     )
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = claim()
     tls, _ = RemoteEnrolment.pairing_tls()
     outcome = {}
     server = threading.Thread(
@@ -115,9 +113,10 @@ def _answer_over_https(monkeypatch) -> dict:
 
 
 def test_the_enrolment_answer_over_https_proves_the_code_and_is_the_vector_rust_verifies(
+    claim,
     monkeypatch,
 ):
-    answer = _answer_over_https(monkeypatch)
+    answer = _answer_over_https(claim, monkeypatch)
     # The proof, computed here from the documented label, not by `server_mac`.
     assert answer["mac"] == _hmac(CODE, "ragon-enrol-server|" + NONCE + "|" + answer["bundle"])
     bundle = json.loads(answer["bundle"])

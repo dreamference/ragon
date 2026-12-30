@@ -10,7 +10,7 @@ import json
 import shutil
 import socket
 
-from remote_conform import MockModel, Rpc, app_server, free_port, short_socket_dir, write_config
+from remote_conform import MockModel, Rpc, app_server, short_socket_dir, write_config
 from test_model_gate_session_ws import GOOD, with_gate
 
 from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
@@ -30,13 +30,13 @@ def prepare(home, model_port: int, approval: str) -> None:
     )
 
 
-async def direct(codex, tmp_path, scenario, items=None, approval="never"):
+async def direct(claim, codex, tmp_path, scenario, items=None, approval="never"):
     home = tmp_path / "direct"
     model = await MockModel(items=items).start()
     prepare(home, model.port, approval)
     token_file = tmp_path / "direct-token"
     token_file.write_text("direct-token", encoding="utf-8")
-    port = free_port()
+    port = claim()
     clients: list[Rpc] = []
 
     async def attach():

@@ -7,7 +7,6 @@ the data, and sending is mocked (no ssh, no tar).
 import io
 import json
 import os
-import socket
 import sqlite3
 import subprocess
 import tarfile
@@ -497,22 +496,16 @@ def test_a_backup_that_skips_the_repository_data_fails_the_round_trip(tmp_path, 
 # -- real Forgejo container backup and restore round trip -----------------------------------------
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("localhost", 0))
-        return probe.getsockname()[1]
-
-
 @pytest.fixture
-def throwaway_forge(monkeypatch, request):
+def throwaway_forge(claim, monkeypatch, request):
     """A disposable Forgejo of the pinned image on free loopback ports, removed afterwards."""
     if os.environ.get("RAGON_FORGE_CONTAINER_TESTS") != "1":
         pytest.skip("set RAGON_FORGE_CONTAINER_TESTS=1 to run the throwaway Forgejo")
     name = f"ragon-forge-test-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     monkeypatch.setattr(ForgeContainer, "name", name)
     monkeypatch.setattr(ForgeContainer, "network", name)
-    monkeypatch.setattr(ForgeContainer, "http_port", _free_port())
-    monkeypatch.setattr(ForgeContainer, "ssh_port", _free_port())
+    monkeypatch.setattr(ForgeContainer, "http_port", claim())
+    monkeypatch.setattr(ForgeContainer, "ssh_port", claim())
     NodeIdentity.ensure()
     ForgeSettings.update_state(role=ROLE_RECORD)
     data = ForgeSettings.make_private_dirs()

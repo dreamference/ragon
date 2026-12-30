@@ -65,6 +65,48 @@ async function startFront(front) {
 }
 
 const scenarios = {
+  async safariMermaid(page) {
+    await signIn(page, "reader", "reader-pw-1");
+    return page.evaluate(async (chunk) => {
+      window.CSSStyleSheet = new Proxy(CSSStyleSheet, {
+        construct() { throw new TypeError("Illegal constructor"); },
+      });
+      const { default: mermaid } = await import(chunk);
+      mermaid.initialize({ startOnLoad: false, securityLevel: "strict", htmlLabels: false });
+      const { svg } = await mermaid.render("safari-diagram", "sequenceDiagram\nReader->>Node: Preview");
+      const picture = document.createElement("div");
+      document.body.append(picture);
+      picture.innerHTML = svg;
+      return { drawn: picture.querySelector("svg")?.getBoundingClientRect().width > 0 && picture.textContent.includes("Preview") };
+    }, args[0]);
+  },
+  async safariPdfWorker(page) {
+    // Chromium also consults script-src when child-src is absent. Have it enforce
+    // the worker sources selected by WebKit (child-src, falling back to default-src).
+    const legacy = (policy) => {
+      const directives = new Map(policy.split(";").map((part) => {
+        const [name, ...sources] = part.trim().split(/\s+/);
+        return [name, sources.join(" ")];
+      }));
+      const sources = directives.get("child-src") ?? directives.get("default-src");
+      return policy.replace(/\bworker-src\s+[^;]+/, `worker-src ${sources}`);
+    };
+    await page.route(base + "/", async (route) => {
+      const response = await route.fetch();
+      const headers = response.headers();
+      headers["content-security-policy"] = legacy(headers["content-security-policy"]);
+      const body = (await response.text()).replace(/(<meta\b[^>]*http-equiv="Content-Security-Policy"[^>]*content=")([^"]+)(")/gi,
+        (_, start, policy, end) => start + legacy(policy) + end);
+      await route.fulfill({ response, headers, body });
+    });
+    await signIn(page, "reader", "reader-pw-1");
+    return page.evaluate((url) => new Promise((resolve, reject) => {
+      const worker = new Worker(url, { type: "module" });
+      const timeout = setTimeout(() => { worker.terminate(); reject(new Error("PDF worker did not report ready")); }, 10000);
+      worker.onmessage = ({ data }) => { clearTimeout(timeout); worker.terminate(); resolve(data); };
+      worker.onerror = () => { clearTimeout(timeout); worker.terminate(); reject(new Error("PDF worker failed to start")); };
+    }), args[0]);
+  },
   // Row 65: revoke one session from the page, then all of them.
   async sessions(page) {
     const [user, password, seeded, mode, label] = args;

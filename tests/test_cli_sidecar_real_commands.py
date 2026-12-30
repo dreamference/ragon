@@ -10,7 +10,6 @@ import http.server
 import json
 import os
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -320,10 +319,8 @@ class _Health(http.server.BaseHTTPRequestHandler):
 
 @pytest.fixture
 def health_port(monkeypatch):
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    server = http.server.HTTPServer(("127.0.0.1", port), _Health)
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Health)
+    port = server.server_port
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setattr(image_module, "IMAGE_SEARCH_HOST_PORT", port)
     yield port

@@ -319,6 +319,7 @@
 /.github/release-clients-macos.json              @dreamference/release
 /.github/release-plugins-mirror.json             @dreamference/release
 /install.sh                                     @dreamference/release
+/runs/5254.sh                                   @dreamference/release
 /runs/376.sh                                    @dreamference/release
 /runs/376.ps1                                   @dreamference/release
 /runs/5402.ps1                                  @dreamference/release
@@ -739,6 +740,10 @@
 /desktop/electron/e2e/pet-picture-edit.e2e.ts     @dreamference/desktop
 /desktop/electron/src/mcp-signin.ts             @dreamference/desktop
 /desktop/electron/src/renderer-styles.test.ts    @dreamference/desktop
+/desktop/ui/src/safari-apis.test.ts              @dreamference/desktop
+/desktop/ui/src/safari-apis.ts                   @dreamference/desktop
+/desktop/ui/src/safari-compat.test.ts            @dreamference/desktop
+/desktop/ui/safari-compat.ts                     @dreamference/desktop
 /desktop/ui/workspace-styles.ts                  @dreamference/desktop
 /desktop/                                       @dreamference/desktop
 /desktop/ui/src/styles/                         @dreamference/desktop
@@ -1268,6 +1273,7 @@
 /ragon-rs/tests/auth_users_live.rs                @dreamference/security
 /ragon-rs/tests/auth_strings.rs                   @dreamference/security
 /ragon-rs/tests/auth_device.rs                    @dreamference/security
+/ragon-rs/tests/auth_signin_rpc.rs                @dreamference/security
 /ragon-rs/web/examples/admin_openapi.rs          @dreamference/web @dreamference/security
 /ragon-rs/web/admin-rest-types.json              @dreamference/web @dreamference/security
 /ragon-rs/web/src/admin/openapi.rs               @dreamference/web @dreamference/security
@@ -1992,6 +1998,8 @@
 /runs/3347.sh @dreamference/quality
 
 /runs/ @dreamference/release
+/runs/5714.sh                                   @dreamference/desktop
+/runs/5729.sh                                   @dreamference/web
 /runs/5280.sh                                    @dreamference/nodes
 /runs/898.sh                                      @dreamference/docs
 /runs/4761.sh @dreamference/release
@@ -2090,6 +2098,8 @@
 /runs/5076.sh                                   @dreamference/security
 /runs/5076.ps1                                  @dreamference/security
 /runs/5076.py                                   @dreamference/security
+/runs/5660.sh                                   @dreamference/security
+/runs/5660.py                                   @dreamference/security
 /ragon-rs/primary-store/                         @dreamference/security
 /ragon-rs/src/auth/login.rs                     @dreamference/security
 /ragon-rs/src/auth/prove.rs                     @dreamference/security
@@ -2177,3 +2187,7 @@
 /ragon-code-rs/.cargo/config.toml @dreamference/code-index
 /runs/5001.ps1 @dreamference/release
 /runs/5787.sh                                      @dreamference/web
+/runs/5241.ps1 @dreamference/desktop
+/runs/5599.sh                                      @dreamference/nodes
+/runs/5601.sh                                      @dreamference/nodes
+/runs/5603.sh                                      @dreamference/quality

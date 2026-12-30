@@ -13,6 +13,7 @@ from test_advisor_drafts import (
     asks_for_records,
     front_command,
     post,
+    post_after_previous,
     running,
     says,
     set_up,
@@ -74,7 +75,7 @@ def refused_as_in_status(pair: list[AdvisorBox], *named: str) -> None:
     """Both kinds of question get the words of `status`, which name every switch in `named`; no stage starts."""
     before = started(pair[0])
     for stream in (False, True):
-        status, kind, body = post(pair, stream)
+        status, kind, body = post_after_previous(pair, stream)
         assert (status, kind) == (503, "application/json"), body
         error = json.loads(body)["error"]
         assert [switch in error for switch in (DRAFTS, SWITCH)] == [
@@ -131,7 +132,7 @@ def test_each_of_the_four_combinations_answers(boxes, drafts: bool, eight_bit: b
     stage = expected(boxes[0], drafts, eight_bit)
     assert running(boxes[0]) == front_command(boxes[0], stage)
     for stream in (False, True):
-        assert post(boxes, stream)[0] == 200
+        assert post_after_previous(boxes, stream)[0] == 200
         assert started(boxes[0])[-1][1 : len(stage)] == stage[1:]
     for box in boxes:
         said = box.run("status").stdout
@@ -236,7 +237,7 @@ def test_halves_that_differ_do_not_answer_though_nobody_can_ask_for_the_record(b
     assert set_up(boxes[1])[0] == 0
     before = started(boxes[0])
     for stream in (False, True):
-        status, kind, body = post(boxes, stream)
+        status, kind, body = post_after_previous(boxes, stream)
         assert (status, kind) == (503, "application/json"), body
         assert "advisor status" in json.loads(body)["error"]
     assert started(boxes[0]) == before
@@ -264,7 +265,7 @@ def test_a_front_knows_of_a_difference_before_anybody_asks_for_the_state(boxes, 
     for box in (boxes[1], boxes[0]):
         choose(box, False, box.half == on)
         assert set_up(box)[0] == 0
-    status, kind, body = post(boxes, True)
+    status, kind, body = post_after_previous(boxes, True)
     assert (status, kind) == (503, "application/json"), body
     assert SWITCH in json.loads(body)["error"] and not started(boxes[0])
 
@@ -293,7 +294,7 @@ def test_a_healthy_pair_with_neither_is_not_asked_for_records_before_a_question(
     asked = asks_for_records(boxes[0])
     without_records(boxes[0])
     for stream in (False, True):
-        assert post(boxes, stream)[0] == 200
+        assert post_after_previous(boxes, stream)[0] == 200
     assert not asked.exists()
 
 
@@ -425,7 +426,7 @@ def test_a_question_without_memory_says_so(boxes, drafts: bool) -> None:  # noqa
     both_set_up(boxes, drafts, True)
     boxes[0].traits["short_plain"] = True
     boxes[0].write()
-    whole, streamed = post(boxes, False), post(boxes, True)
+    whole, streamed = post_after_previous(boxes, False), post_after_previous(boxes, True)
     assert whole[:2] == (503, "application/json") and streamed == whole
     answer = json.loads(whole[2])
     assert answer["reason"] == "low_memory" and "not enough free memory" in answer["error"]
@@ -459,12 +460,12 @@ def test_a_whole_answer_takes_the_records_that_a_stream_takes(
 ) -> None:
     both_set_up(boxes, False, True)
     says(boxes, text)
-    assert post(boxes, True)[2].endswith("data: [DONE]\n\n") == answers
-    status, kind, body = post(boxes, False)
+    assert post_after_previous(boxes, True)[2].endswith("data: [DONE]\n\n") == answers
+    status, kind, body = post_after_previous(boxes, False)
     assert (status, kind) == (200 if answers else 503, "application/json"), body
     assert ("error" in json.loads(body)) == (not answers)
     boxes[0].write()
-    assert post(boxes, False)[0] == 200  # the one place is free again
+    assert post_after_previous(boxes, False)[0] == 200  # the one place is free again
 
 
 def test_the_record_names_the_weights_only_when_they_are_8bit() -> None:

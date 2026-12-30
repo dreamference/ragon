@@ -258,11 +258,26 @@ def test_a_front_that_serves_goes_on_when_its_new_link_port_is_taken(
     certificates_of(monkeypatch, later)
     front = AdvisorHttpServer(Generator(), lambda: True, 0)
     port = claim(derived=True)
+    refused, opened = [], AdvisorLinkServer._opened
+
+    def count_refusals(cls, *args):
+        try:
+            return opened(*args)
+        except PortTakenError:
+            refused.append(None)
+            raise
+
+    monkeypatch.setattr(AdvisorLinkServer, "_opened", classmethod(count_refusals))
     with socket.create_server(("127.0.0.1", port)):
         AdvisorLinkServer.follow(front.httpd, tmp_path, port)
         later.folder = certified[OTHER].folder
-        time.sleep(0.5)
-        assert capsys.readouterr().err.count(PortClaim.advice(port)) == 1
+        deadline = time.monotonic() + 10
+        diagnostic = ""
+        while len(refused) < 3 or PortClaim.advice(port) not in diagnostic:  # tried again, twice
+            assert time.monotonic() < deadline, diagnostic
+            time.sleep(0.02)
+            diagnostic += capsys.readouterr().err
+        assert diagnostic.count(PortClaim.advice(port)) == 1
         with pytest.raises(PortTakenError):
             AdvisorLinkServer.follow(front.httpd, tmp_path, port)
     served(port)
@@ -272,27 +287,53 @@ def test_a_front_that_serves_goes_on_when_its_new_link_port_is_taken(
 
 def test_a_gate_that_serves_goes_on_when_a_new_docker_network_is_taken(monkeypatch, claim):
     monkeypatch.setattr(model_gate_door, "LOOK_S", 0.02)
-    monkeypatch.setattr(ModelGateDoor, "docker_gateways", staticmethod(lambda: {LOCAL: "net"}))
-    said, bridges = [], {}
+    said, bridges, looks = [], {}, []
+
+    def gateways():
+        looks.append(None)
+        return {LOCAL: "net"}
+
+    monkeypatch.setattr(ModelGateDoor, "docker_gateways", staticmethod(gateways))
 
     async def handler(reader, writer):
         writer.close()
 
-    async def opener(address, _network, handle):
-        return await asyncio.start_server(handle, *address)
-
     async def follow():
         port = claim(derived=True)
+        reported, opened = asyncio.Event(), asyncio.Event()
+
+        def report(line):
+            said.append(line)
+            reported.set()
+
+        async def opener(address, _network, handle):
+            server = await asyncio.start_server(handle, *address)
+            opened.set()
+            return server
+
+        async def looked_again():
+            seen = len(looks)
+            while len(looks) < seen + 3:  # refused again, and not said again
+                await asyncio.sleep(0.01)
+
         with socket.create_server((LOCAL, port)):
             task = asyncio.create_task(
-                ModelGateDoor.follow_docker(bridges, port, handler, opener, said.append)
+                ModelGateDoor.follow_docker(bridges, port, handler, opener, report)
             )
-            await asyncio.sleep(0.3)
-            assert not bridges and not task.done()
-        await asyncio.sleep(0.3)
-        task.cancel()
-        assert list(bridges) == [LOCAL]
-        bridges[LOCAL].close()
+            try:
+                await asyncio.wait_for(reported.wait(), 10)
+                await asyncio.wait_for(looked_again(), 10)
+                assert not bridges and not task.done()
+            except BaseException:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise
+        try:
+            await asyncio.wait_for(opened.wait(), 10)
+            assert list(bridges) == [LOCAL]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         return port
 
     port = asyncio.run(follow())

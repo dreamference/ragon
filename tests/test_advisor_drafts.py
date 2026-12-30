@@ -17,6 +17,7 @@ from advisor_box import NODES, PLAIN, AdvisorBox
 from test_advisor_real import _chat, _tokenizer_json, needs_proc
 from test_advisor_two_boxes import _verdicts, boxes  # noqa: F401  (a fixture)
 
+from dreamference.advisor.advisor_http_handler import AdvisorHttpHandler
 from dreamference.advisor.advisor_http_server import AdvisorHttpServer
 from dreamference.advisor.stage_generator import StageGenerator
 from dreamference.advisor.stage_record import StageRecord
@@ -80,11 +81,66 @@ def post(pair: list[AdvisorBox], stream: bool) -> tuple[int, str, str]:
         return response.status, response.headers["Content-Type"], response.read().decode()
 
 
+def post_after_previous(
+    pair: list[AdvisorBox], stream: bool, seconds: float = 5
+) -> tuple[int, str, str]:
+    """Ask again if the previous response has arrived before its slot was released."""
+    deadline = time.monotonic() + seconds
+    response = post(pair, stream)
+    while response[0] == 429 and time.monotonic() < deadline:
+        time.sleep(0.01)
+        response = post(pair, stream)
+    assert response[0] != 429, f"the slot was still taken after {seconds} seconds"
+    return response
+
+
+def test_a_slot_that_is_never_released_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    busy = (429, "application/json", '{"error": "busy"}')
+    monkeypatch.setitem(globals(), "post", lambda pair, stream: busy)
+    with pytest.raises(AssertionError, match="the slot was still taken"):
+        post_after_previous([], True, seconds=0.05)
+
+
+def test_the_next_draft_request_waits_for_the_previous_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent_refusal = threading.Event()
+    sent_busy = threading.Event()
+    send = AdvisorHttpHandler._send
+
+    def send_with_delayed_cleanup(handler: AdvisorHttpHandler, status: int, body: dict) -> None:
+        first_refusal = status == 503 and not sent_refusal.is_set()
+        if first_refusal:
+            sent_refusal.set()
+        if status == 429:
+            sent_busy.set()
+        send(handler, status, body)
+        if first_refusal:
+            sent_busy.wait(10)
+
+    monkeypatch.setattr(AdvisorHttpHandler, "_send", send_with_delayed_cleanup)
+    generator = StageGenerator([], tmp_path)
+    server = AdvisorHttpServer(generator, lambda: True, 0, refusal=lambda: "the halves differ")
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    pair = [SimpleNamespace(ports={"front": server.port})]
+    try:
+        assert post(pair, False) == (503, "application/json", '{"error": "the halves differ"}')
+        status, kind, body = post_after_previous(pair, True)
+        assert sent_busy.is_set()
+        assert (status, kind, body) == (503, "application/json", '{"error": "the halves differ"}')
+    finally:
+        sent_busy.set()
+        server.httpd.shutdown()
+        thread.join()
+        server.httpd.server_close()
+
+
 def refused_as_in_status(pair: list[AdvisorBox]) -> None:
     """Both kinds of question get the text of `status` in place of an answer; no stage is started."""
     before = started(pair[0])
     for stream in (False, True):
-        status, kind, body = post(pair, stream)
+        status, kind, body = post_after_previous(pair, stream)
         assert (status, kind) == (503, "application/json"), body
         error = json.loads(body)["error"]
         assert "so the pair does not answer" in error and SWITCH in error
@@ -95,7 +151,7 @@ def refused_as_in_status(pair: list[AdvisorBox]) -> None:
 def finds_nobody(pair: list[AdvisorBox]) -> None:
     """A front without drafts that cannot learn of a difference: its stage starts, and nobody is there."""
     before = len(started(pair[0]))
-    whole, streamed = post(pair, False), post(pair, True)
+    whole, streamed = post_after_previous(pair, False), post_after_previous(pair, True)
     assert whole == (503, "application/json", json.dumps({"error": "the stage program exited 1"}))
     assert streamed == (200, "text/event-stream", "")  # no word of an answer, and no [DONE]
     assert len(started(pair[0])) == before + 2
@@ -306,7 +362,7 @@ def test_halves_that_come_to_differ_while_memory_is_given_back_start_no_stage(
     try:
         for stream in (False, True):
             why[0] = ""
-            status, kind, body = post(pair, stream)
+            status, kind, body = post_after_previous(pair, stream)
             assert (status, kind) == (503, "application/json")
             assert json.loads(body) == {"error": "they differ"}
     finally:
@@ -330,7 +386,7 @@ def test_halves_that_differ_do_not_answer_though_nobody_can_ask_for_the_record(
         return
     before = started(boxes[0])
     for stream in (False, True):
-        status, kind, body = post(boxes, stream)
+        status, kind, body = post_after_previous(boxes, stream)
         assert (status, kind) == (503, "application/json"), body
         error = json.loads(body)["error"]
         assert NODES[1] in error and "advisor status" in error
@@ -344,8 +400,8 @@ def test_equal_halves_answer_though_nobody_can_ask_for_the_record(boxes, drafts:
         switch(box, drafts)
         box.setup()
     without_records(boxes[0])
-    assert post(boxes, False)[0] == 200
-    status, kind, body = post(boxes, True)
+    assert post_after_previous(boxes, False)[0] == 200
+    status, kind, body = post_after_previous(boxes, True)
     assert (status, kind) == (200, "text/event-stream") and body.endswith("data: [DONE]\n\n")
 
 
@@ -367,7 +423,7 @@ def test_no_question_is_taken_before_the_drafts_are_known_to_fit(
             time.sleep(0.05)
         try:
             with pytest.raises(urllib.error.URLError, match="refused"):
-                post(boxes, True)
+                post_after_previous(boxes, True)
             assert len(started(boxes[0])) == 1
         finally:
             judges.touch()
@@ -493,7 +549,7 @@ def test_a_question_without_memory_says_so_with_drafts_and_ends_as_before_withou
         box.setup()
     boxes[0].traits["short" if drafts else "short_plain"] = True  # only after the setup
     boxes[0].write()
-    whole, streamed = post(boxes, False), post(boxes, True)
+    whole, streamed = post_after_previous(boxes, False), post_after_previous(boxes, True)
     assert whole[0] == 503
     answer = json.loads(whole[2])
     if not drafts:  # as before there were any
@@ -554,18 +610,19 @@ def test_an_answer_that_is_no_record_is_told_with_drafts_and_ends_as_before_with
             box.setup()
         says(boxes, record + "\n")
         if drafts:
-            for status, kind, body in (post(boxes, False), post(boxes, True)):
+            for stream in (False, True):
+                status, kind, body = post_after_previous(boxes, stream)
                 assert (status, kind) == (503, "application/json"), body
                 assert json.loads(body)["error"]
         elif release is None:
             with pytest.raises(RemoteDisconnected):
-                post(boxes, False)
+                post_after_previous(boxes, False)
         else:
-            assert post(boxes, False) == of_release(release)
+            assert post_after_previous(boxes, False) == of_release(release)
         if not drafts:
-            assert post(boxes, True) == (200, "text/event-stream", "")
+            assert post_after_previous(boxes, True) == (200, "text/event-stream", "")
         boxes[0].write()
-        assert post(boxes, False)[0] == 200  # the one place is free again
+        assert post_after_previous(boxes, False)[0] == 200  # the one place is free again
 
 
 @pytest.mark.parametrize(
@@ -592,8 +649,8 @@ def test_with_drafts_a_whole_answer_takes_the_records_that_a_stream_takes(
             switch(box, drafts)
             box.setup()
         says(boxes, text)
-        assert post(boxes, True)[2].endswith("data: [DONE]\n\n") == answers
-        status, kind, body = post(boxes, False)
+        assert post_after_previous(boxes, True)[2].endswith("data: [DONE]\n\n") == answers
+        status, kind, body = post_after_previous(boxes, False)
         assert kind == "application/json"
         # Without drafts as in the release, which looks at the last line alone.
         assert status == (200 if answers or (text and not drafts) else 503), body

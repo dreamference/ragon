@@ -197,15 +197,24 @@ def test_a_caller_that_says_nothing_holds_up_no_other(front):
         assert call(front)[0] == 200
 
 
-def test_the_port_opens_once_the_machine_joins_a_cluster(certified, tmp_path, monkeypatch):
+def test_the_port_opens_once_the_machine_joins_a_cluster(claim, certified, tmp_path, monkeypatch):
     monkeypatch.setattr(advisor_link_server, "FOLLOW_S", 0.05)
     waiting = SimpleNamespace(folder=tmp_path / "joins-later")
     certificates_of(monkeypatch, waiting)
-    with socket.create_server(("127.0.0.1", 0)) as free:
-        port = free.getsockname()[1]
+    port = claim()
+    checked_again = threading.Event()
+    opened = AdvisorLinkServer._opened
+
+    def track_open(cls, *args):
+        outcome = opened(*args)
+        if threading.current_thread() is not threading.main_thread():
+            checked_again.set()
+        return outcome
+
+    monkeypatch.setattr(AdvisorLinkServer, "_opened", classmethod(track_open))
     loopback = AdvisorHttpServer(Generator(), lambda: True, 0)
     AdvisorLinkServer.follow(loopback.httpd, tmp_path, port)
-    time.sleep(0.3)
+    assert checked_again.wait(10)
     with pytest.raises(ConnectionRefusedError):
         socket.create_connection(("127.0.0.1", port), timeout=1)
     waiting.folder = certified[OTHER].folder

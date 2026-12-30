@@ -151,7 +151,7 @@ def test_ssh_rejects_an_option_it_does_not_know_so_the_check_above_can_fail():
 
 
 @pytest.mark.skipif(not SSHD, reason="sshd not installed")
-def test_the_rendered_unit_opens_a_real_reverse_forward_against_a_loopback_sshd(tmp_path):
+def test_the_rendered_unit_opens_a_real_reverse_forward_against_a_loopback_sshd(claim, tmp_path):
     if not _free(BOX_TUNNEL_PORT):
         pytest.skip("the box's tunnel port is in use on this machine")
     me = getpass.getuser()
@@ -163,9 +163,7 @@ def test_the_rendered_unit_opens_a_real_reverse_forward_against_a_loopback_sshd(
     authorized = tmp_path / "authorized_keys"
     authorized.write_text(RemoteTunnel.authorized_line(public) + "\n")
     authorized.chmod(0o600)
-    with socket.socket() as pick:
-        pick.bind(("127.0.0.1", 0))
-        sshd_port = pick.getsockname()[1]
+    sshd_port = claim()
     config = tmp_path / "sshd_config"
     config.write_text(
         f"Port {sshd_port}\nListenAddress 127.0.0.1\nHostKey {host_key}\n"

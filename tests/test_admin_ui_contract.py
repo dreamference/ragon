@@ -23,7 +23,6 @@ import http.client
 import http.server
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
@@ -100,12 +99,6 @@ REPOSITORIES_PAYLOAD: Final[dict[str, Any]] = {
         },
     ]
 }
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 def _start_forgejo_api_server() -> tuple[http.server.HTTPServer, int]:
@@ -465,6 +458,7 @@ def _install_running_fake_docker(
 
 
 def _collect_live_web_contract(
+    claim,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_ragon_airgapped: str,
@@ -508,7 +502,7 @@ def _collect_live_web_contract(
         encoding="utf-8",
     )
 
-    web_port = _free_port()
+    web_port = claim()
     web_env = {
         **os.environ,
         "HOME": str(home),
@@ -660,6 +654,7 @@ def test_runner_answers_match_the_contract_the_admin_pages_parse(
 
 @pytest.mark.installed_binary
 def test_live_ragon_web_produces_the_shared_admin_ui_contract_fixture(
+    claim,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_ragon_airgapped: str,
@@ -683,7 +678,9 @@ def test_live_ragon_web_produces_the_shared_admin_ui_contract_fixture(
         tmp_path, "inherited-ragon-admin", "raise SystemExit('unexpected inherited admin helper')"
     )
     monkeypatch.setenv("RAGON_ADMIN_BIN", str(inherited_admin))
-    live = _collect_live_web_contract(tmp_path, monkeypatch, fake_ragon_airgapped, str(ragon_bin))
+    live = _collect_live_web_contract(
+        claim, tmp_path, monkeypatch, fake_ragon_airgapped, str(ragon_bin)
+    )
     assert live["forge.status"]["adminUrl"] == f"http://127.0.0.1:{FIXED_WEB_PORT}/forge/"
     assert live["web"]["v1/forge.status"]["adminLink"] is None
     assert live["web"]["v1/forge.status"]["linkUnavailableReason"] == "unauthorized"
