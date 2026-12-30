@@ -21,7 +21,7 @@ export = sys.argv[1]
 raise SystemExit(not (CodexBrandedBuilder.prepare_source(export) and CodexTestRunner.apply_test_overlay(export)))
 PY
     then
-        if (cd "$fixture/export/codex-rs" && cargo test -p codex-mcp --lib connection_manager::tests::); then
+        if (cd "$fixture/export/codex-rs" && RAGON_UPSTREAM_TESTS=1 cargo test -p codex-mcp --lib); then
             result=PASS
             status=0
         fi
