@@ -145,12 +145,15 @@ pub struct Detector {
     open: Open,
     open_start: usize,
     open_chars: usize,
-    /// The last `max_pattern_size + 1` pieces: hash and start offset, a ring.
+    /// The last `max_pattern_size + 1` piece hashes, a ring.
     ids: Vec<u64>,
+    #[cfg(test)]
     starts: Vec<usize>,
     pieces: usize,
     /// `matched[l]`: how many pieces in a row, ending with the latest, equal the piece `l` before.
     matched: Vec<usize>,
+    /// Byte offset of the first matching piece for each period.
+    matched_start: Vec<usize>,
     run_len: usize,
     run_start: usize,
     last_char: Option<char>,
@@ -166,8 +169,10 @@ impl Detector {
         let next_compression_at = t.compression_window;
         Detector {
             ids: vec![0; ring],
+            #[cfg(test)]
             starts: vec![0; ring],
             matched: vec![0; ring],
+            matched_start: vec![0; ring],
             t,
             text: String::new(),
             open: Open::None,
@@ -299,7 +304,10 @@ impl Detector {
         let n = self.pieces;
         let slot = n % ring;
         self.ids[slot] = id;
-        self.starts[slot] = start;
+        #[cfg(test)]
+        {
+            self.starts[slot] = start;
+        }
         self.pieces += 1;
 
         if n > 0 && self.ids[(n - 1) % ring] == id {
@@ -320,6 +328,9 @@ impl Detector {
         let mut hit: Option<(usize, usize)> = None;
         for l in 1..=max {
             if n >= l && self.ids[(n - l) % ring] == id {
+                if self.matched[l] == 0 {
+                    self.matched_start[l] = start;
+                }
                 self.matched[l] += 1;
                 if hit.is_none() && l >= min && self.matched[l] >= l * needed {
                     hit = Some((l, self.matched[l]));
@@ -337,9 +348,8 @@ impl Detector {
             hit = None;
         }
         if let Some((period, matched)) = hit {
-            // The repetition began `matched` pieces ago with its second copy: keep the first.
-            let second = n + 1 - matched;
-            let cut = self.starts[second % ring];
+            // The first matching piece begins the second copy: keep the first.
+            let cut = self.matched_start[period];
             self.found(Kind::Periodic { period, count: matched / period + 1 }, cut);
         }
     }
@@ -430,7 +440,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6248: the first repeated block's offset is overwritten"]
     fn a_long_period_keeps_exactly_one_copy() {
         let block: String = (0..1200)
             .map(|i| {
