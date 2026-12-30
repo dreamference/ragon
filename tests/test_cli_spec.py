@@ -545,9 +545,6 @@ def test_a_command_rejects_unknown_arguments(command, capsys):
     assert info.value.code == 2
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #4456: two pages describe SGLang as the default"
-)
 def test_docs_do_not_call_sglang_the_default_model_engine() -> None:
     """Catch the stale default-engine claims in the model-copy and server-start docs."""
     root = Path(__file__).resolve().parents[1]

@@ -148,7 +148,7 @@ For a house line the cheaper way is not to copy 22 GiB from home at all: `ragon-
 
 ### The model copy over the internet
 
-- **Size:** the default model (`qwen3.8-27b-nvfp4-dflash2` on SGLang) is **22.4 GiB** (the base weights, the draft model and the embedding model; `FleetModelPlan.bytes_needed`). The SGLang and SearXNG images are pulled by each box from the registry over the house line (not from here).
+- **Size:** the default model (`qwen3.8-27b-nvfp4-dflash2` on ragon-serve) is **22.4 GiB** (the base weights, the draft model and the embedding model; `FleetModelPlan.bytes_needed`). The SGLang and SearXNG images are pulled by each box from the registry over the house line (not from here).
 - **Time** is the main node's *upload* speed, 192 Gbit plus about 10 % of protocol overhead:
 
   | Upload from the main node | One box | Both boxes (copied twice) |
