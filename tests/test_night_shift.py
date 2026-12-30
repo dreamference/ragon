@@ -3249,6 +3249,9 @@ def test_a_lane_still_in_use_gets_no_task_while_the_idle_one_takes_them(
     )
 
 
+@pytest.mark.xfail(
+    strict=True, reason="bug #5097: admission misses replicas that wake during the idle wait"
+)
 def test_admission_refreshes_replicas_that_wake_during_the_idle_wait(setup, fake_host, monkeypatch):
     from dreamference.node import NodePairing
     from dreamference.node.door_node_list import DoorNodeList
@@ -3327,100 +3330,7 @@ def test_refused_admission_does_not_announce_replica_use(setup, fake_host, monke
     assert notes == []
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #5097: admission misses replicas that wake during the idle wait"
-)
-def test_admission_refreshes_replicas_that_wake_during_the_idle_wait(setup, fake_host, monkeypatch):
-    from dreamference.node import NodePairing
-    from dreamference.node.door_node_list import DoorNodeList
-
-    local_host = "http://local.invalid"
-    replica_host = "http://replica.invalid:9000"
-    awake = False
-    node = {"node": "test-replica", "name": "replica"}
-    monkeypatch.setattr(DoorNodeList, "in_use", classmethod(lambda cls: False))
-    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: [node]))
-    monkeypatch.setattr(
-        NodePairing,
-        "resolve",
-        classmethod(lambda cls, record: "replica.invalid" if awake else None),
-    )
-    monkeypatch.setattr(
-        NodePairing,
-        "run",
-        classmethod(
-            lambda cls, record, command: subprocess.CompletedProcess(
-                [command], 0, '{"model_port": 9000}', ""
-            )
-        ),
-    )
-
-    def wake_replica(_seconds):
-        nonlocal awake
-        awake = True
-
-    def metrics(cls, host, timeout=3.0):
-        return {
-            "running": float(host == local_host and not awake),
-            "served": 1.0,
-            "kv_pool": 144870.0,
-        }
-
-    monkeypatch.setattr(NightShiftRunner, "sleep", staticmethod(wake_replica))
-    monkeypatch.setattr(fake_host, "metrics", classmethod(metrics))
-    notes: list[str] = []
-    lanes, _, reason = NightShiftRunner._admit_lanes(
-        local_host,
-        setup["ragon"],
-        NightShiftSettings({"nodes": "paired"}),
-        0,
-        datetime.now().astimezone() + timedelta(minutes=1),
-        notes,
-    )
-
-    assert awake
-    assert reason is None
-    assert [lane["host"] for lane in lanes] == [local_host, replica_host], notes
-    assert any("Also using replica's model server" in note for note in notes)
-    assert all("so its model server was not used" not in note for note in notes)
-
-
 @pytest.mark.xfail(strict=True, reason="bug #5464: lane probes can outlast the window")
-def test_slow_standby_probe_does_not_start_a_task_after_window_close(setup, fake_host, monkeypatch):
-    task = queue(setup["night"], setup["repo"])
-    clock = {"now": 1000.0}
-    monkeypatch.setattr(night_shift_runner.time, "time", lambda: clock["now"])
-    monkeypatch.setattr(
-        NightShiftRunner,
-        "sleep",
-        staticmethod(lambda seconds: clock.update(now=clock["now"] + seconds)),
-    )
-    samples = iter((1000.0, 1002.0))
-
-    def metrics(cls, host, timeout=3.0):
-        clock["now"] = next(samples)
-        return {"running": 0.0, "served": 1.0, "kv_pool": 144870.0}
-
-    monkeypatch.setattr(FakeHost, "metrics", classmethod(metrics))
-    notes = []
-    NightShiftRunner.schedule(
-        setup["night"],
-        [task],
-        NightShiftSettings({}),
-        setup["ragon"],
-        "http://x",
-        datetime.fromtimestamp(1001.0, tz=UTC),
-        1,
-        notes,
-        lanes=[dict(REPLICA)],
-        waiting={REPLICA["host"]: NightShiftIdleWindow(0)},
-    )
-
-    (record,) = NightShiftQueue.tasks(setup["night"])
-    assert (record["status"], record["attempts"]) == ("queued", 0)
-    assert "The window closed with 1 task(s) not started; they stay queued." in notes
-
-
 def test_slow_standby_probe_does_not_start_a_task_after_window_close(setup, fake_host, monkeypatch):
     task = queue(setup["night"], setup["repo"])
     clock = {"now": 1000.0}
