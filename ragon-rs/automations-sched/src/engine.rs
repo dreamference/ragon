@@ -89,6 +89,10 @@ pub trait Machine {
     }
     /// Called at the start of every tick: forget the runs that ended.
     fn refresh(&mut self) {}
+    /// The current local time zone, when the machine can identify it.
+    fn local_timezone(&self) -> Option<String> {
+        None
+    }
     /// Runs holding a slot now: of the `night` kind when `night`, else `cron` and `heartbeat`.
     /// It counts every run [`Machine::start`] was asked for and that has not ended.
     fn running(&self, night: bool) -> usize;

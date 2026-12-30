@@ -18,6 +18,7 @@ const HOUR: i64 = 60 * MIN;
 const HOURLY: &str = "RRULE:FREQ=HOURLY;INTERVAL=1";
 
 struct Fake {
+    timezone: Option<String>,
     running: usize,
     benchmark: Option<String>,
     model_up: bool,
@@ -48,11 +49,15 @@ impl Fake {
         }
     }
     fn new() -> Self {
-        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0 }
+        Self { timezone: None, running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0 }
     }
 }
 
 impl Machine for Fake {
+    fn local_timezone(&self) -> Option<String> {
+        self.timezone.clone()
+    }
+
     fn automations_disabled(&self) -> bool {
         self.disabled
     }
@@ -291,6 +296,35 @@ fn a_restart_does_not_fire_a_time_already_in_the_history_again() {
     machine.alive = true;
     again.tick(&mut machine, &rig.control, T0 + HOUR + 30_000).unwrap();
     assert!(machine.started.is_empty());
+}
+
+#[test]
+#[ignore = "bug #5793: scheduling retains the zone chosen at startup"]
+fn daily_rule_moves_with_machine_timezone_without_restarting() {
+    let mut rig = rig("RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0");
+    let day = 24 * HOUR;
+    rig.tick(T0 + 8 * HOUR);
+    rig.tick(T0 + 9 * HOUR);
+    assert_eq!(rig.machine.started.len(), 1);
+    rig.machine.running = 0;
+    rig.tick(T0 + day + 8 * HOUR);
+    assert_eq!(
+        rig.store.load_scheduler_state().unwrap().next_due_ms["watch"],
+        Some(T0 + day + 9 * HOUR)
+    );
+    rig.machine.timezone = Some("America/New_York".into());
+    rig.tick(T0 + day + 8 * HOUR + MIN);
+    assert_eq!(
+        rig.store.load_scheduler_state().unwrap().next_due_ms["watch"],
+        Some(T0 + day + 14 * HOUR)
+    );
+    rig.tick(T0 + day + 9 * HOUR);
+    assert_eq!(rig.machine.started.len(), 1);
+    rig.tick(T0 + day + 14 * HOUR);
+    assert_eq!(rig.machine.started.len(), 2);
+    let mut times = rig.records().into_iter().map(|run| run.scheduled_at_ms).collect::<Vec<_>>();
+    times.sort_unstable();
+    assert_eq!(times, [T0 + 9 * HOUR, T0 + day + 14 * HOUR]);
 }
 
 #[test]
