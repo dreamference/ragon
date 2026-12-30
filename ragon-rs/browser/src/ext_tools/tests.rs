@@ -225,6 +225,8 @@ pub(crate) struct FakeState {
     pub events: Vec<Value>,
     pub closed: bool,
     pub refuse_click: Option<String>,
+    /// The conversations whose window was asked to close.
+    pub closed_windows: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -278,7 +280,7 @@ impl Fake {
 impl ExtTransport for Fake {
     fn call(
         &mut self,
-        _thread: &str,
+        thread: &str,
         command: &Command,
         _deadline: Instant,
     ) -> Result<Answer, LinkError> {
@@ -288,6 +290,9 @@ impl ExtTransport for Fake {
             return Err(LinkError::Closed("gone"));
         }
         s.log.push(command.clone());
+        if matches!(command, Command::CloseScope) {
+            s.closed_windows.push(thread.to_owned());
+        }
         let route =
             |s: &FakeState, u: &str| s.redirect.get(u).cloned().unwrap_or_else(|| u.to_owned());
         let plain = |r: Value| Answer {
