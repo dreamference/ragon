@@ -19,7 +19,7 @@ To use the question in an existing project, select **Continue in a project**. Ra
 ## Work
 
 - **Choose a working copy.** In a Git project, **Local** works in your checkout. **Worktree** gives the chat a separate checkout. Use **Hand off** when you want to bring the changes back.
-- **Set permissions.** Choose **Read only**, **Workspace** or **Full Access** in the composer. Full Access is unavailable while air-gapped. Review any approval request before allowing a command to run.
+- **Set permissions.** Choose **Read only**, **Ask for approval** or **Full access** in the composer. Full access is unavailable while air-gapped. Review any approval request before allowing a command to run.
 - **Check the result.** Open [Review](review.md) to inspect code changes and ask for corrections.
 
 ## Get back to your conversations
@@ -32,6 +32,6 @@ Set the theme under **Settings › Appearance**. Use **Settings › Keyboard sho
 
 - **Scheduled** opens [Night Shift](../../night-shift/overview.md) and its results, and [automations](automations.md) once you switch them on.
   On a Mac and on Windows, [start the web server once](../../night-shift/scheduled-tasks.md#on-a-mac) first: it runs them.
-- **Skills and tools** is where you manage [extensions to the agent](../../extend/overview.md).
+- **Customize** is where you manage [extensions to the agent](../../extend/overview.md).
 - **Admin** opens node controls for accounts with the administrator role. See [Admin mode](../admin.md).
 - Use the Files view to [work with documents](desk.md), or [open a web page](browser.md) from Work.
