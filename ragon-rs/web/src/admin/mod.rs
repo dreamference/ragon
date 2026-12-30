@@ -2697,6 +2697,7 @@ fn local_web_listener_tls(
         .as_deref()
         .and_then(Path::parent)
         .and_then(Path::parent)
+        .and_then(Path::parent)
     else {
         return (None, None);
     };
@@ -4330,7 +4331,6 @@ async fn run(
 #[cfg(test)]
 mod tests {
     #[tokio::test]
-    #[ignore = "bug #6219"]
     async fn primary_listener_certificate_is_read_from_the_configured_home() {
         let home = tempfile::tempdir().unwrap();
         let tls = home.path().join(crate::tls::TLS_DIR);
