@@ -6,7 +6,7 @@
 # service manager, icacls and ragon are fake .cmd files that append their arguments to a log; the
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
-param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [int]$Regression, [switch]$RunKnownFailures)
+param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [int]$Regression)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -899,13 +899,10 @@ function Test-ClientPublishFailure {
         $Stage = Join-Path $Temp "missing.exe"
         [IO.File]::WriteAllText($Target, "old launcher")
         Throws "a missing staged binary fails publication" { Replace-ClientBinary $Stage $Target } "missing[.]exe"
-        if ($RunKnownFailures) {
-            Check "failed publication keeps the launcher at its original path" (Test-Path -LiteralPath $Target) $true
-        } else {
-            Check "strict xfail bug #5620: failed publication loses the launcher path" (Test-Path -LiteralPath $Target) $false
+        Check "failed publication keeps the launcher at its original path" (Test-Path -LiteralPath $Target) $true
+        if (Test-Path -LiteralPath $Target) {
+            Check "the old launcher bytes survive" ([IO.File]::ReadAllText($Target)) "old launcher"
         }
-        $Old = if (Test-Path -LiteralPath $Target) { $Target } else { "$Target.old" }
-        Check "the old launcher bytes survive" ([IO.File]::ReadAllText($Old)) "old launcher"
     } finally {
         Remove-Item -Recurse -Force -LiteralPath $Temp
     }

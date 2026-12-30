@@ -3183,7 +3183,7 @@ fn replace(dir: &Path, name: &str, binary: &[u8]) -> anyhow::Result<()> {
 /// test runs on Linux too.
 pub fn replace_aside(dir: &Path, name: &str, staging: &Path) -> anyhow::Result<()> {
     let target = dir.join(name);
-    if target.exists() {
+    let aside = if target.exists() {
         let mut aside = dir.join(format!("{name}{OLD_SUFFIX}"));
         let mut copy = 1;
         while aside.exists() && std::fs::remove_file(&aside).is_err() {
@@ -3191,8 +3191,18 @@ pub fn replace_aside(dir: &Path, name: &str, staging: &Path) -> anyhow::Result<(
             aside = dir.join(format!("{name}.{copy}{OLD_SUFFIX}"));
         }
         std::fs::rename(&target, &aside).with_context(|| format!("could not move {} aside", target.display()))?;
+        Some(aside)
+    } else {
+        None
+    };
+    if let Err(publish) = std::fs::rename(staging, &target) {
+        if let Some(aside) = aside {
+            std::fs::rename(&aside, &target).with_context(|| {
+                format!("could not publish {} ({publish}) and could not restore the old launcher from {}", target.display(), aside.display())
+            })?;
+        }
+        return Err(publish.into());
     }
-    std::fs::rename(staging, &target)?;
     Ok(())
 }
 
@@ -3744,7 +3754,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5620: a failed publish leaves the launcher moved aside"]
     fn replace_aside_restores_old_binary_on_publish_failure() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("ragon.exe");

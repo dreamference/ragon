@@ -1727,17 +1727,27 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
 
 
 function Replace-ClientBinary([string]$Staging, [string]$Destination) {
-    # A running .exe cannot be overwritten, but it can be renamed: move it aside, as
-    # `ragon update` does; ragon deletes the leftovers at its next start.
-    if (Test-Path $Destination) {
+    # A running .exe cannot be overwritten, but it can be renamed.
+    $Aside = $null
+    if (Test-Path -LiteralPath $Destination) {
         $Aside = "$Destination.old"
         $Copy = 1
-        while (Test-Path $Aside) {
-            try { Remove-Item -Force $Aside } catch { $Copy += 1; $Aside = "$Destination.$Copy.old" }
+        while (Test-Path -LiteralPath $Aside) {
+            try { Remove-Item -Force -LiteralPath $Aside -ErrorAction Stop } catch { $Copy += 1; $Aside = "$Destination.$Copy.old" }
         }
-        Move-Item -Force -Path $Destination -Destination $Aside
+        Move-Item -Force -LiteralPath $Destination -Destination $Aside -ErrorAction Stop
     }
-    Move-Item -Force -Path $Staging -Destination $Destination
+    try {
+        Move-Item -Force -LiteralPath $Staging -Destination $Destination -ErrorAction Stop
+    } catch {
+        if ($Aside) {
+            $PublishError = $_.Exception.Message
+            try { [IO.File]::Move($Aside, $Destination) } catch {
+                throw "Could not publish ${Destination}: $PublishError. Could not restore the old launcher ($($_.Exception.Message)); it is kept at $Aside."
+            }
+        }
+        throw
+    }
 }
 
 
