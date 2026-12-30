@@ -26,6 +26,7 @@ cleanup_run() {
 source "$RUN_REPO/runs/common.bash"
 start_run "$issue" 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 copy_source ragon-rs
+rm "$fixture/source/ragon-rs/Cargo.toml"
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$fixture/target"}
 name=daily_rule_moves_with_machine_timezone_without_restarting
 cargo test --manifest-path "$fixture/source/ragon-rs/automations-sched/Cargo.toml" --test scheduler -- --exact "$name" 2>&1 | tee "$RUN_EVIDENCE/scheduler.log"
