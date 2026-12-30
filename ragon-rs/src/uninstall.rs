@@ -2210,6 +2210,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "bug #6211: the recorded advisor binary survives node uninstall"]
+    fn uninstall_node_removes_recorded_advisor_binary_on_spark() {
+        let (home, bin) = node_home("recorded-advisor", "no such command");
+        let dir = bin.parent().unwrap();
+        let advisor = crate::update::ADVISOR_COMMAND;
+        let advisor_path = bin.join(advisor);
+        std::fs::write(&advisor_path, "advisor").unwrap();
+        let noted: String = ["bin/ragon", "VERSION", &format!("bin/{advisor}")]
+            .iter()
+            .map(|file| {
+                let sum = crate::install_record::sha256(&dir.join(file)).unwrap();
+                format!("file\t{sum}\t{file}\n")
+            })
+            .collect();
+        let record = dir.join(crate::install_record::NAME);
+        std::fs::write(&record, format!("{}\n{noted}", crate::install_record::HEADER)).unwrap();
+
+        let options = Options { node: true, yes: true, ..Options::default() };
+        let code = run_at(Some(&home), &options, &bin, Some(&home.join(".ragon")));
+        let advisor_left = advisor_path.exists();
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(code, 0);
+        assert!(!advisor_left, "the recorded advisor binary survived node uninstall");
+    }
+
     /// The watchdog goes before the services that it would start again, through its own uninstall.
     #[cfg(unix)]
     #[test]
