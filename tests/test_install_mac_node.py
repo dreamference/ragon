@@ -1297,6 +1297,45 @@ def test_a_download_that_an_older_release_left_to_root_goes_on(tmp_path, release
     assert not list((tmp_path / "mac/state-root").glob(".step*"))
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5932: a failed adoption leaves the model aside")
+def test_a_failed_adoption_keeps_the_model(tmp_path, release_server, monkeypatch):
+    chown = MAC_TOOLS["chown"]
+    monkeypatch.setitem(
+        MAC_TOOLS,
+        "chown",
+        'case "$*" in *"/state-root/.step."*"/model") exit 1;; esac\n' + chown,
+    )
+    model = tmp_path / "mac/state-root/node/model"
+    model.mkdir(parents=True)
+    weights = model / "model.safetensors"
+    weights.write_bytes(b"local weights")
+    first = installed(tmp_path, release_server, "--no-model", FAKE_ROLE_UID="401")
+    assert first.returncode == 1, first.stdout
+    assert "chown -R _ragon" in logged(tmp_path, "sudo.log")
+    monkeypatch.setitem(MAC_TOOLS, "chown", chown)
+    retry = installed(tmp_path, release_server, "--no-model", FAKE_ROLE_UID="401")
+    assert retry.returncode == 0, retry.stdout
+    assert weights.read_bytes() == b"local weights"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5932: retry cleanup drops the old engine")
+def test_a_failed_engine_retry_restores_the_only_copy(tmp_path, release_server, monkeypatch):
+    prefix = tmp_path / "mac/lib"
+    backup = prefix / ".step.previous/engine.old"
+    backup.mkdir(parents=True)
+    (backup / "old").write_bytes(b"previous engine")
+    (prefix / "engine").symlink_to("engine-0.9.10")
+    tar = MAC_TOOLS["tar"]
+    monkeypatch.setitem(
+        MAC_TOOLS,
+        "tar",
+        'case "$*" in *"/mac/lib/.step."*"/ragon-engine-macos"*) exit 1;; esac\n' + tar,
+    )
+    result = installed(tmp_path, release_server, "--no-model")
+    assert result.returncode == 1 and "❌ engine:" in result.stdout, result.stdout
+    assert (prefix / "engine/old").read_bytes() == b"previous engine"
+
+
 def test_a_stopped_download_resumes_and_a_finished_file_is_not_fetched_again(
     tmp_path, release_server
 ):

@@ -4160,6 +4160,32 @@ def test_a_deb_that_will_not_unpack_leaves_the_client_installed_and_the_step_fai
     assert not (tmp_path / ".local/share/dreamference/ragon/desktop-app").exists()
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5932: a Desktop retry leaves its only copy aside")
+@pytest.mark.parametrize("mac", [False, True], ids=["linux", "mac"])
+def test_a_failed_app_retry_restores_the_only_copy(tmp_path, release_server, mac):
+    if mac:
+        app = tmp_path / "Applications/Ragon.app"
+        backup = app.with_name(".Ragon.app.old")
+        assets = mac_release()
+        env = {"FAKE_HDIUTIL_FAIL": "1"}
+    else:
+        app = tmp_path / ".local/share/dreamference/ragon/app"
+        backup = app.with_name(".app.old")
+        assets = linux_release()
+        env = {"FAKE_DPKG_FAIL": "1"}
+    backup.mkdir(parents=True)
+    (backup / "old").write_bytes(b"previous release")
+    result = run_install(
+        tmp_path,
+        release_server(assets),
+        uname_s="Darwin" if mac else "Linux",
+        uname_m="arm64" if mac else "aarch64",
+        env_extra=env,
+    )
+    assert "the desktop app was not installed" in result.stdout
+    assert (app / "old").read_bytes() == b"previous release"
+
+
 def test_running_it_again_replaces_the_linux_app_in_place(tmp_path, release_server):
     app = tmp_path / ".local/share/dreamference/ragon/app"
     app.mkdir(parents=True)
