@@ -1555,6 +1555,10 @@ fn json_from_answer(raw: &str) -> Option<crate::json::Value> {
 /// The requests waiting in the state directory, oldest first, removed as they are read:
 /// `(true, id)` to start, `(false, id)` to stop.
 pub fn take_requests(state_dir: &Path) -> Vec<(bool, String)> {
+    collect_requests(state_dir, || {})
+}
+
+fn collect_requests(state_dir: &Path, after_scan: impl FnOnce()) -> Vec<(bool, String)> {
     let Ok(entries) = std::fs::read_dir(state_dir) else { return Vec::new() };
     let mut found: Vec<(std::time::SystemTime, bool, String, PathBuf)> = entries
         .flatten()
@@ -1570,6 +1574,7 @@ pub fn take_requests(state_dir: &Path) -> Vec<(bool, String)> {
         })
         .collect();
     found.sort();
+    after_scan();
     found
         .into_iter()
         .filter_map(|(_, start, id, path)| std::fs::remove_file(path).ok().map(|_| (start, id)))
@@ -2532,6 +2537,29 @@ mod tests {
         assert_eq!(take_requests(&dir), [(true, "voice".to_string())]);
         assert!(take_requests(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "bug #6233: collecting a stop also deletes its replacement"]
+    fn a_stop_published_during_collection_survives_the_scan() {
+        let dir = std::env::temp_dir().join(format!("sidecar-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let publish = |verb: &str, seconds| {
+            assert_eq!(request_cli(&[verb.into(), "voice".into()], dir.clone()), 0);
+            let path = dir.join(format!("sidecar-{verb}-voice"));
+            let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+        };
+
+        publish("stop", 100);
+        publish("start", 200);
+        let first = collect_requests(&dir, || publish("stop", 300));
+        let next = take_requests(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(first, [(false, "voice".to_string()), (true, "voice".to_string())]);
+        assert_eq!(next, [(false, "voice".to_string())]);
     }
 
     #[test]
