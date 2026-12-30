@@ -435,6 +435,20 @@ describe("copy (#3622)", () => {
     await vi.waitFor(() => expect(copied).toEqual([PATH]));
   }, 20_000);
 
+  it.fails("#6453 explains why an Ask answer cannot open a file outside the question folder", async () => {
+    const server = await start();
+    const text = "See `/outside/report.pdf`.";
+    server.threads.t1 = question(1, { turns: [{
+      id: "turn-1", status: "completed", error: null, items: [{ type: "agentMessage", id: "a1", text }],
+    }] });
+    await open("t1");
+    const chip = host.querySelector<HTMLElement>('[data-file="/outside/report.pdf"]');
+    expect(chip).not.toBeNull();
+    await act(async () => chip!.click());
+    expect(host.querySelector(".toast.notice")?.textContent)
+      .toBe("Ask can only open files in this question’s folder.");
+  });
+
   it("copies the last code block of the chat in front with Ctrl+Shift+;", async () => {
     const server = await start({ pinned: [] });
     const text = "First:\n\n```sh\nnpm ci\n```\n\nThen:\n\n```sh\nnpm test\n```";
