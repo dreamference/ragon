@@ -9197,6 +9197,63 @@ mod tests {
         assert_eq!(git_stdout(&base_git, &["branch", "--list", "phone/*"]).trim(), "");
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "bug #5457"]
+    async fn an_index_save_error_removes_the_unpublished_checkout() {
+        use std::io::Write;
+        use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+
+        let s = scratch("index-save-error");
+        let (server, cookie, _) = node_with_a_checkout(&s).await;
+        let index = index_path(&server.config.codex_home);
+        let good = std::fs::read(&index).unwrap();
+        let guard = server.chat_repos.index_lock.lock().await;
+        let mut open = Box::pin(post_json(
+            &server,
+            &cookie,
+            "/api/repos/open",
+            json!({ "repo": "org/second", "bridge": "signal", "chat": "c2" }),
+        ));
+        tokio::select! {
+            result = &mut open => panic!("open finished before attempting to save: {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(10), async {
+                while second_worktrees(&server).is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }) => result.expect("open did not create its new worktree"),
+        }
+
+        // The last index read gets the old bytes. Before it sees EOF, the pipe's path
+        // becomes a directory, so the real atomic rename cannot publish the new index.
+        let saved = index.with_extension("before-save");
+        std::fs::rename(&index, &saved).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&index).status().unwrap().success());
+        let target = index.clone();
+        let bytes = good.clone();
+        let writer = std::thread::spawn(move || {
+            let mut pipe = std::fs::OpenOptions::new().write(true).open(&target).unwrap();
+            std::fs::remove_file(&target).unwrap();
+            std::fs::create_dir(&target).unwrap();
+            pipe.write_all(&bytes).unwrap();
+        });
+        drop(guard);
+        let (status, response, body) = open.await;
+        // If a regression returns before reading the index, release and join the fixture too.
+        let _fallback_reader = index.symlink_metadata().ok().filter(|m| m.file_type().is_fifo()).map(|_| {
+            std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&index).unwrap()
+        });
+        writer.join().unwrap();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(response["error"], std::io::Error::from_raw_os_error(libc::EISDIR).to_string());
+        assert_eq!(std::fs::read(&saved).unwrap(), good);
+
+        let base_git = root_dir(&server.config.codex_home).join("org/second/base.git");
+        let branches = git_stdout(&base_git, &["branch", "--list", "phone/*"]);
+        let worktrees = second_worktrees(&server);
+        assert!(worktrees.is_empty() && branches.is_empty(), "failed open left worktrees {worktrees:?} and branches {branches:?}");
+    }
+
     #[tokio::test]
     async fn an_index_damaged_during_a_switch_to_main_is_kept() {
         let s = scratch("index-damaged-main");
@@ -9936,6 +9993,61 @@ mod tests {
         assert_eq!(again["read_only"], false);
         assert_eq!(again["branch"], json!(format!("phone/{thread}")), "{again}");
         assert_eq!(git_stdout(&wt, &["symbolic-ref", "--short", "HEAD"]).trim(), format!("phone/{thread}"));
+    }
+
+    #[tokio::test]
+    #[ignore = "bug #5456"]
+    async fn queued_main_switch_preserves_a_commit_made_on_main() {
+        let s = scratch("queued-main");
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        std::fs::write(server.config.user_config.as_ref().unwrap(), "[chat_repos]\nallow_main = [\"org/first\"]\n").unwrap();
+        let thread = first["thread"].as_str().unwrap();
+        let wt = PathBuf::from(first["cwd"].as_str().unwrap());
+        let first_nonce = get_nonce(&server, &cookie, thread, "main").await;
+        let second_nonce = get_nonce(&server, &cookie, thread, "main").await;
+        let lock = server.chat_repos.repo_mutex("org/first");
+        let guard = lock.lock().await;
+        let mut first_switch = Box::pin(post_json(
+            &server, &cookie, "/api/repos/main", json!({ "thread": thread, "confirm": first_nonce }),
+        ));
+        let mut second_switch = Box::pin(post_json(
+            &server, &cookie, "/api/repos/main", json!({ "thread": thread, "confirm": second_nonce }),
+        ));
+        let mut between_switches = Box::pin(lock.lock());
+
+        // Each switch clones the repository's Arc immediately before joining the mutex queue.
+        // Queue the test's commit between them while both still see the original index record.
+        let references = Arc::strong_count(&lock);
+        for (request, expected) in [(&mut first_switch, references + 1), (&mut second_switch, references + 2)] {
+            tokio::select! {
+                result = request => panic!("switch finished before taking the repository lock: {result:?}"),
+                result = tokio::time::timeout(Duration::from_secs(10), async {
+                    while Arc::strong_count(&lock) < expected {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }) => result.expect("switch did not join the repository's queue"),
+            }
+            if expected == references + 1 {
+                use std::future::Future as _;
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(between_switches.as_mut().poll(&mut cx).is_pending());
+            }
+        }
+
+        drop(guard);
+        let (status, _, body) = first_switch.await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let between_switches = between_switches.await;
+        assert_eq!(git_stdout(&wt, &["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+        std::fs::write(wt.join("unpushed.txt"), "committed between the switches\n").unwrap();
+        git_sync(&wt, &["add", "unpushed.txt"]);
+        git_sync(&wt, &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Unpushed work"]);
+        let committed = git_stdout(&wt, &["rev-parse", "refs/heads/main"]);
+        drop(between_switches);
+
+        let (status, _, body) = second_switch.await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(git_stdout(&wt, &["rev-parse", "refs/heads/main"]), committed, "the second switch dropped the commit made on main");
     }
 
     #[tokio::test]

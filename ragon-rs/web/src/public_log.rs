@@ -835,6 +835,39 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5400"]
+    fn restoring_counts_keeps_complete_rows_before_a_cut_last_line() {
+        use std::io::Write as _;
+
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("log");
+        let day = 42;
+        let now = day * 86400 + 10;
+        let mut writer = Writer {
+            folder: folder.clone(),
+            current: None,
+            warned: false,
+            monitor: None,
+            last_notice: None,
+            counts: Default::default(),
+        };
+        let mut lockout = event(now);
+        lockout.lockout = true;
+        writer.append(&lockout).unwrap();
+        drop(writer);
+        fs::OpenOptions::new()
+            .append(true)
+            .open(folder.join(format!("access-{day}.jsonl")))
+            .unwrap()
+            .write_all(b"{\"time\":")
+            .unwrap();
+
+        let counts = Counts::default();
+        counts.restore(&folder, now).expect("a cut final row must not prevent restoring counts");
+        assert_eq!(counts.recent(now), [1, 1]);
+    }
+
+    #[test]
     fn rotated_history_preserves_counts_and_distinct_actions() {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().join("log");
