@@ -2366,7 +2366,7 @@ async fn login_command(which: &str, args: &[String], codex_home: &std::path::Pat
             }
             Err(error) => return Ok((String::new(), login.unreachable(codex_home, &error, io)?)),
         };
-        let address_only = login.choice.as_deref().is_some_and(|choice| choice.contains("://"));
+        let address_only = login.choice.as_deref().is_some_and(node::chosen_by_address);
         let outcome = login.run(&host, codex_home, io).await?;
         // Where the primary was reached is remembered once it is the one this computer is bound to.
         if let Some(mut node) = chosen.filter(|_| outcome.bound)

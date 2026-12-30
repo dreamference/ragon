@@ -1210,6 +1210,12 @@ fn is_named(primary: &crate::auth::commands::Primary, choice: &str) -> bool {
     [primary.primary_id(), primary.primary_name(), primary.node_name()].iter().any(|name| name.to_lowercase() == short)
 }
 
+/// Whether `ragon login --primary <choice>` names the primary by URL: its `Node` then carries only
+/// the address and model port, and `node.json` keeps what it remembered beyond them (#6459).
+pub(crate) fn chosen_by_address(choice: &str) -> bool {
+    choice.contains("://")
+}
+
 /// The primary that `ragon login --primary` names, by its name on this network or by its address,
 /// and what is known of it. Nothing is remembered here.
 ///
@@ -1231,7 +1237,7 @@ pub(crate) async fn login_host(choice: &str, codex_home: &Path) -> anyhow::Resul
     if let Some((host, Some(primary))) = &own && is_named(primary, choice) {
         return Ok((host.clone(), None));
     }
-    let (host, node) = if choice.contains("://") {
+    let (host, node) = if chosen_by_address(choice) {
         let url = reqwest::Url::parse(choice)?;
         anyhow::ensure!(matches!(url.scheme(), "http" | "https") && url.username().is_empty() && url.password().is_none()
             && url.query().is_none() && url.fragment().is_none() && url.path() == "/", "Expected a primary address.");
@@ -5364,6 +5370,7 @@ mod tests {
 
     #[test]
     fn url_login_to_same_primary_keeps_overlay_name_and_ports() {
+        assert!(chosen_by_address("https://primary.example:8443/") && !chosen_by_address("spark1"));
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join(locator::NODE_FILE);
         let mut enrolled = enrolled();
