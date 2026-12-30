@@ -841,8 +841,6 @@ def test_the_served_certificate_is_due_when_it_differs_from_legos(monkeypatch):
     assert RemotePublicCertificate.due(BOX) is True
 
 
-
-@pytest.mark.xfail(strict=True, reason="bug #6205: a failed reload is not tried again")
 @pytest.mark.parametrize("fault", ["docker refuses the restart", "the old leaf stays"])
 def test_a_reload_that_was_not_seen_is_due_until_the_control_plane_shows_the_leaf(
     monkeypatch, fault
