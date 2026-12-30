@@ -2776,3 +2776,4 @@
 /runs/6028.sh                                    @dreamference/release
 /codex-tests/patches/0033-tests-exec-closed-stdout.patch @dreamference/agent
 /codex-patches/0089-exec-closed-stdout.patch @dreamference/agent
+/codex-tests/patches/0034-tests-exec-schema-bom.patch @dreamference/agent
