@@ -405,7 +405,7 @@ export function SyncedView(props: { status: SyncStatus; onClose: () => void; onC
     <div className="dialog-backdrop" onClick={props.onClose}>
       <section className="dialog synced" role="dialog" aria-label="Other devices" onClick={(event) => event.stopPropagation()}>
         <header><h2>Other devices</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
-        <p className="dialog-note">Chats your other devices synced to this node. Each runs on the device that holds its code; {control ? "from here you can follow a turn, answer it, or start a new one there, and archiving or deleting a chat does it on every device." : "this device may watch them, not answer or change them."}</p>
+        <p className="dialog-note">Chats your other devices synced to this node. Each runs on the device that holds its code; {control ? "from here you can follow a turn, answer it, or start a new one there. Deleting a chat removes it from the synced list. Its device keeps unsent turns and archives a fully synced copy for seven days." : "this device may watch them, not answer or change them."}</p>
         {starts.map((device) => <StartForm key={device.id} device={device} onStarted={(thread) => { if (thread) setAwaited(thread); load(); }} />)}
         <label className="night-context"><input type="checkbox" checked={showArchived} onChange={(event) => setShowArchived(event.target.checked)} /> Archived chats</label>
         {threads === null ? <p className="empty small">…</p> : groups.length === 0 ? <p className="empty small">{showArchived ? "No archived chats from other devices." : "No chats from other devices yet. `ragon sync enable` on another computer publishes its chats here."}</p> : groups.map((group) => (
@@ -421,7 +421,7 @@ export function SyncedView(props: { status: SyncStatus; onClose: () => void; onC
                       <td className="shortcut-actions">
                         {control ? <button className="link-button" onClick={() => act(api.archive(thread.thread, !thread.archived))}>{thread.archived ? "Unarchive" : "Archive"}</button> : null}
                         {control ? <button className="link-button" onClick={() => {
-                          if (window.confirm(`Delete "${thread.title}" on every device, ${group.name} included? This cannot be undone.`)) act(api.remove(thread.thread));
+                          if (window.confirm(`Delete "${thread.title}" from the synced list on every device? ${group.name} keeps unsent turns. A fully synced copy is deleted after seven days unless you unarchive it or it changes.`)) act(api.remove(thread.thread));
                         }}>Delete</button> : null}
                       </td>
                     </tr>
