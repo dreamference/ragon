@@ -345,3 +345,17 @@ fn a_second_run_keeps_the_value_it_replaces() {
     let back = look_back(&mut pc).unwrap().unwrap();
     assert_eq!(back.page.map(|(_, before)| before), Some(user_page));
 }
+
+#[test]
+fn memory_changes_still_require_elevation_before_and_after_the_question() {
+    for administrator in [Some(false), None] {
+        let mut pc = Pc::factory(Some("yes"));
+        let seen = look(&mut pc);
+        pc.readings.administrator = administrator;
+        for code in [run(&Form::Ask, &mut pc), run(&Form::SetAndRestart, &mut pc), carry_out(&seen, &mut pc)] {
+            assert_eq!(code, REFUSED, "{}", pc.said);
+        }
+        assert!(pc.done.is_empty(), "{:?}", pc.done);
+        assert!(pc.said.contains("needs administrator rights"), "{}", pc.said);
+    }
+}

@@ -114,7 +114,6 @@ fn every_reason_against_it_refuses_and_says_that_nothing_was_changed() {
         ("way-back", "1024, 2048, 4096", "1024, 4096", "the way back"),
         ("disk", r#""free_mib": 1500000"#, r#""free_mib": 60000"#, "free space"),
         ("encryption", r#""encryption_on": false"#, r#""encryption_on": true"#, "BitLocker"),
-        ("rights", r#""administrator": true"#, r#""administrator": false"#, "administrator"),
         ("small", r#""physical_mib": 128682"#, r#""physical_mib": 63000"#, "64 GB"),
         ("no-interface", r#""graphics_mib": 2048"#, r#""graphics_mib": null"#, "Variable Graphics Memory"),
     ];
@@ -129,7 +128,6 @@ fn every_reason_against_it_refuses_and_says_that_nothing_was_changed() {
 #[test]
 fn what_cannot_be_read_refuses() {
     for (key, value) in [
-        ("administrator", "true"),
         ("graphics_chip", "true"),
         ("dedicated_mib", "1872"),
         ("physical_mib", "128682"),
@@ -170,7 +168,6 @@ fn an_entry_with_a_multi_byte_first_character_is_not_understood() {
 }
 
 #[test]
-#[ignore = "bug #6290: the memory plan is refused without administrator rights"]
 fn a_plan_without_rights_shows_the_change() {
     for value in ["false", "null"] {
         let (code, said) = plan(value, FACTORY, &[("\"administrator\": true", &format!("\"administrator\": {value}"))]);

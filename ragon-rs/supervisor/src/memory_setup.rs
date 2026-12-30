@@ -306,10 +306,6 @@ pub fn decide(r: &Readings, rule: &Rule, before: Option<&Wanted>) -> Decision {
         ),
         None => why.push("whether the system drive is encrypted could not be read".into()),
     }
-    match r.administrator {
-        Some(true) => {}
-        _ => why.push("this needs administrator rights: open PowerShell with Run as administrator".into()),
-    }
     if r.restart_pending.is_none() {
         why.push("whether Windows waits for a restart could not be read".into());
     }
@@ -483,17 +479,23 @@ pub fn parse(words: &[String]) -> Result<Form, String> {
     }
 }
 
+const NEEDS_ADMIN: &str = "this needs administrator rights: open PowerShell with Run as administrator";
+
 /// What [`look`] found, for the question and then for [`carry_out`].
 pub struct Seen {
     pub decision: Decision,
+    administrator: bool,
     earlier: Option<String>,
 }
 
 /// Reads `pc` and decides; changes nothing.
 pub fn look(pc: &mut dyn Computer) -> Seen {
     let earlier = pc.record();
-    let decision = decide_now(&earlier, pc).map_or_else(|why| Decision::Refused(vec![why]), |(_, _, decision)| decision);
-    Seen { decision, earlier: earlier.ok().flatten() }
+    let (administrator, decision) = decide_now(&earlier, pc).map_or_else(
+        |why| (false, Decision::Refused(vec![why])),
+        |(_, readings, decision)| (readings.administrator == Some(true), decision),
+    );
+    Seen { decision, earlier: earlier.ok().flatten(), administrator }
 }
 
 fn decide_now(earlier: &Result<Option<String>, String>, pc: &mut dyn Computer) -> Result<(Rule, Readings, Decision), String> {
@@ -517,6 +519,7 @@ pub fn not_unattended(change: &Change) -> Option<String> {
 
 fn recheck(seen: &Seen, change: &Change, pc: &mut dyn Computer) -> Result<(Rule, Readings), Vec<String>> {
     match decide_now(&Ok(seen.earlier.clone()), pc) {
+        Ok((_, readings, Decision::Change(_))) if readings.administrator != Some(true) => Err(vec![NEEDS_ADMIN.into()]),
         Ok((rule, readings, Decision::Change(now)))
             if now.graphics == change.graphics && old(&now) == old(change) && now.windows_waits == change.windows_waits =>
         {
@@ -565,6 +568,9 @@ pub fn run(form: &Form, pc: &mut dyn Computer) -> i32 {
         Decision::Refused(why) => return refuse(pc, why),
         Decision::Change(change) => change,
     };
+    if !matches!(form, Form::Plan(_)) && !seen.administrator {
+        return refuse(pc, &[NEEDS_ADMIN.into()]);
+    }
     for line in question(change) {
         pc.say(&line);
     }
