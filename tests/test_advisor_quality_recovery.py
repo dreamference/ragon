@@ -100,7 +100,7 @@ def test_previous_off_state_does_not_override_server_true(pair):
         assert rc != 0, (rc, last(out))
     finally:
         server.touch()
-        pair.seen.clear()
+        pair.forget()
 
 
 def test_add_preserves_rejection(pair):
@@ -136,8 +136,7 @@ def test_single_failed_recovery_is_terminal(pair):
     server = pair.root / "spark1/server"
     left_down = not server.exists()
     server.touch()  # the watcher runs until the teardown and would see the stopped server again
-    pair.seen.clear()
-    time.sleep(0.1)  # the watcher looks again before the teardown
+    pair.forget()
     assert tries == 4 and rc == 1 and left_down, (tries, rc, left_down, last(out))
 
 
@@ -225,7 +224,7 @@ def test_emergency_restore_when_local_measurement_file_is_lost(pair):
         assert server.exists(), (rc, out.strip())
     finally:
         server.touch()
-        pair.seen.clear()
+        pair.forget()
 
 
 def test_offline_box_does_not_delay_other_restoration(pair):
@@ -269,7 +268,7 @@ def test_offline_box_does_not_delay_other_restoration(pair):
             driver.kill()
     finally:
         server.touch()
-        pair.seen.clear()
+        pair.forget()
 
 
 def test_pack_repair_in_the_documented_folder(tmp_path):
