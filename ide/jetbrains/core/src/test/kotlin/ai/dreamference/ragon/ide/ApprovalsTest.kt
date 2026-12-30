@@ -236,6 +236,41 @@ class ApprovalsTest {
         override fun apply(steps: List<UndoStep>): List<UndoOutcome> { got = steps; return steps.map { UndoOutcome(it.displayPath, ok && it.displayPath !in refuse, if (ok && it.displayPath !in refuse) null else "refused") } }
     }
 
+    @org.testng.annotations.Test(
+        expectedExceptions = [AssertionError::class],
+        expectedExceptionsMessageRegExp = "bug #5633: expected a native diff",
+    )
+    fun stableAncestorAliasSupportsPreviewAndUndo() {
+        if (System.getProperty("os.name").startsWith("Windows")) throw org.testng.SkipException("Requires a directory symlink")
+        val temp = java.nio.file.Files.createTempDirectory("ragon-aliased-project").toRealPath()
+        try {
+            val parent = java.nio.file.Files.createDirectory(temp.resolve("parent"))
+            val project = java.nio.file.Files.createDirectory(parent.resolve("project"))
+            val file = java.nio.file.Files.writeString(project.resolve("f.txt"), "a\nB\n")
+            val root = java.nio.file.Files.createSymbolicLink(temp.resolve("alias"), parent).resolve("project").toString()
+            val coordinator = ApprovalCoordinator(Host(), Buffers(), { listOf(root) }, NioFileSystemReader)
+            coordinator.handleServerMessage(mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "th", "cwd" to root))))
+            coordinator.handleServerMessage(change("completed") + ("method" to "item/completed"))
+            val view = coordinator.diffView("th", "t1", "i1")
+            if (view !is ApprovalCoordinator.DiffView.Files) throw AssertionError("bug #5633: expected a native diff")
+            assertEquals("a\nb\n", view.files.single().left)
+            assertEquals("a\nB\n", view.files.single().right)
+
+            val applier = Applier()
+            val result = assertNotNull(coordinator.undoTurn(applier, "th"))
+            assertTrue(result.editApplied)
+            assertEquals(listOf("f.txt"), result.applied)
+            val step = applier.got!!.single()
+            assertEquals(file.fileName.toString(), step.displayPath)
+            assertEquals(java.nio.file.Paths.get(root).resolve("f.txt").toString(), step.currentPath)
+            assertEquals("a\nb\n", step.before)
+        } finally {
+            java.nio.file.Files.walk(temp).use { paths ->
+                paths.sorted(Comparator.reverseOrder()).forEach { java.nio.file.Files.delete(it) }
+            }
+        }
+    }
+
     @Test fun undoReverseAppliesAsOneCommandAndSkipsWhatCannotBeUndone() {
         val r = Rig(); r.disk.files["/work/p/f.txt"] = "a\nB\n"; r.disk.files["/work/p/h.txt"] = "zzz\n"; r.disk.files["/work/p/d.txt"] = "a\nB\n"
         r.c.handleServerMessage(change("completed").let { it + ("method" to "item/completed") })
