@@ -1,19 +1,17 @@
 diff --git a/codex-rs/exec/tests/suite/mcp_required_exit.rs b/codex-rs/exec/tests/suite/mcp_required_exit.rs
 --- a/codex-rs/exec/tests/suite/mcp_required_exit.rs
 +++ b/codex-rs/exec/tests/suite/mcp_required_exit.rs
-@@ -36,3 +36,62 @@
+@@ -36,3 +36,60 @@
  
      Ok(())
  }
 +
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+#[ignore = "bug #5686: text exec drops MCP startup failures"]
 +async fn mcp_startup_failure_is_visible_in_text() -> anyhow::Result<()> {
 +    check_optional_mcp_startup_warning(false).await
 +}
 +
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+#[ignore = "bug #5686: JSON exec drops MCP startup failures"]
 +async fn mcp_startup_failure_is_visible_in_json() -> anyhow::Result<()> {
 +    check_optional_mcp_startup_warning(true).await
 +}
