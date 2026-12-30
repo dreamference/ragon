@@ -121,7 +121,11 @@ fn check_with_office(env: &Env, file: &str, source: &dyn office::OfficeSource, h
         eprintln!("The desk tools are not installed. Run `ragon desk setup` or `ragon desk setup --from <bundle>`.");
         return 2;
     }
-    first_use_office(env, source, host);
+    // A PDF is rendered without LibreOffice.
+    let extension = Path::new(file).extension().and_then(|extension| extension.to_str()).unwrap_or_default();
+    if ["docx", "xlsx", "pptx"].iter().any(|office| extension.eq_ignore_ascii_case(office)) {
+        first_use_office(env, source, host);
+    }
     let mut command = Command::new(python);
     command
         .args(["-I", "-S", "-B"])
@@ -286,7 +290,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6489"]
     fn a_pdf_check_never_offers_the_office_install() {
         let home = tempfile::tempdir().unwrap();
         installed_desk(home.path());
