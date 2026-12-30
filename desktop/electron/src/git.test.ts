@@ -183,7 +183,7 @@ describe("window-side git", () => {
     expect((await git.status(root)).files.map((file) => `${file.staged}${file.unstaged} ${file.path}`)).toEqual(["M. a.txt", "A. new.txt"]);
     await git.unstage(root, ["new.txt"]);
     expect((await git.status(root)).files.find((file) => file.path === "new.txt")?.unstaged).toBe("?");
-    await git.discard(root, ["new.txt"]);
+    await git.discard(root, ["new.txt"], (await git.diff(root, "unstaged")).diff);
     expect(fs.existsSync(path.join(root, "new.txt"))).toBe(false);
     await expect(git.stage(root, ["../escape"])).rejects.toThrow("outside the repository");
     await expect(git.apply(root, "--- a/../x\n+++ b/../x\n@@ -1 +1 @@\n-a\n+b\n", { cached: true })).rejects.toThrow("outside the repository");
@@ -192,7 +192,7 @@ describe("window-side git", () => {
   it.skipIf(process.platform === "win32")("takes a file's name as written, not as a pattern for others", async () => {
     const root = repo();
     for (const name of ["[ab].txt", "b.txt"]) fs.writeFileSync(path.join(root, name), "x\n");
-    await git.discard(root, ["[ab].txt"]);
+    await git.discard(root, ["[ab].txt"], (await git.diff(root, "unstaged")).diff);
     expect(fs.existsSync(path.join(root, "[ab].txt"))).toBe(false);
     expect(fs.existsSync(path.join(root, "b.txt"))).toBe(true);
   });
@@ -385,7 +385,7 @@ describe("git on a checkout the agent wrote the config of", () => {
     ]);
 
     const r = repo();
-    await expect(git.discard(r, [])).rejects.toThrow("name at least one file");
+    await expect(git.discard(r, [], "")).rejects.toThrow("name at least one file");
     await expect(git.apply(r, "   ", {})).rejects.toThrow();
 
     const unborn = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-git-unborn-")));

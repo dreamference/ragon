@@ -115,8 +115,7 @@ const press = async (button: HTMLButtonElement | undefined, reloads = true) => {
 };
 
 describe("Undo one file, one hunk, or all unstaged changes", { timeout: 60_000 }, () => {
-  // Vitest's it.fails is strict: the test commit must fail at the worktree assertion.
-  it.fails.each([
+  it.each([
     { action: "Undo", file: "a.txt", staged: false },
     { action: "Undo all", file: "b.txt", staged: false },
     { action: "Undo all", file: "new.bin", staged: false },
