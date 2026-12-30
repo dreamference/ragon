@@ -52,10 +52,15 @@ class ModelGateKeyUsage:
         """
         self.log = log
         self.path = Path(state_dir) / FOLDER / FILE
-        self.days = self.read(self.path)
+        self.days: Days = {}
+        self.loaded = False  # Until then the file is not written: it holds counts not known here.
         self.saving: asyncio.Task[None] | None = None
         self.changed = False
         self.stopping = asyncio.Event()
+        try:
+            self.take_up(self.load(self.path))
+        except OSError as error:
+            self.say(error)
 
     # -- counting ------------------------------------------------------------------------------
 
@@ -83,9 +88,11 @@ class ModelGateKeyUsage:
         except RuntimeError:
             # The loop has stopped, so nothing would write later.
             try:
+                if not self.loaded:
+                    self.take_up(self.load(self.path))
                 self.write(self.path, self.taken())
             except OSError as error:
-                self.log(f"the keys' usage is not written: {type(error).__name__} {error.errno}")
+                self.say(error)
             return
         if self.saving is None or self.saving.done():
             self.saving = asyncio.ensure_future(self.save_soon())
@@ -96,16 +103,31 @@ class ModelGateKeyUsage:
         while self.changed:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self.stopping.wait(), wait)
-            text = self.taken()
             try:
-                await asyncio.to_thread(self.write, self.path, text)
+                if not self.loaded:
+                    self.take_up(await asyncio.to_thread(self.load, self.path))
+                await asyncio.to_thread(self.write, self.path, self.taken())
                 wait = SAVE_AFTER_S
             except OSError as error:
                 self.changed = True
-                self.log(f"the keys' usage is not written: {type(error).__name__} {error.errno}")
+                self.say(error)
                 if self.stopping.is_set():
                     return
                 wait = min(wait * 2, RETRY_MOST_S)
+
+    def take_up(self, kept: Days) -> None:
+        """Adds the counts of the file to those made while it could not be read."""
+        for day, rows in kept.items():
+            for key, counts in rows.items():
+                row = self.days.setdefault(day, {}).setdefault(key, dict.fromkeys(COUNTS, 0))
+                for name, count in counts.items():
+                    row[name] += count
+        self.loaded = True
+
+    def say(self, error: OSError) -> None:
+        """Puts a failed read or write of the file in the gate's log."""
+        done = "written" if self.loaded else "read"
+        self.log(f"the keys' usage is not {done}: {type(error).__name__} {error.errno}")
 
     def taken(self) -> str:
         """The counts to write, encoded here so that no later count changes them meanwhile."""
@@ -132,10 +154,22 @@ class ModelGateKeyUsage:
 
     @classmethod
     def read(cls, path: Path) -> Days:
-        """The counts of a file: by day, then by key reference. What is not a count is left out."""
+        """The counts of a file as `load` finds them; none when it cannot be read."""
+        try:
+            return cls.load(path)
+        except OSError:
+            return {}
+
+    @classmethod
+    def load(cls, path: Path) -> Days:
+        """The counts of a file: by day, then by key reference. What is not a count is left out.
+
+        Raises:
+            OSError: The file is there and cannot be read now.
+        """
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
+        except (FileNotFoundError, ValueError, RecursionError):
             return {}
         days = record.get("days") if isinstance(record, dict) else None
         found: Days = {}

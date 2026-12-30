@@ -43,11 +43,6 @@ def fail_reads(monkeypatch: pytest.MonkeyPatch, times: int) -> None:
     monkeypatch.setattr(Path, "read_text", read_text)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6052: a key usage file that cannot be read once is overwritten",
-)
 @pytest.mark.parametrize("failures", [1, 3])
 def test_a_transient_load_error_preserves_history_and_pending_counts(
     kept: Path, monkeypatch: pytest.MonkeyPatch, failures: int
@@ -69,11 +64,6 @@ def test_a_transient_load_error_preserves_history_and_pending_counts(
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6052: a key usage file that cannot be read once is overwritten",
-)
 @pytest.mark.parametrize("loop_runs", [True, False])
 def test_a_gate_that_stops_before_it_could_read_the_file_leaves_it(
     kept: Path, monkeypatch: pytest.MonkeyPatch, loop_runs: bool
