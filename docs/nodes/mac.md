@@ -20,9 +20,9 @@ Then run `ragon` on another computer on your network; it finds the Mac. To use a
 
 | Item | Requirement |
 | --- | --- |
-| Chip | **M5 Max** or **M5 Pro** for full speed. **M2**, **M3** and **M4** with at least 48 GB are **untested**: the installer says so and asks you to confirm ([Untested chips](#untested-chips)). M1 Macs can only be clients |
+| Chip | **M5 Max** or **M5 Pro** for full speed. M2, M3 and M4 Macs with at least 48 GB are supported nodes. M1 Macs can only be clients |
 | Memory | **64 GB** (entry tier) or **128 GB** (full tier) |
-| 48 GB Macs (M2 or later; M2, M3 and M4 are untested) | Work as an entry node, with a warning from the fit check and the installer: the model fits, but there is little room for a long conversation |
+| 48 GB Macs (M2 or later) | Work as an entry node, with a warning from the fit check and the installer: the model fits, but there is little room for a long conversation |
 | macOS | 27.2 or newer |
 | Macs below 36 GB | The installer and `ragon server` start with a clear warning: expect one short conversation at a time, and refused requests while other apps use memory |
 
@@ -71,13 +71,6 @@ How fast it is: [Mac node speed](mac-speed.md).
 - **`ragon web` on a Mac by itself.** The web UI asks for a Ragon account, and a Mac node keeps no accounts, so nobody can sign in there. On the Mac use `ragon` in a terminal. If the Mac belongs to a [primary](accounts.md), open the web UI of the primary.
 - **Other node services.** Model sync, Night Shift and the private Git server do not run on a Mac node. Web search, image search and speech-to-text do ([sidecars](mac-sidecars.md)).
 
-## Untested chips: M2, M3 and M4 {#untested-chips}
-
-M2, M3 and M4 with at least 48 GB can be nodes, but these chips are **untested**: the model has yet to be run on them, so a node may be slow, give wrong answers or not start.
-
-- The installer asks once, `Install the node on this untested chip? [y/N]`, and installs nothing without a yes. With no terminal to ask on it refuses, unless you add `--accept-untested-chip`.
-- Afterwards `ragon server status` prints a line such as `chip: Apple M4 Pro (untested chip)`, and the Admin dashboard shows `untested chip` beside the GPU.
-
 ## Older Macs {#slower-mode}
 
 A Mac node needs an Apple M2 or later chip. M1 can be a client. On M2, M3 and M4 the installer selects **Older-Mac mode**, which caps context at 64K tokens by default.
@@ -91,7 +84,7 @@ The node runs in one of four modes, set when it is installed:
 | `slower` | `older`, serving **one conversation at a time**: a second conversation waits for the first instead of sharing the GPU with it, so each answer comes at the speed of one conversation. |
 | `slower-fp8` | `slower`, with the projection weights kept in FP8 as shipped (`RAGON_METAL_PROJ=fp8`) instead of the Mac's 4-bit format. |
 
-The release decides which mode the installer gives older chips (today: `older`); an M5 always installs `standard`. To choose the mode yourself, set `RAGON_MAC_MODE` for the installer; the node keeps it until you install again:
+The default mode on an M5 is `standard`. To choose the mode yourself, set `RAGON_MAC_MODE` for the installer; the node keeps it until you install again:
 
 ```bash
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | RAGON_MAC_MODE=slower bash -s -- --role node
