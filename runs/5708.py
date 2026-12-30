@@ -125,6 +125,7 @@ class Handler(BaseHTTPRequestHandler):
             authority.seen.append((kid, bool(replaces), not refused))
             if refused:
                 problem = {"type": "urn:ietf:params:acme:error:unauthorized", "detail": REFUSAL}
+                problem["status"] = 403
                 self.reply(403, problem, kind="application/problem+json")
                 return
             authority.orders.append(
