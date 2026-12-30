@@ -512,37 +512,85 @@ impl Drop for Slot {
     }
 }
 
+#[cfg(unix)]
 fn alive(pid: u32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists() || !cfg!(target_os = "linux")
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: Signal zero checks liveness without delivering a signal.
+    let found = unsafe { libc::kill(pid, 0) == 0 };
+    found || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+
+    // SAFETY: Only a valid process handle is waited on and closed.
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if handle == 0 {
+            return std::io::Error::last_os_error().raw_os_error()
+                != Some(ERROR_INVALID_PARAMETER as i32);
+        }
+        let exited = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+        CloseHandle(handle);
+        !exited
+    }
 }
 
 fn take_slot(env: &TaskEnv, state: &State, id: &str) -> Result<Slot, String> {
-    // It is a folder of the state folder and no link.
-    state.folder("running")?;
+    let folder = state.folder("running")?;
     let dir = state.path.join("running");
     let mut running = 0;
     for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
-        let path = entry.map_err(|e| e.to_string())?.path();
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
         if path.extension().is_none_or(|e| e != "pid") {
             continue;
         }
-        match read_own(&path) {
-            Ok(None) => {}
-            Ok(Some(text)) if text.trim().parse().is_ok_and(|pid| !alive(pid)) => {
-                let _ = std::fs::remove_file(path);
-            }
-            // One that cannot be read may be of a task that starts just now.
-            _ => running += 1,
+        let stale = match read_own(&path) {
+            Ok(None) => continue,
+            Ok(Some(text)) => match text.trim().parse::<u32>() {
+                Ok(pid) => !alive(pid),
+                // Older versions created the marker before writing it. Give one
+                // already starting under an older binary time to finish writing.
+                Err(_) => entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age >= std::time::Duration::from_secs(60)),
+            },
+            Err(_) => false,
+        };
+        if stale {
+            let _ = std::fs::remove_file(path);
+        } else {
+            running += 1;
         }
     }
     if running >= env.max_parallel {
         return Err(format!("busy: {running} task(s) running, the limit is {}", env.max_parallel));
     }
-    let path = dir.join(format!("{id}.pid"));
-    let mut file = std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
-    let slot = Slot { path };
-    write!(file, "{}", std::process::id()).map_err(|e| e.to_string())?;
-    Ok(slot)
+    let name = format!("{id}.pid");
+    let pid = std::process::id().to_string();
+    #[cfg(windows)]
+    folder.publish_file(&name, |file| file.write_all(pid.as_bytes())).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        let pending = format!("{id}.starting");
+        let mut file = folder.make_file(&pending).map_err(|e| e.to_string())?;
+        let written = file.write_all(pid.as_bytes());
+        drop(file);
+        if let Err(e) = written.and_then(|()| folder.rename(&pending, &folder, &name)) {
+            let _ = folder.remove(&pending);
+            return Err(e.to_string());
+        }
+    }
+    Ok(Slot { path: dir.join(name) })
 }
 
 /// Refuses while a SWE-bench run is on: a `ragon-swe-*` unit is active (the model gate refuses
@@ -1843,7 +1891,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6124: interrupted tasks leave occupied slots"]
     fn take_slot_reclaims_dead_pid_and_stale_empty_slot_files() {
         let (wt, mut env) = setup("stale-slots");
         env.max_parallel = 2;
