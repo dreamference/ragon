@@ -261,7 +261,10 @@ def test_the_message_starts_before_the_engine_has_read_the_prompt(gate):
     assert time.monotonic() - began < 3
 
 
-def test_no_stream_head_before_engine_acceptance(gate):
+def test_no_stream_head_before_engine_acceptance(gate, monkeypatch):
+    # Short waits: a head sent on any timer before acceptance shows within the 0.25 s read.
+    monkeypatch.setattr(route, "PING_S", 0.05)
+    monkeypatch.setattr(route, "ACCEPT_WAIT_S", 0.05, raising=False)
     waiting = threading.Event()
     release = threading.Event()
 
