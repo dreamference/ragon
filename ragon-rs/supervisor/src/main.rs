@@ -35,6 +35,10 @@ impl ragon_supervisor::cli::NodeHooks for Plain {
         let state_dir = self.0.clone();
         Some(std::sync::Arc::new(move || ragon_airgapped::node_airgapped(Some(&ragon_supervisor::node_home::web_home(&state_dir)))))
     }
+
+    fn sidecar_available_memory_override(&self) -> Option<u64> {
+        std::env::var("RAGON_SUPERVISOR_PROOF_AVAILABLE_BYTES").ok()?.parse().ok()
+    }
 }
 
 /// `--features drill-panic` (never in a release): the loop panics once `drill-panic` is in the state
