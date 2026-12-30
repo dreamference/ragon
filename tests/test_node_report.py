@@ -502,6 +502,7 @@ def test_the_engine_of_a_node_gets_the_path_that_was_judged(linux, rig):
 
 
 def test_the_port_opens_with_the_pairing_and_closes_with_the_removal(unpaired):
+    time.sleep(0.5)  # a gate that opens the port unpaired would have done so by now
     assert unpaired.is_open(unpaired.port) and not unpaired.is_open(unpaired.link)
     unpaired.pair()
     assert unpaired.read().state == "ok"
