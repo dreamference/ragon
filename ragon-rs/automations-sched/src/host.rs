@@ -1392,6 +1392,10 @@ impl Machine for HostMachine {
     }
 
     fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
+        self.start_project(file, sidecar, record, 0)
+    }
+
+    fn start_project(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord, project_index: usize) -> Result<(), String> {
         let held = self.held.take();
         self.reap();
         if sidecar.is_night() {
@@ -1407,6 +1411,9 @@ impl Machine for HostMachine {
             .env("CODEX_HOME", &self.codex_home)
             .env("RAGON_AUTOMATION_ID", &file.id)
             .env("DREAMFERENCE_VLLM_HOST", self.model_url());
+        if project_index != 0 {
+            command.arg("--cwd-index").arg(project_index.to_string());
+        }
         if let Some(sock) = &self.app_server_socket {
             command.env("RAGON_APP_SERVER_SOCKET", sock);
         }

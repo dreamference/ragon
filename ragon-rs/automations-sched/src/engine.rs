@@ -143,6 +143,14 @@ pub trait Machine {
     /// # Errors
     /// The reason the runner could not be started.
     fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> std::result::Result<(), String>;
+    /// Starts a selected project of a standalone firing. Index zero is the default project.
+    fn start_project(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord, project_index: usize) -> std::result::Result<(), String> {
+        if project_index == 0 {
+            self.start(file, sidecar, record)
+        } else {
+            Err(format!("the runner cannot start project number {project_index}"))
+        }
+    }
 }
 
 /// The scheduler's settings.
@@ -268,6 +276,7 @@ impl Control {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Wait {
     Slot,
+    Automation,
     Model,
     Gate,
 }
@@ -276,6 +285,8 @@ enum Wait {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Pending {
     automation_id: String,
+    #[serde(default)]
+    project_index: Option<usize>,
     scheduled_ms: i64,
     first_ms: i64,
     next_check_ms: i64,
@@ -509,6 +520,7 @@ impl Scheduler {
             }
             self.queue.push(Pending {
                 automation_id: manual.automation_id,
+                project_index: None,
                 scheduled_ms: now_ms,
                 first_ms: now_ms,
                 next_check_ms: now_ms,
@@ -798,7 +810,19 @@ impl Scheduler {
     fn decide(&self, machine: &dyn Machine, automation: &LoadedAutomation, file: &AutomationFile, pending: &Pending, now_ms: i64) -> Decision {
         let heartbeat = file.kind == AutomationKind::Heartbeat;
         let night_template = automation.sidecar.is_night() && automation.sidecar.role == Some(NightRole::Template);
-        if let Some(problem) = machine.project_problem(file) {
+        let project_problem = if let Some(index) = pending.project_index {
+            match file.cwds.get(index) {
+                Some(cwd) => {
+                    let mut project = file.clone();
+                    project.cwds = vec![cwd.clone()];
+                    machine.project_problem(&project)
+                }
+                None => Some(format!("project number {index} is no longer configured")),
+            }
+        } else {
+            machine.project_problem(file)
+        };
+        if let Some(problem) = project_problem {
             return Decision::Skip(problem);
         }
         if let Some(reason) = machine.launch_blocker(file, &automation.sidecar) {
@@ -849,6 +873,12 @@ impl Scheduler {
             return Decision::Wait(Wait::Model);
         }
         let night = automation.sidecar.is_night();
+        if !heartbeat && !night && machine.automation_running(&automation.id) {
+            return match self.no_room(file, pending, now_ms, None) {
+                Decision::Wait(_) => Decision::Wait(Wait::Automation),
+                decision => decision,
+            };
+        }
         // AU-3: the node's session pool minus the sessions kept for people. The result may be zero
         // (the runs wait until the pool grows), and so it is while the engine does not answer.
         let (cap, shut) = if night {
@@ -898,10 +928,45 @@ impl Scheduler {
 
     /// Runs the queue in FIFO order: each entry starts, keeps waiting or is skipped.
     fn admit_queue(&mut self, machine: &mut dyn Machine, by_id: &HashMap<&str, &LoadedAutomation>, now_ms: i64, chat_heartbeats: bool, report: &mut TickReport) -> Result<()> {
+        // Save the child IDs before admitting any project, so a restart can resume the
+        // remaining projects without starting a project whose record already exists.
+        let mut expanded = false;
+        self.queue = std::mem::take(&mut self.queue).into_iter().flat_map(|pending| {
+            let count = by_id.get(pending.automation_id.as_str())
+                .filter(|automation| !automation.sidecar.is_night())
+                .and_then(|automation| automation.file.as_ref())
+                .filter(|file| file.kind == AutomationKind::Cron)
+                .map_or(0, |file| file.cwds.len());
+            if pending.project_index.is_some() || count < 2 {
+                return vec![pending];
+            }
+            expanded = true;
+            (0..count).map(|index| {
+                let mut project = if index == 0 {
+                    pending.clone()
+                } else {
+                    let mut project = new_pending(&pending.automation_id, pending.scheduled_ms, now_ms);
+                    project.manual = pending.manual;
+                    project
+                };
+                project.project_index = Some(index);
+                project.run_id.get_or_insert_with(|| make_run_id(now_ms));
+                project
+            }).collect()
+        }).collect();
+        if expanded {
+            self.save_queue();
+        }
         let queue = std::mem::take(&mut self.queue);
         let mut in_line: BTreeSet<String> = queue.iter().filter(|pending| pending.in_line).filter_map(|pending| pending.run_id.clone()).collect();
         let mut keep: Vec<Pending> = Vec::new();
         for mut pending in queue {
+            if pending.project_index.is_some()
+                && let Some(run_id) = &pending.run_id
+                && self.store.load_run(&pending.automation_id, run_id).is_ok()
+            {
+                continue;
+            }
             let Some(automation) = by_id.get(pending.automation_id.as_str()).copied() else {
                 self.drop_manual(machine, None, &pending, now_ms, REASON_DELETED, report);
                 continue;
@@ -925,6 +990,17 @@ impl Scheduler {
                 }
                 continue;
             }
+            if pending.project_index.is_some_and(|index| index > 0)
+                && (machine.automation_running(&pending.automation_id)
+                    || keep.iter().any(|earlier| earlier.automation_id == pending.automation_id
+                        && earlier.scheduled_ms == pending.scheduled_ms && earlier.manual == pending.manual))
+            {
+                // A project's slot/model timeout starts when it can run, not while its
+                // predecessor is running or still waiting for admission.
+                pending.first_ms = now_ms;
+                keep.push(pending);
+                continue;
+            }
             if pending.wait == Wait::Gate && machine.benchmark().is_none() {
                 // The gate opened: the slot wait starts now, not when the run was first queued.
                 pending.first_ms = now_ms;
@@ -944,7 +1020,7 @@ impl Scheduler {
                     }
                 }
                 Decision::Wait(wait) => {
-                    if wait == Wait::Gate {
+                    if matches!(wait, Wait::Gate | Wait::Automation) {
                         pending.in_line = false;
                     }
                     if wait == Wait::Model && (pending.wait != Wait::Model || now_ms >= pending.next_check_ms) {
@@ -991,7 +1067,7 @@ impl Scheduler {
         let mut record = RunRecord::starting(run_id.clone(), automation.id.clone(), pending.scheduled_ms, now_ms, Some(self.settings.machine.clone()));
         self.store.save_run(&record)?;
         self.seen.insert((automation.id.clone(), pending.scheduled_ms));
-        let started = machine.start(file, &automation.sidecar, &record);
+        let started = machine.start_project(file, &automation.sidecar, &record, pending.project_index.unwrap_or(0));
         let runs = started.is_ok();
         if let Err(reason) = started {
             record.state = RunState::Failed;
@@ -1012,5 +1088,5 @@ fn not_a_skip(reason: &str) -> bool {
 }
 
 fn new_pending(id: &str, scheduled_ms: i64, now_ms: i64) -> Pending {
-    Pending { automation_id: id.to_string(), scheduled_ms, first_ms: now_ms, next_check_ms: now_ms, wait: Wait::Slot, run_id: None, manual: false, gate_noted: false, pool_noted: false, in_line: false, unanswered: None }
+    Pending { automation_id: id.to_string(), project_index: None, scheduled_ms, first_ms: now_ms, next_check_ms: now_ms, wait: Wait::Slot, run_id: None, manual: false, gate_noted: false, pool_noted: false, in_line: false, unanswered: None }
 }

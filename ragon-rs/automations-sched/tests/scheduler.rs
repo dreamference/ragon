@@ -19,10 +19,13 @@ const HOURLY: &str = "RRULE:FREQ=HOURLY;INTERVAL=1";
 
 struct Fake {
     running: usize,
+    active_automation: Option<&'static str>,
     benchmark: Option<String>,
     model_up: bool,
     project_missing: bool,
     started: Vec<String>,
+    started_automations: Vec<String>,
+    started_projects: Vec<String>,
     alive: bool,
     /// What the machine's queue of agent runs answers.
     room: Result<bool, String>,
@@ -48,7 +51,7 @@ impl Fake {
         }
     }
     fn new() -> Self {
-        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0 }
+        Self { running: 0, active_automation: None, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), started_automations: Vec::new(), started_projects: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0 }
     }
 }
 
@@ -59,8 +62,14 @@ impl Machine for Fake {
     fn running(&self, night: bool) -> usize {
         if night { 0 } else { self.running }
     }
-    fn automation_running(&self, _id: &str) -> bool {
-        self.running > 0
+    fn automation_running(&self, id: &str) -> bool {
+        self.running > 0 && self.active_automation.map_or_else(
+            || {
+                self.started_automations.iter().rev().take(self.running).any(|started| started == id)
+                    || (self.started_automations.is_empty() && id == "watch")
+            },
+            |active| active == id,
+        )
     }
     fn benchmark(&self) -> Option<String> {
         self.benchmark.clone()
@@ -74,8 +83,11 @@ impl Machine for Fake {
     fn model_up(&self) -> bool {
         self.model_up
     }
-    fn project_problem(&self, _file: &AutomationFile) -> Option<String> {
-        self.project_missing.then(|| "project not found: /x".to_string())
+    fn project_problem(&self, file: &AutomationFile) -> Option<String> {
+        self.project_missing.then(|| "project not found: /x".to_string()).or_else(|| {
+            file.cwds.iter().find(|cwd| !std::path::Path::new(cwd).is_dir())
+                .map(|cwd| format!("project not found: {cwd}"))
+        })
     }
     fn run_alive(&self, _record: &RunRecord) -> bool {
         self.alive
@@ -91,8 +103,13 @@ impl Machine for Fake {
     fn leave(&mut self, run_id: &str) {
         self.left.push(run_id.to_string());
     }
-    fn start(&mut self, _file: &AutomationFile, _sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
+    fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
+        self.start_project(file, sidecar, record, 0)
+    }
+    fn start_project(&mut self, file: &AutomationFile, _sidecar: &Sidecar, record: &RunRecord, project_index: usize) -> Result<(), String> {
+        self.started_projects.extend(file.cwds.get(project_index).cloned());
         self.started.push(record.run_id.clone());
+        self.started_automations.push(file.id.clone());
         self.running += 1;
         Ok(())
     }
@@ -474,6 +491,64 @@ fn run_now_goes_through_admission() {
     rig.control.request_run("watch", "run-manual-1");
     rig.tick(T0 + 10 * MIN);
     assert_eq!(rig.machine.started, vec!["run-manual-1".to_string()]);
+}
+
+#[test]
+fn standalone_run_now_waits_for_same_automation() {
+    let mut rig = rig(HOURLY);
+    create(&rig.store, "other", AutomationKind::Cron, HOURLY, T0, None);
+    rig.machine.pool = Some(4);
+
+    assert!(rig.control.request_run("watch", "first"));
+    rig.tick(T0 + MIN);
+    assert_eq!(rig.machine.started, ["first"]);
+    rig.machine.active_automation = Some("watch");
+
+    assert!(rig.control.request_run("watch", "second"));
+    assert!(rig.control.request_run("other", "different"));
+    rig.tick(T0 + 2 * MIN);
+    assert_eq!(rig.machine.started, ["first", "different"]);
+
+    rig.machine.active_automation = Some("other");
+    rig.machine.running = 1;
+    rig.tick(T0 + 3 * MIN);
+    assert_eq!(rig.machine.started, ["first", "different", "second"]);
+}
+
+#[test]
+fn multi_project_firing_runs_each_existing_project_in_order() {
+    for second_exists in [true, false] {
+        let mut rig = rig(HOURLY);
+        let first = rig._dir.path().join("first");
+        let second = rig._dir.path().join("second");
+        std::fs::create_dir(&first).unwrap();
+        if second_exists {
+            std::fs::create_dir(&second).unwrap();
+        }
+        let first = first.to_str().unwrap().to_owned();
+        let second = second.to_str().unwrap().to_owned();
+        rig.store.update("watch", &AutomationPatch { cwds: Some(vec![first.clone(), second.clone()]), ..Default::default() }, None, T0).unwrap();
+        rig.machine.pool = Some(4);
+        rig.tick(T0 + MIN);
+        rig.tick(T0 + HOUR + 1000);
+        assert_eq!(rig.machine.started_projects, [first.clone()], "only the first project may start initially");
+
+        rig.machine.active_automation = Some("watch");
+        rig.tick(T0 + HOUR + 2000);
+        assert_eq!(rig.machine.started_projects, [first.clone()], "the second waits for the first to finish");
+
+        rig.machine.running = 0;
+        rig.tick(T0 + HOUR + 10_000);
+        if second_exists {
+            assert_eq!(rig.machine.started_projects, [first, second]);
+            assert_eq!(rig.records().len(), 2);
+        } else {
+            assert_eq!(rig.machine.started_projects, [first]);
+            assert!(rig.records().iter().any(|record| {
+                record.skip_reason.as_deref() == Some(format!("project not found: {second}").as_str())
+            }));
+        }
+    }
 }
 
 #[test]
