@@ -75,6 +75,23 @@ describe("environments", () => {
 });
 
 describe("writeEnvironment", () => {
+  it.fails("bug #5941: saves edits to the displayed Ragon environment", async () => {
+    const root = project();
+    for (const file of [".ragon/environment.toml", ".ragon/environments/app.toml"]) {
+      put(root, file, '[[actions]]\nname = "Run"\nscript = "npm start"\n');
+      const initial = (await environments(root)).found[0];
+      expect(initial.file).toBe(file);
+      await writeEnvironment(root, {
+        ...initial,
+        actions: [{ ...initial.actions[0], script: "npm run dev" }],
+      });
+      const { found } = await environments(root);
+      expect(found[0].actions[0].script).toBe("npm run dev");
+      expect(found.map((environment) => environment.file)).toEqual([file]);
+      fs.unlinkSync(path.join(root, file));
+    }
+  });
+
   it("writes only under .ragon and round-trips through readEnvironment", async () => {
     const root = project();
     const file = await writeEnvironment(root, {
