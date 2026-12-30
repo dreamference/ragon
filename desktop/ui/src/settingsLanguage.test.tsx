@@ -292,7 +292,7 @@ describe("the pet's card (#2202)", () => {
 });
 
 
-it.fails("offers sleep prevention only where the app can keep the machine awake (#6460)", async () => {
+it("offers sleep prevention only where the app can keep the machine awake (#6460)", async () => {
   await show(null, dialog("general"));
   expect(host.textContent).toContain("Prevent sleep while running");
 

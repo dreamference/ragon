@@ -210,7 +210,7 @@ function General({ prefs, onChange }: SettingsProps) {
             <option value="queue">{t("queue")}</option>
           </select>
         </SettingRow>
-        <SwitchRow title={t("preventSleep")} note={t("preventSleepNote")} checked={prefs.preventSleep} onChange={(value) => onChange({ preventSleep: value })} />
+        {bridge.host() === "electron" ? <SwitchRow title={t("preventSleep")} note={t("preventSleepNote")} checked={prefs.preventSleep} onChange={(value) => onChange({ preventSleep: value })} /> : null}
         <SwitchRow title={t("openBeside")} note={t("openBesideNote")} checked={prefs.openArtifacts} onChange={(value) => onChange({ openArtifacts: value })} />
         <SwitchRow title={t("longPastes")} note={t("longPastesNote")} checked={prefs.pasteAsFile} onChange={(value) => onChange({ pasteAsFile: value })} />
         <SwitchRow title={t("offerDeny")} note={t("offerDenyNote")} checked={prefs.shellApprovalDeny} onChange={(value) => onChange({ shellApprovalDeny: value })} />
