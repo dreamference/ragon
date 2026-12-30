@@ -142,6 +142,7 @@ GateCloud = gate_cloud.CloudTasks
 if TYPE_CHECKING:  # the names annotations use; the module itself is imported above
     from dreamference.vllm_server.model_gate_door import Handler
     from dreamference.vllm_server.model_gate_placement import Config, Decision, Target
+    from dreamference.vllm_server.model_gate_relay import RelayAccount
 
 # Answered by the gate itself, never forwarded: what the gate is doing, as JSON.
 PROBE_PATH: Final[str] = "/ragon-gate"
@@ -2101,8 +2102,9 @@ class ModelGateService:
         admitted = await self.admit_session(writer, headers, context)
         if admitted is None:
             return
-        user, managed = admitted
-        if await self.attach_controller(reader, writer, headers, (config, context[0])):
+        user, managed, subject = admitted
+        account = gate_control.RelayAccount(subject, user) if subject else None
+        if await self.attach_controller(reader, writer, headers, (config, context[0], account)):
             return
         decision = await self.decide_placement(config, user, headers)
         if decision.kind == gate_placement.REFUSE:
@@ -2502,21 +2504,25 @@ class ModelGateService:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         headers: list[tuple[bytes, bytes]],
-        context: tuple["Config | None", str],
+        context: tuple["Config | None", str, "RelayAccount | None"],
     ) -> bool:
         """Drives a paired host, or uses the owner's drive, admin watch and device policy."""
-        config, peer_address = context
+        config, peer_address, admitted = context
         named = (gate_control.WATCH_HEADER, gate_control.PAIRED_CLIENT_HEADER)
         chosen = any(self.control.header(headers, name) is not None for name in named)
         if chosen or not self.relay_placement_enabled(config):
             return await self.control.attach(
-                reader, writer, headers, (self.auth.client_kind(headers), peer_address)
+                reader,
+                writer,
+                headers,
+                (self.auth.client_kind(headers), peer_address),
+                admitted=admitted,
             )
         maintenance = self.placement.check_maintenance()
         if maintenance is not None:
             await self.respond_placement_refusal(writer, maintenance)
             return True
-        account = await self.control.pairing_account(headers)
+        account = await self.control.pairing_account(headers, admitted)
         target = self.control.paired_target(account.sub) if account is not None else None
         if account is None or target is None:
             return False
@@ -3034,7 +3040,9 @@ class ModelGateService:
             # The receipt of a session that ran on the asking node: none is given any more.
             await self.respond(writer, FORBIDDEN, "Forbidden", {})
             return
-        decision = await self.place_relays(config, headers, caller)
+        subject = outcome.get("sub")
+        admitted = gate_control.RelayAccount(subject, user) if subject else None
+        decision = await self.place_relays(config, headers, caller, admitted)
         if decision is None:
             decision = self.placement.place(config, user, caller)
         if decision.kind == gate_placement.REFUSE:
@@ -3051,7 +3059,11 @@ class ModelGateService:
         )
 
     async def place_relays(
-        self, config: "Config", headers: list[tuple[bytes, bytes]], caller: str
+        self,
+        config: "Config",
+        headers: list[tuple[bytes, bytes]],
+        caller: str,
+        admitted: "RelayAccount | None",
     ) -> "Decision | None":
         """Places the caller's account on its paired host when the primary can offer one."""
         if (
@@ -3059,7 +3071,7 @@ class ModelGateService:
             or self.placement.check_maintenance() is not None
         ):
             return None
-        account = await self.control.pairing_account(headers)
+        account = await self.control.pairing_account(headers, admitted)
         if account is None:
             return None
         target = self.control.paired_target(account.sub)
@@ -3111,7 +3123,7 @@ class ModelGateService:
         writer: asyncio.StreamWriter,
         headers: list[tuple[bytes, bytes]],
         context: tuple[str, bytes],
-    ) -> tuple[str, dict[str, Any]] | None:
+    ) -> tuple[str, dict[str, Any], str | None] | None:
         """Applies Codex's upgrade checks and the gate's bearer check; None when refused here.
 
         An `Origin` header is 403 (Codex's listener refuses browsers). Across machines only TLS
@@ -3120,9 +3132,9 @@ class ModelGateService:
         credentials on its model routes: Codex refuses an upgrade without one.
 
         Returns:
-            tuple | None: The user's name and the account's managed settings, which count for this
-                connection (a change or the switch applies from the next one); None when the
-                request was answered here.
+            tuple | None: The user's name, the account's managed settings, which count for this
+                connection (a change or the switch applies from the next one), and the account's
+                id; None when the request was answered here.
         """
         peer_address, head = context
         if not await self.precheck_session(writer, headers, peer_address):
@@ -3152,7 +3164,7 @@ class ModelGateService:
             self.log(f"session refused (managed configuration) user={user}")
             await self.respond_managed_unreadable(writer, [])
             return None
-        return user, managed
+        return user, managed, outcome.get("sub")
 
     def managed_settings(self, account: str | None) -> dict[str, Any]:
         """What the operator set for an account's sessions, with `[features] remote_sessions` on."""

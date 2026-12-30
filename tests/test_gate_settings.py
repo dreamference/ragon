@@ -315,8 +315,8 @@ def test_a_group_reservation_admits_the_groups_members(
 
     async def attach() -> str:
         admitted = await service.admit_session(None, headers, ("127.0.0.1", b"GET / HTTP/1.1"))
-        assert admitted == ("alice", {})
-        user, _managed = admitted
+        assert admitted == ("alice", {}, "u1")
+        user, _managed, _subject = admitted
         decision = await service.decide_placement(service.placement.config(), user, headers)
         return decision.kind
 

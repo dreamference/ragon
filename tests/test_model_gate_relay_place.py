@@ -117,11 +117,6 @@ def accounts_lookup_fails(c, control, monkeypatch):
     monkeypatch.setattr(control.hosts, "identify", unanswered)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6053: a failed accounts lookup places a linked desktop's session on the primary",
-)
 @pytest.mark.parametrize(("origin", "switch"), [("P", "true"), ("S", "true"), ("P", "false")])
 def test_a_linked_host_stays_first_when_controller_identity_lookup_fails(
     tmp_path, monkeypatch, origin, switch
@@ -134,6 +129,45 @@ def test_a_linked_host_stays_first_when_controller_identity_lookup_fails(
             accounts_lookup_fails(c, control, monkeypatch)
             assert await answer_at(c.nodes[origin], CONTROLLER) == ANSWER
             assert host.seen == [REQUEST]
+
+    run(go())
+
+
+@pytest.mark.parametrize("header", ["Ragon-Watch", "Ragon-Paired-Client"])
+def test_a_watch_and_a_devices_grant_still_need_the_relays_own_lookup(
+    tmp_path, monkeypatch, header
+):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, host):
+            relay_switch(c.nodes["P"], "true")
+            code = control.hosts.pair(record, {})["pairing_code"]
+            device = control.hosts.claim(OWNER, {"pairing_code": code}).get("client_token", "none")
+            accounts_lookup_fails(c, control, monkeypatch)
+            value = record.server_id if header == "Ragon-Watch" else device
+            extra = f"{header}: {value}\r\n".encode()
+            assert status(await refused_at(c.nodes["P"], CONTROLLER, extra)) == 403
+            assert host.seen == []
+
+    run(go())
+
+
+@pytest.mark.parametrize("switch", ["true", "false"])
+def test_a_credential_that_the_relays_lookup_refuses_reaches_no_linked_host(
+    tmp_path, monkeypatch, switch
+):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, host):
+            relay_switch(c.nodes["P"], switch)
+            pair(control, record)
+            accounts_lookup_fails(c, control, monkeypatch)
+
+            async def refused(_bearer):
+                return None
+
+            monkeypatch.setattr(control, "identify", refused)
+            monkeypatch.setattr(control.hosts, "identify", refused)
+            assert await answer_at(c.nodes["P"], CONTROLLER) == REQUEST  # the node's own echo
+            assert host.seen == []
 
     run(go())
 

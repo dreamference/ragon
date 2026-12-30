@@ -440,14 +440,20 @@ class ModelGateControl:
         )
         return host, next(iter(clients))
 
-    async def pairing_account(self, headers: list[tuple[bytes, bytes]]) -> RelayAccount | None:
-        """Returns the stable account id for paired placement when a host may be available."""
+    async def pairing_account(
+        self, headers: list[tuple[bytes, bytes]], admitted: RelayAccount | None
+    ) -> RelayAccount | None:
+        """Returns the stable account id for paired placement when a host may be available.
+
+        `admitted`, the account the gate's bearer check found, counts while the lookup here gets
+        no answer; a credential the lookup refuses stays refused.
+        """
         if not self.hub.sockets:
             return None
         try:
             return await self.hosts.account(headers)
-        except relay.RelayError:
-            return None
+        except relay.RelayError as error:
+            return admitted if error.status == 503 else None
 
     # ---- front-door attaches ------------------------------------------------------------
 
@@ -457,6 +463,8 @@ class ModelGateControl:
         writer: asyncio.StreamWriter,
         headers: list[tuple[bytes, bytes]],
         context: tuple[str, str],
+        *,
+        admitted: RelayAccount | None = None,
     ) -> bool:
         """Carries an admitted attach to a relayed host when one applies; True when handled.
 
@@ -465,6 +473,8 @@ class ModelGateControl:
             writer: The client's writer.
             headers: The upgrade headers (already admitted by the gate's bearer check).
             context: The client kind and the client's address, for the audit and the log.
+            admitted: The account that check found. It places an ordinary attach while the lookup
+                here gets no answer, and never stands in for a watch or a device's grant.
 
         Returns:
             bool: False when no relayed host applies (the gate places the attach as before).
@@ -476,7 +486,9 @@ class ModelGateControl:
         bearer = self.bearer(headers)
         try:
             account = await self.identify(bearer) if bearer else None
-        except (OSError, ValueError):
+        except OSError:
+            account = admitted if target is None and paired_client is None else None
+        except ValueError:
             account = None
         if target is None or paired_client is not None:
             return await self.attach_controller(
