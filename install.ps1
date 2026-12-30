@@ -2534,20 +2534,42 @@ try {
     }
 
     # The NSIS installer, silent (/S): no administrator, no window, and the app is not started.
-    # It closes a running copy of the app before it replaces it.
     $AppResult = ""
     if ($AppSetup) {
-        Say "  installing the desktop app"
         try {
-            $Process = Start-Process -FilePath $AppSetup -ArgumentList "/S" -PassThru -Wait
-            $AppResult = if ($Process.ExitCode -eq 0) { "ok" } else { "the installer exited with $($Process.ExitCode)" }
-            if ($AppResult -eq "ok") {
-                # What `ragon update` reads to update the app too (update.rs, APP_RECORD).
-                $AppKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Ragon"
-                $AppDir = (Get-ItemProperty -Path $AppKey -ErrorAction SilentlyContinue).InstallLocation
-                if (-not $AppDir) { $AppDir = Join-Path $env:LOCALAPPDATA "Programs\Ragon\App" }
-                $Record = Join-Path (Split-Path -Parent $InstallDir) "desktop-app"
-                Set-Content -Path $Record -Encoding UTF8 -Value @("path=$AppDir", "version=$Tag")
+            $AppKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Ragon"
+            $Record = Join-Path (Split-Path -Parent $InstallDir) "desktop-app"
+            $AppDir = (Get-ItemProperty -Path $AppKey -ErrorAction SilentlyContinue).InstallLocation
+            if (-not $AppDir -and (Test-Path -LiteralPath $Record -PathType Leaf)) {
+                $PathLine = Get-Content -LiteralPath $Record | Where-Object { $_.StartsWith("path=") } | Select-Object -First 1
+                if ($PathLine -and [IO.Path]::IsPathRooted($PathLine.Substring(5))) {
+                    $RecordedDir = $PathLine.Substring(5)
+                    if (Test-Path -LiteralPath (Join-Path $RecordedDir "Ragon.exe") -PathType Leaf) {
+                        $AppDir = $RecordedDir
+                    }
+                }
+            }
+            if (-not $AppDir) { $AppDir = Join-Path $env:LOCALAPPDATA "Programs\Ragon\App" }
+            $AppDir = [IO.Path]::GetFullPath($AppDir).TrimEnd([char]92)
+            $AppRunning = (Test-Path -LiteralPath $AppDir -PathType Container) -and (
+                Get-CimInstance Win32_Process | Where-Object {
+                    $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$AppDir\", [StringComparison]::OrdinalIgnoreCase)
+                } | Select-Object -First 1
+            )
+            if ($AppRunning) {
+                $AppResult = "deferred"
+            } else {
+                Say "  installing the desktop app"
+                # NSIS requires /D to be last and unquoted, even for an app path with spaces.
+                $Process = Start-Process -FilePath $AppSetup -ArgumentList "/S /D=$AppDir" -PassThru -Wait
+                $AppResult = switch ($Process.ExitCode) {
+                    0 { "ok" }
+                    20 { "deferred" }
+                    default { "the installer exited with $($Process.ExitCode)" }
+                }
+                if ($AppResult -eq "ok") {
+                    Set-Content -LiteralPath $Record -Encoding UTF8 -Value @("path=$AppDir", "version=$Tag")
+                }
             }
         } catch {
             $AppResult = $_.Exception.Message
@@ -2932,6 +2954,8 @@ Say ""
 Say "Done. Ragon $Tag is in $InstallDir."
 if ($AppResult -eq "ok") {
     Say "The desktop app is installed: open Ragon from the Start menu."
+} elseif ($AppResult -eq "deferred") {
+    Say "Desktop app update deferred. Close Ragon and rerun the installer."
 } elseif ($AppResult) {
     Say "The desktop app was NOT installed ($AppResult). If Windows blocked it, Smart App Control is on."
 }

@@ -9,6 +9,7 @@
 ; defaults to VERSION with a fourth number 0.
 
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 
 !ifndef VERSION
   !error "VERSION is required"
@@ -62,7 +63,7 @@ VIAddVersionKey "LegalCopyright" "Copyright (C) 2026 Dreamference contributors. 
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-; A running app holds its files (Ragon.exe and its helpers, the bundled ragon.exe serving it), and
+; The uninstaller closes the running app. A running app holds its files (Ragon.exe and its helpers, the bundled ragon.exe serving it), and
 ; Windows refuses to delete a file in use: RMDir /r then leaves part of the old app behind, without an
 ; error. So the folder is moved aside whole first, which succeeds only once nothing in it is in use, and
 ; then deleted. The app is asked to close (taskkill without /F closes its windows; it quits when the
@@ -109,19 +110,42 @@ Function ${UN}FreeAppFolder
   free_done:
 FunctionEnd
 !macroend
-!insertmacro FREE_APP_FOLDER ""
 !insertmacro FREE_APP_FOLDER "un."
 
 Section "Install"
   SetShellVarContext current
-  ; An earlier install is replaced whole (FreeAppFolder above).
-  Call FreeAppFolder
-  StrCmp $0 "moved" 0 install_files
-    RMDir /r "$INSTDIR.old"
+  ; Check the executable path again in setup, including when setup is invoked directly.
+  System::Call 'kernel32::SetEnvironmentVariable(t "RAGON_APP_FOLDER", t "$INSTDIR") i .r1'
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$ErrorActionPreference = $\'Stop$\'; $$prefix = [IO.Path]::GetFullPath($$env:RAGON_APP_FOLDER).TrimEnd([char]92) + [char]92; if (Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$prefix, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1) { exit 20 }"'
+  Pop $0
+  StrCmp $0 "20" install_deferred
+  StrCmp $0 "0" 0 install_probe_failed
+  StrCpy $3 ""
+  IfFileExists "$INSTDIR\${EXE}" 0 install_files
+  SetOutPath "$TEMP"
+  ${GetParent} "$INSTDIR" $2
+  ClearErrors
+  GetTempFileName $3 "$2"
+  IfErrors install_probe_failed
+  Delete "$3"
+  IfErrors install_probe_failed
+  Rename "$INSTDIR" "$3"
+  IfErrors install_deferred
+  Goto install_files
+  install_probe_failed:
+    SetErrorLevel 1
+    Abort "Desktop app process check failed."
+  install_deferred:
+    SetErrorLevel 20
+    MessageBox MB_OK|MB_ICONINFORMATION "Close Ragon and rerun the installer." /SD IDOK
+    Quit
   install_files:
   SetOutPath "$INSTDIR"
   File /r "${SOURCE}\*.*"
   WriteUninstaller "$INSTDIR\Uninstall Ragon.exe"
+  StrCmp $3 "" +3
+    RMDir /r "$3"
+    RMDir /r "$INSTDIR.old"
   CreateShortCut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\${EXE}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"

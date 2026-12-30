@@ -1282,16 +1282,7 @@ def linux_release(target=TARGET, deb="ragon_9.9.9_arm64.deb", listed=None):
 @pytest.mark.parametrize("mac", [False, True], ids=["linux", "macos"])
 @pytest.mark.parametrize(
     "running",
-    [
-        pytest.param(
-            "target",
-            marks=pytest.mark.xfail(
-                strict=True, reason="bug #5744: the installer replaces the active Desktop app"
-            ),
-        ),
-        "unrelated",
-        "closed",
-    ],
+    ["target", "unrelated", "closed"],
 )
 def test_desktop_install_defers_while_app_is_running(tmp_path, release_server, mac, running):
     install = tmp_path / ".local/share/dreamference/ragon"
@@ -1314,14 +1305,14 @@ def test_desktop_install_defers_while_app_is_running(tmp_path, release_server, m
         active.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(shutil.which("sleep"), active)
         child = subprocess.Popen([str(active), "90"])
-    if mac:
-        # Stand in for the macOS process listing when running the Darwin install fixture on Linux.
+    if mac and sys.platform != "darwin":
+        # Stand in for proc_pidpath when running the Darwin install fixture on Linux.
         fake_bin = tmp_path / "fakebin"
         fake_bin.mkdir()
-        ps = fake_bin / "ps"
-        line = f"{os.getuid()} {active}\n" if child else ""
-        ps.write_text(f"#!/bin/bash\nprintf '%s' {shlex.quote(line)}\n", encoding="utf-8")
-        ps.chmod(0o755)
+        probe = fake_bin / "osascript"
+        paths = f"{active}\n" if child else ""
+        probe.write_text(f"#!/bin/bash\nprintf '%s' {shlex.quote(paths)}\n", encoding="utf-8")
+        probe.chmod(0o755)
     try:
         assets = mac_release() if mac else linux_release()
         result = run_install(

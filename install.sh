@@ -166,7 +166,7 @@ usage() {
     fi
 }
 
-# What the summary lists: `step done|failed|off|available|todo <text>`. A step is done or failed; `off`
+# What the summary lists: `step done|failed|off|available|todo|deferred <text>`. A step is done or failed; `off`
 # is only ever an opt-out given on the command line, `available` only the system updates, `todo` a
 # setting the user makes by hand: the install itself is complete, so the exit status stays 0.
 STEPS=()
@@ -2136,6 +2136,52 @@ if [ "$os" = "unknown-linux-gnu" ] && [ -x "$INSTALL_DIR/bin/ragon" ]; then
     fi
 fi
 
+# Detect this user's running processes by their executable's location.
+desktop_app_running() {
+    local target executable entry plist paths
+    local pids=()
+    target="$(cd -P -- "$1" 2>/dev/null && pwd -P)" || return 1
+    if [ "$os" = "apple-darwin" ]; then
+        plist="$(ps -x -o pid=)" || return 0
+        while read -r entry; do
+            [ -z "$entry" ] || pids+=("$entry")
+        done <<< "$plist"
+        # proc_pidpath gives the executable path even when the process changed argv[0].
+        paths="$(osascript -l JavaScript - "${pids[@]}" <<'JS'
+ObjC.import('Foundation')
+ObjC.bindFunction('proc_pidpath', ['int', ['int', 'void *', 'unsigned int']])
+function run(pids) {
+    var paths = []
+    for (var i = 0; i < pids.length; i++) {
+        var buffer = $.NSMutableData.dataWithLength(4096)
+        var length = $.proc_pidpath(Number(pids[i]), buffer.mutableBytes, 4096)
+        if (length <= 0) continue
+        buffer.setLength(length)
+        var path = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(buffer, $.NSUTF8StringEncoding))
+        if (path) paths.push(path)
+    }
+    return paths.join('\n')
+}
+JS
+        )" || return 0
+        while IFS= read -r executable; do
+            case "$executable" in "$target/"*) return 0 ;; esac
+        done <<< "$paths"
+    else
+        for entry in /proc/[0-9]*; do
+            [ -O "$entry" ] || continue
+            executable="$(readlink "$entry/exe" 2>/dev/null)" || continue
+            case "$executable" in "$target/"*) return 0 ;; esac
+        done
+    fi
+    return 1
+}
+
+defer_desktop_app() {
+    local message="Desktop app update deferred. Close Ragon and rerun the installer."
+    if [ "$ROLE" = "node" ]; then step deferred "$message"; else say "$message"; fi
+}
+
 # The app goes where a copy already is, else into /Applications when this user may write there
 # (an administrator of the Mac may), else ~/Applications, which needs no one's permission. It is
 # copied out of the mounted dmg under a hidden name and renamed over the old one, so a failure
@@ -2150,6 +2196,10 @@ if [ -n "$APP_DMG" ]; then
         if [ -d /Applications ] && [ -w /Applications ]; then APP_DIR="/Applications"; else APP_DIR="$HOME/Applications"; fi
     fi
     APP_PATH="$APP_DIR/Ragon.app"
+fi
+if [ -n "$APP_DMG" ] && desktop_app_running "$APP_PATH/Contents"; then
+    defer_desktop_app
+elif [ -n "$APP_DMG" ]; then
     # A dmg that somehow carries the mark would pass it on to everything mounted from it.
     xattr -d com.apple.quarantine "$WORK/$APP_DMG" 2>/dev/null || true
     mkdir -p "$WORK/dmg" "$APP_DIR"
@@ -2195,7 +2245,9 @@ if [ "$os" = "unknown-linux-gnu" ]; then
     if [ "$APP" = 0 ]; then
         step off "desktop app: --no-app"
     else
-        if [ -n "$APP_DEB" ]; then
+        if [ -n "$APP_DEB" ] && desktop_app_running "$INSTALL_DIR/app"; then
+            defer_desktop_app
+        elif [ -n "$APP_DEB" ]; then
             APP_PATH="$INSTALL_DIR/app"
             rm -rf "$WORK/deb" "$INSTALL_DIR/.app.new" "$INSTALL_DIR/.app.old"
             mkdir -p "$WORK/deb"
@@ -2937,6 +2989,7 @@ if [ "$ROLE" = "node" ]; then
             off)       say "  ⚪ $text" ;;
             available) say "  📦 $text" ;;
             todo)      say "  👉 $text" ;;
+            deferred)  say "  ⏸  $text" ;;
         esac
     done
     if [ "${REBOOT:-0}" = 1 ]; then

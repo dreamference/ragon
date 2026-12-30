@@ -102,9 +102,9 @@ def test_the_apps_programs_get_rules_when_the_app_is_installed():
     assert '$Programs += Join-Path $AppDir "Ragon.exe"' in text
     assert '$Programs += Join-Path $AppDir "resources\\ragon.exe"' in text
     # In the same run as the app's install: this script installs it before the elevated step.
-    assert text.index('Start-Process -FilePath $AppSetup -ArgumentList "/S"') < text.index(
-        "$Programs = @($Ragon)"
-    )
+    assert text.index(
+        'Start-Process -FilePath $AppSetup -ArgumentList "/S /D=$AppDir"'
+    ) < text.index("$Programs = @($Ragon)")
     # The app's installer runs without administrator rights, so it adds no rule itself.
     assert "RequestExecutionLevel user" in INSTALLER_NSI.read_text(encoding="utf-8")
     assert "firewall" not in INSTALLER_NSI.read_text(encoding="utf-8").lower()

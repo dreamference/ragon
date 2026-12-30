@@ -1541,11 +1541,7 @@ jobs:
           if (Test-Path $app) { throw "the uninstaller left Ragon.exe" }
           if (Test-Path $shortcut) { throw "the uninstaller left the Start menu entry" }
           if (Test-Path $key) { throw "the uninstaller left its Apps entry" }
-      # The installer and the uninstaller while the app runs, as a user's update or removal meets it:
-      # the app and the ragon.exe serving it hold their files, and the installer must close them and
-      # replace the folder whole, or stop with exit code 2; never mix two versions (installer.nsi,
-      # FreeAppFolder). The app runs normally here (no audit), so it waits until it is closed.
-      - name: Install over the running app, uninstall it running
+      - name: Defer setup while the app runs, then replace it after closing
         shell: pwsh
         run: |
           $setup = (Get-ChildItem dist-desktop\Ragon-Setup-*.exe | Select-Object -First 1).FullName
@@ -1555,13 +1551,14 @@ jobs:
           New-Item -ItemType Directory -Force -Path $scratch | Out-Null
           $env:CODEX_HOME = Join-Path $scratch ".ragon"
           $env:DREAMFERENCE_VLLM_HOST = "http://127.0.0.1:9"
-          function Start-App {
-            $started = Start-Process -FilePath $app -PassThru
+          function Start-App([string]$Path) {
+            $folder = Split-Path -Parent $Path
+            $started = Start-Process -FilePath $Path -PassThru
             $null = $started.Handle
             $deadline = (Get-Date).AddSeconds(60)
             do {
               Start-Sleep -Seconds 2
-              $running = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$installed\", [StringComparison]::OrdinalIgnoreCase) })
+              $running = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$folder\", [StringComparison]::OrdinalIgnoreCase) })
             } while (-not ($running | Where-Object { $_.Name -eq "ragon.exe" }) -and (Get-Date) -lt $deadline)
             Write-Host "running from the app's folder: $(($running | ForEach-Object { $_.Name }) -join ', ')"
             if ($started.HasExited) { throw "the app exited at once ($($started.ExitCode))" }
@@ -1569,15 +1566,41 @@ jobs:
           }
           $process = Start-Process -FilePath $setup -ArgumentList "/S" -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw "the installer exited with $($process.ExitCode)" }
-          $started = Start-App
-          $clock = [Diagnostics.Stopwatch]::StartNew()
-          $process = Start-Process -FilePath $setup -ArgumentList "/S" -PassThru -Wait
-          Write-Host "installed over the running app in $([int]$clock.Elapsed.TotalSeconds) s (over 10 s: it was ended, not closed)"
-          if ($process.ExitCode -ne 0) { throw "the installer over the running app exited with $($process.ExitCode)" }
-          if (-not $started.HasExited) { throw "the installer left the old app running" }
-          if (-not (Test-Path (Join-Path $installed "resources\ragon.exe"))) { throw "the new app has no ragon.exe" }
-          if (Test-Path "$installed.old") { throw "the old app's folder was left beside the new one" }
-          $started = Start-App
+          $installedMarker = Join-Path $installed "old-copy.txt"
+          $rollbackMarker = Join-Path "$installed.old" "recovery-copy.txt"
+          Set-Content -LiteralPath $installedMarker -Value "old copy"
+          New-Item -ItemType Directory -Force -Path "$installed.old" | Out-Null
+          Set-Content -LiteralPath $rollbackMarker -Value "recovery copy"
+          $started = Start-App $app
+          try {
+            $process = Start-Process -FilePath $setup -ArgumentList "/S" -PassThru -Wait
+            if ($process.ExitCode -ne 20) { throw "active setup returned $($process.ExitCode), expected 20" }
+            if ($started.HasExited) { throw "setup closed the running app" }
+            if ((Get-Content -LiteralPath $installedMarker) -ne "old copy") { throw "setup replaced the running app" }
+            if ((Get-Content -LiteralPath $rollbackMarker) -ne "recovery copy") { throw "setup removed the recovery copy" }
+          } finally {
+            if (-not $started.HasExited) {
+              $null = $started.CloseMainWindow()
+              if (-not $started.WaitForExit(15000)) { $started.Kill(); $started.WaitForExit() }
+            }
+          }
+          $unrelated = Join-Path $scratch "Other App"
+          Copy-Item -LiteralPath $installed -Destination $unrelated -Recurse
+          $started = Start-App (Join-Path $unrelated "Ragon.exe")
+          try {
+            $process = Start-Process -FilePath $setup -ArgumentList "/S" -PassThru -Wait
+            if ($process.ExitCode -ne 0) { throw "setup with an unrelated app returned $($process.ExitCode)" }
+            if ($started.HasExited) { throw "setup closed the unrelated app" }
+            if (Test-Path $installedMarker) { throw "setup kept the closed old app" }
+            if (Test-Path "$installed.old") { throw "setup left the recovery folder after replacement" }
+            if (-not (Test-Path (Join-Path $installed "resources\ragon.exe"))) { throw "the new app has no ragon.exe" }
+          } finally {
+            if (-not $started.HasExited) {
+              $null = $started.CloseMainWindow()
+              if (-not $started.WaitForExit(15000)) { $started.Kill(); $started.WaitForExit() }
+            }
+          }
+          $started = Start-App $app
           Start-Process -FilePath (Join-Path $installed "Uninstall Ragon.exe") -ArgumentList "/S" -Wait
           $deadline = (Get-Date).AddSeconds(120)
           while (((Test-Path $installed) -or (Test-Path "$installed.old")) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }

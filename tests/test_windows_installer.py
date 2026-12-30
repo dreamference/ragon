@@ -142,7 +142,9 @@ def test_install_ps1_checks_the_installer_then_runs_it_silently_with_no_mark_of_
     text = INSTALL_PS1.read_text(encoding="utf-8")
     check = text.index("if ($Actual -ne $AllSums[$SetupName])")
     unblock = text.index("Unblock-File -Path $AppSetup")
-    run = text.index('Start-Process -FilePath $AppSetup -ArgumentList "/S" -PassThru -Wait')
+    run = text.index(
+        'Start-Process -FilePath $AppSetup -ArgumentList "/S /D=$AppDir" -PassThru -Wait'
+    )
     assert check < unblock < run
     # The installer runs after the client's files are in place and before the download folder goes.
     placed = text.index('Replace-ClientBinary (Join-Path $Work "$Name.exe")')
@@ -183,13 +185,14 @@ def section(nsi: str, name: str) -> str:
     return nsi[start.end() : end.start()]
 
 
-def test_a_running_app_is_closed_and_its_folder_replaced_whole_or_not_at_all():
+def test_install_defers_by_path_and_uninstall_can_close_the_app():
     nsi = INSTALLER_NSI.read_text(encoding="utf-8")
     free = section(nsi, "FreeAppFolder")
-    # Both the installer and the uninstaller free the folder first, and delete only what moved aside.
-    assert '!insertmacro FREE_APP_FOLDER ""' in nsi and '!insertmacro FREE_APP_FOLDER "un."' in nsi
     install, uninstall = section(nsi, "Install"), section(nsi, "Uninstall")
-    assert install.index("Call FreeAppFolder") < install.index('SetOutPath "$INSTDIR"')
+    assert install.index("Get-CimInstance Win32_Process") < install.index('Rename "$INSTDIR"')
+    assert "ExecutablePath.StartsWith($$prefix" in install
+    assert "SetErrorLevel 20" in install
+    assert "taskkill" not in install
     assert "Call un.FreeAppFolder" in uninstall
     # No fixed wait and no delete over files in use: the folder is moved aside (which fails while
     # anything in it is open) and retried; a folder without the app in it is never touched.
@@ -211,7 +214,7 @@ def test_a_running_app_is_closed_and_its_folder_replaced_whole_or_not_at_all():
     assert 't "RAGON_APP_FOLDER", t "$INSTDIR"' in free
     assert 'Abort "' in free.split("free_failed:")[1].split("free_moved:")[0]
     # CI runs both against a running app.
-    assert "Install over the running app, uninstall it running" in WINDOWS_YML.read_text(
+    assert "Defer setup while the app runs, then replace it after closing" in WINDOWS_YML.read_text(
         encoding="utf-8"
     )
 
