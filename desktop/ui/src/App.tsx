@@ -121,7 +121,7 @@ import { deskFeatures, fileChangePaths, plainApproval } from "./desk-approvals";
 import { commandChoices, FILE_CHOICES, phoneChoices } from "./approvals";
 import { OutputView } from "./OutputView";
 import { attachVisibilityResume } from "./resume";
-import { busyHere } from "./checkouts";
+import { busyHere, busyInCheckouts, workingChats } from "./checkouts";
 import { drawDiagrams } from "./diagrams";
 import { AgentMark } from "./agentmarks";
 import { ExportDialog } from "./ExportDialog";
@@ -198,6 +198,7 @@ const ASKED = new Set<ServerRequest["method"]>([
 type View = "ask" | "work";
 
 const HOST = bridge.host();
+const enclosingRoot = async (folder: string) => (await bridge.git.enclosing(folder))?.root ?? null;
 /** The editor's panel shows Work alone (IDE_EXTENSION §3.3): no rail, no Ask, no Settings, Scheduled or Customize. */
 const IN_EDITOR = HOST === "ide";
 /** Whether `[features] desktop_review_settings` is on: Command review is the desktop app's alone. */
@@ -2900,22 +2901,47 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const handOffBusy = "Stop the other chat in this checkout before handing off.";
+  const [checkoutClash, setCheckoutClash] = useState<{ thread: string; folder: string; others: string[] } | null>(null);
+  const selectedId = selected?.thread.id;
+  // Streaming items do not change which chats need their checkout looked up.
+  const workingFolders = JSON.stringify(workingChats(state, selectedId ?? null).map(({ thread }) => [thread.id, thread.cwd]));
+  useEffect(() => {
+    if (view !== "work" || HOST !== "electron" || !selectedId || !workFolder || selectedLink?.location === "worktree") return;
+    if (workingFolders === "[]") {
+      setCheckoutClash(null);
+      return;
+    }
+    let current = true;
+    const root = selectedLink?.source ? Promise.resolve(selectedLink.source) : enclosingRoot(workFolder);
+    const read = () => ({ state: stateRef.current, links });
+    root.then((source) => source ? busyInCheckouts(read, [source], selectedId, enclosingRoot) : [])
+      .then((others) => { if (current) setCheckoutClash({ thread: selectedId, folder: workFolder, others }); })
+      .catch(() => { if (current) setCheckoutClash(null); });
+    return () => { current = false; };
+  }, [view, selectedId, workFolder, selectedLink, workingFolders, links]);
 
   /** Hand-off (§2.6): the thread and its work move between its worktree and the local checkout. */
   const handOff = async (direction: "toLocal" | "toWorktree") => {
     if (!selected) return;
     if (selected.activeTurnId) return notice("Stop the turn before handing the chat off.");
     const threadId = selected.thread.id;
-    const checkoutBusy = () => busyHere(stateRef.current, prefsRef.current.worktreeThreads, workFolder, threadId).length > 0;
-    if (checkoutBusy()) return notice(handOffBusy);
+    const read = () => ({ state: stateRef.current, links: prefsRef.current.worktreeThreads });
+    const checkoutBusy = async (link?: WorktreeLink) => {
+      const source = link?.source ?? await enclosingRoot(selected.thread.cwd);
+      const checkout = link ? await enclosingRoot(link.checkout) ?? link.checkout : null;
+      const roots = [source, checkout].filter((root): root is string => root !== null);
+      return (await busyInCheckouts(read, roots, threadId, enclosingRoot)).length > 0;
+    };
     try {
       let link = links[threadId];
+      if (!link && direction === "toLocal") return;
+      if (await checkoutBusy(link)) return notice(handOffBusy);
       if (!link) {
-        if (direction === "toLocal") return;
         const created = await bridge.worktrees.create(selected.thread.cwd, null, false, wtSettings.root);
-        await bridge.worktrees.bind(created.root, threadId).catch(() => {});
         link = { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: selected.thread.cwd, location: "local", snapshot: null };
-        if (checkoutBusy()) return notice(handOffBusy);
+        if (await checkoutBusy(link)) return notice(handOffBusy);
+        await bridge.worktrees.bind(created.root, threadId).catch(() => {});
+        if (await checkoutBusy(link)) return notice(handOffBusy);
       }
       await bridge.worktrees.handOff(direction, link.checkout, link.source, wtSettings.root, threadId);
       setLink(threadId, { ...link, location: direction === "toLocal" ? "local" : "worktree" });
@@ -4473,7 +4499,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {(() => {
           // Name the other thread working in this checkout and let the user open it.
           if (view !== "work" || HOST !== "electron" || !bridge.git.available()) return null;
-          const others = busyHere(state, links, workFolder, selected?.thread.id ?? null);
+          const others = selected
+            ? (checkoutClash?.thread === selected.thread.id && checkoutClash.folder === workFolder ? checkoutClash.others : [])
+              .filter((id) => state.threads[id] && isWorking(state, id))
+            : busyHere(state, links, workFolder, null);
           if (!others.length) return null;
           const inWorktree = selected ? selectedLink?.location === "worktree" : newChoice.mode === "worktree" || newChoice.mode === "cloud";
           if (inWorktree) return null;
