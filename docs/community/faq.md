@@ -46,9 +46,9 @@ Only what you or the agent asks for, such as a web search. [Privacy & security](
 
 It is off unless switched on. If it is on, anyone with the address and a password reaches the sign-in page, the node's chat and work threads, the admin pages and Full Access. Read [The page on the internet](../nodes/public-page.md) first.
 
-### How do I turn on the air gap on a Mac? {#does-airgapped-on-work-on-a-mac}
+### Can the air gap be used on a Mac? {#does-airgapped-on-work-on-a-mac}
 
-Run `ragon airgapped default on` in your shell and restart Ragon. The macOS sandbox sets network access at launch. Enter `/airgapped` in the session to check the level.
+Yes. Run `ragon airgapped default on` in your shell and restart Ragon. The macOS sandbox sets network access at launch. Enter `/airgapped` in the session to check the level.
 
 ## Night Shift and messengers
 
