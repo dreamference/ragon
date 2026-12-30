@@ -3143,7 +3143,7 @@
 /desktop/electron/src/ssh-project-proof.test.ts  @dreamference/desktop
 /runs/5165.sh                                    @dreamference/desktop
 /runs/6396.sh                                    @dreamference/desktop
-/runs/6224.sh                                      @dreamference/agent
 /runs/6394.sh                                      @dreamference/agent
-/runs/6244.sh                                      @dreamference/agent
+/runs/6394.ps1                                     @dreamference/agent
+/runs/6244.ps1                                     @dreamference/agent
 /runs/6270.sh                                      @dreamference/agent

@@ -1,5 +1,5 @@
 #!/bin/bash
-# est_minutes=6 needs=none scope=shared kit=none tools=cargo
+# est_minutes=6 needs=none platform=linux,mac,spark scope=shared kit=none tools=cargo
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 6394 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
