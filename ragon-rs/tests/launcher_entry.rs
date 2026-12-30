@@ -303,7 +303,7 @@ fn prompt_use_writes_the_users_file_and_the_next_list_marks_it() {
 #[test]
 fn airgapped_with_a_thread_reports_that_sessions_level() {
     let project = machine();
-    ragon_launcher::airgapped::command(Some("thread-a"), "on");
+    let answer = ragon_launcher::airgapped::command(Some("thread-a"), "on").join("\n");
 
     let first = |thread: &str| {
         let run = ragon(&project, &["airgapped", "--thread", thread]);
@@ -311,7 +311,13 @@ fn airgapped_with_a_thread_reports_that_sessions_level() {
         run.out.lines().next().unwrap_or_default().to_string()
     };
     let (a, b) = (first("thread-a"), first("thread-b"));
-    assert!(a.starts_with("Airgapped: on ("), "{a}");
+    if cfg!(target_os = "macos") {
+        // The sandbox's network is set once, when ragon starts: the change is refused, not lost.
+        assert!(answer.starts_with("Airgapped not changed: this session stays off."), "{answer}");
+        assert!(a.starts_with("Airgapped: off ("), "a refused level must not be reported: {a}");
+    } else {
+        assert!(a.starts_with("Airgapped: on ("), "{answer}\n{a}");
+    }
     assert!(b.starts_with("Airgapped: off ("), "another session keeps the configured level: {b}");
 }
 
