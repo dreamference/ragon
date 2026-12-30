@@ -614,6 +614,8 @@ def run_install(
         ),
         *FAKE_TOOLS.items(),
     ]
+    if sys.platform != "darwin" and uname_s == "Darwin":
+        tools.append(("osascript", 'printf "%s\n" "$FAKE_DESKTOP_EXECUTABLE"'))
     for name, script in tools:
         (fake_bin / name).write_text(f"#!/bin/sh\n{script.strip()}\n", encoding="utf-8")
         (fake_bin / name).chmod(0o755)
@@ -1306,14 +1308,6 @@ def test_desktop_install_defers_while_app_is_running(tmp_path, release_server, m
         shutil.copyfile(shutil.which("sleep") or "/bin/sleep", active)
         active.chmod(0o755)
         child = subprocess.Popen([str(active), "90"])
-    if mac and sys.platform != "darwin":
-        # Stand in for proc_pidpath when running the Darwin install fixture on Linux.
-        fake_bin = tmp_path / "fakebin"
-        fake_bin.mkdir()
-        probe = fake_bin / "osascript"
-        paths = f"{active}\n" if child else ""
-        probe.write_text(f"#!/bin/bash\nprintf '%s' {shlex.quote(paths)}\n", encoding="utf-8")
-        probe.chmod(0o755)
     try:
         assets = mac_release() if mac else linux_release()
         result = run_install(
@@ -1322,6 +1316,7 @@ def test_desktop_install_defers_while_app_is_running(tmp_path, release_server, m
             "--role",
             "client",
             uname_s="Darwin" if mac else "Linux",
+            env_extra={"FAKE_DESKTOP_EXECUTABLE": str(active)} if mac and child else None,
         )
         assert result.returncode == 0, result.stdout + result.stderr
         assert (tmp_path / ".local/bin/ragon").is_symlink()
