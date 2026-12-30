@@ -110,6 +110,15 @@ impl Folder {
         Ok(data.is_file().then(|| (file, data.uid())))
     }
 
+    pub(crate) fn open_lock(&self, name: &str, write: bool, create: bool) -> io::Result<File> {
+        let flags = O_NONBLOCK | if write { O_RDWR } else { 0 } | if create { O_CREAT } else { 0 };
+        let file = self.at(&c_name(name.as_bytes())?, flags, 0o644)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "lock is not a regular file"));
+        }
+        Ok(file)
+    }
+
     /// The text of the file `name` and who owns it; `None` as [`Folder::file_at`] has it.
     ///
     /// # Errors
@@ -207,6 +216,7 @@ unsafe extern "C" {
 
 // This crate has no libc; the numbers are the systems' own.
 const O_WRONLY: i32 = 1;
+const O_RDWR: i32 = 2;
 #[cfg(target_os = "macos")]
 mod numbers {
     pub const O_NONBLOCK: i32 = 0x4;

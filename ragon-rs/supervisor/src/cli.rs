@@ -45,6 +45,8 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 8000;
 pub const STATUS_FILE: &str = "status.txt";
 pub const STOP_FILE: &str = "stop";
+const SUPERVISOR_LOCK: &str = "supervisor.lock";
+const STOP_LOCK: &str = "supervisor-stop.lock";
 /// The service's exit after a panic in its loop (the service manager restarts it).
 pub const EXIT_PANICKED: i32 = 70;
 pub const ENGINE_LOG: &str = "engine.log";
@@ -479,6 +481,17 @@ pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHoo
     if advisor_refuses_start() {
         return 1;
     }
+    let _owner = match claim_state_dir(&opts.state_dir) {
+        Ok(owner) => owner,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            eprintln!("server run: a supervisor is already running or starting");
+            return 1;
+        }
+        Err(e) => {
+            eprintln!("server run: cannot claim {}: {e}", opts.state_dir.display());
+            return 1;
+        }
+    };
     let _panic_log = log_panics_to(opts.state_dir.join(SUPERVISOR_LOG));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     append_log(&opts.state_dir.join(SUPERVISOR_LOG), &start_line(std::process::id(), now, host_boot_unix(now)));
@@ -693,12 +706,7 @@ fn supervise_engine(
     hooks: &mut dyn NodeHooks,
     swaps: Option<&std::sync::mpsc::Receiver<crate::model_inbox::SwapRequest>>,
 ) -> i32 {
-    if let Err(e) = std::fs::create_dir_all(&opts.state_dir) {
-        eprintln!("server run: cannot create {}: {e}", opts.state_dir.display());
-        return 1;
-    }
     let stop_file = opts.state_dir.join(STOP_FILE);
-    let _ = std::fs::remove_file(&stop_file);
     let program = PathBuf::from(&opts.engine[0]);
     let own_args = engine_launch_args(opts, cfg!(windows));
     let args_at = |port: Option<u16>| port.map_or_else(|| own_args.clone(), |port| loopback_args(own_args.clone(), port));
@@ -788,7 +796,7 @@ fn supervise_engine(
         .ok();
     let mut engine_was_healthy = false;
     let mut canary: Option<std::sync::mpsc::Receiver<Result<Duration, String>>> = None;
-    loop {
+    'supervision: loop {
         if stop.load(Ordering::SeqCst) || stop_file.exists() {
             fleet.stop_all();
             crate::sidecar_run::write_status(&opts.state_dir, &fleet, Instant::now(), &mut fleet_lines);
@@ -807,8 +815,11 @@ fn supervise_engine(
             sup.stop();
             write_status(opts, &url, &sup.snapshot(Instant::now()), Some(me), None);
             let swapped = crate::model_inbox::swap(&req.prepared, &req.tag, Duration::from_secs(60));
-            sup.resume();
             let _ = req.done.send(swapped);
+            if stop.load(Ordering::SeqCst) || stop_file.exists() {
+                continue 'supervision;
+            }
+            sup.resume();
         }
         if telemetry.take_if(|worker| worker.has_ended()).is_some() {
             say("telemetry: its thread ended by a panic: off until this server starts again");
@@ -1213,9 +1224,77 @@ fn service_installed(opts: &Options) -> bool {
     }
 }
 
-fn supervisor_running(opts: &Options) -> bool {
+struct StateLock(std::fs::File);
+
+impl Drop for StateLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock_state(dir: &Path, name: &str, write: bool, create: bool) -> std::io::Result<StateLock> {
+    #[cfg(unix)]
+    let file = {
+        let folder = if am_root() {
+            crate::held_folder::Folder::open(dir)?
+        } else {
+            crate::held_folder::Folder::of_root(dir)?
+        };
+        folder.open_lock(name, write, create)?
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let mut options = std::fs::File::options();
+        options.read(true).write(write).create(create);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        let file = options.open(dir.join(name))?;
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "lock is not a regular file"));
+        }
+        file
+    };
+    if write {
+        file.try_lock()?;
+    } else {
+        file.try_lock_shared()?;
+    }
+    Ok(StateLock(file))
+}
+
+fn claim_state_dir(dir: &Path) -> std::io::Result<StateLock> {
+    std::fs::create_dir_all(dir)?;
+    // Serialize the initial removal of an old stop file with new stop requests.
+    let _stop_request = lock_state(dir, STOP_LOCK, true, true)?;
+    let owner = lock_state(dir, SUPERVISOR_LOCK, true, true)?;
+    match std::fs::remove_file(dir.join(STOP_FILE)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    Ok(owner)
+}
+
+fn supervisor_active(opts: &Options) -> std::io::Result<bool> {
+    match lock_state(&opts.state_dir, SUPERVISOR_LOCK, false, false) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(supervisor_heartbeat(opts)),
+        Err(e) => Err(e),
+    }
+}
+
+fn supervisor_heartbeat(opts: &Options) -> bool {
     let (text, _) = status_report(&opts.name, "", read_status_file(opts).as_deref(), unix_now(), None, "");
     text.contains("\nsupervisor: running\n")
+}
+
+fn supervisor_running(opts: &Options) -> bool {
+    supervisor_active(opts).unwrap_or_else(|_| supervisor_heartbeat(opts))
 }
 
 /// Waits up to `secs` for `done`, checking every 200 ms.
@@ -1409,16 +1488,35 @@ fn stop(opts: &Options) -> i32 {
             return code;
         }
     } else {
-        if !supervisor_running(opts) {
-            println!("server stop: not running");
-            status(opts);
-            return 0;
+        let requested = (|| {
+            let request_guard = match lock_state(&opts.state_dir, STOP_LOCK, true, false) {
+                Ok(lock) => Some(lock),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
+            let running = if request_guard.is_some() {
+                supervisor_active(opts)?
+            } else {
+                supervisor_heartbeat(opts)
+            };
+            if !running {
+                return Ok(false);
+            }
+            ask_stop(&opts.state_dir, am_root()).map(|()| true)
+        })();
+        match requested {
+            Ok(true) => {}
+            Ok(false) => {
+                println!("server stop: not running");
+                status(opts);
+                return 0;
+            }
+            Err(e) => {
+                eprintln!("server stop: {e}");
+                return 1;
+            }
         }
-        if let Err(e) = ask_stop(&opts.state_dir, am_root()) {
-            eprintln!("server stop: {e}");
-            return 1;
-        }
-        if !wait_for(opts.wait_s.max(30), || !supervisor_running(opts)) {
+        if !wait_for(opts.wait_s.max(30), || matches!(supervisor_active(opts), Ok(false))) {
             eprintln!("server stop: the supervisor did not stop");
             return 1;
         }

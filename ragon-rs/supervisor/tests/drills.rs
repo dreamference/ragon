@@ -306,7 +306,6 @@ fn start_status_stop_without_a_service() {
 }
 
 #[test]
-#[ignore = "bug #5995: two supervisors can use the same state directory"]
 fn a_second_supervisor_cannot_open_an_owned_state_directory() {
     let dir = state_dir("exclusive-supervisor");
     let port = free_port();
@@ -332,7 +331,6 @@ fn a_second_supervisor_cannot_open_an_owned_state_directory() {
 }
 
 #[test]
-#[ignore = "bug #5995: a stale heartbeat hides a live supervisor from server stop"]
 fn stop_waits_for_a_live_supervisor_during_model_adoption() {
     let state = state_dir("stop-with-stale-heartbeat");
     std::fs::File::create(state.join("supervisor-stop.lock")).unwrap();
