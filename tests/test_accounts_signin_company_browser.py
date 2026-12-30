@@ -35,7 +35,6 @@ from tests.test_accounts_page_browser import (
     NODE,
     PLAYWRIGHT_DIR,
     RAGON,
-    _free_port,
 )
 
 # The shared gate: skips the file unless RAGON_E2E_RAGON, RAGON_E2E_PLAYWRIGHT_DIR and node are set.
@@ -44,13 +43,13 @@ pytestmark = page_browser.pytestmark
 DRIVER = Path(__file__).with_name("signin_page_driver.js")
 
 
-def provider_stub(node, base):
+def provider_stub(claim, node, base):
     """The provider's own page over HTTP, set as the authorization address of a node served at `base`.
 
     The page must be the configured web origin, else it is a per-account home (a different flow).
     """
     seen = []
-    idp_port = _free_port()
+    idp_port = claim()
     idp_url = f"http://127.0.0.1:{idp_port}"
     endpoints = dict(node.flow.provider.discover(ISSUER, ""))
     endpoints["authorization_endpoint"] = idp_url + "/realms/customer/auth"  # a real address
@@ -81,15 +80,15 @@ def provider_stub(node, base):
 
 
 @pytest.fixture
-def company(tmp_path):
+def company(claim, tmp_path):
     assert GATE, (
         "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
     )
     node = Primary(tmp_path / "accounts.db")
     service = AccountsService.server(node.oauth, port=0)
     threading.Thread(target=service.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{_free_port()}"
-    idp, idp_url, seen = provider_stub(node, base)
+    base = f"http://127.0.0.1:{claim()}"
+    idp, idp_url, seen = provider_stub(claim, node, base)
     home = tmp_path / "home"
     home.mkdir()
     accounts_port = service.server_address[1]

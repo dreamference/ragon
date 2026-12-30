@@ -954,15 +954,17 @@ def test_the_real_start_identity_tells_a_live_process_from_a_reused_number() -> 
 
 
 @needs_proc
-def test_a_running_process_without_the_http_path_is_not_healthy(root: Path) -> None:
+def test_a_running_process_without_the_http_path_is_not_healthy(claim, root: Path) -> None:
     """A live process that serves nothing on the endpoint is not healthy, and no start succeeds with it."""
     silent = _own_process_engine(root, 0)
-    silent.port = _free_port()
-    assert not silent.healthy()
+    with socket.socket() as refused:
+        refused.bind(("127.0.0.1", 0))
+        silent.port = refused.getsockname()[1]
+        assert not silent.healthy()
     (root / "engine.pid").unlink()  # it names this test
     spawn = Spawner(listens=False)
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=sys.executable, spawn=spawn)
-    engine.port = _free_port()
+    engine.port = claim()
     engine.start_wait_s = 1.0
     try:
         with pytest.raises(RuntimeError, match=f"did not listen on port {engine.port}"):
@@ -975,13 +977,6 @@ def test_a_running_process_without_the_http_path_is_not_healthy(root: Path) -> N
     finally:
         engine.unload()
         spawn.reap()
-
-
-def _free_port() -> int:
-    """Pick a probe target for the test whose process deliberately never binds it."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 FAKE_STAGE = """#!{python}

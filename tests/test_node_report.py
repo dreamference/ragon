@@ -40,6 +40,7 @@ from dreamference.node.removed_nodes import RemovedNodes
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_report import FOLLOW_S
+from tests.port_claims import claim_port
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
     OTHER,
@@ -142,29 +143,23 @@ class Engine:
         return None
 
 
-# Keeps each port of `_free_port` from the tests that run beside this one, until `release`.
+# Hold each cooperative claim through all starts and stops of its rig.
 RESERVED = {}
 
 
 def _free_port():
-    """A port that nobody listens on. On Linux no other test gets it before its server starts."""
-    kept = socket.socket()
-    if sys.platform == "linux":  # a server that sets SO_REUSEADDR too may still listen there
-        kept.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    kept.bind(("127.0.0.1", 0))
-    port = kept.getsockname()[1]
-    if sys.platform == "linux":
-        RESERVED[port] = kept
-    else:
-        kept.close()
+    """Claim a port that a server in this rig can bind."""
+    claim = claim_port()
+    port = claim.__enter__()
+    RESERVED[port] = claim
     return port
 
 
 def release(*ports):
-    """Gives ports of `_free_port` back: each one held is an open file of the whole run."""
+    """Release the rig's claims at teardown."""
     for port in ports:
         if port in RESERVED:
-            RESERVED.pop(port).close()
+            RESERVED.pop(port).__exit__(None, None, None)
 
 
 def end_process(process, wait_s=10):
@@ -507,7 +502,6 @@ def test_the_engine_of_a_node_gets_the_path_that_was_judged(linux, rig):
 
 
 def test_the_port_opens_with_the_pairing_and_closes_with_the_removal(unpaired):
-    time.sleep(0.5)
     assert unpaired.is_open(unpaired.port) and not unpaired.is_open(unpaired.link)
     unpaired.pair()
     assert unpaired.read().state == "ok"

@@ -261,8 +261,13 @@ def test_a_front_that_serves_goes_on_when_its_new_link_port_is_taken(
     with socket.create_server(("127.0.0.1", port)):
         AdvisorLinkServer.follow(front.httpd, tmp_path, port)
         later.folder = certified[OTHER].folder
-        time.sleep(0.5)
-        assert capsys.readouterr().err.count(PortClaim.advice(port)) == 1
+        deadline = time.monotonic() + 10
+        diagnostic = ""
+        while PortClaim.advice(port) not in diagnostic:
+            assert time.monotonic() < deadline, diagnostic
+            time.sleep(0.02)
+            diagnostic += capsys.readouterr().err
+        assert diagnostic.count(PortClaim.advice(port)) == 1
         with pytest.raises(PortTakenError):
             AdvisorLinkServer.follow(front.httpd, tmp_path, port)
     served(port)
@@ -278,21 +283,36 @@ def test_a_gate_that_serves_goes_on_when_a_new_docker_network_is_taken(monkeypat
     async def handler(reader, writer):
         writer.close()
 
-    async def opener(address, _network, handle):
-        return await asyncio.start_server(handle, *address)
-
     async def follow():
         port = claim(derived=True)
+        reported, opened = asyncio.Event(), asyncio.Event()
+
+        def report(line):
+            said.append(line)
+            reported.set()
+
+        async def opener(address, _network, handle):
+            server = await asyncio.start_server(handle, *address)
+            opened.set()
+            return server
+
         with socket.create_server((LOCAL, port)):
             task = asyncio.create_task(
-                ModelGateDoor.follow_docker(bridges, port, handler, opener, said.append)
+                ModelGateDoor.follow_docker(bridges, port, handler, opener, report)
             )
-            await asyncio.sleep(0.3)
-            assert not bridges and not task.done()
-        await asyncio.sleep(0.3)
-        task.cancel()
-        assert list(bridges) == [LOCAL]
-        bridges[LOCAL].close()
+            try:
+                await asyncio.wait_for(reported.wait(), 10)
+                assert not bridges and not task.done()
+            except BaseException:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise
+        try:
+            await asyncio.wait_for(opened.wait(), 10)
+            assert list(bridges) == [LOCAL]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         return port
 
     port = asyncio.run(follow())

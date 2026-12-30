@@ -12,6 +12,7 @@ RAGON_E2E_REQUIRE=1).
 import json
 import os
 import shlex
+import socket
 import ssl
 import subprocess
 import sys
@@ -28,7 +29,7 @@ from enterprise_certificates import make_certificates
 from test_accounts_enterprise_links import PASSWORD, Primary
 
 from dreamference.accounts import AccountsService
-from tests.test_accounts_page_browser import GATE, NODE, PLAYWRIGHT_DIR, RAGON, _free_port
+from tests.test_accounts_page_browser import GATE, NODE, PLAYWRIGHT_DIR, RAGON
 from tests.test_accounts_page_browser import pytestmark as browser_marks
 from tests.test_accounts_signin_company_browser import provider_stub
 
@@ -100,7 +101,7 @@ def install_commands(home):
 
 
 @pytest.fixture
-def stack(tmp_path):
+def stack(claim, tmp_path):
     assert GATE, (
         "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
     )
@@ -125,7 +126,7 @@ def stack(tmp_path):
         json.dumps({"name": NODE_NAME, "auth": "primary", "primary": None})
     )
     admin = install_commands(home)
-    port = _free_port()
+    port = claim()
     base = f"http://127.0.0.1:{port}"
     node.state.edit(web_origin=base)
     node.pass_test()
@@ -210,24 +211,26 @@ def test_approving_a_link_held_for_review_lets_that_person_sign_in_again(stack, 
 def test_endpoints_read_from_the_issuer_and_approved_are_staged_and_an_unreachable_issuer_is_refused(
     stack, provider
 ):
-    node, drive = stack
-    node.state.edit(ca=provider["ca"])
+    with socket.socket() as refused:
+        refused.bind(("127.0.0.1", 0))
+        node, drive = stack
+        node.state.edit(ca=provider["ca"])
 
-    seen = drive(
-        "endpoints",
-        ISSUER=provider["issuer"],
-        DEAD_ISSUER=f"https://localhost:{_free_port()}/realms/new",
-    )
+        seen = drive(
+            "endpoints",
+            ISSUER=provider["issuer"],
+            DEAD_ISSUER=f"https://localhost:{refused.getsockname()[1]}/realms/new",
+        )
 
-    assert seen["refused"] == "The change was not made."
-    assert "No endpoints read yet." in seen["afterRefusal"]
-    expected = {name: provider["issuer"] + path for name, path in ENDPOINTS.items()}
-    staged = node.state.config("staged")
-    assert staged["issuer"] == provider["issuer"]
-    assert {name: staged["endpoints"][name] for name in ENDPOINTS} == expected
-    assert staged["approved"]
-    assert "These endpoints are approved." in seen["after"]
-    assert all(url in seen["after"] for url in expected.values())
+        assert seen["refused"] == "The change was not made."
+        assert "No endpoints read yet." in seen["afterRefusal"]
+        expected = {name: provider["issuer"] + path for name, path in ENDPOINTS.items()}
+        staged = node.state.config("staged")
+        assert staged["issuer"] == provider["issuer"]
+        assert {name: staged["endpoints"][name] for name in ENDPOINTS} == expected
+        assert staged["approved"]
+        assert "These endpoints are approved." in seen["after"]
+        assert all(url in seen["after"] for url in expected.values())
 
 
 def test_the_mode_switched_on_the_page_is_the_servers_and_the_sign_in_screen_follows(stack):
@@ -247,6 +250,7 @@ def test_the_mode_switched_on_the_page_is_the_servers_and_the_sign_in_screen_fol
 
 
 def test_an_admin_signed_in_with_the_company_account_opens_admin_and_changes_still_ask_the_password(
+    claim,
     stack,
 ):
     """Tracker #1289: the company sign-in on the front page opens Admin, not its second step."""
@@ -258,7 +262,7 @@ def test_an_admin_signed_in_with_the_company_account_opens_admin_and_changes_sti
     assert status == 200, started
     assert node.linking(started)["ok"]
     before = node.state.state("policy_revision")
-    idp, _url, asked = provider_stub(node, drive.base)
+    idp, _url, asked = provider_stub(claim, node, drive.base)
     try:
         seen = drive("company")
     finally:

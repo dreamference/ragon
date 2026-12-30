@@ -922,7 +922,7 @@ def test_a_repetition_whose_node_fails_gets_the_nodes_answer(cluster, monkeypatc
             made.a.status = 503
             async with Browser() as browser:
                 work = made.ask(browser, "g2", group="g2")
-                status, head = await asyncio.wait_for(browser.head(), 0.5)
+                status, head = await asyncio.wait_for(browser.head(), 10)
                 assert (status, await browser.body()) == (503, b"full")
                 assert "retry-after: 9" in head
                 assert (await work).failures == [(NODE, "node-error")]

@@ -32,7 +32,6 @@ from tests.test_accounts_page_browser import (  # noqa: F401 - the gate and the 
     PASSWORD,
     PLAYWRIGHT_DIR,
     RAGON,
-    _free_port,
     pytestmark,
 )
 
@@ -41,7 +40,7 @@ DRIVER = Path(__file__).with_name("signin_page_driver.js")
 START_TIMEOUT_S = 30.0
 
 
-def _start(tmp_path, users):
+def _start(claim, tmp_path, users):
     assert GATE, (
         "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
     )
@@ -60,7 +59,7 @@ def _start(tmp_path, users):
         (home / ".ragon" / "web" / "served-account.json").write_text(
             json.dumps({"user_id": store.user_by_name(users[0])["user_id"], "username": users[0]})
         )
-    port = _free_port()
+    port = claim()
     accounts_url = f"http://127.0.0.1:{service.server_address[1]}"
     env = dict(os.environ, HOME=str(home), RAGON_ACCOUNTS_URL=accounts_url)
     web = subprocess.Popen(
@@ -81,7 +80,7 @@ def _start(tmp_path, users):
     # Waits for the event, the web server's answer, not for a time, on the monotonic clock: a step
     # of the wall clock ended a `time.time()` deadline with nothing listening, and the stack was
     # handed on as if it were up. A web server that exited (another process took the port between
-    # `_free_port()` and its bind) is named at once, not polled for the rest of the 30 s.
+    # the claim and its bind) is named at once, not polled for the rest of the 30 s.
     deadline = time.monotonic() + START_TIMEOUT_S
     answered = False
     while not answered and web.poll() is None and time.monotonic() < deadline:
@@ -111,8 +110,8 @@ def _start(tmp_path, users):
 
 
 @pytest.fixture
-def stack(tmp_path):
-    made, web, service = _start(tmp_path, ["alice"])
+def stack(claim, tmp_path):
+    made, web, service = _start(claim, tmp_path, ["alice"])
     yield made
     web.terminate()
     web.wait(timeout=20)
@@ -120,8 +119,8 @@ def stack(tmp_path):
 
 
 @pytest.fixture
-def empty_stack(tmp_path):
-    made, web, service = _start(tmp_path, [])
+def empty_stack(claim, tmp_path):
+    made, web, service = _start(claim, tmp_path, [])
     yield made
     web.terminate()
     web.wait(timeout=20)
