@@ -56,7 +56,7 @@ function repo(): { source: string; root: string } {
 }
 
 describe("managed worktrees", () => {
-  it.fails.each([false, true])("preserves ignored local files during handoff (branch=%s) (#5950)", async (withBranch) => {
+  it.each([false, true])("preserves ignored local files during handoff (branch=%s) (#5950)", async (withBranch) => {
     const { source, root } = repo();
     const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
     if (withBranch) await worktree.createBranch(created.root, "agent/ignored");
