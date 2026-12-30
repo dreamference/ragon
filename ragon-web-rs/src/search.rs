@@ -34,9 +34,13 @@ pub const JSON_FORMAT_HINT: &str = "SearXNG's settings do not enable its JSON AP
 /// (`SEARCH_UNAVAILABLE_HINT` in `dreamference/mcp_server/web_tools.py`).
 pub const UNAVAILABLE_HINT: &str = "Web search is unavailable for now: the search engines are refusing this machine's queries, which usually passes within hours. Do not try to fix it or restart anything. If you know a page that answers the question, read it with ragon-fetch (for example: ragon-fetch \"https://en.wikipedia.org/wiki/Lisbon\"); otherwise tell the user that web search is unavailable at the moment.";
 
+pub(crate) const NETWORK_AUTH_HINT: &str =
+    "Check whether your proxy or network requires network authentication, then retry web search.";
+
 /// Why one engine did not answer, as far as SearXNG's reason string tells.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cause {
+    NetworkAuth,
     RateLimited,
     Captcha,
     TimedOut,
@@ -47,7 +51,9 @@ impl Cause {
     /// Classifies a SearXNG `unresponsive_engines` reason.
     pub fn of(reason: &str) -> Cause {
         let reason = reason.to_lowercase();
-        if reason.contains("captcha") {
+        if reason.contains("network authentication") || reason.contains("proxy authentication") {
+            Cause::NetworkAuth
+        } else if reason.contains("captcha") {
             Cause::Captcha
         } else if reason.contains("too many requests")
             || reason.contains("429")
@@ -64,6 +70,7 @@ impl Cause {
 
     fn label(self) -> &'static str {
         match self {
+            Cause::NetworkAuth => "network sign-in required",
             Cause::RateLimited => "rate-limited",
             Cause::Captcha => "asks for a human check",
             Cause::TimedOut => "timed out",
@@ -74,6 +81,7 @@ impl Cause {
     /// What to do next for this cause. There is no fallback to another service.
     fn next_step(self) -> &'static str {
         match self {
+            Cause::NetworkAuth => NETWORK_AUTH_HINT,
             Cause::RateLimited => {
                 "Rate-limited engines come back on their own after a while; do not retry the same query in a loop."
             }
@@ -584,9 +592,15 @@ pub fn from_searxng(
                 _ => engine.to_string(),
             })
             .collect();
-        let mut hint = UNAVAILABLE_HINT.to_string();
+        let mut hint = if causes.contains(&Cause::NetworkAuth) {
+            String::new()
+        } else {
+            UNAVAILABLE_HINT.to_string()
+        };
         for cause in &causes {
-            hint.push(' ');
+            if !hint.is_empty() {
+                hint.push(' ');
+            }
             hint.push_str(cause.next_step());
         }
         return Err(SearchError {

@@ -11,7 +11,9 @@ use serde_json::Value;
 
 use crate::agent;
 use crate::node_locator::Node;
-use crate::search::{JSON_FORMAT_HINT, SearchError, SearchOptions, UNAVAILABLE_HINT, start_hint};
+use crate::search::{
+    JSON_FORMAT_HINT, NETWORK_AUTH_HINT, SearchError, SearchOptions, UNAVAILABLE_HINT, start_hint,
+};
 
 /// The name SearXNG goes by in `[search] backends`.
 pub const SEARXNG: &str = "searxng";
@@ -82,7 +84,18 @@ impl SearchBackend for SearxngBackend<'_> {
         }
         let response = request.set("Accept", "application/json").call();
         let body = match response {
-            Ok(response) => response.into_string(),
+            Ok(response) => {
+                let destination = response.get_url().split(['?', '#']).next();
+                if destination != Some(endpoint.as_str())
+                    && response.content_type().eq_ignore_ascii_case("text/html")
+                {
+                    return Err(SearchError {
+                        error: format!("SearXNG at {base_url} redirected to an HTML page"),
+                        hint: Some(NETWORK_AUTH_HINT.to_string()),
+                    });
+                }
+                response.into_string()
+            }
             Err(ureq::Error::Status(status, response)) => {
                 return Err(SearchError {
                     error: format!(
@@ -91,6 +104,8 @@ impl SearchBackend for SearxngBackend<'_> {
                     ),
                     hint: if status == 403 {
                         Some(JSON_FORMAT_HINT.to_string())
+                    } else if matches!(status, 407 | 511) {
+                        Some(NETWORK_AUTH_HINT.to_string())
                     } else {
                         Some(UNAVAILABLE_HINT.to_string())
                     },
@@ -294,7 +309,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "bug #5770"]
     fn searxng_distinguishes_a_portal_from_a_json_redirect() {
         use std::io::{BufRead, BufReader, Write};
         use std::net::{Ipv4Addr, TcpListener};

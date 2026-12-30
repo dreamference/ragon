@@ -74,7 +74,12 @@ impl Slot {
                         .unwrap_or_default()
                         .clamp(Duration::from_secs(900), Duration::from_secs(86_400)),
                 ),
-                Err(EngineError::Http(401 | 402 | 403 | 407 | 429 | 451 | 511)) => {
+                Err(EngineError::Http(code @ (407 | 511))) => {
+                    return Err(format!(
+                        "Proxy or network authentication required (HTTP {code})"
+                    ));
+                }
+                Err(EngineError::Http(401 | 402 | 403 | 429 | 451)) => {
                     ("access denied", Duration::from_secs(900))
                 }
                 Err(EngineError::Timeout | EngineError::Http(500..=599)) if attempt == 0 => {
@@ -197,7 +202,6 @@ mod behaviour {
     }
 
     #[tokio::test]
-    #[ignore = "bug #5770"]
     async fn proxy_authentication_does_not_suspend_provider_for_fifteen_minutes() {
         use axum::{Router, http::StatusCode, routing::get};
         use std::{
@@ -256,7 +260,7 @@ mod behaviour {
     #[tokio::test]
     async fn a_forbidden_or_rate_limited_answer_suspends_the_engine_and_later_calls_do_not_reach_it()
      {
-        for code in [401, 402, 403, 407, 429, 451, 511] {
+        for code in [401, 402, 403, 429, 451] {
             let (slot, calls) = slot(false, vec![Err(EngineError::Http(code))]);
             assert_eq!(
                 slot.run(&query(), &ctx()).await.unwrap_err(),
