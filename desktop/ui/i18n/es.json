@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "No se ha podido leer la auditoría.",
   "admin.audit.auditText.exported": "Se han guardado {n} líneas en {name}.",
   "admin.audit.auditText.retention": "Se eliminan las líneas con más de 90 días.",
+  "admin.backups.backupsText.linuxRequired": "En esta versión, las copias de seguridad desde esta página requieren un nodo Linux.",
   "admin.backups.backupsText.loading": "Leyendo el estado de las copias de seguridad.",
   "admin.backups.backupsText.unreadable": "No se ha podido leer el estado de las copias de seguridad.",
   "admin.backups.backupsText.unavailable": "Este nodo no ofrece copias de seguridad.",

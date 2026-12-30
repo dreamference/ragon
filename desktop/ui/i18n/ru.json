@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "Журнал аудита не удалось прочитать.",
   "admin.audit.auditText.exported": "Сохранено строк: {n} в {name}.",
   "admin.audit.auditText.retention": "Строки старше 90 дней удаляются.",
+  "admin.backups.backupsText.linuxRequired": "В этой версии для резервного копирования с этой страницы нужен узел Linux.",
   "admin.backups.backupsText.loading": "Чтение состояния резервного копирования.",
   "admin.backups.backupsText.unreadable": "Состояние резервного копирования не удалось прочитать.",
   "admin.backups.backupsText.unavailable": "Этот узел не поддерживает резервное копирование.",
