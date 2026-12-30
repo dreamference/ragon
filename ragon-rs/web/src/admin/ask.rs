@@ -3710,6 +3710,18 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #4428"]
+    fn changing_the_model_includes_the_model_name_field_in_the_ask_reference() {
+        let q = question("dashboard", "Where do I change the model?");
+        let prompt = messages(reference(), &q, &[]);
+        let data = asked_with(&prompt);
+        assert!(
+            data.contains("control main-model.set.modelName on page models"),
+            "the Ask reference gives no Models → Model name field for this question"
+        );
+    }
+
+    #[test]
     fn with_eight_nodes_every_node_s_state_and_problems_and_the_retention_reach_the_model() {
         let reference = reference();
         let mut q = question("dashboard", "Which node is red?");
