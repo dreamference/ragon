@@ -716,6 +716,9 @@ mod platform {
     /// from another node. Elsewhere such a `VERSION` says nothing: other packages have one too.
     pub fn not_an_install(bin: &Path) -> Option<String> {
         match client_record(bin) {
+            Ok(Some(record)) if record.path_of("root", "prefix").is_some() => {
+                return Some("this is the Mac node's ragon; use `ragon uninstall --node` to remove the node".into());
+            }
             Ok(Some(_)) => return None,
             Ok(None) => {}
             Err(why) => return Some(why),

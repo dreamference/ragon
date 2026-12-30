@@ -237,7 +237,6 @@ const MODEL: [&str; 12] = [
 ];
 
 #[test]
-#[ignore = "bug #5737: client uninstall accepts the Mac node record"]
 fn client_uninstall_preserves_mac_node_record() {
     let node = node();
     let home = node.root().join("client-home");
