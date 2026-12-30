@@ -61,7 +61,6 @@ impl Fixture {
 }
 
 #[test]
-#[ignore = "bug #5613"]
 fn snapshot_recovers_after_interrupted_index_write() {
     let fixture = Fixture::new();
     let document = fixture.folder.join("document.txt");

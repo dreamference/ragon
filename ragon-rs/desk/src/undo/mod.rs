@@ -29,8 +29,7 @@ use sha2::{Digest, Sha256};
 use git_store::{
     StoreLock, delete_snapshot_refs, directory_bytes, ensure_bare_repo,
     prune_unreachable_objects,
-    read_private_file, read_snapshot, read_snapshot_tree, reset_index_empty, resolve_candidate_inside_folder,
-    sync_index_to_snapshot, tree_exists,
+    read_private_file, read_snapshot, read_snapshot_tree, resolve_candidate_inside_folder, tree_exists,
     write_private_file_atomic, write_snapshot_tree, write_streams,
 };
 
@@ -597,9 +596,6 @@ impl SnapshotStore {
             now_secs,
             Some(target_record.id),
         ) {
-            if let Some(last) = meta.snapshots.last() {
-                let _ = sync_index_to_snapshot(&self.store_dir, last.id);
-            }
             self.save_metadata(&meta)?;
             return Err(err);
         }
@@ -612,7 +608,6 @@ impl SnapshotStore {
             present_walk,
             self.limits.max_file_bytes,
         )?;
-        let _ = sync_index_to_snapshot(&self.store_dir, target_record.id);
         if !changed && matches!(target, UndoTarget::Latest | UndoTarget::LatestForTask(_)) {
             return Err(UndoError::NoDifferentSnapshot);
         }
@@ -865,9 +860,6 @@ fn enforce_retention(
     meta.snapshots = kept;
 
     if !dropped_ids.is_empty() {
-        if meta.snapshots.is_empty() {
-            reset_index_empty(store_dir)?;
-        }
         prune_unreachable_objects(store_dir)?;
     }
 
@@ -875,7 +867,7 @@ fn enforce_retention(
     let had_unpinned = meta.snapshots.iter().any(|s| Some(s.id) != pinned_id);
     let mut bytes = directory_bytes(store_dir)?;
     let over_cap_bytes = bytes;
-    let mut index_cleared_for_cap = false;
+    let mut evicted_for_cap = false;
     while bytes > limits.max_store_bytes {
         let Some(pos) = meta.snapshots.iter().position(|s| Some(s.id) != pinned_id) else {
             break;
@@ -883,17 +875,14 @@ fn enforce_retention(
         let removed = meta.snapshots.remove(pos);
         let _ = delete_snapshot_refs(store_dir, &removed);
         dropped_ids.push(removed.id);
-        if !index_cleared_for_cap {
-            reset_index_empty(store_dir)?;
-            index_cleared_for_cap = true;
-        }
+        evicted_for_cap = true;
         prune_unreachable_objects(store_dir)?;
         bytes = directory_bytes(store_dir)?;
     }
 
     let all_unpinned_evicted =
         had_unpinned && meta.snapshots.iter().all(|s| Some(s.id) == pinned_id);
-    if bytes > limits.max_store_bytes || (index_cleared_for_cap && all_unpinned_evicted) {
+    if bytes > limits.max_store_bytes || (evicted_for_cap && all_unpinned_evicted) {
         return Err(UndoError::StoreCapExceeded {
             bytes: over_cap_bytes.max(bytes),
             max_bytes: limits.max_store_bytes,
@@ -902,18 +891,6 @@ fn enforce_retention(
 
     let kept_ids: BTreeSet<u64> = meta.snapshots.iter().map(|s| s.id).collect();
     meta.drafts.retain(|d| kept_ids.contains(&d.baseline));
-    if index_cleared_for_cap
-        && let Some(last) = meta.snapshots.last()
-        && kept_ids.contains(&last.id)
-    {
-        let _ = git_store::sync_index_to_snapshot(store_dir, last.id);
-        bytes = directory_bytes(store_dir)?;
-        if bytes > limits.max_store_bytes {
-            reset_index_empty(store_dir)?;
-            bytes = directory_bytes(store_dir)?;
-        }
-    }
-
     Ok((bytes, dropped_ids))
 }
 
