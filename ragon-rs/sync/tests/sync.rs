@@ -681,6 +681,55 @@ async fn a_rollout_rewritten_shorter_is_refused_and_the_hub_keeps_its_copy() {
 }
 
 #[tokio::test]
+#[ignore = "bug #5798: restoring a device does not keep an actionable conflict"]
+async fn restored_device_rollout_reports_stable_divergence() {
+    let scratch = scratch("restore-conflict");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let hub_client = client(&hub, &laptop);
+    let path = rollout_path(&laptop, THREAD);
+    let state_path = laptop.join("sync/agent.json");
+    let base = format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "start"));
+    write(&path, &base);
+    let mut before_restore = agent(&laptop, &ragon, Settings::default());
+    assert_eq!(before_restore.cycle(&hub_client).await.uploads, 1);
+    let snapshot = std::fs::read(&state_path).unwrap();
+    let hub_copy = format!("{base}{}", said("AgentMessage", "answer from the original history"));
+    write(&path, &hub_copy);
+    assert_eq!(before_restore.cycle(&hub_client).await.uploads, 1);
+    drop(before_restore);
+
+    std::fs::write(&state_path, snapshot).unwrap();
+    let local_copy = format!("{base}{}", said("AgentMessage", "different answer from the restored history"));
+    write(&path, &local_copy);
+    let other = rollout_path(&laptop, SECRET_PROJECT);
+    write(&other, &format!("{}{}", meta_line(SECRET_PROJECT, "cli", "/w"), said("UserMessage", "another thread")));
+    let mut first = agent(&laptop, &ragon, Settings::default());
+    let report = first.cycle(&hub_client).await;
+    let store = hub.server.sync_store().unwrap();
+    assert_eq!(report.uploads, 1, "the other conversation syncs");
+    assert!(store.record(SECRET_PROJECT).is_some());
+    first.write_status(hub_client.base(), None, &report, 0);
+    let status_path = ragon_sync::agent::status_path(&laptop);
+    let read_status = || serde_json::from_slice::<Value>(&std::fs::read(&status_path).unwrap()).unwrap();
+    let conflicts = read_status()["conflicts"].clone();
+    assert_eq!(conflicts.as_array().map(Vec::len), Some(1));
+    assert!(conflicts[0].as_str().unwrap().contains(&format!("ragon fork {THREAD}")));
+    assert!(report.errors.is_empty(), "a held conflict is separate from transient sync errors");
+    drop(first);
+
+    append(&other, &said("AgentMessage", "the other thread still grows"));
+    let mut restarted = agent(&laptop, &ragon, Settings::default());
+    let report = restarted.cycle(&hub_client).await;
+    assert_eq!(report.uploads, 1);
+    restarted.write_status(hub_client.base(), None, &report, 0);
+    assert_eq!(read_status()["conflicts"], conflicts);
+    assert!(report.errors.is_empty());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), local_copy);
+    assert_eq!(store.record(THREAD).unwrap().hash, sync_store::prefix_hash(hub_copy.as_bytes()));
+}
+
+#[tokio::test]
 async fn a_hub_copy_that_is_not_this_devices_file_is_not_continued() {
     let scratch = scratch("differs");
     let hub = hub(&scratch.dir, true).await;
