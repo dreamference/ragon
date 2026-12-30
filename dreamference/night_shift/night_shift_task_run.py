@@ -841,9 +841,9 @@ class NightShiftTaskRun:
 
     def _staging_failed(self, output: str, result: dict[str, Any]) -> str:
         result.update(branch=self.branch, worktree=str(self.worktree))
-        return self._finish(
-            "failed", note=f"git add failed: {output.strip()[-300:]}", result=result
-        )
+        note = f"git add failed: {output.strip()[-300:]}"
+        result["last_message"] = note
+        return self._finish("failed", note=note, result=result)
 
     def _staged_change(self) -> dict[str, Any]:
         """An attempt's staged change: the diff written to `diff_path`, and its stat."""

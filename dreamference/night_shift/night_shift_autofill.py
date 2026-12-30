@@ -193,7 +193,9 @@ class NightShiftAutofill:
         """Use the owning checkout's interpreter while running tests in the task worktree."""
         python = "python" if os.name == WINDOWS_OS_NAME else "python3"
         if repo is not None:
-            relative = ".venv/Scripts/python.exe" if os.name == WINDOWS_OS_NAME else ".venv/bin/python"
+            relative = (
+                ".venv/Scripts/python.exe" if os.name == WINDOWS_OS_NAME else ".venv/bin/python"
+            )
             interpreter = repo.absolute() / relative
             if interpreter.is_file():
                 python = interpreter.as_posix()

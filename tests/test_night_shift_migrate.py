@@ -1255,6 +1255,8 @@ def test_a_held_lock_missing_from_one_read_of_proc_locks_still_counts(
     def fake_read_text(path: Path, *args: Any, **kwargs: Any) -> str:
         if str(path) == "/proc/locks":
             return reads.pop(0)
+        if str(path).startswith("/proc/self/fdinfo/"):
+            return ""  # Exercise stat fallback regardless of the host filesystem.
         return read_text(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", fake_read_text)
