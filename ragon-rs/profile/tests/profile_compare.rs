@@ -187,3 +187,48 @@ fn baseline_cli_defaults_to_the_installed_node_id() {
     assert_eq!(output.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&output.stdout).contains("n1 / one-stream: a"));
 }
+
+#[test]
+#[ignore = "bug #6004"]
+fn compare_withholds_speed_verdict_for_different_counted_output() {
+    let root = tmp("different-outputs");
+    fixture(&root, "a", 100.0, 1.0, 0.3, "clean");
+    fixture(&root, "b", 110.0, 1.0, 0.3, "clean");
+    let compare = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_ragon-profile"))
+            .args(["compare", "a", "b", "--out"])
+            .arg(&root)
+            .output()
+            .unwrap()
+    };
+    write_requests(&root, "a", 'a', 8);
+    write_requests(&root, "b", 'b', 8);
+    for (hash, passes) in [('b', 8), ('a', 9)] {
+        write_requests(&root, "b", hash, passes);
+        let mismatch = compare();
+        let text = String::from_utf8_lossy(&mismatch.stdout);
+        assert_eq!(mismatch.status.code(), Some(2), "{text}");
+        assert!(text.contains("not identical at request 1"), "{text}");
+        assert!(!text.contains("faster"), "{text}");
+    }
+
+    write_requests(&root, "b", 'a', 8);
+    let same = compare();
+    assert_eq!(same.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&same.stdout).contains("verdict: faster"));
+
+    std::fs::remove_file(root.join("runs/b/requests.jsonl")).unwrap();
+    let missing = compare();
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&missing.stdout).contains("faster"));
+}
+
+fn write_requests(root: &Path, name: &str, hash: char, passes: u64) {
+    let rows = [
+        json!({"rep": 0, "counted": false, "kind": "prose", "out_sha256": name.repeat(64)}),
+        json!({"rep": 1, "counted": true, "kind": "prose",
+               "out_sha256": hash.to_string().repeat(64), "verify_passes": passes}),
+    ];
+    let path = root.join("runs").join(name).join("requests.jsonl");
+    std::fs::write(path, format!("{}\n{}\n", rows[0], rows[1])).unwrap();
+}
