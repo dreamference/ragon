@@ -21,7 +21,7 @@ vi.mock("./bridge", async (original) => {
   return {
     ...(await original<typeof import("./bridge")>()),
     git: { available: () => true },
-    host: () => "electron",
+    host: vi.fn(() => "electron"),
     preview: { available: () => true, clear: vi.fn(async () => {}) },
     recall: { available: () => true },
     listEditors: vi.fn(async () => [{ id: "ed", name: "ed" }]),
@@ -289,4 +289,19 @@ describe("the pet's card (#2202)", () => {
     await act(async () => host.querySelector<HTMLButtonElement>(".pet-preview-customize")!.click());
     expect(setPage).toHaveBeenCalledWith("general");
   });
+});
+
+
+it.fails("offers sleep prevention only where the app can keep the machine awake (#6460)", async () => {
+  await show(null, dialog("general"));
+  expect(host.textContent).toContain("Prevent sleep while running");
+
+  vi.mocked(bridge.host).mockReturnValue("web");
+  try {
+    await show(null, dialog("general"));
+    expect(host.textContent).not.toContain("Prevent sleep while running");
+    expect(host.textContent).not.toContain("Keeps the machine from sleeping while a turn runs.");
+  } finally {
+    vi.mocked(bridge.host).mockReturnValue("electron");
+  }
 });
