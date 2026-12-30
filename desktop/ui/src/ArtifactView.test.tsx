@@ -103,7 +103,7 @@ describe("an office file shown as pages", () => {
   });
 });
 
-it.fails("offers the PDF download when Safari 15.4 cannot preview it (#5860)", async () => {
+it("offers the PDF download when Safari 15.4 cannot preview it (#5860)", async () => {
   const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15",
   );

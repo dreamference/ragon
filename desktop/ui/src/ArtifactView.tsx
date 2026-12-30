@@ -138,7 +138,10 @@ function FileRendered(props: ArtifactViewProps & { kind: ArtifactKind }) {
     case "image":
       return <>{tools}<ImageArtifact data={bytes.data} path={props.path} /></>;
     case "pdf":
-      return <>{tools}<PdfArtifact data={bytes.data} stamp={bytes.stamp} /></>;
+      // Safari 15.4 can report the page count while leaving the rendered canvas blank.
+      return <>{tools}{/\bVersion\/15\.[0-4](?:\.\d+)?\s.*\bSafari\//.test(navigator.userAgent)
+        ? <PdfDownload data={bytes.data} path={props.path} />
+        : <PdfArtifact data={bytes.data} stamp={bytes.stamp} />}</>;
     case "markdown":
     case "html":
       return <>{tools}<DocumentArtifact {...props} data={bytes.data} kind={props.kind} /></>;
@@ -163,6 +166,21 @@ function ImageArtifact(props: { data: Uint8Array<ArrayBuffer>; path: string }) {
       {url ? <img src={url} alt={props.path.split("/").pop()} onLoad={(event) => setSize(`${event.currentTarget.naturalWidth} × ${event.currentTarget.naturalHeight}`)} /> : null}
       {size ? <span className="image-size">{size}</span> : null}
     </div>
+  );
+}
+
+function PdfDownload({ data, path }: { data: Uint8Array<ArrayBuffer>; path: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const made = URL.createObjectURL(new Blob([data], { type: "application/pdf" }));
+    setUrl(made);
+    return () => URL.revokeObjectURL(made);
+  }, [data]);
+  return (
+    <p className="artifact-note" role="status">
+      This browser cannot preview PDFs.{" "}
+      {url ? <a href={url} download={path.split(/[\\/]/).pop()}>Download PDF</a> : null}
+    </p>
   );
 }
 
