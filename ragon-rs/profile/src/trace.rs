@@ -191,8 +191,7 @@ pub fn run(args: &[String]) -> i32 {
 /// Writes `result.json` and `table.md` under `<root>/runs/<UTC stamp>-trace/`.
 pub fn write(root: &Path, summary: &Value) -> std::io::Result<PathBuf> {
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
-    let dir = root.join("runs").join(format!("{stamp}-trace"));
-    std::fs::create_dir_all(&dir)?;
+    let dir = output::new_run_dir(root, &format!("{stamp}-trace"))?;
     let result = json!({"schema": 1, "shape": {"name": "trace"}, "summary": summary});
     std::fs::write(
         dir.join("result.json"),

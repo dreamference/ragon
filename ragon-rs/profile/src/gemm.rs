@@ -209,8 +209,7 @@ pub fn write(root: &Path, result: &Value, raw: &str) -> std::io::Result<PathBuf>
         .as_str()
         .unwrap_or("0")
         .replace([':', '-'], "");
-    let dir = root.join("runs").join(format!("{stamp}-gemm"));
-    std::fs::create_dir_all(&dir)?;
+    let dir = output::new_run_dir(root, &format!("{stamp}-gemm"))?;
     std::fs::write(
         dir.join("result.json"),
         output::normalise(&serde_json::to_string_pretty(result)?),

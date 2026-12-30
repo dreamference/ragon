@@ -151,6 +151,21 @@ pub fn table(r: &Value) -> String {
     out
 }
 
+/// Claims a directory exclusively so a result cannot overwrite another one.
+pub(crate) fn new_run_dir(root: &Path, base: &str) -> std::io::Result<PathBuf> {
+    let runs = root.join("runs");
+    std::fs::create_dir_all(&runs)?;
+    for n in 1u64.. {
+        let dir = if n == 1 { runs.join(base) } else { runs.join(format!("{base}-{n}")) };
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+    }
+    unreachable!()
+}
+
 /// Writes the four files; returns the run directory.
 pub fn write(root: &Path, res: &RunResult) -> std::io::Result<PathBuf> {
     let stamp = res.result["started_utc"]
@@ -158,11 +173,7 @@ pub fn write(root: &Path, res: &RunResult) -> std::io::Result<PathBuf> {
         .unwrap_or("0")
         .replace([':', '-'], "");
     let shape = res.result["shape"]["name"].as_str().unwrap_or("run");
-    let dir = root.join("runs").join(format!(
-        "{}-{shape}",
-        stamp.trim_end_matches('Z').to_string() + "Z"
-    ));
-    std::fs::create_dir_all(&dir)?;
+    let dir = new_run_dir(root, &format!("{}Z-{shape}", stamp.trim_end_matches('Z')))?;
     let put = |name: &str, text: String| std::fs::write(dir.join(name), normalise(&text));
     put(
         "result.json",

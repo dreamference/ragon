@@ -78,7 +78,6 @@ fn gemm_with_missing_lock_value_never_starts_bench() {
 }
 
 #[test]
-#[ignore = "bug #6000"]
 fn two_writes_at_one_stamp_keep_both_results() {
     let root = std::env::temp_dir().join(format!("prof-collision-{}", std::process::id()));
     std::fs::remove_dir_all(&root).ok();
