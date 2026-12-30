@@ -12,8 +12,8 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::contain::{Contained, finish};
@@ -68,29 +68,29 @@ pub struct RunOutput {
     pub elapsed_s: u64,
 }
 
-/// A request's cancellation and the gate shared with its final worktree write.
+const PENDING: u8 = 0;
+const CANCELLED: u8 = 1;
+const COMMITTED: u8 = 2;
+
+/// A request's cancellation and the commit point of its final worktree write.
 #[derive(Default)]
 pub struct Cancellation {
-    requested: AtomicBool,
-    write: Mutex<()>,
+    state: AtomicU8,
 }
 
 impl Cancellation {
     pub fn requested(&self) -> bool {
-        self.requested.load(Ordering::Acquire)
+        self.state.load(Ordering::Acquire) == CANCELLED
     }
 
     pub(crate) fn cancel(&self) {
-        let _writing = self.write.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.requested.store(true, Ordering::Release);
+        let _ = self.state.compare_exchange(PENDING, CANCELLED, Ordering::AcqRel, Ordering::Acquire);
     }
 
-    pub(crate) fn begin_write(&self) -> Result<MutexGuard<'_, ()>, &'static str> {
-        let writing = self.write.lock().map_err(|_| "task write lock poisoned")?;
-        if self.requested() {
-            return Err("request cancelled");
-        }
-        Ok(writing)
+    pub(crate) fn commit_write(&self) -> Result<(), &'static str> {
+        self.state.compare_exchange(PENDING, COMMITTED, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| ())
+            .map_err(|_| "request cancelled")
     }
 }
 
@@ -1273,16 +1273,17 @@ mod cancellation_tests {
     #[test]
     fn cancellation_does_not_wait_for_worktree_write() {
         let request = Arc::new(Cancellation::default());
-        let writing = request.begin_write().unwrap();
         let other = request.clone();
-        let (done, cancelled) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            other.cancel();
-            done.send(other.requested()).unwrap();
-        });
-        let result = cancelled.recv_timeout(Duration::from_secs(2));
-        drop(writing);
-        worker.join().unwrap();
-        assert_eq!(result, Ok(true));
+        std::thread::spawn(move || other.cancel()).join().unwrap();
+        assert!(request.requested());
+        assert_eq!(request.commit_write(), Err("request cancelled"));
+    }
+
+    #[test]
+    fn cancellation_after_worktree_commit_keeps_the_reply() {
+        let request = Cancellation::default();
+        request.commit_write().unwrap();
+        request.cancel();
+        assert!(!request.requested());
     }
 }

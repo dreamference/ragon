@@ -11,7 +11,11 @@ cleanup_run() {
 copy_source ragon-rs contracts || exit 1
 cd "$fixture/source"
 rm ragon-rs/Cargo.toml
-for name in stdio_task::cancelled_stdio_task_exits_without_writing_back stdio_task::eof_stops_stdio_task_without_writing_back; do
+for name in \
+    stdio_task::cancelled_stdio_task_exits_without_writing_back \
+    stdio_task::eof_stops_stdio_task_without_writing_back \
+    stdio_task::cancelled_acceptance_does_not_write_back \
+    stdio_task::eof_during_acceptance_does_not_write_back; do
     log="$RUN_EVIDENCE/${name##*::}.log"
     RUN_EVIDENCE="$worktree_fixture" CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
         cargo test --jobs "${CARGO_BUILD_JOBS:-4}" --manifest-path ragon-rs/delegate/Cargo.toml \

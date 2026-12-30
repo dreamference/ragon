@@ -19,8 +19,9 @@ use serde_json::{Value, json};
 use crate::copy::{Change, Changes, Source, seen_by_git, show_new};
 use crate::exclude::{Rules, acceptance_file_change, dependency_change, is_manifest, lockfile};
 use crate::exec::{
-    GitFolders, RunSpec, Runner, Submodules, Tracked, committed, delegate_ragon_bin, git, git_file,
-    in_sandbox, linked_worktree, parse_numstat, sandbox_check, sandbox_env, sandboxed, status_entries, tail_of,
+    GitFolders, RunSpec, Runner, Submodules, SystemRunner, Tracked, committed, delegate_ragon_bin,
+    git, git_file, in_sandbox, linked_worktree, parse_numstat, sandbox_check, sandbox_env,
+    sandboxed, status_entries, tail_of,
     tracked, venv_tool,
 };
 use crate::links::Links;
@@ -885,7 +886,7 @@ fn new_id() -> String {
 /// What git shows of the changes just taken over is what was judged; else why not.
 fn shown(runner: &dyn Runner, wt: &Path, taken: &[Change]) -> Result<(), String> {
     show_new(runner, wt, taken)?;
-    let seen = seen_by_git(wt)?;
+    let seen = seen_by_git(runner, wt)?;
     // A flag in the worktree's index can hide a change from every later look.
     match taken.iter().find(|c| !seen.contains(&as_kept(&c.path))) {
         Some(c) => Err(format!("git does not show the change to {}", c.path)),
@@ -1210,13 +1211,13 @@ pub fn execute(
         ));
     };
     let mut touched: Vec<String> = Vec::new();
-    let mut violations: Vec<String> = Vec::new();
+    let mut violations: Vec<&str> = Vec::new();
     for c in changes.iter().filter(|c| !c.ignored) {
         let out_of_scope = !allowed.iter().any(|a| a.covers(&c.path));
         let test_file = req.class != "T2" && is_test_path(&c.path);
         if out_of_scope || test_file {
             r.reverted.push(c.path.clone());
-            violations.push(if out_of_scope { "scope" } else { "test_files" }.to_string());
+            violations.push(if out_of_scope { "scope" } else { "test_files" });
         } else {
             touched.push(c.path.clone());
         }
@@ -1226,7 +1227,7 @@ pub fn execute(
     for path in changes.iter().filter(|c| c.ignored).map(|c| &c.path) {
         r.notes.push(format!("{path} is new and ignored by a .gitignore rule, so not in the diff; removed"));
         r.reverted.push(path.clone());
-        violations.push("scope".to_string());
+        violations.push("scope");
     }
     r.files = touched.clone();
     let py: Vec<&str> = touched
@@ -1242,18 +1243,152 @@ pub fn execute(
         None
     };
 
-    // The changes in scope go into the worktree, from the bytes that were judged.
+    // The changes in scope go into the worktree after checking the judged bytes.
     let taken: Vec<Change> = changes
         .iter()
         .filter(|c| touched.contains(&c.path))
         .cloned()
         .collect();
+    // 3. Read the diff in the test copy before any acceptance command can change it.
+    let mut diff_args = vec!["diff", "--no-color", "--no-renames", "HEAD", "--"];
+    diff_args.extend(touched.iter().map(String::as_str));
+    if !touched.is_empty() {
+        tri!(test_copy.show_new(&taken));
+        let diff = tri!(git(runner, &test_copy.path, &diff_args));
+        let mut nargs = vec!["diff", "--numstat", "--no-renames", "HEAD", "--"];
+        nargs.extend(touched.iter().map(String::as_str));
+        r.changed_lines =
+            parse_numstat(&tri!(git(runner, &test_copy.path, &nargs))).iter().map(|n| n.added + n.deleted).sum();
+        if diff.chars().count() > MAX_DIFF_CHARS {
+            tri!(std::fs::write(task_dir.join("diff.patch"), &diff).map_err(|e| e.to_string()));
+            r.diff_truncated = true;
+        } else {
+            r.diff = diff.clone();
+        }
+        if req.class == "T2"
+            && let Some(why) = weakened_tests(&diff)
+        {
+            violations.push("weakened_tests");
+            r.notes.push(format!("assertion rule: {why}"));
+        }
+    }
+
+    let verdict = (|| -> Result<Option<(&'static str, String)>, String> {
+        // 4. Verdict of the checks, in the order that is cheapest to know.
+        if !r.reverted.is_empty() {
+            let n = r.reverted.len();
+            r.notes.push(format!("{n} change(s) outside the allowed files or in test files were reverted"));
+        }
+        if r.reason == "committed" {
+            return Ok(Some(("committed", "a task never commits".to_string())));
+        }
+        if !agent_ok {
+            let why = r.agent.as_ref().map(|a| if a.timed_out { "ragon exec timed out".to_string() } else { format!("ragon exec failed ({:?})", a.exit_code) }).unwrap_or_default();
+            return Ok(Some(("agent", why)));
+        }
+        if let Some(&violation) = violations.first() {
+            return Ok(Some((violation, "rejected by the policy rules (§6.2)".to_string())));
+        }
+        if touched.is_empty() {
+            return Ok(Some(("empty", "the agent changed no allowed file".to_string())));
+        }
+        let limit = size_limit(&req.class);
+        if r.changed_lines > limit {
+            let note = format!("{} changed lines, the limit for {} is {limit}", r.changed_lines, req.class);
+            return Ok(Some(("too_large", note)));
+        }
+        if r.diff_truncated {
+            let note = format!(
+                "the diff is over {MAX_DIFF_CHARS} characters; it is not returned, the full diff is at {}",
+                task_dir.join("diff.patch").display()
+            );
+            return Ok(Some(("too_large", note)));
+        }
+
+        // 5. The acceptance test, then the cheap gates.
+        let mut acc = run_test_in(accept_b, runner, &env.ragon_bin, true)?;
+        acc.target = accept.target.clone();
+        acc.tail = elsewhere(&acc.tail, &accept_b.worktree, &wt_str);
+        acc.summary = elsewhere(&acc.summary, &accept_b.worktree, &wt_str);
+        let acc_ok = acc.passed;
+        r.acceptance = Some(acc);
+        // The test ran the model's code in its copy: what it did there stays there.
+        let after = test_copy.changes();
+        let mut left: Vec<String> = after.list.into_iter().map(|c| c.path).collect();
+        left.retain(|p| !touched.contains(p));
+        left.extend(after.refused);
+        if !left.is_empty() {
+            r.notes.push(format!(
+                "the test run left changes in its copy, not in the worktree: {}",
+                tail_of(&left.join(", "), 5, 500).0
+            ));
+        }
+        if taken.iter().any(|c| !test_copy.holds(c)) {
+            return Ok(Some(("acceptance", "the test run changed the files of the diff after they were checked".to_string())));
+        }
+        if !acc_ok {
+            return Ok(Some(("acceptance", "the acceptance test does not pass".to_string())));
+        }
+        if let Some(copy) = &gate_copy {
+            let dir = &copy.path;
+            let ruff = venv_tool(&wt, "ruff");
+            for (name, sub) in [("ruff format --check", "format"), ("ruff check", "check")] {
+                let mut argv = vec![ruff.clone(), sub.to_string()];
+                if sub == "format" {
+                    argv.push("--check".to_string());
+                }
+                if sub == "check" {
+                    argv.push("--output-format=concise".to_string());
+                }
+                argv.push("--".to_string());
+                argv.extend(py.iter().map(|p| p.to_string()));
+                // ruff reads the copy's own config: the sandbox too.
+                let spec = RunSpec {
+                    argv: sandboxed(&env.ragon_bin, dir, dir, &argv)?,
+                    cwd: dir.clone(),
+                    env: sandbox_env(),
+                    stdin: None,
+                    timeout_s: 120,
+                    batch: false,
+                    disposable: true,
+                };
+                let out = runner.run(&spec)?;
+                let mut ok = out.exit == Some(0) && !out.timed_out;
+                let mut tail = tail_of(&out.output, 15, 1500).0;
+                if sub == "check" && out.exit == Some(1) && !out.timed_out && !parse_findings(&out.output).is_empty() {
+                    // Only findings the edit introduced fail the gate: compare with the files at HEAD.
+                    let base: Result<Vec<_>, String> = py.iter().map(|p| ruff_baseline(runner, env, dir, &ruff, p)).collect();
+                    match base.map(|base| introduced_findings(&out.output, &base.concat())) {
+                        Ok(new) if new.is_empty() => {
+                            ok = true;
+                            tail = "only findings already in the files before the edit".to_string();
+                        }
+                        Ok(new) => tail = tail_of(&new.join("\n"), 15, 1500).0,
+                        Err(e) => tail = e,
+                    }
+                }
+                let tail = elsewhere(&tail, &dir.display().to_string(), &wt_str);
+                r.gates.push(Gate { name: name.to_string(), ok, tail });
+            }
+            if r.gates.iter().any(|g| !g.ok) {
+                return Ok(Some(("gate", "a gate fails on the touched Python files".to_string())));
+            }
+        }
+        r.pass = true;
+        r.reason = "ok".to_string();
+        Ok(None)
+    })();
+    if let Some((reason, note)) = tri!(verdict) {
+        r = fail(r, reason, &note);
+    }
+
     if !taken.is_empty() {
         let mut why = tri!(moved_on(runner, &wt, &git_text, &base));
         if why.is_none() {
-            let _writing = tri!(runner.cancellation().map(|request| request.begin_write()).transpose());
             match source.take_over(&taken) {
-                Ok(taken_over) => match shown(runner, &wt, &taken) {
+                Ok(taken_over) => match shown(runner, &wt, &taken).and_then(|()| {
+                    runner.cancellation().map_or(Ok(()), |request| request.commit_write().map_err(str::to_owned))
+                }) {
                     Ok(()) => {
                         if let Err(e) = taken_over.keep() {
                             r.notes
@@ -1265,9 +1400,13 @@ pub fn execute(
                             Ok(()) => e,
                             Err(also) => format!("{e}; and not all could be put back: {also}"),
                         });
-                        let mut args = vec!["reset", "-q", "--"];
-                        args.extend(touched.iter().map(String::as_str));
-                        tri!(git(runner, &wt, &args));
+                        // This compensating write also runs when the request runner has stopped.
+                        let new_paths: Vec<&str> = taken.iter().filter(|change| change.code == '?')
+                            .map(|change| change.path.as_str()).collect();
+                        if !new_paths.is_empty() {
+                            let args: Vec<&str> = ["reset", "-q", "--"].into_iter().chain(new_paths).collect();
+                            tri!(git(&SystemRunner, &wt, &args));
+                        }
                     }
                 },
                 Err(e) => why = Some(e),
@@ -1278,143 +1417,9 @@ pub fn execute(
         }
     }
 
-    // 3. The diff of what stays.
-    let mut diff_args = vec!["diff", "--no-color", "--no-renames", "HEAD", "--"];
-    diff_args.extend(touched.iter().map(String::as_str));
-    if !touched.is_empty() {
-        let diff = tri!(git(runner, &wt, &diff_args));
-        let mut nargs = vec!["diff", "--numstat", "--no-renames", "HEAD", "--"];
-        nargs.extend(touched.iter().map(String::as_str));
-        r.changed_lines =
-            parse_numstat(&tri!(git(runner, &wt, &nargs))).iter().map(|n| n.added + n.deleted).sum();
-        if diff.chars().count() > MAX_DIFF_CHARS {
-            tri!(std::fs::write(task_dir.join("diff.patch"), &diff).map_err(|e| e.to_string()));
-            r.diff_truncated = true;
-        } else {
-            r.diff = diff.clone();
-        }
-        if req.class == "T2"
-            && let Some(why) = weakened_tests(&diff)
-        {
-            violations.push("weakened_tests".to_string());
-            r.notes.push(format!("assertion rule: {why}"));
-        }
+    if r.pass {
+        r.notes.push("the diff is in the worktree as uncommitted changes; review it, then record the verdict with task_verdict".to_string());
     }
-
-    // 4. Verdict of the checks, in the order that is cheapest to know.
-    if !r.reverted.is_empty() {
-        let n = r.reverted.len();
-        r.notes.push(format!("{n} change(s) outside the allowed files or in test files were reverted"));
-    }
-    if r.reason == "committed" {
-        return Ok(log_and_return(&ledger, &repo_hash, env, finish(fail(r, "committed", "a task never commits"))));
-    }
-    if !agent_ok {
-        let why = r.agent.as_ref().map(|a| if a.timed_out { "ragon exec timed out".to_string() } else { format!("ragon exec failed ({:?})", a.exit_code) }).unwrap_or_default();
-        return Ok(log_and_return(&ledger, &repo_hash, env, finish(fail(r, "agent", &why))));
-    }
-    if let Some(v) = violations.first() {
-        let v = v.clone();
-        return Ok(log_and_return(&ledger, &repo_hash, env, finish(fail(r, &v, "rejected by the policy rules (§6.2)"))));
-    }
-    if touched.is_empty() {
-        return Ok(log_and_return(&ledger, &repo_hash, env, finish(fail(r, "empty", "the agent changed no allowed file"))));
-    }
-    let limit = size_limit(&req.class);
-    if r.changed_lines > limit {
-        let note = format!("{} changed lines, the limit for {} is {limit}", r.changed_lines, req.class);
-        return Ok(log_and_return(&ledger, &repo_hash, env, finish(fail(r, "too_large", &note))));
-    }
-    if r.diff_truncated {
-        let note = format!(
-            "the diff is over {MAX_DIFF_CHARS} characters; it is not returned, the full diff is at {}",
-            task_dir.join("diff.patch").display()
-        );
-        return Ok(log_and_return(&ledger, &repo_hash, env, finish(fail(r, "too_large", &note))));
-    }
-
-    // 5. The acceptance test, then the cheap gates.
-    tri!(test_copy.show_new(&taken));
-    let mut acc = tri!(run_test_in(accept_b, runner, &env.ragon_bin, true));
-    acc.target = accept.target.clone();
-    acc.tail = elsewhere(&acc.tail, &accept_b.worktree, &wt_str);
-    acc.summary = elsewhere(&acc.summary, &accept_b.worktree, &wt_str);
-    let acc_ok = acc.passed;
-    r.acceptance = Some(acc);
-    // The test ran the model's code in its copy: what it did there stays there.
-    let after = test_copy.changes();
-    let mut left: Vec<String> = after.list.into_iter().map(|c| c.path).collect();
-    left.retain(|p| !touched.contains(p));
-    left.extend(after.refused);
-    if !left.is_empty() {
-        r.notes.push(format!(
-            "the test run left changes in its copy, not in the worktree: {}",
-            tail_of(&left.join(", "), 5, 500).0
-        ));
-    }
-    if taken.iter().any(|c| !test_copy.holds(c)) {
-        return Ok(log_and_return(
-            &ledger,
-            &repo_hash,
-            env,
-            finish(fail(
-                r,
-                "acceptance",
-                "the test run changed the files of the diff after they were checked",
-            )),
-        ));
-    }
-    if !acc_ok {
-        return Ok(log_and_return(&ledger, &repo_hash, env, finish(fail(r, "acceptance", "the acceptance test does not pass"))));
-    }
-    if let Some(copy) = &gate_copy {
-        let dir = &copy.path;
-        let ruff = venv_tool(&wt, "ruff");
-        for (name, sub) in [("ruff format --check", "format"), ("ruff check", "check")] {
-            let mut argv = vec![ruff.clone(), sub.to_string()];
-            if sub == "format" {
-                argv.push("--check".to_string());
-            }
-            if sub == "check" {
-                argv.push("--output-format=concise".to_string());
-            }
-            argv.push("--".to_string());
-            argv.extend(py.iter().map(|p| p.to_string()));
-            // ruff reads the copy's own config: the sandbox too.
-            let spec = RunSpec {
-                argv: tri!(sandboxed(&env.ragon_bin, dir, dir, &argv)),
-                cwd: dir.clone(),
-                env: sandbox_env(),
-                stdin: None,
-                timeout_s: 120,
-                batch: false,
-                disposable: true,
-            };
-            let out = tri!(runner.run(&spec));
-            let mut ok = out.exit == Some(0) && !out.timed_out;
-            let mut tail = tail_of(&out.output, 15, 1500).0;
-            if sub == "check" && out.exit == Some(1) && !out.timed_out && !parse_findings(&out.output).is_empty() {
-                // Only findings the edit introduced fail the gate: compare with the files at HEAD.
-                let base: Result<Vec<_>, String> = py.iter().map(|p| ruff_baseline(runner, env, dir, &ruff, p)).collect();
-                match base.map(|base| introduced_findings(&out.output, &base.concat())) {
-                    Ok(new) if new.is_empty() => {
-                        ok = true;
-                        tail = "only findings already in the files before the edit".to_string();
-                    }
-                    Ok(new) => tail = tail_of(&new.join("\n"), 15, 1500).0,
-                    Err(e) => tail = e,
-                }
-            }
-            let tail = elsewhere(&tail, &dir.display().to_string(), &wt_str);
-            r.gates.push(Gate { name: name.to_string(), ok, tail });
-        }
-        if r.gates.iter().any(|g| !g.ok) {
-            return Ok(log_and_return(&ledger, &repo_hash, env, finish(fail(r, "gate", "a gate fails on the touched Python files"))));
-        }
-    }
-    r.pass = true;
-    r.reason = "ok".to_string();
-    r.notes.push("the diff is in the worktree as uncommitted changes; review it, then record the verdict with task_verdict".to_string());
     Ok(log_and_return(&ledger, &repo_hash, env, finish(r)))
 }
 

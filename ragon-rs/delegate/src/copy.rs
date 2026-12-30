@@ -15,7 +15,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::exec::{
-    GitFolders, Runner, Tracked, git, git_alone, git_file, ignored_paths, is_build_artifact,
+    GitFolders, Runner, Tracked, git, git_file, ignored_paths, is_build_artifact,
 };
 use crate::folder::{Folder, Kind};
 use crate::paths::{as_kept, at, is_git, join, read_own, second_name};
@@ -640,7 +640,7 @@ impl Copy<'_> {
     /// The changes among `changes` in which git sees none: line endings it reads as the same, a
     /// right to run it does not keep. They are put back in the copy.
     pub fn drop_unseen(&mut self, changes: &mut Vec<Change>) -> Result<Vec<String>, String> {
-        let seen = seen_by_git(&self.path)?;
+        let seen = seen_by_git(self.source.runner, &self.path)?;
         let (kept, unseen): (Vec<_>, Vec<_>) = std::mem::take(changes)
             .into_iter()
             .partition(|c| c.code != 'M' || c.was.is_none() || seen.contains(&as_kept(&c.path)));
@@ -686,9 +686,9 @@ pub fn show_new(runner: &dyn Runner, dir: &Path, changes: &[Change]) -> Result<(
 }
 
 /// The paths in which git sees a difference from `HEAD` in `dir`.
-pub fn seen_by_git(dir: &Path) -> Result<Vec<String>, String> {
+pub fn seen_by_git(runner: &dyn Runner, dir: &Path) -> Result<Vec<String>, String> {
     let args = ["diff", "--name-only", "--no-renames", "-z", "HEAD"];
-    let names = git_alone(dir, &args)?;
+    let names = git(runner, dir, &args)?;
     Ok(names
         .split('\0')
         .filter(|n| !n.is_empty())
