@@ -280,6 +280,7 @@ pub fn post_tool_use(state: &mut State, input: &Input, root: &Path) -> Option<St
     state.calls += 1;
     if state.initial.is_empty() {
         state.initial = tree.fingerprint.clone();
+        state.initial_untracked = Some(tree.untracked.iter().filter(|path| is_code_path(path)).cloned().collect());
         state.seen.push(tree.fingerprint.clone());
     }
     let new_state = !state.seen.contains(&tree.fingerprint);
@@ -356,7 +357,11 @@ pub fn stop(state: &mut State, input: &Input, root: &Path) -> Option<String> {
     let fired = |state: &State, kind: &str| state.holds.iter().any(|hold| hold.kind == kind);
     let finish = state.guards.iter().any(|name| name == FINISH);
     let tests = state.guards.iter().any(|name| name == TESTS);
-    let code: Vec<String> = tree.changed.iter().filter(|path| is_code_path(path)).cloned().collect();
+    let mut code: Vec<String> = tree.changed.iter().filter(|path| is_code_path(path)).cloned().collect();
+    // A file the session added and never staged is changed code too.
+    if let Some(before) = &state.initial_untracked {
+        code.extend(tree.untracked.iter().filter(|path| is_code_path(path) && !before.contains(path)).cloned());
+    }
     let weakened = if tests { weakened(root, &tree.changed) } else { Vec::new() };
     state.last_stop = json!({
         "stop": state.stops,
@@ -646,6 +651,8 @@ pub struct Tree {
     pub clean: bool,
     /// The tracked files that differ from `HEAD`, deleted ones included.
     pub changed: Vec<String>,
+    /// The untracked files Git does not ignore.
+    pub untracked: Vec<String>,
 }
 
 impl Tree {
@@ -673,6 +680,7 @@ impl Tree {
             fingerprint,
             clean: diff.is_empty(),
             changed: names.lines().filter(|line| !line.is_empty()).map(str::to_string).collect(),
+            untracked: untracked.lines().filter(|line| !line.is_empty()).map(str::to_string).collect(),
         })
     }
 }
@@ -778,6 +786,8 @@ pub struct State {
     pub stops: u64,
     /// The tree's fingerprint after the first tool call, and every one seen since.
     pub initial: String,
+    /// The untracked code files that were there then. None in a state an earlier version wrote.
+    pub initial_untracked: Option<Vec<String>>,
     pub seen: Vec<String>,
     /// Tool calls that left the tree in a state not seen before, and the last one's number.
     pub edits: u64,
@@ -806,6 +816,7 @@ impl State {
             "calls": self.calls,
             "stops": self.stops,
             "initial": self.initial,
+            "initial_untracked": self.initial_untracked,
             "seen": self.seen,
             "edits": self.edits,
             "last_edit_call": self.last_edit_call,
@@ -842,6 +853,7 @@ impl State {
             calls: number(value, "calls"),
             stops: number(value, "stops"),
             initial: text(value, "initial"),
+            initial_untracked: value["initial_untracked"].is_array().then(|| texts(value, "initial_untracked")),
             seen: texts(value, "seen"),
             edits: number(value, "edits"),
             last_edit_call: number(value, "last_edit_call"),
@@ -1242,7 +1254,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5962"]
     fn an_untested_new_untracked_file_is_held() {
         let (repo, home) = repository("untracked");
         // Here before the session's first call: not this session's work.
