@@ -295,6 +295,52 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5590"]
+    fn explicit_codex_home_is_created_when_missing() {
+        const CHILD: &str = "RAGON_TEST_CREATE_CODEX_HOME";
+        if std::env::var_os(CHILD).is_some() {
+            set_codex_home();
+            codex_utils_home_dir::find_codex_home().expect("resolve the new explicit CODEX_HOME");
+            return;
+        }
+
+        // Startup reads process-wide environment variables. Set them in a child
+        // so other tests can run in parallel with their own homes.
+        let root = tempfile::tempdir().unwrap();
+        let upstream = root.path().join(".codex");
+        std::fs::create_dir(&upstream).unwrap();
+        std::fs::write(upstream.join("history.jsonl"), "{}\n").unwrap();
+        let custom = root.path().join("custom").join("agent");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "home::tests::explicit_codex_home_is_created_when_missing",
+                "--include-ignored",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", root.path())
+            .env("USERPROFILE", root.path())
+            .env("CODEX_HOME", &custom)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(custom.is_dir());
+        assert!(!custom.join("history.jsonl").exists());
+        assert!(!root.path().join(".ragon").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&custom).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+    }
+
+    #[test]
     fn files_left_in_the_old_home_folder_are_named_once_and_stay() {
         let (old, home) = (scratch("old-home"), scratch("profile"));
         let ragon_home = home.join(RAGON_HOME_DIR);
