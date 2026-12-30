@@ -2269,6 +2269,34 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    #[test]
+    fn a_public_key_file_with_part_of_a_key_is_made_whole() {
+        let d = dir("part-pub");
+        let key = key_path(&d);
+        let made = ensure_key(&key).unwrap();
+        let public = PathBuf::from(format!("{}.pub", key.display()));
+        let private = std::fs::read(&key).unwrap();
+        let data = made.split_whitespace().nth(1).unwrap();
+        for kept in [20, 40, 67] {
+            std::fs::write(&public, format!("ssh-ed25519 {} ragon-node\n", &data[..kept])).unwrap();
+            assert_eq!(ensure_key(&key).as_deref(), Some(made.as_str()), "{kept}");
+            assert_eq!(std::fs::read_to_string(&public).unwrap().trim(), made, "{kept}");
+        }
+        assert!(std::fs::read(&key).unwrap() == private);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn no_private_key_is_made_beside_a_public_file_that_cannot_be_removed() {
+        let d = dir("stuck-pub");
+        let key = key_path(&d);
+        // A folder stands for a file that is held: neither a removal nor a rename over it works.
+        std::fs::create_dir_all(format!("{}.pub/held", key.display())).unwrap();
+        assert_eq!(ensure_key(&key), None);
+        assert!(!key.exists(), "a private key was published beside a public file of another");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// Runs the forced command a line carries, as sshd would, against a node called `node-b`.
     fn asked(text: &str, request: &str, keys: &Path) -> (Option<i32>, String) {
         let forced = text.lines().last().unwrap().split('"').nth(1).unwrap();

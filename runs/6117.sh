@@ -11,7 +11,8 @@ if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, rich, argon2, cryptography
     prepare_run_python
 fi
 cd "$RUN_REPO"
-run_pytest 7 \
+run_pytest 10 \
+    tests/test_node_pairing.py::test_a_public_key_file_that_holds_part_of_a_key_is_made_whole \
     tests/test_node_pairing.py::test_a_public_key_file_whose_write_was_cut_is_made_whole \
     tests/test_node_pairing.py::test_two_callers_at_once_get_the_one_key \
     tests/test_node_pairing.py::test_ensure_key_rebuilds_missing_pub_from_private_key \
@@ -25,7 +26,9 @@ export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
 cd "$fixture/src/codex-rs"
 for test in ensure_key_rebuilds_missing_pub_without_replacing_private_key \
     callers_at_once_get_the_one_key_and_never_a_cut_public_file \
-    a_public_key_file_cut_before_its_first_byte_is_made_whole; do
+    a_public_key_file_cut_before_its_first_byte_is_made_whole \
+    a_public_key_file_with_part_of_a_key_is_made_whole \
+    no_private_key_is_made_beside_a_public_file_that_cannot_be_removed; do
     name=node_pairing::tests::$test
     cargo test --release -p ragon-launcher --lib -- --exact "$name" 2>&1 | tee "$RUN_EVIDENCE/cargo-$test.log"
     expect_cargo_pass "$RUN_EVIDENCE/cargo-$test.log" "$name"

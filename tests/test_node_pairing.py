@@ -1006,6 +1006,19 @@ def test_a_public_key_file_whose_write_was_cut_is_made_whole(cut):
 
 
 @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+@pytest.mark.parametrize("kept", [20, 40, 67])
+def test_a_public_key_file_that_holds_part_of_a_key_is_made_whole(kept):
+    """A write of an earlier release can have left the type and only the start of the key."""
+    made = NodePairing.ensure_key()
+    key = NodePairing.key_path()
+    private, public = key.read_bytes(), Path(f"{key}.pub")
+    kind, data = made.split()[:2]
+    public.write_text(f"{kind} {data[:kept]} ragon-node\n", encoding="utf-8")
+    assert NodePairing.ensure_key() == made
+    assert (key.read_bytes(), public.read_text(encoding="utf-8").strip()) == (private, made)
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
 @pytest.mark.parametrize("missing", ["both files", "the public file"])
 def test_two_callers_at_once_get_the_one_key(missing, tmp_path, monkeypatch):
     """The first one's ssh-keygen stops half way, with an empty `.pub`, until the second one had its turn."""
