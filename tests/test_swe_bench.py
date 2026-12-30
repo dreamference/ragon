@@ -1195,7 +1195,7 @@ class QuietMachine:
         return cls.refuse
 
     @classmethod
-    def start_blocker(cls, vllm_host, ragon_bin, active, settings, priority=False):
+    def start_blocker(cls, vllm_host, ragon_bin, active, settings, local=True, priority=False):
         return cls.blocker
 
 
@@ -1385,7 +1385,8 @@ def run(bench, **arguments):
 def bench_model_http(monkeypatch):
     """Serve the model and node metadata on loopback while the runner uses its normal URL.
 
-    A route holds a document, raw bytes, an error status, or an event: no answer until it is set.
+    A route holds a document, raw bytes, an error status, an event (no answer until it is set) or a
+    function that answers by itself.
     """
     routes = {"/v1/models": {"data": [{"id": "test-model", "max_model_len": 262144}]}}
     requests = []
@@ -1396,6 +1397,9 @@ def bench_model_http(monkeypatch):
             answer = routes.get(self.path, 404)
             if isinstance(answer, threading.Event):
                 answer.wait(60)
+                return
+            if callable(answer):
+                answer(self)
                 return
             if isinstance(answer, int):
                 self.send_error(answer)
@@ -1484,25 +1488,71 @@ def test_benchmark_starts_both_tasks_without_a_follower_marker(bench, bench_mode
     } == dict.fromkeys(IDS[:2], "done")
 
 
+FOLLOWER = _bench_node_info(follows="fixture-primary")
+FOLLOWER_BODY = json.dumps(FOLLOWER).encode("utf-8")
+
+
+def _answers_cut_short(handler):
+    handler.send_response(200)
+    handler.send_header("Content-Length", str(len(FOLLOWER_BODY) + 1))
+    handler.end_headers()
+    handler.wfile.write(FOLLOWER_BODY)
+
+
+def _redirects_to_a_follower(handler):
+    handler.send_response(302)
+    handler.send_header("Location", "/a-follower")
+    handler.send_header("Content-Length", "0")
+    handler.end_headers()
+
+
 @pytest.mark.parametrize(
     "answer",
     [
         401,
         b"<html>",
         [],
-        {"accounts": True, "follows": ""},
-        {"accounts": True, "follows": None},
-        {"accounts": True, "follows": True},
+        dict(FOLLOWER, follows=""),
+        dict(FOLLOWER, follows=None),
+        dict(FOLLOWER, follows=True),
         # With accounts off `ragon` asks no primary, so a follower's own server does the work.
-        {"accounts": False, "follows": "fixture-primary"},
+        dict(FOLLOWER, accounts=False),
+        # The launcher takes neither for a node that follows another one (`parse_info`, `followed`).
+        {"accounts": True, "follows": "fixture-primary"},
+        dict(_bench_node_info(), follows="fixture primary"),
+        dict(FOLLOWER, follows="fixture-primary\n"),
+        dict(FOLLOWER, follows="primär"),
+        FOLLOWER_BODY + b" " * 65536,
+        FOLLOWER_BODY.replace(b"fixture-cluster", b"\xff").replace(b"fixture-node", b"\xff"),
+        b"[" * 60000,
+        _answers_cut_short,
+        _redirects_to_a_follower,
     ],
-    ids=["401", "no-json", "no-object", "empty", "null", "no-id", "accounts-off"],
+    ids=[
+        "401",
+        "no-json",
+        "no-object",
+        "empty",
+        "null",
+        "no-text",
+        "accounts-off",
+        "no-node",
+        "blank-in-id",
+        "newline-in-id",
+        "no-ascii-id",
+        "too-long",
+        "no-utf-8",
+        "too-deep",
+        "cut-short",
+        "redirect",
+    ],
 )
 def test_benchmark_starts_when_the_node_names_no_primary_to_sign_in_at(
     bench, bench_model_http, answer
 ):
     routes, requests = bench_model_http
     routes["/ragon/v1/info"] = answer
+    routes["/a-follower"] = FOLLOWER
 
     assert run(bench, instances=IDS[:2]) == 0
     assert requests.count("/ragon/v1/info") == 1
@@ -1516,6 +1566,36 @@ def test_benchmark_starts_when_the_node_answers_too_late(bench, bench_model_http
     try:
         assert run(bench, instances=IDS[:2]) == 0
         assert time.monotonic() - asked < 30
+    finally:
+        released.set()
+    assert requests.count("/ragon/v1/info") == 1
+    assert set(SweBenchRunStore("r1").finished()) == set(IDS[:2])
+
+
+@pytest.mark.parametrize("slow", ["headers", "body"])
+def test_benchmark_starts_when_the_node_answers_in_pieces_past_the_wait(
+    bench, bench_model_http, slow
+):
+    routes, requests = bench_model_http
+    head = b"HTTP/1.0 200 OK\r\nContent-Length: %d\r\n\r\n" % len(FOLLOWER_BODY)
+    at_once, piecemeal = (b"", head) if slow == "headers" else (head, FOLLOWER_BODY)
+    released = threading.Event()
+
+    def drip(handler):
+        # Each piece comes well within a socket's 3 s, the whole answer after about 5 s.
+        size = len(piecemeal) // 10 + 1
+        with contextlib.suppress(OSError):
+            handler.wfile.write(at_once)
+            for start in range(0, len(piecemeal), size):
+                handler.wfile.write(piecemeal[start : start + size])
+                if released.wait(0.55):
+                    return
+            if slow == "headers":
+                handler.wfile.write(FOLLOWER_BODY)
+
+    routes["/ragon/v1/info"] = drip
+    try:
+        assert run(bench, instances=IDS[:2]) == 0
     finally:
         released.set()
     assert requests.count("/ragon/v1/info") == 1
@@ -1547,7 +1627,7 @@ def test_a_resumed_run_with_open_tasks_is_refused_on_a_follower(bench, bench_mod
     assert run(bench) != 0
     assert _run_files(store) == before
     assert len(bench["docker"].calls) == calls
-    assert requests == ["/ragon/v1/info"]
+    assert [path for path in requests if path != "/v1/models"] == ["/ragon/v1/info"]
     assert capsys.readouterr().out.count("follows another primary") == 1
 
 
@@ -1583,7 +1663,7 @@ def test_another_machines_follower_is_refused_before_a_relay_opens(
 
     assert run(bench, instances=IDS[:2]) != 0
     assert (opened, bench["docker"].calls) == ([], [])
-    assert requests == ["/ragon/v1/info"]
+    assert [path for path in requests if path != "/v1/models"] == ["/ragon/v1/info"]
     assert not SweBenchRunStore("r1").directory.exists()
 
 
@@ -3757,6 +3837,128 @@ def test_without_a_gate_an_open_session_leaves_an_idle_replica_to_the_run(bench,
     assert replica_hosts == ["http://replica.example.invalid:8000"]
     notes = SweBenchRunStore("r1").state("acme__widget-1")["notes"]
     assert "model server: spark-2 (a replica of this machine's model)" in notes
+
+
+REPLICA = "http://replica.example.invalid:8000"
+
+
+@pytest.fixture
+def two_lanes(gated, monkeypatch):
+    """The configured server and one paired node's; `follows` holds the servers of followers."""
+    follows, asked, opened = set(), [], []
+    monkeypatch.setattr(
+        FakeHost,
+        "signs_in_elsewhere",
+        classmethod(lambda cls, host, timeout=3.0: asked.append(host) or host in follows),
+    )
+
+    def lanes(cls, vllm_host, served, settings, parallel):
+        both = [
+            {"name": name, "node": node, "host": host, "parallel": 2, "budget": None}
+            for name, node, host in (
+                ("this machine", None, vllm_host),
+                ("spark-2", "2222-bbbb", REPLICA),
+            )
+        ]
+        return both, []
+
+    def relays(cls, gateway, lanes):
+        for lane in lanes:
+            lane["model_url"] = f"http://{gateway}:40001"
+            opened.append(lane["host"])
+        return []
+
+    monkeypatch.setattr(SweBenchRunner, "lanes", classmethod(lanes))
+    monkeypatch.setattr(SweBenchRunner, "open_relays", classmethod(relays))
+    monkeypatch.setattr(ModelGate, "probe", classmethod(lambda cls, host, timeout=2.0: None))
+    return dict(gated, follows=follows, asked=asked, opened=opened)
+
+
+def _servers_of_containers(bench):
+    created = [call for call in bench["docker"].calls if call[0] == "run"]
+    return [
+        dict(a.split("=", 1) for i, a in enumerate(call) if call[i - 1] == "-e")[
+            "DREAMFERENCE_VLLM_HOST"
+        ]
+        for call in created
+    ]
+
+
+def test_a_replica_that_follows_another_primary_gets_no_instance(two_lanes, monkeypatch, capsys):
+    class BusyAtFirst(QuietMachine):
+        looks = 0
+
+        @classmethod
+        def start_blocker(cls, vllm_host, ragon_bin, active, settings, local=True, priority=False):
+            cls.looks += local
+            return "the model server is busy" if local and cls.looks <= 2 else None
+
+    monkeypatch.setattr(SweBenchRunner, "admission", BusyAtFirst)
+    two_lanes["follows"].add(REPLICA)
+
+    assert run(two_lanes, instances=IDS[:2]) == 0
+    assert _servers_of_containers(two_lanes) == ["http://172.30.0.1:8000"] * 2
+    assert two_lanes["opened"] == []
+    assert sorted(two_lanes["asked"]) == sorted({"http://localhost:8000", REPLICA})
+    assert capsys.readouterr().out.count("spark-2: no task can sign in at") == 1
+
+
+@pytest.mark.parametrize("configured", ["http://localhost:8000", "http://node-b.local:8300"])
+def test_a_replica_takes_every_instance_when_the_configured_server_is_a_followers(
+    two_lanes, monkeypatch, capsys, configured
+):
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", configured)
+    two_lanes["follows"].add(configured)
+
+    assert run(two_lanes, instances=IDS[:2]) == 0
+    assert _servers_of_containers(two_lanes) == ["http://172.30.0.1:40001"] * 2
+    assert two_lanes["opened"] == [REPLICA]
+    assert two_lanes["asked"] == [configured, REPLICA]
+    assert two_lanes["written"] == [], "no task is served here, so this gate stays open"
+    assert capsys.readouterr().out.count("this machine: no task can sign in at") == 1
+
+
+def test_a_benchmark_is_refused_once_when_every_server_is_a_followers(two_lanes, capsys):
+    two_lanes["follows"].update({"http://localhost:8000", REPLICA})
+
+    assert run(two_lanes, instances=IDS[:2]) == 1
+    assert two_lanes["docker"].calls == [] and two_lanes["written"] == []
+    assert two_lanes["asked"] == ["http://localhost:8000", REPLICA]
+    assert not SweBenchRunStore("r1").directory.exists()
+    assert capsys.readouterr().out.count("follows another primary") == 1
+
+
+def test_no_instance_starts_when_the_one_usable_replica_is_gone_after_the_wait(
+    two_lanes, monkeypatch, capsys
+):
+    two_lanes["follows"].add("http://localhost:8000")
+    both, looks = SweBenchRunner.lanes, []
+
+    def lanes(cls, *arguments):
+        looks.append(1)
+        found, notes = both(*arguments)
+        return found[: 2 if len(looks) == 1 else 1], notes
+
+    monkeypatch.setattr(SweBenchRunner, "lanes", classmethod(lanes))
+
+    assert run(two_lanes, instances=IDS[:2]) == 1
+    assert _servers_of_containers(two_lanes) == [] and two_lanes["opened"] == []
+    assert SweBenchRunStore("r1").manifest() is None
+    assert capsys.readouterr().out.count("follows another primary") == 1
+
+
+def test_a_follower_behind_a_front_door_is_refused_without_asking_a_node(bench, monkeypatch):
+    from dreamference.node import NodePairing
+    from dreamference.node.door_node_list import DoorNodeList
+
+    monkeypatch.setattr(FakeHost, "signs_in_elsewhere", classmethod(lambda cls, host: True))
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: [{"node": "2222-bbbb"}]))
+    monkeypatch.setattr(DoorNodeList, "in_use", classmethod(lambda cls: True))
+    monkeypatch.setattr(
+        NodePairing, "run", classmethod(lambda cls, *args, **kwargs: pytest.fail("no SSH"))
+    )
+    assert run(bench, instances=IDS[:2]) == 1
+    assert bench["docker"].calls == []
 
 
 def test_without_a_paired_node_a_benchmark_asks_nobody(bench, monkeypatch):

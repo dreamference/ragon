@@ -10,11 +10,17 @@ if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, rich, argon2, cryptography
 fi
 cd "$RUN_REPO"
 suite=tests/test_swe_bench.py
-run_pytest 17 \
+run_pytest 34 \
     "$suite::test_benchmark_refuses_follower_before_starting_any_task" \
     "$suite::test_benchmark_starts_both_tasks_without_a_follower_marker" \
     "$suite::test_benchmark_starts_when_the_node_names_no_primary_to_sign_in_at" \
     "$suite::test_benchmark_starts_when_the_node_answers_too_late" \
+    "$suite::test_benchmark_starts_when_the_node_answers_in_pieces_past_the_wait" \
+    "$suite::test_a_replica_that_follows_another_primary_gets_no_instance" \
+    "$suite::test_a_replica_takes_every_instance_when_the_configured_server_is_a_followers" \
+    "$suite::test_a_benchmark_is_refused_once_when_every_server_is_a_followers" \
+    "$suite::test_no_instance_starts_when_the_one_usable_replica_is_gone_after_the_wait" \
+    "$suite::test_a_follower_behind_a_front_door_is_refused_without_asking_a_node" \
     "$suite::test_a_resumed_run_with_open_tasks_is_refused_on_a_follower" \
     "$suite::test_a_resumed_run_with_nothing_left_ends_as_before_on_a_follower" \
     "$suite::test_another_machines_follower_is_refused_before_a_relay_opens" \

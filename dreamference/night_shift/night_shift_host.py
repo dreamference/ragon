@@ -13,6 +13,8 @@ import json
 import os
 import re
 import subprocess
+import threading
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
@@ -158,6 +160,12 @@ MARKER_SUBCOMMANDS: Final[frozenset] = frozenset({b"app-server", b"web"})
 
 GIB: Final[int] = 1024**3
 
+# A node's `/ragon/v1/info` is under 1 KB; a longer answer is another server's.
+NODE_DOCUMENT_MAX: Final[int] = 64 * 1024
+
+# What the launcher takes for a primary's id (`followed` in ragon-rs/node-locator/src/lib.rs).
+PRIMARY_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9-]+")
+
 # The part of the KV pool a night run divides between its tasks. Codex compacts after the turn that
 # crosses its limit, so a session can overshoot by one turn's tokens; the rest of the pool absorbs
 # that instead of the server retracting a request.
@@ -230,27 +238,66 @@ class NightShiftHost:
         """Whether the model server's node has accounts and follows another primary.
 
         `ragon` refuses to sign in at such a node (ragon-rs/src/auth/prove.rs). With accounts off it
-        never asks who the primary is and works there.
+        never asks who the primary is and works there. The document counts as the launcher reads it
+        (`parse_info`, `followed`): the node names itself, and what it follows is an id.
 
         Args:
             host: The server's base URL.
-            timeout: Seconds to wait.
+            timeout: Seconds for the whole lookup, however slowly the answer comes.
 
         Returns:
-            bool: True only when the node says so itself. No answer in time, an error status, a server
-            without a gate and an answer that cannot be read say nothing about a primary.
+            bool: True only when the node says so itself. No whole answer in time, an error status, a
+            redirect, a server without a gate and an answer that cannot be read say nothing about a
+            primary.
         """
         from dreamference.vllm_server.model_gate_service import INFO_PATH
 
-        try:
-            with cls.urlopen(f"{host.rstrip('/')}{INFO_PATH}", timeout=timeout) as response:
-                info = json.load(response)
-        except (OSError, ValueError, http.client.HTTPException):
-            return False
+        url = f"{host.rstrip('/')}{INFO_PATH}"
+        # A socket's timeout starts again with every piece, so the clock runs outside the lookup.
+        answers: list[object] = []
+        asking = threading.Thread(
+            target=lambda: answers.append(cls._node_document(url, timeout)), daemon=True
+        )
+        asking.start()
+        asking.join(timeout)
+        info = answers[0] if answers else None
         if not isinstance(info, dict) or info.get("accounts") is not True:
             return False
-        follows = info.get("follows")
-        return isinstance(follows, str) and bool(follows)
+        node_id, follows = info.get("node_id"), info.get("follows")
+        return (
+            isinstance(node_id, str)
+            and bool(node_id)
+            and isinstance(follows, str)
+            and PRIMARY_ID.fullmatch(follows) is not None
+        )
+
+    @staticmethod
+    def _node_document(url: str, timeout: float) -> object:
+        """What this address itself answers, or None for anything but one whole, readable document."""
+        end = time.monotonic() + timeout
+        # Built by hand: `build_opener` adds the proxies and follows a redirect to another server.
+        opener = urllib.request.OpenerDirector()
+        for handler in (
+            urllib.request.UnknownHandler(),
+            urllib.request.HTTPHandler(),
+            urllib.request.HTTPSHandler(),
+            urllib.request.HTTPDefaultErrorHandler(),
+            urllib.request.HTTPErrorProcessor(),
+        ):
+            opener.add_handler(handler)
+        try:
+            with opener.open(url, timeout=timeout) as response:
+                body = b""
+                while time.monotonic() < end and (
+                    piece := response.read1(NODE_DOCUMENT_MAX + 1 - len(body))
+                ):
+                    body += piece
+                # `length` is what is still missing of the size the answer announced.
+                if response.length or len(body) > NODE_DOCUMENT_MAX:
+                    return None
+            return json.loads(body.decode("utf-8"))
+        except (OSError, ValueError, RecursionError, http.client.HTTPException):
+            return None
 
     @classmethod
     def metrics(cls, host: str, timeout: float = 3.0) -> dict[str, float] | None:

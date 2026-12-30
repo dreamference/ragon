@@ -70,6 +70,12 @@ POLL_S: Final[float] = 5.0
 # What the lock file says while a benchmark run holds Night Shift's runner lock.
 LOCK_HOLDER: Final[str] = "a SWE-bench run"
 
+# Why a run with tasks left does not start where no model server lets their `ragon` sign in.
+NO_SIGN_IN: Final[str] = (
+    "the configured model server's machine follows another primary, so no task could sign in there, "
+    "and no paired node can take the tasks; start the run on the primary using its own model server."
+)
+
 # The prompts compiled into `ragon` (ragon-rs/src/prompt.rs); any other name is a file in
 # `$CODEX_HOME/system-prompts/`. A run's manifest without a prompt ran the default.
 BUILT_IN_PROMPTS: Final[tuple] = ("default", "offline", "high-swe", "ask", "chat", "chat-work")
@@ -769,8 +775,10 @@ class SweBenchRunner:
         vllm_host = DreamferenceConfig().vllm_host
 
         store = SweBenchRunStore(name or cls.default_name())
+        # Which model servers' machines follow another primary, each asked once in the run.
+        followers: dict[str, bool] = {}
         refusal = cls.resume_problem(store.manifest(), wanted_shard) or cls.follower_problem(
-            store, vllm_host
+            store, vllm_host, settings, followers
         )
         if refusal:
             _say(f"❌ Run {store.name}: {refusal}")
@@ -821,11 +829,13 @@ class SweBenchRunner:
             # The model gate refuses every request but this run's while the block lasts (§18). A server on
             # another machine (`vllm_host` naming it) has no gate of this machine's in front of it, so this
             # machine's gate is left open and the run waits for other requests there as it would without one.
+            # So is the gate of a machine that follows another primary: no task is served there.
             remote = cls.remote_server(vllm_host)
             route = cls._route(gateway, vllm_host, remote)
             if route is None:
                 return 1
-            subnet = None if remote else SweBenchDocker.subnet(swe_bench_settings.NETWORK_NAME)
+            unheld = remote or followers.get(vllm_host, False)
+            subnet = None if unheld else SweBenchDocker.subnet(swe_bench_settings.NETWORK_NAME)
             with cls.gate_hold(store, vllm_host, subnet, label) as hold:
                 reason = cls._admission_refusal(
                     store,
@@ -846,6 +856,14 @@ class SweBenchRunner:
                     _say(f"⚠️  Not run: the model server at {vllm_host} is not answering.")
                     return 1
                 parallel = cls._lane_parallel(vllm_host, settings, served)
+                lanes, lane_notes = cls.lanes(vllm_host, served, settings, parallel)
+                if cls.has_open_tasks(store):
+                    lanes, left_out = cls.sign_in_lanes(lanes, followers)
+                    lane_notes = lane_notes + left_out
+                if not lanes:  # a node that could take the tasks a moment ago no longer can
+                    _say(f"⚠️  Not run: {NO_SIGN_IN}")
+                    return 1
+                parallel = lanes[0]["parallel"]
                 runtime_hash = SweBenchRuntime.ensure(ragon_bin, SweBenchHarness.tool("patchelf"))
                 if runtime_hash is None:
                     return 1
@@ -876,6 +894,8 @@ class SweBenchRunner:
                     served,
                     runtime_hash,
                     parallel,
+                    lanes,
+                    lane_notes,
                     end,
                     evaluate,
                     keep_images,
@@ -1255,6 +1275,8 @@ class SweBenchRunner:
         served: tuple[str, int],
         runtime_hash: str,
         parallel: int,
+        lanes: list[dict[str, Any]],
+        lane_notes: list[str],
         end: datetime | None,
         evaluate: bool,
         keep_images: bool,
@@ -1267,8 +1289,9 @@ class SweBenchRunner:
         """
         model_url = route.url
         run_prompt = str(manifest.get("prompt") or DEFAULT_RUN_PROMPT)
-        lanes, lane_notes = cls.lanes(vllm_host, served, settings, parallel)
-        lanes[0]["fingerprint"] = route.fingerprint
+        for lane in lanes:
+            if lane["node"] is None:
+                lane["fingerprint"] = route.fingerprint
         for note in lane_notes:
             _say(f"   {note}")
         extra_env = cls._session_env(manifest, settings, run_prompt)
@@ -1896,22 +1919,24 @@ class SweBenchRunner:
 
         Args:
             gateway: The run network's gateway address.
-            lanes: The run's lanes, this machine's first.
+            lanes: The run's lanes; the one without a `node` is the configured server's.
             model_url: This machine's server as the containers reach it.
             remote_host: The other machine's server when the run is served from there, else None.
 
         Returns:
             list[SweBenchRelay]: The relays opened.
         """
-        if remote_host is not None:
+        configured = [lane for lane in lanes if lane["node"] is None]
+        if remote_host is not None and configured:
             _say(
                 f"   The model server is another machine's ({remote_host}): reached through a relay "
                 "on the run's network gateway.",
                 flush=True,
             )
             return cls.open_relays(gateway, lanes)
-        lanes[0]["model_url"] = model_url
-        return cls.open_relays(gateway, lanes[1:])
+        for lane in configured:
+            lane["model_url"] = model_url
+        return cls.open_relays(gateway, [lane for lane in lanes if lane["node"] is not None])
 
     @classmethod
     def run_groups(
@@ -2004,28 +2029,80 @@ class SweBenchRunner:
         return None
 
     @classmethod
-    def follower_problem(cls, store: SweBenchRunStore, vllm_host: str) -> str | None:
-        """Why no task of this run could start at the configured model server's node.
+    def has_open_tasks(cls, store: SweBenchRunStore) -> bool:
+        """Whether the run would start a task: it is new, or an instance has no final state yet.
 
-        Every task's `ragon` would refuse that node, so it is asked once, before the run writes
-        anything. A run with nothing left to do starts no task and is not refused.
+        Args:
+            store: The run.
+
+        Returns:
+            bool: False for a run whose instances are all finished.
+        """
+        manifest = store.manifest()
+        return manifest is None or not set(manifest["instances"]) <= set(store.finished())
+
+    @classmethod
+    def sign_in_lanes(
+        cls, lanes: list[dict[str, Any]], followers: dict[str, bool]
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """The lanes whose machine lets a task's `ragon` sign in, and a note per lane left out.
+
+        Args:
+            lanes: The run's lanes.
+            followers: What each server's machine said so far, by base URL; an address that is not in
+                it is asked and added.
+
+        Returns:
+            tuple: `(lanes, notes)`, the lanes in their order.
+        """
+        usable, notes = [], []
+        for lane in lanes:
+            host = lane["host"]
+            if host not in followers:
+                followers[host] = cls.host.signs_in_elsewhere(host)
+            if followers[host]:
+                notes.append(
+                    f"{lane['name']}: no task can sign in at {host}, whose accounts are another "
+                    "machine's, so its model server was not used."
+                )
+            else:
+                usable.append(lane)
+        return usable, notes
+
+    @classmethod
+    def follower_problem(
+        cls,
+        store: SweBenchRunStore,
+        vllm_host: str,
+        settings: "swe_bench_settings.SweBenchSettings",
+        followers: dict[str, bool],
+    ) -> str | None:
+        """Why no task of this run could sign in at any model server it may use.
+
+        Every task's `ragon` would refuse a node that follows another primary, so the configured
+        server's is asked once, before the run writes anything; the paired nodes are asked only when
+        it cannot take the tasks. A run with nothing left to do starts no task and is not refused.
 
         Args:
             store: The run.
             vllm_host: The configured model server's base URL, this machine's or another's.
+            settings: The benchmark's settings (`nodes`, `max_parallel`, `task_context`).
+            followers: See `sign_in_lanes`; filled here for the rest of the run.
 
         Returns:
             str | None: The reason, or None.
         """
-        manifest = store.manifest()
-        if manifest is not None and set(manifest["instances"]) <= set(store.finished()):
+        if not cls.has_open_tasks(store):
             return None
-        if not cls.host.signs_in_elsewhere(vllm_host):
+        followers[vllm_host] = cls.host.signs_in_elsewhere(vllm_host)
+        if not followers[vllm_host]:
             return None
-        return (
-            "the configured model server's machine follows another primary, so no task could sign in "
-            "there; start the run on that primary."
-        )
+        served = cls.host.served_model(vllm_host)
+        if served is not None:
+            lanes, _ = cls.lanes(vllm_host, served, settings, 1)
+            if cls.sign_in_lanes(lanes, followers)[0]:
+                return None
+        return NO_SIGN_IN
 
     @classmethod
     def default_name(cls) -> str:
