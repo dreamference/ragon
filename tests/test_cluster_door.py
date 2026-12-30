@@ -345,7 +345,6 @@ def door(primary, tmp_path_factory):  # noqa: F811
 # -- the issue's test ---------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6193: missing cluster trust leaves an empty reply")
 def test_missing_cluster_trust_answers_and_logs_once(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(ClusterTls, "directory", classmethod(lambda cls: tmp_path))
     service = ClusterDoor(MODEL_PORT)

@@ -105,6 +105,7 @@ class ClusterDoor:
         self.gate_socket = ModelGateDoor.socket_path(gate_dir or GATE_DIR, model_port)
         self.web_socket = Path(WEB_SOCKET).expanduser()
         self.said = ""
+        self.authority_unavailable = False
         self.clients: set[asyncio.StreamWriter] = set()
 
     @staticmethod
@@ -153,8 +154,8 @@ class ClusterDoor:
         try:
             if self.open_here():
                 await self.serve_one(reader, writer)
-        except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError, ClusterTlsError):
-            pass  # The client is gone or the certificate is; there is nobody to tell.
+        except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError):
+            pass  # The client is gone or sent an incomplete request.
         finally:
             writer.close()
             with contextlib.suppress(OSError, TimeoutError):
@@ -166,7 +167,6 @@ class ClusterDoor:
 
         Raises:
             OSError: When the client is gone; also `TimeoutError` and `IncompleteReadError`.
-            ClusterTlsError: When the cluster has no authority here.
         """
         try:
             head = await asyncio.wait_for(reader.readuntil(HEAD_END), HEAD_TIMEOUT_S)
@@ -179,7 +179,15 @@ class ClusterDoor:
             return
         method, path, headers = request
         head = ModelGateService.judged_head(head)
-        pem = ClusterTls.authority_pem()
+        try:
+            pem = ClusterTls.authority_pem()
+        except ClusterTlsError:
+            if not self.authority_unavailable:
+                self.authority_unavailable = True
+                self.say("cluster authority is unavailable")
+            await self.answer(writer, 503, "Service Unavailable", "cluster_unavailable")
+            return
+        self.authority_unavailable = False
         if path == CA_PATH and method in READ_METHODS:
             await ModelGateService.respond_raw(
                 writer,
@@ -313,6 +321,7 @@ class ClusterDoor:
     MESSAGES: Final = {
         "too_large": "The request's headers are too large.",
         "bad_request": "This is not an HTTP request.",
+        "cluster_unavailable": "The cluster authority is unavailable.",
         "no_certificate": "This machine's model port has no certificate.",
         "model_down": "The model server on the primary is not running or is still starting.",
         "web_down": "The web page on the primary is not running or is still starting.",
