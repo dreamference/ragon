@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=linux scope=shared kit=none
-set -u
-root=$(cd -- "$(dirname -- "$0")/.." && pwd)
-head=$(git -C "$root" rev-parse HEAD)
-result=FAIL
-if [[ -n ${RAGON_CARGO_WORKSPACE:-} ]] && (
-    cd -- "$RAGON_CARGO_WORKSPACE" &&
-    cargo test --release -p ragon-chat --test link -j "${CARGO_BUILD_JOBS:-2}" an_adapter_that_fails_to_start_is_started_once_it_answers
-); then
-    result=PASS
-fi
-printf 'RUN-RESULT issue=6131 result=%s platform=%s head=%s needs=none\n' "$result" "$(uname -s | tr '[:upper:]' '[:lower:]')" "$head"
-[[ $result == PASS ]]
+# est_minutes=20 needs=none platform=linux scope=shared kit=none tools=git,cargo
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 6131 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+export_codex
+cd "$fixture/src/codex-rs"
+name=an_adapter_that_fails_to_start_is_started_once_it_answers
+log="$RUN_EVIDENCE/cargo.log"
+cargo test --profile ci-test -p ragon-chat --test link "$name" -- --exact 2>&1 | tee "$log"
+expect_cargo_pass "$log" "$name"
+finish_run
