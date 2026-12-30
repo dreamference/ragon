@@ -3094,6 +3094,31 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5557: reference search discards short words ending in s"]
+    fn reference_ranks_dns_for_a_short_acronym_query() {
+        let reference = Reference::parse(
+            &json!({
+                "pages": [{"id": "accounts"}],
+                "controls": [{"page": "accounts", "id": "profile", "kind": "button"}],
+                "actions": [],
+                "cli": [
+                    {"path": "stream"},
+                    {"path": "stress"},
+                    {"path": "backup"},
+                    {"path": "dns"}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        for (query, expected) in [("Show DNS", "dns"), ("stress", "stress"), ("backups", "backup")] {
+            let hits = reference.search(query, Some("accounts"), None, &[]);
+            assert_eq!(hits.first().map(|doc| doc.id.as_str()), Some(expected), "{query}");
+        }
+    }
+
+    #[test]
     fn page_actions_survive_a_tight_excerpt_on_each_registered_page() {
         let reference = Reference::parse(&json!({
             "pages": [{"id":"accounts"}, {"id":"nodes"}], "controls": [],
