@@ -1185,7 +1185,6 @@ async fn a_new_address_of_the_same_primary_is_remembered() {
 /// and the sign-in then goes where this machine reaches it, never to the address that was named. Another
 /// primary is refused, also one that only says it has the same id: nothing it shows is taken.
 #[test]
-#[ignore = "bug #5561"]
 async fn a_primary_accepts_its_own_name_and_network_address() {
     use super::auth::store;
     let Some(dir) = in_child("a_primary_accepts_its_own_name_and_network_address", "own-name") else {

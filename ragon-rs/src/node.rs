@@ -1196,12 +1196,41 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
     resolve_host_with(&inputs(), &MdnsBrowser, crate::DEFAULT_VLLM_HOST, interactive).await
 }
 
+/// Who is at `host`, as the sign-in itself asks; `None` when it does not say.
+async fn primary_at(host: &str, codex_home: &Path) -> Option<crate::auth::commands::Primary> {
+    let secure = locator::over_tls(host);
+    let primary = crate::auth::commands::connect(secure.as_deref().unwrap_or(host), codex_home).await.ok()?;
+    primary.info.is_some().then_some(primary)
+}
+
+/// Whether `choice` is the name or the id of `primary`, with or without `.local`, ignoring case.
+fn is_named(primary: &crate::auth::commands::Primary, choice: &str) -> bool {
+    let choice = choice.trim().to_lowercase();
+    let short = choice.strip_suffix(".local").unwrap_or(&choice);
+    [primary.primary_id(), primary.primary_name(), primary.node_name()].iter().any(|name| name.to_lowercase() == short)
+}
+
 /// The primary that `ragon login --primary` names, by its name on this network or by its address,
 /// and what is known of it. Nothing is remembered here.
 ///
+/// A machine of a cluster signs in at its own primary only. Where `choice` names that one, or an
+/// address at which the same id answers, the host is the one this machine itself uses, and no node
+/// is returned: an id is only what a machine says, so the address it says it at is not used.
+///
 /// # Errors
 /// No primary of that name, no address, or a machine of a cluster that is asked to leave its own.
-pub(crate) async fn login_host(choice: &str) -> anyhow::Result<(String, Node)> {
+pub(crate) async fn login_host(choice: &str, codex_home: &Path) -> anyhow::Result<(String, Option<Node>)> {
+    let role = locator::own_role();
+    let own = if role.is_node || role.primary.is_some() {
+        let host = resolve_host(false).await?;
+        let primary = primary_at(&host, codex_home).await;
+        Some((host, primary))
+    } else {
+        None
+    };
+    if let Some((host, Some(primary))) = &own && is_named(primary, choice) {
+        return Ok((host.clone(), None));
+    }
     let (host, node) = if choice.contains("://") {
         let url = reqwest::Url::parse(choice)?;
         anyhow::ensure!(matches!(url.scheme(), "http" | "https") && url.username().is_empty() && url.password().is_none()
@@ -1214,13 +1243,17 @@ pub(crate) async fn login_host(choice: &str) -> anyhow::Result<(String, Node)> {
         let node = tokio::task::spawn_blocking(move || pick(&MdnsBrowser.browse(Some(&named(&name))), &name)).await?.map_err(anyhow::Error::msg)?;
         (node.model_url(), node)
     };
-    let own = locator::own_role();
-    if own.is_node || own.primary.is_some() {
-        let local = resolve_host(false).await?;
-        let normalized = |s: &str| locator::over_tls(s).unwrap_or_else(|| s.trim_end_matches('/').to_owned());
-        anyhow::ensure!(normalized(&host) == normalized(&local), crate::auth::strings::t(crate::auth::strings::Key::OwnPrimaryOnly));
+    let Some((local, primary)) = own else { return Ok((host, Some(node))) };
+    let normalized = |s: &str| locator::over_tls(s).unwrap_or_else(|| s.trim_end_matches('/').to_owned());
+    if normalized(&host) == normalized(&local) {
+        return Ok((host, Some(node)));
     }
-    Ok((host, node))
+    let same = match primary {
+        Some(primary) => primary_at(&host, codex_home).await.is_some_and(|there| there.primary_id() == primary.primary_id()),
+        None => false,
+    };
+    anyhow::ensure!(same, crate::auth::strings::t(crate::auth::strings::Key::OwnPrimaryOnly));
+    Ok((local, None))
 }
 
 /// [`resolve_host`] with what it reads, the browse and this machine's own model server given.

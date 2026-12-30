@@ -2339,8 +2339,8 @@ async fn login_command(which: &str, args: &[String], codex_home: &std::path::Pat
             }
         };
         let found = match &login.choice {
-            Some(choice) => match node::login_host(choice).await {
-                Ok((host, node)) => Ok((host, Some(node))),
+            Some(choice) => match node::login_host(choice, codex_home).await {
+                Ok(found) => Ok(found),
                 Err(error) => named_by_status(choice, codex_home).await.map(|host| (host, None)).ok_or(error),
             },
             None => node::resolve_host(false).await.map(|host| (host, None)),
