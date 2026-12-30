@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import * as realGit from "../../electron/src/git";
 import { installMain, settled, sent } from "./desktopMain.testkit";
+import { LANGUAGE_KEY } from "./i18n";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -59,7 +60,8 @@ afterEach(async () => {
 const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
 
 describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
-  it("undoes the last turn's file changes on disk, keeps the earlier turn's, and tells the server to drop the turn (#3389)", async () => {
+  async function revertLastTurn(locale: "ja" | null = null) {
+    if (locale) localStorage.setItem(LANGUAGE_KEY, locale);
     fs.writeFileSync(path.join(repo, "a.txt"), "alpha\n");
     fs.writeFileSync(path.join(repo, "b.txt"), "bravo\n");
     run(repo, "init", "-q");
@@ -77,7 +79,7 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
     const requests: Request[] = [];
     const answers: Record<string, unknown> = {
       "thread/list": { data: [thread], nextCursor: null }, "thread/resume": { thread }, "thread/revert": {}, "permissionProfile/list": { data: [] },
-      "model/list": { data: [] }, "config/read": { config: {} }, "configRequirements/read": { requirements: null }, "collaborationMode/list": { data: [] }, "fs/readDirectory": { entries: [] },
+      "model/list": { data: [] }, "config/read": { config: { features: { desktop_languages: locale !== null } } }, "configRequirements/read": { requirements: null }, "collaborationMode/list": { data: [] }, "fs/readDirectory": { entries: [] },
     };
     installMain(null, async (message) => {
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
@@ -101,7 +103,12 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
       say({ method: "turn/diff/updated", params: { threadId: "thread-1", turnId: "turn-1", diff: turnOneDiff } });
       say({ method: "turn/diff/updated", params: { threadId: "thread-1", turnId: "turn-2", diff: turnTwoDiff } });
     });
-    await act(async () => host.querySelector<HTMLButtonElement>('button.bar-action[aria-label^="Review"]')!.click());
+    const review = await vi.waitFor(() => {
+      const button = host.querySelector<HTMLButtonElement>(`button.bar-action[aria-label="${locale ? "レビュー" : "Review"}"]`);
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    await act(async () => review.click());
     const lastTurn = await vi.waitFor(() => {
       const button = [...host.querySelectorAll<HTMLButtonElement>(".review-scopes button, button")].find((entry) => entry.textContent === "Last turn");
       expect(button).toBeDefined();
@@ -122,5 +129,17 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
     expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("alpha, edited in turn one\n");
     expect(requests.find((request) => request.method === "thread/revert")!.params).toEqual({ threadId: "thread-1", beforeTurnId: "turn-2" });
     expect(sent.filter((message) => message.type === "git/apply").map((message) => message.reverse)).toEqual([true]);
+    return confirm;
+  }
+
+  it("undoes the last turn's file changes on disk, keeps the earlier turn's, and tells the server to drop the turn (#3389)", async () => {
+    await revertLastTurn();
+  });
+
+  it.fails("undo confirmation follows the selected Desktop language (bug #5874)", async () => {
+    const confirm = await revertLastTurn("ja");
+    expect(confirm).toHaveBeenCalledWith(
+      "このターンをチャットから削除しますか？ このターンで行ったファイルの変更を元に戻します。 会話を復元することはできません。",
+    );
   });
 });
