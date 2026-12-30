@@ -2,6 +2,7 @@ package ai.dreamference.ragon.ide
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertFalse
@@ -265,6 +266,47 @@ class ApprovalsTest {
                 paths.sorted(Comparator.reverseOrder()).forEach { java.nio.file.Files.delete(it) }
             }
         }
+    }
+
+    @Test fun undoDoesNotRepeatATurnThatAlreadyChangedFiles() {
+        val r = Rig()
+        r.disk.files["/work/p/f.txt"] = "x\n"
+        r.disk.files["/work/p/older.txt"] = "a\nB\n"
+        r.c.handleServerMessage(change("completed", "older.txt", "i0", "t0") + ("method" to "item/completed"))
+        r.c.handleServerMessage(mapOf("method" to "item/completed", "params" to mapOf(
+            "threadId" to "th", "turnId" to "t1", "item" to mapOf(
+                "type" to "fileChange", "id" to "i1", "status" to "completed", "changes" to listOf(
+                    mapOf("path" to "f.txt", "kind" to mapOf("type" to "update"), "diff" to "@@ -1,2 +1 @@\n x\n-y\n"),
+                ),
+            ),
+        )))
+        val applier = object : UndoApplier {
+            override fun apply(steps: List<UndoStep>): List<UndoOutcome> = steps.map {
+                r.disk.files[it.beforePath] = requireNotNull(it.before)
+                UndoOutcome(it.displayPath, true)
+            }
+        }
+
+        assertEquals(listOf("f.txt"), r.c.undoTurn(applier, "th")?.applied)
+        assertEquals("x\ny\n", r.disk.files["/work/p/f.txt"])
+        val repeated = r.c.undoTurn(applier, "th", "t1")
+        // bug #6062: the already-applied reverse patch is eligible again.
+        assertFailsWith<AssertionError> { assertNull(repeated) }
+    }
+
+    @Test fun undoWaitsForTheRunningTurnToComplete() {
+        val r = Rig()
+        r.disk.files["/work/p/f.txt"] = "a\nB\n"
+        val turn = mapOf("threadId" to "th", "turn" to mapOf("id" to "t1"))
+        r.c.handleServerMessage(mapOf("method" to "turn/started", "params" to turn))
+        r.c.handleServerMessage(change("completed") + ("method" to "item/completed"))
+        val applier = Applier()
+
+        val running = r.c.undoTurn(applier, "th")
+        // bug #6062: a completed item can be undone during the turn.
+        assertFailsWith<AssertionError> { assertNull(running) }
+        r.c.handleServerMessage(mapOf("method" to "turn/completed", "params" to turn))
+        assertEquals(listOf("f.txt"), r.c.undoTurn(Applier(), "th")?.applied)
     }
 
     @Test fun undoReverseAppliesAsOneCommandAndSkipsWhatCannotBeUndone() {
