@@ -394,7 +394,6 @@ def test_a_trailing_assistant_turn_is_asked_to_be_continued(gate):
     assert "trailing whitespace" in gate.refused(messages=turns)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5893: assistant prefill assumes string content")
 def test_non_text_assistant_prefill_returns_invalid_request(gate):
     turns = [*ASK["messages"], {"role": "assistant", "content": "The answer is"}]
     assert gate.ask(messages=turns)[0] == 200
