@@ -17,11 +17,14 @@ at all: it is handed to that node, whose own runner works it (`NightShiftRemote`
 import contextlib
 import os
 import re
+import signal
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import FrameType
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
@@ -627,28 +630,38 @@ class NightShiftRunner:
         end_ts = end.timestamp()
         paused_for: str | None = None
         lane_waits: dict[str, str] = {}
-        while queue or active:
-            active = [(thread, run) for thread, run in active if thread.is_alive()]
-            if time.time() >= end_ts:
-                for _, run in active:
-                    run.stop_event.set()
-                for thread, _ in active:
-                    thread.join()
-                if queue:
-                    notes.append(
-                        f"The window closed with {len(queue)} task(s) not started; they stay queued."
+        stopping = False
+
+        def request_stop(_signum: int, _frame: FrameType | None) -> None:
+            nonlocal stopping
+            stopping = True
+
+        with contextlib.ExitStack() as stack:
+            cls._register_stop_signals(stack, request_stop)
+            stack.callback(cls._stop_active, active)
+            while (queue or active) and not stopping:
+                active[:] = [(thread, run) for thread, run in active if thread.is_alive()]
+                if time.time() >= end_ts:
+                    notes.extend(
+                        [
+                            f"The window closed with {len(queue)} task(s) not started; they stay queued."
+                        ]
+                        if queue
+                        else []
                     )
-                return
-            free = [
-                lane
-                for lane in lanes
-                if sum(1 for _, run in active if cls.lane_of(run, vllm_host) == lane["host"])
-                < lane["parallel"]
-                and cls._lane_ready(
-                    lane, waiting, vllm_host, ragon_bin, notes if queue else None, lane_waits
-                )
-            ]
-            if queue and free:
+                    return
+                free = [
+                    lane
+                    for lane in lanes
+                    if sum(1 for _, run in active if cls.lane_of(run, vllm_host) == lane["host"])
+                    < lane["parallel"]
+                    and cls._lane_ready(
+                        lane, waiting, vllm_host, ragon_bin, notes if queue else None, lane_waits
+                    )
+                ]
+                if not queue or not free:
+                    cls.sleep(POLL_S)
+                    continue
                 started, reason, quiet = cls._start_next(
                     night_dir, queue, free, active, settings, ragon_bin, end_ts
                 )
@@ -660,16 +673,30 @@ class NightShiftRunner:
                     # Close an expired window on the next pass.
                     paused_for = None
                     continue
-                # Compared without its numbers: the memory reason carries a free-memory figure that
-                # changes on every poll, and noting each one put the same wait in the report eight
-                # times a minute (live run).
+                # The free-memory figure changes on every poll; report only when the reason changes.
                 kind = cls.reason_kind(reason)
                 if kind != paused_for:
                     notes.append(
                         f"{datetime.now():%H:%M}: waiting to start the next task: {reason}."
                     )
                     paused_for = kind
-            cls.sleep(POLL_S)
+                cls.sleep(POLL_S)
+
+    @staticmethod
+    def _register_stop_signals(
+        stack: contextlib.ExitStack, stop: Callable[[int, FrameType | None], None]
+    ) -> None:
+        if threading.current_thread() is threading.main_thread():
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                previous = signal.signal(signum, stop)
+                stack.callback(signal.signal, signum, previous)
+
+    @staticmethod
+    def _stop_active(active: list[tuple]) -> None:
+        for _, run in active:
+            run.stop_event.set()
+        for thread, _ in active:
+            thread.join()
 
     @classmethod
     def _lane_ready(
@@ -727,7 +754,9 @@ class NightShiftRunner:
             if quiet:
                 return False, None, quiet
             task = queue.pop(0)
-            active.append(cls._start_task(night_dir, task, lane, settings, ragon_bin, end_ts))
+            thread, run = cls._start_task(night_dir, task, lane, settings, ragon_bin, end_ts)
+            active.append((thread, run))
+            cls._until_marked(night_dir, task["id"], thread)
             return True, None, None
 
     @classmethod
@@ -740,7 +769,7 @@ class NightShiftRunner:
         ragon_bin: str,
         end_ts: float,
     ) -> tuple[threading.Thread, Any]:
-        """Starts one task on a lane and returns its thread and run once the queue says it runs."""
+        """Starts one task on a lane and returns its thread and run."""
         deadline = min(end_ts, time.time() + settings.task_timeout_s)
         # One attempt, or best-of-N (`[night] best_of`): the same slot either way.
         run = NightShiftBestOfN.task_run(
@@ -757,7 +786,6 @@ class NightShiftRunner:
         run.lane_host = lane["host"]
         thread = threading.Thread(target=run.run, name=f"night-{task['id']}", daemon=True)
         thread.start()
-        cls._until_marked(night_dir, task["id"], thread)
         return thread, run
 
     @staticmethod

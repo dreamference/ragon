@@ -561,6 +561,10 @@ def test_a_task_runs_in_a_scope_with_a_hard_memory_cap_and_no_swap(setup, monkey
         "MemorySwapMax=0",
         "-p",
         "CPUQuota=400%",
+        "-p",
+        "RuntimeMaxSec=60s",
+        "-p",
+        "TimeoutStopSec=30s",
         "--",
         "choom",
         "-n",
@@ -598,7 +602,6 @@ def capped(setup, monkeypatch, deadline, waits=5, scope=False):
     return run
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6079: scopes have no independent lifetime")
 def test_the_task_scope_enforces_the_earlier_command_limit(setup, monkeypatch):
     import dreamference.night_shift.night_shift_task_run as task_run_module
 
@@ -2594,7 +2597,6 @@ def test_the_window_closing_stops_the_running_task_and_leaves_the_rest_queued(
     assert "The window closed with 2 task(s) not started; they stay queued." in notes
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6079: an interrupted runner leaves its child active")
 def test_runner_interrupt_stops_its_active_task(setup, fake_host, monkeypatch):
     import threading
 
@@ -2630,8 +2632,14 @@ def test_runner_interrupt_stops_its_active_task(setup, fake_host, monkeypatch):
     try:
         with pytest.raises(KeyboardInterrupt):
             NightShiftRunner.schedule(
-                setup["night"], [record], NightShiftSettings({}), setup["ragon"],
-                "http://x", far_end(), 1, [],
+                setup["night"],
+                [record],
+                NightShiftSettings({}),
+                setup["ragon"],
+                "http://x",
+                far_end(),
+                1,
+                [],
             )
         assert spawned and spawned[0].poll() is not None
         assert NightShiftQueue.read(setup["night"], record["id"])["status"] == "interrupted"

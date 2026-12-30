@@ -18,6 +18,7 @@ agent's commands are confined by Codex's own sandbox inside that, as on any node
 
 import contextlib
 import json
+import math
 import os
 import re
 import shlex
@@ -356,7 +357,9 @@ class NightShiftTaskRun:
         result.update(branch=self.branch, worktree=str(self.worktree), log=str(self.log_path))
         if self.attempt is not None:
             result.update(self._staged_change())
-        return self._finish("failed", note="ragon exec exited with an error; see the log", result=result)
+        return self._finish(
+            "failed", note="ragon exec exited with an error; see the log", result=result
+        )
 
     # -- steps -------------------------------------------------------------------------------
 
@@ -838,7 +841,9 @@ class NightShiftTaskRun:
 
     def _staging_failed(self, output: str, result: dict[str, Any]) -> str:
         result.update(branch=self.branch, worktree=str(self.worktree))
-        return self._finish("failed", note=f"git add failed: {output.strip()[-300:]}", result=result)
+        return self._finish(
+            "failed", note=f"git add failed: {output.strip()[-300:]}", result=result
+        )
 
     def _staged_change(self) -> dict[str, Any]:
         """An attempt's staged change: the diff written to `diff_path`, and its stat."""
@@ -977,8 +982,10 @@ class NightShiftTaskRun:
         """
         self.unit_counter += 1
         unit = f"{self.unit_prefix}-{self.unit_counter}"
+        limit = self.deadline if timeout is None else min(self.deadline, time.monotonic() + timeout)
         prefix: list[str] = []
         if self.USE_SCOPE:
+            remaining = max(1, math.ceil(limit - time.monotonic()))
             prefix = [
                 "systemd-run",
                 "--user",
@@ -991,6 +998,10 @@ class NightShiftTaskRun:
                 "MemorySwapMax=0",
                 "-p",
                 "CPUQuota=400%",
+                "-p",
+                f"RuntimeMaxSec={remaining}s",
+                "-p",
+                f"TimeoutStopSec={KILL_GRACE_S}s",
                 "--",
                 "choom",
                 "-n",
@@ -1017,7 +1028,6 @@ class NightShiftTaskRun:
         if prompt:
             env[PROMPT_ENV] = prompt
         env.update(extra_env or {})
-        limit = self.deadline if timeout is None else min(self.deadline, time.monotonic() + timeout)
         with Path(output).open("ab" if append else "wb") as sink:
             inherited: tuple[int, ...] = ()
             try:
@@ -1037,17 +1047,24 @@ class NightShiftTaskRun:
             finally:
                 for descriptor in inherited:
                     os.close(descriptor)
-            self.current_unit = unit if self.USE_SCOPE else None
-            try:
-                while True:
-                    try:
-                        return process.wait(timeout=2)
-                    except subprocess.TimeoutExpired:
-                        if self.window_closed() or time.monotonic() >= limit:
-                            self._terminate(process, unit)
-                            return "timeout"
-            finally:
-                self.current_unit = None
+            return self._wait_capped(process, unit, limit)
+
+    def _wait_capped(self, process: subprocess.Popen, unit: str, limit: float) -> int | str:
+        self.current_unit = unit if self.USE_SCOPE else None
+        try:
+            while True:
+                try:
+                    code = process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    if self.window_closed() or time.monotonic() >= limit:
+                        self._terminate(process, unit)
+                        return TIMED_OUT
+                    continue
+                if code != 0 and self.USE_SCOPE and time.monotonic() >= limit:
+                    return TIMED_OUT
+                return code
+        finally:
+            self.current_unit = None
 
     def _terminate(self, process: subprocess.Popen, unit: str) -> None:
         killpg = getattr(os, "killpg", None)
