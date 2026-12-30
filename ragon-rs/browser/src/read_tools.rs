@@ -4657,6 +4657,22 @@ pub(crate) fn default_clean_mode() -> Mode {
     }
 }
 
+/// The first installed system browser below `root` (the machine's `/`, or a test's folder).
+#[cfg(target_os = "linux")]
+fn linux_system_browser(root: &Path) -> Option<PathBuf> {
+    [
+        "usr/bin/chromium",
+        "usr/bin/chromium-browser",
+        "snap/bin/chromium",
+        "usr/bin/google-chrome-stable",
+        "usr/bin/google-chrome",
+        "usr/bin/brave-browser",
+    ]
+    .into_iter()
+    .map(|name| root.join(name))
+    .find(|candidate| candidate.is_file())
+}
+
 pub(crate) fn resolve_clean_browser_executable(codex_home: &Path) -> io::Result<PathBuf> {
     if let Ok(explicit) = std::env::var("RAGON_BROWSER_EXECUTABLE")
         && !explicit.is_empty()
@@ -4678,18 +4694,7 @@ pub(crate) fn resolve_clean_browser_executable(codex_home: &Path) -> io::Result<
         candidates.push(codex_home.join("browser/bin/Chromium.app/Contents/MacOS/Chromium"));
     }
     #[cfg(target_os = "linux")]
-    candidates.extend(
-        [
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-            "/snap/bin/chromium",
-            "/usr/bin/google-chrome-stable",
-            "/usr/bin/google-chrome",
-            "/usr/bin/brave-browser",
-        ]
-        .into_iter()
-        .map(PathBuf::from),
-    );
+    candidates.extend(linux_system_browser(Path::new("/")));
     #[cfg(target_os = "macos")]
     candidates.extend(
         [
@@ -10661,5 +10666,33 @@ mod airgap_layers_tests {
         let read = served("browser_read", json!({}));
         assert!(read.contains("ended on its own"), "{read}");
         assert_eq!(launches(), 3, "{read}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "bug #6158"]
+    fn the_snap_launcher_is_never_chosen_as_the_clean_browser() {
+        let root = tempfile::tempdir().unwrap();
+        let put = |name: &str, text: &str| {
+            let path = root.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let chosen = || super::linux_system_browser(root.path());
+        // Ubuntu: a script and a link, both only start the confined snap.
+        put("usr/bin/snap", "snap");
+        put("usr/bin/chromium-browser", "#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n");
+        std::fs::create_dir_all(root.path().join("snap/bin")).unwrap();
+        std::os::unix::fs::symlink("../../usr/bin/snap", root.path().join("snap/bin/chromium")).unwrap();
+        assert_eq!(chosen(), None, "a snap launcher was chosen");
+        // The browser inside the snap can use the profile folder.
+        let inside = put("snap/chromium/current/usr/lib/chromium-browser/chrome", "chrome");
+        assert_eq!(chosen(), Some(inside));
+        let chrome = put("usr/bin/google-chrome-stable", "chrome");
+        assert_eq!(chosen(), Some(chrome));
+        // Where the distribution's `chromium-browser` is a browser of its own, it stays first.
+        let own = put("usr/bin/chromium-browser", "#!/bin/sh\nexec /usr/lib64/chromium-browser/chromium-browser\n");
+        assert_eq!(chosen(), Some(own));
     }
 }
