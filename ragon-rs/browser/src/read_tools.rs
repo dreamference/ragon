@@ -7649,6 +7649,36 @@ mod tests {
     }
 
     #[test]
+    fn a_page_response_paused_during_snapshot_continues() {
+        let (_dir, dispatcher, recorded, mut injector, _channel, _turn) = bu18_dispatcher(false);
+        write!(
+            injector,
+            "{}\0",
+            paused_response(
+                "pg-snap",
+                json!([{"name": "Content-Type", "value": "text/html; charset=utf-8"}]),
+            )
+        )
+        .unwrap();
+        {
+            let mut session = dispatcher.session().lock().unwrap();
+            session.capture_tab_snapshot(0, None).unwrap();
+            session
+                .send_command("Page.enable", json!({}), Some("agent-session-1"))
+                .unwrap();
+        }
+        assert!(
+            !recorded_methods(&recorded, "Fetch.failRequest")
+                .iter()
+                .any(|p| p["requestId"] == "pg-snap")
+        );
+        assert_eq!(
+            recorded_methods(&recorded, "Fetch.continueResponse"),
+            vec![json!({"requestId": "pg-snap"})]
+        );
+    }
+
+    #[test]
     fn an_allowed_download_is_saved_in_the_ragon_folder_and_the_browser_saves_nothing() {
         let (dir, dispatcher, recorded, _injector, _channel, _turn) = bu18_dispatcher(false);
         let home = dir.path().join("dlhome");
