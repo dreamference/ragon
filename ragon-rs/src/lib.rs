@@ -2197,10 +2197,15 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(10);
 
 /// What to do when the server did not come up: printed after the wait ends.
 fn server_down_advice(host: &str, waited: Duration) -> String {
+    let (status, start) = if cfg!(any(windows, target_os = "macos")) {
+        ("ragon server status", "ragon server start")
+    } else {
+        ("ragon-admin status", "ragon-admin server start")
+    };
     format!(
         "❌ The model server at {host} was not ready after {} seconds.\n\
-         💡 Check it with `ragon-admin server status`; if it is not running, start it with \
-         `ragon-admin server start` (a cold load takes several minutes), then run `ragon` again.",
+         💡 Check it with `{status}`; if it is not running, start it with \
+         `{start}` (a cold load takes several minutes), then run `ragon` again.",
         waited.as_secs()
     )
 }
@@ -4572,7 +4577,8 @@ args = ["apps", "serve", "gmail"]
     #[test]
     fn the_advice_names_status_and_start() {
         let text = server_down_advice("http://h:8000", Duration::from_secs(600));
-        assert!(text.contains("ragon-admin server status") && text.contains("ragon-admin server start"));
+        let start = if cfg!(any(windows, target_os = "macos")) { "ragon server start" } else { "ragon-admin server start" };
+        assert!(text.contains(start));
         assert!(text.contains("600 seconds") && text.contains("http://h:8000"));
         assert!(progress_line("h", Duration::from_secs(20), Duration::from_secs(600), &anyhow::anyhow!("offline")).contains("20s of up to 600s"));
     }
@@ -4620,7 +4626,6 @@ args = ["apps", "serve", "gmail"]
     }
 
     #[test]
-    #[ignore = "bug #5632: readiness timeout names an unsupported status command"]
     async fn model_timeout_names_supported_status_command() {
         const CHILD: &str = "RAGON_TEST_MODEL_TIMEOUT_CHILD";
         if std::env::var_os(CHILD).is_some() {
@@ -4633,7 +4638,7 @@ args = ["apps", "serve", "gmail"]
         }
 
         let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::model_timeout_names_supported_status_command", "--include-ignored", "--nocapture"])
+            .args(["--exact", "tests::model_timeout_names_supported_status_command", "--nocapture"])
             .env(CHILD, "1")
             .output()
             .unwrap();
