@@ -15,4 +15,6 @@ name=machine::user_service_tests::per_user_agents_record_the_stable_client_path_
 cargo test --locked --manifest-path ragon-rs/update-rollback/Cargo.toml -j "${CARGO_BUILD_JOBS:-4}" \
     --lib "$name" -- --exact 2>&1 | tee "$RUN_EVIDENCE/service-path.log"
 expect_cargo_pass "$RUN_EVIDENCE/service-path.log" "$name"
+prepare_run_python || exit 1
+run_pytest 1 tests/test_update_rollback_packaging.py::test_both_per_user_service_writers_record_the_stable_launcher
 finish_run
