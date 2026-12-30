@@ -267,7 +267,7 @@ describe("a browser card's screenshot in Work (#3587)", () => {
   });
 });
 
-it.fails("failed_file_change_is_not_presented_as_applied (#5867)", async () => {
+it("failed_file_change_is_not_presented_as_applied (#5867)", async () => {
   resumedTurn = {
     ...SHOT_TURN,
     items: [{

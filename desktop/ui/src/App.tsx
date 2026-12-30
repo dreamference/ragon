@@ -6110,27 +6110,29 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
         </details>
       );
     case "fileChange": {
+      const failed = item.status === "failed";
       const at = (path: string) => resolvedPath(files?.cwd, path);
       // In Ask, a file the answer made is a card, as the compared app shows what it made (§4.1); edits stay diffs.
-      const made = files?.ask ? item.changes.filter((change) => changeOperation(change) === "add") : [];
-      const edited = files?.ask ? item.changes.filter((change) => changeOperation(change) !== "add") : item.changes;
+      const made = files?.ask && !failed ? item.changes.filter((change) => changeOperation(change) === "add") : [];
+      const edited = files?.ask && !failed ? item.changes.filter((change) => changeOperation(change) !== "add") : item.changes;
       return (
         <div className={`item files status-${item.status}`}>
           {made.map((change) => <MadeFile key={change.path} path={change.path} diff={changeDiff(change)} onOpen={() => files?.open(at(change.path), null)} />)}
           {edited.map((change) => (
             <details key={change.path}>
-              <summary><Icon name="fileDiff" size={14} />{{ add: "Added", delete: "Deleted", update: "Edited", unknown: "Changed" }[changeOperation(change)]} <code data-path={at(change.path)}>{change.path}</code><DiffStat text={changeDiff(change)} />
+              <summary><Icon name="fileDiff" size={14} />{failed ? "Edit failed" : { add: "Added", delete: "Deleted", update: "Edited", unknown: "Changed" }[changeOperation(change)]} <code data-path={at(change.path)}>{change.path}</code><DiffStat text={changeDiff(change)} />
                 {files && changeOperation(change) !== "delete" ? (
                   <button className="icon open-file" title="Open in a tab" aria-label={`Open ${change.path} in a tab`}
                     onClick={(event) => { event.preventDefault(); files.open(at(change.path), null); }}><Icon name="file" size={14} /></button>
                 ) : null}
-                {onUndo || files?.viewChanges ? (
+                {!failed && (onUndo || files?.viewChanges) ? (
                   <span className="edit-card-actions">
                     {onUndo ? <button type="button" className="link-button" title="Undo this turn and what it changed" onClick={(event) => { event.preventDefault(); onUndo(); }}>Undo</button> : null}
                     {files?.viewChanges ? <button type="button" className="link-button" title="Open the review pane" onClick={(event) => { event.preventDefault(); files.viewChanges?.(); }}>View changes</button> : null}
                   </span>
                 ) : null}
               </summary>
+              {failed ? <p>Proposed changes</p> : null}
               <Diff text={changeDiff(change)} />
             </details>
           ))}
