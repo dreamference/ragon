@@ -541,5 +541,7 @@ class ModelGateNodes:
             return module.DoorRequest.build(
                 path, parsed[2], body, subject, scoped.decode("ascii") if scoped else None
             )
+        except self.module("forward_request").FilteredToolChoiceError:
+            raise  # the client's own fault: `answer` says so
         except (ValueError, RecursionError):
             return None
