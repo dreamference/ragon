@@ -238,3 +238,67 @@ def test_migrated_rollout(case, mode, tmp_path, claim):
             await model.stop()
 
     asyncio.run(run())
+
+
+def test_whole_import_failure_needs_manual_retry(tmp_path, claim):
+    h = Homes(tmp_path, 1, claim)
+    (h.old / "history.jsonl").write_text('{"text":"old turn"}\n')
+    before = files(h.old)
+    mode = h.old.stat().st_mode
+    h.old.chmod(0)
+    try:
+        assert not os.access(h.old, os.R_OK), "run disposable permission fixture unprivileged"
+        first = h.start(check=True).stderr.decode()
+    finally:
+        h.old.chmod(mode)
+    assert h.new.is_dir() and h.new.stat().st_mode & 0o077 == 0
+    reason = os.strerror(13)
+    for expected in [reason, str(h.old), str(h.new), "untouched", "move"]:
+        assert expected.lower() in first.lower(), first
+    assert first.count(reason) == 1
+    marker = h.new / ".codex-import-failed"
+    assert reason in marker.read_text() and str(h.old) in marker.read_text()
+    assert not (h.new / ".migrated-from-codex").exists()
+    snapshot = files(h.new, repeat_start=True)
+    assert not h.start(check=True).stderr
+    assert_files(h.new, snapshot, repeat_start=True)
+    assert_files(h.old, before)
+    h.new.rename(tmp_path / "saved-private-home")
+    h.start(check=True)
+    assert (h.new / ".migrated-from-codex").is_file()
+    assert not marker.exists()
+    assert (h.new / "history.jsonl").read_bytes() == (h.old / "history.jsonl").read_bytes()
+    assert_files(h.old, before)
+
+
+@pytest.mark.parametrize("layout", ["linked_home", "missing_database"])
+def test_repair_continues_in_home(tmp_path, claim, layout):
+    h = Homes(tmp_path, 1, claim)
+    thread = "0abdaa12-09ac-47bf-8ad5-29dc63c54b42"
+    relative = Path("sessions") / f"rollout-{thread}.jsonl"
+    source = h.old / relative
+    source.parent.mkdir(exist_ok=True)
+    source.write_text(f'{{"type":"session_meta","payload":{{"id":"{thread}"}}}}\n')
+    with closing(sqlite3.connect(h.old / "state_5.sqlite")) as db:
+        db.execute("CREATE TABLE threads(id TEXT PRIMARY KEY, title TEXT, rollout_path TEXT)")
+        db.execute("INSERT INTO threads VALUES(?, 'local session', ?)", (thread, str(source)))
+        db.commit()
+    if layout == "linked_home":
+        target = tmp_path / "private-home"
+        target.mkdir()
+        h.new.symlink_to(target, target_is_directory=True)
+    else:
+        h.new.mkdir()
+    h.prior_copy()
+    if layout == "missing_database":
+        receipt = h.new / ".migrated-from-codex"
+        receipt.write_text(receipt.read_text().replace("state_5.sqlite", "state_4.sqlite\nstate_5.sqlite"))
+    before = files(h.old)
+    first = h.start(check=True)
+    assert h.selected(h.new, thread).samefile(h.new / relative), first.stderr
+    assert (h.new / ".migrated-rollout-paths-v1").is_file()
+    assert not (h.new / "state_4.sqlite").exists()
+    snapshot = files(h.new, repeat_start=True)
+    assert not h.start(check=True).stderr
+    assert_files(h.new, snapshot, repeat_start=True)
+    assert_files(h.old, before)
