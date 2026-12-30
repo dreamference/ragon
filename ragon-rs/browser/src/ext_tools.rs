@@ -101,10 +101,19 @@ struct ThreadState {
 impl ThreadState {
     // Refuse the new page instead of evicting an origin needed for a later approval.
     fn remember_origin(&mut self, origin: String) -> Result<(), ToolOutput> {
-        if !self.read_origins.contains(&origin) && self.read_origins.len() >= 64 {
+        // A blank page holds no site's data, and no question could name it.
+        if origin == "about:blank" {
+            return Ok(());
+        }
+        self.room_for(&origin)?;
+        self.read_origins.insert(origin);
+        Ok(())
+    }
+
+    fn room_for(&self, origin: &str) -> Result<(), ToolOutput> {
+        if !self.read_origins.contains(origin) && self.read_origins.len() >= 64 {
             return Err(ToolOutput::error("browser origin history limit reached"));
         }
-        self.read_origins.insert(origin);
         Ok(())
     }
 
@@ -902,7 +911,8 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         call: &Call<'_, W>,
     ) -> Result<(), ToolOutput> {
         let here = here.to_owned();
-        st.remember_origin(here.clone())?;
+        // Asking about a site is not reading it: a snapshot or the tab list records what is read.
+        st.room_for(&here)?;
         let sources: Vec<String> = st
             .read_origins
             .iter()

@@ -1196,7 +1196,6 @@ fn full_origin_history_withholds_the_next_page_without_forgetting_a_source() {
 }
 
 #[test]
-#[ignore = "bug #6154"]
 fn a_blank_tab_is_no_carry_over_source() {
     let rig = Rig::new(shop());
     rig.go("browser_tabs", json!({"action": "new"}));
@@ -1213,7 +1212,6 @@ fn a_blank_tab_is_no_carry_over_source() {
 }
 
 #[test]
-#[ignore = "bug #6154"]
 fn a_refused_query_navigation_adds_no_carry_over_source() {
     let rig = Rig::new(shop());
     rig.go("browser_open", json!({"url": SHOP}));
