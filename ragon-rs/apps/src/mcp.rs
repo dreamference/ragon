@@ -1257,7 +1257,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #2150"]
+
     fn a_send_with_a_stale_desk_switch_explains_how_to_restage_it() {
         let (mut stub, _) = sender("send-stale-desk-switch");
         // The launcher offers the tool after Desk Work is enabled. The running
