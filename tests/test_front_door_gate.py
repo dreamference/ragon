@@ -1302,6 +1302,36 @@ def test_a_messages_session_keeps_its_node_and_one_without_a_name_has_none(messa
     assert "RAWNAME" not in seen and front.key not in seen
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5780: Messages drops the class")
+def test_messages_preserves_background_placement_class(chatting):
+    front, paired, _ = chatting
+    listed(front, paired)
+    paired.engine.cap = 3
+    start_all(front, paired)
+    assert answered_by(front) == "a"
+
+    paired.engine.free.clear()
+    link_name = "x-claude-code-session-id"
+    with contextlib.ExitStack() as seats:
+        seats.callback(paired.engine.free.set)
+        for number in range(2):
+            body, sent = ask(front, f"{link_name}: busy-{number}", stream=True)
+            seats.enter_context(front.send(body, *sent, path=MESSAGES))
+        front.until(lambda: paired.engine.running == 2)
+
+        assert answered_by(front, f"{link_name}: normal") == "a"
+        assert answered_by(front, f"{link_name}: unknown", "x-ragon-class: unknown") == "a"
+
+        body, sent = ask(
+            front, f"{link_name}: background", "x-ragon-class: BaCkGrOuNd", stream=True
+        )
+        link = seats.enter_context(front.send(body, *sent, path=MESSAGES))
+        reply = bytearray()
+        while re.search(rb"I am \w", reply) is None and (piece := link.recv(65536)):
+            reply.extend(piece)
+        assert b"I am m" in reply, reply
+
+
 def test_a_claude_request_that_runs_when_the_first_cap_is_saved_counts(messages):
     front, *_ = messages
     front.stop()
