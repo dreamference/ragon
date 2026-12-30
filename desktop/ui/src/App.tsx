@@ -1997,15 +1997,19 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
     const shell = view === "work" ? parseShell(message) : null;
     if (shell) return runShell(shell);
-    if (view === "ask") {
-      // Refuse the whole batch before starting a question or clearing its draft.
-      if (bridge.host() === "electron") {
-        try {
-          for (const item of pending) checkAttachmentSize(item.file.size, item.kind);
-        } catch (error) {
-          return notice(error);
+    // Check the whole batch before starting a chat. Local Work uploads only images without a path.
+    if (bridge.host() === "electron") {
+      try {
+        for (const item of pending) {
+          if (sendsAsAsk || (!startingInCloud && item.kind === "image" && !item.path)) {
+            checkAttachmentSize(item.file.size, item.kind);
+          }
         }
+      } catch (error) {
+        return notice(error);
       }
+    }
+    if (view === "ask") {
       if (message || pending.length) await sendAsk(message, mode);
     } else if (message || pending.length) {
       await sendWork(message, mode);
