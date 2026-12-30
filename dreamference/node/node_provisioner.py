@@ -418,7 +418,8 @@ class NodeProvisioner:
         if not self.options.get("os_update"):
             return True
         password = self.passwords.get(session.host)
-        if self._state(host).get("admin") == FLAG_SET:
+        stopped = self._state(host).get("admin") == FLAG_SET
+        if stopped:
             session.run_admin(["server", "stop"], docker=True)
         _say(f"⬆️  {host}: NVIDIA's OS and firmware update, then a reboot (§10.3).")
         update = session.sudo(
@@ -427,10 +428,17 @@ class NodeProvisioner:
             password,
         )
         if update.returncode != 0:
+            # Whether it was serving before is not known, so nothing is started here.
+            note = (
+                "; the model server was stopped for it: start it with "
+                f"`ssh {self._user(host)}@{host} ragon-admin server start`"
+                if stopped
+                else ""
+            )
             return self._fail(
                 host,
                 "OS update",
-                "the update failed",
+                f"the update failed{note}",
                 f"ragon-admin node provision {host} --os-update",
             )
         # Best effort: the monitor calls a restart without a record unexpected (FLEET_MONITORING §5.7).

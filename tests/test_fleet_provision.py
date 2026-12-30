@@ -1896,7 +1896,6 @@ def test_hf_mode_downloads_a_model_this_machine_lacks_and_says_it_was_not_compar
     assert "not compared" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6280: a failed OS update says nothing of the server")
 def test_a_failed_os_update_does_not_leave_the_server_stopped_silently(fleet, capsys):
     machine = StandIn()
     machine.state["admin"] = "1"
