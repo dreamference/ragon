@@ -282,19 +282,12 @@ impl WatchRequest {
     pub fn validate(&self) -> Result<ValidatedWatch, WatchError> {
         let kind = Kind::parse(&self.kind)?;
 
-        let timeout_s = match self.timeout_s {
+        let mut timeout_s = match self.timeout_s {
             Some(0) => return Err(WatchError::TimeoutOutOfRange(0)),
             Some(t) if t > MAX_TIMEOUT_S => return Err(WatchError::TimeoutOutOfRange(t)),
             Some(t) => t,
             None => DEFAULT_TIMEOUT_S,
         };
-
-        let min_poll = kind.min_poll_interval_s();
-        let poll_interval_s = self
-            .poll_interval_s
-            .unwrap_or(min_poll)
-            .max(min_poll)
-            .min(timeout_s.max(1));
 
         let condition = match kind {
             Kind::FileLine => {
@@ -543,9 +536,19 @@ impl WatchRequest {
                     }
                     None => timeout_s,
                 };
+                if self.timeout_s.is_none() {
+                    timeout_s = duration_s;
+                }
                 ValidatedCondition::Timeout { duration_s }
             }
         };
+
+        let min_poll = kind.min_poll_interval_s();
+        let poll_interval_s = self
+            .poll_interval_s
+            .unwrap_or(min_poll)
+            .max(min_poll)
+            .min(timeout_s.max(1));
 
         Ok(ValidatedWatch {
             kind,
@@ -843,9 +846,15 @@ pub fn execute_validated(
     if let ValidatedCondition::Timeout { duration_s } = watch.condition {
         let wait_s = duration_s.min(watch.timeout_s);
         probe.sleep_s(wait_s);
+        let met = wait_s == duration_s;
+        let observed = if met {
+            format!("timeout elapsed ({wait_s}s)")
+        } else {
+            format!("timeout after {wait_s}s (target: {duration_s}s)")
+        };
         return Ok(WatchResult {
-            met: true,
-            observed: truncate_observed(&format!("timeout elapsed ({wait_s}s)")),
+            met,
+            observed,
             at: probe.timestamp_rfc3339(),
         });
     }
@@ -1923,7 +1932,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6122: timeout watch reports success when the wait was cut short"]
     fn timeout_watch_respects_long_targets_and_explicit_deadlines() {
         for (timeout_s, expected_wait, expected_met) in [
             (None, 7_200, true),
