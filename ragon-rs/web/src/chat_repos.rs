@@ -2619,6 +2619,8 @@ async fn run_git_diff_capped(
     let timeout_dur = server.chat_repos.probe().git_timeout(subcommand);
     let mut cmd = build_git_command(server, Some(cwd), args, false)?;
     let mut child = cmd.spawn().map_err(|e| format!("failed to run git {subcommand}: {e}"))?;
+    #[cfg(windows)]
+    let job = git_job::Guard::attach(&child);
     let mut stdout = child
         .stdout
         .take()
@@ -2643,6 +2645,10 @@ async fn run_git_diff_capped(
             .await
             .map_err(|e| format!("failed to read git {subcommand} output: {e}"))?;
         if buf.len() > MAX_DIFF_OUTPUT_BYTES {
+            #[cfg(windows)]
+            if let Some(ref guard) = job {
+                guard.terminate();
+            }
             let _ = child.kill().await;
             let _ = child.wait().await;
             buf.truncate(MAX_DIFF_OUTPUT_BYTES);
@@ -2686,6 +2692,10 @@ async fn run_git_diff_capped(
     match read_res {
         Ok(res) => res,
         Err(_) => {
+            #[cfg(windows)]
+            if let Some(ref guard) = job {
+                guard.terminate();
+            }
             let _ = child.kill().await;
             Err(format!("git {subcommand} timed out after {}s", timeout_dur.as_secs()))
         }

@@ -387,6 +387,9 @@ fn collect<T: Send + 'static>(
     Ok(read.ok().and_then(Result::ok).filter(|_| status.is_some_and(|status| status.success())))
 }
 
+/// Owns the termination handle for a Git child and its descendants.
+pub use tree::Tree as ProcessTree;
+
 /// A child and every program it started.
 #[cfg(unix)]
 mod tree {
