@@ -60,6 +60,13 @@ def _install_whisper(mp, texts=None, err=None):
             return [SimpleNamespace(text=t) for t in (texts or [])], None
 
     mp.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=FakeModel))
+    recording = SimpleNamespace(
+        streams=SimpleNamespace(audio=[0]), decode=lambda audio: iter([b"frame"])
+    )
+    errors = SimpleNamespace(EOFError=EOFError, InvalidDataError=ValueError)
+    opened = SimpleNamespace(open=lambda path: contextlib.nullcontext(recording), error=errors)
+    mp.setitem(sys.modules, "av", opened)
+    mp.setitem(sys.modules, "av.error", errors)
     return calls
 
 
