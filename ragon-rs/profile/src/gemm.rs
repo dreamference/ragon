@@ -114,7 +114,13 @@ pub fn run(args: &[String]) -> i32 {
                 Some(n) => ms = n,
                 None => return 1,
             },
-            "--lock" => lock = val().map(Into::into),
+            "--lock" => match val() {
+                Some(path) => lock = Some(path.into()),
+                None => {
+                    eprintln!("{USAGE}");
+                    return 1;
+                }
+            },
             "--out" => out = val().map(Into::into),
             "--json" => json_out = true,
             "--yes" => {}

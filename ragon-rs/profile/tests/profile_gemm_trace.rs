@@ -64,7 +64,6 @@ fn trace_writes_into_runs_and_gemm_refuses_without_the_bench() {
 }
 
 #[test]
-#[ignore = "bug #6008"]
 fn gemm_with_missing_lock_value_never_starts_bench() {
     let dir = std::env::temp_dir().join(format!("prof-lock-{}", std::process::id()));
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-profile"))
