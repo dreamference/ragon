@@ -89,6 +89,15 @@ describe("FileTree", () => {
     expect(request).toHaveBeenCalledWith("fs/unwatch", expect.objectContaining({ watchId: expect.any(String) }));
   });
 
+  it.fails("bug #5810: indents nested project files at inline start", async () => {
+    host.dir = "rtl";
+    await mount();
+    await click(host.querySelector("[title='/work/demo/src']"));
+    const child = host.querySelector<HTMLElement>("[data-path='/work/demo/src/main.ts']");
+    expect(child).not.toBeNull();
+    expect(child!.style.paddingInlineStart).toBe("36px");
+  });
+
   it("shows a folder that cannot be read as an error note", async () => {
     request.mockImplementation(async () => { throw new Error("Operation not permitted (os error 1)"); });
     await mount();

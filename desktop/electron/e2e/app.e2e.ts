@@ -37,7 +37,7 @@ test.afterEach(closeLeftovers);
  * every line it reads in `received.jsonl` and every command line it is run with in `runs.jsonl`.
  * It lists no threads, so the first-run page (DESKTOP §16 B6, its own test) is marked seen.
  */
-function standIn(home: string, { failFirstInitialize = false } = {}): string {
+function standIn(home: string, { failFirstInitialize = false, rtlFixture = false } = {}): string {
   const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
   fs.mkdirSync(prefs, { recursive: true });
   fs.writeFileSync(path.join(prefs, "prefs.json"), JSON.stringify({ welcomed: true }));
@@ -66,6 +66,15 @@ rl.on("line", (line) => {
     }
   }
   if (m.method === "initialize") console.log(JSON.stringify({ id: m.id, result: { userAgent: "stand-in" } }));
+  else if (${rtlFixture} && m.method === "config/read") {
+    console.log(JSON.stringify({ id: m.id, result: { config: { features: { desktop_languages: true } } } }));
+  }
+  else if (${rtlFixture} && m.method === "thread/list") {
+    const thread = { id: "rtl-fixture", cwd: ${JSON.stringify(home)}, preview: "ملف", name: "ملف", turns: [],
+      status: { type: "idle" }, ephemeral: false, parentThreadId: null, createdAt: 1, updatedAt: 1,
+      recencyAt: null, model: "m", modelProvider: "p", source: "vscode" };
+    console.log(JSON.stringify({ id: m.id, result: { data: [thread], nextCursor: null } }));
+  }
   else if (m.method === "project/list") console.log(JSON.stringify({ id: m.id, result: { data: projects, nextCursor: null } }));
   else if (m.method === "project/create") {
     const made = { id: "proj-" + (projects.length + 1), name: m.params.name, roots: m.params.roots || [], metadata: m.params.metadata || {}, position: projects.length, createdAt: 0, updatedAt: 0, recencyAt: null };
@@ -418,5 +427,39 @@ test("the quit key ends the app's process (#3077)", async () => {
   } finally {
     await closeApp(app);
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+
+test("bug #5810: rtl_sidebar_titles_drawer_and_tree_use_logical_start", async () => {
+  test.fail();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-app-rtl-"));
+  const app = await launch({
+    args: [main, "--work"],
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: standIn(home, { rtlFixture: true }), RAGON_HIDDEN: "1" },
+  });
+  try {
+    const page = await app.firstWindow();
+    await expect(page.locator(".thread-label").filter({ hasText: "ملف" })).toBeVisible();
+    await page.evaluate(() => localStorage.setItem("ragon.language", "ar"));
+    await page.reload();
+    await expect(page.locator(".work")).toHaveAttribute("dir", "rtl");
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(680, 720));
+
+    const sidebar = page.locator(".sidebar");
+    const drawer = page.locator(".menu-toggle");
+    await expect(drawer).toBeVisible();
+    const viewport = await page.evaluate(() => innerWidth);
+    await expect.poll(async () => (await sidebar.boundingBox())?.x).toBe(viewport);
+    await drawer.click();
+    const box = await sidebar.boundingBox();
+    expect(box!.x + box!.width).toBe(viewport);
+
+    const label = sidebar.locator(".thread-label").filter({ hasText: "ملف" });
+    await expect(label).toHaveCSS("text-align", "start");
+    await expect(label).toHaveCSS("mask-image", /linear-gradient\((?:to left|270deg),/);
+  } finally {
+    await closeApp(app);
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });
