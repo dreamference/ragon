@@ -7530,6 +7530,33 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6252: browser_close reports success after losing DevTools"]
+    fn browser_close_reports_a_lost_attached_transport() {
+        let (_dir, dispatcher, _, _injector, channel, _turn) = bu18_dispatcher(true);
+        let (browser_read, client_write) = io::pipe().unwrap();
+        let (client_read, browser_write) = io::pipe().unwrap();
+        let mut pipe = DevToolsPipe::from_pipes(client_read, client_write).unwrap();
+        {
+            let mut session = dispatcher.session().lock().unwrap();
+            let tab = session.tabs.first().expect("browser_open created an agent tab");
+            pipe.scope_session_for_test(&tab.session_id, &tab.target_id);
+            session.runtime = Some(BrowserRuntime::Pipe { pipe, attached: true });
+        }
+        drop((browser_read, browser_write));
+
+        let reply = call_mcp_sync(
+            dispatcher,
+            &channel,
+            "turn-dl",
+            "thr-1",
+            "browser_close",
+            json!({}),
+        );
+        assert_eq!(reply["isError"], true, "{reply}");
+        assert!(reply.to_string().contains("tabs may still be open"), "{reply}");
+    }
+
+    #[test]
     fn close_all_closes_a_popup_that_attaches_mid_teardown_without_adopting_it() {
         let (_dir, dispatcher, recorded, mut injector, _channel, _turn) = bu18_dispatcher(true);
         let mut session = dispatcher.session().lock().unwrap();
