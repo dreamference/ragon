@@ -1149,23 +1149,75 @@ describe("Hand off checkout guard (#6264)", () => {
     } } }));
   });
 
-  async function arrange(location: "local" | "worktree", second = other, main = slashMainProcess) {
+  async function arrange(
+    location: "local" | "worktree",
+    second = other,
+    main = slashMainProcess,
+    chat = CHAT,
+    selectedLink: typeof link | null = location === "worktree" ? link : null,
+    otherLink: typeof link | null = null,
+  ) {
     const { asked } = await openWorkChat(
-      { "thread/list": { data: [CHAT, second], nextCursor: null } },
+      { "thread/list": { data: [chat, second], nextCursor: null }, "thread/resume": { thread: chat } },
       (request) => {
         if (request.type === "prefs/read") {
-          return { welcomed: true, worktreeThreads: location === "worktree" ? { [CHAT.id]: link } : {} };
+          return { welcomed: true, worktreeThreads: {
+            ...(selectedLink ? { [chat.id]: selectedLink } : {}),
+            ...(otherLink ? { [second.id]: otherLink } : {}),
+          } };
         }
         if (request.type === "env/list") return { found: [], problems: [] };
         if (request.type.startsWith("cloud/")) return { enabled: false, environments: [], tasks: [] };
         return main(request);
       },
-      CHAT.id,
+      chat.id,
       DesktopApp,
     );
     await vi.waitFor(() => expect(host.querySelector(".chip.location")?.textContent?.trim()).toBe(`${location} · main`));
     return asked;
   }
+
+  const folderA = `${SLASH_FOLDER}/a`;
+  const folderB = `${SLASH_FOLDER}/b`;
+  const separateWorktree = "/scratch/worktrees/other";
+  const nestedWorktree = `${SLASH_FOLDER}/worktrees/other`;
+  const checkoutRoots = (request: MainMessage) => {
+    if (request.type === "git/enclosing") {
+      const cwd = String(request.cwd);
+      const root = [nestedWorktree, separateWorktree, WORKTREE.root, SLASH_FOLDER]
+        .find((entry) => cwd === entry || cwd.startsWith(`${entry}/`)) ?? cwd;
+      return { root, inside: cwd.slice(root.length + 1) };
+    }
+    return slashMainProcess(request);
+  };
+
+  it.each([
+    { kind: "sibling source subfolders", location: "local", cwd: folderA, otherCwd: folderB, selectedLink: null },
+    { kind: "source subfolder and root", location: "local", cwd: folderA, otherCwd: SLASH_FOLDER, selectedLink: null },
+    { kind: "source root and subfolder", location: "local", cwd: SLASH_FOLDER, otherCwd: folderB, selectedLink: null },
+    { kind: "clean local destination root", location: "worktree", cwd: folderA, otherCwd: SLASH_FOLDER, selectedLink: { ...link, sourceCwd: folderA } },
+    { kind: "clean local destination subfolder", location: "worktree", cwd: folderA, otherCwd: folderB, selectedLink: { ...link, sourceCwd: folderA } },
+    { kind: "existing worktree destination", location: "local", cwd: folderA, otherCwd: `${WORKTREE.root}/b`, selectedLink: { ...link, sourceCwd: folderA, location: "local" } },
+  ] as const)("refuses hand off with $kind", async ({ location, cwd, otherCwd, selectedLink }) => {
+    const asked = await arrange(location, { ...other, cwd: otherCwd }, checkoutRoots, { ...CHAT, cwd }, selectedLink);
+    await start(other.id);
+    await runSlash(location === "local" ? "worktree" : "local");
+    expect(transfers(asked)).toEqual([]);
+    expect(host.querySelector(".toasts")?.textContent).toContain(message);
+  });
+
+  it.each([
+    { kind: "a different worktree of the same repository", cwd: separateWorktree, linked: true },
+    { kind: "a different worktree inside the repository folder", cwd: nestedWorktree, linked: false },
+    { kind: "a repository with a shared path prefix", cwd: `${SLASH_FOLDER}-2`, linked: false },
+  ])("allows the transfer with $kind", async ({ cwd, linked }) => {
+    const otherLink = linked ? { ...link, checkout: cwd, cwd: `${cwd}/b` } : null;
+    const asked = await arrange("local", { ...other, cwd: linked ? SLASH_FOLDER : `${cwd}/b` }, checkoutRoots, CHAT, null, otherLink);
+    await start(other.id);
+    await runSlash("worktree");
+    expect(transfers(asked).map(({ type }) => type)).toEqual(["worktree/create", "worktree/handoff"]);
+    expect(host.querySelector(".chip.location")?.textContent?.trim()).toBe("worktree · main");
+  });
 
   it("disables the banner button and leaves Open it available", async () => {
     const asked = await arrange("local");
