@@ -29,6 +29,7 @@ export interface FileDiff {
   added: number;
   removed: number;
   binary: boolean;
+  omission?: string;
 }
 
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
@@ -95,6 +96,7 @@ export function parseDiff(text: string): FileDiff[] {
         file.status = "renamed";
         file.oldPath = line.slice(12);
       } else if (line.startsWith("rename to ")) file.path = line.slice(10);
+      else if (line.startsWith("Preview omitted: ")) file.omission = line.slice("Preview omitted: ".length);
       else if (line.startsWith("Binary files ") || line === "GIT binary patch") file.binary = true;
       continue;
     }
