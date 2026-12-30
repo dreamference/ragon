@@ -504,23 +504,42 @@ pub fn not_unattended(change: &Change) -> Option<String> {
         .then(|| "Windows waits for a restart of its own, and nobody is here to agree to both at once: restart this PC first".into())
 }
 
-/// Does what [`look`] found, after the yes. The question may have stood for hours: what has changed
-/// since stops it.
-pub fn carry_out(seen: &Seen, pc: &mut dyn Computer) -> i32 {
-    let change = match &seen.decision {
-        Decision::Change(change) => change,
-        Decision::Right => return DONE,
-        Decision::Refused(why) => return refuse(pc, why),
-    };
+fn recheck(seen: &Seen, change: &Change, pc: &mut dyn Computer) -> Result<(Rule, Readings), Vec<String>> {
     match decide_now(&Ok(seen.earlier.clone()), pc) {
         Ok((rule, readings, Decision::Change(now)))
             if now.graphics == change.graphics && old(&now) == old(change) && now.windows_waits == change.windows_waits =>
         {
-            apply(change, &rule, &readings, seen.earlier.as_deref(), pc)
+            Ok((rule, readings))
         }
-        Ok((_, _, Decision::Refused(why))) => refuse(pc, &why),
-        Err(why) => refuse(pc, &[why]),
-        _ => refuse(pc, &["the values have changed since the question. Run this again".into()]),
+        Ok((_, _, Decision::Refused(why))) => Err(why),
+        Err(why) => Err(vec![why]),
+        _ => Err(vec!["the values have changed since the question. Run this again".into()]),
+    }
+}
+
+pub(crate) fn check_before_host_changes(seen: &Seen, pc: &mut dyn Computer) -> Result<(), Vec<String>> {
+    match &seen.decision {
+        Decision::Change(change) => recheck(seen, change, pc).map(|_| ()),
+        Decision::Right => Ok(()),
+        Decision::Refused(why) => Err(why.clone()),
+    }
+}
+
+/// Does what [`look`] found, after the yes. The question may have stood for hours: what has changed
+/// since stops it.
+pub fn carry_out(seen: &Seen, pc: &mut dyn Computer) -> i32 {
+    finish(seen, pc, false)
+}
+
+pub(crate) fn finish(seen: &Seen, pc: &mut dyn Computer, host_changed: bool) -> i32 {
+    let change = match &seen.decision {
+        Decision::Change(change) => change,
+        Decision::Right => return DONE,
+        Decision::Refused(why) => return refuse_after(pc, why, host_changed),
+    };
+    match recheck(seen, change, pc) {
+        Ok((rule, readings)) => apply(change, &rule, &readings, seen.earlier.as_deref(), pc, host_changed),
+        Err(why) => refuse_after(pc, &why, host_changed),
     }
 }
 
@@ -561,24 +580,33 @@ fn old(change: &Change) -> Option<&Vec<String>> {
 }
 
 fn refuse(pc: &mut dyn Computer, why: &[String]) -> i32 {
+    refuse_after(pc, why, false)
+}
+
+fn refuse_after(pc: &mut dyn Computer, why: &[String], host_changed: bool) -> i32 {
     pc.say("Graphics memory and page file for the Advisor are not set:");
     for reason in why {
         pc.say(&format!("  {reason}."));
     }
-    pc.say("Nothing was changed.");
-    REFUSED
+    if host_changed {
+        pc.say("The other host settings were applied. The Advisor memory settings were not changed.");
+        FAILED
+    } else {
+        pc.say("Nothing was changed.");
+        REFUSED
+    }
 }
 
 /// The old values first, then the page file, then the graphics memory, whose setter restarts Windows
 /// at once. A step that fails puts back what came before it.
-fn apply(change: &Change, rule: &Rule, readings: &Readings, earlier: Option<&str>, pc: &mut dyn Computer) -> i32 {
+fn apply(change: &Change, rule: &Rule, readings: &Readings, earlier: Option<&str>, pc: &mut dyn Computer, host_changed: bool) -> i32 {
     let written = record_text(earlier, readings, change, &pc.now()).and_then(|text| {
         pc.write_record(Some(&text))?;
         if pc.record()?.as_deref() == Some(&text) { Ok(()) } else { Err("it was not there afterwards".into()) }
     });
     if let Err(why) = written {
         let _ = pc.write_record(earlier);
-        return refuse(pc, &[format!("the old values could not be written down: {why}")]);
+        return refuse_after(pc, &[format!("the old values could not be written down: {why}")], host_changed);
     }
     pc.say("Setting it now. Windows restarts, and `ragon server status` says afterwards whether both values hold.");
     let mut result = change.page.as_ref().map_or(Ok(()), |page| pc.set_page_files(&page.new).map_err(|why| format!("the page file could not be set: {why}")));

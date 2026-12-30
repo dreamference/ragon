@@ -217,12 +217,21 @@ pub fn run(form: &Form, node: &mut dyn Node, console: &mut dyn Console) -> i32 {
         console.say("Nothing was changed: the settings have changed since the question. Run this again.");
         return FAILED;
     }
+    if !wanted.is_empty() && restart
+        && let (Some(seen), Some(pc)) = (&memory, node.memory())
+        && let Err(why) = memory_setup::check_before_host_changes(seen, pc)
+    {
+        for reason in why {
+            console.say(&format!("Nothing was changed: {reason}."));
+        }
+        return FAILED;
+    }
     if !wanted.is_empty() && !change(&wanted, node, console) {
         // The computer is not restarted over a set-up that needs a look.
         return FAILED;
     }
     if restart && let (Some(seen), Some(pc)) = (memory, node.memory()) {
-        let code = memory_setup::carry_out(&seen, pc);
+        let code = memory_setup::finish(&seen, pc, !wanted.is_empty());
         if code != DONE {
             return code;
         }

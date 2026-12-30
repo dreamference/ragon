@@ -574,7 +574,6 @@ fn the_way_back_by_hand_asks_once_and_a_network_that_is_gone_is_settled() {
 }
 
 #[test]
-#[ignore = "bug #6281: a memory refusal after a network change reports that nothing changed"]
 fn a_refused_memory_step_after_network_changes_is_not_nothing_changed() {
     let pc = Pc::new("memory-record", vec![cable()]);
     let mut person = Person { answer: Some("yes"), asked: 0, said: String::new() };
