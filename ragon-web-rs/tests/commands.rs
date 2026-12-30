@@ -142,14 +142,10 @@ fn assert_closed_stdout(mut command: Command) {
     drop(reader);
     let output = command.stdout(writer).output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if stderr.contains("failed printing to stdout: Broken pipe") {
-        panic!("CLI panicked on a broken stdout pipe");
-    }
     assert!(output.status.success(), "{stderr}");
 }
 
 #[test]
-#[should_panic(expected = "CLI panicked on a broken stdout pipe")] // bug #5829
 fn search_handles_closed_stdout() {
     let server =
         Server::start(|_| response("200 OK", "application/json", SEARXNG_JSON.as_bytes(), ""));
@@ -161,7 +157,6 @@ fn search_handles_closed_stdout() {
 }
 
 #[test]
-#[should_panic(expected = "CLI panicked on a broken stdout pipe")] // bug #5829
 fn fetch_handles_closed_stdout() {
     let server = Server::start(|_| response("200 OK", "text/plain", b"a page", ""));
     assert_closed_stdout(command(

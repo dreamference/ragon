@@ -404,3 +404,22 @@ mod tests {
         assert!(error.contains("ALL_PROXY"), "{error}");
     }
 }
+
+/// Write CLI output, ending successfully if the downstream reader closes the pipe.
+pub fn with_stdout(
+    program: &str,
+    run: impl FnOnce(&mut std::io::StdoutLock<'_>) -> std::io::Result<std::process::ExitCode>,
+) -> std::process::ExitCode {
+    use std::io::{self, Write};
+    use std::process::ExitCode;
+
+    let mut out = io::stdout().lock();
+    match run(&mut out).and_then(|code| out.flush().map(|()| code)) {
+        Ok(code) => code,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{program}: could not write stdout: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

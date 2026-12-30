@@ -1,5 +1,6 @@
 //! `ragon-code`: the command the agent runs to ask about code (spec §7.1).
 
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
@@ -166,20 +167,19 @@ enum Command {
 fn main() -> ExitCode {
     // Before anything is read: this may be the program of another version.
     ragon_update_rollback::hand_over_at_start("ragon-code");
-    let cli = Cli::parse();
-    if cli.version {
-        println!("ragon-code {}", env!("CARGO_PKG_VERSION"));
-        for (tool, version) in ragon_code::PINNED_TOOLS {
-            println!("  {tool} {version}");
-        }
-        return ExitCode::SUCCESS;
-    }
-    let Some(command) = cli.command else {
-        eprintln!("ragon-code: a command is required; see `ragon-code --help`");
-        return ExitCode::from(2);
-    };
-    match run(command) {
+    let mut out = io::stdout();
+    match run_cli(Cli::parse(), &mut out).and_then(|code| {
+        out.flush()?;
+        Ok(code)
+    }) {
         Ok(code) => code,
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe) =>
+        {
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("ragon-code: {error:#}");
             ExitCode::FAILURE
@@ -187,7 +187,22 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(command: Command) -> anyhow::Result<ExitCode> {
+fn run_cli(cli: Cli, out: &mut impl Write) -> anyhow::Result<ExitCode> {
+    if cli.version {
+        writeln!(out, "ragon-code {}", env!("CARGO_PKG_VERSION"))?;
+        for (tool, version) in ragon_code::PINNED_TOOLS {
+            writeln!(out, "  {tool} {version}")?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let Some(command) = cli.command else {
+        eprintln!("ragon-code: a command is required; see `ragon-code --help`");
+        return Ok(ExitCode::from(2));
+    };
+    run(command, out)
+}
+
+fn run(command: Command, out: &mut impl Write) -> anyhow::Result<ExitCode> {
     if let Command::ScipRepair { input, output } = &command {
         let (fixed, added) =
             ragon_code::scip_store::repair_missing_symbol_information(&std::fs::read(input)?)?;
@@ -203,7 +218,7 @@ fn run(command: Command) -> anyhow::Result<ExitCode> {
     match command {
         Command::PromptBlock { tools } => {
             if let Some(block) = ragon_code::prompt::block(&repo, tools) {
-                println!("{block}");
+                writeln!(out, "{block}")?;
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -230,7 +245,11 @@ fn run(command: Command) -> anyhow::Result<ExitCode> {
                         &repo,
                         ragon_code::submodules::LARGE_REPO_BYTES,
                     );
-                    println!("{}", held.unwrap_or_else(|| "repository: indexed".into()));
+                    writeln!(
+                        out,
+                        "{}",
+                        held.unwrap_or_else(|| "repository: indexed".into())
+                    )?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 Some("include") => Some(ragon_code::submodules::Choice::Include),
@@ -241,12 +260,13 @@ fn run(command: Command) -> anyhow::Result<ExitCode> {
                 }
             };
             ragon_code::submodules::set_repo_choice(&repo, choice)?;
-            println!(
+            writeln!(
+                out,
                 "recorded in {}",
                 ragon_code::submodules::choices_file().display()
-            );
+            )?;
             match ragon_code::file_limit::held(&repo, &settings) {
-                Some(why) => println!("{why}"),
+                Some(why) => writeln!(out, "{why}")?,
                 None => {
                     let _ = ragon_code::requests::append(
                         &repo.state_dir(),
@@ -279,7 +299,7 @@ fn run(command: Command) -> anyhow::Result<ExitCode> {
                     anyhow::bail!("`ragon-code submodules {verb}` needs the submodule's path")
                 }
             };
-            println!("{}", lines.join("\n"));
+            writeln!(out, "{}", lines.join("\n"))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Supervise => ragon_code::index::supervise().map(|_| ExitCode::SUCCESS),
@@ -290,14 +310,19 @@ fn run(command: Command) -> anyhow::Result<ExitCode> {
         Command::Mcp => ragon_code::mcp::serve(repo, settings).map(|_| ExitCode::SUCCESS),
         Command::Status => {
             let context = Context::load(repo, settings)?;
-            println!("{}", context.status().join("\n"));
+            writeln!(out, "{}", context.status().join("\n"))?;
             Ok(ExitCode::SUCCESS)
         }
-        query => answer(repo, settings, query),
+        query => answer(repo, settings, query, out),
     }
 }
 
-fn answer(repo: Repo, settings: Settings, command: Command) -> anyhow::Result<ExitCode> {
+fn answer(
+    repo: Repo,
+    settings: Settings,
+    command: Command,
+    out: &mut impl Write,
+) -> anyhow::Result<ExitCode> {
     let limit_default = settings.row_limit;
     let context = Context::load(repo, settings)?;
     if !context.has_index() {
@@ -307,12 +332,13 @@ fn answer(repo: Repo, settings: Settings, command: Command) -> anyhow::Result<Ex
             .join("code_index.building")
             .exists()
         {
-            println!("index not ready yet: it is being built; use rg until `ragon-code status` reports it ready");
+            writeln!(out, "index not ready yet: it is being built; use rg until `ragon-code status` reports it ready")?;
         } else {
-            println!(
+            writeln!(
+                out,
                 "{}",
                 ragon_code::paths::no_index_yet(ragon_code::paths::indexing_here(), true)
-            );
+            )?;
         }
         return Ok(ExitCode::from(3));
     }
@@ -336,12 +362,13 @@ fn answer(repo: Repo, settings: Settings, command: Command) -> anyhow::Result<Ex
     };
     output::narrow(&mut answer, &page_options)?;
     if page.json {
-        println!("{}", serde_json::to_string_pretty(&answer)?);
+        writeln!(out, "{}", serde_json::to_string_pretty(&answer)?)?;
     } else {
-        println!(
+        writeln!(
+            out,
             "{}",
             output::render(&answer, &page_options, body.as_deref())
-        );
+        )?;
     }
     Ok(ExitCode::SUCCESS)
 }

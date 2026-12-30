@@ -1457,7 +1457,6 @@ fn indexing_from_inside_a_sandbox_queues_a_request() {
 }
 
 #[test]
-#[should_panic(expected = "CLI panicked on a broken stdout pipe")] // bug #5829
 fn cli_query_handles_closed_stdout() {
     let fixture = common::fixture();
     let (reader, writer) = std::io::pipe().unwrap();
@@ -1468,9 +1467,6 @@ fn cli_query_handles_closed_stdout() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if stderr.contains("failed printing to stdout: Broken pipe") {
-        panic!("CLI panicked on a broken stdout pipe");
-    }
     assert!(output.status.success(), "{stderr}");
 }
 
