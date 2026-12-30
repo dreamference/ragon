@@ -1,0 +1,42 @@
+diff --git a/codex-rs/exec/tests/suite/resume.rs b/codex-rs/exec/tests/suite/resume.rs
+index 01823a5..38540f1 100644
+--- a/codex-rs/exec/tests/suite/resume.rs
++++ b/codex-rs/exec/tests/suite/resume.rs
+@@ -919,6 +919,37 @@ async fn explicit_missing_name_reports_error() -> anyhow::Result<()> {
+     Ok(())
+ }
+ 
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "bug #6104"]
++async fn exec_reports_rejected_image() -> anyhow::Result<()> {
++    skip_if_no_network!(Ok(()));
++
++    let test = test_codex_exec();
++    let server = MockServer::start().await;
++    let _response_mock = mount_exec_responses(&server, /*count*/ 1).await;
++    let image_path = test.cwd_path().join("broken.png");
++    std::fs::write(&image_path, b"\x89PNG\r\n\x1a\n")?;
++
++    let output = test
++        .cmd_with_server(&server)
++        .arg("--skip-git-repo-check")
++        .arg("-C")
++        .arg(exec_repo_root()?)
++        .arg("--image")
++        .arg(&image_path)
++        .arg("--")
++        .arg("Reply with OK")
++        .output()?;
++
++    let stderr = String::from_utf8_lossy(&output.stderr);
++    assert!(output.status.success(), "{stderr}");
++    assert!(
++        stderr.contains("broken.png was not attached"),
++        "no warning about the image: {stderr}"
++    );
++    Ok(())
++}
++
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn exec_fork_creates_distinct_threads_with_and_without_a_prompt() -> anyhow::Result<()> {
+     skip_if_no_network!(Ok(()));
