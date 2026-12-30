@@ -27,7 +27,6 @@ fn letters(mut i: usize) -> String {
 }
 
 #[test]
-#[ignore = "bug #6245: a concurrent writer's temporary sample is overwritten"]
 fn concurrent_successes_publish_one_complete_sample() {
     let dir = home("concurrent-successes");
     let command = "check";

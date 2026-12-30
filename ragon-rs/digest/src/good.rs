@@ -117,10 +117,7 @@ pub fn path(dir: &Path, command: &str) -> PathBuf {
 pub fn record(dir: &Path, command: &str, lines: &[String]) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     let bytes: Vec<u8> = sample(lines).iter().flat_map(|hash| hash.to_le_bytes()).collect();
-    let path = path(dir, command);
-    let partial = path.with_extension("part");
-    fs::write(&partial, bytes)?;
-    fs::rename(&partial, &path)
+    crate::publish(&path(dir, command), &bytes)
 }
 
 /// The samples of the last good run of `command`, if one was kept and is younger than a day.

@@ -21,8 +21,9 @@ pub mod text;
 use std::collections::HashMap;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -265,9 +266,7 @@ impl Digester {
         if path.metadata().is_ok_and(|meta| meta.len() == output.len() as u64) {
             fs::File::options().append(true).open(&path)?.set_modified(SystemTime::now())?;
         } else {
-            let partial = path.with_extension("part");
-            fs::write(&partial, output)?;
-            fs::rename(&partial, &path)?;
+            publish(&path, output)?;
         }
         Ok(path)
     }
@@ -325,6 +324,27 @@ impl Digester {
         prune(&self.raw_dir(), now, CAP_BYTES);
         prune(&self.good_dir(), now, good::CAP_BYTES);
     }
+}
+
+/// Writes each sample to its own sibling before publishing it.
+fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let (partial, mut file) = loop {
+        let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
+        let partial = path.with_extension(format!("part-{}-{nonce}", std::process::id()));
+        match fs::File::options().write(true).create_new(true).open(&partial) {
+            Ok(file) => break (partial, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    };
+    let written = file.write_all(bytes);
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&partial, path));
+    if result.is_err() {
+        let _ = fs::remove_file(partial);
+    }
+    result
 }
 
 /// Removes raw outputs older than [`KEEP_FOR`], then the oldest until the rest fit in `cap`.
