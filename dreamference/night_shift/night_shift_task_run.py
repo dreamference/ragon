@@ -29,7 +29,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Final
 
@@ -267,6 +267,11 @@ class NightShiftTaskRun:
         self.attempts += 1
         NightShiftQueue.transition(self.night_dir, self.task_id, "running", attempts=self.attempts)
         try:
+            problem = (
+                None if self.remote or self.author else self.identity_problem(self._git, self.repo)
+            )
+            if problem:
+                return self._finish("failed", note=problem)
             return self._run()
         except Exception as error:  # A runner bug must not leave the task `running` forever.
             return self._finish("failed", note=f"night run error: {error}")
@@ -644,6 +649,30 @@ class NightShiftTaskRun:
         result["branch"] = self.branch
         result["diff_stat"] = stat
         return self._finish("done", result=result)
+
+    @staticmethod
+    def identity_problem(git: Callable[..., tuple[int, str]], repo: Path) -> str | None:
+        """Why git could not make a task's commit in `repo` for want of an identity.
+
+        Asked before the attempts, not after them. A task from another machine is committed as
+        its sender and is not asked about.
+
+        Args:
+            git: The caller's git runner, as `_git`.
+            repo: The task's repository.
+
+        Returns:
+            str | None: What to tell the user, or None when a commit has an identity.
+        """
+        for ident in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+            code, output = git(repo, "var", ident)
+            if code != 0:
+                last = (output.strip().splitlines() or [""])[-1]
+                return (
+                    "Git has no identity for this repository, so the result could not be committed; "
+                    f"set user.name and user.email (git config), then retry the task. Git says: {last}"
+                )
+        return None
 
     def commit_staged(self) -> tuple[str, str]:
         """Commits what is staged in the worktree on `self.branch` as `night: <the task's first line>`.

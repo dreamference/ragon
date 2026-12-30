@@ -588,7 +588,6 @@ fn reports_pending_cleanup_for_a_checkout_that_stays() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #5918"]
 fn missing_local_git_identity_refuses_before_attempts() {
     let (repo, dir, fake) = setup("no-identity", &["change", "change"]);
     let id = queue(&dir, &repo, None, "Add hello.txt");

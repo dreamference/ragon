@@ -485,6 +485,12 @@ fn run_task(dir: &Path, task: &Value, options: &Options) -> Value {
         .and_then(|n| u32::try_from(n).ok())
         .filter(|n| *n >= 1)
         .unwrap_or(options.best_of);
+    // Asked before the attempts, not after them: a remote task is committed as its sender.
+    if options.remote.is_none()
+        && let Some(problem) = identity_problem(&PathBuf::from(night::text(task, "repo")))
+    {
+        return transition(dir, &id, "failed", |task| task["result"] = json!({"last_message": problem}));
+    }
     let _ = std::fs::create_dir_all(dir.join("logs"));
     let _ = std::fs::create_dir_all(worktrees(dir, options.remote.as_ref()));
     let mut attempts = Vec::new();
@@ -538,6 +544,16 @@ fn run_task(dir: &Path, task: &Value, options: &Options) -> Value {
             transition(dir, &id, "failed", |task| task["result"] = result)
         }
     }
+}
+
+/// Why git could not make the task's commit in `repo` for want of an identity, or None.
+fn identity_problem(repo: &Path) -> Option<String> {
+    let error = ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"].into_iter().find_map(|ident| git_checked(repo, &["var", ident]).err())?;
+    Some(format!(
+        "Git has no identity for this repository, so the result could not be committed; set user.name and user.email \
+         (git config), then retry the task. Git says: {}",
+        error.lines().last().unwrap_or_default()
+    ))
 }
 
 /// One attempt's end.
