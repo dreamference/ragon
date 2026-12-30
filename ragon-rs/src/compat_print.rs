@@ -329,10 +329,10 @@ pub fn prompt_with_input(prompt: Option<&str>, piped: Option<&str>) -> Option<St
     }
 }
 
-fn read_piped_input(mut input: impl Read) -> String {
-    let mut text = String::new();
-    input.read_to_string(&mut text).ok();
-    text
+fn read_piped_input(mut input: impl Read) -> std::io::Result<String> {
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// A fresh random id in the UUID form the documented messages carry.
@@ -724,7 +724,7 @@ async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
     let piped = if std::io::stdin().is_terminal() {
         None
     } else {
-        Some(read_piped_input(std::io::stdin()))
+        Some(read_piped_input(std::io::stdin())?)
     };
     let Some(prompt) = prompt_with_input(request.prompt.as_deref(), piped.as_deref()) else {
         eprintln!("print mode needs a prompt: ragon --compat claude -p \"…\", or pipe it in.");
@@ -989,9 +989,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5825: invalid UTF-8 discards the pipe"]
     fn invalid_utf8_stdin_is_not_silently_discarded() {
-        let piped = read_piped_input(&b"before\n\xff\nafter\n"[..]);
+        let piped = read_piped_input(&b"before\n\xff\nafter\n"[..]).unwrap();
         assert_eq!(
             prompt_with_input(Some("question"), Some(&piped)).as_deref(),
             Some("question\n\nbefore\n\u{fffd}\nafter"),
