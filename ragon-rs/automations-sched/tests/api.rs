@@ -542,6 +542,59 @@ fn run_calls(rig: &Rig, run: &str) -> [(String, u16); 3] {
 }
 
 #[test]
+#[ignore = "bug #5759: relocating the source breaks retained worktree actions"]
+fn moved_source_repo_preserves_worktree_result_actions() {
+    for action in ["diff", "apply", "discard"] {
+        let run = "run-moved";
+        let (rig, work, repo, wt) = managed_rig(run);
+        let branch = "automation/fix-answer/run-moved";
+        git_cmd(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", branch, "HEAD"]);
+        std::fs::write(wt.join("lib.rs"), "changed after run
+").unwrap();
+        std::fs::write(wt.join("notes.txt"), "untracked changes
+").unwrap();
+        let other_wt = work.path().join("unrelated");
+        git_cmd(&repo, &["worktree", "add", "-q", other_wt.to_str().unwrap(), "-b", "unrelated", "HEAD"]);
+        let other_gitfile = std::fs::read(other_wt.join(".git")).unwrap();
+
+        let mut record = finished(run, "fix-answer", NOW, true);
+        record.worktree = Some(wt.to_str().unwrap().to_string());
+        record.branch = Some(branch.to_string());
+        rig.store.save_run(&record).unwrap();
+
+        let moved = work.path().join("moved source");
+        std::fs::rename(&repo, &moved).unwrap();
+        let patch = call(&rig, "PATCH", "/api/automations/fix-answer", &[], json!({"cwds": [moved]}));
+        assert_eq!(patch.status, 200, "{:?}", patch.body);
+
+        let method = if action == "diff" { "GET" } else { "POST" };
+        let response = call(&rig, method, &format!("/api/automations/runs/{run}/{action}"), &[], Value::Null);
+        assert_eq!(response.status, 200, "{action}: {:?}", response.body);
+        match action {
+            "diff" => {
+                let diff = response.body["diff"].as_str().unwrap();
+                assert!(diff.contains("+changed after run") && diff.contains("+untracked changes"), "{diff}");
+            }
+            "apply" => {
+                assert_eq!(std::fs::read_to_string(moved.join("lib.rs")).unwrap(), "changed after run
+");
+                assert_eq!(std::fs::read_to_string(moved.join("notes.txt")).unwrap(), "untracked changes
+");
+            }
+            "discard" => {
+                assert!(!wt.exists());
+                let snapshot = "refs/ragon/snapshots/run-moved";
+                assert_eq!(git_cmd(&moved, &["show", &format!("{snapshot}:notes.txt")]), "untracked changes");
+                assert!(git_cmd(&moved, &["branch", "--list", branch]).is_empty());
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(std::fs::read(other_wt.join(".git")).unwrap(), other_gitfile);
+        assert_eq!(git_cmd(&moved, &["branch", "--list", "unrelated"]).trim(), "+ unrelated");
+    }
+}
+
+#[test]
 fn a_worktree_outside_the_managed_folder_is_refused_by_apply_discard_and_diff() {
     let (rig, work, repo, _) = managed_rig("run-1");
     let wt = work.path().join("elsewhere");
