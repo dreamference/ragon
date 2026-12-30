@@ -22,7 +22,7 @@ describe("the memory files", () => {
     expect(fs.readdirSync(root).sort()).toEqual(["memory_summary.md", "raw_memories.md"]);
   });
 
-  it.fails("#5944 gives overlapping saves independent staging files", async () => {
+  it("#5944 gives overlapping saves independent staging files", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-memory-saves-"));
     const root = path.join(home, "memories");
     const file = path.join(root, "MEMORY.md");
