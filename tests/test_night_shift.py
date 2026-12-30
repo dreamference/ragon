@@ -2912,7 +2912,6 @@ def test_enable_writes_absolute_paths_and_the_window(tmp_path, monkeypatch):
     assert paused is not None and paused[0]["status"] == "PAUSED"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5640: clean setup suggests a feature-gated command")
 def test_clean_enable_names_usable_scheduler_start(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))

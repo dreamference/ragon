@@ -298,7 +298,7 @@ class NightShiftScheduler:
         if not had_legacy and not NightShiftMigrate.scheduler_ready(codex_home):
             _say(
                 "⚠️  Automation scheduler is not running, so Night Shift will not fire until you "
-                "start ragon web or run ragon automations enable."
+                "start ragon web."
             )
         if not cls.lingering():
             _say(
