@@ -28,7 +28,12 @@ fn key_entry(key: &str) -> Value {
     json!({"auth_mode": "apikey", "OPENAI_API_KEY": key})
 }
 
+/// A person's sign-in with `key`, at a confirmed primary that accepts every key.
 fn save_key(home: &Path, key: &str) -> std::io::Result<()> {
+    use ragon_launcher::auth::store::{FirstSignIn, KeyCheck, confirm_session};
+    let check: KeyCheck = std::sync::Arc::new(|_: &str| Ok(()));
+    let first: FirstSignIn = std::sync::Arc::new(|_, _| Err(std::io::Error::other("this is no first sign-in")));
+    confirm_session(home, Some((check, first)));
     login_with_api_key(home, key, AuthCredentialsStoreMode::File, AuthKeyringBackendKind::Direct)
 }
 
