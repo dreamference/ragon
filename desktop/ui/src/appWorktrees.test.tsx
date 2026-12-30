@@ -449,7 +449,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(toldIn()).toEqual([nested, nested]);
   });
 
-  it.fails("Undo Archive restores the managed checkout and Redo removes it (#5657)", async () => {
+  it("Undo Archive restores the managed checkout and Redo removes it (#5657)", async () => {
     await open(4);
     const own = await chat("Worktree", "work in the checkout", repo);
     const id = started[0].id;
