@@ -797,6 +797,14 @@ def installed(
     )
 
 
+def test_installed_mac_service_enables_the_paired_job_queue(tmp_path, release_server):
+    result = installed(tmp_path, release_server, "--no-model")
+    assert result.returncode == 0, result.stdout + result.stderr
+    jobs = tmp_path / "mac/state-root/jobs"
+    daemon = tmp_path / "mac/lib/bin/ragon"
+    assert f"{daemon} server install --jobs-dir {jobs}" in logged(tmp_path, "sudo.log")
+
+
 def test_the_engine_is_unpacked_root_owned_and_the_daemon_installed(tmp_path, release_server):
     result = installed(tmp_path, release_server, "--no-model")
     assert result.returncode == 0, result.stdout + result.stderr
