@@ -223,15 +223,14 @@ pub fn is_launcher_subcommand(word: &str) -> bool {
 /// Words of [`LAUNCHER_SUBCOMMANDS`] that Ragon runs on itself and a person never types.
 const INTERNAL_SUBCOMMANDS: &[&str] = &["content-debug", "ide-bridge", "relay-forward", "admin-exec"];
 
-/// `command`, Codex's command tree, with Ragon's own commands added, for `ragon completion`: a new
-/// word of [`LAUNCHER_SUBCOMMANDS`] is completed without an edit here.
+/// The branded command tree for help and completion, including public launcher commands.
 pub fn with_own_commands(mut command: Command) -> Command {
     for &word in LAUNCHER_SUBCOMMANDS {
         if is_launcher_subcommand(word) && !INTERNAL_SUBCOMMANDS.contains(&word) && command.find_subcommand(word).is_none() {
             command = command.subcommand(Command::new(word));
         }
     }
-    command
+    help::rebrand_command(command)
 }
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
@@ -1082,11 +1081,16 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             && !user_args
                 .iter()
                 .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V"))
-            && subcommand.is_some_and(|index| {
+            && let Some(index) = subcommand.filter(|&index| {
                 matches!(user_args[index].as_str(), "cloud" | "cloud-tasks" | "apply" | "a")
             })
         {
-            let host = node::resolve_host(false).await?;
+            let resolved = node::resolve_host(false).await;
+            let host = if matches!(user_args[index].as_str(), "cloud" | "cloud-tasks") {
+                resolved.context("Cloud tasks require a Ragon primary. Run `ragon login --primary <address>`.")
+            } else {
+                resolved
+            }?;
             let codex_home = codex_utils_home_dir::find_codex_home()
                 .context("could not resolve CODEX_HOME")?
                 .as_path()

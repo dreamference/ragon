@@ -14,12 +14,30 @@ use std::ffi::OsString;
 
 use clap::Command;
 use clap::Parser;
+use clap::error::ErrorKind;
 
 /// Parses `args` into `T` exactly as `T::parse_from` would, but with rebranded help text.
 pub fn parse<T: Parser>(args: Vec<OsString>) -> T {
+    try_parse::<T>(args).unwrap_or_else(|error| error.exit())
+}
+
+fn try_parse<T: Parser>(args: Vec<OsString>) -> Result<T, clap::Error> {
     let mut command = rebrand_command(T::command());
-    let mut matches = command.clone().get_matches_from(args);
-    T::from_arg_matches_mut(&mut matches).unwrap_or_else(|err| err.format(&mut command).exit())
+    let mut matches = match command.clone().try_get_matches_from(&args) {
+        Ok(matches) => matches,
+        Err(error) => {
+            // The launcher has already dispatched its commands. The additional clap entries
+            // describe those commands and must never reach the upstream typed parser.
+            if matches!(error.kind(), ErrorKind::DisplayHelp | ErrorKind::InvalidSubcommand)
+                && let Err(help) = crate::with_own_commands(T::command()).try_get_matches_from(args)
+                && help.kind() == ErrorKind::DisplayHelp
+            {
+                return Err(help);
+            }
+            return Err(error);
+        }
+    };
+    T::from_arg_matches_mut(&mut matches).map_err(|error| error.format(&mut command))
 }
 
 /// Rewrites every piece of prose on a command, its arguments and, recursively, its subcommands.
@@ -80,7 +98,11 @@ pub fn rebrand_text(text: &str) -> String {
         .filter(|line| !line.to_ascii_lowercase().contains("openai.com"))
         .collect::<Vec<_>>()
         .join("\n");
-    let text = text.replace("OpenAI Codex", "Ragon").replace("Codex CLI", "Ragon");
+    let text = text
+        .replace("OpenAI Codex", "Ragon")
+        .replace("Codex CLI", "Ragon")
+        .replace("~/.codex/config.toml", "~/.ragon/config.toml")
+        .replace("$HOME/.codex/config.toml", "$HOME/.ragon/config.toml");
     let text = replace_word(&text, "Codex", "Ragon", |_, _| true);
     replace_word(&text, "codex", "ragon", |before, after| {
         !matches!(before, Some('.' | '/' | '~' | '$' | '-' | '_' | '@'))
@@ -139,7 +161,6 @@ mod tests {
         assert_eq!(rebrand_text("codex exec [OPTIONS]"), "ragon exec [OPTIONS]");
         assert_eq!(rebrand_text("  codex plugin marketplace add ./x"), "  ragon plugin marketplace add ./x");
         assert_eq!(rebrand_text("run `codex` again"), "run `ragon` again");
-        assert_eq!(rebrand_text("from `~/.codex/config.toml`"), "from `~/.codex/config.toml`");
         assert_eq!(rebrand_text("$CODEX_HOME/x"), "$CODEX_HOME/x");
         assert_eq!(rebrand_text("codex-code-mode-host"), "codex-code-mode-host");
         assert_eq!(rebrand_text("openai/codex releases"), "openai/codex releases");
@@ -182,6 +203,23 @@ mod tests {
         assert_eq!(sample.prompt.as_deref(), Some("hi"));
         let sample: Sample = parse(vec!["codex".into()]);
         assert_eq!(sample.prompt, None);
+    }
+
+    #[test]
+    fn help_and_completion_list_the_same_public_launcher_commands() {
+        let help = try_parse::<Sample>(vec!["ragon".into(), "--help".into()])
+            .expect_err("help should exit");
+        assert_eq!(help.kind(), ErrorKind::DisplayHelp);
+        let help = help.to_string();
+        let completion = crate::with_own_commands(Sample::command());
+        for &word in crate::LAUNCHER_SUBCOMMANDS {
+            let public = crate::is_launcher_subcommand(word) && !crate::INTERNAL_SUBCOMMANDS.contains(&word);
+            let in_help = help.lines().any(|line| {
+                line.strip_prefix("  ").and_then(|line| line.split_whitespace().next()) == Some(word)
+            });
+            assert_eq!(in_help, public, "help: {word}");
+            assert_eq!(completion.find_subcommand(word).is_some(), public, "completion: {word}");
+        }
     }
 
     #[test]
