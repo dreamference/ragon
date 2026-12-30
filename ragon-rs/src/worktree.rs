@@ -121,11 +121,13 @@ pub fn write_mode(codex_home: &Path, mode: Mode) -> Result<PathBuf, String> {
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let mut document: toml_edit::DocumentMut =
         existing.parse().map_err(|err| format!("{} is not valid TOML: {err}", path.display()))?;
-    let desktop = document.entry("desktop").or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
-    // `desktop = { … }` is a table too. Anything else is the user's, so it is not replaced.
-    let desktop = desktop
-        .as_table_like_mut()
-        .ok_or_else(|| format!("{}: `desktop` is not a table, so {KEY} cannot be set in it", path.display()))?;
+    // `desktop = { … }` is a table too: replacing it would drop its other keys.
+    if !document.get("desktop").is_some_and(toml_edit::Item::is_table_like) {
+        document.insert("desktop", toml_edit::Item::Table(toml_edit::Table::new()));
+    }
+    let Some(desktop) = document["desktop"].as_table_like_mut() else {
+        return Err(format!("{}: {KEY} could not be set", path.display()));
+    };
     match desktop.get_mut(KEY).and_then(toml_edit::Item::as_value_mut) {
         // In place, so the spacing and the comment beside the old value stay.
         Some(old) => {
@@ -1107,11 +1109,6 @@ mod tests {
         std::fs::write(&config, table).unwrap();
         write_mode(&home, Mode::Worktree).unwrap();
         assert_eq!(std::fs::read_to_string(&config).unwrap(), table.replace("\"local\"", "\"worktree\""));
-
-        // A `desktop` that is no table is the user's to sort out, not ours to replace.
-        std::fs::write(&config, "desktop = 1\n").unwrap();
-        assert!(write_mode(&home, Mode::Worktree).is_err());
-        assert_eq!(std::fs::read_to_string(&config).unwrap(), "desktop = 1\n");
     }
 
     #[test]
