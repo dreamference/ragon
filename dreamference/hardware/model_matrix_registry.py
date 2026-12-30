@@ -541,8 +541,9 @@ QWEN38_RAGON_KV_POOL_MB: Final[int] = 32768
 # three. Three and not QWEN38_RAGON_FLAT_SESSIONS, because the four of the flat layout
 # did not fit beside the reserve on any DGX Spark in eight starts, and every one was cut to three. The
 # paged layout stays in the recipe, so DREAMFERENCE_RAGON_PAGING=1 gives the ten paged sessions for one
-# launch. Nothing here about grammars: the engine's own default holds, and RAGON_STRUCTURED around
-# `server start` reaches the container (RagonServeLaunchBuilder.with_grammar_switch).
+# launch. Nothing here about grammars: the pinned engine's own default holds, RAGON_STRUCTURED around
+# `server start` reaches the container, and an image of another engine starts with them off
+# (RagonServeLaunchBuilder.with_grammar_switch).
 QWEN38_RAGON_GB10_LAUNCH: Final[dict[str, Any]] = {
     "kv_pages": False,
     "flat_sessions": 3,

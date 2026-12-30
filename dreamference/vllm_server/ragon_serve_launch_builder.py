@@ -51,8 +51,9 @@ PAGING_ENV: Final[str] = "DREAMFERENCE_RAGON_PAGING"
 FAIR_PAIRING_ENV: Final[str] = "DREAMFERENCE_RAGON_FAIR_PAIRING"
 
 # The engine's own variable for the grammars of structured output, read inside the container, where
-# only "0" turns them off. No recipe sets it: the engine's default holds. On a DGX Spark the same
-# variable around `server start` goes into the container, for that launch.
+# only "0" turns them off. No recipe sets it: the default of the pinned engine holds. On a DGX Spark the
+# same variable around `server start` goes into the container, for that launch, and any other image
+# (`--docker-image`) gets "0": an engine before the pin holds ordinary tool calls to a grammar.
 STRUCTURED_ENV: Final[str] = "RAGON_STRUCTURED"
 
 # ragon-serve's switch for image input (`--vision on|off`, on by default), which an engine with
@@ -122,23 +123,30 @@ class RagonServeLaunchBuilder:
         return value if isinstance(value, bool) else default
 
     @classmethod
-    def with_grammar_switch(cls, recipe: dict[str, Any]) -> dict[str, Any]:
-        """Puts the operator's grammar variable into a DGX Spark's container, once.
+    def with_grammar_switch(cls, recipe: dict[str, Any], image: str) -> dict[str, Any]:
+        """Settles the grammar variable of a DGX Spark's container, once.
 
         The variable around `server start` wins over the recipe's own `env`. The value goes in as it
-        is: the engine alone reads it. Unset, the recipe stays as it is and so does the engine's default.
+        is: the engine alone reads it. With neither, the recipe's own image keeps its engine's default and
+        any other image gets "0".
 
         Args:
             recipe: The model's launch recipe (`engine: ragon`).
+            image: The container image this launch runs.
 
         Returns:
-            dict[str, Any]: A copy with the variable, or the recipe itself when none is set or the
-                platform is another one.
+            dict[str, Any]: A copy with the variable, or the recipe itself when nothing is to be set or
+                the platform is another one.
         """
-        value = os.environ.get(STRUCTURED_ENV)
-        if value is None or current_platform() != PLATFORM_GB10:
+        if current_platform() != PLATFORM_GB10:
             return recipe
-        return {**recipe, "env": {**(recipe.get("env") or {}), STRUCTURED_ENV: value}}
+        env = recipe.get("env") or {}
+        value = os.environ.get(STRUCTURED_ENV, env.get(STRUCTURED_ENV))
+        if value is None and image != recipe.get("docker_image"):
+            value = SWITCH_OFF
+        if value is None:
+            return recipe
+        return {**recipe, "env": {**env, STRUCTURED_ENV: value}}
 
     @classmethod
     def sessions_and_batch(cls, recipe: dict[str, Any]) -> tuple[int | None, int | None]:
