@@ -24,6 +24,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::BufRead;
+use std::io::Read;
 use std::io::Write;
 use std::time::Duration;
 use std::time::Instant;
@@ -328,6 +329,12 @@ pub fn prompt_with_input(prompt: Option<&str>, piped: Option<&str>) -> Option<St
     }
 }
 
+fn read_piped_input(mut input: impl Read) -> std::io::Result<String> {
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// A fresh random id in the UUID form the documented messages carry.
 fn new_uuid() -> String {
     let bytes: [u8; 16] = rand::random();
@@ -426,28 +433,30 @@ impl Translator {
                 if let Some(item) = event.get("item")
                     && let Some(tool_use) = self.tool_use(item)
                 {
-                    let id = item_id(item);
-                    self.started_tools.insert(id, now);
-                    self.num_turns += 1;
-                    out.push(self.assistant(vec![tool_use]));
-                    if self.max_turns.is_some_and(|max| self.num_turns > max) {
-                        self.stopped = true;
-                        return (self.stream_only(out), Step::Stop);
+                    if self.admit_turn() {
+                        self.started_tools.insert(item_id(item), now);
+                        out.push(self.assistant(vec![tool_use]));
                     }
                 }
             }
             "item.completed" => {
                 if let Some(item) = event.get("item") {
                     out.extend(self.completed(item, now));
-                    if self.max_turns.is_some_and(|max| self.num_turns > max) {
-                        self.stopped = true;
-                        return (self.stream_only(out), Step::Stop);
-                    }
                 }
             }
             _ => {}
         }
-        (self.stream_only(out), Step::Continue)
+        let step = if self.stopped { Step::Stop } else { Step::Continue };
+        (self.stream_only(out), step)
+    }
+
+    fn admit_turn(&mut self) -> bool {
+        if self.max_turns.is_some_and(|max| self.num_turns >= max) {
+            self.stopped = true;
+            return false;
+        }
+        self.num_turns += 1;
+        true
     }
 
     fn stream_only(&self, lines: Vec<Value>) -> Vec<Value> {
@@ -540,8 +549,10 @@ impl Translator {
         let id = item_id(item);
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
         if kind == "agent_message" {
+            if !self.admit_turn() {
+                return Vec::new();
+            }
             let text = item.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
-            self.num_turns += 1;
             self.last_text = Some(text.clone());
             return vec![self.assistant(vec![json!({"type": "text", "text": text})])];
         }
@@ -556,7 +567,9 @@ impl Translator {
             Some(started) => self.tool_time += now.saturating_duration_since(started),
             None => {
                 // Seen only when it finished: its call is shown first.
-                self.num_turns += 1;
+                if !self.admit_turn() {
+                    return Vec::new();
+                }
                 out.push(self.assistant(vec![tool_use.clone()]));
             }
         }
@@ -701,7 +714,6 @@ pub async fn run(user_args: &[String]) -> i32 {
 
 async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
     use std::io::IsTerminal;
-    use std::io::Read;
     let request = match parse(user_args) {
         Ok(request) => request,
         Err(message) => {
@@ -712,9 +724,7 @@ async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
     let piped = if std::io::stdin().is_terminal() {
         None
     } else {
-        let mut text = String::new();
-        std::io::stdin().read_to_string(&mut text).ok();
-        Some(text)
+        Some(read_piped_input(std::io::stdin())?)
     };
     let Some(prompt) = prompt_with_input(request.prompt.as_deref(), piped.as_deref()) else {
         eprintln!("print mode needs a prompt: ragon --compat claude -p \"…\", or pipe it in.");
@@ -737,19 +747,8 @@ async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
         return Ok(2);
     }
     let (model, window) = served.map(|m| (m.id, m.max_model_len)).unwrap_or_default();
-    let schema_file = match &request.json_schema {
-        Some(schema) => {
-            serde_json::from_str::<Value>(schema).map_err(|err| anyhow::anyhow!("--json-schema is not JSON: {err}"))?;
-            let path = std::env::temp_dir().join(format!("ragon-compat-schema-{}.json", std::process::id()));
-            std::fs::write(&path, schema)?;
-            Some(path)
-        }
-        None => None,
-    };
-    let args = exec_args(&request, &prompt, schema_file.as_deref());
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command
-        .args(args.iter().map(OsString::from))
         .env(crate::compat::ENV, "claude")
         .env("DREAMFERENCE_VLLM_HOST", &host)
         .envs(crate::node::session_env())
@@ -764,29 +763,54 @@ async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
     if !request.allowed.is_empty() || !request.disallowed.is_empty() {
         command.env(crate::compat_permissions::RULES_ENV, crate::compat_permissions::rules_to_env(&request.allowed, &request.disallowed));
     }
+    let cwd = std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default();
+    let translator = Translator::new(request.format, &model, &cwd, window, request.max_turns);
+    run_session(command, &request, &prompt, &std::env::temp_dir(), translator, std::io::stdout().lock())
+}
+
+fn run_session(
+    mut command: std::process::Command,
+    request: &Request,
+    prompt: &str,
+    schema_dir: &std::path::Path,
+    mut translator: Translator,
+    mut out: impl Write,
+) -> anyhow::Result<i32> {
+    let schema_file = match &request.json_schema {
+        Some(schema) => {
+            serde_json::from_str::<Value>(schema).map_err(|err| anyhow::anyhow!("--json-schema is not JSON: {err}"))?;
+            let mut file = tempfile::Builder::new().prefix("ragon-compat-schema-").suffix(".json").tempfile_in(schema_dir)?;
+            file.write_all(schema.as_bytes())?;
+            Some(file.into_temp_path())
+        }
+        None => None,
+    };
+    let args = exec_args(request, prompt, schema_file.as_deref());
+    command.args(args.iter().map(OsString::from));
     let started = Instant::now();
     let mut child = command.spawn()?;
-    let cwd = std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default();
-    let mut translator = Translator::new(request.format, &model, &cwd, window, request.max_turns);
-    let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("the session's output could not be read"))?;
-    let mut out = std::io::stdout().lock();
-    for line in std::io::BufReader::new(stdout).lines() {
-        let Ok(line) = line else { break };
-        let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
-        let (lines, step) = translator.on_event(&event, Instant::now());
-        for message in lines {
-            writeln!(out, "{message}")?;
+    let stream = (|| -> std::io::Result<()> {
+        let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("the session's output could not be read"))?;
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(event) = serde_json::from_str::<Value>(&line?) else { continue };
+            let (lines, step) = translator.on_event(&event, Instant::now());
+            for message in lines {
+                writeln!(out, "{message}")?;
+            }
+            out.flush()?;
+            if step == Step::Stop {
+                interrupt(&mut child);
+                break;
+            }
         }
-        out.flush()?;
-        if step == Step::Stop {
-            interrupt(&mut child);
-            break;
-        }
+        Ok(())
+    })();
+    if stream.is_err() {
+        interrupt(&mut child);
     }
-    let status = child.wait()?;
-    if let Some(path) = &schema_file {
-        let _ = std::fs::remove_file(path);
-    }
+    let status = child.wait();
+    stream?;
+    let status = status?;
     let structured = schema_file
         .as_ref()
         .and_then(|_| translator.last_text())
@@ -976,6 +1000,101 @@ mod tests {
         let structured = t.last_text().and_then(|text| serde_json::from_str::<Value>(text).ok());
         let result = t.result(Duration::from_millis(10), structured);
         assert_eq!(result["structured_output"]["done"], true);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broken_pipe_stops_child_and_removes_schema() {
+        struct CloseAfterInit {
+            reader: Option<std::io::PipeReader>,
+            writer: std::io::PipeWriter,
+        }
+
+        impl Write for CloseAfterInit {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.writer.write(bytes)
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.writer.flush()?;
+                self.reader.take();
+                Ok(())
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let schemas = temp.path().join("schemas");
+        std::fs::create_dir(&schemas).unwrap();
+        let pid_file = temp.path().join("child-pid");
+        let request = parse(&strings(&["-p", "--output-format", "stream-json", "--json-schema", "{}", "prompt"])).unwrap();
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", r#"
+            printf '%s\n' "$$" > "$1"
+            printf '%s\n' '{"type":"thread.started","thread_id":"fixture"}' \
+                '{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}'
+            exec sleep 30
+        "#, "print-fixture"]).arg(&pid_file).stdout(std::process::Stdio::piped());
+
+        let translator = Translator::new(request.format, "", "", 0, request.max_turns);
+        let (reader, writer) = std::io::pipe().unwrap();
+        let out = CloseAfterInit { reader: Some(reader), writer };
+        let result = run_session(command, &request, "prompt", &schemas, translator, out);
+        let pid: libc::pid_t = std::fs::read_to_string(pid_file).unwrap().trim().parse().unwrap();
+        // SAFETY: this PID was written by the fixture child we started. Wait without blocking to
+        // distinguish a reaped child from either a live child or a zombie.
+        let waited = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+        let reaped = waited == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD);
+        if waited == 0 {
+            // SAFETY: waitpid just confirmed this is still our own child. Clean up the red test.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, std::ptr::null_mut(), 0);
+            }
+        }
+        let error = result.unwrap_err().downcast::<std::io::Error>().unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        let schema_removed = std::fs::read_dir(schemas).unwrap().next().is_none();
+        assert!(reaped && schema_removed, "child reaped: {reaped}, schema removed: {schema_removed}");
+    }
+
+    #[test]
+    fn invalid_utf8_stdin_is_not_silently_discarded() {
+        let piped = read_piped_input(&b"before\n\xff\nafter\n"[..]).unwrap();
+        assert_eq!(
+            prompt_with_input(Some("question"), Some(&piped)).as_deref(),
+            Some("question\n\nbefore\n\u{fffd}\nafter"),
+        );
+        assert_eq!(prompt_with_input(None, Some(&piped)).as_deref(), Some("before\n\u{fffd}\nafter"));
+    }
+
+    #[test]
+    fn stream_max_turns_suppresses_over_limit_assistant_event() {
+        let now = Instant::now();
+        for (event_type, item_type) in [
+            ("item.started", "command_execution"),
+            ("item.completed", "command_execution"),
+            ("item.completed", "agent_message"),
+        ] {
+            let mut translator = Translator::new(Format::StreamJson, "model", "/work", 1, Some(1));
+            let (started, step) = translator.on_event(&json!({"type": "item.started", "item": {
+                "id": "first", "type": "command_execution", "command": "list"
+            }}), now);
+            assert_eq!(step, Step::Continue);
+            assert_eq!(started[0]["type"], "assistant");
+            let (finished, step) = translator.on_event(&json!({"type": "item.completed", "item": {
+                "id": "first", "type": "command_execution", "command": "list", "exit_code": 0
+            }}), now);
+            assert_eq!(step, Step::Continue);
+            assert_eq!(finished[0]["type"], "user");
+            let (extra, step) = translator.on_event(&json!({"type": event_type, "item": {
+                "id": "extra", "type": item_type, "command": "list", "text": "over the cap"
+            }}), now);
+            assert_eq!(step, Step::Stop);
+            assert!(extra.is_empty(), "{event_type} {item_type}: {extra:?}");
+            let result = translator.result(Duration::ZERO, None);
+            assert_eq!(result["subtype"], "error_max_turns");
+            assert_eq!(result["num_turns"], 1);
+        }
     }
 
     #[test]
