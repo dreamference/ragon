@@ -118,7 +118,6 @@ fn checkout_uninstall_child() {
 }
 
 #[core::prelude::v1::test]
-#[should_panic(expected = "bug #5685: uninstall refused the matching checkout bundle")]
 fn checkout_bundle_with_matching_install_record_can_uninstall() {
     use ragon_launcher::install_record::{HEADER, NAME, sha256};
 
@@ -181,7 +180,7 @@ fn checkout_bundle_with_matching_install_record_can_uninstall() {
     assert_eq!(
         result.status.code(),
         Some(0),
-        "bug #5685: uninstall refused the matching checkout bundle: {}",
+        "uninstall refused the matching checkout bundle: {}",
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(!binary.exists() && !link.is_symlink() && !record.exists() && !version.exists());

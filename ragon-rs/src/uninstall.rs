@@ -20,8 +20,8 @@
 //!   (`install_record.rs`); without one only the default folder of a release install is taken.
 //!   On a Mac the agent `ragon web start` wrote goes too, and on Windows its task.
 //!   A node's `ragon` is part of the node (Night Shift, jobs, the web UI), so a node is
-//!   refused; so is a `ragon` built from a checkout (`ragon-admin codex build`, no release version),
-//!   whose files the checkout's build owns (it installs into the same folder).
+//!   refused. A source build (`ragon-admin codex build`) uses the same folder and stays unless
+//!   install.sh recorded it as an installed checkout bundle.
 //!
 //! **A node, `ragon uninstall --node`** (Linux, opt in with `[features] node_uninstall = true`
 //! in the user's Dreamference config): the node's own services first, each through
@@ -460,13 +460,10 @@ pub fn release_files_in(dir: &Path, files: &[String]) -> Vec<String> {
     found
 }
 
-/// Why this `ragon` cannot uninstall itself, if it cannot: a build from a checkout where such a build
-/// installs into the release's folder (`builds_share_the_folder`: Linux and macOS, where
-/// `ragon-admin codex build` and install.sh both use `~/.local/share/dreamference/ragon/bin`),
-/// a binary not in an installer's `bin` folder, or (Linux, macOS) a node. A release sets the version
-/// it compiles in; an empty one is a source build too (CI's builds outside a release).
-pub fn refusal(version: Option<&str>, bin: &Path, is_node: bool, builds_share_the_folder: bool) -> Option<String> {
-    if builds_share_the_folder && version.is_none_or(str::is_empty) {
+/// Why this `ragon` cannot uninstall itself: an unstamped build in a shared install location
+/// without installer ownership, a binary outside an installer's `bin` folder, or a node.
+pub fn refusal(version: Option<&str>, bin: &Path, is_node: bool, refuse_source_build: bool) -> Option<String> {
+    if refuse_source_build && version.is_none_or(str::is_empty) {
         return Some(format!(
             "this ragon was built from source (`ragon-admin codex build`), not installed from a release; its files in {} belong to that build, so `ragon uninstall` leaves them",
             bin.display()
@@ -500,6 +497,19 @@ fn windows_client_admin_cleanup(
             println!("   {command}");
             left.push("the mDNS firewall rules (the command above)".to_string());
         }
+    }
+}
+
+fn client_refusal(version: Option<&str>, exe: &Path, bin: &Path, is_node: bool) -> Option<String> {
+    #[cfg(not(windows))]
+    {
+        let installed_bundle = version.is_none_or(str::is_empty) && platform::recorded_checkout_bundle(exe, bin);
+        refusal(version, bin, is_node, !installed_bundle).or_else(|| platform::not_an_install(bin))
+    }
+    #[cfg(windows)]
+    {
+        let _ = exe;
+        refusal(version, bin, is_node, false)
     }
 }
 
@@ -564,12 +574,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
     };
     let bin = undo.as_ref().map_or(bin, |undo| undo.client.clone());
-    if let Some(reason) = refusal(crate::update::RAGON_VERSION, &bin, is_node && !options.node, !cfg!(windows)) {
-        eprintln!("❌ Not uninstalled: {reason}.");
-        return 1;
-    }
-    #[cfg(not(windows))]
-    if let Some(reason) = platform::not_an_install(&bin) {
+    if let Some(reason) = client_refusal(crate::update::RAGON_VERSION, &exe, &bin, is_node && !options.node) {
         eprintln!("❌ Not uninstalled: {reason}.");
         return 1;
     }
@@ -595,7 +600,7 @@ fn uninstall_mac_node(mac: &mac::Mac, args: &[String], options: &Options, exe: &
     let codex_home = ragon_node_locator::codex_home();
     let nodes_own = bin.starts_with(resolved_exe(&mac.prefix));
     let refused = (!nodes_own)
-        .then(|| refusal(crate::update::RAGON_VERSION, bin, false, true).or_else(|| platform::not_an_install(bin)))
+        .then(|| client_refusal(crate::update::RAGON_VERSION, exe, bin, false))
         .flatten();
     if let Some(reason) = refused {
         eprintln!("❌ Not uninstalled: {reason}.");
@@ -749,6 +754,24 @@ mod platform {
             Ok(_) => Err(bad("it is not a file".into())),
             Err(error) => Err(bad(error.to_string())),
         }
+    }
+
+    /// The installer writes both the checkout tag and checksums for it and the launcher.
+    /// A source build alone, including one over a changed launcher, has no matching receipt.
+    pub fn recorded_checkout_bundle(exe: &Path, bin: &Path) -> bool {
+        let version = bin.with_file_name("VERSION");
+        if exe != bin.join("ragon") || !std::fs::symlink_metadata(&version).is_ok_and(|meta| meta.is_file()) {
+            return false;
+        }
+        let Ok(tag) = std::fs::read_to_string(&version) else { return false };
+        if !tag.trim_end().strip_prefix("this-").is_some_and(|suffix| !suffix.is_empty() && !suffix.contains(char::is_whitespace)) {
+            return false;
+        }
+        let Ok(Some(record)) = client_record(bin) else { return false };
+        let made = record.made(Path::new(""));
+        [(exe, "bin/ragon"), (version.as_path(), "VERSION")].into_iter().all(|(path, field)| {
+            matches!(made.get(Path::new(field)), Some(Made::File(sums)) if install_record::sha256(path).is_ok_and(|sum| sums.contains(&sum)))
+        })
     }
 
     /// Why `bin` is not install.sh's folder: a package manager's or a hand-made `bin` also holds a
