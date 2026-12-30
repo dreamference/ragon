@@ -27,8 +27,8 @@ To anyone who knows or guesses the address and a password:
 
 ## Before you start
 
-- **A node that runs Linux or macOS.** It must be the primary node. On a Mac the page is unreachable
-  while the Mac sleeps, and after a restart until you sign in.
+- **A node that runs Linux.** It must be the primary node. Public-page setup on macOS comes later with
+  `ragon web public` commands.
 - **The switch.** Add `public_web = true` under `[features]` in `~/.config/dreamference/config.toml`:
 
     ```toml

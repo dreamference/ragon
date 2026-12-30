@@ -205,7 +205,6 @@ def test_windows_client_first_launch_parses_in_powershell_51() -> None:
     assert re.search(r"```powershell\n[ \t]*(?:Set-Location|cd) [^\n]+\n[ \t]*ragon\n[ \t]*```", launch)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5551: macOS release nodes lack the setup command")
 def test_public_page_guide_matches_release_node_prerequisites() -> None:
     """The public-page setup commands are documented for Linux primary nodes."""
     page = (REPO / "docs/nodes/public-page.md").read_text(encoding="utf-8")
