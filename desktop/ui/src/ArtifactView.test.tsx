@@ -102,3 +102,43 @@ describe("an office file shown as pages", () => {
     expect(asked).toEqual([{ type: "office/preview", path }, { type: "office/preview", path }]);
   });
 });
+
+it.fails("offers the PDF download when Safari 15.4 cannot preview it (#5860)", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15",
+  );
+  const pdf = [
+    "%PDF-1.4",
+    "1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj",
+    "2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj",
+    "3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>> endobj",
+    "4 0 obj <</Length 44>> stream",
+    "BT /F1 24 Tf 40 100 Td (Hello PDF) Tj ET",
+    "endstream endobj",
+    "5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj",
+    "trailer <</Root 1 0 R>>",
+    "%%EOF",
+    "",
+  ].join("\n");
+  const path = "/work/project/report.pdf";
+  const server = new ScriptedServer({
+    "fs/readFile": () => ({ dataBase64: btoa(pdf) }),
+    "fs/watch": () => ({}),
+    "fs/unwatch": () => ({}),
+  });
+  const createUrl = vi.spyOn(URL, "createObjectURL");
+  try {
+    await act(async () => root.render(<ArtifactView path={path} line={null} root="/work/project" client={server.client} listen={server.listen}
+      editor={null} notice={() => {}} onMention={() => {}} onOpenFile={() => {}} />));
+    expect(host.querySelector('[role="status"]')?.textContent ?? "").toContain("This browser cannot preview PDFs.");
+    const link = host.querySelector<HTMLAnchorElement>("a[download]");
+    expect(link?.download).toBe("report.pdf");
+    expect(link?.href).toMatch(/^blob:/);
+    const [download] = createUrl.mock.calls.find(([blob]) => blob.type === "application/pdf")!;
+    expect(await download.text()).toBe(pdf);
+    expect(host.querySelector(".pdf-pages")).toBeNull();
+  } finally {
+    createUrl.mockRestore();
+    agent.mockRestore();
+  }
+});
