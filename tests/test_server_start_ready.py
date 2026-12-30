@@ -160,10 +160,9 @@ def test_authenticated_start_reports_ready(start, monkeypatch, capsys, gated):
         return ChatAnswer()
 
     def post(url, headers=None, **_):
-        if (headers or {}).get("Authorization") != expected:
-            return Response(401, "")
         authenticated.append(url.rsplit("/", 1)[-1])
-        return Response(200, "Hello")
+        status = 200 if (headers or {}).get("Authorization") == expected else 401
+        return Response(status, "Hello")
 
     def launch(manager, **kwargs):
         manager._take_public_port(["docker", "run"], kwargs, None, gated)
@@ -186,7 +185,8 @@ def test_authenticated_start_reports_ready(start, monkeypatch, capsys, gated):
 
     assert start["node"][-1] == "on_server_ready"
     assert authenticated == ["readiness", "completions", "completions"]
-    assert "Canary Passed" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "Canary Passed" in output and "Warm-up done" in output
 
 
 def test_a_ready_server_is_advertised_ready_and_never_stopped(start, monkeypatch, capsys):

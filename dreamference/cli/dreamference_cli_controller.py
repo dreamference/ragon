@@ -855,7 +855,7 @@ class DreamferenceCLIController:
 
     @classmethod
     def _fall_back_to_sglang(
-        cls, vllm_mgr, args, reason: str, raw_argv: list[str], *, launched: bool
+        cls, vllm_mgr, args, reason: str, raw_argv: list[str], *, launched: bool = True
     ) -> None:
         """Clears a failed ragon-serve start, says so, and runs `server start --engine sglang`.
 
@@ -5698,22 +5698,46 @@ class DreamferenceCLIController:
             engine (str | None): The engine to serve with.
 
         Returns:
-            What `_start_diffusion_sidecar` returned, and the started model loading monitor.
+            The diffusion manager, loading monitor, and previous node advertisement.
         """
-        # A machine that loads a model is a node; an advertised one says `loading`.
         from dreamference.node import NodeAdvertiser
+        from dreamference.node.node_service_file import NodeServiceFile
+        from dreamference.vllm_server.model_gate import ModelGate
 
-        NodeAdvertiser.on_server_starting(args.model, args.port)
-        cls._ensure_node_sidecars(config, args.model)
-        diffusion_mgr = cls._start_diffusion_sidecar(args, config, engine)
+        ModelGate.require_ports(args.port, not getattr(args, "no_gate", False))
+        previous = NodeServiceFile.read()
+        try:
+            NodeAdvertiser.on_server_starting(args.model, args.port)
+            cls._ensure_node_sidecars(config, args.model)
+            diffusion_mgr = cls._start_diffusion_sidecar(args, config, engine)
 
-        from dreamference.hardware import get_model_launch_overrides
+            from dreamference.hardware import get_model_launch_overrides
 
-        recipe = get_model_launch_overrides(args.model, engine)
-        monitor = create_model_loading_monitor(
-            vllm_mgr, recipe_env_keys=set(recipe.get("env", {}).keys())
+            recipe = get_model_launch_overrides(args.model, engine)
+            monitor = create_model_loading_monitor(
+                vllm_mgr, recipe_env_keys=set(recipe.get("env", {}).keys())
+            )
+        except BaseException:
+            NodeAdvertiser.on_server_start_failed(previous, args.port, replaced=False)
+            raise
+        return diffusion_mgr, monitor, previous
+
+    @classmethod
+    def _model_load_failure(
+        cls, vllm_mgr, monitor, args: argparse.Namespace, fall_back: bool, engine: str | None
+    ) -> str:
+        """Report a fatal or ended load, and return its reason when fallback is enabled."""
+        if monitor.fatal:
+            print(f"\n❌ {monitor.fatal}")
+            vllm_mgr.stop_server(port=args.port)
+            return cls._exit_unless_fall_back(fall_back, monitor.fatal)
+        print(
+            f"\n❌ The model server stopped before it answered. Its log: "
+            f"docker logs dreamference-vllm-{args.port}"
         )
-        return diffusion_mgr, monitor
+        return cls._exit_unless_fall_back(
+            fall_back, "it stopped before it answered", args.model, engine
+        )
 
     @staticmethod
     def _refuse_on_an_advisor_machine() -> None:
@@ -5785,16 +5809,8 @@ class DreamferenceCLIController:
         vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
         from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.node import NodeAdvertiser
-        from dreamference.node.node_service_file import NodeServiceFile
-        from dreamference.vllm_server.model_gate import ModelGate
 
-        ModelGate.require_ports(args.port, not getattr(args, "no_gate", False))
-        previous = NodeServiceFile.read()
-        try:
-            diffusion_mgr, monitor = cls._prepare_model_load(vllm_mgr, args, config, engine)
-        except BaseException:
-            NodeAdvertiser.on_server_start_failed(previous, args.port, replaced=False)
-            raise
+        diffusion_mgr, monitor, previous = cls._prepare_model_load(vllm_mgr, args, config, engine)
         try:
             print(
                 f"📊 Model Loading Monitor: Tracking initialization progress for '{args.model}'...\n"
@@ -5810,22 +5826,10 @@ class DreamferenceCLIController:
             if monitor.server_ready:
                 AdvisorServeOnly().server_answers(args.port)
                 cls._after_server_ready(vllm_mgr, monitor, args, engine, diffusion_mgr)
-            elif monitor.fatal:
-                # The log showed a load that cannot succeed: stop it rather than wait.
-                print(f"\n❌ {monitor.fatal}")
-                vllm_mgr.stop_server(port=args.port)
-                fallback_reason = cls._exit_unless_fall_back(fall_back, monitor.fatal)
             else:
-                # The container stopped before the server answered (`docker logs -f` ended).
-                print(
-                    f"\n❌ The model server stopped before it answered. Its log: "
-                    f"docker logs dreamference-vllm-{args.port}"
+                fallback_reason = cls._model_load_failure(
+                    vllm_mgr, monitor, args, fall_back, engine
                 )
-                fallback_reason = cls._exit_unless_fall_back(
-                    fall_back, "it stopped before it answered", args.model, engine
-                )
-
-            # Do not block: exit after health check passes (server keeps running)
 
         except AirgapRefusalError as exc:
             # Nothing was started or replaced; another engine would need a download as well.

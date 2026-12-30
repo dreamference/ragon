@@ -31,7 +31,12 @@ from dreamference.config.ports import DEFAULT_MODEL_PORT, WEB_PORT
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_primary_only import NodePrimaryOnly
-from dreamference.node.node_service_file import KEEP, NodeServiceFile
+from dreamference.node.node_service_file import (
+    ADVISOR_RECORD,
+    KEEP,
+    MAIN_RECORD,
+    NodeServiceFile,
+)
 from dreamference.node.node_settings import (
     AUTH_PRIMARY,
     LOOPBACK,
@@ -387,8 +392,8 @@ class NodeAdvertiser:
             NodeServiceFile.update(
                 state=previous["state"],
                 port=int(previous["port"]),
-                main=previous.get("main") == "1",
-                advisor=previous.get("advisor") == "1",
+                main=MAIN_RECORD in previous,
+                advisor=ADVISOR_RECORD in previous,
                 expected_port=port,
             )
         )

@@ -3011,11 +3011,12 @@ class VLLMServerManager:
                     cmd[2:2] = ContainerRecord.args(container_name)
                 if background:
                     cmd.insert(2, "-d")
-            if in_docker and background:
-                result = subprocess.run(cmd, check=True, env=env, stdout=subprocess.PIPE, text=True)
-                self.launched_container_id = (result.stdout or "").strip() or None
-            elif in_docker or not background:
-                subprocess.run(cmd, check=True, env=env)
+            if in_docker or not background:
+                options = {"stdout": subprocess.PIPE, "text": True} if background else {}
+                result = subprocess.run(cmd, check=True, env=env, **options)
+                self.launched_container_id = (
+                    result.stdout.strip() if background and result.stdout else None
+                )
         except BaseException:
             # There is one guard for all servers. Cut off anywhere in here, it can watch the engine
             # that is gone or the one that never came, while the server of another port runs.
