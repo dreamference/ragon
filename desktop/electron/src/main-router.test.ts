@@ -890,7 +890,17 @@ const cases = {
   },
   "git/stage": (f) => [{ root: f.home, paths: [document] }, gitWrite(f, ["add", "--", document])],
   "git/unstage": (f) => [{ root: f.home, paths: [document] }, gitWrite(f, ["restore", "--staged", "--", document])],
-  "git/discard": (f) => [{ root: f.home, paths: [document] }, gitWrite(f, ["restore", "--worktree", "--", document])],
+  "git/discard": (f) => {
+    const restore = ["restore", "--worktree", "--", document];
+    const { commands } = stubGit(f, [
+      [gitStatusArgs, gitStatus],
+      [["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U3", "--full-index"], patch],
+      [restore, ""],
+    ]);
+    return [{ root: f.home, paths: [document], expectedDiff: patch }, value(undefined, () => {
+      expect(commands).toHaveBeenLastCalledWith(restore, f.home);
+    })];
+  },
   "git/apply": (f) => [{ root: f.home, patch, cached: true }, gitWrite(f, ["apply", "--whitespace=nowarn", "--recount", "--cached", "-"], Buffer.from(patch))],
   "git/commit": (f) => {
     const { stdin, commands } = stubGit(f, [

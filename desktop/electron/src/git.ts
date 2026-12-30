@@ -402,6 +402,8 @@ export async function status(root: string): Promise<Status> {
 export type Scope = "unstaged" | "staged" | "commit" | "branch";
 
 const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U3"];
+// The worktree diff also guards Undo. Identify binary changes by their full blob IDs.
+const UNSTAGED_DIFF_FLAGS = [...DIFF_FLAGS, "--full-index"];
 
 /** The branch a feature branch is compared with: the remote's default, else main or master. */
 export async function baseBranch(root: string): Promise<string | null> {
@@ -427,15 +429,18 @@ function notShown(file: string, why: string): string {
   return `diff --git a/${file} b/${file}\nnew file mode 100644\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1 @@\n+(not shown: ${why})\n`;
 }
 
-/** `git diff --no-index` exits 1 on a difference; this runs it and keeps the output. */
-function diffNoIndex(root: string, file: string): Promise<string> {
+/** `git diff --no-index` exits 1 on a difference; this keeps its output and skips files Git cannot read. */
+function diffNoIndex(root: string, file: string): Promise<string | null> {
   return new Promise((resolve, reject) => {
-    if (gitToolsMissing()) return resolve("");
+    if (gitToolsMissing()) return resolve(null);
     void driverOverrides(root).then((drivers) => {
       const program = gitProgram();
-      if (!program) return resolve("");
-      runProgram(program, hardenedArgs(["diff", ...DIFF_FLAGS, "--no-index", "--", "/dev/null", file], drivers), { cwd: root, env: gitEnv(), maxBuffer: MAX_OUTPUT, encoding: "latin1" },
-        (_error, stdout) => resolve(patchText(Buffer.from(stdout, "latin1"))));
+      if (!program) return resolve(null);
+      runProgram(program, hardenedArgs(["diff", ...UNSTAGED_DIFF_FLAGS, "--no-index", "--", "/dev/null", file], drivers), { cwd: root, env: gitEnv(), maxBuffer: MAX_OUTPUT, encoding: "latin1" },
+        (error, stdout) => {
+          if (error && error.code !== 1) resolve(null);
+          else resolve(patchText(Buffer.from(stdout, "latin1")));
+        });
     }).catch(reject);
   });
 }
@@ -447,21 +452,31 @@ export interface DiffAnswer {
   against: string | null;
 }
 
+async function unstagedDiff(root: string) {
+  const tracked = patchText(await gitPatch(root, ["diff", ...UNSTAGED_DIFF_FLAGS]));
+  const untracked = new Set((await status(root)).files.filter((file) => file.unstaged === "?").map((file) => file.path));
+  const unshown = new Set<string>();
+  const added: string[] = [];
+  for (const file of [...untracked].slice(0, 200)) {
+    const stat = await userFs.statOrNull(path.join(root, file));
+    const reason = !stat || !stat.isFile() ? "not a regular file" : stat.size > 1024 * 1024 ? "larger than 1 MB" : null;
+    if (reason) {
+      unshown.add(file);
+      added.push(notShown(file, reason));
+    } else {
+      const patch = await diffNoIndex(root, file);
+      if (patch === null) unshown.add(file);
+      else added.push(patch);
+    }
+  }
+  return { diff: tracked + added.join(""), untracked, unshown };
+}
+
 /** The diff of one scope (Last turn is the server's, `turn/diff/updated`). */
 export async function diff(root: string, scope: Scope, commit?: string | null): Promise<DiffAnswer> {
   switch (scope) {
-    case "unstaged": {
-      const tracked = patchText(await gitPatch(root, ["diff", ...DIFF_FLAGS]));
-      const untracked = (await status(root)).files.filter((file) => file.unstaged === "?").slice(0, 200);
-      const added: string[] = [];
-      for (const file of untracked) {
-        const stat = await userFs.statOrNull(path.join(root, file.path));
-        if (!stat || !stat.isFile()) added.push(notShown(file.path, "not a regular file"));
-        else if (stat.size > 1024 * 1024) added.push(notShown(file.path, "larger than 1 MB"));
-        else added.push(await diffNoIndex(root, file.path));
-      }
-      return { scope, diff: tracked + added.join(""), against: "the index" };
-    }
+    case "unstaged":
+      return { scope, diff: (await unstagedDiff(root)).diff, against: "the index" };
     case "staged":
       return { scope, diff: patchText(await gitPatch(root, ["diff", "--cached", ...DIFF_FLAGS])), against: "HEAD" };
     case "commit": {
@@ -503,10 +518,21 @@ const LITERAL = { GIT_LITERAL_PATHSPECS: "1" };
 export const stage = async (root: string, files: unknown) => void (await git(root, ["add", "--", ...paths(root, files)], undefined, undefined, LITERAL));
 export const unstage = async (root: string, files: unknown) => void (await git(root, ["restore", "--staged", "--", ...paths(root, files)], undefined, undefined, LITERAL));
 
-/** Throws away a file's unstaged changes; an untracked file is deleted (the page asks first). */
-export async function discard(root: string, files: unknown): Promise<void> {
+function checkReviewDiff(expected: unknown, current: string): void {
+  if (typeof expected !== "string" || expected !== current) {
+    throw new GitError("The diff changed since Review loaded. Check the refreshed diff and try again.");
+  }
+}
+
+/** Throws away the unstaged changes shown in Review; an untracked file is deleted. */
+export async function discard(root: string, files: unknown, expectedDiff: unknown): Promise<void> {
   const list = paths(root, files);
-  const untracked = new Set((await status(root)).files.filter((file) => file.unstaged === "?").map((file) => file.path));
+  const current = await unstagedDiff(root);
+  checkReviewDiff(expectedDiff, current.diff);
+  if (list.some((file) => current.unshown.has(file))) {
+    throw new GitError("Review could not show the contents of a selected file. Undo was cancelled.");
+  }
+  const { untracked } = current;
   const tracked = list.filter((file) => !untracked.has(file));
   if (tracked.length) await git(root, ["restore", "--worktree", "--", ...tracked], undefined, undefined, LITERAL);
   const gone = list.filter((file) => untracked.has(file));
@@ -526,7 +552,7 @@ export function patchPaths(patch: string): string[] {
  * Applies a patch the page built from one hunk: to the index (stage), reversed to the index
  * (unstage), reversed to the work tree (revert), or reversed to both (revert a staged hunk).
  */
-export async function apply(root: string, patch: unknown, options: { cached?: boolean; reverse?: boolean; index?: boolean; zeroContext?: boolean }): Promise<void> {
+export async function apply(root: string, patch: unknown, options: { cached?: boolean; reverse?: boolean; index?: boolean; zeroContext?: boolean; expectedDiff?: unknown }): Promise<void> {
   if (typeof patch !== "string" || !patch.includes("@@") || patch.length > MAX_OUTPUT) throw new GitError("not a patch");
   for (const file of patchPaths(patch)) insidePath(root, file);
   const args = ["apply", "--whitespace=nowarn", "--recount"];
@@ -535,6 +561,9 @@ export async function apply(root: string, patch: unknown, options: { cached?: bo
   if (options.reverse) args.push("--reverse");
   // An edit in the review pane whose change starts or ends at its hunk's edge (desktop/ui/src/diff.ts `zeroContext`).
   if (options.zeroContext) args.push("--unidiff-zero");
+  if (options.expectedDiff !== undefined) {
+    checkReviewDiff(options.expectedDiff, (await diff(root, options.index ? "staged" : "unstaged")).diff);
+  }
   await git(root, [...args, "-"], patchBytes(patch));
 }
 
