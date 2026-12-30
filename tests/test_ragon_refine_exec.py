@@ -92,7 +92,9 @@ def server():
     httpd.shutdown()
 
 
-def exec_refined(server, tmp_path) -> subprocess.CompletedProcess:
+def exec_refined(
+    server, tmp_path, prompt_args=(TASK,), *, piped=None
+) -> subprocess.CompletedProcess:
     if not os.access(RAGON, os.X_OK):
         (pytest.fail if REQUIRE else pytest.skip)(f"no built ragon at {RAGON}")
     home, work = tmp_path / "home", tmp_path / "work"
@@ -108,13 +110,14 @@ def exec_refined(server, tmp_path) -> subprocess.CompletedProcess:
         "NO_COLOR": "1",
     }
     return subprocess.run(
-        [RAGON, "exec", "--refine", "--skip-git-repo-check", "-s", "workspace-write", TASK],
+        [RAGON, "exec", "--refine", "--skip-git-repo-check", "-s", "workspace-write", *prompt_args],
         cwd=work,
         env=env,
         capture_output=True,
         text=True,
         timeout=240,
-        stdin=subprocess.DEVNULL,
+        input=piped,
+        stdin=subprocess.DEVNULL if piped is None else None,
     )
 
 
@@ -152,3 +155,38 @@ def test_a_failed_study_still_runs_the_task(server, tmp_path):
     assert TASK in doing
     assert STUDY_INTRO not in doing and REFINED not in doing
     assert run.stdout.strip() == FINAL
+
+
+class HyphenPromptRejected(AssertionError):
+    """The doing step treated the study's generated prompt as an option."""
+
+
+_HYPHEN_PROMPT_XFAIL = pytest.mark.xfail(
+    strict=True, raises=HyphenPromptRejected, reason="bug #5827: doing prompt parsed as an option"
+)
+
+
+@pytest.mark.parametrize(
+    "prompt_args",
+    [
+        pytest.param((), id="implicit", marks=_HYPHEN_PROMPT_XFAIL),
+        pytest.param(("-",), id="dash", marks=_HYPHEN_PROMPT_XFAIL),
+        pytest.param(("--", "-"), id="literal"),
+    ],
+)
+def test_hyphen_leading_stdin_reaches_the_doing_session(server, tmp_path, prompt_args):
+    task = "- Keep the first bullet in the prompt.\n"
+    Model.answers = [REFINED, FINAL]
+    run = exec_refined(server, tmp_path, prompt_args, piped=task)
+    assert STUDY_INTRO in said(Model.bodies[0])
+    assert task.strip() in said(Model.bodies[0])
+    if len(Model.bodies) == 1 and run.returncode == 2 and "unexpected argument" in run.stderr:
+        raise HyphenPromptRejected(run.stderr[-3000:])
+    assert run.returncode == 0, run.stderr[-3000:]
+    assert len(Model.bodies) == 2, run.stderr[-3000:]
+    assert any(
+        part.get("text", "").startswith(task.strip())
+        for item in Model.bodies[1]["input"]
+        for part in item.get("content") or []
+    )
+    assert REFINED in said(Model.bodies[1])
