@@ -10,6 +10,7 @@ import fs from "node:fs";
 import type http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import type { TLSSocket } from "node:tls";
 import { stringify as stringifyToml } from "smol-toml";
@@ -581,16 +582,20 @@ export function patchTomlPreservingFormat(rawToml: string, updates: Record<strin
   return out.join(eol) + (trailingNewline ? eol : "");
 }
 
-function machineName(homeDir: string): string {
+/** The owner of a machine with neither `RAGON_AUTOMATIONS_NODE` nor a node id. */
+const UNNAMED_MACHINE = "local";
+
+/** The name given to this machine by the variable or its node id, or null. */
+function givenName(homeDir: string): string | null {
   const override = process.env.RAGON_AUTOMATIONS_NODE?.trim();
   if (override) return override;
   try {
     const id = fs.readFileSync(path.join(homeDir, ".config/dreamference/node-id"), "utf8").trim();
     if (id) return id;
   } catch {
-    // The CLI and scheduler also use "local" without a node id.
+    // No node id.
   }
-  return "local";
+  return null;
 }
 
 interface LoadedItem {
@@ -598,6 +603,8 @@ interface LoadedItem {
   file: JsonObject | null;
   rawToml: string | null;
   sidecar: JsonObject;
+  /** The file names this machine by its host name; `sidecar` has the name the scheduler knows. */
+  renamed: boolean;
   valid: boolean;
   validation_error: string | null;
 }
@@ -716,23 +723,26 @@ function parseAutomationToml(id: string, raw: string): { file: JsonObject | null
   return { file, error: null };
 }
 
-function loadOne(codexHome: string, id: string): LoadedItem | null {
+function loadOne(codexHome: string, id: string, formerName: string | null = null): LoadedItem | null {
   const tomlPath = path.join(codexHome, "automations", id, "automation.toml");
   if (!fs.existsSync(tomlPath)) return null;
   const raw = fs.readFileSync(tomlPath, "utf8");
   const sidecar = loadSidecar(codexHome, id);
+  const renamed = formerName !== null && sidecar.node === formerName;
+  if (renamed) sidecar.node = UNNAMED_MACHINE;
   const { file, error } = parseAutomationToml(id, raw);
   return {
     id,
     file,
     rawToml: raw,
     sidecar,
+    renamed,
     valid: file !== null && error === null,
     validation_error: error,
   };
 }
 
-function listAll(codexHome: string): LoadedItem[] {
+function listAll(codexHome: string, formerName: string | null): LoadedItem[] {
   const root = path.join(codexHome, "automations");
   let entries: fs.Dirent[];
   try {
@@ -744,7 +754,7 @@ function listAll(codexHome: string): LoadedItem[] {
     .filter((entry) => entry.isDirectory() && validateId(entry.name) === null)
     .map((entry) => entry.name)
     .sort()
-    .map((id) => loadOne(codexHome, id))
+    .map((id) => loadOne(codexHome, id, formerName))
     .filter((item): item is LoadedItem => item !== null);
 }
 
@@ -797,12 +807,16 @@ export function localAutomationsRequest(
   nowMs = Date.now(),
   alreadyLocked = false,
 ): unknown {
-  const machine = machineName(homeDir);
+  const given = givenName(homeDir);
+  // The CLI and the scheduler use the same name.
+  const machine = given ?? UNNAMED_MACHINE;
+  // Earlier apps saved the host name of a machine without a name of its own (#6261).
+  const formerName = given === null ? os.hostname() || null : null;
   if (method === "GET" && routePath === "/api/automations") {
     const nextDue = loadNextDue(codexHome);
     return {
       machine,
-      automations: listAll(codexHome).map((item) => viewItem(item, machine, nextDue)),
+      automations: listAll(codexHome, formerName).map((item) => viewItem(item, machine, nextDue)),
     };
   }
   if (method === "POST" && routePath === "/api/automations") {
@@ -870,7 +884,7 @@ export function localAutomationsRequest(
     const sanitizedExtra = filterExtraTable(body.extra);
 
     return withStoreLock(codexHome, alreadyLocked, () => {
-      const existing = listAll(codexHome);
+      const existing = listAll(codexHome, formerName);
       if (existing.some((item) => item.id === id)) {
         throw new HttpStatusError(400, `validation error: automation \`${id}\` already exists`);
       }
@@ -930,7 +944,7 @@ export function localAutomationsRequest(
         }
       }
       return withStoreLock(codexHome, alreadyLocked, () => {
-        const current = loadOne(codexHome, id);
+        const current = loadOne(codexHome, id, formerName);
         if (!current) throw new HttpStatusError(404, `not found: ${id}`);
         const owner = typeof current.sidecar.node === "string" && current.sidecar.node ? current.sidecar.node : machine;
         if (owner !== machine) throw new HttpStatusError(409, `owned by ${owner}`);
@@ -971,7 +985,7 @@ export function localAutomationsRequest(
         if (nextStatus !== "ACTIVE" && nextStatus !== "PAUSED") throw new HttpStatusError(400, "status must be ACTIVE or PAUSED");
         const activating = nextStatus === "ACTIVE" && current.file.status !== "ACTIVE";
         if (activating || (nextKind !== current.file.kind && current.file.status === "ACTIVE")) {
-          const activeCount = listAll(codexHome).filter(
+          const activeCount = listAll(codexHome, formerName).filter(
             (item) =>
               item.id !== id &&
               item.valid &&
@@ -1001,8 +1015,8 @@ export function localAutomationsRequest(
         const checked = parseAutomationToml(id, nextToml);
         if (checked.error) throw new HttpStatusError(400, checked.error);
         atomicWrite(path.join(codexHome, "automations", id, "automation.toml"), nextToml);
-        if (mergedSidecar) {
-          atomicWrite(path.join(codexHome, "ragon-automations", id, "ragon.toml"), `${stringifyToml(mergedSidecar).trimEnd()}\n`);
+        if (mergedSidecar || current.renamed) {
+          atomicWrite(path.join(codexHome, "ragon-automations", id, "ragon.toml"), `${stringifyToml(mergedSidecar ?? current.sidecar).trimEnd()}\n`);
         }
         const updated = loadOne(codexHome, id);
         if (!updated) throw new HttpStatusError(500, "could not load updated automation");
@@ -1012,7 +1026,7 @@ export function localAutomationsRequest(
 
     if (method === "DELETE") {
       return withStoreLock(codexHome, alreadyLocked, () => {
-        const current = loadOne(codexHome, id);
+        const current = loadOne(codexHome, id, formerName);
         if (!current) throw new HttpStatusError(404, `not found: ${id}`);
         const owner = typeof current.sidecar.node === "string" && current.sidecar.node ? current.sidecar.node : machine;
         if (owner !== machine) throw new HttpStatusError(409, `owned by ${owner}`);

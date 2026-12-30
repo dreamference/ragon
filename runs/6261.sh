@@ -10,5 +10,5 @@ npm ci --ignore-scripts --no-audit --no-fund >"$RUN_EVIDENCE/npm.log" 2>&1
 name='#6261'
 report="$RUN_EVIDENCE/test.json"
 npm test -- src/automations.real.test.ts -t "$name" --reporter=json --outputFile="$report"
-expect_vitest_passes "$report" 1 "$name"
+expect_vitest_passes "$report" 4 "$name"
 finish_run
