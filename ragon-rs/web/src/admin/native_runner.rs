@@ -2103,6 +2103,23 @@ fn index_path(home: &Path) -> PathBuf {
     jobs_dir(home).join("index.json")
 }
 
+/// Holds `index` or `receipts` from its read to its write: every operation and every job is a process of
+/// its own. One that needs both takes `receipts` first. Let go when the file is dropped.
+fn hold_store(home: &Path, store: &str) -> std::io::Result<std::fs::File> {
+    let dir = jobs_dir(home);
+    std::fs::create_dir_all(&dir)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(dir.join(format!(".{store}.lock")))?;
+    file.lock()?;
+    Ok(file)
+}
+
 fn load_receipts(home: &Path) -> Map<String, Value> {
     read_json_file(&receipts_path(home))
         .and_then(|v| v.as_object().cloned())
@@ -2168,6 +2185,7 @@ fn valid_index_record(record: &Value) -> bool {
 fn upsert_index_entry(home: &Path, record: &Value) -> std::io::Result<Value> {
     let projected = index_projection(record);
     let id = projected["id"].as_str().unwrap_or_default();
+    let _held = hold_store(home, "index")?;
     let mut entries = load_index(home);
     if let Some(existing) = entries.iter_mut().find(|e| e["id"].as_str() == Some(id)) {
         *existing = projected.clone();
@@ -2272,6 +2290,11 @@ fn job_receipt(home: &Path, request: &Value, reserve: bool) -> Value {
         return refused(BAD_REQUEST_MSG, "request");
     }
 
+    // A plain read needs no hold: the file is replaced whole.
+    let _held = match reserve.then(|| hold_store(home, "receipts")).transpose() {
+        Ok(held) => held,
+        Err(_) => return refused(BUSY_UNREADABLE_MSG, "ownership"),
+    };
     let mut receipts = load_receipts(home);
     if inline {
         // A request ID that belongs to a job is a conflict, as in the Python runner.
@@ -2331,6 +2354,9 @@ fn job_index_op(home: &Path, op: &str, request: &Value) -> Value {
         let Some(key) = raw_key.as_str().filter(|s| valid_hex_len(s, 64)) else {
             return refused(BAD_REQUEST_MSG, "request");
         };
+        let Ok(_held) = hold_store(home, "receipts") else {
+            return refused(BUSY_UNREADABLE_MSG, "ownership");
+        };
         let mut receipts = load_receipts(home);
         let rec_node = record["node"].as_str().unwrap_or("");
         let rec_action = record["action"].as_str().unwrap_or("");
@@ -2375,6 +2401,9 @@ fn job_unknown_op(home: &Path, request: &Value) -> Value {
     else {
         return refused(BAD_REQUEST_MSG, "request");
     };
+    let Ok(_held) = hold_store(home, "index") else {
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
+    };
     let mut entries = load_index(home);
     let Some(found) = entries
         .iter_mut()
@@ -2388,6 +2417,19 @@ fn job_unknown_op(home: &Path, request: &Value) -> Value {
         return refused(BUSY_UNREADABLE_MSG, "ownership");
     }
     json!({ "ok": true, "entry": updated })
+}
+
+/// The answer to a start whose request ID is already bound: to its job, or to something else.
+fn started_before(home: &Path, receipts: &Map<String, Value>, key: &str, node: &str, action: &str) -> Option<Value> {
+    let existing = receipts.get(key)?;
+    let ex_node = existing.get("node").and_then(Value::as_str).unwrap_or("");
+    let ex_action = existing.get("action").and_then(Value::as_str).unwrap_or("");
+    if ex_node != node || ex_action != action {
+        return Some(refused(BUSY_UNREADABLE_MSG, "ownership"));
+    }
+    let jid = existing.get("job").and_then(Value::as_str)?;
+    let rec = read_json_file(&jobs_dir(home).join(format!("{jid}.json")))?;
+    Some(json!({ "ok": true, "job": jid, "record": scrub_job_record(rec) }))
 }
 
 fn job_start_op(home: &Path, request: &Value) -> Value {
@@ -2417,7 +2459,6 @@ fn job_start_op(home: &Path, request: &Value) -> Value {
         return refused(BAD_REQUEST_MSG, "request");
     };
 
-    let mut receipts = load_receipts(home);
     let req_key = match request.get("requestKey") {
         None => None,
         Some(v) => {
@@ -2431,18 +2472,9 @@ fn job_start_op(home: &Path, request: &Value) -> Value {
         return greyed(BACKUP_UNAVAILABLE, None);
     }
     if let Some(ref key) = req_key
-        && let Some(existing) = receipts.get(key)
+        && let Some(answer) = started_before(home, &load_receipts(home), key, node, action)
     {
-        let ex_node = existing.get("node").and_then(Value::as_str).unwrap_or("");
-        let ex_action = existing.get("action").and_then(Value::as_str).unwrap_or("");
-        if ex_node != node || ex_action != action {
-            return refused(BUSY_UNREADABLE_MSG, "ownership");
-        }
-        if let Some(jid) = existing.get("job").and_then(Value::as_str)
-            && let Some(rec) = read_json_file(&jobs_dir(home).join(format!("{jid}.json")))
-        {
-            return json!({ "ok": true, "job": jid, "record": scrub_job_record(rec) });
-        }
+        return answer;
     }
 
     let cat = embedded_catalogue();
@@ -2466,6 +2498,17 @@ fn job_start_op(home: &Path, request: &Value) -> Value {
         return blocked;
     }
 
+    // Read again under the hold: the same request may have started its job meanwhile.
+    let held = match req_key.as_ref().map(|_| hold_store(home, "receipts")).transpose() {
+        Ok(held) => held,
+        Err(_) => return refused(BUSY_UNREADABLE_MSG, "ownership"),
+    };
+    let mut receipts = load_receipts(home);
+    if let Some(ref key) = req_key
+        && let Some(answer) = started_before(home, &receipts, key, node, action)
+    {
+        return answer;
+    }
     let job_id = format!("{:016x}", rand::random::<u64>());
     let record = json!({
         "id": job_id,
@@ -2491,6 +2534,7 @@ fn job_start_op(home: &Path, request: &Value) -> Value {
             return refused(BUSY_UNREADABLE_MSG, "ownership");
         }
     }
+    drop(held);
     spawn_detached_job(home, &job_id);
     json!({ "ok": true, "job": job_id, "record": scrub_job_record(record) })
 }
@@ -3757,7 +3801,6 @@ mod tests {
 
     /// Tracker #6151.
     #[test]
-    #[ignore = "bug #6151"]
     fn jobs_6151_writers_at_once_lose_no_row_no_end_and_no_receipt() {
         let home = temp_home("writers");
         let local = "11111111-1111-4111-8111-111111111111";
@@ -3797,7 +3840,6 @@ mod tests {
 
     /// Tracker #6151.
     #[test]
-    #[ignore = "bug #6151"]
     fn jobs_6151_one_request_sent_twice_at_once_starts_one_job() {
         let home = temp_home("twice");
         let node = "11111111-1111-4111-8111-111111111111";
