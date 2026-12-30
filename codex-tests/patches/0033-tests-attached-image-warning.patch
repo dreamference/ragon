@@ -1,11 +1,9 @@
 diff --git a/codex-rs/core/src/session/tests.rs b/codex-rs/core/src/session/tests.rs
 --- a/codex-rs/core/src/session/tests.rs
 +++ b/codex-rs/core/src/session/tests.rs
-@@ -2780,4 +2780,34 @@
- 
+@@ -2781,3 +2781,32 @@
 -#[tokio::test]
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+#[ignore = "bug #6152"]
 +async fn unreadable_local_image_emits_user_warning() {
 +    let (session, turn_context, rx) = make_session_and_context_with_rx().await;
 +    let fixture = tempfile::tempdir().unwrap();

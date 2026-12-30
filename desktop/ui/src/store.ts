@@ -486,6 +486,9 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
       }
       // It names no turn: it is sent as the running one is ended, and may arrive after that end.
       const { threadId, message } = notification.params;
+      if (threadId && threadId === state.selected && message.startsWith("Could not read attached image ")) {
+        return reduce(state, { type: "notice", message });
+      }
       const view = threadId ? state.threads[threadId] : undefined;
       const turnId = view?.activeTurnId ?? view?.turns.at(-1)?.id;
       if (!threadId || !turnId || !message.startsWith(NODE_SILENT)) return state;

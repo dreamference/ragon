@@ -448,7 +448,7 @@ describe("copy (#3622)", () => {
     await vi.waitFor(() => expect(copied).toEqual([PATH]));
   }, 20_000);
 
-  it.fails("#6152 shows the unreadable attachment warning in Ask", async () => {
+  it("#6152 shows the unreadable attachment warning in Ask", async () => {
     await start();
     await open("t1");
     const message = 'Could not read attached image "broken.png". The answer will not use it.';

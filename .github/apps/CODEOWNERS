@@ -3066,3 +3066,5 @@
 /runs/6168.sh                                     @dreamference/desktop
 /runs/6469.sh                                     @dreamference/desktop
 /codex-tests/patches/0033-tests-attached-image-warning.patch @dreamference/agent
+/codex-patches/0101-attached-image-warning.patch @dreamference/agent
+/runs/6152.sh                                    @dreamference/agent

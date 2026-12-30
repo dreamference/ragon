@@ -1,0 +1,32 @@
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -4949,2 +4949,28 @@
+             .await;
++        if let Some(ResponseItemEnvelope {
++            item: ResponseItem::Message { content, .. },
++            ..
++        }) = prepared_items.first()
++        {
++            for (index, item) in input.iter().enumerate() {
++                let UserInput::LocalImage { path, .. } = item else {
++                    continue;
++                };
++                let prepared = user_image_content_indices
++                    .get(&index)
++                    .and_then(|&slot| content.get(slot));
++                if !matches!(prepared, Some(ContentItem::InputImage { .. })) {
++                    let name = path.file_name().unwrap_or(std::ffi::OsStr::new("attachment"));
++                    self.send_event(
++                        turn_context,
++                        EventMsg::Warning(WarningEvent {
++                            message: format!(
++                                "Could not read attached image {name:?}. The answer will not use it."
++                            ),
++                        }),
++                    )
++                    .await;
++                }
++            }
++        }
+         let mut user_message_item = UserMessageItem::new(input);
