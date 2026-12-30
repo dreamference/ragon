@@ -1401,7 +1401,22 @@ class AdminBackups:
             return None
         return key_id, created_at, size
 
-    def _entry_for(self, path: Path, name: str, held_fp: str | None) -> dict[str, Any] | None:
+    @property
+    def _verified_path(self) -> Path:
+        return self.state_dir / "verified.json"
+
+    def _verified_lists(self) -> dict[str, Any]:
+        """What earlier listings decrypted, by backup path: the file as it was, and its date."""
+        try:
+            doc = json.loads(self._verified_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return doc if isinstance(doc, dict) else {}
+
+    def _entry_for(
+        self, path: Path, name: str, held_fp: str | None, known: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """One row of the list; ``known`` is read for, and given, the files that were decrypted."""
         peeked = self._peek_header(path, name)
         if peeked is None:
             return None
@@ -1420,11 +1435,22 @@ class AdminBackups:
                 "verified": False,
                 "needsPassphrase": False,
             }
+        # Looked at before it is read: a change during the read is seen by the next listing. The
+        # change time and the inode are not set by whoever copies an old writing time onto a file.
+        try:
+            info = path.lstat()
+        except OSError:
+            return None
+        seen = [held_fp, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
+        was = known.get(str(path))
+        if isinstance(was, list) and was[:-1] == seen:
+            return {"file": name, "createdAt": was[-1], "verified": True}
         try:
             blob = self._read_bounded(path, MAX_LIST_VERIFY_BYTES)
             _, verified_at, _, _ = self._open_verified(blob, None, expected_name=name)
         except BackupError:
             return None
+        known[str(path)] = [*seen, verified_at]
         return {"file": name, "createdAt": verified_at, "verified": True}
 
     def backup_entries(self, *, destination: str | None = None) -> list[dict[str, Any]]:
@@ -1443,11 +1469,23 @@ class AdminBackups:
             return []
         held = self.held_key()
         held_fp = self.fingerprint(held[0]) if held is not None else None
+        before = self._verified_lists()
+        here = {str(folder / name) for name in names}
+        # Files that left this folder are forgotten; another destination's stay.
+        known = {
+            path: seen
+            for path, seen in before.items()
+            if path in here or Path(path).parent != folder
+        }
         entries: list[dict[str, Any]] = []
         for name in names:
-            entry = self._entry_for(folder / name, name, held_fp)
+            entry = self._entry_for(folder / name, name, held_fp, known)
             if entry is not None:
                 entries.append(entry)
+        if known != before:
+            # Only a shortcut: a list that cannot be kept is verified again next time.
+            with contextlib.suppress(OSError):
+                self._write_private(self._verified_path, json.dumps(known).encode())
         return entries
 
     def lists(self) -> dict[str, list[str]]:

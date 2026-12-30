@@ -1833,9 +1833,6 @@ def fresh(backups):
     )
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #6192: every status decrypts every backup"
-)
 def test_a_second_status_does_not_decrypt_the_backups_again(world, monkeypatch):
     backups, _roots = three_backups(world)
     first = fresh(backups).status()["fields"]["backups"]
