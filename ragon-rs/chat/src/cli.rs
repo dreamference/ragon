@@ -1327,8 +1327,12 @@ fn status(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
     }
     match MatrixConfig::load(&dir) {
         Some(config) => {
-            let state = if running && dir.join(MATRIX_READY).is_file() { "on" } else { "configured, startup not confirmed" };
-            println!("Matrix: {state} (private), as {}, {} allowed user(s)", config.user_id, config.allowed.len());
+            // Whole lines: Desktop translates them by their text (outsideMessages.ts).
+            if running && dir.join(MATRIX_READY).is_file() {
+                println!("Matrix: on (private), as {}, {} allowed user(s)", config.user_id, config.allowed.len());
+            } else {
+                println!("Matrix: configured, startup not confirmed (private), as {}, {} allowed user(s)", config.user_id, config.allowed.len());
+            }
         }
         None => println!("Matrix: off (`ragon-admin matrix start`)"),
     }
@@ -1336,13 +1340,17 @@ fn status(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
         Some(config) => {
             let paired = paired_count(&dir, "discord", accounts, config.users.len());
             let gateway = store::GatewayStatus::load(&dir);
-            let state = if running && matches!(gateway, Some(store::GatewayStatus::Connected)) { "on" } else { "configured" };
-            println!(
-                "Discord: {state} (least private), gateway {}, {paired} paired user(s), {} connection(s) in the last 24 hours{}",
+            let detail = format!(
+                "{}, {paired} paired user(s), {} connection(s) in the last 24 hours{}",
                 store::GatewayStatus::describe(gateway.as_ref(), running),
                 DiscordState::load(&dir).identifies_today(store::now_secs()),
                 if paired == 0 { "; pair one with `ragon pair discord`" } else { "" }
             );
+            if running && matches!(gateway, Some(store::GatewayStatus::Connected)) {
+                println!("Discord: on (least private), gateway {detail}");
+            } else {
+                println!("Discord: configured (least private), gateway {detail}");
+            }
         }
         None => println!("Discord: off"),
     }

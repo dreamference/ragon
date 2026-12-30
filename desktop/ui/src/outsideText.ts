@@ -26,7 +26,7 @@ const matchers = (...keys: OutsideMessage[]): Matcher[] => keys.map(matcher);
 
 // The general forms come after the lines they would also match.
 const LINES = matchers(
-  "wifiHint", "statusNothing", "statusUnavailable", "bridgeOn", "bridgeOff", "telegramOn", "matrixOn", "discordOn",
+  "wifiHint", "statusNothing", "statusUnavailable", "bridgeOn", "bridgeOff", "telegramOn", "matrixOn", "matrixWaiting", "discordOn", "discordWaiting",
   "wechatOn", "wechatRefused", "wechatPaused", "wecomOn", "wecomTaken", "wecomRefused",
   "signalSeveral", "signalOne", "signalState", "signalMode", "signalAnswers", "signalPaired", "signalNotPaired",
   "signalWeb", "signalNoWeb", "signalAirgapped", "signalNoAirgap", "signalLast", "signalStrangers", "signalRefused",

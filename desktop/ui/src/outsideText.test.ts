@@ -23,6 +23,7 @@ const printed: [line: string, key: OutsideMessage, values?: Record<string, strin
   ["Matrix: off (`ragon-admin matrix start`)", "messengerOffStart", { messenger: "Matrix", command: "`ragon-admin matrix start`" }],
   ["Telegram: on (less private), 2 paired user(s)", "telegramOn", { n: "2" }],
   ["Matrix: on (private), as @bot:example.org, 1 allowed user(s)", "matrixOn", { account: "@bot:example.org", n: "1" }],
+  ["Matrix: configured, startup not confirmed (private), as @bot:example.org, 1 allowed user(s)", "matrixWaiting", { account: "@bot:example.org", n: "1" }],
   ["WeChat: on (Tencent reads the messages), 1 paired user(s)", "wechatOn", { n: "1" }],
   ["WeChat: This bridge is paused until 14:05.", "wechatPaused", { until: "14:05" }],
   ["WeCom: on (Tencent reads the messages), 4 paired member(s), 2 allowed group(s)", "wecomOn", { n: "4", count: "2" }],
@@ -66,6 +67,8 @@ describe("texts made outside the page", () => {
     ] as [string, OutsideMessage, string?][]) {
       expect(outsideText(`Discord: on (least private), gateway ${gateway}, 0 paired user(s), 7 connection(s) in the last 24 hours; pair one with \`ragon pair discord\``, "pt"))
         .toBe(fill(pt.discordOn, { gateway: fill(pt[key], { reason: reason ?? "" }), n: "0", count: "7" }) + fill(pt.pairOne, { command: "`ragon pair discord`" }));
+      expect(outsideText(`Discord: configured (least private), gateway ${gateway}, 0 paired user(s), 7 connection(s) in the last 24 hours; pair one with \`ragon pair discord\``, "pt"))
+        .toBe(fill(pt.discordWaiting, { gateway: fill(pt[key], { reason: reason ?? "" }), n: "0", count: "7" }) + fill(pt.pairOne, { command: "`ragon pair discord`" }));
     }
     for (const [state, key] of [["running", "stateRunning"], ["starting", "stateStarting"], ["stopped", "stateStopped"],
       [outsideEnglish.signalNotSetUp, "signalNotSetUp"], [outsideEnglish.signalUnlinked, "signalUnlinked"]] as [string, OutsideMessage][]) {
@@ -125,7 +128,7 @@ describe("texts made outside the page", () => {
     const flat = (text: string) => text.replace(/\s+/g, " ");
     const missing = sources.flatMap(([source, names]) => names.flatMap((name) => outsideEnglish[name as OutsideMessage]
       // The label and its value may be two strings of the source.
-      .split(/\{\w+\}|: (?=yes|no\b|not |on\b|off|running|connected|another|WeCom|This)/).map((piece) => piece.trim()).filter((piece) => /[A-Za-z]{2}/.test(piece))
+      .split(/\{\w+\}|: (?=yes|no\b|not |on\b|configured|off|running|connected|another|WeCom|This)/).map((piece) => piece.trim()).filter((piece) => /[A-Za-z]{2}/.test(piece))
       .filter((piece) => !flat(source).includes(piece)).map((piece) => `${name}: ${piece}`)));
     expect(missing).toEqual([]);
   });
