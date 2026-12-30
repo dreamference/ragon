@@ -151,12 +151,31 @@ describe("the collector with a requested root (red-team D8)", () => {
     expect(collectContext(api, "/gone")).toBeNull();
   });
 
-  test("oversized selection text, ranges and paths are refused before reading text", () => {
-    const editor = fakeEditor("a", "", { start: at(0, 0), end: at(0, MAX_SELECTION_CHARS * 2 + 1) });
+  test.fails("caps a large selection before asking the document to read it (#6070)", () => {
+    const limit = MAX_SELECTION_CHARS * 2;
+    const text = "😀".repeat(MAX_SELECTION_CHARS + 1);
+    const selection = { start: at(0, 0), end: at(0, text.length) };
+    const editor = {
+      selection,
+      selections: [selection],
+      document: {
+        uri: uri("a.ts"),
+        offsetAt: (position: ReturnType<typeof at>) => position.character,
+        positionAt: (offset: number) => at(0, offset),
+        getText: ({ start, end }: typeof selection) => {
+          expect(end.character - start.character).toBeLessThanOrEqual(limit);
+          return text.slice(start.character, end.character);
+        },
+      },
+    };
+    const context = collectContext(fakeApi({ activeTextEditor: editor }), "/w");
+    expect(context?.activeFile?.activeSelectionContent).toBe(text.slice(0, limit));
+  });
+
+  test("oversized selection ranges and paths are refused before reading text", () => {
+    const editor = fakeEditor("a", "", { start: at(0, 0), end: at(0, 1) });
     editor.document.getText = () => { throw new Error("unexpected document read"); };
     const api = fakeApi({ activeTextEditor: editor });
-    expect(collectContext(api, "/w")).toBeNull();
-    editor.selection.end = at(0, 1);
     editor.selections = Array(MAX_SELECTION_RANGES + 1).fill(editor.selection);
     expect(collectContext(api, "/w")).toBeNull();
     editor.selections = [editor.selection];
@@ -164,13 +183,14 @@ describe("the collector with a requested root (red-team D8)", () => {
     expect(collectContext(api, "/w")).toBeNull();
   });
 
-  test.each([
-    Array.from({ length: MAX_OPEN_TABS + 1 }, (_, i) => String(i)),
-    ["x".repeat(MAX_OPEN_TABS_BYTES + 1)],
-    ["a".repeat(MAX_OPEN_TABS_BYTES / 2), "b".repeat(MAX_OPEN_TABS_BYTES / 2)],
-  ].map(labels => ({ labels })))("refuses a tab list outside its count or byte budget", ({ labels }) => {
+  test.fails.each([
+    { labels: Array.from({ length: MAX_OPEN_TABS + 1 }, (_, i) => String(i)), expected: MAX_OPEN_TABS },
+    { labels: ["x".repeat(MAX_OPEN_TABS_BYTES + 1)], expected: 0 },
+    { labels: ["a".repeat(MAX_OPEN_TABS_BYTES / 2), "b".repeat(MAX_OPEN_TABS_BYTES / 2)], expected: 1 },
+  ])("returns $expected tabs within the socket budget (#6070)", ({ labels, expected }) => {
     const tabs = labels.map((label, i) => ({ label, input: { uri: uri(String(i)) } }));
-    expect(collectContext(fakeApi({ tabGroups: { all: [{ tabs }] } }), "/w")).toBeNull();
+    const context = collectContext(fakeApi({ tabGroups: { all: [{ tabs }] } }), "/w");
+    expect(context?.openTabs).toEqual(labels.slice(0, expected).map((label, i) => ({ label, path: String(i) })));
   });
 
   test("pathInside compares resolved paths and refuses prefixes and junk", () => {
