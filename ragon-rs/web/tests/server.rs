@@ -3517,6 +3517,23 @@ async fn an_approval_is_passed_on_only_for_what_its_request_asks_now() {
     let _ = serving.await;
 }
 
+#[tokio::test]
+#[ignore = "bug #6267: the settings route reports a four-hour timer by default"]
+async fn default_silence_is_disabled_in_the_chat_settings_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path(), 3100, Vec::new());
+    let user = config.user_config.as_ref().unwrap();
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::write(user, "[chat]\nanswer_seconds = 45\n").unwrap();
+    let server = Server::new(config).unwrap();
+    let cookie = sign_in(&server).await;
+    let get = request("GET", "/api/chat/settings").header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let (status, _, body) = call(&server, get).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let settings: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(settings["newThreadAfterSeconds"], 0, "{body}");
+}
+
 /// `GET /api/chat/settings` is what the Signal bridge, which cannot read the home folder, follows: the
 /// node's own files, read anew at every request.
 #[tokio::test]

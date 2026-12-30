@@ -1058,6 +1058,34 @@ async fn complete_turn(rig: &mut Rig, thread: &str, n: usize) {
     while !matches!(next(&mut rig.telegram).await, Outbound::TurnEnded { .. }) {}
 }
 
+#[tokio::test]
+#[ignore = "bug #6267: the shared chat default starts a thread after silence"]
+async fn default_silence_keeps_the_chat_thread() {
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let clock = now.clone();
+    let mut rig = rig_built(
+        "default-silence",
+        default_script(),
+        Box::new(|| false),
+        |_| {},
+        |hub| hub.with_silence_clock(Box::new(move || clock.load(Ordering::SeqCst))),
+    );
+    rig.inbound.send(text(CHAT, "about a song")).unwrap();
+    complete_turn(&mut rig, "th1", 1).await;
+
+    now.fetch_add(24 * 3_600_000, Ordering::SeqCst);
+    rig.inbound.send(text(CHAT, "and the chorus?")).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while rig.log.params("turn/start").len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("no follow-up turn/start in time");
+    assert_eq!(rig.log.params("turn/start")[1]["threadId"], "th1", "the default must reuse the current thread after silence");
+    assert_eq!(rig.log.params("thread/start").len(), 1);
+}
+
 /// A message after a long silence starts a new thread and says how to go back; `/use 2` does.
 #[tokio::test]
 async fn a_message_after_a_long_silence_starts_a_new_thread() {

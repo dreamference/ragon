@@ -998,6 +998,12 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6267: an older settings response enables the timer"]
+    fn default_silence_is_disabled_when_signal_settings_omit_it() {
+        assert_eq!(ChatSettings::from_json(&json!({})).new_thread_after_ms, None);
+    }
+
+    #[test]
     fn chat_settings_come_from_ragon_web_with_the_bridges_defaults() {
         assert_eq!(ChatSettings::from_json(&json!({"newThreadAfterSeconds": 7200})).new_thread_after_ms, Some(7_200_000));
         assert_eq!(ChatSettings::from_json(&json!({"newThreadAfterSeconds": 0})).new_thread_after_ms, None);

@@ -2176,6 +2176,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6267: Signal starts a thread after silence by default"]
+    fn default_silence_keeps_the_signal_thread() {
+        let mut b = connected_messages();
+        answered(&mut b, "a song", "about falling", 0);
+        let after_a_day = 24 * 3_600_000;
+        let follow_up = b.on_message(msg("and the chorus?", 1), after_a_day);
+        assert!(follow_up.iter().any(|a| matches!(a, Action::StartTurn { thread, .. } if thread == "t1")), "{follow_up:?}");
+        assert!(!follow_up.contains(&Action::StartThread), "{follow_up:?}");
+    }
+
+    #[test]
     fn a_question_after_a_long_silence_starts_a_new_thread_and_says_how_to_go_back() {
         let mut b = connected();
         let hour = 3_600_000;
