@@ -611,12 +611,113 @@ fn the_note_of_an_unfinished_box_goes_with_the_record_or_the_removal() {
     failed_first_deploy(&dirs, "old-box");
     assert_eq!(remove().1.len(), 1, "the box on record is cleaned once");
 
-    failed_first_deploy(&dirs, "new-box");
+    failed_first_deploy(&dirs, "old-box");
     setup_run::write_record(&dirs, &json::parse(sound).unwrap()).unwrap();
-    assert!(!setup_run::unfinished_box(&dirs).exists());
+    assert!(!setup_run::unfinished_box(&dirs).exists(), "the record names that same box now");
 
     std::fs::write(setup_run::unfinished_box(&dirs), "{").unwrap();
     let (code, why) = remove().0.unwrap_err();
     assert!(code == 1 && why.contains("box-unfinished.json"), "{why}");
     assert!(setup_run::unfinished_box(&dirs).exists());
+}
+
+const NO_ANSWER: &str = "ssh: connect to host: no route";
+
+/// `remove` on `dirs` while no box answers.
+fn removed_unanswered(root: &Path, dirs: &RemoteDirs, purge: bool) -> (Result<(), Failure>, Vec<String>) {
+    let args = super::super::remove::RemoveArgs { purge, yes: true };
+    let silent = RunOutput { code: 255, stdout: String::new(), stderr: NO_ANSWER.into() };
+    let (outcome, asked, _) =
+        super::super::remove::tests::removed_answering(dirs, &[dirs.state.join("hooks.json")], root.join("supervisor").join("node"), &args, silent);
+    (outcome, asked)
+}
+
+fn removed_answered(root: &Path, dirs: &RemoteDirs, purge: bool) -> (Result<(), Failure>, Vec<String>) {
+    let args = super::super::remove::RemoveArgs { purge, yes: true };
+    let (outcome, asked, _) =
+        super::super::remove::tests::removed_with(dirs, &[dirs.state.join("hooks.json")], root.join("supervisor").join("node"), &args);
+    (outcome, asked)
+}
+
+/// Tracker #6173: one unreachable box during a purge must not lose the only word of which box it is.
+#[test]
+fn a_box_that_does_not_answer_a_removal_is_tried_again_by_the_next_one() {
+    use super::super::remove::tests::placed;
+    let on_record = r#"{"dns_name": "old.example.org", "ssh": "old-box"}"#;
+    for (record, purge) in [(None, false), (None, true), (Some(on_record), true)] {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = RemoteDirs::unix(root.path());
+        placed(&dirs, record, None);
+        failed_first_deploy(&dirs, "new-box");
+        let boxes = 1 + usize::from(record.is_some());
+        for _ in 0..2 {
+            let (outcome, asked) = removed_unanswered(root.path(), &dirs, purge);
+            assert!(outcome.is_err() && asked.len() == boxes, "{record:?} purge {purge}: {outcome:?} {asked:?}");
+        }
+        let (outcome, asked) = removed_answered(root.path(), &dirs, purge);
+        assert!(outcome.is_ok() && asked.len() == boxes, "{record:?} purge {purge}: {outcome:?} {asked:?}");
+        assert!(asked.iter().any(|command| command.contains(" new-box ")), "{asked:?}");
+        assert!(!setup_run::unfinished_box(&dirs).exists(), "clean: nothing is noted any more");
+        if purge {
+            assert!(removed_answered(root.path(), &dirs, purge).1.is_empty(), "and nothing is asked again");
+        }
+    }
+}
+
+/// A setup of another box, failed or finished, says nothing about the first one.
+#[test]
+fn a_later_setup_of_another_box_keeps_the_note_of_the_unfinished_one() {
+    use super::super::remove::tests::placed;
+    let root = tempfile::tempdir().unwrap();
+    let dirs = RemoteDirs::unix(root.path());
+    placed(&dirs, None, None);
+    failed_first_deploy(&dirs, "first-box");
+    failed_first_deploy(&dirs, "second-box");
+    let second = r#"{"dns_name": "remote.example.org", "ssh": "second-box"}"#;
+    setup_run::write_record(&dirs, &json::parse(second).unwrap()).unwrap();
+    let (outcome, asked) = removed_answered(root.path(), &dirs, false);
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    for name in [" first-box ", " second-box "] {
+        assert!(asked.iter().any(|command| command.contains(name)), "{name}: {asked:?}");
+    }
+}
+
+/// A note that cannot be read may name a box: neither a setup nor a purge writes it off.
+#[test]
+fn a_note_that_cannot_be_used_is_kept_by_a_purge() {
+    use super::super::remove::tests::placed;
+    let root = tempfile::tempdir().unwrap();
+    let dirs = RemoteDirs::unix(root.path());
+    placed(&dirs, None, None);
+    std::fs::write(setup_run::unfinished_box(&dirs), "{").unwrap();
+    let (code, why) = removed_answered(root.path(), &dirs, true).0.unwrap_err();
+    assert!(code == 1 && why.contains("box-unfinished.json"), "{why}");
+    assert_eq!(std::fs::read_to_string(setup_run::unfinished_box(&dirs)).unwrap(), "{");
+}
+
+/// Setup and remove of one node never overlap: the later one waits, then reads the records again.
+#[test]
+fn setup_and_remove_wait_for_each_other() {
+    use super::super::remove::tests::placed;
+    for removing in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().to_path_buf();
+        let dirs = RemoteDirs::unix(root.path());
+        placed(&dirs, Some(r#"{"dns_name": "remote.example.org", "ssh": "old-box"}"#), None);
+        let other = std::fs::File::create(dirs.state.join("hooks.lock")).unwrap();
+        other.lock().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let command = std::thread::spawn(move || {
+            let dirs = RemoteDirs::unix(&folder);
+            let asked = if removing { removed_answered(&folder, &dirs, false).1 } else { set_up_on(&folder, "remote.example.org").1 };
+            let _ = sender.send(asked);
+        });
+        assert!(receiver.recv_timeout(Duration::from_secs(1)).is_err(), "removing {removing}: it went on beside the other command");
+        std::fs::write(dirs.record(), r#"{"dns_name": "remote.example.org", "ssh": "the-box"}"#).unwrap();
+        other.unlock().unwrap();
+        let asked = receiver.recv_timeout(Duration::from_secs(60)).expect("it goes on afterwards");
+        assert!(asked.len() == 1 && asked[0].contains(" the-box "), "removing {removing}: {asked:?}");
+        command.join().unwrap();
+    }
 }

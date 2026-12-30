@@ -351,7 +351,12 @@ pub(crate) fn held(dirs: &RemoteDirs) -> Vec<(String, Vec<u8>)> {
 }
 
 pub(crate) fn removed_with(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: PathBuf, args: &RemoveArgs) -> (Result<(), Failure>, Vec<String>, bool) {
-    let mut ssh = Asked { commands: Vec::new(), answer: RunOutput { code: 0, stdout: format!("{}\n", box_deploy::REMOVED_MARK), stderr: String::new() } };
+    removed_answering(dirs, switches, supervisor, args, RunOutput { code: 0, stdout: format!("{}\n", box_deploy::REMOVED_MARK), stderr: String::new() })
+}
+
+/// [`removed_with`] where every box answers `answer`.
+pub(crate) fn removed_answering(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: PathBuf, args: &RemoveArgs, answer: RunOutput) -> (Result<(), Failure>, Vec<String>, bool) {
+    let mut ssh = Asked { commands: Vec::new(), answer };
     let machine = Machine {
         dirs,
         switches,
