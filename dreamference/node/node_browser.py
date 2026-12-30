@@ -31,6 +31,9 @@ GB10_NAMES: Final[re.Pattern] = re.compile(r"^(spark|gx10|zgx)-", re.IGNORECASE)
 # How many `;`-separated fields a parseable `avahi-browse -rtp` line carries.
 BROWSE_LINE_FIELDS: Final[int] = 10
 
+# How long one browse may take, in seconds.
+BROWSE_S: Final[int] = 6
+
 # The marker avahi-browse puts in the first field of a resolved line.
 BROWSE_RESOLVED_MARK: Final[str] = "="
 
@@ -202,7 +205,7 @@ class NodeBrowser:
 
     @classmethod
     def browse(
-        cls, timeout: int = 6, merge: bool = True, *, local_only: bool = False
+        cls, timeout: float = BROWSE_S, merge: bool = True, *, local_only: bool = False
     ) -> list[dict[str, str]]:
         """Browses the network once.
 

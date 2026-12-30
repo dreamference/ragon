@@ -42,7 +42,7 @@ from dreamference.node.key_accounts import (
     WIPE_CONFIRMED,
     KeyAccounts,
 )
-from dreamference.node.node_browser import NodeBrowser
+from dreamference.node.node_browser import BROWSE_S, NodeBrowser
 from dreamference.node.node_refusal import NodeRefusal
 from dreamference.node.node_settings import PAIRING_ID
 
@@ -439,7 +439,9 @@ class NodePairing:
     _resolved: ClassVar[dict[str, Any]] = {}
 
     @classmethod
-    def resolve(cls, record: dict[str, Any], *, store: bool = True) -> str | None:
+    def resolve(
+        cls, record: dict[str, Any], *, store: bool = True, wait_s: float | None = None
+    ) -> str | None:
         """The address a paired node answers at now.
 
         The pairing is with the node's id, and DHCP moves addresses (spec §6.1, tier 4): a browse
@@ -457,22 +459,28 @@ class NodePairing:
                 hand, such as a QSFP link's) is used as it is.
             store: Keep the name the node has now in its record, and drop an address that an older
                 version stored there. False leaves the record and its file as they are.
+            wait_s: Seconds the caller has for all of this, the last browse included; None looks for
+                `resolve_wait_s` and lets each browse end.
 
         Returns:
             Optional[str]: The address to connect to, or None when the node is not on the network.
         """
         node_id = record["node"]
+        look_s = cls.resolve_wait_s if wait_s is None else wait_s
+        deadline = time.monotonic() + look_s
         if store:
             cls._drop_stored_address(record)
         settled = cls._overlay_address(record) or cls._reused(node_id)
         if record.get("address_fixed") or settled is not None:
             return record["address"] if record.get("address_fixed") else settled
-        deadline = time.monotonic() + cls.resolve_wait_s
         address: str | None = None
         attempts = 0
         while True:
             attempts += 1
-            node = cls._advertised(node_id)
+            if wait_s is None:
+                node = cls._advertised(node_id)
+            else:
+                node = cls._advertised(node_id, max(0.0, deadline - time.monotonic()))
             if node is not None:
                 address = node["address"]
                 if store:
@@ -482,7 +490,7 @@ class NodePairing:
             if attempts == 1:
                 print(
                     f"⏳ {record.get('name') or node_id} is not answering on the network yet; "
-                    f"looking for it for up to {cls.resolve_wait_s:.0f} s...",
+                    f"looking for it for up to {look_s:.0f} s...",
                     flush=True,
                 )
             time.sleep(min(2.0, max(0.0, deadline - time.monotonic())))
@@ -493,8 +501,13 @@ class NodePairing:
         return address
 
     @classmethod
-    def _advertised(cls, node_id: str) -> dict[str, str] | None:
-        return next((node for node in NodeBrowser.browse() if node.get("node") == node_id), None)
+    def _advertised(cls, node_id: str, within: float | None = None) -> dict[str, str] | None:
+        found = (
+            NodeBrowser.browse()
+            if within is None
+            else NodeBrowser.browse(timeout=min(within, BROWSE_S))
+        )
+        return next((node for node in found if node.get("node") == node_id), None)
 
     @classmethod
     def model_probe_addresses(cls, node_ids: list[str]) -> dict[str, list[str]]:
@@ -829,7 +842,12 @@ class NodePairing:
 
     @classmethod
     def check_old_pairing(
-        cls, record: dict[str, Any], request: str = "", timeout: float = CHECK_TIMEOUT
+        cls,
+        record: dict[str, Any],
+        request: str = "",
+        timeout: float = CHECK_TIMEOUT,
+        *,
+        wait_s: float | None = None,
     ) -> None:
         """Checks a pairing that an older release saved, once, before anything else goes to it.
 
@@ -841,6 +859,7 @@ class NodePairing:
             record: The paired node's record.
             request: What is to be sent; empty for something that is not a `serve-job` request.
             timeout: Seconds after which a node that says nothing counts as offline.
+            wait_s: Seconds for finding the node and its answer together, in place of `timeout`.
 
         Raises:
             LookupError: It is not to be sent. The record that was asked may also be gone or
@@ -855,6 +874,11 @@ class NodePairing:
         if stored.get(UNCONFIRMED) is not True:
             if not KeyAccounts.same_way(record, stored):  # read before the node was paired again
                 raise LookupError(CHANGED.format(name=name))
+            if wait_s is not None:
+                deadline = time.monotonic() + wait_s
+                if cls.resolve(record, wait_s=wait_s) is None:
+                    raise LookupError(f"{name} is not on the network")
+                timeout = max(0.0, deadline - time.monotonic())  # `run` reuses what was found
             answer = cls.run(record, INFO_OPERATION, timeout=timeout)
             now = cls.stored(record["node"])
             if now is None or not cls._still(now, stored):

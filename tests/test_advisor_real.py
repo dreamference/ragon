@@ -5,6 +5,7 @@ import hashlib
 import http.client
 import io
 import json
+import math
 import os
 import signal
 import socket
@@ -332,7 +333,7 @@ def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path, claim
 
 
 class FixturePair:
-    def link_argv(self, peer: str) -> list[str]:
+    def link_argv(self, peer: str, wait_s: float | None = None) -> list[str]:
         return ["ssh", f"u@{PROBE_HOST}", "advisor-pair"]
 
 
@@ -1689,7 +1690,6 @@ def test_the_question_to_the_peer_is_the_links_hello_and_never_takes_its_link(bo
     assert not list(one.root.glob(".hello-*"))  # the key's copy for ssl is gone
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6170: peer discovery runs past the question deadline")
 def test_offline_peer_question_ends_within_its_limit(monkeypatch, tmp_path):
     from dreamference.advisor.pair import AdvisorPair
     from dreamference.advisor.ssh_peer_status import SshPeerStatus
@@ -1704,7 +1704,7 @@ def test_offline_peer_question_ends_within_its_limit(monkeypatch, tmp_path):
         nonlocal elapsed
         elapsed += seconds
 
-    def browse(node_id):
+    def browse(node_id, _within=None):
         browsed.append(node_id)
 
     # Advance only the resolver's clock. Its real retry loop runs without browsing the LAN.
@@ -1721,6 +1721,86 @@ def test_offline_peer_question_ends_within_its_limit(monkeypatch, tmp_path):
     assert elapsed <= timeout, f"Peer discovery used {elapsed:g}s of a {timeout:g}s question"
 
 
+class SlowNetwork:
+    """A paired "peer" on one simulated clock; each browse takes all the time it is allowed."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, folder: Path, found_at: float) -> None:
+        from dreamference.advisor import pair, ssh_peer_status
+        from dreamference.advisor.ssh_reply import SshReply
+        from dreamference.node import node_pairing
+        from dreamference.node.node_pairing import NodePairing
+
+        _far_half_1(folder, folder, monkeypatch)
+        self.now, self.found_at, self.limits = 0.0, found_at, []
+        clock = SimpleNamespace(monotonic=lambda: self.now, sleep=self.sleep)
+        for module in (node_pairing, pair, ssh_peer_status):
+            monkeypatch.setattr(module, "time", clock, raising=False)
+        monkeypatch.setattr(NodePairing, "_resolved", {})
+        monkeypatch.setattr(NodePairing, "resolve_wait_s", 60.0)
+        monkeypatch.setattr(node_pairing.NodeBrowser, "browse", self.browse)
+        monkeypatch.setattr(SshReply, "read", self.silent)
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def browse(self, timeout: float = 6.0, **_) -> list[dict[str, str]]:
+        self.now += timeout
+        if self.now < self.found_at:
+            return []
+        return [{"node": "a" * 32, "address": PROBE_HOST, "name": "peer"}]
+
+    def silent(self, argv: list[str], *, timeout: float, **_) -> None:
+        self.limits.append(timeout)
+        self.now += timeout
+        raise subprocess.TimeoutExpired(argv[:1], timeout)
+
+
+@pytest.mark.parametrize("found_at", [6.0, math.inf], ids=["found late, ssh silent", "never found"])
+def test_finding_the_peer_and_its_reply_share_one_limit(monkeypatch, tmp_path, capsys, found_at):
+    """#6170: a browse that hangs is cut at the limit too, and the line names the real limit."""
+    from dreamference.advisor.pair import AdvisorPair
+    from dreamference.advisor.ssh_peer_status import SshPeerStatus
+
+    network = SlowNetwork(monkeypatch, tmp_path, found_at)
+    assert SshPeerStatus(AdvisorPair()).record("peer", 10.0) is None
+    assert network.now <= 10.0, f"One question of 10s took {network.now:g}s"
+    assert network.limits == ([4.0] if found_at == 6.0 else [])
+    assert ("for up to 10 s" in capsys.readouterr().out) is (found_at != 6.0)
+
+
+def test_the_check_of_an_older_pairing_is_inside_the_limit(monkeypatch, tmp_path):
+    """#6170: a pairing that an older release saved is checked first, which looks for the node too."""
+    from dreamference.advisor.pair import AdvisorPair
+    from dreamference.advisor.ssh_peer_status import SshPeerStatus
+    from dreamference.node.node_pairing import NodePairing
+
+    network = SlowNetwork(monkeypatch, tmp_path, math.inf)
+    older = {"node": "a" * 32, "name": "peer", "user": "u", "ssh_port": 22}
+    NodePairing.record_path("a" * 32).write_text(json.dumps(older))
+    assert SshPeerStatus(AdvisorPair()).record("peer", 10.0) is None
+    assert network.now <= 10.0, f"One question of 10s took {network.now:g}s"
+    assert network.limits == []  # an unchecked pairing is asked nothing
+
+
+def test_a_round_leaves_no_question_running_after_its_limit(monkeypatch, tmp_path):
+    """#6170: the command waits at its exit for every thread that still looks for a machine."""
+    from dreamference.advisor.pair import AdvisorPair
+    from dreamference.advisor.ssh_peer_status import SshPeerStatus
+    from dreamference.advisor.stage_answers import StageAnswers
+    from dreamference.node.node_pairing import NodePairing
+
+    _far_half_1(tmp_path, tmp_path, monkeypatch)
+    monkeypatch.setattr(NodePairing, "_resolved", {})
+    monkeypatch.setattr(NodePairing, "resolve_wait_s", 6.0)
+    monkeypatch.setattr(NodePairing, "_advertised", staticmethod(lambda *_: None))
+    before = set(threading.enumerate())
+    assert StageAnswers.ask({1: "peer"}, SshPeerStatus(AdvisorPair()).record, 0.2) == {1: None}
+    asking = set(threading.enumerate()) - before
+    for thread in asking:
+        thread.join(2.0)
+    assert not any(thread.is_alive() for thread in asking), "A question runs on after its round"
+
+
 def test_peer_question_ends_when_ssh_never_answers(monkeypatch, tmp_path):
     from dreamference.advisor.pair import AdvisorPair
     from dreamference.advisor.ssh_peer_status import SshPeerStatus
@@ -1729,7 +1809,7 @@ def test_peer_question_ends_when_ssh_never_answers(monkeypatch, tmp_path):
     _far_half_1(tmp_path, tmp_path, monkeypatch)
     monkeypatch.setattr(NodePairing, "_resolved", {})
     monkeypatch.setattr(
-        NodePairing, "_advertised", staticmethod(lambda _: {"address": PROBE_HOST, "name": "peer"})
+        NodePairing, "_advertised", staticmethod(lambda *_: {"address": PROBE_HOST, "name": "peer"})
     )
     real_popen = subprocess.Popen
     asked = []
