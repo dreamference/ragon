@@ -3265,3 +3265,26 @@ async fn stop_after_new_still_stops_the_running_turn() {
     settle().await;
     assert_eq!(rig.log.params("turn/interrupt"), [json!({ "threadId": "th1", "turnId": "tu1" })]);
 }
+
+/// The link is down when a turn passes its bound: the interrupt is sent again, once it can be.
+#[tokio::test]
+#[ignore = "bug #6133"]
+async fn a_limit_interrupt_that_failed_is_sent_again() {
+    let inner = default_script();
+    let failed = Arc::new(Mutex::new(false));
+    let script: Script = Arc::new(move |method, params| {
+        if method == "turn/interrupt" && !std::mem::replace(&mut *failed.lock().unwrap(), true) {
+            return Err("ragon web is not reachable".to_string());
+        }
+        inner(method, params)
+    });
+    let mut rig = rig("interrupt-again", script, false, |config| {
+        config.settings.answer_budget = Some(Duration::from_millis(200));
+        config.grace = Duration::from_millis(200);
+        config.recheck_interval = Duration::from_millis(100);
+    });
+    rig.inbound.send(text(CHAT, "compare these two purifiers")).unwrap();
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let interrupt = json!({ "threadId": "th1", "turnId": "tu1" });
+    assert_eq!(rig.log.params("turn/interrupt"), [interrupt.clone(), interrupt], "one that failed, one that got through, no more");
+}
