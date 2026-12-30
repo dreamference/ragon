@@ -56,12 +56,14 @@ def _tar_gz(members: dict[str, bytes], links: dict[str, str] | None = None) -> b
     return buffer.getvalue()
 
 
-def _wheel(name: str) -> bytes:
+def _wheel(name: str, extra: dict[str, bytes] | None = None) -> bytes:
     buffer = io.BytesIO()
     module = name.replace("-", "_")
     with zipfile.ZipFile(buffer, "w") as bundle:
         bundle.writestr(f"{module}/__init__.py", f"NAME = {name!r}\n")
         bundle.writestr(f"{module}-1.0.dist-info/METADATA", f"Name: {name}\nVersion: 1.0\n")
+        for member, data in (extra or {}).items():
+            bundle.writestr(member, data)
     return buffer.getvalue()
 
 
@@ -190,6 +192,66 @@ def test_mac_build_refuses_a_native_npm_module_above_the_floor(tmp_path: Path) -
     with pytest.raises(B.GateError, match=r"addon\.node: Mach-O requires macOS 13\.0\.0"):
         B.build(target, out, pins, offline, "unused-cc", None)
     assert not list(out.iterdir())
+
+
+def test_macos_floor_refuses_x86_64_wheel_and_invalid_load_commands(tmp_path: Path) -> None:
+    """Reject out-of-floor wheel slices on x86_64 Mac and slices without a macOS version."""
+    no_version = tmp_path / "bare"
+    no_version.write_bytes(struct.pack("<8I", 0xFEEDFACF, 0x01000007, 3, 6, 0, 0, 0, 0))
+    with pytest.raises(B.GateError, match="bare: Mach-O slice has no macOS deployment target"):
+        B.verify_macos_floor(tmp_path)
+
+    ios_command = struct.pack("<IIIIII", 0x32, 24, 2, 12 << 16, 0, 0)
+    ios_header = struct.pack("<8I", 0xFEEDFACF, 0x01000007, 3, 6, 1, len(ios_command), 0, 0)
+    no_version.write_bytes(ios_header + ios_command)
+    with pytest.raises(B.GateError, match="bare: Mach-O platform 2 is not macOS"):
+        B.verify_macos_floor(tmp_path)
+
+    target = "x86_64-apple-darwin"
+    work = _mk(tmp_path / "x86")
+    pins, offline = make_fixtures(work, target)
+    old_digest = _sha(_wheel("python-docx"))
+    bad_wheel = _wheel("python-docx", {"docx/_ext.cpython-312-darwin.so": _macho(13)})
+    bad_digest = _sha(bad_wheel)
+    (offline / bad_digest).write_bytes(bad_wheel)
+    req_file = pins / f"python-{target}.txt"
+    req_text = req_file.read_text(encoding="utf-8").replace(old_digest, bad_digest, 1)
+    req_file.write_text(req_text, encoding="utf-8")
+    out = work / "out"
+    pattern = r"_ext\.cpython-312-darwin\.so: Mach-O requires macOS 13\.0\.0"
+    with pytest.raises(B.GateError, match=pattern):
+        B.build(target, out, pins, offline, "unused-cc", None)
+    assert not list(out.iterdir())
+
+
+def test_run_5279_script_keeps_the_mac_run_contract() -> None:
+    """Require valid coord-run header fields, declared tools and syntax for runs/5279.sh."""
+    script = ROOT / "runs" / "5279.sh"
+    text = script.read_text(encoding="utf-8")
+    header: dict[str, str] = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not stripped.startswith("#"):
+            break
+        for key, sep, value in (part.partition("=") for part in stripped.lstrip("#").split()):
+            if sep:
+                header[key] = value
+    allowed_platforms = {"spark", "mac", "windows", "linux", "android"}
+    assert set(header["platform"].split(",")) <= allowed_platforms, header
+    assert header["platform"] == "mac"
+    assert header["needs"] == "none"
+    assert header["scope"] == "platform-specific"
+    assert header["kit"] == "none"
+    assert 1 <= int(header["est_minutes"]) <= 240
+    assert {"python3.11", "zstd"} <= set(header.get("tools", "").split(","))
+    assert "RUN_PYTHON" in text
+    assert "RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none" in text
+    codeowners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text(encoding="utf-8")
+    assert "/runs/5279.sh" in codeowners
+    if sys.platform != "win32" and shutil.which("bash"):
+        subprocess.run(["bash", "-n", str(script)], check=True)
 
 
 @pytest.mark.parametrize("target", TARGETS)
