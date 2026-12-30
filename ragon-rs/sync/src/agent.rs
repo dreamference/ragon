@@ -111,7 +111,7 @@ struct ArchivedFamily {
     /// Absent if the command's completion was never recorded.
     archived_at: Option<u64>,
     /// Archive-relative file paths and their acknowledged decompressed lengths and hashes.
-    files: BTreeMap<PathBuf, (u64, String)>,
+    files: BTreeMap<String, (u64, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -633,9 +633,9 @@ impl Agent {
     }
 
     async fn archive_deleted(&mut self, thread: &str, now: &impl Fn() -> u64, report: &mut Report) -> Result<(), String> {
+        self.state.deleted.insert(thread.to_owned());
         let (family, locals) = self.family_files(thread)?;
         let mut files = BTreeMap::new();
-        self.state.deleted.insert(thread.to_owned());
         for local in &locals {
             let chain = chain_of(local, u64::MAX).map_err(|err| format!("could not verify {}: {err}", local.file))?;
             let fingerprint = (chain.len(), chain.digest());
@@ -646,8 +646,8 @@ impl Agent {
                 self.forget_thread(thread);
                 return Ok(());
             }
-            let name = local.path.file_name().ok_or("missing rollout name")?;
-            files.insert(PathBuf::from(name), fingerprint);
+            let name = local.path.file_name().and_then(|name| name.to_str()).ok_or("could not record rollout name")?;
+            files.insert(name.to_owned(), fingerprint);
         }
         if !locals.iter().any(|local| local.thread == thread) {
             return Err(format!("could not locate {thread} to archive; sync will retry"));
@@ -677,7 +677,8 @@ impl Agent {
         }
         let root = self.codex_home.join("archived_sessions");
         for local in locals {
-            let Some(expected) = local.path.strip_prefix(&root).ok().and_then(|path| archive.files.get(path)) else {
+            let path = local.path.strip_prefix(&root).ok().and_then(Path::to_str);
+            let Some(expected) = path.and_then(|name| archive.files.get(name)) else {
                 return Ok(false);
             };
             let chain = chain_of(&local, u64::MAX).map_err(|err| format!("could not verify {}: {err}", local.file))?;
