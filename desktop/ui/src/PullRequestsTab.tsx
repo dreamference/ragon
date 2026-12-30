@@ -249,7 +249,7 @@ export function PullRequestsTab(props: {
           {diff === null ? <p className="empty small">Reading the changes…</p> : diff.startsWith("(") ? <p className="empty small">{diff}</p> : (
             files.map((file) => (
               <details key={file.path} className="review-file pr-file" open={files.length <= 6}>
-                <summary><span className="file-name">{file.path}</span> <span className="diffstat"><span className="plus">+{file.added}</span> <span className="minus">−{file.removed}</span></span></summary>
+                <summary><span className="file-name">{file.status === "renamed" && file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}</span> <span className="diffstat"><span className="plus">+{file.added}</span> <span className="minus">−{file.removed}</span></span></summary>
                 <table className="diff-table"><colgroup><col style={{ width: 44 }} /><col style={{ width: 44 }} /><col /></colgroup><tbody>
                   {file.hunks.flatMap((hunk, index) => [
                     <tr key={`h${index}`} className="hunk-row"><td colSpan={3} className="code note">{hunk.header}</td></tr>,

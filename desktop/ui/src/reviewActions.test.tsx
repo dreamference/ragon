@@ -241,7 +241,7 @@ it("#5880 offers only file actions for an omitted large-file preview", async () 
   expect(await realGit.git(dir, ["show", `:${file}`])).toBe(original);
 });
 
-it.fails("#5883 unstages both paths of a recognized rename", async () => {
+it("#5883 unstages both paths of a recognized rename", async () => {
   const dir = scratch(repo());
   const destination = "new café.txt";
   run(dir, "mv", "a.txt", destination);

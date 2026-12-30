@@ -273,6 +273,8 @@ export function ReviewPane(props: ReviewPaneProps) {
 
   const confirmRevert = (what: string) => window.confirm(`Throw away ${what}? This cannot be undone from here.`);
 
+  const stagedPaths = (file: FileDiff) => file.status === "renamed" && file.oldPath ? [file.oldPath, file.path] : [file.path];
+
   const fileActions = (file: FileDiff) => {
     if (currentHost !== "electron" || !root || scope === "turn" || scope === "commit" || scope === "branch" || scope === "uncommitted") return null;
     if (scope === "unstaged") {
@@ -283,7 +285,7 @@ export function ReviewPane(props: ReviewPaneProps) {
         </>
       );
     }
-    return <button className="link-button" onClick={() => void step("unstage", () => bridge.git.unstage(root, [file.path]))}>Unstage</button>;
+    return <button className="link-button" onClick={() => void step("unstage", () => bridge.git.unstage(root, stagedPaths(file)))}>Unstage</button>;
   };
 
   const hunkActions = (file: FileDiff, index: number) => {
@@ -439,7 +441,7 @@ export function ReviewPane(props: ReviewPaneProps) {
       <section key={file.path} className={`review-file${isViewed ? " viewed" : ""}`}>
         <header onClick={(event) => event.target === event.currentTarget && toggle()}>
           <button className="icon" aria-label={isCollapsed ? "Expand" : "Collapse"} onClick={toggle}><Icon name={isCollapsed ? "chevronRight" : "chevronDown"} size={14} /></button>
-          <button className="file-name" title={windowGit ? "Open in the editor" : file.path} onClick={() => open(file, null)} data-path={pathBase ? `${pathBase.replace(/\/+$/, "")}/${file.path}` : undefined}>{file.path}</button>
+          <button className="file-name" title={windowGit ? "Open in the editor" : file.path} onClick={() => open(file, null)} data-path={pathBase ? `${pathBase.replace(/\/+$/, "")}/${file.path}` : undefined}>{file.status === "renamed" && file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}</button>
           {props.onOpenFile && pathBase && file.status !== "deleted" ? (
             <button className="icon" title="Open in a tab" aria-label={`Open ${file.path} in a tab`} onClick={() => props.onOpenFile?.(`${pathBase.replace(/\/+$/, "")}/${file.path}`, null)}><Icon name="file" size={14} /></button>
           ) : null}
@@ -580,7 +582,7 @@ export function ReviewPane(props: ReviewPaneProps) {
               <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, files.map((file) => file.path)))} title="Accept every changed file">Accept all</button>
               <button className="link-button danger" onClick={() => confirmRevert("every unstaged change") && void step("revert", () => bridge.git.discard(root, files.map((file) => file.path)))} title="Undo every unstaged change">Undo all</button>
             </>
-          ) : <button className="link-button" onClick={() => void step("unstage", () => bridge.git.unstage(root, files.map((file) => file.path)))}>Unstage all</button>}
+          ) : <button className="link-button" onClick={() => void step("unstage", () => bridge.git.unstage(root, files.flatMap(stagedPaths)))}>Unstage all</button>}
         </div>
       ) : null}
       {currentHost === "electron" && scope === "turn" && props.onRevertTurn && files.length > 0 ? (

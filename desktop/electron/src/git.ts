@@ -472,7 +472,7 @@ export async function diff(root: string, scope: Scope, commit?: string | null): 
       return { scope, diff: tracked + added.join(""), against: "the index" };
     }
     case "staged":
-      return { scope, diff: patchText(await gitPatch(root, ["diff", "--cached", ...DIFF_FLAGS])), against: "HEAD" };
+      return { scope, diff: patchText(await gitPatch(root, ["diff", "--cached", ...DIFF_FLAGS, "--find-renames"])), against: "HEAD" };
     case "commit": {
       const sha = typeof commit === "string" && /^[0-9a-fA-F]{4,64}$/.test(commit) ? commit : "HEAD";
       return { scope, diff: patchText(await gitPatch(root, ["show", "--format=", ...DIFF_FLAGS, sha, "--"])), against: sha };

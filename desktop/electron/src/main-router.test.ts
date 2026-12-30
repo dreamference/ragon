@@ -874,7 +874,7 @@ const cases = {
     }))];
   },
   "git/diff": (f) => {
-    stubGit(f, [[["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U3"], patch]]);
+    stubGit(f, [[["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U3", "--find-renames"], patch]]);
     return [{ root: f.home, scope: "staged" }, value({ scope: "staged", against: "HEAD", diff: patch })];
   },
   "git/log": (f) => {
