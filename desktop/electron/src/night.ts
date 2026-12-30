@@ -38,7 +38,7 @@ const REPORT = /^[A-Za-z0-9_.-]{1,80}\.md$/;
 const text = (value: unknown) => (typeof value === "string" ? value : null);
 
 /** Every queued, running and finished task, newest first. */
-export function readTasks(nightDir: string): NightTask[] {
+export function readTasks(nightDir: string, limit = TASK_HISTORY_LIMIT): NightTask[] {
   const dir = path.join(nightDir, "tasks");
   let names: string[];
   try {
@@ -74,15 +74,15 @@ export function readTasks(nightDir: string): NightTask[] {
         attempts: typeof value.attempts === "number" ? value.attempts : null,
         applied: text((value.applied as { at?: unknown } | null)?.at),
       });
-      if (tasks.length === 2 * TASK_HISTORY_LIMIT) {
+      if (tasks.length === 2 * limit) {
         tasks.sort(newestFirst);
-        tasks.length = TASK_HISTORY_LIMIT;
+        tasks.length = limit;
       }
     } catch {
       // A task being replaced, or not a task: skipped.
     }
   }
-  return tasks.sort(newestFirst).slice(0, TASK_HISTORY_LIMIT);
+  return tasks.sort(newestFirst).slice(0, limit);
 }
 
 /** The morning reports, newest first. */

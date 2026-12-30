@@ -907,8 +907,8 @@ export function localAutomationsRequest(
       const renderedToml = `${stringifyToml(tomlDoc).trimEnd()}\n`;
       const checked = parseAutomationToml(id, renderedToml);
       if (checked.error) throw new HttpStatusError(400, checked.error);
-      atomicWrite(path.join(codexHome, "automations", id, "automation.toml"), renderedToml);
       atomicWrite(path.join(codexHome, "ragon-automations", id, "ragon.toml"), `${stringifyToml(sidecar).trimEnd()}\n`);
+      atomicWrite(path.join(codexHome, "automations", id, "automation.toml"), renderedToml);
       const created = loadOne(codexHome, id);
       if (!created) throw new HttpStatusError(500, "could not load created automation");
       return { automation: viewItem(created, machine, loadNextDue(codexHome)) };

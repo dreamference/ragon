@@ -60,7 +60,7 @@ export function searchArchive(nightDir: string, query: unknown): ArchiveFound {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const holds = (text: string) => words.every((word) => text.toLowerCase().includes(word));
   const dir = path.join(nightDir, ARCHIVE);
-  const tasks = readTasks(dir)
+  const tasks = readTasks(dir, Infinity)
     .filter((task) => holds([task.task, task.id, task.branch ?? "", task.repo, task.status].join("\n")))
     .slice(0, FOUND_RUNS);
   const reports: ArchiveFound["reports"] = [];
