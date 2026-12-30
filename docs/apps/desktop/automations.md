@@ -2,7 +2,7 @@
 
 Give Ragon a task that repeats, such as a dependency check every weekday morning, and read the results in **Scheduled**.
 
-Automations in the app are switched off by default. Without the switch, **Scheduled** shows [Night Shift](../../night-shift/overview.md) only. You can also create and manage the same tasks [from the terminal](../../night-shift/scheduled-tasks.md), with no switch.
+Automations in the app are switched off by default. Without the switch, **Scheduled** shows [Night Shift](../../night-shift/overview.md) only. On Linux, you can also create and manage the same tasks [from the terminal](../../night-shift/scheduled-tasks.md), with no switch. On a Mac, [start the web scheduler](../../night-shift/scheduled-tasks.md#on-a-mac) and manage tasks in **Scheduled**.
 
 ## Turn it on
 
@@ -43,4 +43,4 @@ Automations in the app are switched off by default. Without the switch, **Schedu
 
 ## Pause or delete one
 
-Use **Run now**, **Pause**, **Edit** or **Delete** beside the automation. If nothing runs, `ragon automations doctor` says why.
+Use **Run now**, **Pause**, **Edit** or **Delete** beside the automation. On Linux, `ragon automations doctor` diagnoses missing runs. On a Mac, use `ragon web status` to check that the scheduler is running and confirm you are still signed in to macOS.

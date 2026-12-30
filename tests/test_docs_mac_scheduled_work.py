@@ -2,12 +2,9 @@
 
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5694: qualify Linux scheduling commands and point Mac users to Scheduled")
 def test_scheduled_work_guides_disclose_mac_cli_limits() -> None:
     docs = ROOT / "docs"
     desktop = (docs / "apps" / "desktop" / "automations.md").read_text(encoding="utf-8")
