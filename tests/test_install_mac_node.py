@@ -576,6 +576,23 @@ def test_a_48_gb_mac_is_admitted_with_the_fit_checks_warning(tmp_path, release_s
     assert "the model fits, but there is little room for a long conversation" in guide
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5651: refused chips still get the 48 GB fit warning")
+@pytest.mark.parametrize(
+    ("chip", "arm", "reason"),
+    [
+        ("Intel(R) Core(TM) i9", "0", "not Apple silicon"),
+        ("Apple unknown", "1", "the chip is unknown"),
+    ],
+)
+def test_mac_check_suppresses_fit_warning_on_unsupported_48gb_chips(
+    tmp_path, release_server, chip, arm, reason
+):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP=chip, FAKE_ARM=arm, FAKE_MEM_GB="48")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert reason in result.stdout
+    assert "the model fits" not in result.stdout
+
+
 CHIPS = ("M1", "M2 Max", "M2 Ultra", "M3", "M3 Ultra", "M4", "M4 Pro", "M5", "M5 Max")
 
 
