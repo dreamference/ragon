@@ -260,6 +260,8 @@ struct StoreMetadata {
     started_tasks: Vec<String>,
     #[serde(default)]
     drafts: Vec<DraftReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restoring_to: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -564,7 +566,16 @@ impl SnapshotStore {
         let present_walk = self
             .workspace
             .capture(&self.store_dir, self.limits.max_file_bytes, SnapshotKind::BeforeUndo)?;
-        let target_record = select_target(&self.store_dir, &meta.snapshots, &target, &present_walk)?;
+        let retry = matches!(target, UndoTarget::Latest)
+            .then_some(meta.restoring_to)
+            .flatten();
+        let selection = retry.map(UndoTarget::Change);
+        let target_record = select_target(
+            &self.store_dir,
+            &meta.snapshots,
+            selection.as_ref().unwrap_or(&target),
+            &present_walk,
+        )?;
         if !tree_exists(&self.store_dir, target_record.id) {
             return Err(UndoError::SnapshotNotFound(target_record.id));
         }
@@ -602,7 +613,8 @@ impl SnapshotStore {
             return Err(err);
         }
 
-        // A recovery ID must be selectable after reopening even if cleanup or blob I/O fails.
+        // The recovery and intended destination must both survive an interrupted restore.
+        meta.restoring_to = Some(target_record.id);
         self.save_metadata(&meta)?;
         let (preserved_oversized, changed) = self.workspace.restore(
             &self.store_dir,
@@ -610,16 +622,20 @@ impl SnapshotStore {
             present_walk,
             self.limits.max_file_bytes,
         )?;
-        if !changed && matches!(target, UndoTarget::Latest | UndoTarget::LatestForTask(_)) {
-            return Err(UndoError::NoDifferentSnapshot);
-        }
+        meta.restoring_to = None;
+        let no_change = !changed
+            && retry.is_none()
+            && matches!(target, UndoTarget::Latest | UndoTarget::LatestForTask(_));
         // Only a restore that worked is a step: a failed one must not offer to bring anything back.
-        if matches!(target, UndoTarget::LatestForTask(_)) {
+        if !no_change && matches!(target, UndoTarget::LatestForTask(_)) {
             saved_present.stepped_to = Some(target_record.id);
             if let Some(last) = meta.snapshots.last_mut() {
                 last.stepped_to = saved_present.stepped_to;
             }
-            self.save_metadata(&meta)?;
+        }
+        self.save_metadata(&meta)?;
+        if no_change {
+            return Err(UndoError::NoDifferentSnapshot);
         }
 
         Ok(UndoOutcome {
@@ -753,6 +769,7 @@ impl SnapshotStore {
                 snapshots: Vec::new(),
                 started_tasks: Vec::new(),
                 drafts: Vec::new(),
+                restoring_to: None,
             }),
         }
     }
@@ -847,12 +864,14 @@ fn enforce_retention(
     pinned_id: Option<u64>,
 ) -> Result<(u64, Vec<u64>), UndoError> {
     let mut dropped_ids = Vec::new();
+    let restoring_to = meta.restoring_to;
+    let pinned = |id| Some(id) == pinned_id || Some(id) == restoring_to;
 
     // 1. Age limit (30 days by default), oldest first.
     let mut kept = Vec::with_capacity(meta.snapshots.len());
     for snap in meta.snapshots.drain(..) {
         let expired = now_secs.saturating_sub(snap.created_at) > limits.max_age_secs;
-        if expired && Some(snap.id) != pinned_id {
+        if expired && !pinned(snap.id) {
             let _ = delete_snapshot_refs(store_dir, &snap);
             dropped_ids.push(snap.id);
         } else {
@@ -866,12 +885,12 @@ fn enforce_retention(
     }
 
     // 2. Per-folder byte cap (2 GiB by default), oldest dropped first.
-    let had_unpinned = meta.snapshots.iter().any(|s| Some(s.id) != pinned_id);
+    let had_unpinned = meta.snapshots.iter().any(|s| !pinned(s.id));
     let mut bytes = directory_bytes(store_dir)?;
     let over_cap_bytes = bytes;
     let mut evicted_for_cap = false;
     while bytes > limits.max_store_bytes {
-        let Some(pos) = meta.snapshots.iter().position(|s| Some(s.id) != pinned_id) else {
+        let Some(pos) = meta.snapshots.iter().position(|s| !pinned(s.id)) else {
             break;
         };
         let removed = meta.snapshots.remove(pos);
@@ -882,8 +901,7 @@ fn enforce_retention(
         bytes = directory_bytes(store_dir)?;
     }
 
-    let all_unpinned_evicted =
-        had_unpinned && meta.snapshots.iter().all(|s| Some(s.id) == pinned_id);
+    let all_unpinned_evicted = had_unpinned && meta.snapshots.iter().all(|s| pinned(s.id));
     if bytes > limits.max_store_bytes || (evicted_for_cap && all_unpinned_evicted) {
         return Err(UndoError::StoreCapExceeded {
             bytes: over_cap_bytes.max(bytes),

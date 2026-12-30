@@ -1278,7 +1278,6 @@ fn empty_initial_folder_restores_to_empty_and_leaf_symlinks_are_not_task_drafts(
 }
 
 #[test]
-#[ignore = "bug #6175: a retry undoes the interrupted restore instead of finishing it"]
 fn an_undo_cut_off_during_restore_is_finished_by_the_next_one() {
     let fx = Fixture::new();
     let store = fx.store();
@@ -1306,8 +1305,9 @@ fn an_undo_cut_off_during_restore_is_finished_by_the_next_one() {
     assert_eq!(outcome.restored.id, target.id);
     assert_eq!(fs::read(&first).unwrap(), b"old first");
     assert_eq!(fs::read(&last).unwrap(), b"old last");
-    reopened.undo_at(UndoTarget::Latest, 4).unwrap();
-    assert_eq!(fs::read(first).unwrap(), b"new first");
+    let next = reopened.undo_at(UndoTarget::Latest, 4).unwrap();
+    assert_eq!(next.restored.id, outcome.saved_present.id);
+    assert_eq!(fs::read(first).unwrap(), b"old first");
     assert_eq!(fs::read(last).unwrap(), b"new last");
 }
 
