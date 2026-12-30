@@ -27,6 +27,7 @@ from dreamference.node.group_endpoint.errors import GroupEndpointError
 from dreamference.node.group_endpoint.forward import Forwarder
 from dreamference.node.group_endpoint.forward_client import ForwardClient
 from dreamference.node.group_endpoint.forward_node import ForwardNode
+from dreamference.node.group_endpoint.forward_request import TOKENIZE_PATH
 from dreamference.node.group_endpoint.forward_result import (
     CLIENT_GONE,
     FINISHED,
@@ -34,6 +35,7 @@ from dreamference.node.group_endpoint.forward_result import (
     UNFINISHED,
     ForwardResult,
 )
+from dreamference.node.group_endpoint.node_failed_error import NO_COUNT
 from dreamference.node.group_endpoint.node_state import UNCHECKED
 from dreamference.node.group_endpoint.node_states import EVERY_S, LIMIT_S, NodeStates
 from dreamference.node.group_endpoint.own_model import OwnModel
@@ -241,7 +243,8 @@ class FrontDoor:
             result.retries = retries
             for node_id, kind in result.failures[told:]:
                 self._failed(node_id, kind)
-            if result.outcome == FINISHED and result.status < FIRST_ERROR:
+            answered = result.outcome == FINISHED and result.status < FIRST_ERROR
+            if answered and asked.forward.path != TOKENIZE_PATH:  # a count runs no model
                 self._states.request_answered(result.node_id)
             return result
         finally:
@@ -396,6 +399,8 @@ class FrontDoor:
 
     def _failed(self, node_id: str, kind: str) -> None:
         self._states.follow_settings()  # what ran or waited there may go to another node now
+        if kind == NO_COUNT:
+            return
         if node_id == self._primary:
             self._own.failed(kind)
         else:

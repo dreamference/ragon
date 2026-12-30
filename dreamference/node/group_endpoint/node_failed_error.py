@@ -12,6 +12,9 @@ LOST: Final[str] = (
 )
 STALLED: Final[str] = "stalled"  # neither a mark nor a token in time
 NODE_ERROR: Final[str] = "node-error"  # a status of 500 or more, or an answer that is not HTTP
+NO_COUNT: Final[str] = (
+    "no-count"  # a token count failed, as on a node without a tokenizer: no fault of the node
+)
 
 
 # A node's own answer: its status, the headers a client may see, and its body.

@@ -38,6 +38,7 @@ from dreamference.node.group_endpoint.forward_result import (
 )
 from dreamference.node.group_endpoint.forward_stream import ForwardStream
 from dreamference.node.group_endpoint.node_failed_error import (
+    NO_COUNT,
     NODE_ERROR,
     REFUSED,
     NodeAnswer,
@@ -152,8 +153,10 @@ class Forwarder:
             try:
                 await self._attempt(request, node, client, until)
             except NodeFailedError as failure:
-                result.failures.append((node.node_id, failure.kind))
-                answer, kind = failure.answer or answer, failure.kind
+                # What a count meets says nothing about the answers of the node: its checks do.
+                kind = NO_COUNT if request.path == TOKENIZE_PATH else failure.kind
+                result.failures.append((node.node_id, kind))
+                answer = failure.answer or answer
             except ClusterTlsError:
                 await client.error(error)
                 result.outcome = NO_LINK
@@ -196,7 +199,7 @@ class Forwarder:
             passed = [(name, headers[name]) for name in ANSWER_HEADERS if name in headers]
             if status >= FIRST_NODE_ERROR or (
                 request.path == TOKENIZE_PATH and status == NOT_FOUND
-            ):
+            ):  # an older node has no such path
                 raise NodeFailedError(NODE_ERROR, await self._said(link, (status, passed)))
             if headers.get("content-type", "").startswith("text/event-stream"):
                 events = ForwardEvents(request.path)

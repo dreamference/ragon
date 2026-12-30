@@ -70,6 +70,7 @@ NO_USER: Final[str] = "-"
 SERVE: Final[str] = "serve"
 HTTP_OK: Final[int] = 200
 HTTP_METHOD_NOT_ALLOWED: Final[int] = 405
+FIRST_ENGINE_ERROR: Final[int] = 500
 HEAD: Final[str] = "HEAD"
 POST: Final[str] = "POST"
 EXPECT: Final[bytes] = b"expect"
@@ -278,6 +279,15 @@ class ModelGateClaudeRoute:
             self.check_run(call, state)
             self.check_maintenance(call, state)
 
+    def is_held(self, call: ClaudeCall) -> bool:
+        """Whether a run or a maintenance keeps the own engine from this request."""
+        gate = self.gate
+        state = gate.state(gate.state_dir)
+        return (
+            not gate.allows(state, call.peer, call.method, call.path)
+            or gate.maintenance_here(state, call.peer, call.method) is not None
+        )
+
     def check_maintenance(self, call: ClaudeCall, state: dict[str, Any]) -> None:
         """Refuses what only the engine of a primary under maintenance could answer."""
         held = self.gate.maintenance_here(state, call.peer, call.method)
@@ -406,26 +416,29 @@ class ModelGateClaudeRoute:
             and not self.gate.is_of_run(call.peer)
             and not (isinstance(model, str) and gate_adapters.ADAPTER_SEPARATOR in model)
         )
+        held = routed and self.is_held(call)
         if not routed:
             self.check_own(call)
         call.session = self.session(call.headers, record)
-        chat = await self.chat(call, record, version, peer_count=routed)
+        chat = await self.chat(call, record, version, peer_count=held)
         ragon_serve = Claude.is_ragon_serve(self.gate.listed)
         status, body = 0, b""
-        if routed:
-            status, body = await self.count_at_front_door(call, chat)
-            if status in (0, 404, 502, 503):
-                self.check_own(call)
-            if status not in (HTTP_OK, 404):
-                raise Claude.engine_error(status, body)
-        elif not ragon_serve or await self.counts_tokens():
+        # The own engine first: the nodes count only what it cannot, and a held one is not asked.
+        if not held and (not ragon_serve or await self.counts_tokens()):
             refusal, data = await self.adapted(call, chat)
             if refusal is not None:
                 raise Claude.engine_error(*refusal)
             status, body = await self.gate.adapters.engine_call(
                 POST, TOKENIZE_PATH, json.loads(data)
             )
-            if status != HTTP_OK and ragon_serve:
+            down = status == 0 or status >= FIRST_ENGINE_ERROR
+            if status != HTTP_OK and ragon_serve and not (routed and down):
+                raise Claude.engine_error(status, body)
+        if routed and status != HTTP_OK:
+            status, body = await self.count_at_front_door(call, chat)
+            if status in (0, 404, 502, 503):
+                self.check_own(call)
+            if status not in (0, HTTP_OK, 404):
                 raise Claude.engine_error(status, body)
         with contextlib.suppress(ValueError, RecursionError):
             answer = json.loads(body) if status == HTTP_OK else None
