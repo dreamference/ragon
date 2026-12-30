@@ -7,7 +7,8 @@ set -euo pipefail
 umask 077
 blocked() { printf 'BLOCKED %s\n' "$1"; exit 75; }
 for name in RUN_REPO RUN_HEAD RAGON_NATIVE_BOOKING HOOKS_FIXTURE_DRIVER HOOKS_FIXTURE_NAME \
-    HOOKS_DNS_AUTH HOOKS_RELAY_HOST HOOKS_FORWARD_ONE HOOKS_FORWARD_TWO HOOKS_CONTROL_PORT; do
+    HOOKS_DNS_AUTH HOOKS_RELAY_HOST HOOKS_RELAY_PORT HOOKS_CONTROL_NAME HOOKS_FIXTURE_CA \
+    HOOKS_MAIN_TUNNEL_PORT HOOKS_SECOND_TUNNEL_PORT; do
     [[ -n ${!name:-} ]] || blocked "set $name"
 done
 [[ ${RUN_PLATFORM:-} == linux ]] || blocked 'book a Linux node and its dedicated relay'
@@ -111,12 +112,6 @@ listener_closed() {
 }
 
 
-# An explicit refusal proves a closed TCP forward. A timeout or routing
-# error could mean the relay itself is down and cannot satisfy this check.
-forward() {
-    "$PYTHON" "$repo/runs/hooks_route.py" "$HOOKS_RELAY_HOST" "$1" "$2"
-}
-
 dns_count() {
     local kind answer
     for kind in A AAAA CAA; do
@@ -129,18 +124,15 @@ dns_count() {
 }
 
 routing() {
-    forward "$HOOKS_FORWARD_ONE" "$1"
-    forward "$HOOKS_FORWARD_TWO" "$1"
-    forward "$HOOKS_CONTROL_PORT" open
+    "$PYTHON" "$repo/runs/hooks_route.py" tls "$HOOKS_RELAY_HOST" "$HOOKS_RELAY_PORT" \
+        "$HOOKS_FIXTURE_NAME" "$HOOKS_FIXTURE_CA" "$1"
+    "$PYTHON" "$repo/runs/hooks_route.py" tls "$HOOKS_RELAY_HOST" "$HOOKS_RELAY_PORT" \
+        "$HOOKS_CONTROL_NAME" "$HOOKS_FIXTURE_CA" open
+    timeout 30 "$HOOKS_FIXTURE_DRIVER" tunnel-sockets 2>/dev/null |
+        "$PYTHON" "$repo/runs/hooks_route.py" reverse "$HOOKS_MAIN_TUNNEL_PORT" "$HOOKS_SECOND_TUNNEL_PORT" "$1"
 }
 
-distinct_ports() {
-    [[ $HOOKS_FORWARD_ONE != "$HOOKS_FORWARD_TWO" &&
-        $HOOKS_FORWARD_ONE != "$HOOKS_CONTROL_PORT" &&
-        $HOOKS_FORWARD_TWO != "$HOOKS_CONTROL_PORT" ]]
-}
-
-distinct_ports
+[[ $HOOKS_CONTROL_NAME != "$HOOKS_FIXTURE_NAME" ]]
 [[ $HOOKS_FIXTURE_NAME =~ ^[A-Za-z0-9.-]+$ && $HOOKS_DNS_AUTH != -* ]]
 prepared=1
 timeout 300 "$HOOKS_FIXTURE_DRIVER" prepare >/dev/null 2>&1

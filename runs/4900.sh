@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# needs=two-nodes,model platform=spark est_minutes=60 kit=none tools=python3.11,git,curl,jq
+# needs=two-nodes,model platform=spark est_minutes=60 kit=none tools=python3.11,git,curl,jq,systemd-detect-virt
 # A placement supplies a disposable CA8 pair and a control executable. That
 # executable changes only the fixture's policy, using off/on/restore; the
 # credentials, origins and engine metric forwards are inputs to this run.
@@ -12,7 +12,7 @@ for name in RUN_REPO RUN_HEAD RAGON_NATIVE_BOOKING CA8_FIXTURE_CONTROL CA8_BUILD
     [[ -n ${!name:-} ]] || blocked "set $name"
 done
 [[ ${RUN_PLATFORM:-} == spark ]] || blocked 'book two disposable Sparks and their client'
-[[ ${RAGON_THROWAWAY_GUEST:-} == ${RAGON_NATIVE_BOOKING} ]] ||
+[[ ${RAGON_THROWAWAY_GUEST:-} == ${RAGON_NATIVE_BOOKING} ]] && systemd-detect-virt --quiet --vm ||
     blocked 'the control must target the disposable fixture named by the booking'
 [[ -x $CA8_FIXTURE_CONTROL && -r $CA8_BUILD_RECEIPT ]] ||
     blocked 'stage the fixture control and build receipt'

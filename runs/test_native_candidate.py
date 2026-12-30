@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from hooks_route import check_forward
+from hooks_route import check_forward, check_reverse_sockets
 
 HERE = Path(__file__).parent
 DESKTOP = importlib.import_module("5012")
@@ -139,3 +139,11 @@ def test_5016_closed_forward_rejects_a_live_listener():
         if altered(5016):
             check_forward("127.0.0.1", port, "closed")
     check_forward("127.0.0.1", port, "closed")
+
+
+def test_5016_unrelated_reverse_bind_survives():
+    """Only the second tunnel is expected to close."""
+    main = "LISTEN 0 128 127.0.0.1:32100 0.0.0.0:*"
+    hooks = "LISTEN 0 128 127.0.0.1:32101 0.0.0.0:*"
+    check_reverse_sockets([main, hooks], "32100", "32101", "open")
+    check_reverse_sockets([main], "32100", "32101", "closed")
