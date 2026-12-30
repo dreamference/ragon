@@ -46,6 +46,7 @@ from dreamference.advisor import (
     windows_access_list,
 )
 from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+from dreamference.advisor.rename_new import _native, rename_new
 from dreamference.advisor.serve_only import AdvisorServeOnly
 from dreamference.advisor.systemd_host import SystemdHost
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
@@ -252,7 +253,28 @@ def advisor(box, capsys):
 # -- becoming an advisor machine -----------------------------------------------------------------------
 
 
-def test_setup_turns_the_five_services_off_before_the_model_loads(box, monkeypatch, capsys):
+@pytest.fixture
+def native_rename_used(tmp_path):
+    """Run a native rename as an earlier test on this worker could have done."""
+    _native.cache_clear()
+    try:
+        source = tmp_path / "before"
+        source.touch()
+        rename_new(str(source), str(tmp_path / "after"))
+        yield
+    finally:
+        _native.cache_clear()
+
+
+@pytest.mark.xfail(
+    sys.platform == "darwin",
+    strict=True,
+    raises=AssertionError,
+    reason="bug #5684: a cached Darwin rename is called with Linux flags during model fetch",
+)
+def test_setup_turns_the_five_services_off_before_the_model_loads(
+    native_rename_used, box, monkeypatch, capsys
+):
     seen = {}
     load = box.engine.load
 
