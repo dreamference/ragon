@@ -40,7 +40,7 @@ const click = (el: Element | null | undefined) => {
 const q = (sel: string) => host.querySelector(sel);
 
 describe("TabArea", () => {
-  it.fails("bug #5802: the tab strip selects the tenth workspace tab from the keyboard", () => {
+  it("bug #5802: the tab strip selects the tenth workspace tab from the keyboard", () => {
     const tabs = Array.from({ length: 10 }, (_, index) => fileTab(`file-${index + 1}.ts`));
     const onClose = vi.fn();
     const props = show({ tabs, active: tabs[0].key, onClose, onSelect: (key) => root.render(<TabArea {...props} active={key} />) });
@@ -71,7 +71,7 @@ describe("TabArea", () => {
     expect(host.querySelectorAll("[role=tab]")).toHaveLength(2);
     const bodies = [...host.querySelectorAll<HTMLElement>("[role=tabpanel]")];
     expect(bodies.map((body) => body.hidden)).toEqual([false, true]);
-    expect(q(".tab.selected")?.getAttribute("aria-selected")).toBe("true");
+    expect(q(".tab.selected [role=tab]")?.getAttribute("aria-selected")).toBe("true");
   });
 
   it("falls back to the first tab when active is unknown", () => {
@@ -97,7 +97,7 @@ describe("TabArea", () => {
     const tabs = host.querySelectorAll("[role=tab]");
     click(tabs[1]);
     expect(props.onSelect).toHaveBeenCalledWith("file:src/main.ts");
-    click(tabs[1].querySelector("button"));
+    click(tabs[1].nextElementSibling);
     expect(props.onClose).toHaveBeenCalledWith("file:src/main.ts");
     expect(props.onSelect).toHaveBeenCalledTimes(1);
     act(() => { tabs[0].dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 1 })); });

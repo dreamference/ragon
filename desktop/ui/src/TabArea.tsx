@@ -3,12 +3,12 @@
 // hidden). Every open tab stays mounted, the ones not in front hidden, so a review comment being
 // written or a file's scroll survives a switch.
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { useDesktopText } from "./i18n/desktop";
 import { Icon, type IconSize } from "./icons";
 import { useDismiss } from "./SidebarParts";
-import { tabLabel, type WorkspaceTab } from "./tabs";
+import { stepTab, tabLabel, type WorkspaceTab } from "./tabs";
 import { shortcutLabel } from "./keymap";
 
 export interface TabAreaProps {
@@ -63,6 +63,21 @@ export function TabArea(props: TabAreaProps) {
   useEffect(() => {
     strip.current?.querySelector(".tab.selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [front?.key, props.tabs.length]);
+  const selectByKey = (event: KeyboardEvent<HTMLButtonElement>, key: string) => {
+    let next: string | null;
+    switch (event.key) {
+      case "ArrowLeft": next = stepTab(props.tabs, key, -1); break;
+      case "ArrowRight": next = stepTab(props.tabs, key, 1); break;
+      case "Home": next = props.tabs[0]?.key ?? null; break;
+      case "End": next = props.tabs[props.tabs.length - 1]?.key ?? null; break;
+      default: return;
+    }
+    event.preventDefault();
+    if (!next) return;
+    const index = props.tabs.findIndex((tab) => tab.key === next);
+    strip.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[index]?.focus();
+    props.onSelect(next);
+  };
   return (
     <aside className={`review-pane tab-area${props.tree ? " with-tree" : ""}`} aria-label={front ? tabLabel(front) : "Files"}>
       <header className="review-bar">
@@ -74,10 +89,14 @@ export function TabArea(props: TabAreaProps) {
             const label = tabLabel(tab);
             const selected = tab.key === front?.key;
             return (
-              <span key={tab.key} className={`tab${selected ? " selected" : ""}`} role="tab" aria-selected={selected} title={tab.kind === "file" ? tab.path : tab.kind === "preview" ? tab.url : label} data-path={tab.kind === "file" ? tab.path : undefined}
-                onClick={() => props.onSelect(tab.key)} onAuxClick={(event) => { if (event.button === 1) props.onClose(tab.key); }}>
-                <Icon name={tab.kind === "review" ? "fileDiff" : tab.kind === "preview" ? "globe" : tab.kind === "prs" ? "gitPullRequest" : tab.kind === "terminal" ? "terminal" : "file"} size={14} /> <span className="tab-label">{label}</span>
-                <button className="icon" aria-label={`Close the ${label} tab`} title={`Close (${shortcutLabel("closeTab")})`} onClick={(event) => { event.stopPropagation(); props.onClose(tab.key); }}><Icon name="x" size={12} /></button>
+              <span key={tab.key} className={`tab${selected ? " selected" : ""}`}
+                onAuxClick={(event) => { if (event.button === 1) props.onClose(tab.key); }}>
+                <button type="button" className="tab-button" role="tab" aria-selected={selected} tabIndex={selected ? 0 : -1}
+                  title={tab.kind === "file" ? tab.path : tab.kind === "preview" ? tab.url : label} data-path={tab.kind === "file" ? tab.path : undefined}
+                  onClick={() => props.onSelect(tab.key)} onKeyDown={(event) => selectByKey(event, tab.key)}>
+                  <Icon name={tab.kind === "review" ? "fileDiff" : tab.kind === "preview" ? "globe" : tab.kind === "prs" ? "gitPullRequest" : tab.kind === "terminal" ? "terminal" : "file"} size={14} /> <span className="tab-label">{label}</span>
+                </button>
+                <button type="button" className="icon" aria-label={`Close the ${label} tab`} title={`Close (${shortcutLabel("closeTab")})`} onClick={() => props.onClose(tab.key)}><Icon name="x" size={12} /></button>
               </span>
             );
           })}
