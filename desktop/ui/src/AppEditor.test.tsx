@@ -22,7 +22,9 @@ vi.hoisted(() => {
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type Message = { type: string; level?: string; message?: { id?: number; method?: string } };
+type Message = { type: string; level?: string; text?: string; enabled?: boolean; message?: { id?: number; method?: string; params?: unknown } };
+const exampleThread = { id: "editor-thread", name: null, preview: "", cwd: "/work/project", turns: [], ephemeral: false, status: { type: "idle" } };
+let contextFixture = false;
 
 const messages: Message[] = [];
 // The extension host's own two calls, for the case that runs them against a stand-in `ragon`. They are taken
@@ -48,6 +50,10 @@ beforeEach(async () => {
   window.electronBridge = {
     sendMessageFromView: async (message: Message) => {
       messages.push(message);
+      if (contextFixture && message.type === "work/editor-context") {
+        if (message.text === undefined) return { activeFile: "example.txt", selectionLines: 1, selectionRanges: 1, openTabs: 0, diagnostics: 0 };
+        return { text: message.enabled ? `# Context from my IDE setup:\n\n## Active selection of the file:\ninclude\n\n## My request for Codex:\n${message.text}` : message.text, file: null };
+      }
       if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (program && message.type === "work/airgapped") return hostCalls.airgapped(program, null);
       if (program && message.type === "work/airgapped-default") return hostCalls.setDefault(program, message.level as "off" | "on");
@@ -58,8 +64,11 @@ beforeEach(async () => {
       if (message.type === "prefs/read") return {};
       if (message.type === "work/send" && message.message?.method && message.message.id !== undefined) {
         const list = /\/(?:list|readDirectory)$/.test(message.message.method);
+        const result = contextFixture && message.message.method === "thread/start" ? { thread: exampleThread }
+          : contextFixture && message.message.method === "turn/start" ? { turn: { id: "test-turn", items: [], status: "completed", error: null } }
+          : list ? { data: [], entries: [], nextCursor: null } : { config: {}, requirements: null };
         queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", {
-          data: { channel: "work://message", payload: { id: message.message!.id, result: list ? { data: [], entries: [], nextCursor: null } : { config: {}, requirements: null } } },
+          data: { channel: "work://message", payload: { id: message.message!.id, result } },
         })));
       }
       return null;
@@ -78,6 +87,7 @@ afterEach(() => {
   delete window.electronBridge;
   delete window.ragonWindowType;
   program = null;
+  contextFixture = false;
 });
 
 async function type(text: string): Promise<HTMLTextAreaElement> {
@@ -160,4 +170,23 @@ esac
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+
+it("the editor composer includes the visible context until it is turned off", async () => {
+  contextFixture = true;
+  await act(async () => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://editor-context" } })));
+  const chip = () => host.querySelector<HTMLButtonElement>('.composer button[aria-label="Editor context"]');
+  await vi.waitFor(() => expect(chip()?.textContent).toContain("example.txt"));
+  const turns = () => messages.filter((sent) => sent.message?.method === "turn/start" || sent.message?.method === "turn/steer");
+  const count = turns().length;
+  await submit("Describe it");
+  await vi.waitFor(() => expect(turns()[count]?.message?.params).toMatchObject({
+    input: [{ type: "text", text: expect.stringContaining("include"), text_elements: [] }],
+  }));
+  await act(async () => chip()!.click());
+  await submit("Plain request");
+  await vi.waitFor(() => expect(turns()[count + 1]?.message?.params).toMatchObject({
+    input: [{ type: "text", text: "Plain request", text_elements: [] }],
+  }));
 });

@@ -13,6 +13,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 
 import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, isAskThread, turnInput, viewTabs, within, type Attached } from "./ask";
 import * as bridge from "./bridge";
+import { chipSummary } from "./ideContext";
 import { mayLackLocalNetwork, modelWait, needsNodeChoice, pickable, primaryWait } from "./nodechoice";
 import { copyText } from "./clipboard";
 import { NO_CLOUD_TASKS, StartRow, withOlderTasks, type CloudTaskList } from "./StartRow";
@@ -1595,6 +1596,30 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const browserSwitchable = browserComposer === true && airgap?.level === "off";
   // The folder the composer's `@` and `$` look in: the shown thread's, or the new thread's.
   const composeRoot = view === "work" ? (selected?.thread.cwd ?? (newCwd || null)) : (selected?.thread.cwd ?? null);
+  const [editorContext, setEditorContext] = useState<bridge.EditorContextSummary | null>(null);
+  const [includeEditorContext, setIncludeEditorContext] = useState(true);
+  useEffect(() => {
+    if (!IN_EDITOR) return;
+    let latest = 0;
+    const refresh = () => {
+      const request = ++latest;
+      void bridge.editorContextSummary(composeRoot).then((summary) => {
+        if (request === latest) setEditorContext(summary);
+      }).catch(() => undefined);
+    };
+    const changed = ({ data }: MessageEvent) => {
+      if (data?.channel !== "work://editor-context") return;
+      if (data.payload?.enable === true) setIncludeEditorContext(true);
+      refresh();
+    };
+    window.addEventListener("message", changed);
+    refresh();
+    return () => {
+      latest += 1;
+      window.removeEventListener("message", changed);
+    };
+  }, [composeRoot]);
+
   // Asked for the chat in front and its folder: at that chat's or that project's `/airgapped on` the launcher looks for no node.
   useEffect(() => {
     if (state.server !== "ready") return;
@@ -2321,6 +2346,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // Words and files are taken before anything is waited for: a message sent from another place meanwhile must not find them (#3795).
     const files = takeFiles(from);
     const composed = asComposed("work", message, files);
+    const editorInput = IN_EDITOR && editorContext && includeEditorContext && composeRoot
+      ? bridge.editorContextInput(composeRoot, files.length ? messageForSend(message) : message).then(
+        (input) => ({ input }), (error: unknown) => ({ error }),
+      )
+      : null;
     sentFrom(from, draft);
     const starting = !selected;
     if (starting) setOpened(null);
@@ -2338,6 +2368,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       // Long pastes go into the message itself: Work writes nothing into a project for them.
       const sent = files.length ? messageForSend(message) : message;
       const typed = [...composeInput(sent, rootSkills, images), ...pluginMentions(sent, plugins)];
+      let fromEditor: bridge.EditorContextInput | null = null;
+      if (editorInput) {
+        const result = await editorInput;
+        if ("error" in result) throw result.error;
+        fromEditor = result.input;
+        if (fromEditor) {
+          const first = typed[0];
+          if (first?.type === "text") first.text = fromEditor.text;
+          if (fromEditor.file) typed.push({ type: "mention", ...fromEditor.file });
+        }
+      }
       if (typed.length === 0) return putBack(files, keyOf("work", target.id, composed.tenure));
       const { input, stamp } = shown?.activeTurnId ? { input: typed, stamp: null } : await withProjectContext(target, typed, starting);
       const cwd = turnCwd(prefsRef.current.worktreeThreads[target.id]);
@@ -2358,6 +2399,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         collaborationMode: planFor(target.id),
       });
       contextSent(target.id, stamp);
+      if (fromEditor?.revision != null) void bridge.editorContextUsed(fromEditor.revision).catch(() => undefined);
       recallLater(message, composed.tenure);
       forgetPreviews(files);
     } catch (error) {
@@ -5204,6 +5246,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             onFiles={onFiles} onPaste={onPaste}
             searchFiles={searchFiles} skills={rootSkills}
             leading={<>
+            {editorContext && (
+              <button type="button" className="chip editor-context-chip" aria-label="Editor context" aria-pressed={includeEditorContext}
+                onClick={() => setIncludeEditorContext((shown) => !shown)}>
+                {[chipSummary(editorContext), editorContext.file].filter(Boolean).join(" · ")}
+              </button>
+            )}
             {remoteHandoff && view === "work" ? (
               <details className="composer-run-location">
                 <summary>Run location</summary>

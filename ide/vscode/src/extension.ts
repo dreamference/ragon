@@ -24,6 +24,7 @@ import { ApprovalSession, registerApprovals } from "./approvals";
 import { requirementsFault } from "../../../desktop/electron/src/ask";
 import { devContainersEnabled, offerInstall, placement } from "./container";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
+import { applyContext, canonicalPath, collectContext, pathInside, type EditorApi, type IdeContext } from "./context";
 import { startContextSocket, type IpcEditorApi } from "./ipc";
 import { extensionReleaseVersion, sessionCompatibility, versionCheckEnabled } from "./session";
 import { fillText, stringsFor } from "./strings";
@@ -31,6 +32,8 @@ import { MEDIA_DIR, PRELOAD_FILE, SCRIPT_FILE, STYLE_FILE, webviewHtml } from ".
 
 export const VIEW_ID = "ragon.panel";
 export const OPEN_TAB_COMMAND = "ragon.openInTab";
+const ADD_FILE_COMMAND = "ragon.addFileToThread";
+const ADD_SELECTION_COMMAND = "ragon.addSelection";
 export const TAB_VIEW_TYPE = "ragon.tab";
 export const ACCOUNT_UPDATED_FRAME = {
   channel: "work://message",
@@ -123,7 +126,7 @@ function attachSurface(
   onDisposed?: () => void,
   ownVersion?: string,
   prefs?: vscode.Memento,
-): vscode.Disposable {
+): vscode.Disposable & { addEditorContext(kind: "file" | "selection"): void } {
   fill(surface.webview, extensionUri);
 
   const env = options.env ?? process.env;
@@ -179,6 +182,19 @@ function attachSurface(
 
   const filter = new PolicyFilter(undefined, platform);
   const cwd = workspaceFolder();
+  const editorContext = () => cwd === null ? null : collectContext(vscode as unknown as EditorApi, cwd);
+  let attachedFile: { name: string; path: string } | null = null;
+  let attachedSelection: { snapshot: IdeContext; path: string } | null = null;
+  let contextRevision = 0;
+  const changedContext = (enable = false) => post({ channel: "work://editor-context", payload: { enable } });
+  const contextSubscriptions = [
+    vscode.window.onDidChangeActiveTextEditor?.(() => changedContext()),
+    vscode.window.onDidChangeTextEditorSelection?.(() => changedContext()),
+    vscode.window.tabGroups.onDidChangeTabs(() => changedContext()),
+  ];
+  const pendingFile = () => cwd !== null && attachedFile && pathInside(attachedFile.path, cwd) ? attachedFile : null;
+  const panelContext = () => cwd !== null && attachedSelection && pathInside(attachedSelection.path, cwd)
+    ? attachedSelection.snapshot : editorContext();
   const isEditorRoot = () => cwd !== null && (vscode.workspace.workspaceFolders ?? [])
     .some((folder) => folder.uri.scheme === "file" && diffPathKey(folder.uri.fsPath) === diffPathKey(cwd));
   const system = options.diffSystem ?? diffSystem(platform);
@@ -403,6 +419,37 @@ function attachSurface(
           if (!found) throw new Error(notInstalled(setting, platform, locale()).message);
           return updateAirgappedDefault(found.path, message.level, env);
         }
+        case "work/editor-context": {
+          if (typeof message.used === "number") {
+            if (message.used === contextRevision) {
+              attachedFile = null;
+              attachedSelection = null;
+              changedContext();
+            }
+            return null;
+          }
+          const inWorkspace = cwd !== null && typeof message.cwd === "string" && canonicalPath(cwd) === canonicalPath(message.cwd);
+          if (typeof message.text === "string") {
+            const enabled = message.enabled === true && inWorkspace;
+            return {
+              text: enabled ? applyContext(panelContext(), message.text) : message.text,
+              file: enabled ? pendingFile() : null,
+              revision: enabled && (attachedSelection || attachedFile) ? contextRevision : null,
+            };
+          }
+          const snapshot = inWorkspace ? panelContext() : null;
+          const active = snapshot?.activeFile;
+          const file = inWorkspace ? pendingFile() : null;
+          if (!active && !snapshot?.openTabs.length && !file) return null;
+          return {
+            activeFile: active?.descriptor.path ?? null,
+            selectionLines: active?.activeSelectionContent ? active.activeSelectionContent.split("\n").length : 0,
+            selectionRanges: active?.selections.filter(({ start, end }) => start.line !== end.line || start.character !== end.character).length ?? 0,
+            openTabs: snapshot?.openTabs.length ?? 0,
+            diagnostics: snapshot?.diagnostics.length ?? 0,
+            file: file?.name ?? null,
+          };
+        }
         case "work/send": {
           if (!Object.hasOwn(message, "message") || Object.keys(message).some((key) => key !== "type" && key !== "message")) {
             throw new Error("work/send carries only type and message");
@@ -444,7 +491,21 @@ function attachSurface(
       : undefined;
 
   let disposeSub: vscode.Disposable | undefined;
-  const session: vscode.Disposable = {
+  const session = {
+    addEditorContext(kind: "file" | "selection") {
+      const current = editorContext();
+      const active = current?.activeFile;
+      const uri = vscode.window.activeTextEditor?.document.uri;
+      if (!current || !active || !uri) return;
+      if (kind === "selection") {
+        if (!active.activeSelectionContent) return;
+        attachedSelection = { path: uri.fsPath, snapshot: { activeFile: active, openTabs: [], diagnostics: current.diagnostics } };
+      } else {
+        attachedFile = { name: active.descriptor.label, path: uri.fsPath };
+      }
+      contextRevision += 1;
+      changedContext(true);
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -462,6 +523,7 @@ function attachSurface(
       approvals.reset();
       waitingSessions.delete(approvals);
       server.stop();
+      for (const sub of contextSubscriptions) sub?.dispose();
       messageSub?.dispose();
       disposeSub?.dispose();
     },
@@ -506,7 +568,7 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
       { dispose() { void setContext(false); } },
     );
   }
-  let viewSession: vscode.Disposable | null = null;
+  let viewSession: ReturnType<typeof attachSurface> | null = null;
   const tabSessions = new Set<vscode.Disposable>();
 
   // IE-3: a container with no `ragon` gets the install offer and no session. Looked up again for
@@ -553,6 +615,15 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
   const viewRegistration = vscode.window.registerWebviewViewProvider(VIEW_ID, provider, {
     webviewOptions: { retainContextWhenHidden: true },
   });
+  const attach = async (kind: "file" | "selection") => {
+    if (!viewSession) await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
+    viewSession?.addEditorContext(kind);
+    await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
+  };
+  context.subscriptions.push(
+    vscode.commands.registerCommand(ADD_FILE_COMMAND, () => attach("file")),
+    vscode.commands.registerCommand(ADD_SELECTION_COMMAND, () => attach("selection")),
+  );
   const commandRegistration = vscode.commands.registerCommand(OPEN_TAB_COMMAND, () => {
     const panel = vscode.window.createWebviewPanel(TAB_VIEW_TYPE, stringsFor(options.locale?.() ?? vscode.env?.language).tabTitle, vscode.ViewColumn.Beside, {
       enableScripts: true,

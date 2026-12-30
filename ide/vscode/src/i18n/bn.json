@@ -53,5 +53,7 @@
   "dirtyLanded": "Ragon ডিস্কে {files} পরিবর্তন করেছে। আপনার অসংরক্ষিত সম্পাদনা এখনও এডিটরে আছে; সেগুলো সংরক্ষণ করলে ওই পরিবর্তনটি প্রতিস্থাপিত হবে।",
   "dirtyCompare": "তুলনা করুন",
   "dirtyCompareTitle": "{file} (ডিস্কে ↔ আপনার অসংরক্ষিত সম্পাদনা)",
-  "requirementsUnread": "Ragon {file} পড়তে পারেনি, তাই এটি যা সীমিত করতে পারে তা বন্ধ আছে: {why}"
+  "requirementsUnread": "Ragon {file} পড়তে পারেনি, তাই এটি যা সীমিত করতে পারে তা বন্ধ আছে: {why}",
+  "addFileToThreadTitle": "থ্রেডে ফাইল যোগ করুন",
+  "addSelectionTitle": "নির্বাচিত অংশ যোগ করুন"
 }

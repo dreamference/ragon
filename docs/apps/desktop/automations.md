@@ -6,6 +6,8 @@ Automations in the app are switched off by default. Without the switch, **Schedu
 
 ## Turn it on
 
+On Windows, automations require the elevated Windows sandbox. The installer sets it up when you accept its Administrator prompt. See [On Windows](../../night-shift/scheduled-tasks.md#on-windows) for scheduler setup.
+
 1. Add this to `~/.ragon/config.toml`. If the file already has a `[features]` section, add only the second line to it.
 
     ```toml

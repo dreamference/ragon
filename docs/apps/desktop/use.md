@@ -31,7 +31,7 @@ Set the theme under **Settings › Appearance**. Use **Settings › Keyboard sho
 ## Other tools
 
 - **Scheduled** opens [Night Shift](../../night-shift/overview.md) and its results, and [automations](automations.md) once you switch them on.
-  On a Mac and on Windows, [start the web server once](../../night-shift/scheduled-tasks.md#on-a-mac) first: it runs them.
+  Start the web server once using the instructions for [Mac](../../night-shift/scheduled-tasks.md#on-a-mac) or [Windows](../../night-shift/scheduled-tasks.md#on-windows).
 - **Customize** is where you manage [extensions to the agent](../../extend/overview.md).
 - **Admin** opens node controls for accounts with the administrator role. See [Admin mode](../admin.md).
 - Use the Files view to [work with documents](desk.md), or [open a web page](browser.md) from Work.

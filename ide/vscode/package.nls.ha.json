@@ -7,5 +7,7 @@
   "ragon.openNativeDiff": "Ragon: Buɗe diff na edita",
   "ragon.undoTurnChanges": "Ragon: Mayar da canje-canjen juyi",
   "ragon.acceptDiff": "Karɓa",
-  "ragon.declineDiff": "Ƙi"
+  "ragon.declineDiff": "Ƙi",
+  "ragon.addFileToThread": "Ƙara fayil zuwa tattaunawa",
+  "ragon.addSelection": "Ƙara zaɓaɓɓen rubutu"
 }

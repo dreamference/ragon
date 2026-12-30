@@ -7,5 +7,7 @@
   "ragon.openNativeDiff": "Ragon: Open di native diff",
   "ragon.undoTurnChanges": "Ragon: Undo di changes for dis turn",
   "ragon.acceptDiff": "Accept am",
-  "ragon.declineDiff": "Decline am"
+  "ragon.declineDiff": "Decline am",
+  "ragon.addFileToThread": "Add file join di chat",
+  "ragon.addSelection": "Add di part wey you select"
 }

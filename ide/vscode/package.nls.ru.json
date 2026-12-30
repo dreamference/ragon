@@ -7,5 +7,7 @@
   "ragon.openNativeDiff": "Ragon: Открыть встроенный дифф",
   "ragon.undoTurnChanges": "Ragon: Отменить изменения хода",
   "ragon.acceptDiff": "Принять",
-  "ragon.declineDiff": "Отклонить"
+  "ragon.declineDiff": "Отклонить",
+  "ragon.addFileToThread": "Добавить файл в беседу",
+  "ragon.addSelection": "Добавить выделенный фрагмент"
 }

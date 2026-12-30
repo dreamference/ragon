@@ -7,5 +7,7 @@
   "ragon.openNativeDiff": "Ragon: فتح المقارنة المدمجة",
   "ragon.undoTurnChanges": "Ragon: التراجع عن تغييرات الدور",
   "ragon.acceptDiff": "قبول",
-  "ragon.declineDiff": "رفض"
+  "ragon.declineDiff": "رفض",
+  "ragon.addFileToThread": "إضافة ملف إلى المحادثة",
+  "ragon.addSelection": "إضافة التحديد"
 }

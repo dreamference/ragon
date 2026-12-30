@@ -7,5 +7,7 @@
   "ragon.openNativeDiff": "Ragon: नेटिव डिफ़ खोलें",
   "ragon.undoTurnChanges": "Ragon: इस बारी के बदलाव पूर्ववत करें",
   "ragon.acceptDiff": "स्वीकार करें",
-  "ragon.declineDiff": "अस्वीकार करें"
+  "ragon.declineDiff": "अस्वीकार करें",
+  "ragon.addFileToThread": "थ्रेड में फ़ाइल जोड़ें",
+  "ragon.addSelection": "चुना हुआ अंश जोड़ें"
 }

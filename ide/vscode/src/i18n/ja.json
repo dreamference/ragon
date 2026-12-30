@@ -53,5 +53,7 @@
   "dirtyLanded": "Ragon がディスク上の {files} を変更しました。未保存の編集はエディターに残っています。保存すると、その変更は未保存の編集で置き換えられます。",
   "dirtyCompare": "比較",
   "dirtyCompareTitle": "{file}（ディスク上 ↔ 未保存の編集）",
-  "requirementsUnread": "Ragon は {file} を読み取れなかったため、このファイルで制限できる機能はオフになっています: {why}"
+  "requirementsUnread": "Ragon は {file} を読み取れなかったため、このファイルで制限できる機能はオフになっています: {why}",
+  "addFileToThreadTitle": "スレッドにファイルを追加",
+  "addSelectionTitle": "選択範囲を追加"
 }

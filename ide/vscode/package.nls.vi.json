@@ -7,5 +7,7 @@
   "ragon.openNativeDiff": "Ragon: Mở bản so sánh tích hợp",
   "ragon.undoTurnChanges": "Ragon: Hoàn tác thay đổi của lượt",
   "ragon.acceptDiff": "Chấp nhận",
-  "ragon.declineDiff": "Từ chối"
+  "ragon.declineDiff": "Từ chối",
+  "ragon.addFileToThread": "Thêm tệp vào cuộc trò chuyện",
+  "ragon.addSelection": "Thêm phần đã chọn"
 }

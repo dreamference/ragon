@@ -7,5 +7,7 @@
   "ragon.openNativeDiff": "Ragon: Natives Diff öffnen",
   "ragon.undoTurnChanges": "Ragon: Änderungen dieses Durchgangs rückgängig machen",
   "ragon.acceptDiff": "Annehmen",
-  "ragon.declineDiff": "Ablehnen"
+  "ragon.declineDiff": "Ablehnen",
+  "ragon.addFileToThread": "Datei zum Thread hinzufügen",
+  "ragon.addSelection": "Auswahl hinzufügen"
 }

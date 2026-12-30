@@ -7,5 +7,7 @@
   "ragon.openNativeDiff": "Ragon：打开内置差异视图",
   "ragon.undoTurnChanges": "Ragon：撤销本轮更改",
   "ragon.acceptDiff": "接受",
-  "ragon.declineDiff": "拒绝"
+  "ragon.declineDiff": "拒绝",
+  "ragon.addFileToThread": "将文件添加到对话",
+  "ragon.addSelection": "添加选区"
 }
