@@ -117,6 +117,21 @@ def test_committed_page_is_current(code: str) -> None:
         assert (WEBSITE / "old" / "index.html").read_text(encoding="utf-8") == old, hint
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5556: legacy English Mac eligibility is stale")
+def test_legacy_english_hardware_uses_current_mac_node_eligibility() -> None:
+    language = next(lang for lang in LANGUAGES if lang["code"] == "en")
+    page = BUILDER.render(language, LANGUAGES)
+    overview = re.search(r'<p class="sub flush">(DGX Spark and compatible machines.*?)</p>', page)
+    faq = re.search(r"Do I need a DGX Spark\?</summary>\s*<p>(.*?)</p>", page)
+    assert overview is not None
+    assert faq is not None
+    for paragraph in (overview[1], faq[1]):
+        assert "M2 or later with 48 GB or more" in paragraph
+        assert "M5 from 32 GB by hand" in paragraph
+        assert "M2, M3 and M4 are untested" in paragraph
+        assert "macOS 27.2 or later" in paragraph
+
+
 @pytest.mark.parametrize("code", CODES)
 def test_page_head_and_direction(code: str) -> None:
     language = next(lang for lang in LANGUAGES if lang["code"] == code)
