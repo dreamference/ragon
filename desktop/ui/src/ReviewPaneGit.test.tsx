@@ -135,6 +135,30 @@ async function comment(line: string, text: string) {
 }
 
 describe("the review pane over the window's git", () => {
+  // Expected failure, bug #6354.
+  it.fails("hides the old files and their actions while a new scope loads (#6354)", async () => {
+    windowGit();
+    const bridge = window.electronBridge!;
+    const send = bridge.sendMessageFromView.bind(bridge);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    bridge.sendMessageFromView = async (message) => {
+      const request = message as Message;
+      if (request.type === "git/diff" && request.scope === "staged") await pending;
+      return send(message);
+    };
+    await showPane();
+    await vi.waitFor(() => expect(files()).toEqual(["a.txt", "b.txt"]));
+    await click(button(".review-scopes", "Staged"));
+    try {
+      expect(files()).toEqual([]);
+      expect(host.querySelector(".review-all")).toBeNull();
+    } finally {
+      await act(async () => release());
+    }
+    await vi.waitFor(() => expect(emptyHeading()).toBe("Nothing to review"));
+  });
+
   it("reads the repository again on Refresh and shows the lines changed since the last read (tracker #3551)", async () => {
     const git = windowGit();
     const { notices } = await showPane();
