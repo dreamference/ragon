@@ -19,6 +19,7 @@ const HOURLY: &str = "RRULE:FREQ=HOURLY;INTERVAL=1";
 
 struct Fake {
     running: usize,
+    active_automation: Option<&'static str>,
     benchmark: Option<String>,
     model_up: bool,
     project_missing: bool,
@@ -48,7 +49,7 @@ impl Fake {
         }
     }
     fn new() -> Self {
-        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0 }
+        Self { running: 0, active_automation: None, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0 }
     }
 }
 
@@ -59,8 +60,8 @@ impl Machine for Fake {
     fn running(&self, night: bool) -> usize {
         if night { 0 } else { self.running }
     }
-    fn automation_running(&self, _id: &str) -> bool {
-        self.running > 0
+    fn automation_running(&self, id: &str) -> bool {
+        self.running > 0 && self.active_automation.is_none_or(|active| active == id)
     }
     fn benchmark(&self) -> Option<String> {
         self.benchmark.clone()
@@ -474,6 +475,29 @@ fn run_now_goes_through_admission() {
     rig.control.request_run("watch", "run-manual-1");
     rig.tick(T0 + 10 * MIN);
     assert_eq!(rig.machine.started, vec!["run-manual-1".to_string()]);
+}
+
+#[test]
+#[ignore = "bug #5758: repeated standalone firings can share a checkout concurrently"]
+fn standalone_run_now_waits_for_same_automation() {
+    let mut rig = rig(HOURLY);
+    create(&rig.store, "other", AutomationKind::Cron, HOURLY, T0, None);
+    rig.machine.pool = Some(4);
+
+    assert!(rig.control.request_run("watch", "first"));
+    rig.tick(T0 + MIN);
+    assert_eq!(rig.machine.started, ["first"]);
+    rig.machine.active_automation = Some("watch");
+
+    assert!(rig.control.request_run("watch", "second"));
+    assert!(rig.control.request_run("other", "different"));
+    rig.tick(T0 + 2 * MIN);
+    assert_eq!(rig.machine.started, ["first", "different"]);
+
+    rig.machine.active_automation = Some("other");
+    rig.machine.running = 1;
+    rig.tick(T0 + 3 * MIN);
+    assert_eq!(rig.machine.started, ["first", "different", "second"]);
 }
 
 #[test]
