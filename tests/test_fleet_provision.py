@@ -493,7 +493,7 @@ class StandIn:
             "hub": "/home/user/.cache/huggingface/hub",
             "node_id": "feedface1234",
         }
-        self.prepare_fails = False
+        self.prepare_fails = self.stop_fails = False
         self.copied = self.pulled = False
         if ready:
             self.become_ready()
@@ -583,6 +583,8 @@ class FakeSession:
             self.machine.state["searxng"] = "true"
         if "main-model set" in script:
             self.machine.state["model"] = script.split()[-1]
+        if "server stop" in script and self.machine.stop_fails:
+            return subprocess.CompletedProcess(script, 1, "", "refused")
         if "host check" in script:
             return subprocess.CompletedProcess(
                 script, 0 if self.machine.state["linger"] == "1" else 1, "", ""
@@ -1903,4 +1905,20 @@ def test_a_failed_os_update_does_not_leave_the_server_stopped_silently(fleet, ca
     FakeSession.machines = {"spark-1": machine}
     assert provision(["spark-1"], os_update=True) == 1
     out = capsys.readouterr().out
-    assert "server was stopped" in out and "ragon-admin server start" in out
+    assert "server was stopped" in out
+    # A non-interactive ssh has neither ~/.local/bin on PATH nor the docker group yet.
+    command = out.split("start it with `")[1].split("`")[0]
+    ssh, target, remote = shlex.split(command)
+    assert (ssh, target.split("@")[-1]) == ("ssh", "spark-1")
+    assert remote == FleetSession.with_docker_group(f"{REMOTE_ADMIN} server start")
+
+
+def test_a_refused_server_stop_is_not_reported_as_stopped(fleet, capsys):
+    machine = StandIn()
+    machine.state["admin"] = "1"
+    machine.prepare_fails = machine.stop_fails = True
+    FakeSession.machines = {"spark-1": machine}
+    assert provision(["spark-1"], os_update=True) == 1
+    out = capsys.readouterr().out
+    assert "server was stopped" not in out
+    assert "stopping the model server failed" in out
