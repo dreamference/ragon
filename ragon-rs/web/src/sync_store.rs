@@ -120,6 +120,17 @@ pub fn valid_id(id: &str) -> bool {
         })
 }
 
+/// The thread and rollout ids in a rollout's file name.
+pub fn parse_name(name: &str) -> Option<(String, String)> {
+    let core = name.strip_suffix(".zst").unwrap_or(name).strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    if core.get(19..20)? != "-" {
+        return None;
+    }
+    let ids = core.get(20..)?;
+    let (thread, rollout) = ids.split_once('_').unwrap_or((ids, ids));
+    (valid_id(thread) && valid_id(rollout)).then(|| (thread.to_string(), rollout.to_string()))
+}
+
 /// The id a device publishes under when another device owns the one it has (§8): the same for
 /// the same id and device, so a retry lands in the same place.
 pub fn fork_id(id: &str, device: &str) -> String {

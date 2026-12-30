@@ -64,7 +64,7 @@ pub struct Message {
 fn id_of(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?;
     name.ends_with(".jsonl").then_some(())?;
-    ragon_sync::scan::parse_name(name).map(|(thread, _)| thread)
+    ragon_web_server::sync_store::parse_name(name).map(|(thread, _)| thread)
 }
 
 /// The newest rollout for each thread under `sessions/YYYY/MM/DD/`, newest first (the file name starts with its

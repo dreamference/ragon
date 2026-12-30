@@ -14,6 +14,8 @@ use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
 
+pub use ragon_web_server::sync_store::parse_name;
+
 /// One rollout file on this device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Local {
@@ -26,18 +28,6 @@ pub struct Local {
     pub compressed: bool,
     /// Size and modification time on disk: when both are as before, nothing was added.
     pub stamp: (u64, u128),
-}
-
-/// The thread and rollout ids in a rollout's file name.
-pub fn parse_name(name: &str) -> Option<(String, String)> {
-    let core = name.strip_suffix(".zst").unwrap_or(name).strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
-    if core.get(19..20)? != "-" {
-        return None;
-    }
-    let ids = core.get(20..)?;
-    let (thread, rollout) = ids.split_once('_').unwrap_or((ids, ids));
-    let valid = ragon_web_server::sync_store::valid_id;
-    (valid(thread) && valid(rollout)).then(|| (thread.to_string(), rollout.to_string()))
 }
 
 fn walk(dir: &Path, archived: bool, found: &mut Vec<Local>, depth: usize) {
