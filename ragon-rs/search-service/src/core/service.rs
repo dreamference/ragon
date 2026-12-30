@@ -153,10 +153,25 @@ impl Service {
                 (enabled(slot, &cfg) && selected && date_filter).then_some(id)
             })
             .collect();
+        if self.slots.is_empty() {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "No search engines installed",
+            );
+        }
         if q.time_range.is_some() && engines.is_empty() {
             return error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "No selected search engine can apply the requested time range",
+            );
+        }
+        if requested.is_empty() && !q.categories.is_empty() && engines.is_empty() {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &format!(
+                    "No enabled search engines for categories {}",
+                    json!(q.categories)
+                ),
             );
         }
         let key = CacheKey {
@@ -174,12 +189,6 @@ impl Service {
             .map(|(_, v)| v.clone());
         if let Some(body) = cached {
             return response(&body, format);
-        }
-        if self.slots.is_empty() {
-            return error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "No search engines installed",
-            );
         }
         let Ok(_permit) = self.capacity.try_acquire() else {
             return error(StatusCode::TOO_MANY_REQUESTS, "Search busy");
@@ -633,7 +642,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #5985: categories without an enabled engine return an empty success"]
     async fn a_recognized_category_without_an_enabled_engine_is_unavailable() {
         let (general, calls) = fake("general");
         let (base, client) = serve(vec![general]).await;
