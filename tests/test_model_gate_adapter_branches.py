@@ -72,7 +72,7 @@ def test_adapters_are_not_listed_when_the_engine_does_not_list_their_base():
 # -- sync ----------------------------------------------------------------------------------------------
 
 
-def test_an_engine_that_does_not_answer_leaves_the_adapters_unsynced(adapters, monkeypatch):
+def test_an_engine_that_does_not_answer_leaves_the_adapters_as_they_were(adapters, monkeypatch):
     calls = []
 
     async def engine_call(method, path, payload):
@@ -81,11 +81,23 @@ def test_an_engine_that_does_not_answer_leaves_the_adapters_unsynced(adapters, m
 
     monkeypatch.setattr(adapters, "engine_call", engine_call)
 
-    asyncio.run(adapters.sync(LISTING))
+    adapters.loaded["fix"] = True
+
+    assert asyncio.run(adapters.sync(LISTING)) is False
 
     assert calls == [("GET", "/v1/models")]
-    assert adapters.synced is False
-    assert adapters.loaded == {}
+    assert list(adapters.loaded) == ["fix"]
+
+
+def test_an_adapter_is_not_sent_to_an_engine_that_does_not_say_what_it_holds(adapters):
+    """An engine that started again without it may answer its name with the base."""
+    adapters.loaded["fix"] = True
+    body = json.dumps({"model": "org/base+fix"}).encode()
+
+    refusal, _, _ = asyncio.run(adapters.rewrite(body, LISTING))
+
+    assert refusal is not None and refusal[0] == 503
+    assert refusal[1]["error"]["code"] == "adapter_unavailable"
 
 
 # -- the engine's answer -------------------------------------------------------------------------------
@@ -107,8 +119,11 @@ RAGON = {**LISTING, "engine": "ragon"}
 
 
 def test_a_ragon_serve_request_keeps_its_id_and_swaps_nothing_back(adapters):
-    adapters.loaded["fix"] = True
-    adapters.synced = True
+    async def engine_call(method, path, payload):
+        assert (method, path) == ("GET", "/v1/models")
+        return 200, json.dumps({"data": [{"id": "org/base"}, {"id": "org/base+fix"}]}).encode()
+
+    adapters.engine_call = engine_call
     body = json.dumps({"model": "org/base+fix", "messages": []}).encode()
 
     refusal, sent, swap = asyncio.run(adapters.rewrite(body, RAGON))
@@ -142,7 +157,6 @@ def test_a_load_the_engine_answers_with_success_false_is_a_refusal_not_the_base(
         return 200, b'{"success": false, "message": "rank too large"}'
 
     adapters.engine_call = engine_call
-    adapters.synced = True
     listing = {**RAGON, "adapters": {"fix": {"path": "/x", "files": {}}}}
     body = json.dumps({"model": "org/base+fix"}).encode()
 

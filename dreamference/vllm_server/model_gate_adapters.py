@@ -64,9 +64,9 @@ class ModelGateAdapters:
         """
         self.state_dir = state_dir
         self.upstream = upstream
+        # What the engine held when it was last asked, least recently used first: the order alone is
+        # the gate's own. The engine can restart without the gate, so no request relies on this.
         self.loaded: OrderedDict[str, bool] = OrderedDict()
-        self.synced = False
-        self.locks: dict[str, asyncio.Lock] = {}
         # One load at a time: a load makes room against the count of what is loaded, and two
         # concurrent loads would each count without the other and leave the engine over its limit.
         self.load_lock = asyncio.Lock()
@@ -165,6 +165,8 @@ class ModelGateAdapters:
     async def ensure_loaded(self, name: str, listing: dict[str, object]) -> str | None:
         """Loads an adapter into the engine if it is not loaded, once under concurrent requests.
 
+        The engine is asked every time: one that restarted holds only what it was started with.
+
         Args:
             name: An adapter of the list.
             listing: `listing()`'s answer.
@@ -172,38 +174,39 @@ class ModelGateAdapters:
         Returns:
             str | None: None when it is loaded; otherwise why it could not be.
         """
-        lock = self.locks.setdefault(name, asyncio.Lock())
-        async with lock:
-            # A loaded adapter does not wait behind another adapter's load.
-            if self.synced and name in self.loaded:
+        # A loaded adapter does not wait behind another adapter's load. `loaded` is read after the
+        # answer: a load that made room meanwhile took the name out, and the answer is then old.
+        if name in self.loaded:
+            held = await self.held(listing)
+            if held is not None and name in held and name in self.loaded:
                 self.loaded.move_to_end(name)
                 return None
-            async with self.load_lock:
-                if not self.synced:
-                    await self.sync(listing)
-                if name in self.loaded:
-                    self.loaded.move_to_end(name)
-                    return None
-                adapters = listing["adapters"]
-                entry = adapters[name] if isinstance(adapters, dict) else {}
-                problem = await asyncio.to_thread(self.files_problem, entry)
-                if problem:
-                    return problem
-                await self.make_room(int(str(listing.get("max_loaded") or 8)))
-                # ragon-serve takes the adapter's name in its library; SGLang the path.
-                status, body = await self.engine_call(
-                    "POST",
-                    "/load_lora_adapter",
-                    {
-                        "lora_name": name,
-                        "lora_path": entry.get(LIBRARY_NAME_FIELD) or entry["path"],
-                    },
-                )
-                if status != HTTP_OK or not self.load_succeeded(body):
-                    shown = body[:300].decode("utf-8", "replace") or "no answer"
-                    return f"the engine did not load {name}: {shown}"
-                self.loaded[name] = True
+        async with self.load_lock:
+            if not await self.sync(listing):
+                return "the engine does not say which adapters it holds"
+            if name in self.loaded:
+                self.loaded.move_to_end(name)
                 return None
+            adapters = listing["adapters"]
+            entry = adapters[name] if isinstance(adapters, dict) else {}
+            problem = await asyncio.to_thread(self.files_problem, entry)
+            if problem:
+                return problem
+            await self.make_room(int(str(listing.get("max_loaded") or 8)))
+            # ragon-serve takes the adapter's name in its library; SGLang the path.
+            status, body = await self.engine_call(
+                "POST",
+                "/load_lora_adapter",
+                {
+                    "lora_name": name,
+                    "lora_path": entry.get(LIBRARY_NAME_FIELD) or entry["path"],
+                },
+            )
+            if status != HTTP_OK or not self.load_succeeded(body):
+                shown = body[:300].decode("utf-8", "replace") or "no answer"
+                return f"the engine did not load {name}: {shown}"
+            self.loaded[name] = True
+            return None
 
     @classmethod
     def load_succeeded(cls, body: bytes) -> bool:
@@ -233,22 +236,38 @@ class ModelGateAdapters:
         """
         return ADAPTER_SEPARATOR if listing.get(ENGINE_FIELD) == ENGINE_RAGON else ENGINE_SEPARATOR
 
-    async def sync(self, listing: dict[str, object]) -> None:
-        """Learns which adapters the engine holds (those given at its start), and unloads removed ones.
+    async def held(self, listing: dict[str, object]) -> list[str] | None:
+        """Asks the engine which adapters it holds.
 
         Args:
             listing: `listing()`'s answer.
+
+        Returns:
+            list[str] | None: Their names, or None when the engine did not answer.
         """
         status, body = await self.engine_call("GET", MODELS_PATH, None)
-        if status != HTTP_OK:
-            return
+        return self.engine_adapters(body, self.separator(listing)) if status == HTTP_OK else None
+
+    async def sync(self, listing: dict[str, object]) -> bool:
+        """Makes `loaded` what the engine holds, in the order of use, and unloads removed adapters.
+
+        Args:
+            listing: `listing()`'s answer.
+
+        Returns:
+            bool: False when the engine did not answer; `loaded` is then as it was.
+        """
+        held = await self.held(listing)
+        if held is None:
+            return False
         adapters = listing.get("adapters")
-        for name in self.engine_adapters(body, self.separator(listing)):
-            if isinstance(adapters, dict) and name in adapters:
-                self.loaded[name] = True
-            else:
+        listed = [name for name in held if isinstance(adapters, dict) and name in adapters]
+        used = [name for name in self.loaded if name in listed]
+        self.loaded = OrderedDict.fromkeys([*used, *listed], True)
+        for name in held:
+            if name not in listed:
                 await self.engine_call("POST", "/unload_lora_adapter", {"lora_name": name})
-        self.synced = True
+        return True
 
     async def make_room(self, limit: int) -> None:
         """Unloads the least recently used adapters until one more fits.
@@ -258,12 +277,8 @@ class ModelGateAdapters:
         """
         while len(self.loaded) >= max(1, limit):
             oldest, _ = self.loaded.popitem(last=False)
-            status, _ = await self.engine_call(
-                "POST", "/unload_lora_adapter", {"lora_name": oldest}
-            )
-            if status != HTTP_OK:
-                # The engine may still hold it: the next request asks the engine what it holds.
-                self.synced = False
+            # An engine that refuses may still hold it: the next load asks what it holds.
+            await self.engine_call("POST", "/unload_lora_adapter", {"lora_name": oldest})
 
     @classmethod
     def files_problem(cls, entry: object) -> str | None:

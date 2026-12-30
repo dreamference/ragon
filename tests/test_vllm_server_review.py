@@ -1,6 +1,7 @@
 """Behaviour found wrong in the earlier review of `dreamference/vllm_server/`."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -297,7 +298,6 @@ def test_the_diffusion_sidecar_answers_a_body_that_is_not_an_object_with_400():
 
 def test_the_canary_reads_utf8_events_whatever_charset_the_stream_names():
     import io
-    import json
 
     import requests
     from test_tool_call_canary import call_item, check, message_item, stream
@@ -341,7 +341,8 @@ def _fake_engine(adapters, unload_status=200):
     async def engine_call(method, path, payload):
         await asyncio.sleep(0)
         if path == "/v1/models":
-            return 200, b'{"data": []}'
+            data = [{"id": name, "parent": "base"} for name in sorted(held)]
+            return 200, json.dumps({"data": data}).encode()
         if path == "/load_lora_adapter":
             # A load takes a while; the other request's checks finish meanwhile.
             await asyncio.sleep(0.05)
@@ -386,4 +387,6 @@ def test_an_unload_the_engine_refuses_makes_the_gate_ask_again(tmp_path):
     asyncio.run(adapters.ensure_loaded("a", listing))
     asyncio.run(adapters.ensure_loaded("b", listing))
     # The gate forgot "a" while the engine still holds it; only a fresh look at the engine knows.
-    assert adapters.synced is False
+    assert list(adapters.loaded) == ["b"]
+    assert asyncio.run(adapters.ensure_loaded("a", listing)) is None
+    assert sorted(adapters.loaded) == ["a", "b"]

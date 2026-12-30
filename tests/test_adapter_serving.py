@@ -740,9 +740,13 @@ def test_after_an_unload_the_engine_refused_the_gate_asks_the_engine_again(gate)
     # Two held: ts makes room by unloading rust, which the engine refuses and still holds.
     call(gate["port"], "/v1/responses", {"model": f"{BASE}+ts"})
     assert sorted(Engine.loaded) == ["cpp", "rust", "ts"]
+    Engine.unload_status = 200
+    Engine.seen = []
     call(gate["port"], "/v1/responses", {"model": f"{BASE}+cpp"})
-    lists = [entry for entry in Engine.seen if entry[:2] == ("GET", "/v1/models")]
-    assert len(lists) == 2
+    assert [entry[:2] for entry in Engine.seen] == [
+        ("GET", "/v1/models"),
+        ("POST", "/v1/responses"),
+    ]
 
 
 @pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/completions", "/v1/responses"])
@@ -834,7 +838,6 @@ def test_concurrent_first_requests_for_an_adapter_wait_on_one_load(gate):
     assert len([entry for entry in Engine.seen if entry[1] == "/load_lora_adapter"]) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6033: stale adapter cache after restart")
 def test_engine_restart_reloads_on_demand_adapter(gate):
     port = gate["port"]
     expected = f'data: {{"model":"{BASE}+rust"}}\n\n'.encode()
@@ -1291,3 +1294,42 @@ def test_prepare_for_ragon_serve_refuses_corrupt_link_record(verified, capsys, t
     assert shortcut.readlink() == pathlib.Path("lora.backup")
     assert record_path.read_text(encoding="utf-8") == '{"unfinished":'
     assert not (state / LIST_FILE).exists()
+
+
+def test_after_an_engine_restart_room_is_made_from_what_the_new_engine_holds(gate):
+    for name in ("rust", "cpp"):
+        call(gate["port"], "/v1/responses", {"model": f"{BASE}+{name}"})
+    # The new process was started with another pair; the engine holds two at most.
+    Engine.loaded = ["cpp", "ts"]
+    Engine.seen = []
+    call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
+    assert [entry[1] for entry in Engine.seen if entry[0] == "POST"] == [
+        "/unload_lora_adapter",
+        "/load_lora_adapter",
+        "/v1/responses",
+    ]
+    assert len(Engine.loaded) == 2 and "rust" in Engine.loaded
+
+
+def test_an_adapter_the_restarted_engine_was_given_is_not_loaded_again(gate):
+    call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
+    Engine.loaded = ["cpp"]
+    Engine.seen = []
+    call(gate["port"], "/v1/responses", {"model": f"{BASE}+cpp"})
+    assert [entry[1] for entry in Engine.seen if entry[0] == "POST"] == ["/v1/responses"]
+
+
+def test_a_loaded_adapter_does_not_wait_behind_another_adapters_load(gate):
+    call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
+    Engine.load_seconds = 3.0
+    Engine.seen = []
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        loading = workers.submit(call, gate["port"], "/v1/responses", {"model": f"{BASE}+cpp"})
+        deadline = time.monotonic() + 10
+        while not any(entry[1] == "/load_lora_adapter" for entry in list(Engine.seen)):
+            assert time.monotonic() < deadline, "the load never began"
+            time.sleep(0.01)
+        call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
+        assert "cpp" not in Engine.loaded, "the loaded adapter waited for the other's load"
+        loading.result(timeout=20)
+    assert Engine.loaded == ["rust", "cpp"]
