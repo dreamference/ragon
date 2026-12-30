@@ -603,6 +603,77 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #4856"]
+    fn filtered_keyword_hit_below_cutoff() -> Result<()> {
+        use crate::chunk::Chunk;
+
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("manuals.db");
+        let mut conn = store::open_rw(&db)?;
+        // This scratch database needs no durable writes while seeding the fixture.
+        conn.pragma_update(None, "synchronous", "OFF")?;
+        let wanted = "wanted/notes.txt";
+        for id in 1..=1001i64 {
+            let eligible = id == 1001;
+            let path = if eligible {
+                wanted.to_string()
+            } else {
+                format!("other/quartz-{id}.txt")
+            };
+            let (title, text) = if eligible {
+                ("Notes", "Background observations. ".repeat(20) + "quartz")
+            } else {
+                ("Quartz", "quartz quartz quartz quartz".to_string())
+            };
+            conn.execute(
+                "INSERT INTO documents(id, path, kind, size, mtime_ns, status, title)
+                 VALUES (?1, ?2, 'text', 100, 1, 'ok', ?3)",
+                rusqlite::params![id, path, title],
+            )?;
+            store::replace_chunks(
+                &mut conn,
+                id,
+                title,
+                &[Chunk {
+                    loc: "lines 1-1".into(),
+                    page_first: None,
+                    page_last: None,
+                    line_first: Some(1),
+                    line_last: Some(1),
+                    heading: String::new(),
+                    text,
+                }],
+            )?;
+        }
+        let mut searcher = Searcher {
+            opened: vec![Opened {
+                collection: Collection::new("manuals", dir.path().into()),
+                conn: store::open_ro(&db)?.expect("indexed collection"),
+                vectors: None,
+                stamp: stamp(&db),
+            }],
+            ..Searcher::default()
+        };
+        let filtered = searcher.search(
+            "quartz",
+            5,
+            &Filters {
+                path_glob: Some("wanted/**".into()),
+                ..Filters::default()
+            },
+            None,
+            1.0,
+        )?;
+        let paths: Vec<_> = filtered.hits.iter().map(|hit| hit.rel.as_str()).collect();
+        assert_eq!(
+            paths,
+            [wanted],
+            "keyword search omitted its only eligible hit"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn pinned_model_ranks_the_relevant_page_first() -> Result<()> {
         use crate::embed::{ModelTokenizer, OnnxEmbedder};
         use crate::extract::{Event, Extracted, Unit};
