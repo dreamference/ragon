@@ -717,6 +717,100 @@ These areas have no `ragon-admin` command today. Each row of §15 that builds an
 
 A fleet export with accounts includes every account password hash. The `when` rule for `accounts: true` raises the resolved risk to `danger`, so the primary requires step-up on LAN and overlay. With `accounts: false`, the resolved risk is `risky` and step-up is required over the overlay. An admin API key cannot run `fleet.export` because its input rule can raise it to `danger`.
 
+### 7.18 Native Mac and Windows node backups (#6051)
+
+**Today.** Native remote targets are rejected by the platform check
+(`dreamference/admin/backups.py:697`). Schedule installation depends on
+`systemctl --user` (`dreamference/admin/backups.py:1112–1135`). The existing
+backup writer checks the destination again before writing and reports the last
+result (`dreamference/admin/backups.py:1800–1839`). Restore checks the archive
+before it writes (`dreamference/admin/backups.py:1965–1993`).
+
+**Admin and CLI.** Admin → Backups on a native node lists verified archives at
+the chosen destination, shows the last result and next run, and offers Back up
+now, change or disable schedule, and restore. Use the same backup operations
+and result meanings in Admin and in `ragon-admin backup list|run|schedule|restore`.
+Use the action permissions from §7.17, including step-up for restore and
+destination changes. CLI changes require the equivalent local administrator
+authority, with confirmation before restore. Read the passphrase from a
+protected prompt or protected input. Keep it out of arguments and logs.
+
+**Contents and destination.** Use the node backup format and encryption from
+§7.17. The archive covers the node's account and group store, persistent node
+and application settings, node-stored thread contents and metadata, and the
+Ragon-managed keys needed to restore that data and recover the node identity
+where allowed. Models, binaries, caches, system credentials and external
+stores are outside this archive. Respect any separately documented backup
+for those stores. Start with no destination and the schedule off. Choose an
+approved folder from the existing destination picker, including an attached
+backup volume that the service account can use. Show its configured location.
+Keep the saved backup key readable only by the responsible service identity
+and administrators through the platform's permissions. Do not copy the
+backup unlock key into the archive. Enforce the existing archive and section
+limits and require room for staging before writing. Retain the previous
+verified archive on any failure.
+
+**Scheduled and manual runs.** Use launchd on Mac and Task Scheduler on
+Windows with the installed node's service identity. Use the existing daily
+or weekly UTC schedule, with one job per node and a shared lock with manual
+runs and restores. If a scheduled time is missed while the node is down,
+coalesce missed runs into one on return. A schedule change is active only
+when the platform accepts it. Otherwise report the error and keep the last
+working schedule. Re-check the saved destination on each run. Stage, close
+and read back the encrypted archive, then authenticate it and check the
+contents before making it visible as a completed backup. Show the archive
+name, time and result. On a missing destination, failed write or failed
+read-back, show a failed result in Admin, return nonzero in the CLI and
+leave no partial entry in the backup list.
+
+**Restore.** Show the archive time, source node, selected sections, and
+what will be replaced. Restore replaces the backed-up stores at the target,
+including threads and settings, so changes made after the backup disappear
+from those stores. Use the existing identity checks: a fresh, unpaired
+target may recover the backed-up identity only when the old node is out of
+service. A node already in a fleet keeps its identity and authority and
+reports the omitted identity material. Validate the passphrase, archive,
+layout and target before touching live data. Stage the restored stores and
+pause writers before replacement. If apply or restart fails, restore the
+prior stores and report failure. If recovery is interrupted, keep the
+recovery record and block writes until recovery finishes. Report success
+only after the restored stores can be read by the node.
+
+#### Tests to write first
+
+1. On Mac and Windows, drive the real backup operations through Admin and
+   the CLI. Configure an approved destination, back up a fixture account,
+   settings, one thread and node keys, and verify that both lists show the
+   same readable archive and status. Check that the archive excludes
+   models, unrelated files and plaintext secret material.
+2. Run the native scheduler fixture for daily and weekly UTC times, a
+   missed run, and disable. Check the service identity and assert that
+   concurrent manual and scheduled starts cannot publish competing backups.
+   Refuse schedule changes that the platform fails to register.
+3. Inject a missing or swapped destination, full volume, partial write and
+   failed read-back. Assert a failed result, no completed entry and a
+   readable earlier backup. Test invalid passphrase, malformed or oversized
+   input, and failed apply or restart. Assert that the live stores remain
+   recoverable and no success is reported.
+4. On a real Mac and a real Windows node, create a backup, change a setting
+   and a thread, then retire the source and restore into a fresh node.
+   Read the original setting and thread and check the restored account
+   and identity. Verify that a target already in a fleet preserves its own
+   identity and authority.
+
+#### Draft Backups page text
+
+> In Admin, open Backups and choose a destination. Select Back up now or set
+> a daily or weekly schedule. Ragon encrypts accounts, settings, threads
+> stored on the node, and the node keys needed for recovery. Keep the backup
+> passphrase somewhere you can reach if the node is lost.
+>
+> Before restoring, review what will be replaced. Restoring to a fresh node
+> brings back the saved settings and threads. Later changes in those stores
+> are replaced by the saved copies. Check Last result for an error and retry
+> after fixing the reported problem. A backup shows as completed only after
+> Ragon has read it back successfully.
+
 ## 8. Remote use and the phone layout
 
 ### 8.1 Remote
