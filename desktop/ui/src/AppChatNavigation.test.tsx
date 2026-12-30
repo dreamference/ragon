@@ -435,7 +435,7 @@ describe("copy (#3622)", () => {
     await vi.waitFor(() => expect(copied).toEqual([PATH]));
   }, 20_000);
 
-  it.fails("#6453 explains why an Ask answer cannot open a file outside the question folder", async () => {
+  it("#6453 explains why an Ask answer cannot open a file outside the question folder", async () => {
     const server = await start();
     const text = "See `/outside/report.pdf`.";
     server.threads.t1 = question(1, { turns: [{

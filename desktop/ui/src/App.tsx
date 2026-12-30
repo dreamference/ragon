@@ -13,7 +13,7 @@ import { isImeKey } from "./ime";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 
 import { checkAttachmentSize } from "../../shared/attachment-limits";
-import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, isAskThread, turnInput, viewTabs, within, type Attached } from "./ask";
+import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskThread, turnInput, viewTabs, within, type Attached } from "./ask";
 import * as bridge from "./bridge";
 import { chipSummary } from "./ideContext";
 import { mayLackLocalNetwork, modelWait, needsNodeChoice, pickable, primaryWait } from "./nodechoice";
@@ -5354,7 +5354,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               return answer.dataBase64;
             },
           } : {}),
-        } : askFolder ? { open: openFile, cwd: askFolder, ask: true } : null}>
+        } : askFolder ? {
+          open: (path, line) => {
+            if (insideFolder(path, askFolder)) openFile(path, line);
+            else notice("Ask can only open files in this question’s folder.");
+          },
+          cwd: askFolder,
+          ask: true,
+        } : null}>
         <div className="turns" ref={turnsRef} onScroll={onTurnsScroll}>
           {incognitoShown || (view === "ask" && !selected && incognitoOn) ? (
             <div className="incognito-banner" role="note">
