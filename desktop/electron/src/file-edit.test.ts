@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -125,6 +126,27 @@ it("failed_save_preserves_original_bytes (bug #5606)", async () => {
     await expect(edits.save(file, [folder], original.toString("base64"), "new text"))
       .resolves.toEqual({ saved: true });
     expect(await fs.readFile(file, "utf8")).toBe("new text");
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform !== "darwin").fails("mac_save_preserves_extended_attributes (#6438)", async () => {
+  const folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "file-save-")));
+  const file = path.join(folder, "note.txt");
+  const original = Buffer.from("original bytes");
+  const attribute = "org.example.saved-marker";
+  const value = "0001FF";
+  const readAttribute = () => execFileSync("/usr/bin/xattr", ["-x", "-p", attribute, file], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).replace(/\s/g, "");
+  try {
+    await fs.writeFile(file, original, { mode: 0o640 });
+    execFileSync("/usr/bin/xattr", ["-x", "-w", attribute, value, file]);
+    expect(readAttribute()).toBe(value);
+    await expect(new FileEdits().save(file, [folder], original.toString("base64"), "new text"))
+      .resolves.toEqual({ saved: true });
+    expect(await fs.readFile(file, "utf8")).toBe("new text");
+    expect((await fs.stat(file)).mode & 0o777).toBe(0o640);
+    expect(readAttribute()).toBe(value);
   } finally {
     await fs.rm(folder, { recursive: true, force: true });
   }
