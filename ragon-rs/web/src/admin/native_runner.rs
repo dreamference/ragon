@@ -2416,7 +2416,7 @@ fn job_unknown_op(home: &Path, request: &Value) -> Value {
     if save_index(home, &entries).is_err() {
         return refused(BUSY_UNREADABLE_MSG, "ownership");
     }
-    json!({ "ok": true, "entry": updated })
+    json!({ "ok": true, "node": node, "job": id, "entry": updated })
 }
 
 /// The answer to a start whose request ID is already bound: to its job, or to something else.

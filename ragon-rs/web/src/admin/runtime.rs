@@ -1339,6 +1339,14 @@ impl LocalRuntime {
                 if !matches!(state, "queued" | "running" | "unknown") {
                     continue;
                 }
+                // A node that is no longer paired can only be unknown: nobody can ask it.
+                if self.member(&entry_node).is_none() {
+                    *entry = self
+                        .mark_member_unknown(&entry_node, &entry_id)
+                        .await
+                        .map_err(|error| if error == JobError::Missing { JobError::Unreadable } else { error })?;
+                    continue;
+                }
                 match self
                     .member_job_call(
                         &entry_node,
@@ -1352,6 +1360,15 @@ impl LocalRuntime {
                 {
                     Ok(reply) if valid_job_record(&reply["record"], &entry_node, &entry_id) => {
                         let clean = self.refresh_member(&reply["record"]).await?;
+                        *entry = index_projection(&clean);
+                    }
+                    // The member has no such job any more (pruned, or its folder is gone), so its end
+                    // is never told: this row alone is settled.
+                    Err(MemberFailure::Reply(JobError::Missing)) => {
+                        let mut lost = index_projection(entry);
+                        lost["state"] = json!("interrupted");
+                        lost["ended"] = json!(super::audit::stamp(hop::Clock::now(self)));
+                        let clean = self.refresh_member(&lost).await?;
                         *entry = index_projection(&clean);
                     }
                     // A reply the member did send, naming another job or node, refusing, or
@@ -2099,7 +2116,6 @@ esac
     /// Tracker #6253: a member that lost a job (pruned, its folder wiped) or is no longer paired takes
     /// one row with it, never the list.
     #[tokio::test]
-    #[ignore = "bug #6253"]
     async fn board_6253_one_lost_or_unpaired_member_job_does_not_fail_the_list() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
