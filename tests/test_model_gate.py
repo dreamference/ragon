@@ -746,7 +746,6 @@ def test_the_gate_container_serves_the_public_port_in_front_of_loopback():
     assert ModelGate.engine_port(60000) == 50000
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6452")
 def test_rewriting_gate_identity_reports_the_repair(monkeypatch, tmp_path, capsys):
     from dreamference.node.node_identity import NodeIdentity
 

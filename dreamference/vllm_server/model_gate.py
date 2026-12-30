@@ -1079,8 +1079,14 @@ class ModelGate:
         """Writes `node_info()` beside the gate's state, where the gate reads it per request."""
         target = GATE_DIR / NODE_FILE
         staging = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-        staging.write_text(json.dumps(cls.node_info()) + "\n")
+        info = cls.node_info()
+        old_id = (ModelGateService.read_json(target) or {}).get("node_id")
+        staging.write_text(json.dumps(info) + "\n")
         staging.replace(target)
+        if isinstance(old_id, str) and info["node_id"] and old_id != info["node_id"]:
+            sys.stderr.write(
+                "Repaired the model gate's node identity from this machine's node-id.\n"
+            )
 
     @classmethod
     def write_served(cls, model: str, revision: str | None) -> None:

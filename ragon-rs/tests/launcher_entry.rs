@@ -216,7 +216,6 @@ fn doctor_preamble_stays_off_with_flags_before_or_after_doctor() {
 }
 
 #[test]
-#[ignore = "bug #6452"]
 fn doctor_reports_a_stale_model_gate_identity() {
     let own = "11111111-1111-4111-8111-111111111111";
     write(&home().join(".config/dreamference/node-id"), &format!("{own}\n"));

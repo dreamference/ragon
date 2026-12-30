@@ -676,6 +676,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         println!("Account: {}", auth::commands::doctor_line(home.as_path(), None));
     }
     if doctor_text
+        && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
+        && let Some(line) = node::gate_identity_notice()
+    {
+        println!("{line}");
+    }
+    if doctor_text
         && compat::resolve().is_ok_and(|mode| compat::takeover_enabled(&mode))
         && let (Ok(dir), Ok(home)) = (std::env::current_dir(), codex_utils_home_dir::find_codex_home())
     {

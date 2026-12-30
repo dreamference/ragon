@@ -2121,6 +2121,18 @@ fn write_node_record(path: &Path, node: &Node, address_only: bool) -> std::io::R
     })
 }
 
+/// The local gate's cached identity is regenerated when the model service restarts.
+pub(crate) fn gate_identity_notice() -> Option<&'static str> {
+    let own = std::fs::read_to_string(locator::node_id_file()?).ok()?;
+    let own = own.trim();
+    let path = locator::home_dir()?.join(".local/state/dreamference/model-gate/node.json");
+    let gate: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let recorded = gate["node_id"].as_str()?;
+    (!own.is_empty() && !recorded.eq_ignore_ascii_case(own)).then_some(
+        "The model gate's node identity differs from this machine's node-id. Restart this node's model service to regenerate the gate's node.json.",
+    )
+}
+
 /// One line, at most once a day, when the node runs another Ragon version. Nothing is blocked:
 /// the model API is the contract, and it does not move with Ragon's version.
 fn version_notice(node: &Node) {
