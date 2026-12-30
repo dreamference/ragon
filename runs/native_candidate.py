@@ -63,5 +63,6 @@ def run(issue, needs, action):
     finally:
         for event, previous in handlers.items():
             signal.signal(event, previous)
-    print(f"RUN-RESULT issue={issue} result={result} platform={platform} head={head} needs={needs}")
+    if os.environ.get("RUN_WRAPPER_RECEIPT") != "1":
+        print(f"RUN-RESULT issue={issue} result={result} platform={platform} head={head} needs={needs}")
     return int(result != "PASS")

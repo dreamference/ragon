@@ -89,7 +89,7 @@ def _power(log):
 def _set_power(settings):
     words = [word for key, value in settings.items() for word in (key, value)]
     if words:
-        subprocess._run(["/usr/bin/pmset", "-c", *words], check=True, timeout=30)
+        subprocess.run(["/usr/bin/pmset", "-c", *words], check=True, timeout=30)
 
 
 def _run(ragon, evidence, node_root):
@@ -116,7 +116,7 @@ def _run(ragon, evidence, node_root):
         if status != 0 or after != before | {key: WANTED[key] for key in expected}:
             raise ValueError("Accepted setup did not apply exactly the reported AC changes")
         with (evidence / "uninstall.log").open("wb") as stream:
-            subprocess._run(
+            subprocess.run(
                 [ragon, "server", "uninstall"],
                 stdin=subprocess.DEVNULL,
                 stdout=stream,

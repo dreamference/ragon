@@ -1,6 +1,7 @@
 """Check the real Mac setup output gate with good and repeated consent."""
 
 import runpy
+import subprocess
 import sys
 from pathlib import Path
 
@@ -27,4 +28,8 @@ report = (
 if sys.argv[1:] == ["red"]:
     report += proof["PROMPT"]
 proof["_proof_report"](report, proof["WANTED"])
+calls = []
+subprocess.run = lambda args, **_options: calls.append(args)
+proof["_set_power"]({"sleep": "15"})
+assert calls == [["/usr/bin/pmset", "-c", "sleep", "15"]]
 sys.stdout.write("PASS: parsed AC settings and required one report and one consent prompt\n")

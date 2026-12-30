@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# needs=two-nodes platform=linux est_minutes=50 kit=none tools=python3.11,git,ss,dig,systemd-detect-virt
+# needs=two-nodes platform=linux est_minutes=50 tools=python3.11,git,ss,dig,systemd-detect-virt
 # The planner fixture driver implements prepare, remove-fixture-dns and restore.
 # Prepare arms snapshot rollback for this node, its own relay and dedicated DNS.
 # Inputs include authoritative DNS and TCP probe targets for each forward and an unrelated route.

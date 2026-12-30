@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# needs=two-nodes,model platform=spark est_minutes=60 kit=none tools=python3.11,git,curl,jq,systemd-detect-virt
+# needs=two-nodes,model platform=spark est_minutes=60 tools=python3.11,git,curl,jq,systemd-detect-virt
 # A placement supplies a disposable CA8 pair and a control executable. That
 # executable changes only the fixture's policy, using off/on/restore; the
 # credentials, origins and engine metric forwards are inputs to this run.
@@ -163,12 +163,12 @@ phase_probes restored
 
 # Traffic is sent here; the fixture control only reads counters and routes,
 # applies fixture policy, restarts the fixture gate and revokes its temporary key.
-timeout 2400 "${RUN_PYTHON:-python3}" "$(dirname "${BASH_SOURCE[0]}")/ca8_usage.py" \
+timeout 2400 "${RUN_PYTHON:-python3}" "$RUN_REPO/runs/ca8_usage.py" \
     "$head" "$pin" > "$scratch/usage.json" 2>/dev/null || {
     echo 'FAIL CA8 native traffic or fixture observation'
     exit 1
 }
-jq -e --arg head "$head" --arg pin "$pin" -f "$(dirname "${BASH_SOURCE[0]}")/4900.jq" "$scratch/usage.json" >/dev/null
+jq -e --arg head "$head" --arg pin "$pin" -f "$RUN_REPO/runs/4900.jq" "$scratch/usage.json" >/dev/null
 jq -c '{engine,keys,engines,disconnect:.disconnect.counts,revocation:.revocation.after}' "$scratch/usage.json"
 printf '%s\n' 'PASS route refusal, restored overlay, placement, usage, disconnect, revocation and restart'
 result=PASS
