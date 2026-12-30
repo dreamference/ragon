@@ -318,8 +318,7 @@ $NodeInstallStepTexts = @(
 # and `ragon node authorize`, after which the key's own command= forces serve-job. It goes above
 # the first existing Match block (Match blocks apply in order), or at the end when there is none.
 # Idempotent; replaced between its markers, nothing else in the file is touched.
-# The edited file is checked with `sshd -t -f` ($Sshd, the daemon's executable) and the original
-# bytes are put back when the check fails or sshd cannot be found, so a bad edit never reaches a
+# Check the edited file beside the live one before publishing it, so a rejected edit never reaches a
 # restart.
 function Get-NodeSshdBlockText([string]$User, [bool]$Disable) {
     $Lines = @($NodeSshdBegin, "Match User $User", "    AuthorizedKeysFile .ssh/authorized_keys")
@@ -329,9 +328,41 @@ function Get-NodeSshdBlockText([string]$User, [bool]$Disable) {
     return ($Lines -join "`r`n") + "`r`n"
 }
 
+# A rollback publishes the prior bytes, even if the daemon could not reload the edit.
+function Set-NodeSshdConfig([string]$Config, [byte[]]$Bytes, [string]$Sshd, [switch]$Restore) {
+    if (-not $Restore -and (-not $Sshd -or -not (Test-Path -LiteralPath $Sshd -PathType Leaf))) {
+        return "sshd.exe was not found to check it"
+    }
+    $Candidate = "$Config.$([Guid]::NewGuid().ToString('N')).tmp"
+    $File = if ($env:OS -eq "Windows_NT") {
+        # Create with the live file's DACL from the first open.
+        $LiveAcl = Get-Acl -LiteralPath $Config
+        $CandidateAcl = [Security.AccessControl.FileSecurity]::new()
+        $CandidateAcl.SetSecurityDescriptorBinaryForm($LiveAcl.GetSecurityDescriptorBinaryForm(), [Security.AccessControl.AccessControlSections]::Access)
+        $Rights = [Security.AccessControl.FileSystemRights]::Write
+        if ($PSVersionTable.PSEdition -eq "Desktop") {
+            [IO.FileStream]::new($Candidate, [IO.FileMode]::CreateNew, $Rights, [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $CandidateAcl)
+        } else {
+            [IO.FileSystemAclExtensions]::Create([IO.FileInfo]::new($Candidate), [IO.FileMode]::CreateNew, $Rights, [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $CandidateAcl)
+        }
+    } else {
+        [IO.File]::Open($Candidate, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+    }
+    try {
+        try {
+            $File.Write($Bytes, 0, $Bytes.Length)
+            $File.Flush($true)
+        } finally { $File.Dispose() }
+        if (-not $Restore) {
+            $Code = Invoke-NodeNative $Sshd @("-t", "-f", $Candidate)
+            if ($Code -ne 0) { return "sshd -t rejected it ($Code): $($script:NodeNativeOutput -join ' ')" }
+        }
+        [IO.File]::Replace($Candidate, $Config, [NullString]::Value)
+    } finally { [IO.File]::Delete($Candidate) }
+}
+
 function Set-NodeSshdBlock([string]$Config, [string]$User, [string]$Sshd) {
     if (-not (Test-Path $Config)) { return $false }
-    $Original = [IO.File]::ReadAllBytes($Config)
     $Clean = Remove-NodeSshdText ([IO.File]::ReadAllText($Config))
     foreach ($Disable in @($true, $false)) {
         $Block = Get-NodeSshdBlockText $User $Disable
@@ -345,15 +376,10 @@ function Set-NodeSshdBlock([string]$Config, [string]$User, [string]$Sshd) {
             if (-not $Text.EndsWith("`n")) { $Text += "`r`n" }
             $Text += $Block
         }
-        [IO.File]::WriteAllText($Config, $Text)
-        $Why = if (-not $Sshd -or -not (Test-Path $Sshd)) { "sshd.exe was not found to check it" } else {
-            $Code = Invoke-NodeNative $Sshd @("-t", "-f", $Config)
-            if ($Code -ne 0) { "sshd -t rejected it ($Code): $($script:NodeNativeOutput -join ' ')" } else { "" }
-        }
+        $Why = Set-NodeSshdConfig $Config ([Text.Encoding]::UTF8.GetBytes($Text)) $Sshd
         if (-not ($Why -and $Disable -and $Why -match "(?i)disableforwarding")) { break }
     }
     if ($Why) {
-        [IO.File]::WriteAllBytes($Config, $Original)
         throw "the ssh daemon's configuration $Config was not changed: $Why."
     }
     return $true
@@ -363,10 +389,13 @@ function Remove-NodeSshdText([string]$Text) {
     return [regex]::Replace($Text, "(?s)" + [regex]::Escape($NodeSshdBegin) + ".*?" + [regex]::Escape($NodeSshdEnd) + "\r?\n?", "")
 }
 
-function Remove-NodeSshdBlock([string]$Config) {
+function Remove-NodeSshdBlock([string]$Config, [string]$Sshd) {
     if (-not (Test-Path $Config)) { return }
     $Text = [IO.File]::ReadAllText($Config)
-    if ($Text.Contains($NodeSshdBegin)) { [IO.File]::WriteAllText($Config, (Remove-NodeSshdText $Text)) }
+    if ($Text.Contains($NodeSshdBegin)) {
+        $Why = Set-NodeSshdConfig $Config ([Text.Encoding]::UTF8.GetBytes((Remove-NodeSshdText $Text))) $Sshd
+        if ($Why) { throw "the ssh daemon's configuration $Config was not changed: $Why." }
+    }
 }
 
 # The text without the block $Installed, where it still reads as the installer wrote it (line ends do
@@ -431,7 +460,7 @@ function New-NodeSshConsentRecord([string]$Path, $State, [bool]$Replace = $false
     }
 }
 
-function Remove-NodeSshConsent([string]$Record, $Control) {
+function Remove-NodeSshConsent([string]$Record, $Control, [string]$Sshd) {
     if (-not (Test-Path -LiteralPath $Record)) { return }
     & $Control.RequireConsole
     $Prior = Get-Content -LiteralPath $Record -Raw | ConvertFrom-Json
@@ -452,12 +481,15 @@ function Remove-NodeSshConsent([string]$Record, $Control) {
         if ($Left.Contains($NodeSshdBegin) -or $Left.Contains($NodeSshdEnd)) {
             $Kept = if ($Installed.Count -eq 1) { "was changed after the installer wrote it" } else { "may have been changed: the install was cut short before it was recorded" }
         }
-        if ($Left -cne $Text) { [IO.File]::WriteAllText($Prior.Config, $Left) }
+        if ($Left -cne $Text) {
+            $Why = Set-NodeSshdConfig $Prior.Config ([Text.Encoding]::UTF8.GetBytes($Left)) $Sshd
+            if ($Why) { throw "the ssh daemon's configuration $($Prior.Config) was not changed: $Why." }
+        }
         if ($Left -cne $Text -and $Current -and -not $Prior.Started -and $Current.Status -eq "Running") {
             try { & $Control.Restart }
             catch {
                 # Keep the marked block and receipt so a failed reload can be retried.
-                [IO.File]::WriteAllBytes($Prior.Config, $Before)
+                Set-NodeSshdConfig $Prior.Config $Before -Restore
                 throw
             }
         }
@@ -1647,7 +1679,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         if ($Line) { $Created = $Line.Substring(8) }
     }
     if ($Paths.SshConsent -and (Test-Path -LiteralPath $Paths.SshConsent)) {
-        Remove-NodeSshConsent $Paths.SshConsent $Hooks.SshControl
+        Remove-NodeSshConsent $Paths.SshConsent $Hooks.SshControl $Tools.Sshd
         $UsedConsent = $true
     }
     $Removed = @(if ($NoWatchdog) { "watchdog" })
@@ -1717,7 +1749,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     Save-NodeWayBack $Paths
     Remove-NodeChoice $Choice
     if (-not $UsedConsent -and $SshdConfig -and (Test-Path $SshdConfig) -and ([IO.File]::ReadAllText($SshdConfig).Contains($NodeSshdBegin))) {
-        Remove-NodeSshdBlock $SshdConfig
+        Remove-NodeSshdBlock $SshdConfig $Tools.Sshd
         & $Hooks.RestartSshd
     }
     # With the service gone and no new job login possible, nothing of the job or sandbox accounts
@@ -2368,7 +2400,7 @@ try {
         $Elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
         if (-not $Elevated) { Fail "the node role needs an elevated PowerShell (Run as administrator); over SSH there is no UAC, so start the shell elevated. Nothing was changed." }
         if ($UndoSsh) {
-            Remove-NodeSshConsent $NodePaths.SshConsent $NodeHooks.SshControl
+            Remove-NodeSshConsent $NodePaths.SshConsent $NodeHooks.SshControl $NodeTools.Sshd
             Say "No installer-owned SSH changes remain."
             return
         }

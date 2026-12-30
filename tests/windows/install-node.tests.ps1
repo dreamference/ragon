@@ -7,7 +7,7 @@
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
 param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [switch]$PublicServiceOnly, [int]$Regression,
-      [switch]$FreshSidecarsOnly, [switch]$LateSshOnly, [switch]$RunKnownFailures)
+      [switch]$FreshSidecarsOnly, [switch]$LateSshOnly)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -534,23 +534,17 @@ function Test-SshConsent {
         $CheckedBesideLive = $Validation.Path -cne $Config -and
             (Split-Path -Parent $Validation.Path) -ceq (Split-Path -Parent $Config) -and
             $Validation.Live -ceq $Original
-        if ($RunKnownFailures) {
-            Check "the live configuration stays unchanged during validation" $CheckedBesideLive $true
-        } elseif ($CheckedBesideLive) {
-            Check "XPASS bug #5930: the live configuration stays unchanged during validation" $CheckedBesideLive $false
-        } else {
-            Write-Host "XFAIL bug #5930: the live configuration stays unchanged during validation"
-        }
+        Check "the live configuration stays unchanged during validation" $CheckedBesideLive $true
         $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
         Throws "reapplying consent refuses to overwrite the previous state" { Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false } "already exists|file exists"
         Check "rerun keeps the first rollback record and config" (([IO.File]::ReadAllText($Record) -eq $Journal) -and ([IO.File]::ReadAllText($Config) -eq $Live)) $true
 
         $Events.Clear()
-        Remove-NodeSshConsent $Record $Control
+        Remove-NodeSshConsent $Record $Control $Sshd
         Check "undo disables the new account and restores service state" "$($State.Status) $($State.Startup) $($State.Account)" "Stopped Disabled False"
         Check "undo removes only the owned SSH configuration and receipt" (([IO.File]::ReadAllText($Config) -eq $Original) -and -not (Test-Path $Record)) $true
         $Events.Clear()
-        Remove-NodeSshConsent $Record $Control
+        Remove-NodeSshConsent $Record $Control $Sshd
         Check "repeating undo has no effect" $Events.Count 0
 
         $State.Status = "Running"
@@ -558,8 +552,8 @@ function Test-SshConsent {
         $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
         Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false
         $Events.Clear()
-        Remove-NodeSshConsent $Record $Control
-        Check "undo of an already running SSH service only reloads it" ($Events -join ",") "console,read,restart"
+        Remove-NodeSshConsent $Record $Control $Sshd
+        Check "undo of an already running SSH service only reloads it" ($Events -join ",") "console,read,validate,restart"
         Check "undo preserves preexisting running and automatic SSH" "$($State.Status) $($State.Startup)" "Running Automatic"
 
         $Existing = "$Original$NodeSshdBegin`nMatch User RagonJob`n$NodeSshdEnd`n"
@@ -567,7 +561,7 @@ function Test-SshConsent {
         $Events.Clear()
         $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
         Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false
-        Remove-NodeSshConsent $Record $Control
+        Remove-NodeSshConsent $Record $Control $Sshd
         Check "an existing SSH block is neither rewritten nor removed" ([IO.File]::ReadAllText($Config)) $Existing
         Check "an existing matching configuration does not restart SSH" ($Events -contains "restart") $false
         [IO.File]::WriteAllText($Config, $Original)
@@ -589,7 +583,7 @@ function Test-SshConsent {
             $Edited = [IO.File]::ReadAllText($Config).Replace($Edit.From, $Edit.To)
             [IO.File]::WriteAllText($Config, $Edited)
             $Events.Clear()
-            Remove-NodeSshConsent $Record $Control
+            Remove-NodeSshConsent $Record $Control $Sshd
             Check "undo keeps $($Edit.Name)" ([IO.File]::ReadAllText($Config)) $Edited
             Check "undo reports $($Edit.Name)" (@($Events | Where-Object { $_ -like "tell *$Config*changed after*" }).Count) 1
             Check "undo still restores the service and the account with $($Edit.Name)" "$($State.Status) $($State.Startup) $($State.Account) $(Test-Path $Record)" "Stopped Manual False False"
@@ -605,9 +599,9 @@ function Test-SshConsent {
         $Away = $Control.Clone()
         $Away.RequireConsole = { throw "run it from an elevated local console" }
         $Events.Clear()
-        Throws "undo away from the console is refused" { Remove-NodeSshConsent $Record $Away } "local console"
+        Throws "undo away from the console is refused" { Remove-NodeSshConsent $Record $Away $Sshd } "local console"
         Check "and touches neither service, account, block nor receipt" "$($Events -join ',') $([IO.File]::ReadAllText($Config) -ceq $Live) $(Test-Path $Record)" " True True"
-        Remove-NodeSshConsent $Record $Control
+        Remove-NodeSshConsent $Record $Control $Sshd
 
         # Edits around the block, and an editor's other line ends, do not make the block theirs.
         [IO.File]::WriteAllText($Config, $Original)
@@ -617,9 +611,9 @@ function Test-SshConsent {
         Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false
         [IO.File]::WriteAllText($Config, "# before`n" + [IO.File]::ReadAllText($Config).Replace("`r`n", "`n") + "# after`n")
         $Events.Clear()
-        Remove-NodeSshConsent $Record $Control
+        Remove-NodeSshConsent $Record $Control $Sshd
         Check "undo removes the unchanged block and keeps the edits around it" ([IO.File]::ReadAllText($Config)) "# before`n$Original# after`n"
-        Check "and reports no conflict" ($Events -join ",") "console,read,restart"
+        Check "and reports no conflict" ($Events -join ",") "console,read,validate,restart"
 
         # The receipt names the one block that was installed. Cut short before that, it names both
         # texts, and undo leaves the block rather than guess.
@@ -631,7 +625,7 @@ function Test-SshConsent {
         [IO.File]::WriteAllText($Record, ($Receipt | ConvertTo-Json -Compress))
         $Live = [IO.File]::ReadAllText($Config)
         $Events.Clear()
-        Remove-NodeSshConsent $Record $Control
+        Remove-NodeSshConsent $Record $Control $Sshd
         Check "undo with an unclear receipt keeps the block" ([IO.File]::ReadAllText($Config)) $Live
         Check "and says what to remove" (@($Events | Where-Object { $_ -like "tell *$Config*cut short*$NodeSshdBegin*$NodeSshdEnd*" }).Count) 1
         Check "and restarts nothing" "$($Events -contains 'restart') $(Test-Path $Record)" "False False"
@@ -640,7 +634,7 @@ function Test-SshConsent {
         [IO.File]::WriteAllText($Config, "Port 22")
         $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
         Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false
-        Remove-NodeSshConsent $Record $Control
+        Remove-NodeSshConsent $Record $Control $Sshd
         Check "undo adds no line end to the file" ([IO.File]::ReadAllText($Config)) "Port 22"
         [IO.File]::WriteAllText($Config, $Original)
 
@@ -655,7 +649,7 @@ function Test-SshConsent {
         $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
         Throws "start failure leaves a rollback receipt" { Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $true } "recorded start failure"
         Check "partial application leaves its receipt for rollback" (Test-Path $Record) $true
-        Remove-NodeSshConsent $Record $Control
+        Remove-NodeSshConsent $Record $Control $Sshd
         Check "partial rollback restores original service and config" ("$($State.Status) $($State.Startup)" -eq "Stopped Manual" -and [IO.File]::ReadAllText($Config) -eq $Original) $true
     } finally { Remove-Item -LiteralPath $Temp -Recurse -Force }
 }
@@ -1284,7 +1278,7 @@ try {
     Check "block has no ForceCommand (the first pairing login runs ragon node authorize)" ($Written -match "ForceCommand") $false
     Set-NodeSshdBlock $Sshd "RagonJob" $Tools.Sshd | Out-Null
     Check "a second write leaves one block" ([regex]::Matches([IO.File]::ReadAllText($Sshd), "BEGIN ragon-node").Count) 1
-    Remove-NodeSshdBlock $Sshd
+    Remove-NodeSshdBlock $Sshd $Tools.Sshd
     Check "removing the block restores the file" ([IO.File]::ReadAllText($Sshd)) $SshdOriginal
     $WithMatch = $SshdOriginal + "Match Group administrators`r`n    AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys`r`n"
     $SshdM = Join-Path $Temp "sshd_config_match"
@@ -1292,13 +1286,13 @@ try {
     Set-NodeSshdBlock $SshdM "RagonJob" $Tools.Sshd | Out-Null
     $M = [IO.File]::ReadAllText($SshdM)
     Check "the block goes above the first existing Match block" ($M.IndexOf("Match User RagonJob") -lt $M.IndexOf("Match Group administrators")) $true
-    Remove-NodeSshdBlock $SshdM
+    Remove-NodeSshdBlock $SshdM $Tools.Sshd
     Check "and removing it restores that file too" ([IO.File]::ReadAllText($SshdM)) $WithMatch
     Check "a missing config is skipped" (Set-NodeSshdBlock (Join-Path $Temp "none") "RagonJob" $Tools.Sshd) $false
     Reset-Log
     Set-NodeSshdBlock $Sshd "RagonJob" $Tools.Sshd | Out-Null
     Check "the edited config is checked with sshd -t" (@(Read-Log | Where-Object { $_ -eq "sshd -t -f $Sshd " }).Count) 1
-    Remove-NodeSshdBlock $Sshd
+    Remove-NodeSshdBlock $Sshd $Tools.Sshd
     $env:FAKE_SSHD_EXIT = "1"
     Throws "a config sshd -t rejects is refused" { Set-NodeSshdBlock $Sshd "RagonJob" $Tools.Sshd } "was not changed: sshd -t rejected it \(1\)"
     Check "and the original bytes are back" ([IO.File]::ReadAllText($Sshd)) $SshdOriginal
@@ -1311,7 +1305,7 @@ try {
     $OldWritten = [IO.File]::ReadAllText($Sshd)
     Check "and the explicit list stays" ((-not ($OldWritten -match "DisableForwarding")) -and ($OldWritten -match "AllowTcpForwarding no") -and ($OldWritten -match "PermitTTY no")) $true
     Check "it was checked twice" (@(Read-Log | Where-Object { $_ -like "oldsshd -t*" }).Count) 2
-    Remove-NodeSshdBlock $Sshd
+    Remove-NodeSshdBlock $Sshd $Tools.Sshd
     Throws "without sshd.exe to check it, the config is not changed" { Set-NodeSshdBlock $Sshd "RagonJob" (Join-Path $Temp "no-sshd.exe") } "not found"
     Check "and stays as it was" ([IO.File]::ReadAllText($Sshd)) $SshdOriginal
 
