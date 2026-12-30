@@ -18,7 +18,7 @@ cd ~/my-project
 ragon
 ```
 
-Ragon first asks whether you trust the folder. On a Linux node setting up its first account, Ragon opens **Create an account** directly and makes that account the administrator. On a client, sign in if the node already has accounts. If its first account is still needed, Ragon tells you where to create it and starts the session without signing in. A standalone Mac or Windows node has no account sign-in. Later starts use your saved session. [Accounts and signing in](../nodes/accounts.md) has the rest.
+Ragon first asks whether you trust the folder. On a Linux node setting up its first account, Ragon opens **Create an account** directly and makes that account the administrator. On a client, you sign in if the node has accounts. If its first account is still needed, Ragon tells you where to create it and starts the session without signing in. A standalone Mac or Windows node has no account sign-in. Later starts use your saved session. [Accounts and signing in](../nodes/accounts.md) has the rest.
 
 Paste this into the session:
 
