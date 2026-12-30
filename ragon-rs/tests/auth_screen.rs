@@ -184,14 +184,12 @@ fn strike(code: KeyCode) {
 }
 
 #[test]
-#[ignore = "bug #5907"]
 fn short_terminal_keeps_focused_field_and_error_visible_after_paste() {
     screen::set_node(Node { client_password_only: true, ..node("box", false) });
     pasted_name_is_refused_in_sight(&["Password"]);
 }
 
 #[test]
-#[ignore = "bug #5907"]
 fn short_terminal_keeps_the_first_accounts_form_visible_after_paste() {
     screen::set_node(Node { first: true, ..node("box", false) });
     pasted_name_is_refused_in_sight(&["Password", "Confirm password"]);
@@ -218,7 +216,6 @@ fn pasted_name_is_refused_in_sight(passwords: &[&str]) {
 }
 
 #[test]
-#[ignore = "bug #5907"]
 fn a_name_takes_no_pasted_lines_and_ctrl_u_clears_the_focused_field() {
     let clear = |screen: &mut Screen| screen.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
     let mut screen = Screen::new(&node("prime", false));

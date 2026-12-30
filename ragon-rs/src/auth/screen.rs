@@ -346,6 +346,13 @@ impl Screen {
 
     /// Handles one key press.
     pub fn key(&mut self, key: KeyEvent) -> Step {
+        if key.modifiers == KeyModifiers::CONTROL
+            && key.code == KeyCode::Char('u')
+            && let View::Form(form) = &mut self.view
+        {
+            form.fields[form.focus].clear();
+            return Step::Redraw;
+        }
         if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
             return Step::Pass;
         }
@@ -489,10 +496,15 @@ impl Screen {
         Step::Send(grant)
     }
 
-    /// Takes a pasted text into the focused field.
+    /// Takes a pasted text into the focused field; a name of several lines is refused.
     pub fn paste(&mut self, text: &str) -> bool {
         let View::Form(form) = &mut self.view else { return false };
-        form.fields[form.focus].push_str(text.trim_end_matches(['\r', '\n']));
+        let text = text.trim_end_matches(['\r', '\n']);
+        if !form.masked(form.focus) && text.contains(['\r', '\n']) {
+            self.error = Some(BAD_NAME.to_string());
+            return true;
+        }
+        form.fields[form.focus].push_str(text);
         true
     }
 
@@ -532,8 +544,13 @@ impl Screen {
         };
     }
 
-    /// The lines the screen draws.
+    /// The lines the screen draws where there is room for them.
     pub fn lines(&self) -> Vec<Line<'static>> {
+        self.lines_in(usize::MAX)
+    }
+
+    /// The lines for a terminal of `width` columns: a field takes one row and shows its end.
+    fn lines_in(&self, width: usize) -> Vec<Line<'static>> {
         let mut lines: Vec<Line<'static>> = Vec::new();
         let mut title = format!("  Sign in to {}", self.node_name);
         if self.primary_name != self.node_name {
@@ -586,7 +603,9 @@ impl Screen {
                     let shown = if form.masked(index) { "•".repeat(value.chars().count()) } else { value.clone() };
                     let focused = index == form.focus && matches!(self.view, View::Form(_));
                     let caret = if focused { "> " } else { "  " };
-                    let line = Line::from(vec![format!("{caret}{label}: ").into(), shown.into(), if focused { "█".dim() } else { "".into() }]);
+                    let label = format!("{caret}{label}: ");
+                    let shown = end_of(shown, width.saturating_sub(Line::raw(&label).width() + 1));
+                    let line = Line::from(vec![label.into(), shown.into(), if focused { "█".dim() } else { "".into() }]);
                     lines.push(if focused { line.cyan() } else { line });
                 }
                 lines.push("".into());
@@ -633,6 +652,39 @@ impl Screen {
         }
         lines
     }
+}
+
+/// The end of `text` that fits into `width` columns, after a mark when something is left out.
+fn end_of(text: String, width: usize) -> String {
+    if Line::raw(&text).width() <= width {
+        return text;
+    }
+    let mut left = width.saturating_sub(1);
+    let start = text
+        .char_indices()
+        .rev()
+        .take_while(|(at, c)| {
+            let columns = Line::raw(&text[*at..*at + c.len_utf8()]).width();
+            let fits = columns <= left;
+            left = left.saturating_sub(columns);
+            fits
+        })
+        .last()
+        .map_or(text.len(), |(at, _)| at);
+    format!("…{}", &text[start..])
+}
+
+/// How many rows of a form stay above a short `area`, so that its last line, the error, is in view
+/// and the focused field too.
+fn rows_above(lines: &[Line<'static>], area: Rect) -> u16 {
+    let tall = Rect::new(0, 0, area.width, area.height.saturating_add(100));
+    let mut whole = Buffer::empty(tall);
+    Paragraph::new(lines.to_vec()).wrap(Wrap { trim: false }).render(tall, &mut whole);
+    let used = |row: &u16| (0..tall.width).any(|column| whole[(column, *row)].symbol() != " ");
+    let rows = (0..tall.height).rev().find(used).map_or(0, |last| last + 1);
+    let above = rows.saturating_sub(area.height);
+    let focused = (0..rows).find(|row| whole[(0, *row)].symbol() == ">");
+    focused.map_or(above, |row| above.min(row))
 }
 
 fn press(what: &str) -> Line<'static> {
@@ -703,16 +755,18 @@ pub fn render(picking: bool, signed: bool, area: Rect, buf: &mut Buffer) -> bool
     if !(picking || signed) {
         return false;
     }
-    let Some(lines) = with(|screen| {
+    let Some((lines, form)) = with(|screen| {
         if signed && !matches!(screen.view, View::Done(_)) {
-            vec![format!("✓ {}", strings::fmt(Key::SignedInOnly, &[&screen.primary_name])).green().into()]
+            (vec![format!("✓ {}", strings::fmt(Key::SignedInOnly, &[&screen.primary_name])).green().into()], false)
         } else {
-            screen.lines()
+            let form = matches!(screen.view, View::Form(_) | View::AskEmpty(_) | View::Working(_) | View::Offline(_));
+            (screen.lines_in(area.width.into()), form)
         }
     }) else {
         return false;
     };
-    Paragraph::new(lines).wrap(Wrap { trim: false }).render(area, buf);
+    let above = if form && !area.is_empty() { rows_above(&lines, area) } else { 0 };
+    Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((above, 0)).render(area, buf);
     true
 }
 
