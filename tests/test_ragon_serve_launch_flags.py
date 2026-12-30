@@ -86,7 +86,7 @@ PAGED = "--sessions 10 --batch 8 --kv-pages --kv-pool-mb 32768"
 STRIX_COMMAND = SPARK_COMMAND.replace("--vision on", "--vision off")
 
 
-def _command(monkeypatch, platform, engine=ENGINE_RAGON, **env):
+def _command(monkeypatch, platform, engine=ENGINE_RAGON, docker_image=None, **env):
     """The `docker run` words of a start behind the gate, `env` around it."""
     monkeypatch.setenv(PLATFORM_ENV, platform)
     for name in (
@@ -101,7 +101,7 @@ def _command(monkeypatch, platform, engine=ENGINE_RAGON, **env):
     monkeypatch.setattr(AdapterServing, "launch_adapters", lambda model: [])
     monkeypatch.setattr(ModelGate, "telemetry_volumes", list)
     return VLLMServerManager().build_launch_command(
-        model=DEFAULT_MODEL_ALIAS, engine=engine, gate=True
+        model=DEFAULT_MODEL_ALIAS, engine=engine, docker_image=docker_image, gate=True
     )
 
 
@@ -165,6 +165,53 @@ def test_the_spark_uses_the_recipes_grammar_value_unless_the_operator_sets_one(
     words = _command(monkeypatch, PLATFORM_GB10, **env)
     said = [w for w in words if w.startswith("RAGON_STRUCTURED=")]
     assert said == [f"RAGON_STRUCTURED={want}"]
+
+
+# The image pinned before engine 56c8d07c: its engine holds every request that offers tools to a
+# grammar unless told not to. The other one stands for any image a user names.
+PREVIOUS_IMAGE = (
+    "ghcr.io/dreamference/ragon-serve@sha256:"
+    "e5eec3326dff22f04a86467b62b7726fcb93e9369c9455a7378c30a7edc25a41"
+)
+ANOTHER_IMAGE = "ghcr.io/example/ragon-serve:local"
+
+
+def _grammar_words(monkeypatch, platform, image, **env):
+    """The grammar variables a start with `--docker-image` puts into the container."""
+    cmd = _command(monkeypatch, platform, docker_image=image, **env)
+    before = cmd[: cmd.index(image)]
+    return [w for w in before if w.startswith("RAGON_STRUCTURED=")]
+
+
+@pytest.mark.parametrize("image", [PREVIOUS_IMAGE, ANOTHER_IMAGE])
+@pytest.mark.parametrize(
+    ("own", "around", "want"),
+    [(None, None, "0"), ("1", None, "1"), (None, "1", "1"), ("1", "0", "0"), (None, "", "")],
+)
+def test_the_spark_starts_an_image_of_another_engine_without_grammars(
+    monkeypatch, image, own, around, want
+):
+    if own is not None:
+        recipe = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
+        recipe["env"] = {**recipe.get("env", {}), "RAGON_STRUCTURED": own}
+        monkeypatch.setattr(
+            "dreamference.hardware.get_model_launch_overrides", lambda *a, **k: dict(recipe)
+        )
+    env = {} if around is None else {"RAGON_STRUCTURED": around}
+    assert _grammar_words(monkeypatch, PLATFORM_GB10, image, **env) == [f"RAGON_STRUCTURED={want}"]
+
+
+def test_the_pinned_image_named_by_hand_starts_on_a_spark_as_without_the_option(monkeypatch):
+    pinned = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)["docker_image"]
+    assert _grammar_words(monkeypatch, PLATFORM_GB10, pinned) == []
+    assert _command(monkeypatch, PLATFORM_GB10, docker_image=pinned) == _command(
+        monkeypatch, PLATFORM_GB10
+    )
+
+
+@pytest.mark.parametrize("image", [PREVIOUS_IMAGE, ANOTHER_IMAGE])
+def test_a_strix_halo_gets_no_grammar_variable_for_a_named_image(monkeypatch, image):
+    assert _grammar_words(monkeypatch, PLATFORM_STRIX_HALO_LINUX, image) == []
 
 
 @pytest.mark.parametrize("source", ["help", "compatibility note"])
