@@ -3,7 +3,8 @@
 Five checks compare the served base with the base plus the adapter, on the same node:
 
 - E1: the hold-out tasks' resolve rate, with the generate stage's own runner and grading, so the
-  train and eval numbers cannot drift apart. "Gain" is at least two more tasks resolved.
+  train and eval numbers cannot drift apart. "Gain" is at least two more tasks resolved, when both
+  arms attempted the same tasks to the end; otherwise the comparison is incomplete.
 - E2: the Python control slice, when its images are present, else skipped with a note; at most one
   task lost.
 - E3: single-stream decode speed (`scripts/decode_speed.py`), with the adapter's own drafter and
@@ -34,6 +35,7 @@ CONTROL_LOSS_MAX: Final[int] = 1
 SPEED_LOSS_WARN_PCT: Final[float] = 5.0
 CONFIG_FILE: Final[str] = "train-config.json"
 SKIPPED: Final[str] = "skipped"
+INCOMPLETE: Final[str] = "incomplete"
 BASE: Final[str] = "base"
 ADAPTER: Final[str] = "adapter"
 HOLDOUT: Final[str] = "holdout"
@@ -79,7 +81,8 @@ class AdapterTrainEval:
             hosts: Server URLs by role: `base`, `adapter`, and optionally `adapter_speculation_off`
                 and `adapter_base_drafter`.
             holdout_runner: `(host, label) -> {"resolved": [task ids], "attempted": [task ids]}`,
-                the generate stage's runner and grading over the hold-out tasks; required for E1.
+                with `"stopped": True` when it ended early; the generate stage's runner and grading
+                over the hold-out tasks; required for E1.
             control_runner: `(host) -> {"resolved": [...], "attempted": [...]}` over the Python
                 control slice; None skips E2 with a note.
             speed_runner: `(host) -> tokens per second`; `scripts/decode_speed.py` by default.
@@ -176,7 +179,7 @@ class AdapterTrainEval:
             stage: An `AdapterTrainGenerate` built with the hold-out tasks.
 
         Returns:
-            dict[str, Any]: `resolved` and `attempted` task ids.
+            dict[str, Any]: `resolved` and `attempted` task ids, and `stopped` when it ended early.
         """
         stage.prepare_clone()
         if not stage.detect_all():
@@ -246,7 +249,8 @@ class AdapterTrainEval:
         """E1: the hold-out resolve rate, base against adapter.
 
         Returns:
-            dict[str, Any]: Both resolved lists, the counts and `gain` (at least two more).
+            dict[str, Any]: The counts and `gain` (at least two more); `incomplete` and no gain when
+            an arm stopped early or the arms attempted different tasks.
         """
         if self.holdout_runner is None:
             return {
@@ -256,17 +260,26 @@ class AdapterTrainEval:
             }
         base = self.holdout_runner(self.hosts[BASE], BASE)
         adapter = self.holdout_runner(self.hosts[ADAPTER], ADAPTER)
+        stopped = [name for name, arm in ((BASE, base), (ADAPTER, adapter)) if arm.get("stopped")]
+        complete = not stopped and set(base["attempted"]) == set(adapter["attempted"])
         difference = len(adapter["resolved"]) - len(base["resolved"])
         entry: dict[str, Any] = {
-            "status": "ran",
+            "status": "ran" if complete else INCOMPLETE,
             "base_resolved": len(base["resolved"]),
             "adapter_resolved": len(adapter["resolved"]),
             "attempted": len(base["attempted"]),
             "difference": difference,
-            "gain": difference >= GAIN_MIN,
+            "gain": complete and difference >= GAIN_MIN,
             "warnings": [],
         }
-        if not entry["gain"]:
+        if not complete:
+            reason = (
+                f"stopped early ({', '.join(stopped)})"
+                if stopped
+                else "the base and the adapter attempted different tasks"
+            )
+            entry["warnings"].append(f"E1: incomplete, {reason}: not made the default")
+        elif not entry["gain"]:
             entry["warnings"].append(
                 f"E1: no gain ({difference:+d}, {GAIN_MIN} needed): not made the default"
             )

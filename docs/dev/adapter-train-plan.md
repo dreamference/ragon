@@ -104,7 +104,7 @@ Each check compares the base against base plus adapter on the same node, with th
 
 | | Check | Local adapter (a person's repo) | Published adapter (§7.3) |
 | --- | --- | --- | --- |
-| E1 | Hold-out resolve rate | Reported. "Gain" means at least 2 more hold-out tasks resolved; with no gain, the adapter is not made the default | Its language's set (Rust: the SWE-bench Multilingual Rust subset), a clear gain |
+| E1 | Hold-out resolve rate | Reported. "Gain" means at least 2 more hold-out tasks resolved; with no gain, or when an arm stopped early or the arms attempted different tasks (`incomplete`), the adapter is not made the default | Its language's set (Rust: the SWE-bench Multilingual Rust subset), a clear gain |
 | E2 | Python control | A fixed 20-instance slice when its images are present, else skipped with a note; at most 1 lost | The Python control night; at most 1 task lost |
 | E3 | Decode speed | `scripts/decode_speed.py`, single stream, base-drafter row; a warning above 5% loss (D3) | At most 5% lost with its drafter adapter; the base-drafter row recorded |
 | E4 | Exactness | Outputs identical with speculation on and off (the engine LoRA bar's agreement check) | Same |

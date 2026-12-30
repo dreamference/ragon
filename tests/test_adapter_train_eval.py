@@ -51,7 +51,6 @@ def test_all_checks_pass_and_one_report_is_written(tmp_path: Path) -> None:
     assert "Adapter eval" in (tmp_path / "eval" / "report.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6031: a stopped holdout still recommends an adapter")
 @pytest.mark.parametrize(
     ("stopped_arm", "stopped_before_first_task"),
     [
@@ -81,6 +80,28 @@ def test_stopped_holdout_cannot_recommend_adapter(
         False,
     ), f"a stopped holdout cannot recommend the adapter: {report['E1']}"
     assert report["E4"]["passed"] and report["E5"]["passed"]
+    assert report["E1"]["warnings"] == [
+        f"E1: incomplete, stopped early ({stopped_arm}): not made the default"
+    ]
+
+
+@pytest.mark.parametrize("base_attempted", [["a"], ["a", "x", "y"]], ids=["fewer", "others"])
+def test_arms_that_attempted_different_tasks_cannot_recommend_the_adapter(
+    tmp_path: Path, base_attempted: list[str]
+) -> None:
+    def holdout(host: str, arm: str) -> dict[str, Any]:
+        if arm == "base":
+            return {"resolved": ["a"], "attempted": base_attempted}
+        return {"resolved": ["a", "b", "c"], "attempted": ["a", "b", "c"]}
+
+    report = _stage(tmp_path, holdout_runner=holdout).execute()
+
+    assert not report["E1"]["gain"] and not report["make_default"]
+    assert report["E1"]["status"] == "incomplete"
+    assert report["passed"], "E4 and E5 are reported on their own"
+    assert "attempted different tasks" in (tmp_path / "eval" / "report.md").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_speed_warns_above_five_percent_and_refuses_nothing(tmp_path: Path) -> None:
