@@ -942,7 +942,8 @@ async fn a_renewal_under_way_leaves_the_next_state_alone() {
     assert!(files(&home)[0].as_ref().unwrap().contains("refresh-alpha-second"));
 }
 
-/// The save of a renewal that finds no credential any more: somebody signed out in between.
+/// The save of a renewal that finds no credential any more: somebody signed out in between. A renewal is
+/// saved by `store::renew` (patch 0041); a person's sign-in, by `save_auth`, may fill an empty place.
 #[test]
 async fn a_renewal_does_not_fill_an_empty_place() {
     let (home, ca) = (home(), Ca::new("one"));
@@ -953,7 +954,7 @@ async fn a_renewal_does_not_fill_an_empty_place() {
     let save = |generation: &str| {
         let set = token_set("alpha", generation);
         let entry = auth::token_entry(set["id_token"].as_str().unwrap(), set["access_token"].as_str().unwrap(), set["refresh_token"].as_str().unwrap());
-        codex_login::save_auth(&home, &serde_json::from_value(entry).unwrap(), FILE, AuthKeyringBackendKind::Direct)
+        auth::store::renew(&home, &entry)
     };
     save("second").expect("a renewal of the stored sign-in is kept");
     for gone in ["auth.json", "primary.json"] {
