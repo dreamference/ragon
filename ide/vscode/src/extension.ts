@@ -140,7 +140,7 @@ function attachSurface(
     options.workspaceFolder ??
     (() => {
       const first = vscode.workspace?.workspaceFolders?.[0]?.uri;
-      return first ? (first.fsPath ?? first.path) : null;
+      return first?.scheme === "file" && statDirectory(first.fsPath) ? first.fsPath : null;
     });
   const locateRagon = options.findRagon ?? findRagon;
   const directoryIdentity = (dir: string): DirectoryIdentity | null => {

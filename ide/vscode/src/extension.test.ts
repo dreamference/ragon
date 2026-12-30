@@ -405,7 +405,7 @@ function openSidebarView(): FakeWebviewView {
   return view;
 }
 
-test.fails("a missing workspace directory is omitted when starting the panel (#6073)", async () => {
+test("a missing workspace directory is omitted when starting the panel (#6073)", async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-start-panel-"));
   onTestFinished(() => fs.rmSync(temp, { recursive: true, force: true }));
   registered.workspaceFolders = [{ uri: Uri.file(path.join(temp, "missing")) }];
