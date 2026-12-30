@@ -6,8 +6,9 @@
 //!
 //! - `telemetry-store --dir DIR`. It reads no `config.toml`: that it was started is the switch.
 //! - The end of its standard input means "stop cleanly", and so does SIGTERM.
-//! - On its standard output comes the line [`READY`] once every endpoint listens, then what was stored, as
-//!   OTLP lines. What nobody takes in time is only stored.
+//! - On its standard output comes the line [`READY`] once every endpoint listens, and before anything is
+//!   taken from a peer, stored or removed; then what was stored, as OTLP lines. What nobody takes in time is
+//!   only stored.
 //! - On its standard error comes one line for each fault.
 //! - It ends with one of [`exit`].
 //!
@@ -28,7 +29,7 @@ pub use child::{Child, State};
 #[doc(hidden)]
 pub use endpoint::peer_allowed;
 pub use files::FileWriter;
-pub use keeper::Keeper;
+pub use keeper::{Keeper, WHILE_IT_STOPS};
 pub use queue::{Batch, Full, Queue};
 pub use ragon_log::telemetry::Limits;
 

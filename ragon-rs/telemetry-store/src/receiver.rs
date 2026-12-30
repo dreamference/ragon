@@ -129,8 +129,13 @@ async fn store(
     endpoints: Vec<Endpoint>,
     files: FileWriter,
     stopping: watch::Receiver<bool>,
-    owner: impl Write + Send + 'static,
+    mut owner: impl Write + Send + 'static,
 ) -> io::Result<()> {
+    // While this write is held nothing is taken from a peer, stored or removed, and the owner, which has not
+    // heard it, may end this process at once. The reader may be gone: the store runs without one.
+    let _ = owner
+        .write_all(format!("{READY}\n").as_bytes())
+        .and_then(|()| owner.flush());
     let intake = Arc::new(Intake {
         queue: Queue::new(WAITING_MAX_BYTES, WAITING_MAX_RECORDS),
         lost: Mutex::default(),
@@ -141,7 +146,6 @@ async fn store(
         open.spawn(intake.clone().serve(endpoint));
     }
     let owner = Arc::new(Teller::new(owner, TOLD_MAX_BYTES));
-    owner.tell(READY.to_owned());
     let (end, ended) = oneshot::channel();
     let (runtime, disk) = (
         Handle::current(),

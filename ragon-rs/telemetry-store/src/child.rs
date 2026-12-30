@@ -1,5 +1,5 @@
 //! The owner's side: starts the store, watches it and stops it. No method waits for the child or for a
-//! disk, so the watchdog's thread can call them, and none needs an async runtime.
+//! disk, and none needs an async runtime.
 
 use crate::{COMMAND, READY};
 use std::io::{self, BufRead, BufReader, PipeReader};

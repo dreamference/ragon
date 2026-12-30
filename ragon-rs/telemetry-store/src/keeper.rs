@@ -1,5 +1,6 @@
 //! What the two owners do with their [`Child`]: it runs while the switch is on. There is never more than one,
-//! and nothing here waits for it, so a watchdog's thread may tick.
+//! and only [`Keeper::finish`] waits for it. Each owner has a thread of its own for this, never its main loop:
+//! the log, the switch's file and the start of a process can all be held.
 
 use crate::{Child, State};
 use std::path::PathBuf;
@@ -7,6 +8,8 @@ use std::time::{Duration, Instant};
 
 /// How long a store that was asked to stop may take.
 const GRACE: Duration = Duration::from_secs(2);
+/// How soon the owner calls again while [`Keeper::stops`], so that the end by force comes in time.
+pub const WHILE_IT_STOPS: Duration = Duration::from_millis(100);
 /// The pause before a store that ended by itself is started again. It doubles each time, up to the longest
 /// one; a store that ran for so long begins again with the first.
 const RETRY: Duration = Duration::from_secs(5);
@@ -43,16 +46,19 @@ impl Keeper {
         }
     }
 
-    /// Follows the switch as it is `now`. To be called about once a second, also while it stays as it is: a
-    /// store that does not stop in time is ended here.
+    /// Follows the switch as it is `now`. To be called about once a second, also while it stays as it is, and
+    /// every [`WHILE_IT_STOPS`] while a store stops: one that does not stop in time is ended here.
     pub fn tick(&mut self, on: bool, now: Instant, say: &dyn Fn(&str)) {
         if !on {
             self.stop(now);
         }
         if let Some(child) = &mut self.child {
             let state = child.poll();
-            let faults = child.take_faults();
-            faults.into_iter().for_each(|fault| self.tell(fault, say));
+            // A log that is held must not hold the end by force: its last faults are said after its end.
+            if state != State::Stopping {
+                let faults = child.take_faults();
+                faults.into_iter().for_each(|fault| self.tell(fault, say));
+            }
             match (state, self.stopped) {
                 (State::Ended(_), Some(_)) => {
                     self.child = None;
@@ -90,7 +96,7 @@ impl Keeper {
     }
 
     /// Asks for the end of what runs, and of what would be started again.
-    fn stop(&mut self, now: Instant) {
+    pub fn stop(&mut self, now: Instant) {
         if self.again.take().is_some() {
             self.child = None;
         }
@@ -134,6 +140,12 @@ impl Keeper {
     /// Whether there is a store that has not ended.
     pub fn runs(&self) -> bool {
         self.child.is_some() && self.again.is_none()
+    }
+
+    /// Whether a store that was asked to stop has not ended. Until then no other one starts, so the switch need
+    /// not be read, and nothing that may be held belongs between two ticks.
+    pub fn stops(&self) -> bool {
+        self.stopped.is_some()
     }
 
     /// Whether that store is ready and was not asked to stop.
