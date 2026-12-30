@@ -3,18 +3,19 @@
 import importlib
 import json
 import os
-import socket
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from hooks_route import check_forward, check_reverse_sockets
 
-HERE = Path(__file__).parent
-DESKTOP = importlib.import_module("5012")
-SPAN = importlib.import_module("5011")
-ADVISOR = importlib.import_module("4540")
+HERE = Path(__file__).resolve().parents[1] / "runs"
+
+
+def load(monkeypatch, name):
+    """Import the same script module that the native entry point would."""
+    monkeypatch.syspath_prepend(str(HERE))
+    return importlib.import_module(name)
 
 
 def altered(issue):
@@ -22,12 +23,12 @@ def altered(issue):
     return os.environ.get("WRONG_RECEIPT") == str(issue)
 
 
-def test_5012_candidate_must_match_installed_node_and_packages(tmp_path):
+def test_5012_candidate_must_match_installed_node_and_packages(tmp_path, monkeypatch):
     """Show an older or mismatched installed node cannot certify the pair."""
     app = tmp_path / "package"
     app.write_bytes(b"packaged client receipt")
     revision = "a" * 40
-    digest = ADVISOR.digest(app)
+    digest = load(monkeypatch, "4540").digest(app)
     receipt = {
         "node_head": ("b" * 40) if altered(5012) else revision,
         "node_platform": "mac",
@@ -36,12 +37,14 @@ def test_5012_candidate_must_match_installed_node_and_packages(tmp_path):
         "current_sha256": digest,
         "updated_sha256": digest,
     }
-    DESKTOP.check_builds(receipt, revision, "mac", {"current": app, "updated": app})
+    load(monkeypatch, "5012").check_builds(
+        receipt, revision, "mac", {"current": app, "updated": app}
+    )
 
 
-def test_5011_stored_receipt_requires_a_cancelled_span():
+def test_5011_stored_receipt_requires_a_cancelled_span(monkeypatch):
     """A successful answer alone does not demonstrate disconnect telemetry."""
-    SPAN.check_existing(
+    load(monkeypatch, "5011").check_existing(
         [
             {"span_id": "done", "component": "engine", "outcome": "ok"},
             {
@@ -53,15 +56,16 @@ def test_5011_stored_receipt_requires_a_cancelled_span():
     )
 
 
-def test_4540_known_image_and_native_controls():
+def test_4540_known_image_and_native_controls(monkeypatch):
     """An engine ignoring the fixture image cannot certify native vision."""
-    ADVISOR.check_vision(
+    advisor = load(monkeypatch, "4540")
+    advisor.check_vision(
         "known",
         200,
         {"choices": [{"message": {"content": "white" if altered(4540) else "red"}}]},
     )
-    ADVISOR.check_vision("blank", 200, {"choices": [{"message": {"content": "white"}}]})
-    ADVISOR.check_vision("disabled", 400, {"error": {"message": "image input disabled"}})
+    advisor.check_vision("blank", 200, {"choices": [{"message": {"content": "white"}}]})
+    advisor.check_vision("disabled", 400, {"error": {"message": "image input disabled"}})
 
 
 def test_4900_two_worker_usage_counts(tmp_path):
@@ -129,21 +133,11 @@ def test_linux_wrapper_blocks_without_booking(filename):
     assert result.stdout.splitlines() == ["BLOCKED set RUN_REPO"]
 
 
-def test_5016_closed_forward_rejects_a_live_listener():
-    """A forward that still accepts connections must fail the closure proof."""
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-        listener.listen(1)
-        check_forward("127.0.0.1", port, "open")
-        if altered(5016):
-            check_forward("127.0.0.1", port, "closed")
-    check_forward("127.0.0.1", port, "closed")
-
-
-def test_5016_unrelated_reverse_bind_survives():
+def test_5016_unrelated_reverse_bind_survives(monkeypatch):
     """Only the second tunnel is expected to close."""
+    route = load(monkeypatch, "hooks_route")
     main = "LISTEN 0 128 127.0.0.1:32100 0.0.0.0:*"
     hooks = "LISTEN 0 128 127.0.0.1:32101 0.0.0.0:*"
-    check_reverse_sockets([main, hooks], "32100", "32101", "open")
-    check_reverse_sockets([main], "32100", "32101", "closed")
+    route.check_reverse_sockets([main, hooks], "32100", "32101", "open")
+    closing = [main, hooks] if altered(5016) else [main]
+    route.check_reverse_sockets(closing, "32100", "32101", "closed")

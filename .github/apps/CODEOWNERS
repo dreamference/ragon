@@ -2573,5 +2573,5 @@
 /runs/span_linux.py @dreamference/quality
 /runs/span_metal_error.py @dreamference/quality
 /runs/test_5012_observe.mjs @dreamference/quality
-/runs/test_native_candidate.py @dreamference/quality
+/tests/test_native_run_receipts.py @dreamference/quality
 /runs/hooks_route.py @dreamference/quality
