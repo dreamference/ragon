@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from dreamference.admin.update_power_actions import AdminUpdatePowerActions
+from dreamference.admin.update_power_actions import UPDATE_PREV_FILE, AdminUpdatePowerActions
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.process_engine import ProcessAdvisorEngine
 from dreamference.cli import installed_version
@@ -198,6 +198,10 @@ def test_going_back_to_the_release_before_restores_its_program_or_removes_it(
         program.unlink(missing_ok=True)
         if after:
             _script(program, after)
+        # As an update does once it is through: the backup belongs to these programs only.
+        kept = actions._read_state_json(UPDATE_PREV_FILE)
+        installed = {"installedDigests": actions._installed_digests(ragon)}
+        actions._write_state_json(UPDATE_PREV_FILE, {**kept, **installed})
         done = actions._local_rollback()
         assert done["ok"] is True, done
         assert ragon.read_text() == "older"

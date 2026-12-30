@@ -46,7 +46,7 @@ class ApprovalSeenTest {
         var without = 0
         for (case in orders) {
             val before = (case["before"] as List<*>).map { Json.asObject(it)!! }
-            if (before.any { "snapshot" in it }) continue
+            if (before.any { "result" in it }) continue  // thread/resume: the plug-in never asks for one
             val rig = Rig()
             before.forEach(rig::hear)
             val card = rig.cards().singleOrNull()?.takeIf { !it.acceptDisabled } ?: continue

@@ -38,9 +38,9 @@ class IdeUndoApplierTest {
                     assertTrue(documents.isDocumentUnsaved(dirtyDocument))
 
                     val outcomes = IdeUndoApplier(project).apply(listOf(
-                        UndoStep(clean.name, clean.path, clean.path, "middle\n", "last\n"),
-                        UndoStep(dirty.name, dirty.path, dirty.path, "older\n", "unsaved\n"),
-                        UndoStep(clean.name, clean.path, clean.path, "first\n", "middle\n"),
+                        UndoStep(clean.name, clean.path, clean.path, clean.canonicalPath, clean.canonicalPath, "middle\n", "last\n"),
+                        UndoStep(dirty.name, dirty.path, dirty.path, dirty.canonicalPath, dirty.canonicalPath, "older\n", "unsaved\n"),
+                        UndoStep(clean.name, clean.path, clean.path, clean.canonicalPath, clean.canonicalPath, "first\n", "middle\n"),
                     ))
 
                     assertTrue(outcomes[0].done)
