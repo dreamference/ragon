@@ -259,7 +259,6 @@ fn a_task_is_pushed_then_submitted_and_becomes_sent() {
 }
 
 #[test]
-#[ignore = "bug #6282"]
 fn a_drop_during_the_hand_off_reaches_the_node() {
     let (dir, _repo) = queue("drop-in-hand-off", "queued", "Fix the flaky test", json!({}));
     let held = dir.clone();

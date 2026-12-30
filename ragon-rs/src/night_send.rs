@@ -385,6 +385,11 @@ pub fn hand_off(dir: &Path, transport: &dyn Transport, candidates: &[Value]) -> 
             if let Some(note) = reply["note"].as_str().filter(|note| !note.is_empty()) {
                 lines.push(format!("{id} on {}: {note}", record.name));
             }
+        } else if transition(dir, &id, &["cancelled"], "cancel-requested", None, &fields) {
+            // Dropped while it was being handed over: the node has it. Held as sent to that node
+            // until it answers that it stopped, so a cancel that fails now is asked again.
+            transport.node(&record, &format!("night-cancel {id}"), None);
+            lines.push(format!("{id}: dropped during the hand-off; {} was told to stop it.", record.name));
         }
     }
     lines
