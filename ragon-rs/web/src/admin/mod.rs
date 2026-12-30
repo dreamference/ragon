@@ -4329,6 +4329,23 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    #[ignore = "bug #6219"]
+    async fn primary_listener_certificate_is_read_from_the_configured_home() {
+        let home = tempfile::tempdir().unwrap();
+        let tls = home.path().join(crate::tls::TLS_DIR);
+        std::fs::create_dir_all(&tls).unwrap();
+        let identity = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        std::fs::write(tls.join("server.pem"), identity.cert.pem()).unwrap();
+
+        let mut config = crate::server::Config::for_test(home.path(), home.path().join("client"), 3100);
+        config.user_config = Some(home.path().join(".config/dreamference/config.toml"));
+        let server = super::Server::new(config).unwrap();
+        let (state, fingerprint) = super::local_web_listener_tls(&server, "primary", Some("primary"));
+        assert_eq!(state, Some("available"));
+        assert_eq!(fingerprint.unwrap().len(), 64);
+    }
+
     #[test]
     fn the_v1_intent_key_is_kept_across_a_restart_even_when_the_state_dir_is_new() {
         let dir = std::env::temp_dir().join(format!("ragon-v1-key-{}", rand::random::<u64>())).join("state");
