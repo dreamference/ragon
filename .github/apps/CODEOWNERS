@@ -2483,3 +2483,4 @@
 /tests/test_codex_windows_sandbox_tests.py @dreamference/quality
 /runs/6267.sh @dreamference/messengers
 /runs/6062.sh @dreamference/desktop
+/ide/jetbrains/plugin/src/test/kotlin/ai/dreamference/ragon/ide/plugin/IdeUndoSaveTest.kt @dreamference/desktop
