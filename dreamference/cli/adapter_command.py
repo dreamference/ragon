@@ -468,7 +468,7 @@ class AdapterCommand:
 
         try:
             run = AdapterTrainRun(args.name)
-            options = run.read_config()
+            saved = run.read_config()
             defaults = {
                 "test_cmd": None,
                 "language": None,
@@ -477,12 +477,10 @@ class AdapterCommand:
                 "rank": DEFAULT_RANK,
                 "epochs": DEFAULT_EPOCHS,
             }
+            options: dict[str, Any] = {}
             for name, default in defaults.items():
                 supplied = getattr(args, name)
-                if supplied is None:
-                    options.setdefault(name, default)
-                else:
-                    options[name] = supplied
+                options[name] = saved.get(name, default) if supplied is None else supplied
             host = cls._trainer_host(options["trainer"])
             if args.repo.startswith(CHECKOUT_PREFIX):
                 repo = ForgeRepositories.checkout(args.repo.removeprefix(CHECKOUT_PREFIX), checkout)
