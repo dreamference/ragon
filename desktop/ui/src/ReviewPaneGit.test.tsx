@@ -135,6 +135,31 @@ async function comment(line: string, text: string) {
 }
 
 describe("the review pane over the window's git", () => {
+  // Expected failure, bug #6141.
+  it.fails("limits Undo all to the visible files when some untracked files are omitted (#6141)", async () => {
+    const git = windowGit();
+    const bridge = window.electronBridge!;
+    const send = bridge.sendMessageFromView.bind(bridge);
+    bridge.sendMessageFromView = async (message) => {
+      const answer = await send(message);
+      return (message as Message).type === "git/diff"
+        ? { ...(answer as object), omittedUntracked: 2 }
+        : answer;
+    };
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    try {
+      await showPane();
+      await vi.waitFor(() => expect(files()).toEqual(["a.txt", "b.txt"]));
+      expect(host.textContent).toContain("2 untracked files are outside this preview.");
+      await click(button(".review-all", "Undo shown files"));
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("every shown unstaged change"));
+      expect(git.of("git/discard")[0].paths).toEqual(["a.txt", "b.txt"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("refreshes the Commit choices with the diff (#6405)", async () => {
     const git = windowGit();
     const bridge = window.electronBridge!;

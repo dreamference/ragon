@@ -57,6 +57,20 @@ function hunkPatches(diff: string): string[] {
 }
 
 describe("window-side git", () => {
+  // Expected failure, bug #6141.
+  it.fails("reports untracked files omitted from the Review preview (#6141)", async () => {
+    const root = repo();
+    fs.rmSync(path.join(root, "new.txt"));
+    for (let index = 0; index < 201; index++) {
+      const file = path.join(root, `preview-${String(index).padStart(3, "0")}.txt`);
+      fs.writeFileSync(file, "untracked preview\n");
+    }
+    const answer = await git.diff(root, "unstaged");
+    expect(answer.diff).toContain("preview-199.txt");
+    expect(answer.diff).not.toContain("preview-200.txt");
+    expect(answer).toHaveProperty("omittedUntracked", 1);
+  }, 20_000);
+
   it("shows the changes a merge introduced relative to its first parent (#6407)", async () => {
     const root = repo();
     run(root, "reset", "--hard", "HEAD");
