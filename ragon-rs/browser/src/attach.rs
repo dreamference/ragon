@@ -1089,6 +1089,29 @@ mod tests {
         assert!(matches!(attach(&only_stale), Err(AttachError::Unreachable(_))));
     }
 
+    #[test]
+    #[ignore = "bug #6249: a stale HTTP endpoint prevents trying the next browser"]
+    fn a_reused_endpoint_returning_404_tries_the_next_browser() {
+        let (http, stale) = server::listen();
+        let reply = thread::spawn(move || {
+            use std::io::Write as _;
+            let (mut stream, _) = http.accept().unwrap();
+            server::read_request(&mut stream);
+            stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").unwrap();
+        });
+        let (port, browser) = mock_browser(Duration::ZERO, true);
+        let (first, second) = (browser_dir(stale), browser_dir(port));
+        let mut both = options(first.path(), Duration::from_secs(10));
+        both.candidates.push(Candidate {
+            browser: "Second".into(),
+            root: second.path().to_owned(),
+        });
+        let attached = attach(&both);
+        reply.join().unwrap();
+        assert_eq!(attached.unwrap().browser, "Second");
+        browser.join().unwrap();
+    }
+
     /// A loopback port whose TCP SYNs receive neither `SYN-ACK` nor `RST` (as when a packet
     /// filter drops closed ports, or a socket is bound without listening on macOS).
     #[cfg(unix)]
