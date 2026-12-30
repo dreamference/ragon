@@ -35,6 +35,7 @@ from dreamference.chat.mac_platform_caps import (
     PlatformCaps,
 )
 from dreamference.chat.searxng_macos import DaemonState, Layout, Runner, SearxngMacDaemon
+from dreamference.chat.searxng_settings import UNWRITTEN, WRITTEN, SearxngSettings
 
 __all__ = [
     "DARWIN",
@@ -286,15 +287,15 @@ def _write_plist(path: Path, content: bytes) -> None:
 
 
 def _prepare_search(data: Path) -> None:
-    """Initialize the native daemon's settings before its first bootstrap."""
+    """Initialize or upgrade the native daemon's settings before bootstrap."""
     if data.is_symlink():
         raise ValueError("the sidecar settings directory must not be a link")
     data.mkdir(parents=True, exist_ok=True)
     path = data / "settings.yml"
     try:
-        _read_config(path)
+        existing = _read_config(path)
     except FileNotFoundError:
-        settings = searxng_macos.SearxngSettings.render(secrets.token_urlsafe(32))
+        settings = SearxngSettings.render(secrets.token_urlsafe(32))
         with tempfile.NamedTemporaryFile(dir=data) as staged:
             staged.write(settings.encode())
             staged.flush()
@@ -303,6 +304,17 @@ def _prepare_search(data: Path) -> None:
                 os.link(staged.name, path)
             except FileExistsError:
                 _read_config(path)
+        return
+
+    # Feed the exact bytes that passed the bounded, no-follow read to the shared settings writer.
+    with tempfile.TemporaryDirectory(dir=data) as directory:
+        staged = Path(directory) / path.name
+        staged.write_bytes(existing)
+        result = SearxngSettings.ensure(directory)
+        if result == UNWRITTEN:
+            raise OSError("could not write SearXNG settings")
+        if result == WRITTEN and _read_config(path) == existing:
+            staged.replace(path)
 
 
 class MacSidecars:

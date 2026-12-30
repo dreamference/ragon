@@ -326,7 +326,6 @@ def test_oversized_valid_config_is_refused_before_install(tmp_path, monkeypatch,
     assert path.read_bytes() == oversized
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6148: existing Mac search settings are never upgraded")
 def test_prepare_search_upgrades_older_generated_settings_keeping_secret_and_preserves_custom_file(
     tmp_path,
 ):
