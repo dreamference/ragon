@@ -2082,7 +2082,9 @@ mod tests {
             assert!(refused.is_err(), "{case}: {refused:?}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "ssh-ed25519 AAAA mine\n", "{case}");
         }
-        let own = folder.path().join("ragon");
+        // On Windows the path that install.ps1 gives a node, not the temporary folder's: a short name
+        // there (`RUNNER~1`) or a space in the user's is refused, as the next test has it.
+        let own = if cfg!(windows) { PathBuf::from(r"C:\Ragon\bin\ragon.exe") } else { folder.path().join("ragon") };
         let expected = format!("command=\"{} node serve-job --key", own.display());
         authorize(&path, key, &|tag| serve_command_of(Ok(own.clone()), tag)).unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains(&expected));

@@ -338,7 +338,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($lib -notcontains "test cli::tests::$button ... ok") { throw "$button did not run" }
       # The files of one user's sandbox setup and another's, between two real accounts that the tests make
-      # and take away: an administrator, so GitHub's runner only. Names and results are all it prints.
+      # and take away: an administrator, so GitHub's runner only. It prints names, results and what a failed
+      # test says, without the accounts' names, numbers and passwords.
       - name: Sandbox files of two accounts
         if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
         shell: pwsh
@@ -347,7 +348,14 @@ jobs:
           $said = cargo test --release -p ragon-launcher --lib sandbox_share::two_accounts:: -- --ignored 2>&1 | Out-String -Stream
           $code = $LASTEXITCODE
           $said | Select-String '^(test |error)' | ForEach-Object { $_.Line }
-          if ($code -ne 0) { exit $code }
+          if ($code -ne 0) {
+            $failed = $false
+            foreach ($line in $said) {
+              if ($line -match '^failures:') { $failed = $true }
+              if ($failed) { $line -replace 'Aa1![0-9a-f]*', '<password>' -replace 'rg(alice|bob)\d+-\d+', '<$1>' -replace 'S-1-(5-21|12-1)(-\d+)+', '<account>' }
+            }
+            exit $code
+          }
           if (-not ($said -match "^test result: ok\. 4 passed")) { throw "not all four tests ran" }
       - name: Launcher tests
         if: ${{ !cancelled() }}
@@ -411,7 +419,6 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE: ${{ inputs.version }}
           TARGET: ${{ matrix.target }}
         run: |
           $ErrorActionPreference = "Stop"
@@ -420,8 +427,9 @@ jobs:
           $bin = Join-Path $work "Ragon\bin"
           $published = (Invoke-RestMethod "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/latest" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }).tag_name
           if (-not $published) { throw "no published release to update from" }
-          # A build without a version is newer than any release.
-          $tag = if ($env:CANDIDATE) { "v$env:CANDIDATE" } else { "v999.0.0" }
+          # Newer than any release, whatever version this run has: a dry run's is older than the published
+          # one, and the updater then has nothing to do and checks no signature.
+          $tag = "v999.0.0"
           $env:RAGON_INSTALL_DIR = $bin
           & powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Version $published -NoPath -NoSandbox -NoApp -NoWeb
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Version $published failed (exit $LASTEXITCODE)" }
@@ -463,7 +471,9 @@ jobs:
             } finally { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
             $after = Get-Programs
             if ($case -ne "signed") {
-              if ($code -eq 0 -or -not ($said -match "not updated: .*signature")) { throw "a candidate changed after signing was not refused for its signature" }
+              # What the updater says before it downloads anything; a failed test shows it, and this one must fail.
+              if ($code -eq 0 -or -not ($said -match "Updating Ragon .*$([regex]::Escape($tag.TrimStart('v')))")) { throw "the updater was offered nothing newer than $published ($tag, exit $code), so no signature was checked" }
+              if (-not ($said -match "not updated: .*signature")) { throw "a candidate changed after signing was not refused for its signature" }
               foreach ($name in @($before.Keys) + @($after.Keys)) {
                 if ($before[$name] -ne $after[$name]) { throw "a refused candidate changed $name" }
               }
