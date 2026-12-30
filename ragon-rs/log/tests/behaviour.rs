@@ -118,7 +118,6 @@ fn rotation_keeps_five_files_with_old_ones_compressed_and_loses_nothing() {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "bug #5799: Windows peers do not detect a replaced file"]
 fn windows_rotation_reopens_peer_handle() {
     use std::fs;
 
@@ -137,7 +136,6 @@ fn windows_rotation_reopens_peer_handle() {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "bug #5799: Windows writers drop lines when a reader blocks rotation"]
 fn windows_rotation_blocked_rename_keeps_writing() {
     use std::{fs, os::windows::fs::OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
