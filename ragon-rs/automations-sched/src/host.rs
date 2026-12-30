@@ -141,10 +141,30 @@ pub fn lock_held(path: &Path) -> Option<bool> {
 
 #[cfg(target_os = "linux")]
 fn lock_held_with(path: &Path, read: impl Fn(&str) -> Option<String>) -> Option<bool> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(path).ok()?;
-    let (dev, inode) = (meta.dev(), meta.ino());
-    let key = format!("{:02x}:{:02x}:{inode}", libc::major(dev), libc::minor(dev));
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let mounted_identity = || {
+        // O_PATH does not open the file for I/O or interfere with a lock held by this process.
+        let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH)
+            .open(path).ok()?;
+        let inode = file.metadata().ok()?.ino();
+        let info = read(&format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
+        let id = info.lines().find_map(|line| line.strip_prefix("mnt_id:"))?.trim();
+        let mounts = read("/proc/self/mountinfo")?;
+        let device = mounts.lines().find_map(|line| {
+            let mut fields = line.split_whitespace();
+            (fields.next()? == id).then(|| fields.nth(1))?
+        })?;
+        let (major, minor) = device.split_once(':')?;
+        Some((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?, inode))
+    };
+    // stat answers with the subvolume device on btrfs; procfs uses the mount's device.
+    let (major, minor, inode) = mounted_identity().or_else(|| {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((libc::major(meta.dev()), libc::minor(meta.dev()), meta.ino()))
+    })?;
+    let key = format!("{major:02x}:{minor:02x}:{inode}");
     lock_held_in(&key, || read("/proc/locks"))
 }
 
@@ -1973,8 +1993,7 @@ mod lock_tests {
     }
 
     #[test]
-    #[ignore = "bug #6220"]
-    fn lock_held_matches_mountinfo_device_when_st_dev_differs_on_btrfs() {
+        fn lock_held_matches_mountinfo_device_when_st_dev_differs_on_btrfs() {
         use std::os::unix::fs::MetadataExt as _;
 
         let dir = tempfile::tempdir().unwrap();

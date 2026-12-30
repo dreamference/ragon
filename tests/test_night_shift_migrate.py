@@ -1407,7 +1407,6 @@ def test_an_oversized_or_non_regular_timer_marker_yields_no_window(tmp_path: Pat
 
 
 @pytest.mark.skipif(not hasattr(os, "O_PATH"), reason="requires Linux procfs lock identity")
-@pytest.mark.xfail(strict=True, reason="bug #6220: btrfs subvolume st_dev differs from mount device")
 def test_lock_held_uses_mountinfo_device_on_btrfs_subvolume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

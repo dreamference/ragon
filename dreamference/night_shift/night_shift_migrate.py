@@ -106,7 +106,12 @@ class NightShiftMigrate:
             return False
         if not hasattr(os, "major"):
             return owner_pids is None and cls._probe_flock(lock_path)
-        key = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}".lower()
+        major, minor, inode = cls._mounted_lock_identity(lock_path) or (
+            os.major(st.st_dev),
+            os.minor(st.st_dev),
+            st.st_ino,
+        )
+        key = f"{major:02x}:{minor:02x}:{inode}"
         for _ in range(PROC_LOCKS_READS):
             try:
                 locks_text = Path("/proc/locks").read_text(encoding="utf-8")
@@ -121,6 +126,32 @@ class NightShiftMigrate:
                 if fields[1:4] == ["FLOCK", "ADVISORY", "WRITE"] and fields[4] in owner_pids:
                     return True
         return False
+
+    @staticmethod
+    def _mounted_lock_identity(lock_path: Path) -> tuple[int, int, int] | None:
+        """Resolve the mount device procfs uses, including for btrfs subvolumes."""
+        if not hasattr(os, "O_PATH"):
+            return None
+        try:
+            fd = os.open(lock_path, os.O_PATH)
+            try:
+                inode = os.fstat(fd).st_ino
+                lines = Path(f"/proc/self/fdinfo/{fd}").read_text(encoding="utf-8").splitlines()
+            finally:
+                os.close(fd)
+            mount_id = next(
+                (line.partition(":")[2].strip() for line in lines if line.startswith("mnt_id:")),
+                "",
+            )
+            mounts = Path("/proc/self/mountinfo").read_text(encoding="utf-8")
+            mount = next(
+                (line for line in mounts.splitlines() if line.startswith(f"{mount_id} ")), ""
+            )
+            _, _, device, *_ = mount.split(maxsplit=3)
+            major, minor = device.split(":")
+            return int(major), int(minor), inode
+        except (OSError, ValueError):
+            return None
 
     @classmethod
     def _probe_flock(cls, lock_path: Path) -> bool:
