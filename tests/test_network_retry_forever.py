@@ -3,6 +3,9 @@
 Every reading and every file is mocked: the suite never touches the real network settings.
 """
 
+import os
+import subprocess
+
 import pytest
 
 from dreamference.node import NodePrepare
@@ -170,3 +173,55 @@ def test_node_prepare_runs_only_the_exact_commands(command, allowed):
     else:
         assert NetworkRetryForever.is_fix_command(command)
         assert NodePrepare.allowed(command) is True
+
+
+def reconnects(tmp_path, devices, gateways):
+    """Runs the installed script under `sh` with a stand-in nmcli; the devices it reconnects."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    listing = "".join(f"{name}:{kind}:{state}\n" for name, kind, state in devices)
+    cases = "".join(
+        f"  *' device show {name}') printf '%s\\n%s\\n' '{v4}' '{v6}' ;;\n"
+        for name, (v4, v6) in gateways.items()
+    )
+    (bin_dir / "nmcli").write_text(
+        "#!/bin/sh\n"
+        'case " $*" in\n'
+        f"  *' -f TYPE,STATE dev') printf '%s' '{listing}' | cut -d: -f2,3 ;;\n"
+        f"  *' -f DEVICE,TYPE,STATE dev') printf '%s' '{listing}' ;;\n"
+        f"{cases}"
+        "  ' device connect '*) echo \"$3\" >>\"$CONNECTED\" ;;\n"
+        "  *) exit 2 ;;\n"
+        "esac\n"
+    )
+    (bin_dir / "logger").write_text("#!/bin/sh\n")
+    for stand_in in bin_dir.iterdir():
+        stand_in.chmod(0o755)
+    connected = tmp_path / "connected"
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "CONNECTED": str(connected)}
+    subprocess.run(["sh", "-c", SCRIPT_TEXT], env=env, check=True, timeout=30)
+    return connected.read_text().split() if connected.exists() else []
+
+
+WIFI_DOWN = ("wlan0", "wifi", "disconnected")
+CABLE = ("eth0", "ethernet", "connected")
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #6058: any cable stops the Wi-Fi recovery"
+)
+def test_a_direct_ethernet_link_does_not_skip_wifi_recovery(tmp_path):
+    assert reconnects(tmp_path, [CABLE, WIFI_DOWN], {"eth0": ("", "")}) == ["wlan0"]
+
+
+@pytest.mark.parametrize(
+    "gateway", [("192.0.2.1", ""), ("", "fe80\\:\\:1")], ids=["ipv4", "ipv6 only"]
+)
+def test_a_wired_uplink_still_skips_wifi_recovery(tmp_path, gateway):
+    assert reconnects(tmp_path, [CABLE, WIFI_DOWN], {"eth0": gateway}) == []
+
+
+def test_a_wired_uplink_beside_a_direct_link_still_skips_wifi_recovery(tmp_path):
+    devices = [CABLE, ("eth1", "ethernet", "connected"), WIFI_DOWN]
+    gateways = {"eth0": ("", ""), "eth1": ("192.0.2.1", "")}
+    assert reconnects(tmp_path, devices, gateways) == []
