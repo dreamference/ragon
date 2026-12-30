@@ -1,7 +1,9 @@
 //! `ragon profile compare <a> <b>` and `baseline [set|show]` (specs/DREAMFERENCE_PROFILING.md O5, §7.1, §7.2).
 //! Runs are read from `<root>/runs/<name>/result.json`; a baseline is a pointer file
 //! `<root>/baselines/<node>--<shape>` holding the run directory's name. Nothing here runs a model.
+use serde::Deserialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Noise floor and the least difference that can count, in percent (O5).
@@ -196,6 +198,58 @@ pub fn compare(a: &Value, b: &Value, a_name: &str, b_name: &str) -> Result<Outco
     })
 }
 
+type RequestKey = (u64, String, Option<u64>);
+type RequestOutputs = BTreeMap<RequestKey, (String, f64)>;
+
+#[derive(Deserialize)]
+struct IdentityRecord {
+    counted: bool,
+    rep: u64,
+    kind: String,
+    question: Option<u64>,
+    out_sha256: Option<String>,
+    verify_passes: Option<f64>,
+}
+
+fn request_outputs(result_path: &Path, name: &str) -> Result<RequestOutputs, String> {
+    let path = result_path.with_file_name("requests.jsonl");
+    let data = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read requests.jsonl for {name}: {e}"))?;
+    let mut outputs = BTreeMap::new();
+    for (i, text) in data.lines().enumerate() {
+        let row: IdentityRecord = serde_json::from_str(text)
+            .map_err(|e| format!("invalid request record {} for {name}: {e}", i + 1))?;
+        if !row.counted {
+            continue;
+        }
+        let (Some(hash), Some(passes)) = (row.out_sha256, row.verify_passes) else {
+            return Err(format!("output identity is missing at record {} for {name}", i + 1));
+        };
+        let key = (row.rep, row.kind, row.question);
+        if outputs.insert(key, (hash, passes)).is_some() {
+            return Err(format!("duplicate counted request at record {} for {name}", i + 1));
+        }
+    }
+    if outputs.is_empty() {
+        return Err(format!("no counted request records for {name}"));
+    }
+    Ok(outputs)
+}
+
+fn check_output_identity(a_path: &Path, a_name: &str, b_path: &Path, b_name: &str) -> Result<(), String> {
+    let a = request_outputs(a_path, a_name)?;
+    let b = request_outputs(b_path, b_name)?;
+    for (i, (key, output)) in a.iter().enumerate() {
+        if b.get(key) != Some(output) {
+            return Err(format!("not identical at request {}", i + 1));
+        }
+    }
+    if b.len() != a.len() {
+        return Err(format!("not identical at request {}", a.len() + 1));
+    }
+    Ok(())
+}
+
 fn runs_dir(root: &Path) -> PathBuf {
     root.join("runs")
 }
@@ -217,19 +271,16 @@ fn locate(root: &Path, arg: &str) -> PathBuf {
     dir.join("result.json")
 }
 
-fn load(root: &Path, arg: &str) -> Result<(Value, String), String> {
-    load_path(&locate(root, arg), arg)
-}
-
-fn load_path(f: &Path, arg: &str) -> Result<(Value, String), String> {
-    let text = std::fs::read_to_string(f).map_err(|e| format!("❌ Cannot read {arg}: {e}"))?;
+fn load(root: &Path, arg: &str) -> Result<(Value, String, PathBuf), String> {
+    let f = locate(root, arg);
+    let text = std::fs::read_to_string(&f).map_err(|e| format!("❌ Cannot read {arg}: {e}"))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("❌ {arg} is not a result: {e}"))?;
     let name = f
         .parent()
         .and_then(|d| d.file_name())
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| arg.to_string());
-    Ok((v, name))
+    Ok((v, name, f))
 }
 
 /// The run the baseline of this node and shape points at, by directory name.
@@ -241,8 +292,7 @@ pub fn baseline_get(root: &Path, node: &str, shape: &str) -> Option<String> {
 
 /// Records a clean run as the baseline of its node and shape (§7.1).
 pub fn baseline_set(root: &Path, arg: &str) -> Result<String, String> {
-    let source = locate(root, arg);
-    let (r, name) = load_path(&source, arg)?;
+    let (r, name, source) = load(root, arg)?;
     if state_of(&r) != "clean" {
         return Err(format!(
             "❌ A baseline is only set from a clean run; {name} is \"{}\".",
@@ -306,11 +356,11 @@ pub fn run(args: &[String]) -> i32 {
     };
     match pos.as_slice() {
         ["compare", a, b] => {
-            let resolve = |x: &str, other: &str| -> Result<(Value, String), String> {
+            let resolve = |x: &str, other: &str| -> Result<(Value, String, PathBuf), String> {
                 if x != "baseline" {
                     return load(&root, x);
                 }
-                let (o, other_name) = load(&root, other)?;
+                let (o, other_name, _) = load(&root, other)?;
                 let n = recorded_node(&o, &other_name)?;
                 let s = o["shape"]["name"].as_str().unwrap_or("run");
                 let name = baseline_get(&root, n, s)
@@ -318,7 +368,24 @@ pub fn run(args: &[String]) -> i32 {
                 load(&root, &name)
             };
             let res = resolve(a, b).and_then(|x| resolve(b, a).map(|y| (x, y)));
-            match res.and_then(|((ra, na), (rb, nb))| compare(&ra, &rb, &na, &nb)) {
+            match res.and_then(|((ra, na, pa), (rb, nb, pb))| {
+                let mut outcome = compare(&ra, &rb, &na, &nb)?;
+                if outcome.lines.is_empty() {
+                    return Ok(outcome);
+                }
+                if ra["shape"]["name"] == "four-streams"
+                    && ra["identical"] == "identity: batch-dependent"
+                {
+                    outcome.text.insert_str(0, "identity: batch-dependent\n");
+                } else if let Err(why) = check_output_identity(&pa, &na, &pb, &nb) {
+                    return Ok(Outcome {
+                        verdict: Verdict::Unclear,
+                        lines: vec![],
+                        text: format!("no verdict: {why}\n"),
+                    });
+                }
+                Ok(outcome)
+            }) {
                 Ok(o) => {
                     print!("{}", crate::output::normalise(&o.text));
                     match o.verdict {

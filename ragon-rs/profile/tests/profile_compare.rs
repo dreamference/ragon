@@ -25,6 +25,7 @@ fn fixture(root: &Path, name: &str, decode: f64, ttft: f64, spread: f64, state: 
     let d = root.join("runs").join(name);
     std::fs::create_dir_all(&d).unwrap();
     std::fs::write(d.join("result.json"), serde_json::to_string_pretty(&r).unwrap()).unwrap();
+    write_requests(root, name, 'a', 8);
 }
 
 fn verdict(root: &Path, a: &str, b: &str) -> (Verdict, String) {
@@ -189,7 +190,6 @@ fn baseline_cli_defaults_to_the_installed_node_id() {
 }
 
 #[test]
-#[ignore = "bug #6004"]
 fn compare_withholds_speed_verdict_for_different_counted_output() {
     let root = tmp("different-outputs");
     fixture(&root, "a", 100.0, 1.0, 0.3, "clean");
@@ -201,8 +201,6 @@ fn compare_withholds_speed_verdict_for_different_counted_output() {
             .output()
             .unwrap()
     };
-    write_requests(&root, "a", 'a', 8);
-    write_requests(&root, "b", 'b', 8);
     for (hash, passes) in [('b', 8), ('a', 9)] {
         write_requests(&root, "b", hash, passes);
         let mismatch = compare();
@@ -231,4 +229,30 @@ fn write_requests(root: &Path, name: &str, hash: char, passes: u64) {
     ];
     let path = root.join("runs").join(name).join("requests.jsonl");
     std::fs::write(path, format!("{}\n{}\n", rows[0], rows[1])).unwrap();
+}
+
+#[test]
+fn four_streams_speed_verdict_labels_a_batch_dependent_base() {
+    let root = tmp("batch-dependent");
+    fixture(&root, "a", 100.0, 1.0, 0.3, "clean");
+    fixture(&root, "b", 110.0, 1.0, 0.3, "clean");
+    for name in ["a", "b"] {
+        let path = root.join("runs").join(name).join("result.json");
+        let mut r: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        r["shape"]["name"] = json!("four-streams");
+        r["figures"]["aggregate"]["span_tok_s"] = r["figures"]["all"]["decode_tok_s"].clone();
+        if name == "a" {
+            r["identical"] = json!("identity: batch-dependent");
+        }
+        std::fs::write(path, serde_json::to_vec(&r).unwrap()).unwrap();
+    }
+    write_requests(&root, "b", 'b', 8);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-profile"))
+        .args(["compare", "a", "b", "--out"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("identity: batch-dependent"), "{text}");
 }
