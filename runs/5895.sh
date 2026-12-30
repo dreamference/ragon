@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=linux scope=shared kit=none tools=python3.11
+# est_minutes=3 needs=none platform=linux scope=shared kit=none tools=python3.11,docker
 # Count through a loopback peer while the primary is held and check the refusal without a tokenizer.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
