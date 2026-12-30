@@ -9,7 +9,7 @@ afterEach(async () => {
   if (temp) await fs.rm(temp, { recursive: true, force: true });
 });
 
-it.skipIf(process.platform !== "linux").fails("binds the SSH proof executables into its isolated mount (bug #5165)", async () => {
+it.skipIf(process.platform !== "linux")("binds the SSH proof executables into its isolated mount (bug #5165)", async () => {
   temp = await fs.mkdtemp(path.join(os.tmpdir(), "ssh-proof-"));
   const node = path.join(temp, "node");
   const candidate = path.join(temp, "candidate");
