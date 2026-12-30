@@ -301,7 +301,6 @@ def test_a_request_that_must_wait_does_not_block_the_ones_behind_it() -> None:
     assert door.policy.position(long) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5913: a cap or home wait gets a queue place")
 def test_a_session_held_by_the_user_cap_has_no_place_in_the_queue() -> None:
     door = Door(user_sessions=1, a=1)
     door.send(session="s")
@@ -310,7 +309,6 @@ def test_a_session_held_by_the_user_cap_has_no_place_in_the_queue() -> None:
     assert (door.policy.position(capped), door.policy.position(eligible)) == (None, 1)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5913: a cap or home wait gets a queue place")
 def test_a_request_that_waits_for_its_home_has_no_place_in_the_queue() -> None:
     door = Door(a=1, b=1)
     door.send(session="s")

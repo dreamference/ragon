@@ -532,7 +532,6 @@ def test_a_waiting_client_learns_its_place_and_nothing_else(machines):
         link.close()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5913: a cap or home wait gets a queue place")
 def test_queue_status_distinguishes_session_cap_from_seat_wait(machines):
     front, a, b = machines
     (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 1, "nodes": {}}')
