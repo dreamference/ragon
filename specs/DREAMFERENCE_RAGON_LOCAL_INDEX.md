@@ -644,8 +644,9 @@ Every name below is final.
 1. `ragon-rs/src/docs_index.rs` and four hooks in `ragon-rs/src/lib.rs` (the module, the `docs`
    subcommand, the session start and block, `with_tools`) plus `Parts.docs` in
    `ragon-rs/src/prompt.rs` (also in `current_parts`, so `ragon prompt show --composed` and the Ask
-   bridge see the block). `docs_index::binary()` looks in
-   `~/.local/share/dreamference/ragon/bin` (`RAGON_DOCS_BIN` overrides it), finds the
+   bridge see the block). `docs_index::binary()` looks beside the running `ragon`, links
+   resolved, then in `~/.local/share/dreamference/ragon/bin` (`RAGON_DOCS_BIN` overrides both, even if its path is unusable;
+   the order of CODE_INDEX §4.2, so a `RAGON_INSTALL_DIR` install finds its own, #5630), finds the
    home as `code_index.rs` does, and starts the session process in its own process group on Unix
    only, so the launcher still builds for Windows, where there is no `ragon-docs`.
 2. `dreamference/runner/codex_branded_builder.py`: `DOCS_*` constants, `build_docs_index()`
