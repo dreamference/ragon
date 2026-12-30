@@ -2857,21 +2857,21 @@ impl BrowserSession {
     fn close_target(&mut self, target: &str) -> io::Result<()> {
         match self.send_command("Target.closeTarget", json!({"targetId": target}), None) {
             Ok(reply) if reply["success"] == false => {
-                Err(io::Error::other("DevTools declined to close a tab"))
+                return Err(io::Error::other("DevTools declined to close a tab"));
             }
-            Ok(_) => Ok(()),
+            Ok(_) => {}
             Err(error)
                 if matches!(
                     error.to_string().as_str(),
                     "Target.closeTarget failed: No target with given id found"
                         | "Target.closeTarget failed: No such target"
                         | "Target.closeTarget failed: unknown target"
-                ) =>
-            {
-                Ok(())
-            }
-            Err(error) => Err(error),
+                ) => {}
+            Err(error) => return Err(error),
         }
+        // A popup can be in both the owned-target list and the pending popup queue.
+        self.popups.retain(|(target_id, _)| target_id != target);
+        Ok(())
     }
 
     /// Closes every queued pop-up target without resuming or adopting it.
