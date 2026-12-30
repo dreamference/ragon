@@ -55,7 +55,7 @@ fn with_audit_lock<T>(path: &Path, work: impl FnOnce(&mut File) -> io::Result<T>
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     // Match Python's lock on the live inode. A writer waiting over a rename retries on the new file.
     loop {
-        let mut file = OpenOptions::new().append(true).create(true).mode(0o600).open(path)?;
+        let mut file = OpenOptions::new().read(true).append(true).create(true).mode(0o600).open(path)?;
         file.lock()?;
         let opened = file.metadata()?;
         match std::fs::metadata(path) {

@@ -2625,17 +2625,13 @@
 /runs/6131.sh @dreamference/messengers
 /runs/5931.sh                                      @dreamference/release
 /runs/6148.sh                                      @dreamference/web
-/runs/6216.sh                                      @dreamference/release
 /runs/5953.sh                                      @dreamference/release
 /runs/6089.sh                                      @dreamference/release
+/runs/5233.sh @dreamference/release
 /runs/6456.sh @dreamference/release
 /runs/6455.sh @dreamference/release
 /runs/6449.sh @dreamference/desktop
 /runs/6473.sh @dreamference/desktop
-/codex-tests/patches/0030-tests-restored-home-rollouts.patch @dreamference/agent
-/codex-patches/0083-restored-home-rollouts.patch @dreamference/agent
-/ragon-rs/relocated_rollouts.rs @dreamference/agent
-/runs/6464.sh @dreamference/agent
 /runs/6234.sh @dreamference/web
 /runs/6219.sh @dreamference/web
 /runs/6203.sh @dreamference/web
@@ -2647,7 +2643,6 @@
 /runs/5944.sh @dreamference/desktop
 /runs/6346.sh @dreamference/desktop
 /runs/6350.sh @dreamference/desktop
-/runs/6356.sh @dreamference/desktop
 /runs/6095.sh @dreamference/desktop
 /runs/6472.sh @dreamference/desktop
 /runs/6185.sh @dreamference/desktop
