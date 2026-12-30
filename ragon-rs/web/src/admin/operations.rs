@@ -260,7 +260,7 @@ async fn cancel(request: &Request<'_>, headers: &HeaderMap, id: &str, body: Body
         }
     }
     // A caller that gives up mid-stop gives the claim back, so the same request ID is not "running" for ever.
-    let _unanswered = super::UnansweredNonce { admin, actor: actor.clone(), nonce: nonce.to_owned() };
+    let _unanswered = super::UnansweredNonce { server: Arc::clone(request.server), actor: actor.clone(), nonce: nonce.to_owned() };
     // The durable binding outlives a restart: an ID a command holds cannot cancel, and the reverse.
     match admin.bind_v1_intent(state_dir, &request_key, &intent, None, now) {
         Ok(super::V1Bind::Created | super::V1Bind::Existing(_)) => {}

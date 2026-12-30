@@ -565,6 +565,17 @@ pub(super) fn current_request_id() -> String {
         .unwrap_or_else(|_| super::hop::fresh_nonce())
 }
 
+/// `future` for a task of its own, under this request's ID.
+pub(super) fn with_request_id<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    let id = REQUEST_ID.try_with(Clone::clone).ok();
+    async move {
+        match id {
+            Some(id) => REQUEST_ID.scope(id, future).await,
+            None => future.await,
+        }
+    }
+}
+
 pub(super) fn tagged(mut line: Value) -> Value {
     let _ = REQUEST_ID.try_with(|id| line["requestId"] = json!(id));
     line

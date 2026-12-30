@@ -90,6 +90,25 @@ impl Runner for Recorder {
     }
 }
 
+/// `inner`, whose `chat.stop` ends only when `ends` says so.
+struct Slow {
+    inner: Arc<dyn Runner>,
+    ends: Arc<tokio::sync::Notify>,
+}
+
+impl Runner for Slow {
+    fn run(&self, request: RunRequest) -> ragon_web_server::admin::Boxed<RunAnswer> {
+        let ends = (request.action == "chat.stop").then(|| self.ends.clone());
+        let answer = self.inner.run(request);
+        Box::pin(async move {
+            if let Some(ends) = ends {
+                ends.notified().await;
+            }
+            answer.await
+        })
+    }
+}
+
 /// Accepts the token `good` for any request, once per request, and notes what it was asked.
 struct Tokens {
     asked: Mutex<Vec<(String, String, String, String)>>,
@@ -1149,15 +1168,25 @@ async fn a_request_the_catalogue_refuses_runs_nothing_and_logs_no_input() {
 // T22: the change lock and presence.
 
 #[tokio::test]
-async fn a_request_dropped_mid_run_gives_the_node_lock_back() {
+async fn a_request_dropped_mid_run_gives_the_node_lock_back_when_its_change_ends() {
     let env = env("t22-drop", true, &[]).await;
-    // The runner never answers: the caller gives up (a client timeout or a closed connection).
-    env.reads.lock().unwrap().insert(format!("{N1} chat.stop"), None);
+    let ends = Arc::new(tokio::sync::Notify::new());
+    env.server.admin.set_parts(|parts| parts.runner = Arc::new(Slow { inner: parts.runner.clone(), ends: ends.clone() }));
     let dropped = tokio::time::timeout(std::time::Duration::from_millis(300), send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 1)))).await;
     assert!(dropped.is_err(), "the request was meant to hang");
-    // Nothing is running on the node any more: another change must not be told it is busy.
-    *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true }) };
-    let next = send(&env, &Spec::post("run", run_body(N1, "chat.start", json!({}), 2)).as_token(BO)).await;
+    // The caller gave up, the change still runs: the node takes no second one (RQ-24.1).
+    let busy = send(&env, &Spec::post("run", run_body(N1, "chat.start", json!({}), 2)).as_token(BO)).await;
+    assert_eq!((busy.0, json_of(&busy.1)["busy"].clone()), (StatusCode::CONFLICT, json!(true)), "{}", busy.1);
+    // It ended, with nobody waiting: another change must not be told the node is busy.
+    ends.notify_one();
+    let mut next = (StatusCode::CONFLICT, String::new());
+    for nonce in 3..103 {
+        next = send(&env, &Spec::post("run", run_body(N1, "chat.start", json!({}), nonce)).as_token(BO)).await;
+        if next.0 != StatusCode::CONFLICT {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     assert_eq!(next.0, StatusCode::OK, "{}", next.1);
 }
 

@@ -1365,7 +1365,6 @@ else:
 /// for a second one, lose its audit line or leave its request ID unconfirmed.
 #[cfg(unix)]
 #[tokio::test]
-#[ignore = "bug #6208"]
 async fn a_change_whose_connection_closes_runs_to_its_end_under_its_lock_and_keeps_its_answer() {
     use std::os::unix::fs::PermissionsExt;
 

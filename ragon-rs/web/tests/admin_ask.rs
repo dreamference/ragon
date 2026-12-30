@@ -2619,8 +2619,8 @@ async fn rv6_inline_change_handed_over_before_a_restart_is_never_run_again() {
     let _ = pending.await;
 }
 
-// A dropped connection mid-run (the lost acknowledgement) does not leave "still running" forever: the identical
-// retry is answered from the job store, and the job runs once.
+// A dropped connection mid-run (the lost acknowledgement) does not leave "still running" forever: the start
+// goes on without its caller, the identical retry is answered with its job, and the job runs once.
 #[tokio::test]
 async fn rv6_dropped_connection_mid_run_is_recovered_from_the_job_store() {
     let env = env("rv6-dropped-connection", true).await;
@@ -2636,11 +2636,40 @@ async fn rv6_dropped_connection_mid_run_is_recovered_from_the_job_store() {
     }
     pending.abort();
     let _ = pending.await;
-    *env.gate.lock().unwrap() = None;
-    env.server.admin.finished(N1, "feedface00001995");
     let (status, body) = send(&env, &pause).await;
+    assert_eq!(status, StatusCode::CONFLICT, "the start still runs: {body}");
+    gate.notify_one();
+    let (mut status, mut body) = (status, body);
+    for _ in 0..100 {
+        (status, body) = send(&env, &pause).await;
+        if status != StatusCode::CONFLICT {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(json_of(&body)["id"].as_str(), Some("feedface00001995"), "{body}");
+    assert_eq!(runs(&env), 1);
+}
+
+// A server that ended mid-run kept no answer: the identical retry is answered from the job store, and the job
+// runs once.
+#[tokio::test]
+async fn rv6_restart_mid_run_is_recovered_from_the_job_store() {
+    let mut env = env("rv6-restart-mid-run", true).await;
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "feedface00001996".into(), member: false };
+    *env.gate.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
+    let pause = rest_post_key(N1, "fleet:run", json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": [N1] }), 1996);
+    let pending = tokio::spawn(send_to(env.server.clone(), pause.clone()));
+    while runs(&env) == 0 {
+        tokio::task::yield_now().await;
+    }
+    pending.abort();
+    let _ = pending.await;
+    restart_server(&mut env);
+    let (status, body) = send(&env, &pause).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(json_of(&body)["id"].as_str(), Some("feedface00001996"), "{body}");
     assert_eq!(runs(&env), 1);
 }
 

@@ -1167,29 +1167,29 @@ fn client_kind(headers: &HeaderMap, key: bool) -> &'static str {
 }
 
 /// The admin's one running box action; ends when the request's answer is sent.
-struct AskRunning<'a> {
-    admin: &'a Admin,
+struct AskRunning {
+    server: Arc<Server>,
     user_id: String,
 }
 
-impl Drop for AskRunning<'_> {
+impl Drop for AskRunning {
     fn drop(&mut self) {
-        self.admin.ask().end(&self.user_id);
+        self.server.admin.ask().end(&self.user_id);
     }
 }
 
 /// The change locks one request holds: let go when the request ends or is dropped before it handed them to a job.
-struct HeldLocks<'a> {
-    admin: &'a Admin,
-    nodes: &'a [String],
+struct HeldLocks {
+    server: Arc<Server>,
+    nodes: Vec<String>,
     held: std::sync::atomic::AtomicBool,
 }
 
-impl HeldLocks<'_> {
+impl HeldLocks {
     fn let_go(&self) {
         if self.held.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            let mut state = self.admin.state();
-            for each in self.nodes {
+            let mut state = self.server.admin.state();
+            for each in &self.nodes {
                 state.release(each, None);
             }
         }
@@ -1200,23 +1200,23 @@ impl HeldLocks<'_> {
     }
 }
 
-impl Drop for HeldLocks<'_> {
+impl Drop for HeldLocks {
     fn drop(&mut self) {
         self.let_go();
     }
 }
 
 /// Gives back a v1 memory claim that never got its answer when the request ends (also when its
-/// connection drops mid-run); the durable phase then answers an identical retry.
-struct UnansweredNonce<'a> {
-    admin: &'a Admin,
+/// connection drops before the change is sent); the durable phase then answers an identical retry.
+struct UnansweredNonce {
+    server: Arc<Server>,
     actor: String,
     nonce: String,
 }
 
-impl Drop for UnansweredNonce<'_> {
+impl Drop for UnansweredNonce {
     fn drop(&mut self) {
-        self.admin.state().forget_unanswered(&self.actor, &self.nonce);
+        self.server.admin.state().forget_unanswered(&self.actor, &self.nonce);
     }
 }
 
@@ -3707,7 +3707,7 @@ async fn run(
             exec_inputs[field] = id.clone();
         }
     }
-    let mut request = RunRequest { node: target_node.clone(), action: action.clone(), inputs: exec_inputs, risk: risk.clone(), job: runs_as_job, step_up: false, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
+    let request = RunRequest { node: target_node.clone(), action: action.clone(), inputs: exec_inputs, risk: risk.clone(), job: runs_as_job, step_up: false, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     let mut claimed = if remember {
         admin.state().peek_for(&receipt_actor, &nonce, &node, &intent, request.job, now, keep)
     } else {
@@ -3841,13 +3841,13 @@ async fn run(
         return refused;
     }
     // One box action at a time per admin, held until its answer (a long one: until its job starts).
-    let _running = match &ask {
+    let running = match &ask {
         None => None,
         Some(_) => {
             if !admin.ask().begin(&caller.user_id) {
                 return refuse(StatusCode::CONFLICT, text::ASK_BUSY, "ask: one at a time", json!({ "refused": "ask_busy" }));
             }
-            Some(AskRunning { admin, user_id: caller.user_id.clone() })
+            Some(AskRunning { server: Arc::clone(server), user_id: caller.user_id.clone() })
         }
     };
     let mut stepped = false;
@@ -3899,7 +3899,7 @@ async fn run(
     }
     // From here an unanswered memory claim must not outlive this request: a dropped connection leaves
     // the durable `Dispatched` phase to answer an identical retry instead of "still running" forever.
-    let _unanswered = v1_durable.then(|| UnansweredNonce { admin, actor: receipt_actor.clone(), nonce: nonce.clone() });
+    let unanswered = v1_durable.then(|| UnansweredNonce { server: Arc::clone(server), actor: receipt_actor.clone(), nonce: nonce.clone() });
     let mut prior_phase = ClaimPhase::Reserved;
     if v1_durable {
         let binding = ask.as_ref().map(|(_, ticket)| AskBinding {
@@ -3976,7 +3976,7 @@ async fn run(
         }
     }
     // A request dropped mid-run (its caller gave up or the connection closed) must not keep the lock.
-    let held = HeldLocks { admin, nodes: &locked, held: std::sync::atomic::AtomicBool::new(true) };
+    let held = HeldLocks { server: Arc::clone(server), nodes: locked, held: std::sync::atomic::AtomicBool::new(true) };
     let release = || held.let_go();
     // On disk before anything is handed to the runner: this key (and, for the box, this ticket) may have run.
     let ticket_key = ask.as_ref().map(|(id, _)| ticket_digest(&caller.user_id, id));
@@ -4057,6 +4057,91 @@ async fn run(
         }
         return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
     }
+    let sent = Sent {
+        server: Arc::clone(server),
+        caller: caller.clone(),
+        headers: headers.clone(),
+        runner: parts.runner,
+        v1: submission.is_some(),
+        node,
+        target_node,
+        action,
+        inputs,
+        shown,
+        risk,
+        stepped,
+        confirmed_key,
+        selected_audit: selected_audit.map(str::to_owned),
+        receipt_id: receipt_id.map(str::to_owned),
+        receipt_actor,
+        nonce,
+        now,
+        remember,
+        v1_durable,
+        ticket_key,
+        ask,
+        link_base,
+        request,
+        running,
+        unanswered,
+        held,
+    };
+    if !changing {
+        return dispatched(sent).await;
+    }
+    // A change that was sent runs to its end, whoever still waits for it: its page may be closed, and
+    // the node's lock, the audit line and the answer kept for a retry must still be the change's own.
+    match tokio::spawn(rest::with_request_id(dispatched(sent))).await {
+        Ok(response) => response,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        Err(_) => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
+    }
+}
+
+/// An admitted request at its hand-over to the runner, with all that it holds until its answer.
+struct Sent {
+    server: Arc<Server>,
+    caller: Caller,
+    headers: HeaderMap,
+    runner: Arc<dyn Runner>,
+    /// A named v1 operation, not `/api/admin/run`.
+    v1: bool,
+    node: String,
+    target_node: String,
+    action: String,
+    inputs: Value,
+    shown: Value,
+    risk: String,
+    stepped: bool,
+    confirmed_key: bool,
+    selected_audit: Option<String>,
+    receipt_id: Option<String>,
+    receipt_actor: String,
+    nonce: String,
+    now: u64,
+    remember: bool,
+    v1_durable: bool,
+    ticket_key: Option<String>,
+    ask: Option<(String, ask_actions::Ticket)>,
+    link_base: Option<String>,
+    request: RunRequest,
+    running: Option<AskRunning>,
+    unanswered: Option<UnansweredNonce>,
+    held: HeldLocks,
+}
+
+/// Runs the request and settles it: the change lock, the audit line and the answer a retry gets.
+async fn dispatched(sent: Sent) -> Response {
+    let Sent {
+        server, caller, headers, runner, v1, node, target_node, action, inputs, shown, risk, stepped, confirmed_key,
+        selected_audit, receipt_id, receipt_actor, nonce, now, remember, v1_durable, ticket_key, ask, link_base,
+        mut request, running: _running, unanswered: _unanswered, held,
+    } = sent;
+    let (server, caller, headers) = (&server, &caller, &headers);
+    let admin = &server.admin;
+    let state_dir = server.config.state_dir.as_path();
+    let (selected_audit, receipt_id) = (selected_audit.as_deref(), receipt_id.as_deref());
+    let release = || held.let_go();
     // After the hand-over: a failed write is reported, never undone.
     let recorded_key_for_settle = request.request_key.clone();
     let settle = |phase: ClaimPhase, answer: Option<Value>, job: Option<&str>| {
@@ -4072,12 +4157,12 @@ async fn run(
     };
     request.step_up = stepped || confirmed_key;
     let outcome = if action.starts_with("admin.key.") {
-        match parts.runner.allow_inline(&request).await {
+        match runner.allow_inline(&request).await {
             Ok(()) => key_actions::run(server, caller, headers, &action, &inputs).await,
             Err(reason) => RunAnswer::Failed { reason },
         }
     } else if matches!(action.as_str(), "cert.renew" | "cert.revoke") {
-        match parts.runner.allow_inline(&request).await {
+        match runner.allow_inline(&request).await {
             Ok(()) => RunAnswer::Done {
                 result: json!({
                     "ok": false,
@@ -4094,7 +4179,7 @@ async fn run(
     } else if action == "energy.show" {
         run_energy_show(server, request).await
     } else {
-        parts.runner.run(request).await
+        runner.run(request).await
     };
     let write = |result: &str, job: Option<&str>| {
         admin.write_targeted_receipt(
@@ -4110,10 +4195,10 @@ async fn run(
             // once the member has started it, and the member's own job record holds its node until
             // the job ends (`AdminJobs.change_holder`, §5.2). A group lock is never let go here:
             // without such a board it is refused before anything runs, above.
-            if member && locked.len() == 1 && !admin.jobs.board().tracks_member_jobs() {
+            if member && held.nodes.len() == 1 && !admin.jobs.board().tracks_member_jobs() {
                 release();
             } else {
-                admin.state().bind_group(&locked, &job);
+                admin.state().bind_group(&held.nodes, &job);
                 // A job holds it now; the job's end lets it go.
                 held.keep();
             }
@@ -4121,7 +4206,7 @@ async fn run(
                 admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Job { job: job.clone() });
             }
             write("ok", Some(&job));
-            if submission.is_some() {
+            if v1 {
                 let board_rec = admin.jobs.board().job(&job).await.ok();
                 let op_body = project_v1_operation(&job, &target_node, &action, now, board_rec.as_ref())
                     .unwrap_or_else(|_| queued_operation(&job, &target_node, &action, now));
@@ -4207,7 +4292,7 @@ async fn run(
                     admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Failed { summary: summary.to_string() });
                 }
                 write("refused: intent changed", None);
-                return intent_changed(result["summary"].clone(), submission.is_none());
+                return intent_changed(result["summary"].clone(), !v1);
             }
             // "Not now" and "no answer yet" are not the request's answer: the retry must reach the
             // node, whose own receipt says whether it ran.
@@ -4255,7 +4340,7 @@ async fn run(
             if ok && action == "forge.status" {
                 project_forge_status(server, caller, headers, &node, &mut first);
             }
-            if ok && (submission.is_none() || caller.key.is_none()) && let Some(once) = once {
+            if ok && (!v1 || caller.key.is_none()) && let Some(once) = once {
                 first["result"]["once"] = decorate_once(&action, link_base.as_deref(), once);
             }
             answer(StatusCode::OK, first)
@@ -4297,7 +4382,7 @@ async fn run(
             // Any other read on a member that is off the network, unpaired or too old is an
             // unavailable area, not a gateway fault: the page shows the reason in place.
             if risk == "read"
-                && submission.is_none()
+                && !v1
                 && known_unavailable_failure_code(&reason).is_some()
             {
                 return answer(
