@@ -18,8 +18,15 @@ impl Suspension {
 }
 
 fn attempt_timeout(engine: &str) -> Duration {
-    // PubMed waits for a provider slot before each of ESearch and EFetch.
-    Duration::from_secs(if engine == "pubmed" { 25 } else { 8 })
+    let request_budget = Duration::from_secs(8);
+    match engine {
+        // PubMed waits for a slot before each of ESearch and EFetch.
+        "pubmed" => Duration::from_secs(25),
+        "arxiv" | "semantic scholar" | "crossref" | "openalex" => {
+            crate::engines::science::MIN_PROVIDER_INTERVAL + request_budget
+        }
+        _ => request_budget,
+    }
 }
 
 pub(crate) struct Slot {
@@ -107,9 +114,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_pubmed_gets_the_two_request_budget() {
+    fn paced_engines_get_a_budget_for_their_provider_slots() {
         assert_eq!(attempt_timeout("pubmed"), Duration::from_secs(25));
-        assert_eq!(attempt_timeout("arxiv"), Duration::from_secs(8));
+        assert_eq!(attempt_timeout("arxiv"), Duration::from_secs(18));
         assert_eq!(attempt_timeout("stub"), Duration::from_secs(8));
     }
 }

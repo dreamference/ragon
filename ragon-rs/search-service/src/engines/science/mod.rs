@@ -28,7 +28,7 @@ use std::{
 
 pub(super) const PAGE_SIZE: u32 = 10;
 pub(super) const MAX_OFFSET: u64 = 10_000;
-pub(super) const MIN_PROVIDER_INTERVAL: Duration = Duration::from_secs(10);
+pub(crate) const MIN_PROVIDER_INTERVAL: Duration = Duration::from_secs(10);
 
 static GLOBAL_PACER: LazyLock<ProviderPacer> =
     LazyLock::new(|| ProviderPacer::new(MIN_PROVIDER_INTERVAL));
@@ -576,7 +576,6 @@ mod tests {
     use crate::Category;
 
     #[tokio::test]
-    #[ignore = "bug #5987: the retry times out waiting for the provider's next slot"]
     async fn a_fast_science_error_still_sends_its_paced_retry() {
         use crate::{Query, RawResult, async_trait, core::router};
         use axum::{Router, http::StatusCode, routing::get};
