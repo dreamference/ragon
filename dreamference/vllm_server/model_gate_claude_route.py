@@ -82,7 +82,6 @@ PIECE: Final[int] = 1 << 16
 CRLF: Final[bytes] = b"\r\n"
 # How long a streamed answer's first event waits for the engine to accept or refuse the request, so
 # that a refusal still has its HTTP status. An engine that says nothing yet is not waited for.
-ACCEPT_WAIT_S: Final[float] = 1.0
 # A stream with nothing to say sends a `ping` this often (CL-7).
 PING_S: Final[float] = 10.0
 # What a broken connection, or an answer that is no HTTP, raises.
@@ -955,15 +954,16 @@ class ModelGateClaudeRoute:
             yield bytes(held)
 
     async def patiently(self, call: ClaudeCall, work: Awaitable[Any]) -> Any:  # noqa: ANN401 - the work's result
-        """The work's result, the client told meanwhile that its request is being worked on."""
+        """Wait silently before the stream starts, then keep the open stream alive."""
+        if not call.streaming:
+            return await work
         task = asyncio.ensure_future(work)
         try:
             while True:
-                wait = PING_S if call.streaming else ACCEPT_WAIT_S
-                done, _ = await asyncio.wait((task,), timeout=wait)
+                done, _ = await asyncio.wait((task,), timeout=PING_S)
                 if done:
                     return task.result()
-                await self.send(call, [ClaudeStream.ping()] if call.streaming else [])
+                await self.send(call, [ClaudeStream.ping()])
         finally:
             if not task.done():
                 task.cancel()

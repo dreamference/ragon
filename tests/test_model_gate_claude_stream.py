@@ -261,16 +261,7 @@ def test_the_message_starts_before_the_engine_has_read_the_prompt(gate):
     assert time.monotonic() - began < 3
 
 
-def test_an_engine_that_says_nothing_at_all_is_not_waited_for(gate, monkeypatch):
-    monkeypatch.setattr(route, "ACCEPT_WAIT_S", 0.05)
-    monkeypatch.setattr(route, "PING_S", 0.05)
-    gate.engine.queue(None, 0)
-    assert first_events(gate, 3) == ["message_start", "ping", "ping"]
-
-
-@pytest.mark.xfail(strict=True, reason="bug #5756: stream starts before engine acceptance")
-def test_no_stream_head_before_engine_acceptance(gate, monkeypatch):
-    monkeypatch.setattr(route, "ACCEPT_WAIT_S", 0.05, raising=False)
+def test_no_stream_head_before_engine_acceptance(gate):
     waiting = threading.Event()
     release = threading.Event()
 
