@@ -22,6 +22,7 @@ use serde_json::Value;
 
 const THREAD: &str = "01501d9e-35a4-7942-99ae-c3151dc137cc";
 const EXEC: &str = "01501d9e-35a4-7942-99ae-c3151dc1eeee";
+const REVERTED: &str = "01501d9e-35a4-7942-99ae-c3151dc14e4e";
 const SECRET_PROJECT: &str = "01501d9e-35a4-7942-99ae-c3151dc15ec7";
 
 struct Scratch {
@@ -943,6 +944,100 @@ async fn a_deletion_codex_could_not_carry_out_is_reported_and_still_holds() {
     append(&path, &said("AgentMessage", "two"));
     let report = agent.cycle(&away(&laptop)).await;
     assert!(!tried_to_send(&report, THREAD), "{:?}", report.errors);
+}
+
+/// The other device deletes `thread` from its synced copy.
+#[cfg(unix)]
+async fn deleted_elsewhere(hub: &Hub, thread: &str) {
+    let browser = phone(hub, auth::Scope::Control);
+    assert_eq!(post(hub, &format!("/api/sync/threads/{thread}/delete"), &browser).await, 200);
+}
+
+/// Bug #5615: the laptop was offline for its last turn when the phone deleted the stale copy.
+#[cfg(unix)]
+#[tokio::test]
+async fn tombstone_preserves_unsynced_offline_turns() {
+    let scratch = scratch("offline-turns");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let path = rollout_path(&laptop, THREAD);
+    write(&path, &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one")));
+    let mut agent = agent(&laptop, &ragon, Settings::default());
+    let hub_client = client(&hub, &laptop);
+    agent.cycle(&hub_client).await;
+    let store = hub.server.sync_store().unwrap();
+    assert!(store.record(THREAD).is_some());
+
+    append(&path, &said("AgentMessage", "only on the laptop"));
+    let whole = std::fs::read_to_string(&path).unwrap();
+    deleted_elsewhere(&hub, THREAD).await;
+    agent.cycle(&hub_client).await;
+    assert_eq!(std::fs::read_to_string(&path).ok(), Some(whole), "the turn the hub never had is lost");
+
+    // It stays here, whatever is added to it, and never goes back to the hub.
+    append(&path, &said("UserMessage", "later"));
+    for _ in 0..3 {
+        agent.cycle(&hub_client).await;
+    }
+    assert!(path.exists());
+    assert!(store.record(THREAD).is_none());
+    assert!(store.threads().is_empty());
+}
+
+/// Bug #5615: a revert made offline starts a second rollout of the thread, which the hub never saw.
+#[cfg(unix)]
+#[tokio::test]
+async fn tombstone_preserves_a_rollout_the_hub_never_had() {
+    let scratch = scratch("offline-revert");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let path = rollout_path(&laptop, THREAD);
+    write(&path, &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one")));
+    let mut agent = agent(&laptop, &ragon, Settings::default());
+    let hub_client = client(&hub, &laptop);
+    agent.cycle(&hub_client).await;
+
+    let reverted = rollout_path(&laptop, &format!("{THREAD}_{REVERTED}"));
+    write(&reverted, &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "another way")));
+    deleted_elsewhere(&hub, THREAD).await;
+    agent.cycle(&hub_client).await;
+    agent.cycle(&hub_client).await;
+    assert!(path.exists() && reverted.exists(), "the reverted turns the hub never had are lost");
+    assert!(hub.server.sync_store().unwrap().threads().is_empty());
+}
+
+/// Bug #5615: Codex's `delete` takes a thread's sub-agents with it, so their unsent turns count too.
+/// The sub-agents still leave the hub, as they do when the thread is deleted here.
+#[cfg(unix)]
+#[tokio::test]
+async fn tombstone_preserves_unsynced_turns_of_a_subagent() {
+    let scratch = scratch("offline-subagent");
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let (child, grandchild) = ("01501d9e-35a4-7942-99ae-c3151dc1c41d", "01501d9e-35a4-7942-99ae-c3151dc19c41");
+    let spawned = |id: &str, parent: &str| {
+        format!(
+            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"parent_thread_id\":\"{parent}\",\"cwd\":\"/w\",\
+             \"source\":{{\"subagent\":{{\"thread_spawn\":{{\"parent_thread_id\":\"{parent}\",\"depth\":1}}}}}}}}}}\n"
+        )
+    };
+    write(&rollout_path(&laptop, THREAD), &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one")));
+    write(&rollout_path(&laptop, child), &format!("{}{}", spawned(child, THREAD), said("AgentMessage", "two")));
+    write(&rollout_path(&laptop, grandchild), &format!("{}{}", spawned(grandchild, child), said("AgentMessage", "three")));
+    let mut agent = agent(&laptop, &ragon, Settings::default());
+    let hub_client = client(&hub, &laptop);
+    agent.cycle(&hub_client).await;
+    let store = hub.server.sync_store().unwrap();
+    assert_eq!(store.threads().len(), 3);
+
+    // The last line is still being written, so the hub does not have it.
+    append(&rollout_path(&laptop, grandchild), "{\"type\":\"event_msg\"");
+    deleted_elsewhere(&hub, THREAD).await;
+    for _ in 0..4 {
+        agent.cycle(&hub_client).await;
+    }
+    assert_eq!(calls(&scratch.dir.join("laptop-bin")), [] as [&str; 0], "a delete takes the sub-agent's unsent turn");
+    assert!(store.threads().is_empty(), "the deleted thread's sub-agents are still on the hub");
 }
 
 /// Measure one upload in its own process so concurrent tests cannot inflate its RSS.
