@@ -81,14 +81,24 @@ def post(pair: list[AdvisorBox], stream: bool) -> tuple[int, str, str]:
         return response.status, response.headers["Content-Type"], response.read().decode()
 
 
-def post_after_previous(pair: list[AdvisorBox], stream: bool) -> tuple[int, str, str]:
+def post_after_previous(
+    pair: list[AdvisorBox], stream: bool, seconds: float = 5
+) -> tuple[int, str, str]:
     """Ask again if the previous response has arrived before its slot was released."""
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + seconds
     response = post(pair, stream)
     while response[0] == 429 and time.monotonic() < deadline:
         time.sleep(0.01)
         response = post(pair, stream)
+    assert response[0] != 429, f"the slot was still taken after {seconds} seconds"
     return response
+
+
+def test_a_slot_that_is_never_released_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    busy = (429, "application/json", '{"error": "busy"}')
+    monkeypatch.setitem(globals(), "post", lambda pair, stream: busy)
+    with pytest.raises(AssertionError, match="still taken after 0.05 seconds"):
+        post_after_previous([], True, seconds=0.05)
 
 
 def test_the_next_draft_request_waits_for_the_previous_slot(
