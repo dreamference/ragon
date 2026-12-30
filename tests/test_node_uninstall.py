@@ -177,7 +177,10 @@ def node_home(tmp_path, release_server, node_assets):
     )
     assert install.returncode == 0, install.stdout + install.stderr
     assert (tmp_path / "admin.log").read_text(encoding="utf-8").splitlines() == INSTALL_CALLS
-    assert {path.name for path in (home / INSTALL / "bin").iterdir()} == {*RELEASE_BINARIES, ".install.lock"}
+    assert {path.name for path in (home / INSTALL / "bin").iterdir()} == {
+        *RELEASE_BINARIES,
+        ".install.lock",
+    }
     assert (home / INSTALL / MIRROR).read_bytes() == node_assets[MIRROR]
     assert (home / ".config/dreamference/node-id").read_text(encoding="utf-8").strip() == NODE_ID
     assert not (home / ".config/dreamference/node-advertise.json").exists()

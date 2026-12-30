@@ -455,7 +455,13 @@ def test_disk_alert_keeps_detail_and_cleanup_on_threshold_crossing(monkeypatch, 
         )
         conn.execute(
             "INSERT INTO samples VALUES (?, ?, ?, ?, ?)",
-            (int(time.time()), "disk:/fixture", "degraded", "4 GB free on the monitored volume", "{}"),
+            (
+                int(time.time()),
+                "disk:/fixture",
+                "degraded",
+                "4 GB free on the monitored volume",
+                "{}",
+            ),
         )
 
     result = AdminRunner.run({"action": "alerts.list", "inputs": {}}, platform="linux")
@@ -464,5 +470,8 @@ def test_disk_alert_keeps_detail_and_cleanup_on_threshold_crossing(monkeypatch, 
     disk = [alert for alert in alerts if alert["kind"] in {"low-disk", "disk-full"}]
     assert len(disk) == 1
     assert (disk[0]["kind"], disk[0]["node"], disk[0]["detail"], disk[0]["fixAction"]) == (
-        "disk-full", node_id, "4 GB free on the monitored volume", "storage.clean",
+        "disk-full",
+        node_id,
+        "4 GB free on the monitored volume",
+        "storage.clean",
     )

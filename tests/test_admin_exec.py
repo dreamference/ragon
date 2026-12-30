@@ -845,7 +845,11 @@ def test_dashboard_summary_metrics_and_tags_from_local_state(monkeypatch):
                     json.dumps({"ids": ["qwen3.8-27b-nvfp4-dflash2"]}),
                 ),
                 (
-                    now - 5, "engine_counters", "ok", 0, "ready",
+                    now - 5,
+                    "engine_counters",
+                    "ok",
+                    0,
+                    "ready",
                     '{"sessions":8,"num_running_reqs":3}',
                 ),
                 (now - 5, "gpu_errors", "ok", 0, "no errors", "{}"),

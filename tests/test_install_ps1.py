@@ -681,7 +681,11 @@ def test_a_release_asset_that_stops_arriving_times_out(tmp_path: Path) -> None:
 
         threading.Thread(target=stall, daemon=True).start()
         text = script()
-        legacy = ps_function("Read-LegacyRelease") + "\n}\n" if "function Read-LegacyRelease(" in text else ""
+        legacy = (
+            ps_function("Read-LegacyRelease") + "\n}\n"
+            if "function Read-LegacyRelease(" in text
+            else ""
+        )
         harness = tmp_path / "stalled-asset.ps1"
         harness.write_text(
             "param([string]$Url, [string]$Work)\n"
@@ -696,8 +700,15 @@ def test_a_release_asset_that_stops_arriving_times_out(tmp_path: Path) -> None:
         )
         try:
             result = subprocess.run(
-                [pwsh, "-NoProfile", "-NonInteractive", "-File", str(harness),
-                 f"http://127.0.0.1:{server.getsockname()[1]}/asset", str(tmp_path)],
+                [
+                    pwsh,
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-File",
+                    str(harness),
+                    f"http://127.0.0.1:{server.getsockname()[1]}/asset",
+                    str(tmp_path),
+                ],
                 capture_output=True,
                 text=True,
                 check=False,
