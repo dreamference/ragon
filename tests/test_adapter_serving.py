@@ -15,6 +15,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar, Final
 
@@ -831,6 +832,32 @@ def test_concurrent_first_requests_for_an_adapter_wait_on_one_load(gate):
         thread.join(timeout=20)
     assert answers == [f'data: {{"model":"{BASE}+rust"}}\n\n'.encode()] * 4
     assert len([entry for entry in Engine.seen if entry[1] == "/load_lora_adapter"]) == 1
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6033: stale adapter cache after restart")
+def test_engine_restart_reloads_on_demand_adapter(gate):
+    port = gate["port"]
+    expected = f'data: {{"model":"{BASE}+rust"}}\n\n'.encode()
+    assert call(port, "/v1/responses", {"model": f"{BASE}+rust"}) == expected
+    assert Engine.loaded == ["rust"]
+
+    # A new upstream process at the same endpoint has no on-demand adapters.
+    Engine.loaded = []
+    Engine.seen = []
+    started = threading.Barrier(2)
+
+    def ask(prompt):
+        started.wait(timeout=5)
+        return call(port, "/v1/responses", {"model": f"{BASE}+rust", "input": prompt})
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        assert list(workers.map(ask, ["first", "second"])) == [expected, expected]
+
+    paths = [entry[1] for entry in Engine.seen if entry[0] == "POST"]
+    assert paths == ["/load_lora_adapter", "/v1/responses", "/v1/responses"], (
+        "the restarted engine must receive one adapter reload before either request is forwarded"
+    )
+    assert Engine.loaded == ["rust"]
 
 
 def test_the_load_endpoints_are_never_read_only_probes():
