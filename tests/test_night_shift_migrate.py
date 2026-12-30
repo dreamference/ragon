@@ -638,6 +638,31 @@ def _update_migrate() -> int:
     return result.value.code
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5819: foreground cutover")
+def test_foreground_scheduler_alone_preserves_legacy_timer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    codex_home = Path.home() / ".ragon"
+    night_dir = codex_home / "night"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    calls = _mock_systemctl(monkeypatch, stdout="enabled", fail_verb="show")
+    timer = _install_legacy_timer(NightShiftScheduler.unit_dir())
+    template = NightShiftRecurring.add(night_dir, tmp_path, "Tidy imports", "daily")
+    template_path = night_dir / "recurring" / f"{template['id']}.json"
+    original_units = timer.read_bytes(), timer.with_suffix(".service").read_bytes()
+    template_bytes = template_path.read_bytes()
+
+    with _live_scheduler_standin(codex_home):
+        assert NightShiftMigrate.scheduler_ready(codex_home), "foreground scheduler must be live"
+        _update_migrate()
+
+    assert timer.is_file(), "migration removed the enabled timer with no durable scheduler"
+    assert (timer.read_bytes(), timer.with_suffix(".service").read_bytes()) == original_units
+    assert template_path.read_bytes() == template_bytes
+    assert ["disable", "--now", timer.name] not in calls
+    assert NightShiftAutomations.window_from_automation(codex_home) is None
+
+
 def test_update_migration_cuts_over_once_and_preserves_a_later_undo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
