@@ -7,7 +7,7 @@
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
 param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [switch]$PublicServiceOnly, [int]$Regression,
-      [switch]$FreshSidecarsOnly, [switch]$LateSshOnly)
+      [switch]$FreshSidecarsOnly, [switch]$LateSshOnly, [switch]$RunKnownFailures)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -481,10 +481,14 @@ function Test-SshConsent {
             EnableAccount = { param($Name) $Events.Add("enable $Name"); $State.Account = $true }.GetNewClosure()
             DisableAccount = { param($Name) $Events.Add("disable $Name"); $State.Account = $false }.GetNewClosure()
         }
+        $Validation = @{}
         function Invoke-NodeNative($Tool, $Arguments) {
-            if ($Tool -ne $Sshd -or ($Arguments -join " ") -ne "-t -f $Config") {
+            if ($Tool -ne $Sshd -or $Arguments.Count -ne 3 -or ($Arguments[0..1] -join " ") -ne "-t -f") {
                 throw "Unexpected executable in SSH consent fixture"
             }
+            $Validation.Path = $Arguments[2]
+            $Validation.Live = [IO.File]::ReadAllText($Config)
+            $Validation.Candidate = [IO.File]::ReadAllText($Validation.Path)
             $Events.Add("validate")
             return 0
         }
@@ -526,6 +530,17 @@ function Test-SshConsent {
         Check "consent enables SSH for this run" "$($State.Status) $($State.Startup) $($State.Account)" "Running Automatic True"
         $Journal = [IO.File]::ReadAllText($Record)
         $Live = [IO.File]::ReadAllText($Config)
+        Check "the validated content contains the new block and is installed" ($Validation.Candidate -ceq $Live -and $Live.Contains($NodeSshdBegin)) $true
+        $CheckedBesideLive = $Validation.Path -cne $Config -and
+            (Split-Path -Parent $Validation.Path) -ceq (Split-Path -Parent $Config) -and
+            $Validation.Live -ceq $Original
+        if ($RunKnownFailures) {
+            Check "the live configuration stays unchanged during validation" $CheckedBesideLive $true
+        } elseif ($CheckedBesideLive) {
+            Check "XPASS bug #5930: the live configuration stays unchanged during validation" $CheckedBesideLive $false
+        } else {
+            Write-Host "XFAIL bug #5930: the live configuration stays unchanged during validation"
+        }
         $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
         Throws "reapplying consent refuses to overwrite the previous state" { Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false } "already exists|file exists"
         Check "rerun keeps the first rollback record and config" (([IO.File]::ReadAllText($Record) -eq $Journal) -and ([IO.File]::ReadAllText($Config) -eq $Live)) $true
@@ -1113,6 +1128,14 @@ if ($LateSshOnly) {
     return
 }
 
+if ($SshConsentOnly) {
+    Test-SshConsent
+    Test-PairingRequest
+    if ($Failures) { throw "$Failures of $Count SSH consent checks failed" }
+    Write-Host "All $Count SSH consent checks passed."
+    return
+}
+
 Test-NodeProcesses
 Test-InstallKind
 if ($KindOnly) {
@@ -1126,11 +1149,6 @@ Test-LateSshModelRollback
 
 Test-SshConsent
 Test-PairingRequest
-if ($SshConsentOnly) {
-    if ($Failures) { throw "$Failures of $Count SSH consent checks failed" }
-    Write-Host "All $Count SSH consent checks passed."
-    return
-}
 Test-FreshSidecarJournal
 
 $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-node-test-" + [Guid]::NewGuid().ToString("N"))
