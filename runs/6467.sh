@@ -19,7 +19,13 @@ export PYTHONPATH="$PWD" RAGON_BIN="$ragon" RAGON_REQUIRE_CLOUD_TASK=1
 # The box may have a task image of its own node: it gets that one back.
 image=localhost/ragon-task-base
 runtime=$("$RUN_PYTHON" -c 'from dreamference.remote.cloud_task_worker import find_runtime; print(find_runtime()[0] or "")')
-[[ -n $runtime ]] || { printf '%s\n' 'No container runtime answers here' >&2; exit 1; }
+if [[ -z $runtime ]]; then
+    # A box without one shows nothing about the fix: no receipt, another box is asked.
+    trap - EXIT
+    rm -rf -- "$fixture"
+    printf '%s\n' 'TOOLS-MISSING podman or docker'
+    exit 75
+fi
 before=$("$runtime" image inspect --format '{{.Id}}' "$image" 2>/dev/null) || before=
 cleanup_run() {
     local built
