@@ -1120,12 +1120,14 @@
 /ragon-rs/node-monitor/tests/notice_add.rs        @dreamference/nodes
 /ragon-rs/supervisor/                            @dreamference/nodes
 /runs/3709.ps1                                   @dreamference/nodes
+/ragon-rs/supervisor/tests/telemetry_store.rs     @dreamference/nodes
 /ragon-rs/supervisor/tests/telemetry_switch.rs    @dreamference/nodes
 /ragon-rs/telemetry-export/                      @dreamference/nodes
 /ragon-rs/telemetry-store/                       @dreamference/nodes
 /runs/4850-files.sh                               @dreamference/nodes
 /runs/4850-queue.sh                               @dreamference/nodes
 /runs/4850-receiver.sh                            @dreamference/nodes
+/runs/4850-switch.sh                              @dreamference/nodes
 /ragon-rs/telemetry-store/tests/child.rs          @dreamference/nodes
 /ragon-rs/telemetry-store/tests/support/process.rs @dreamference/nodes
 /ragon-rs/watchdog/                              @dreamference/nodes
