@@ -1308,6 +1308,13 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #4886"]
+    fn repeated_json_option_is_a_usage_error() {
+        let args = ["--json".to_owned(), "--json".to_owned()];
+        assert_eq!(run_cli(&args), 2);
+    }
+
+    #[test]
     fn a_seal_by_the_parent_holds_on() {
         let off = Resolved { level: Level::Off, source: ragon_airgapped::Source::Default, invalid: vec!["n".into()] };
         assert_eq!(held_by_seal(off.clone(), false), off);
