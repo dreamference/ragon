@@ -526,6 +526,18 @@ def test_pdf_info_and_text_layout_and_page_range(desk, sample_pdf):
     assert result.stdout.endswith(b"\f")
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6236: a bad page range empties the output")
+@pytest.mark.parametrize("named", [True, False])
+def test_pdftotext_bad_range_keeps_the_existing_output(desk, sample_pdf, named):
+    existing = sample_pdf.parent / "out.txt" if named else sample_pdf.with_suffix(".txt")
+    existing.write_bytes(b"earlier text")
+    args = [str(sample_pdf), str(existing)] if named else [str(sample_pdf)]
+    result = desk.run("pdftotext", "-f", "3", *args)
+    assert result.returncode != 0
+    assert b"Invalid page range." in result.stderr
+    assert existing.read_bytes() == b"earlier text"
+
+
 def test_pdf2image_calls_both_rasterizers_and_pdfinfo(desk, sample_pdf, monkeypatch):
     pdf2image = pytest.importorskip("pdf2image", reason="pdf2image is absent from the test venv")
     monkeypatch.setenv("PATH", desk.env["PATH"])
