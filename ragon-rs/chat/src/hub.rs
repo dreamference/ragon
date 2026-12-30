@@ -19,6 +19,9 @@ use ragon_log::shown::{FileChange, field, literal, marked, quoted, visible};
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
+type AdapterReady = tokio::sync::oneshot::Sender<()>;
+pub(crate) type StartedAdapter = (&'static str, mpsc::UnboundedSender<Outbound>, AdapterReady);
+
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::agent::Accepted;
@@ -1606,10 +1609,10 @@ impl Hub {
 
     /// Runs until both channels close.
     pub async fn run(self, inbound: mpsc::UnboundedReceiver<Inbound>, events: mpsc::UnboundedReceiver<Value>) {
-        self.run_with_kakao(inbound, events, None).await;
+        self.run_with_kakao(inbound, events, None, None).await;
     }
 
-    pub(crate) async fn run_with_kakao(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>, mut kakao: Option<mpsc::Receiver<Inbound>>) {
+    pub(crate) async fn run_with_kakao(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>, mut kakao: Option<mpsc::Receiver<Inbound>>, mut started: Option<mpsc::UnboundedReceiver<StartedAdapter>>) {
         self.remove_old_marks();
         let mut legacy_open = true;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -1627,6 +1630,13 @@ impl Hub {
         repo_notices.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
+                adapter = async { started.as_mut()?.recv().await }, if started.is_some() => match adapter {
+                    Some((name, sender, ready)) => {
+                        self.add_adapter(name, sender);
+                        let _ = ready.send(());
+                    }
+                    None => started = None,
+                },
                 message = inbound.recv(), if legacy_open => match message {
                     Some(message) => self.accept(message).await,
                     None if kakao.is_none() => break,

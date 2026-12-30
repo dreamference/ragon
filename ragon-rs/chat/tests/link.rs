@@ -1495,7 +1495,6 @@ async fn the_supervised_telegram_bridge_answers_an_unnamed_group_member_on_the_a
 }
 
 #[tokio::test]
-#[ignore = "bug #6131"]
 async fn an_adapter_that_fails_to_start_is_started_once_it_answers() {
     use axum::{Json, Router, http::StatusCode, routing::get};
     use ragon_chat::cli::{Environment, SupervisedDirs, serve_at};

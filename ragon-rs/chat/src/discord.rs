@@ -1455,13 +1455,15 @@ pub async fn start(
     options: Options,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Result<String, ApiError> {
-    let me = api.request(Method::GET, "/users/@me", None).await?;
-    let app = api.request(Method::GET, "/applications/@me", None).await?;
+    let can_send = || !airgapped();
+    let paused = || ApiError { description: "air gap is on".to_string(), status: 0 };
+    let me = api.request_while(Method::GET, "/users/@me", None, can_send).await.ok_or_else(paused)??;
+    let app = api.request_while(Method::GET, "/applications/@me", None, can_send).await.ok_or_else(paused)??;
     for warning in check_application(&app).map_err(|description| ApiError { description, status: 0 })? {
         eprintln!("ragon chat: Discord: {warning}");
     }
     let application_id = app.get("id").and_then(Value::as_str).filter(|id| is_snowflake(id)).unwrap_or_default().to_string();
-    if let Err(err) = api.request(Method::PUT, &format!("/applications/{application_id}/commands"), Some(commands(options.front_url.is_some()))).await {
+    if let Err(err) = api.request_while(Method::PUT, &format!("/applications/{application_id}/commands"), Some(commands(options.front_url.is_some())), can_send).await.ok_or_else(paused)? {
         eprintln!("ragon chat: Discord: the commands were not registered ({err})");
     }
     let pending = Pending::default();

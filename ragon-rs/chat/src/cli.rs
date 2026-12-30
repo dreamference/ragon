@@ -830,6 +830,53 @@ pub async fn serve_at(environment: &Environment, dirs: &SupervisedDirs, telegram
     serve_with_dirs(environment, dirs, None, telegram_api_root).await
 }
 
+const MATRIX_READY: &str = "matrix-ready";
+
+async fn retry_start<T, E: std::fmt::Display, Attempt: std::future::Future<Output = Result<T, E>>>(
+    name: &str,
+    mut start: impl FnMut() -> Attempt,
+    retryable: impl Fn(&E) -> bool,
+) -> Option<T> {
+    let mut delay = Duration::from_secs(1);
+    loop {
+        match start().await {
+            Ok(adapter) => return Some(adapter),
+            Err(err) if retryable(&err) => {
+                eprintln!("ragon chat: {name} has not started ({err}); retrying in {}s.", delay.as_secs());
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(60));
+            }
+            Err(err) => {
+                eprintln!("ragon chat: {name} did not start ({err}); check its setup and restart the bridge.");
+                return None;
+            }
+        }
+    }
+}
+
+async fn start_adapter<E: std::fmt::Display, Attempt: std::future::Future<Output = Result<(), E>>>(
+    name: &'static str,
+    started: mpsc::UnboundedSender<crate::hub::StartedAdapter>,
+    inbound: mpsc::UnboundedSender<crate::hub::Inbound>,
+    mut start: impl FnMut(mpsc::UnboundedSender<crate::hub::Inbound>, mpsc::UnboundedReceiver<crate::hub::Outbound>) -> Attempt,
+    retryable: impl Fn(&E) -> bool,
+) {
+    let Some((sender, mut adapter_inbound)) = retry_start(name, || {
+        let (sender, outbound) = mpsc::unbounded_channel();
+        let (adapter_in, adapter_inbound) = mpsc::unbounded_channel();
+        let attempt = start(adapter_in, outbound);
+        async move { attempt.await.map(|()| (sender, adapter_inbound)) }
+    }, retryable).await else { return };
+    let (ready, registered) = tokio::sync::oneshot::channel();
+    if started.send((name, sender, ready)).is_err() || registered.await.is_err() {
+        return;
+    }
+    // The hub must know where to send an answer before it sees the first input.
+    while let Some(message) = adapter_inbound.recv().await {
+        if inbound.send(message).is_err() { break; }
+    }
+}
+
 pub async fn serve_with_dirs(
     environment: &Environment,
     dirs: &SupervisedDirs,
@@ -968,43 +1015,69 @@ pub async fn serve_with_dirs(
         hub.add_adapter("telegram", out_tx);
         adapters += 1;
     }
+    let retrying_messengers = (sidecar.is_none() && matrix_config.is_some()) || discord_config.is_some();
+    let mut startup = tokio::task::JoinSet::new();
+    let (started, started_adapters) = mpsc::unbounded_channel();
     let mut matrix_health = None;
     if let Some(config) = matrix_config {
-        let (out_tx, out_rx) = mpsc::unbounded_channel();
         let groups = groups_on(&std::fs::read_to_string(&user_config).unwrap_or_default(), "matrix_groups");
-        let started = if let Some(sidecar) = &sidecar {
-            sidecar.start(&config, inbound_tx.clone(), out_rx, accounts, groups).await.map(|health| {
-                matrix_health = Some(health);
-            })
-        } else {
-            crate::matrix::start(&config, dir.clone(), inbound_tx.clone(), out_rx, accounts, groups).await
-        };
-        match started {
-            Ok(()) => {
-                hub.add_adapter("matrix", out_tx);
-                adapters += 1;
-                eprintln!("ragon chat: Matrix: answering as {}", config.user_id);
+        if let Some(sidecar) = &sidecar {
+            // This process runs only Matrix. Its supervisor already retries failed starts.
+            let (out_tx, out_rx) = mpsc::unbounded_channel();
+            match sidecar.start(&config, inbound_tx.clone(), out_rx, accounts, groups).await {
+                Ok(health) => {
+                    matrix_health = Some(health);
+                    hub.add_adapter("matrix", out_tx);
+                    adapters += 1;
+                    eprintln!("ragon chat: Matrix: answering as {}", config.user_id);
+                }
+                Err(err) => eprintln!("ragon chat: the Matrix homeserver is not answering ({err}); is `ragon-admin matrix start` done?"),
             }
-            Err(err) => eprintln!("ragon chat: the Matrix homeserver is not answering ({err}); is `ragon-admin matrix start` done?"),
+        } else {
+            let matrix_dir = dir.clone();
+            let ready = dir.join(MATRIX_READY);
+            let _ = std::fs::remove_file(&ready);
+            startup.spawn(start_adapter("matrix", started.clone(), inbound_tx.clone(), move |to_hub, outbound| {
+                let (config, matrix_dir, ready) = (config.clone(), matrix_dir.clone(), ready.clone());
+                async move {
+                    crate::matrix::start(&config, matrix_dir, to_hub, outbound, accounts, groups).await?;
+                    let _ = store::write_private(&ready, "1");
+                    eprintln!("ragon chat: Matrix: answering as {}", config.user_id);
+                    Ok(())
+                }
+            }, |err: &crate::matrix::MatrixError| !matches!(err.errcode.as_str(), "M_FORBIDDEN" | "M_UNKNOWN_TOKEN" | "M_MISSING_TOKEN" | "M_UNTRUSTED")));
         }
     }
     if let Some(config) = discord_config {
-        let (out_tx, out_rx) = mpsc::unbounded_channel();
         let api = discord::DiscordApi::new(discord::API_ROOT, &config.token);
         let text = std::fs::read_to_string(&user_config).unwrap_or_default();
         let options = discord::Options { accounts, ..discord_options(&text) };
         if options.front_url.is_none() && text.contains("discord_web_url") {
             eprintln!("ragon chat: Discord: `discord_web_url` is not a plain https:// address; no links are offered.");
         }
-        match discord::start(api, dir.clone(), inbound_tx.clone(), out_rx, options, airgapped_fn.clone()).await {
-            Ok(username) => {
-                hub.add_adapter("discord", out_tx);
-                adapters += 1;
-                eprintln!("ragon chat: Discord: answering as {username}");
+        let discord_dir = dir.clone();
+        let airgapped = airgapped_fn.clone();
+        store::GatewayStatus::Reconnecting.save(&dir);
+        startup.spawn(start_adapter("discord", started.clone(), inbound_tx.clone(), move |to_hub, outbound| {
+            let (api, discord_dir, options, airgapped) = (api.clone(), discord_dir.clone(), options.clone(), airgapped.clone());
+            async move {
+                while airgapped() {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                match discord::start(api, discord_dir.clone(), to_hub, outbound, options, airgapped).await {
+                    Ok(username) => {
+                        eprintln!("ragon chat: Discord: answering as @{username}");
+                        Ok(())
+                    }
+                    Err(err) => {
+                        if matches!(err.status, 401 | 403) {
+                            store::GatewayStatus::Stopped("bot token refused".to_string()).save(&discord_dir);
+                        }
+                        Err(err)
+                    }
+                }
             }
-            Err(err) if err.status == 401 => eprintln!("ragon chat: Discord refused the bot token ({err}); run `ragon chat discord setup` again."),
-            Err(err) => eprintln!("ragon chat: Discord is not answering ({err}); `ragon chat start` tries again."),
-        }
+        }, |err: &discord::ApiError| !matches!(err.status, 401 | 403)));
     }
     // The hooks listener (spec §4): only when `ragon-admin remote hooks on` left a complete, private
     // setup; otherwise no socket is opened. It answers nothing unless the Kakao adapter is on.
@@ -1036,19 +1109,19 @@ pub async fn serve_with_dirs(
             }
         }
     }
-    let hooks = match hooks_config {
-        None => None,
-        Some(config) => match crate::hooks::start_with_media(config, hooks_handler, hooks_media).await {
-            Ok(listener) => {
+    let hooks_configured = hooks_config.is_some();
+    if let Some(config) = hooks_config {
+        let keep_bridge_running = inbound_tx.clone();
+        startup.spawn(async move {
+            if let Some(listener) = retry_start("hooks listener", || {
+                crate::hooks::start_with_media(config.clone(), hooks_handler.clone(), hooks_media.clone())
+            }, |_| true).await {
                 eprintln!("ragon chat: hooks listener on {}", listener.address);
-                Some(listener)
+                std::future::pending::<()>().await;
+                drop((listener, keep_bridge_running));
             }
-            Err(err) => {
-                eprintln!("ragon chat: the hooks listener did not start ({err}); nothing is open.");
-                None
-            }
-        },
-    };
+        });
+    }
 
     if let Some(config) = wechat_config {
         let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
@@ -1057,14 +1130,14 @@ pub async fn serve_with_dirs(
         eprintln!("ragon chat: WeChat: answering as bot {bot}");
     }
     let mut kakao = None;
-    if let Some(way_in) = kakao_way_in(hooks.is_some(), relay_configured)
+    if let Some(way_in) = kakao_way_in(hooks_configured, relay_configured)
         && let Some((adapter, out_tx, out_rx, rx)) = kakao_transport
     {
         tokio::spawn(adapter.run(out_rx));
         hub.add_adapter(crate::kakao::ADAPTER, out_tx);
         kakao = Some(rx);
         adapters += 1;
-        eprintln!("ragon chat: KakaoTalk: answering through {}", way_in.describe());
+        eprintln!("ragon chat: KakaoTalk: configured for {}", way_in.describe());
     }
     if let Some(config) = wecom_config {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
@@ -1074,8 +1147,8 @@ pub async fn serve_with_dirs(
         adapters += 1;
         eprintln!("ragon chat: WeCom: answering as bot {bot}");
     }
-    if adapters == 0 {
-        if hooks.is_none() { return 1; }
+    if adapters == 0 && !retrying_messengers {
+        if !hooks_configured { return 1; }
         let _ = tokio::signal::ctrl_c().await;
         return 0;
     }
@@ -1083,12 +1156,13 @@ pub async fn serve_with_dirs(
     let target = WebTarget { state: web_state, ragon: web_program, key: None };
     tokio::spawn(crate::agent::run_link(target, commands, events_tx));
     drop(inbound_tx);
+    drop(started);
     let exit_code = tokio::select! {
         Err(error) = crate::matrix_sidecar::health(matrix_health) => {
             eprintln!("Matrix bridge health listener: {error}");
             1
         }
-        () = hub.run_with_kakao(inbound, events, kakao) => 0,
+        () = hub.run_with_kakao(inbound, events, kakao, Some(started_adapters)) => i32::from(adapters == 0 && !hooks_configured),
         _ = tokio::signal::ctrl_c() => 0,
     };
     if let Some(tg) = supervised_telegram {
@@ -1252,15 +1326,20 @@ fn status(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
         None => println!("Telegram: off"),
     }
     match MatrixConfig::load(&dir) {
-        Some(config) => println!("Matrix: on (private), as {}, {} allowed user(s)", config.user_id, config.allowed.len()),
+        Some(config) => {
+            let state = if running && dir.join(MATRIX_READY).is_file() { "on" } else { "configured, startup not confirmed" };
+            println!("Matrix: {state} (private), as {}, {} allowed user(s)", config.user_id, config.allowed.len());
+        }
         None => println!("Matrix: off (`ragon-admin matrix start`)"),
     }
     match DiscordConfig::load(&dir) {
         Some(config) => {
             let paired = paired_count(&dir, "discord", accounts, config.users.len());
+            let gateway = store::GatewayStatus::load(&dir);
+            let state = if running && matches!(gateway, Some(store::GatewayStatus::Connected)) { "on" } else { "configured" };
             println!(
-                "Discord: on (least private), gateway {}, {paired} paired user(s), {} connection(s) in the last 24 hours{}",
-                store::GatewayStatus::describe(store::GatewayStatus::load(&dir).as_ref(), running),
+                "Discord: {state} (least private), gateway {}, {paired} paired user(s), {} connection(s) in the last 24 hours{}",
+                store::GatewayStatus::describe(gateway.as_ref(), running),
                 DiscordState::load(&dir).identifies_today(store::now_secs()),
                 if paired == 0 { "; pair one with `ragon pair discord`" } else { "" }
             );
@@ -1307,7 +1386,7 @@ pub fn vendor_status_lines(dir: &Path, lang: wechat_ilink::Lang) -> Vec<String> 
     let mut out = Vec::new();
     match crate::kakao::KakaoConfig::load(dir) {
         Some(config) => {
-            out.push(format!("KakaoTalk: on (Kakao reads the messages), {} paired user(s)", config.users.len()));
+            out.push(format!("KakaoTalk: configured (Kakao reads the messages), {} paired user(s)", config.users.len()));
             out.push(format!("KakaoTalk: {}", render(&Line::VendorReadsKakao, lang)));
             out.push(format!("KakaoTalk: {}", render(&Line::GroupsUnsupported, lang)));
         }
