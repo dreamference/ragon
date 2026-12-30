@@ -2084,7 +2084,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   })();
 
   const startingInCloud = view === "work" && !selected && HOST === "electron" && newChoice.mode === "cloud" && Boolean(newChoice.cloudEnvironment);
-  const sendsAsAsk = view === "ask" || (!startingInCloud && startsWithoutFolder({ view, hasThread: selected !== null, newCwd, project: startingProject }));
+  const folderlessWork = !startingInCloud && startsWithoutFolder({ view, hasThread: selected !== null, newCwd, project: startingProject });
+  const sendsAsAsk = view === "ask" || (!IN_EDITOR && folderlessWork);
   const { count: contextCount, messageForSend } = usePromptEstimate(selected?.usage ?? null, draft, pending, effort, !sendsAsAsk);
 
   /** The thread's collaboration mode for its next turn: Plan when it (or, for a new thread, the composer) is in Plan mode. */
@@ -2257,6 +2258,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     && (drafts[unsentKeyOf(message.id, message.tenure)]?.trim() || attachedTo[unsentKeyOf(message.id, message.tenure)]?.length));
 
   const sendWork = async (message: string, mode: "default" | "steer" | "queue") => {
+    if (IN_EDITOR && folderlessWork) return notice(NAME_THE_FOLDER);
     if (startingInCloud && newChoice.cloudEnvironment) {
       // The task takes text only: a long paste goes into it as in a local chat, an image is refused here.
       if (pending.some((item) => item.kind === "image")) return notice("A cloud task takes text only. Remove the image to send it.");

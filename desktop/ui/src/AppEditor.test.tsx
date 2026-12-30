@@ -109,8 +109,7 @@ it("shows Work in the opened folder, and none of the app's other places", async 
   await vi.waitFor(() => expect(host.textContent).toContain("That page is in the Ragon app."));
 });
 
-// bug #5888
-it.fails("ide_folderless_send_keeps_work_and_draft", async () => {
+it("ide_folderless_send_keeps_work_and_draft", async () => {
   act(() => root.unmount());
   root = createRoot(host);
   const bridge = window.electronBridge!;
