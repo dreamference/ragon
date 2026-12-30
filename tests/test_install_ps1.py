@@ -296,6 +296,57 @@ def test_a_sandbox_set_up_earlier_is_not_reported_missing():
     assert '".sandbox\\setup_marker.json", ".sandbox-secrets\\sandbox_users.json"' in text
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6216: successful setup hides sharing notices")
+def test_install_echoes_sandbox_share_warnings_when_setup_exits_zero(tmp_path: Path) -> None:
+    pwsh = shutil.which("pwsh") or shutil.which("powershell")
+    if pwsh is None:
+        pytest.skip("PowerShell is required to exercise the sandbox summary")
+
+    warning = "⚠️  Could not give the sandbox accounts' new passwords to a profile; retry setup."
+    notice = "The sandbox accounts' new passwords were given to 1 other user(s) of this PC."
+    step_log = tmp_path / "step.log"
+    step_log.write_text(
+        f"{warning}\n{notice}\ninternal diagnostic\nsandbox-setup-exit=0\nfirewall=ok\n"
+        f"{warning} after setup\n",
+        encoding="utf-8",
+    )
+    harness = tmp_path / "sandbox-summary.ps1"
+    harness.write_text(
+        r"""
+param([string]$Installer, [string]$Log)
+$ErrorActionPreference = 'Stop'
+$Tokens = $null; $Errors = $null
+$Tree = [Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$Tokens, [ref]$Errors)
+if ($Errors.Count) { throw $Errors[0] }
+$Summary = $Tree.Find({
+    param($Node)
+    $Node -is [Management.Automation.Language.IfStatementAst] -and
+        $Node.Clauses[0].Item1.Extent.Text -eq '$Lines -contains "sandbox-setup-exit=0"'
+}, $true)
+if ($null -eq $Summary) { throw 'Sandbox summary was not found' }
+function Say([string]$Text) { Write-Output $Text }
+$User = 'fixture-user'
+$Lines = @(Get-Content -LiteralPath $Log -Encoding UTF8)
+& ([scriptblock]::Create($Summary.Extent.Text))
+""",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(harness), str(INSTALL_PS1), str(step_log)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Windows sandbox: set up for fixture-user." in result.stdout
+    assert warning in result.stdout.splitlines()
+    assert notice in result.stdout.splitlines()
+    assert "internal diagnostic" not in result.stdout
+    assert "after setup" not in result.stdout
+
+
 def test_the_setup_version_is_the_patched_codexs():
     """install.ps1 reads the setup marker as the built Codex does (tracker #2789).
 
