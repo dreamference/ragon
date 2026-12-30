@@ -7,6 +7,7 @@ Needs RAGON_CONFORM_CODEX (tests/remote_conform.py).
 """
 
 import asyncio
+import functools
 import json
 
 import pytest
@@ -73,26 +74,25 @@ async def three_clients(attach, home, model):
     }
 
 
-def test_t6_three_clients_fan_out_and_the_first_approval_wins(tmp_path, quiet, signed_in):  # noqa: F811
+def test_t6_three_clients_fan_out_and_the_first_approval_wins(claim, tmp_path, quiet, signed_in):  # noqa: F811
     codex = server_binary()
-    direct, gated = _both_with_folder(codex, tmp_path, three_clients)
+    direct, gated = _both_with_folder(claim, codex, tmp_path, three_clients)
     assert direct == gated, (direct, gated)
     assert direct["resolved_to_all"] == {"first": True, "second": True, "third": True}
     assert set(direct["completed"].values()) == {"completed"}
     assert direct["command_ran_once"] and direct["model_requests"] == 2
 
 
-def _both_with_folder(codex, tmp_path, scenario):
+def _both_with_folder(claim, codex, tmp_path, scenario):
     """Runs `scenario` twice; the mock model's command names each run's own folder."""
     import remote_conform_runs as runs
 
     async def run(kind, name):
         items = [[command_call(tmp_path / name)]]
-        return await getattr(runs, kind)(
-            codex, tmp_path, scenario, items=items, approval="on-request"
-        )
+        return await kind(codex, tmp_path, scenario, items=items, approval="on-request")
 
-    return asyncio.run(run("direct", "direct")), asyncio.run(run("gated", "gated"))
+    direct = functools.partial(runs.direct, claim)
+    return asyncio.run(run(direct, "direct")), asyncio.run(run(runs.gated, "gated"))
 
 
 async def reconnect(attach, home, model):
@@ -121,9 +121,9 @@ async def reconnect(attach, home, model):
     }
 
 
-def test_t7_a_new_client_resumes_and_gets_the_pending_approval(tmp_path, quiet, signed_in):  # noqa: F811
+def test_t7_a_new_client_resumes_and_gets_the_pending_approval(claim, tmp_path, quiet, signed_in):  # noqa: F811
     codex = server_binary()
-    direct, gated = _both_with_folder(codex, tmp_path, reconnect)
+    direct, gated = _both_with_folder(claim, codex, tmp_path, reconnect)
     assert direct == gated, (direct, gated)
     assert direct == {
         "resume_ok": True,
