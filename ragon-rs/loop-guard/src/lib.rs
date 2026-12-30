@@ -430,6 +430,24 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6248: the first repeated block's offset is overwritten"]
+    fn a_long_period_keeps_exactly_one_copy() {
+        let block: String = (0..1200)
+            .map(|i| {
+                let a = char::from(b'a' + (i / 676) as u8);
+                let b = char::from(b'a' + (i / 26 % 26) as u8);
+                let c = char::from(b'a' + (i % 26) as u8);
+                format!(" {a}{b}{c}")
+            })
+            .collect();
+        let text = format!("Intro{}. ", block.repeat(4));
+        let thresholds = Thresholds { compression_window: 0, ..defaults() };
+        let found = scan(&text, &thresholds).expect("a periodic loop was detected");
+        assert_eq!(found.kind, Kind::Periodic { period: 1200, count: 4 });
+        assert_eq!(found.cut, "Intro".len() + block.len());
+    }
+
+    #[test]
     fn a_long_block_repeated_is_caught_even_far_above_the_shortest_pattern() {
         let block: String = (0..120).map(|i| format!("word{} ", i % 37)).collect();
         let found = scan(&block.repeat(5), &defaults()).expect("a loop");
