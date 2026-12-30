@@ -498,7 +498,7 @@ impl Live {
         // attached to another server, where the owner would not see it.
         let mut desktop_elsewhere = false;
         let mut desktop_projects = BTreeSet::new();
-        for (_, host) in Self::online_hosts(&inner, &caller.device, now).filter(|(id, host)| *id != host_id && host.kind == "desktop") {
+        for (_, host) in Self::online_hosts(&inner, &caller.device, now).filter(|(id, host)| id.as_str() != host_id.as_str() && host.kind == "desktop") {
             desktop_elsewhere = true;
             desktop_projects.extend(host.projects.iter().cloned());
         }
