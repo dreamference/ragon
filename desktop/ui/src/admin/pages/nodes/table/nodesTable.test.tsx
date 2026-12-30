@@ -186,8 +186,7 @@ describe("drain", () => {
     expect(run).toHaveBeenLastCalledWith({ primary: "node-a", node: "node-a", action: "node.undrain", inputs: { name: "node-e" } });
   });
 
-  // bug #6147
-  it.fails("opens the queued drain on the Nodes table without reporting it saved", async () => {
+  it("opens the queued drain on the Nodes table without reporting it saved", async () => {
     const { transport, read, run } = primary();
     run.mockResolvedValueOnce({ summary: "Queued", ok: true, job: "drain-job" });
     const openJob = vi.fn();
@@ -200,8 +199,7 @@ describe("drain", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
-  // bug #6147
-  it.fails("opens the queued undrain from Placement", async () => {
+  it("opens the queued undrain from Placement", async () => {
     const t = placementText;
     const { transport, run } = primary(["placement.show", "node.undrain"], {
       read: async () => ({ nodes: [{ node: "beta", drained: true, accepts: true, reservedFor: null }], recent: [] }),
