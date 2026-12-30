@@ -5032,6 +5032,44 @@ def test_windows_setup_whose_stage_does_not_load_fails_and_stops_it(
     _nothing_is_set_up(env, windows_scm, capsys)
 
 
+def _fail_first_windows_stage_load(env, windows_box, windows_setup, monkeypatch):
+    assert windows_box.image is None
+    windows_box.says = "loading"
+    monkeypatch.setattr(windows_stage_load, "LOAD_WAIT_S", 0.0)
+    monkeypatch.setattr(windows_stage_load, "LOOK_EVERY_S", 0.01)
+    assert run(env, *windows_setup) == 1
+    assert windows_box.image is not None and not windows_box.running
+    assert not AdvisorState.read(env.root).installed
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6078: failed setup hides retained registration")
+def test_failed_first_windows_setup_explains_retained_registration(
+    env, windows_box, windows_setup, monkeypatch, capsys
+):
+    _fail_first_windows_stage_load(env, windows_box, windows_setup, monkeypatch)
+    said = capsys.readouterr().out
+    assert "did not load the model" in said
+    assert not _admits_a_server()
+    assert "ragon-admin advisor remove" in capsys.readouterr().out
+    assert (
+        "register" in said.lower()
+        and re.search(r"setup again|retry|rerun", said, re.IGNORECASE)
+        and "ragon-admin advisor remove" in said
+    ), f"Missing retry and removal instructions for the retained registration:\n{said}"
+
+
+def test_second_windows_setup_reuses_registration_after_first_load_fails(
+    env, windows_box, windows_setup, monkeypatch
+):
+    _fail_first_windows_stage_load(env, windows_box, windows_setup, monkeypatch)
+    registered = windows_box.image
+    windows_box.commands.clear()
+    windows_box.says = None
+    assert run(env, *windows_setup) == 0
+    assert windows_box.image == registered and windows_box.running
+    assert AdvisorState.read(env.root).installed
+
+
 def test_a_windows_stage_that_does_not_stop_is_told_beside_the_reason(
     env, windows_scm, windows_setup, monkeypatch, capsys
 ):
