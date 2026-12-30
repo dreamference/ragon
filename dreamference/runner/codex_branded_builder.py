@@ -1569,6 +1569,21 @@ class CodexBrandedBuilder:
         return cls.crate_is_current(WEB_CRATE_DIR, WEB_BUILD_STAMP_NAME, WEB_BIN_NAMES)
 
     @classmethod
+    def indexes_are_current(cls) -> bool:
+        """Checks that `ragon-code` and, on Linux, `ragon-docs` are built from current source.
+
+        Returns:
+            bool: True if no rebuild is needed; always True where there is no source to build.
+        """
+        if not cls.has_source():
+            return True
+        if not cls.crate_is_current(CODE_CRATE_DIR, CODE_BUILD_STAMP_NAME, CODE_BIN_NAMES):
+            return False
+        return not sys.platform.startswith("linux") or cls.crate_is_current(
+            DOCS_CRATE_DIR, DOCS_BUILD_STAMP_NAME, DOCS_BIN_NAMES
+        )
+
+    @classmethod
     def build_web_tools(cls, force: bool = False) -> bool:
         """Builds `ragon-search` and `ragon-fetch` from `ragon-web-rs/` unless they are current.
 

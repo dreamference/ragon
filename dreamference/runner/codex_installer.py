@@ -54,15 +54,20 @@ class CodexInstaller:
 
     @classmethod
     def is_installed(cls) -> bool:
-        """Checks that the build and the web commands its prompt names match the sources.
+        """Checks that everything `build()` builds matches the sources.
 
-        The branded build and the web commands must be installed and match the current
-        submodule, patches and sources.
+        The branded build, the web commands and, in a checkout, the code and document indexes
+        must be installed and match the current submodule, patches and sources. A release
+        install has no sources to build the indexes from.
 
         Returns:
             bool: True if no build is needed.
         """
-        return CodexBrandedBuilder.is_current() and CodexBrandedBuilder.web_tools_are_current()
+        return (
+            CodexBrandedBuilder.is_current()
+            and CodexBrandedBuilder.web_tools_are_current()
+            and CodexBrandedBuilder.indexes_are_current()
+        )
 
     @classmethod
     def install_if_missing(cls) -> bool:

@@ -123,7 +123,6 @@ def test_run_session_debug_and_oserror_handling(
     assert "Failed to run ragon: exec failed on node-a" in out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6166: a stale code or docs index is reported as built")
 @pytest.mark.parametrize("stale", ["ragon-code", "ragon-docs"])
 def test_stale_code_index_is_not_reported_built(monkeypatch, capsys, stale):
     """`ragon-admin run` must build again while either index is missing or out of date."""
