@@ -16,15 +16,21 @@ grep -Fq 'Safari 15.4 syntax check passed for all JavaScript bundles' "$RUN_EVID
 # The syntax check does not see library calls: no newer function may be left, and PDF.js and its worker carry
 # their own Promise.withResolvers.
 if grep -rqE 'URL\.canParse\(|Object\.groupBy\(' dist/assets; then echo 'a function newer than Safari 15.4 is called'; exit 1; fi
-for name in 'pdf-*.js' 'pdf.worker.min-*js'; do
-    find dist/assets -name "$name" -size +100k -exec grep -lF 'withResolvers:function' {} + | grep -q . || exit 1
-done
 # Monterey checks module-worker imports against child-src. The PDF worker must load alone.
 node --input-type=module <<'JS'
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { parseAst } from "vite";
 const assets = "dist/assets";
+const hasWithResolvers = source => /withResolvers\s*:\s*function/.test(source);
+assert(hasWithResolvers("withResolvers \t:\n function() {}"), "whitespace may surround the colon");
+assert.equal(hasWithResolvers("Promise.withResolvers()"), false, "calling the helper does not define it");
+for (const name of ["pdf-*.js", "pdf.worker.min-*js"]) {
+  const files = execFileSync("find", [assets, "-name", name, "-size", "+100k", "-print0"], { encoding: "utf8" });
+  assert(files.split("\0").filter(Boolean).some(file => hasWithResolvers(readFileSync(file, "utf8"))),
+    `expected a Promise.withResolvers implementation in ${name}`);
+}
 const workers = readdirSync(assets).filter(name => /^pdf\.worker\.min-.*\.js$/.test(name));
 assert.equal(workers.length, 1, "expected one production PDF worker");
 const module = parseAst(readFileSync(assets + "/" + workers[0], "utf8"));
