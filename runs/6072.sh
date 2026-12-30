@@ -25,5 +25,9 @@ cd "$fixture/ide/vscode"
 npm ci --ignore-scripts --no-audit --no-fund
 npm test -- src/node.test.ts -t '#6072'
 cd "$fixture"
+name=ide_bridge::tests::running_ide_turn_keeps_night_busy_marker
+log="$fixture/night-busy.log"
 cargo test --manifest-path ragon-rs/web/Cargo.toml -j "${CARGO_BUILD_JOBS:-4}" --lib \
-    ide_bridge::tests::running_ide_turn_keeps_night_busy_marker -- --exact
+    "$name" -- --exact > "$log" 2>&1 || { tail -n 40 "$log"; exit 1; }
+tail -n 40 "$log"
+grep -Fxq "test $name ... ok" "$log"
