@@ -28,3 +28,4 @@
 4428 ragon-rs/web/src/admin/ask.rs::changing_the_model_includes_the_model_name_field_in_the_ask_reference
 4427 ragon-rs/web/src/admin/ask.rs::an_audit_retention_answer_in_other_words_still_cites_the_retention_fact
 5493 ragon-rs/desk/src/undo/tests.rs::an_empty_folder_with_a_non_utf8_name_does_not_stop_snapshots
+5480 ragon-rs/desk/src/undo/tests.rs::a_stream_list_left_by_an_interrupted_snapshot_is_dropped
