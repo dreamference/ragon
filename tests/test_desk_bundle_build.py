@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -69,6 +70,22 @@ def _mk(path: Path) -> Path:
     return path
 
 
+def _macho(major: int, minor: int = 0, *, legacy: bool = False) -> bytes:
+    version = (major << 16) | (minor << 8)
+    command = (
+        struct.pack("<IIII", 0x24, 16, version, 0)
+        if legacy
+        else struct.pack("<IIIIII", 0x32, 24, 1, version, 0, 0)
+    )
+    return struct.pack("<8I", 0xFEEDFACF, 0x01000007, 3, 6, 1, len(command), 0, 0) + command
+
+
+def _universal(first: bytes, second: bytes) -> bytes:
+    header = struct.pack(">7I", 0xCAFEBABE, 2, 0x01000007, 3, 48, len(first), 0)
+    header += struct.pack(">5I", 0x0100000C, 0, 48 + len(first), len(second), 0)
+    return header + first + second
+
+
 def make_fixtures(tmp: Path, target: str) -> tuple[Path, Path]:
     """Write synthetic pins and an offline directory for ``target``; return both."""
     pins, offline = tmp / "pins", tmp / "offline"
@@ -88,7 +105,8 @@ def make_fixtures(tmp: Path, target: str) -> tuple[Path, Path]:
         python["python/bin/pip3"] = b"pip3"
     cpython = _tar_gz(python)
     node_files = {"node-v24/LICENSE": b"Node licence text"}
-    node_files["node-v24/node.exe" if windows else "node-v24/bin/node"] = b"node"
+    node_binary = _macho(12) if target.endswith("-apple-darwin") else b"node"
+    node_files["node-v24/node.exe" if windows else "node-v24/bin/node"] = node_binary
     if windows:
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as bundle:
@@ -144,6 +162,34 @@ def test_darwin_wheel_platforms_do_not_exceed_macos_12_floor() -> None:
         for platform in platforms:
             _, major, minor, _ = platform.split("_", 3)
             assert (int(major), int(minor)) <= (12, 0), (target, platform)
+
+
+def test_macos_floor_reads_every_slice_even_without_a_binary_suffix(tmp_path: Path) -> None:
+    """Check thin and universal Mach-O load commands under arbitrary file names."""
+    (tmp_path / "node").write_bytes(_macho(12))
+    extension = tmp_path / "extension"
+    extension.write_bytes(_universal(_macho(10, 15, legacy=True), _macho(12)))
+    assert B.verify_macos_floor(tmp_path) == 2
+
+    extension.write_bytes(_universal(_macho(10, 15, legacy=True), _macho(12, 1)))
+    with pytest.raises(B.GateError, match=r"extension: Mach-O requires macOS 12\.1\.0"):
+        B.verify_macos_floor(tmp_path)
+
+    extension.write_bytes(_macho(12)[:40])
+    with pytest.raises(B.GateError, match=r"extension: truncated Mach-O load commands"):
+        B.verify_macos_floor(tmp_path)
+
+
+def test_mac_build_refuses_a_native_npm_module_above_the_floor(tmp_path: Path) -> None:
+    """Refuse the bundle before publishing even when wheel platform tags are allowed."""
+    target = "aarch64-apple-darwin"
+    pins, offline = make_fixtures(tmp_path, target)
+    addon = offline / "node_modules" / "jszip" / "addon.node"
+    addon.write_bytes(_macho(13))
+    out = tmp_path / "out"
+    with pytest.raises(B.GateError, match=r"addon\.node: Mach-O requires macOS 13\.0\.0"):
+        B.build(target, out, pins, offline, "unused-cc", None)
+    assert not list(out.iterdir())
 
 
 @pytest.mark.parametrize("target", TARGETS)

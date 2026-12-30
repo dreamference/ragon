@@ -117,8 +117,7 @@ def test_python_wheel_pins(target: str) -> None:
         if name in {"numpy", "reportlab"}:
             review = reviews[requirement["digest"]]
             assert review["distribution"] == name
-            clear = name == "numpy" and target.endswith("-apple-darwin")
-            assert review["release_status"] == ("clear" if clear else "approved_exception")
+            assert review["release_status"] == "approved_exception"
     assert names == PYTHON_DISTRIBUTIONS
 
 
@@ -164,7 +163,11 @@ def test_node_runtime_pins() -> None:
     assert runtime["archives"].keys() == NODE_ARCHIVES.keys()
     for target, suffix in NODE_ARCHIVES.items():
         archive = runtime["archives"][target]
-        assert archive["url"] == f"{base}/node-v{version}-{suffix}"
+        archive_version = archive.get("version", version)
+        assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", archive_version)
+        archive_base = f"https://nodejs.org/dist/v{archive_version}"
+        assert archive.get("checksums", runtime["checksums"]) == f"{archive_base}/SHASUMS256.txt"
+        assert archive["url"] == f"{archive_base}/node-v{archive_version}-{suffix}"
         assert SHA256.fullmatch(archive["sha256"])
 
 
