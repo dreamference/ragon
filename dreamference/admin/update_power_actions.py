@@ -805,8 +805,12 @@ class AdminUpdatePowerActions:
         try:
             ok, summary = ModelGate.replace(port, image)
         except (OSError, subprocess.SubprocessError, SystemExit):
-            ok, summary = False, "Could not replace the model gate. See `ragon-admin server start`."
-        fields["changed"] = ok
+            return {
+                "ok": False,
+                "summary": "Could not replace the model gate. See `ragon-admin server start`.",
+                "fields": fields,
+            }
+        fields["changed"] = True
         return {"ok": ok, "summary": summary, "fields": fields}
 
     @classmethod
