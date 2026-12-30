@@ -378,24 +378,13 @@ mod win {
                 .map(|ad| super::with_sidecars(ad, &self.sidecar_ports, super::forge_role(&self.data_root)))
                 .map(|ad| ad.in_cluster(&self.data_root.join("web")))
                 .map(|ad| if ad.follows.is_none() { ad.in_cluster(&self.kept) } else { ad });
-            if ad == self.advertised {
-                return;
+            let host = &self.host_name;
+            let start = |ad: &Advertisement| Registration::start(ad, host, "").map(Some);
+            match crate::node_advertise_macos::register_changed(&mut self.advertised, &mut self.registration, ad, Registration::stop, start) {
+                Ok(true) => self.note(&format!("advertisement: {} as {} ({})", self.node_id, self.host_name, state)),
+                Ok(false) => {}
+                Err(e) => self.note(&format!("advertisement: mdns: {e}")),
             }
-            if let Some(old) = self.registration.take() {
-                old.stop();
-            }
-            self.registration = match ad.as_ref().map(|ad| Registration::start(ad, &self.host_name, "")) {
-                Some(Ok(reg)) => {
-                    self.note(&format!("advertisement: {} as {} ({})", self.node_id, self.host_name, state));
-                    Some(reg)
-                }
-                Some(Err(e)) => {
-                    self.note(&format!("advertisement: mdns: {e}"));
-                    None
-                }
-                None => None,
-            };
-            self.advertised = ad;
         }
     }
 }

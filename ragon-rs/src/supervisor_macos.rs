@@ -220,21 +220,15 @@ mod mac {
         fn on_state(&mut self, state: &str, admitting: bool) {
             self.doors.admit(admitting);
             let ad = self.announced(state, admitting);
-            if ad == self.advertised {
-                return;
+            if let Err(e) = crate::node_advertise_macos::register_changed(
+                &mut self.advertised,
+                &mut self.registration,
+                ad,
+                Registration::stop,
+                Registration::start,
+            ) {
+                eprintln!("server run: bonjour: {e}");
             }
-            if let Some(old) = self.registration.take() {
-                old.stop();
-            }
-            self.registration = match ad.as_ref().map(Registration::start) {
-                Some(Ok(reg)) => reg,
-                Some(Err(e)) => {
-                    eprintln!("server run: bonjour: {e}");
-                    None
-                }
-                None => None,
-            };
-            self.advertised = ad;
         }
     }
 

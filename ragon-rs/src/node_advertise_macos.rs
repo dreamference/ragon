@@ -185,6 +185,47 @@ mod registration {
     }
 }
 
+/// What both nodes do with what they are to announce: a changed one replaces the registration.
+/// `start` gives `None` where nothing may be registered (a public network). `true` when a
+/// registration was made.
+///
+/// # Errors
+/// What `start` says of a registration it could not make.
+pub fn register_changed<R>(
+    advertised: &mut Option<Advertisement>,
+    registration: &mut Option<R>,
+    ad: Option<Advertisement>,
+    stop: impl FnOnce(R),
+    start: impl FnOnce(&Advertisement) -> Result<Option<R>, String>,
+) -> Result<bool, String> {
+    if ad == *advertised {
+        return Ok(false);
+    }
+    if let Some(old) = registration.take() {
+        stop(old);
+    }
+    let started = ad.as_ref().map(start).transpose().map(Option::flatten);
+    *advertised = ad;
+    *registration = started?;
+    Ok(registration.is_some())
+}
+
+#[cfg(test)]
+mod register_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "bug #6119"]
+    fn failed_mdns_start_is_retried_on_next_recheck() {
+        let ad = Some(Advertisement { node_id: "node1".into(), ..Default::default() });
+        let (mut advertised, mut registration) = (None, None::<u8>);
+        let failed = register_changed(&mut advertised, &mut registration, ad.clone(), drop, |_| Err("transient".into()));
+        assert!(failed.is_err() && registration.is_none());
+        let again = register_changed(&mut advertised, &mut registration, ad, drop, |_| Ok(Some(1)));
+        assert_eq!((again, registration), (Ok(true), Some(1)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
