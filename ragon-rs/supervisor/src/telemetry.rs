@@ -456,7 +456,8 @@ mod tests {
         let mut b = Bench::new("busy");
         std::fs::write(b.home.join("broken"), "").unwrap();
         b.config("[features]\ntelemetry = true\n");
-        b.tick_until(|b| b.starts() == 3);
+        // A start is counted before the stand-in looks for `broken`: only after its end was that seen.
+        b.tick_until(|b| b.starts() == 3 && !b.runs());
         assert_eq!(b.said("it is broken"), 1);
         assert_eq!(b.said("telemetry: the store ended: exit status: 3"), 1);
         std::fs::remove_file(b.home.join("broken")).unwrap();
