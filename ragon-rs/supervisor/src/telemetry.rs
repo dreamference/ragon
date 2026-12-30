@@ -249,7 +249,7 @@ mod tests {
                 &home.join("store"),
                 &format!(
                     "echo $1 $2 $3 >> {at}/starts\necho $$ > {at}/store-pid\nif [ -e {at}/broken ]; then echo it is broken >&2; exit 3; fi\n\
-                     echo ready\necho {STORED}\nwhile read -r _; do :; done\n"
+                     echo ready\necho {STORED}\nwhile read -r _; do :; done\n: > {at}/hung-up\n"
                 ),
             );
             let mut lifecycle = Lifecycle::new(Some(store), place);
@@ -351,6 +351,54 @@ mod tests {
         b.lifecycle.finish();
     }
 
+    /// Its end by force comes in time when it is looked at as often as the tick asks for.
+    #[test]
+    fn a_store_that_does_not_stop_is_ended_by_force_in_time() {
+        let mut b = Bench::new("stuck");
+        program(&b.home.join("store"), "echo ready\nexec sleep 60\n");
+        b.config("[features]\ntelemetry = true\n");
+        b.tick_until(|b| b.said(ON) == 1);
+        b.config("");
+        b.now += RECHECK;
+        let asked = Instant::now();
+        let mut wait = b.lifecycle.tick(b.now, &|_| ());
+        assert_eq!(wait, WHILE_IT_STOPS);
+        while b.runs() {
+            std::thread::sleep(wait);
+            wait = b.lifecycle.tick(b.now, &|_| ());
+        }
+        let took = asked.elapsed();
+        assert!((2000..2500).contains(&took.as_millis()), "ended after {took:?}");
+    }
+
+    /// Its worker, once the store has started.
+    fn worker(b: &mut Bench, say: impl Fn(&str) + Send + 'static) -> Worker {
+        b.config("[features]\ntelemetry = true\n");
+        let lifecycle = std::mem::replace(&mut b.lifecycle, Lifecycle::new(None, None));
+        let worker = Worker::start(lifecycle, say).unwrap();
+        wait_for(|| b.home.join("store-pid").exists());
+        worker
+    }
+
+    #[test]
+    fn a_supervisor_that_ends_stops_the_store_through_its_worker() {
+        let mut b = Bench::new("end");
+        let (heard, said) = channel();
+        let worker = worker(&mut b, move |line| heard.send(line.to_string()).unwrap());
+        assert_eq!(said.recv_timeout(Duration::from_secs(20)).as_deref(), Ok(ON));
+        assert!(!worker.has_ended() && !b.home.join("hung-up").exists());
+        worker.finish();
+        assert!(b.home.join("hung-up").exists(), "not waited for the store");
+    }
+
+    #[test]
+    fn a_worker_that_panics_is_noticed_and_lets_the_leash_go() {
+        let mut b = Bench::new("panic");
+        let worker = worker(&mut b, |line| panic!("a log that fails at: {line}"));
+        wait_for(|| worker.has_ended());
+        wait_for(|| b.home.join("hung-up").exists());
+    }
+
     /// Puts a stand-in for the exporter in place: it says `ready` and keeps its environment and what
     /// it is given.
     fn stand_in(b: &mut Bench) {
@@ -413,13 +461,15 @@ mod tests {
         b.tick_until(|_| std::fs::read_to_string(&given).unwrap() == format!("{STORED}\n"));
         b.tick_until(|b| b.said("telemetry export: ready") == 1);
 
-        // Switched off: the program is gone when the tick returns, and the store stays.
+        // Switched off: the program is ended in that tick and reaped at a later one, and the store stays.
         let alive = |pid: &str| std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().unwrap().success();
         let running = std::fs::read_to_string(&pid).unwrap();
         assert!(alive(running.trim()));
         b.config("[features]\ntelemetry = true\n");
         b.tick();
-        assert!(!alive(running.trim()) && b.runs());
+        assert!(b.lifecycle.exporter.is_none() && b.lifecycle.leaving.is_some());
+        b.tick_until(|_| !alive(running.trim()));
+        assert!(b.runs());
         assert_eq!(b.said.borrow().last().unwrap(), "telemetry export: off");
     }
 
@@ -488,15 +538,13 @@ mod tests {
 
         // The admin sets the air gap on again: somebody has to answer, and leaves after it.
         std::fs::write(settings.join("air-gap-asked"), "1").unwrap();
-        b.tick();
-        wait_for(|| pid.exists());
+        b.tick_until(|_| pid.exists());
         std::fs::remove_file(settings.join("air-gap-asked")).unwrap();
         b.tick();
         assert!(b.lifecycle.exporter.is_none());
 
         std::fs::remove_file(settings.join("air-gap-not-confirmed")).unwrap();
-        b.tick();
-        assert!(b.lifecycle.exporter.is_some());
+        b.tick_until(|b| b.lifecycle.exporter.is_some());
     }
 
     #[test]
