@@ -360,8 +360,7 @@ describe("ProjectDialog", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  // Expected failure, bug #6185.
-  it.fails("keeps the new project's folder when the project/create answer is lost (#6185)", async () => {
+  it("keeps the new project's folder when the project/create answer is lost (#6185)", async () => {
     const failure = new Error("connection closed");
     request.mockRejectedValueOnce(failure);
     const props = renderDialog();
@@ -373,7 +372,7 @@ describe("ProjectDialog", () => {
   });
 
   it("takes the empty folder back when the project could not be made", async () => {
-    request.mockRejectedValueOnce(new Error("boom"));
+    request.mockRejectedValueOnce(new RpcError(-32600, "refused"));
     const props = renderDialog();
     type("Name", "Delta");
     await act(async () => button("Create project").click());
