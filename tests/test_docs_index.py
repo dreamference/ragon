@@ -148,7 +148,6 @@ def test_setup_installs_each_pinned_file_once(pinned):
     assert len(fetched) == 7, "nothing is fetched again"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6167: optional OCR changes readiness")
 def test_admin_docs_card_is_ready_without_optional_ocr(pinned, monkeypatch):
     from dreamference.admin.runner import AdminRunner
     from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
