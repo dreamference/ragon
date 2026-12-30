@@ -49,7 +49,7 @@ const hunksOf = (patch: string) => {
  * tree, and the index holds those of the `staged` paths. It answers the reads from these, does to the index
  * and the work tree what stage, unstage and apply do, and keeps every message it is sent.
  */
-function fakeMain(changes: Change[], staged: string[] = []) {
+function fakeMain(changes: Change[], staged: string[] = [], head: string | null = "1a2b3c4") {
   // Its own copy of `changes`: what apply does to a file stays in this repository, not in the caller's.
   const tree = changes.map((file): Change => ({ ...file, hunks: [...file.hunks] }));
   const index = new Map<string, Set<string>>(tree.filter((file) => staged.includes(file.path)).map((file): [string, Set<string>] => [file.path, new Set(file.hunks)]));
@@ -65,7 +65,7 @@ function fakeMain(changes: Change[], staged: string[] = []) {
         case "editors/list": return [];
         case "git/status":
           return {
-            root: "/w", branch: "main", head: "1a2b3c4", upstream: "origin/main", ahead: 0, behind: 0,
+            root: "/w", branch: "main", head, upstream: "origin/main", ahead: 0, behind: 0,
             files: tree.map((file) => ({ path: file.path, staged: stagedOf(file).size > 0 ? "M" : ".", unstaged: file.hunks.length > stagedOf(file).size ? "M" : ".", from: null })),
           };
         case "git/diff": {
@@ -146,6 +146,16 @@ async function press(find: () => HTMLButtonElement | undefined) {
 }
 
 describe("Accept, Unstage and Unstage hunk in the desktop app", () => {
+  it.fails("keeps commit-dependent actions disabled before the first commit (#5920)", async () => {
+    fakeMain([A_TXT], [A_TXT.path], null);
+    await mount();
+    await press(() => scope("Staged"));
+    await shows([A_TXT.path]);
+    expect(button(host, "Push")?.disabled).toBe(true);
+    expect(button(host, "Pull request")?.disabled).toBe(true);
+    expect(scope("Commit")?.disabled).toBe(true);
+  });
+
   it("stages only the file whose Accept was pressed, of two changed files (test gap #3369)", async () => {
     const main = fakeMain([A_TXT, B_TXT]);
     await mount();

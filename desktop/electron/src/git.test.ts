@@ -87,6 +87,21 @@ function hunkPatches(diff: string): string[] {
 }
 
 describe("window-side git", () => {
+  it.fails("unstages a file before the first commit and keeps the file (#5920)", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-unborn-"));
+    try {
+      run(root, "init", "-q");
+      const file = "[new].txt";
+      fs.writeFileSync(path.join(root, file), "staged contents");
+      await git.stage(root, [file]);
+      fs.writeFileSync(path.join(root, file), "working contents");
+      await git.unstage(root, [file]);
+      expect(run(root, "ls-files")).toBe("");
+      expect(fs.readFileSync(path.join(root, file), "utf8")).toBe("working contents");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it("#5882 reverses an empty-file patch without a text hunk", async () => {
     const root = repo();

@@ -116,3 +116,32 @@ pub fn snapshot(dir: &Path) -> Option<String> {
     let head = git_long(dir, &["rev-parse", "HEAD"]).ok().filter(|o| o.status.success())?;
     Some(format!("{}\n--\n{}\n--\n{}", text(&status), text(&diff), text(&head)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "bug #5920: no baseline before the first commit"]
+    fn unborn_repo_has_a_local_baseline() {
+        let project = tempfile::tempdir().unwrap();
+        let dir = project.path();
+        assert!(git(dir, &["init", "--initial-branch=main"]).unwrap().status.success());
+        let before = snapshot(dir).expect("an unborn repository has a baseline");
+        assert_eq!(snapshot(dir).as_deref(), Some(before.as_str()));
+        std::fs::write(dir.join("notes.txt"), "new").unwrap();
+        assert_ne!(snapshot(dir).as_deref(), Some(before.as_str()));
+    }
+
+    #[test]
+    #[ignore = "bug #5920: worktree add gives a raw Git error before the first commit"]
+    fn unborn_repo_cannot_create_an_automation_worktree() {
+        let project = tempfile::tempdir().unwrap();
+        let dir = project.path();
+        assert!(git(dir, &["init", "--initial-branch=main"]).unwrap().status.success());
+        let dest = dir.join("checkout");
+        let err = add(dir, &dest, "automation/test/run").unwrap_err();
+        assert!(err.contains("initial commit"), "{err}");
+        assert!(!dest.exists());
+    }
+}

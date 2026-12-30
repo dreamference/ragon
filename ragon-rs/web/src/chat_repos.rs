@@ -10353,6 +10353,29 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "bug #5920: opening an empty forge repository reports a gateway failure"]
+    async fn empty_forge_repository_requires_an_initial_commit() {
+        let s = scratch("unborn");
+        let bare = s.dir.join("empty.git");
+        std::fs::create_dir(&bare).unwrap();
+        git_sync(&bare, &["init", "--bare", "--initial-branch=main"]);
+        let listing = json!([{
+            "full_name": "org/empty",
+            "default_branch": "main",
+            "private": true,
+            "permissions": { "pull": true, "push": true },
+            "clone_url": format!("file://{}", bare.display()),
+        }]);
+        let (forge_url, _forge, _forge_task) = start_fake_forge_with_state(listing).await;
+        let (server, _probe) = test_server(&s.dir, Some(forge_url), true);
+        let cookie = owner_cookie(&server).await;
+        let open = json!({ "repo": "org/empty", "bridge": "signal", "chat": "c1" });
+        let (status, _, body) = post_json(&server, &cookie, "/api/repos/open", open).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("initial commit"), "{body}");
+    }
+
+    #[tokio::test]
     async fn a_read_only_checkout_gets_its_phone_branch_once_the_repo_is_writable() {
         let s = scratch("ro-to-rw");
         let bare = make_bare_repo(&s.dir, "org/rorepo");
