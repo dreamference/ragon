@@ -225,6 +225,38 @@ def test_adapter_command_preflight_stops_when_the_tasks_cannot_be_collected(
     assert "no usable commits" in capsys.readouterr().out
 
 
+def test_an_old_files_attempts_do_not_change_the_eval(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From the command line: the hosts written by hand stay, the attempts are the default again."""
+    stages = []
+
+    def grade(stage: Any) -> dict[str, Any]:
+        stages.append(stage)
+        return {"resolved": [], "attempted": ["a"]}
+
+    monkeypatch.setattr(AdapterTrainEval, "grade_holdout", staticmethod(grade))
+    monkeypatch.setattr(AdapterTrainEval, "decode_speed", staticmethod(lambda host: 10.0))
+    monkeypatch.setattr(AdapterTrainEval, "complete", staticmethod(lambda host, prompt: prompt))
+    monkeypatch.setattr(AdapterTrainEval, "audit_egress", staticmethod(lambda host: 0))
+    run = AdapterTrainRun("mine")
+    run.write_config({})
+    hosts = {"base": "http://base", "adapter": "http://adapter"}
+    (run.directory / "train-config.json").write_text(
+        json.dumps({"eval_hosts": hosts, "eval_attempts": 1}), encoding="utf-8"
+    )
+
+    with (
+        patch("dreamference.node.node_identity.NodeIdentity.read", return_value=object()),
+        patch("dreamference.cli.adapter_command.AdapterVerifier.served_base", return_value=None),
+    ):
+        AdapterCommand.run(parse("mine", "--repo", str(repo), "--stage", "eval"), CONFIG)  # type: ignore[arg-type]
+
+    assert [stage.attempts for stage in stages] == [2, 2]
+    config = json.loads((run.directory / "train-config.json").read_text(encoding="utf-8"))
+    assert config["eval_hosts"] == hosts and "eval_attempts" not in config
+
+
 def test_an_incomplete_eval_names_the_command_that_runs_it_again(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

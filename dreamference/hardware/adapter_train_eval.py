@@ -32,6 +32,7 @@ REPORT_JSON: Final[str] = "report.json"
 REPORT_MD: Final[str] = "report.md"
 EVAL_DIR: Final[str] = "eval"
 GAIN_MIN: Final[int] = 2
+EVAL_ATTEMPTS: Final[int] = 2
 CONTROL_LOSS_MAX: Final[int] = 1
 SPEED_LOSS_WARN_PCT: Final[float] = 5.0
 CONFIG_FILE: Final[str] = "train-config.json"
@@ -202,7 +203,7 @@ class AdapterTrainEval:
                 holdout,
                 host,
                 test_cmd=config.get("test_cmd"),
-                attempts=int(config.get("eval_attempts", 2)),
+                attempts=EVAL_ATTEMPTS,
             )
             return cls.grade_holdout(stage)
 

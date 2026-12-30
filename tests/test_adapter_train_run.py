@@ -87,12 +87,13 @@ def test_write_config_round_trips() -> None:
     assert text.endswith("\n")
 
 
-def test_write_config_keeps_what_the_person_added() -> None:
+def test_write_config_keeps_the_eval_hosts_and_nothing_else_of_an_old_file() -> None:
     run = AdapterTrainRun("node-a")
     run.write_config({"epochs": 3})
     path = run.directory / atr.CONFIG_FILE
     hosts = {"base": "http://base", "adapter": "http://adapter"}
-    path.write_text(json.dumps({"epochs": 3, "eval_hosts": hosts}), encoding="utf-8")
+    old = {"epochs": 3, "eval_hosts": hosts, "eval_attempts": 1}
+    path.write_text(json.dumps(old), encoding="utf-8")
     run.write_config({"epochs": 4})
     assert json.loads(path.read_text(encoding="utf-8")) == {"epochs": 4, "eval_hosts": hosts}
 

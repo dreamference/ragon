@@ -130,7 +130,7 @@ adapter train <name> --repo PATH [--test-cmd CMD] [--language LANG]
   - exactly what would leave the node.
 - **Without `--stage`**, the command runs the next unfinished stage and stops at the first one that needs the person: the night for `generate`, consent for an upload.
 - **`install`** writes the manifest (schema 1, the base digest, `source.json`) and runs `AdapterVerifier`. It then installs the adapter through the existing third-party path (D1), after which the existing surface takes over: `adapter list`, `ragon --adapter <name>`, `/adapter` in the TUI, and `ragon_adapter` in the config. Paired-node sync (`NodeAdapterSync`) carries only adapters Dreamference signed, so a person's adapter stays on the node that trained it unless D1 changes.
-- **The exact run is reproducible:** the run directory keeps `train-config.json` (the recipe, hyperparameters and the snapshot revision); a later stage keeps what a person added to it (`eval_hosts`).
+- **The exact run is reproducible:** the run directory keeps `train-config.json` (the recipe, hyperparameters and the snapshot revision); a later stage writes the recipe anew and keeps only the `eval_hosts` that a person added.
 
 ## Decisions this plan needs, with defaults
 
