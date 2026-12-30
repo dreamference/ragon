@@ -1,0 +1,66 @@
+diff --git a/codex-rs/exec/tests/suite/mcp_required_exit.rs b/codex-rs/exec/tests/suite/mcp_required_exit.rs
+--- a/codex-rs/exec/tests/suite/mcp_required_exit.rs
++++ b/codex-rs/exec/tests/suite/mcp_required_exit.rs
+@@ -36,3 +36,62 @@
+ 
+     Ok(())
+ }
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "bug #5686: text exec drops MCP startup failures"]
++async fn mcp_startup_failure_is_visible_in_text() -> anyhow::Result<()> {
++    check_optional_mcp_startup_warning(false).await
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "bug #5686: JSON exec drops MCP startup failures"]
++async fn mcp_startup_failure_is_visible_in_json() -> anyhow::Result<()> {
++    check_optional_mcp_startup_warning(true).await
++}
++
++async fn check_optional_mcp_startup_warning(json: bool) -> anyhow::Result<()> {
++    let test = test_codex_exec();
++    let config = r#"
++        [mcp_servers.optional_broken]
++        command = "sh"
++        args = ["-c", "exit 17"]
++    "#;
++    std::fs::write(test.home_path().join("config.toml"), config)?;
++
++    let server = responses::start_mock_server().await;
++    let body = responses::sse(vec![
++        responses::ev_response_created("response_1"),
++        responses::ev_assistant_message("message_1", "fixture answer"),
++        responses::ev_completed("response_1"),
++    ]);
++    responses::mount_sse_once(&server, body).await;
++
++    let mut cmd = test.cmd_with_server(&server);
++    cmd.arg("--skip-git-repo-check").arg("complete the turn");
++    if json {
++        cmd.arg("--json");
++    }
++    let assertion = cmd.assert().success().stdout(contains("fixture answer"));
++    let output = assertion.get_output();
++    let warning = "MCP client for `optional_broken` failed to start:";
++    if json {
++        let stdout = std::str::from_utf8(&output.stdout)?;
++        let events: Vec<serde_json::Value> = stdout
++            .lines()
++            .map(serde_json::from_str)
++            .collect::<Result<_, _>>()?;
++        let warnings: Vec<_> = events
++            .iter()
++            .filter(|event| event["type"] == "item.completed" && event["item"]["type"] == "error")
++            .filter_map(|event| event["item"]["message"].as_str())
++            .filter(|message| message.starts_with(warning))
++            .collect();
++        assert_eq!(warnings.len(), 1, "{stdout}");
++        assert!(warnings[0].contains("Transport closed"), "{stdout}");
++    } else {
++        let stderr = std::str::from_utf8(&output.stderr)?;
++        assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
++        assert!(stderr.contains("Transport closed"), "{stderr}");
++    }
++    Ok(())
++}

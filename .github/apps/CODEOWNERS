@@ -2152,3 +2152,4 @@
 /codex-tests/patches/0030-tests-exec-last-message-write.patch @dreamference/agent
 /codex-patches/0083-exec-last-message-write.patch @dreamference/agent
 /runs/5678.sh @dreamference/agent
+/codex-tests/patches/0031-tests-exec-mcp-startup-warning.patch @dreamference/agent
