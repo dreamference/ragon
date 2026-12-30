@@ -292,6 +292,33 @@ def updated(folder: Path) -> None:
     assert versions(folder) == ["0.9.12", "0.9.12", "0.9.12"]
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6385: stale rollback is accepted")
+@pytest.mark.parametrize("replaced", ["ragon", "codex-code-mode-host", "ragon-glm53-pair"])
+def test_local_rollback_refuses_stale_backup_after_external_update(
+    programs: Path, replaced: str
+) -> None:
+    updated(programs)
+    (programs / replaced).write_text(program(replaced, "0.9.13"), encoding="utf-8")
+    installed = {name: (programs / name).read_bytes() for name in {*PROGRAMS, replaced}}
+
+    answer = run("update.rollback", {"nodes": [NODE]})
+
+    assert answer["ok"] is False, answer
+    assert {name: (programs / name).read_bytes() for name in installed} == installed
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6385: rollback can be repeated")
+def test_local_rollback_can_only_be_used_once(programs: Path) -> None:
+    updated(programs)
+    assert run("update.rollback", {"nodes": [NODE]})["ok"] is True
+    assert versions(programs) == ["0.9.11"] * 3
+
+    answer = run("update.rollback", {"nodes": [NODE]})
+
+    assert answer["ok"] is False, answer
+    assert versions(programs) == ["0.9.11"] * 3
+
+
 @pytest.mark.parametrize("where", ["_stash_current_binary", "_invoke_ragon_update"])
 def test_cut_off_before_anything_changed_keeps_the_older_way_back(
     node: Path, programs: Path, restarted: list[str], monkeypatch: pytest.MonkeyPatch, where: str
