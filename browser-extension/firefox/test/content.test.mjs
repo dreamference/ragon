@@ -50,11 +50,7 @@ test("only the latest snapshot supplies usable refs", async () => {
   const first = await call({ ragon: "snapshot" });
   const latest = await call({ ragon: "snapshot" });
 
-  // Strict expected failure for bug #6224.
-  await assert.rejects(
-    () => assert.rejects(call({ ragon: "click", ref: first.elements[0].ref }), /stale/),
-    { code: "ERR_ASSERTION", message: "Missing expected rejection." },
-  );
+  await assert.rejects(call({ ragon: "click", ref: first.elements[0].ref }), /stale/);
 
   await call({ ragon: "click", ref: latest.elements[0].ref });
   assert.equal(els[0].clicked, true);

@@ -7,6 +7,7 @@
   globalThis.__ragonBridgeLoaded = true;
   const MAX_TEXT = 200000, MAX_ELEMENTS = 500;
   let refs = new Map();
+  let nextRef = 0;
 
   const INTERACTIVE = "a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem]";
   const visible = (el) => {
@@ -36,11 +37,10 @@
   function snapshot() {
     refs = new Map();
     const elements = [];
-    let n = 0;
     for (const el of document.querySelectorAll(INTERACTIVE)) {
       if (elements.length >= MAX_ELEMENTS) break;
       if (!visible(el)) continue;
-      const ref = "e" + (++n);
+      const ref = "e" + (++nextRef);
       refs.set(ref, new WeakRef(el));
       const k = kind(el);
       // a secret field is described, never read
