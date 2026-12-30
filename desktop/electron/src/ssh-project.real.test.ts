@@ -41,6 +41,62 @@ it("takes every alias OpenSSH does, never an option", () => {
   }
 });
 
+it.skipIf(process.platform === "win32").fails("routes only project subagent approvals (bug #6368)", async () => {
+  const home = await folder();
+  await fs.writeFile(path.join(home, "config.toml"), "[features]\nremote_sessions = true\n");
+  const server = http.createServer();
+  const sockets = new WebSocketServer({ server });
+  const serving = once(server, "listening");
+  server.listen(0, "127.0.0.1");
+  const client = new RpcClient({ send: async (message) => project.send(message) });
+  const project = new SshProject(home, (message) => client.receive(message), (reason) => client.fail(reason));
+  const shown: string[] = [];
+  client.onServerRequest = (request) => { shown.push(String(request.id)); };
+  try {
+    await serving;
+    sockets.on("connection", (socket) => socket.on("message", (data) => {
+      const { id, method } = JSON.parse(data.toString());
+      const emit = (value: unknown) => socket.send(JSON.stringify(value));
+      if (method === "thread/start") {
+        emit({ id, result: { thread: { id: "parent", cwd: "/project" } } });
+      } else if (method === "turn/start") {
+        emit({ method: "item/completed", params: { threadId: "parent", turnId: "turn", item: {
+          type: "collabAgentToolCall", tool: "spawnAgent", senderThreadId: "parent",
+          receiverThreadIds: ["child"], id: "spawn", status: "completed",
+        } } });
+        for (const threadId of ["other-project", "child"]) {
+          emit({ id: threadId, method: "item/commandExecution/requestApproval",
+            params: { threadId, turnId: "child-turn", itemId: "command", command: "true" } });
+        }
+        emit({ id, result: { turn: { id: "turn" } } });
+      }
+    }));
+    const port = (server.address() as AddressInfo).port;
+    const fixture = path.join(home, "fixture.cjs");
+    const executable = path.join(home, "ssh");
+    await fs.writeFile(executable, `#!/bin/sh\nexec "${process.execPath}" "${fixture}"\n`, { mode: 0o700 });
+    await fs.writeFile(fixture, `
+      process.stdout.write("RAGON_PROJECT_CWD=/project\\n");
+      const socket = require("node:net").connect(${port}, "127.0.0.1");
+      process.stdin.pipe(socket);
+      socket.pipe(process.stdout);
+      socket.on("close", () => process.exit(0));
+    `);
+    await project.open(executable, "fixture", "/project");
+    const { thread } = await client.request("thread/start", {});
+    await client.request("turn/start", {
+      threadId: thread.id, input: [{ type: "text", text: "start fixture", text_elements: [] }],
+    });
+    expect(shown).not.toContain("other-project");
+    expect(shown).toEqual(["child"]);
+  } finally {
+    project.close();
+    for (const socket of sockets.clients) socket.terminate();
+    sockets.close();
+    server.close();
+  }
+});
+
 it.skipIf(process.platform === "win32")("bug #5658: SSH Stop cleans only the selected remote thread's terminals", async () => {
   const home = await folder();
   await fs.writeFile(path.join(home, "config.toml"), "[features]\nremote_sessions = true\n");
