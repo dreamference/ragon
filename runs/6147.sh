@@ -3,9 +3,11 @@
 set -euo pipefail
 source "$(dirname "$0")/common.bash"
 start_run 6147 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
-cd "$RUN_REPO/desktop/ui"
-if [[ ! -x node_modules/.bin/vitest ]]; then
-    npm ci --no-audit --no-fund
-fi
-node_modules/.bin/vitest run src/admin/pages/nodes/table/nodesTable.test.tsx -t 'opens the queued'
+copy_source desktop/ui ragon-rs contracts dreamference
+cd "$fixture/source/desktop/ui"
+install_js
+pattern='opens the queued'
+npm test -- src/admin/pages/nodes/table/nodesTable.test.tsx -t "$pattern" --maxWorkers=2 \
+    --reporter=json --outputFile="$RUN_EVIDENCE/vitest.json"
+expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 2 "$pattern"
 finish_run
