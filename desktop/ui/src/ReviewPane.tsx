@@ -101,6 +101,8 @@ export function ReviewPane(props: ReviewPaneProps) {
   const [root, setRoot] = useState<string | null>(() => (props.initialDiff !== undefined ? props.cwd : null));
   const [scope, setScope] = useState<ReviewScope>(props.initialScope ?? defaultScope);
   const [filesFromGit, setFilesFromGit] = useState(() => parseDiff(props.initialDiff ?? ""));
+  /** The same diff as git printed it: Undo sends it back, so a file that changed since is refused. */
+  const [diff, setDiff] = useState(props.initialDiff ?? "");
   const [against, setAgainst] = useState<string | null>(null);
   const [status, setStatus] = useState<bridge.GitStatus | null>(null);
   const [commits, setCommits] = useState<bridge.GitCommit[]>([]);
@@ -158,6 +160,7 @@ export function ReviewPane(props: ReviewPaneProps) {
       setRepos([]);
       setRoot(null);
       setFilesFromGit([]);
+      setDiff("");
       setStatus(null);
       setAgainst(null);
       setShown(null);
@@ -172,6 +175,7 @@ export function ReviewPane(props: ReviewPaneProps) {
     setResolvedCwd(null);
     setTurnRepo(null);
     setFilesFromGit([]);
+    setDiff("");
     setStatus(null);
     setAgainst(null);
     setCommits([]);
@@ -230,6 +234,7 @@ export function ReviewPane(props: ReviewPaneProps) {
     if (!root) {
       // Nothing of the last repository's carries over to a folder outside any (it showed "main, against the index").
       setFilesFromGit([]);
+      setDiff("");
       setStatus(null);
       setAgainst(null);
       setCommits([]);
@@ -241,6 +246,7 @@ export function ReviewPane(props: ReviewPaneProps) {
       // An answer for a repository, or a folder, the pane has since left is dropped.
       if (loads.current !== ask || rootRef.current !== root || cwdRef.current !== cwd) return;
       setFilesFromGit(answer.files ?? parseDiff(answer.diff));
+      setDiff(answer.diff);
       setAgainst(answer.against);
       setStatus(now);
       setShown({ cwd, root });
@@ -251,6 +257,7 @@ export function ReviewPane(props: ReviewPaneProps) {
     } catch (failure) {
       if (loads.current !== ask) return;
       setFilesFromGit([]);
+      setDiff("");
       setError(failure instanceof Error ? failure.message : String(failure));
     }
   }, [scope, root, commit, commits.length, props.turnDiff]);

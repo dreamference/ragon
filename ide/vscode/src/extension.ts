@@ -626,13 +626,17 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
     context.extension?.packageJSON?.version as string | undefined,
   );
 
-  function openSurface(surface: WebviewSurface, onDisposed: () => void): vscode.Disposable {
+  function openSurface(surface: WebviewSurface, onDisposed: () => void): ReturnType<typeof attachSurface> {
     const connect = () => attachSurface(surface, context.extensionUri, options, documents, onDisposed, ownVersion, context.globalState);
     if (!missingInContainer()) return connect();
 
     fill(surface.webview, context.extensionUri, { language: options.locale?.() ?? vscode.env?.language, command: INSTALL_COMMAND });
-    let session: vscode.Disposable | undefined;
+    let session: ReturnType<typeof attachSurface> | undefined;
     const waiting = {
+      // The install offer has no chat to attach to; after Try again the chat it opened takes it.
+      addEditorContext(kind: "file" | "selection") {
+        session?.addEditorContext(kind);
+      },
       dispose() {
         if (session) return session.dispose();
         detach();

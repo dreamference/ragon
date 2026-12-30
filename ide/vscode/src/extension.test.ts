@@ -3232,6 +3232,37 @@ describe("dev containers (IE-3), behind [features] ide_dev_containers", () => {
     expect(harness.children).toHaveLength(1);
   });
 
+  test("Add file does nothing beside the install offer, and reaches the chat opened after Try again", async () => {
+    fs.writeFileSync(path.join(home, "config.toml"), "[features]\nide_dev_containers = true\n");
+    let installed: string | null = null;
+    const file = Uri.file(path.join(home, "example.txt"));
+    const relative = vi.spyOn(workspace, "asRelativePath").mockReturnValue("example.txt");
+    onTestFinished(() => relative.mockRestore());
+    activate(context, {
+      ...createHarness({ codexHome: home }).options,
+      workspaceFolder: () => home,
+      remoteName: () => "dev-container",
+      findRagon: () => (installed === null ? null : { path: installed, via: "path" }),
+    });
+    registered.workspaceFolders = [{ uri: Uri.file(home) }];
+    const at = { line: 0, character: 0 };
+    registered.contextEditor = {
+      document: { uri: file, getText: () => "text", offsetAt: (position) => position.character },
+      selection: { start: at, end: at },
+      selections: [{ start: at, end: at }],
+    };
+    const { webview } = openSidebarView();
+    await registered.commands.get("ragon.addFileToThread")!();
+
+    installed = "/usr/bin/ragon";
+    connectPreload(webview).click("ragon-container-retry");
+    const { bridge } = connectPreload(webview);
+    const ask = () => bridge.sendMessageFromView({ type: "work/editor-context", cwd: home, text: "Read this", enabled: true });
+    expect(await ask()).toMatchObject({ file: null });
+    await registered.commands.get("ragon.addFileToThread")!();
+    expect(await ask()).toMatchObject({ file: { name: "example.txt", path: file.fsPath } });
+  });
+
   test("off: the same container gets no offer and the panel is connected as before", async () => {
     const { view } = open(false, "dev-container", () => null);
     const { bridge } = connectPreload(view.webview);
