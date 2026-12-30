@@ -128,6 +128,36 @@ describe("managed worktrees", () => {
     }
   });
 
+  it("keeps a restored checkout incomplete until its snapshot is in it, and leaves none when that fails (#5989)", async () => {
+    const { source, root } = repo();
+    const work = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    fs.writeFileSync(path.join(work.root, "src", "main.py"), "print('agent work')\n");
+    const kept = await worktree.remove(source, work.root, root, "thread-1");
+    const realGit = gitModule.git;
+    let fail = false;
+    // What a list says at the moment the snapshot goes in: the state a killed app leaves behind.
+    const during: (boolean | undefined)[] = [];
+    const applying = vi.spyOn(gitModule, "git").mockImplementation(async (...args) => {
+      if (args[1][0] === "apply") {
+        during.push(...(await worktree.list(source, root)).map((entry) => entry.incomplete));
+        if (fail) throw new Error("fixture cannot apply");
+      }
+      return realGit(...args);
+    });
+    try {
+      const restored = await worktree.restore(source, kept!, root);
+      expect(during).toEqual([true]);
+      expect(fs.readFileSync(path.join(restored.root, "src", "main.py"), "utf8")).toBe("print('agent work')\n");
+      expect((await worktree.list(source, root)).map((entry) => [entry.root, entry.incomplete])).toEqual([[restored.root, false]]);
+      fail = true;
+      await expect(worktree.restore(source, kept!, root)).rejects.toThrow("fixture cannot apply");
+      expect((await worktree.list(source, root)).map((entry) => entry.root)).toEqual([restored.root]);
+    } finally {
+      applying.mockRestore();
+      fs.rmSync(path.dirname(source), { recursive: true, force: true });
+    }
+  }, 45_000);
+
   it("keeps the original bytes through hand-off, restore and bring my changes (#4770)", async () => {
     const { source, root } = repo();
     const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });

@@ -281,6 +281,22 @@ describe("every Settings group is the one card", () => {
     expect(main().querySelector('input[aria-label="Worktree root"]')).not.toBeNull();
   });
 
+  it.each([...adminLocales])("Worktrees marks a checkout whose creation was interrupted (#5989), in %s", async (locale) => {
+    const entry = { cwd: "/wt", sourceRoot: "/work/site", sourceCwd: "/work/site", headSha: "0123456789ab", owner: null, permanent: false };
+    vi.mocked(bridge.worktrees.list).mockResolvedValue([
+      { ...entry, root: "/wt/whole", branch: "whole", modified: 2, incomplete: false },
+      { ...entry, root: "/wt/cut", branch: "cut", modified: 1, incomplete: true },
+    ]);
+    await show("worktrees", { projectFolders: ["/work/site"] }, locale);
+    const notes = [...main().querySelectorAll(".setting-row")].filter((row) => ["whole", "cut"].includes(row.querySelector(".setting-title")!.textContent!))
+      .map((row) => row.querySelector(".setting-note")!.textContent!);
+    expect(notes).toHaveLength(2);
+    expect(notes[1].startsWith(notes[0])).toBe(true);
+    const mark = notes[1].slice(notes[0].length).trim();
+    expect(mark).not.toBe("");
+    if (locale === "en") expect(notes).toEqual(["From site", "From site · Not finished: its creation was interrupted or is still running, so files may be missing."]);
+  });
+
   it("General shows the terminal's shell as a path, and Change opens its field (tracker #969)", async () => {
     const onChange = vi.fn();
     const field = () => main().querySelector<HTMLInputElement>('input[aria-label="Terminal shell"]');
