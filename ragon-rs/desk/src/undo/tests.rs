@@ -1107,6 +1107,31 @@ fn cli_list_json_empty_dirs_readonly_and_special_filenames() {
     assert!(!ro_file.exists());
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #5493"]
+fn an_empty_folder_with_a_non_utf8_name_does_not_stop_snapshots() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let fx = Fixture::new();
+    let store = fx.store();
+    let empty = fx.folder.join(OsStr::from_bytes(b"a\xffb"));
+    let doc = fx.folder.join("document.txt");
+    fs::create_dir(&empty).unwrap();
+    fs::write(&doc, b"before").unwrap();
+
+    let saved = store.snapshot_at(Some("t"), None, 1).unwrap_or_else(|err| {
+        panic!("an empty directory with a byte name prevented the snapshot: {err}")
+    });
+    fs::remove_dir(&empty).unwrap();
+    fs::write(&doc, b"after").unwrap();
+
+    let (code, _, err) = fx.cli(&["--change", &saved.snapshot.id.to_string()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(empty.is_dir());
+    assert_eq!(fs::read(&doc).unwrap(), b"before");
+}
+
 #[test]
 fn empty_initial_folder_restores_to_empty_and_leaf_symlinks_are_not_task_drafts() {
     let fx = Fixture::new();
