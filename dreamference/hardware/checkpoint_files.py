@@ -54,11 +54,11 @@ class CheckpointFiles:
 
     @staticmethod
     def _snapshot(hub: Path, repo_id: str, revision: str | None) -> Path | None:
-        """The snapshot folder, or None when there is none or a blob is still being written."""
+        """The pinned snapshot, or the branch snapshot once its download has settled."""
         repo = hub / ("models--" + repo_id.replace("/", "--"))
         blobs = repo / "blobs"
         # `<blob>.<id>.incomplete` is a blob still being fetched, unless that blob has since landed.
-        if any(
+        if revision is None and any(
             not (blobs / part.name.split(".")[0]).exists() for part in blobs.glob("*.incomplete")
         ):
             return None
@@ -71,7 +71,11 @@ class CheckpointFiles:
     @staticmethod
     def _has(file: Path) -> bool:
         """Whether the file is there with something in it; a link to nothing is not."""
-        return file.is_file() and file.stat().st_size > 0
+        return (
+            file.is_file()
+            and file.stat().st_size > 0
+            and (not file.is_symlink() or not file.resolve().name.endswith(".incomplete"))
+        )
 
     @classmethod
     def has_weights(cls, snapshot: Path) -> bool:

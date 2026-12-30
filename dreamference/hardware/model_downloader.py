@@ -465,8 +465,8 @@ class ModelDownloader:
                 the recipe was measured on.
 
         Returns:
-            bool: True if the snapshot contains all its weights and no
-            blob of the repository is still being written.
+            bool: True if the snapshot contains all its weights. While a blob of the
+            repository is still being written, only a fully validated pinned checkpoint counts.
         """
         if not model_key:
             return False
@@ -485,7 +485,7 @@ class ModelDownloader:
         if any(
             not (blobs / part.name.split(".")[0]).exists() for part in blobs.glob("*.incomplete")
         ):
-            return False
+            return bool(revision) and cls.is_model_complete(model_key, revision)
         if revision:
             return cls._snapshot_complete(cache_dir / revision)
         return cache_dir.is_dir() and any(cls._snapshot_complete(s) for s in cache_dir.iterdir())
@@ -508,7 +508,7 @@ class ModelDownloader:
 
         Returns:
             bool: True if the config, all weights, the tokenizer and the model's own code are
-            there and no blob of the repository is still being written.
+            present at the selected revision.
         """
         if ModelMatrixRegistry.get_release_source(model_key) is not None:
             from dreamference.hardware.release_asset_downloader import ReleaseAssetDownloader
