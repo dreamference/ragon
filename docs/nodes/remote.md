@@ -207,9 +207,9 @@ realtime_port = 8166
 `realtime_port` is the port on which the provider listens on `127.0.0.1` (8166 is only an example;
 Ragon does not start a provider). The same setting in a project's `dreamference.toml` or on a secondary
 node has no effect. The switch and the port are read when the server starts, so after a change run
-`ragon server stop` and then `ragon server start` on the primary. This also restarts the shared session
+`ragon-admin server stop` and then `ragon-admin server start` on the primary. This also restarts the shared session
 server, which ends the sessions it holds. A value that is not a port number (1 to 65535, without
-quotes) leaves voice off; `ragon server start` then prints a line with the wrong value, and the client
+quotes) leaves voice off; `ragon-admin server start` then prints a line with the wrong value, and the client
 shows "Remote realtime is disabled".
 
 ## What if it does not work?

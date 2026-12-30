@@ -25,8 +25,8 @@ ragon-admin main-model set <alias>                     # pick the main model
 ragon-admin server stop && ragon-admin server start   # restart with the new choice
 ```
 
-`main-model set` saves the choice, so it also holds after a restart of the machine. It refuses a name that
-is not in the list. The running server keeps its model until you restart it.
+`main-model set` saves the choice, so it also holds after a restart of the machine. It accepts an alias
+from the list or a Hugging Face repository ID, and refuses diffusion models. The running server keeps its model until you restart it.
 
 The terminal agent needs no change: it asks the server which model it serves each time it starts.
 Image search does need a restart: `ragon-admin images start` (`main-model set` reminds you).

@@ -18,7 +18,7 @@ To switch, see [Changing models](changing-models.md).
 |---|---|---|---|---|---|
 | **`qwen3.8-27b-nvfp4-dflash2`** (default) | Qwen3.8-27B, NVFP4, with DFlash2 speculative decoding, (the default server) | 27B | NVFP4 | 20 – 70 GB | yes (ragon-serve and SGLang) |
 | `qwen3.8-27b-dflash2-draft` | DFlash2 drafter for Qwen3.8-27B (not served on its own) | ~1B | NVFP4 | 1 – 2 GB | no |
-| `qwen3.8-27b-minima-nvfp4-dflash2` (candidate, under evaluation) | Qwen3.8-27B with every layer compressed; same settings as the default | 27B | NVFP4 | 19 – 70 GB | no |
+| `qwen3.8-27b-minima-nvfp4-dflash2` (candidate, under evaluation) | Qwen3.8-27B with every layer compressed, served by SGLang | 27B | NVFP4 | 19 – 70 GB | no |
 | `qwen3.8-flash-next-nvfp4-mtp` (trial candidate) | Qwen3.8-Flash-Next, a much larger model, served by vLLM | 180B | NVFP4 | 100 – 115 GB | yes |
 
 Candidates are still being tested; use the default. List them, with their download sources:
@@ -42,11 +42,11 @@ you can switch to SGLang instead (see [Going back to SGLang](#going-back-to-sgla
 
 What it gives you:
 
-- **Ten conversations at once** on a DGX Spark, each up to 196,608 tokens of context. They
-  share one pool of memory, so a request that needs more than is free waits instead of failing.
+- **Three conversations at once** on a DGX Spark, each up to 196,608 tokens of context (`DREAMFERENCE_RAGON_PAGING=1`
+  enables ten paged conversations sharing one pool of memory for one start; Linux on AMD Ryzen AI Max runs ten paged conversations by default).
 - **Cheap branching**: a copy of a conversation reuses what the server has already read.
 - **Fair turns**: a long prompt being read does not stall the other answers.
-- **Small download**: the server's container image is under 1 GB, against 34 GB for SGLang.
+- **Small download**: the server's container image is under 1 GB, against about 15 GB to download (49 GB on disk) for SGLang.
 - **One API**: the same `/v1` address and port with either server.
 - **Safety checks**: it sizes itself to the free memory and refuses to start when the machine would be left without room (see [Memory](#memory)).
 
@@ -56,7 +56,7 @@ Capabilities per node backend:
 
 | Node platform | Engine backend | Structured JSON output | Image input |
 | --- | --- | --- | --- |
-| **NVIDIA DGX Spark and compatible machines** (128 GB) | `ragon-serve` (CUDA) & SGLang | Yes | Yes |
+| **NVIDIA DGX Spark and compatible machines** (128 GB) | `ragon-serve` (CUDA) & SGLang | Off by default on `ragon-serve` (`RAGON_STRUCTURED=1` turns it on); yes on SGLang | Yes |
 | **Apple silicon Mac** (M5 Max & M5 Pro, 64 GB / 128 GB) | `ragon-serve` (Metal) | Off by default | Not supported yet; image requests are refused with an HTTP 400 error (`"images are not supported on the Metal backend"`) |
 | **Windows 11 on AMD Ryzen AI Max+ 395** (64 GB / 128 GB) | `ragon-serve.exe` (native HIP) | Built in | Refused with an HTTP 400 error (`"images are not supported on the HIP backend"`) |
 | **Linux on AMD Ryzen AI Max+ 395** (128 GB) | `ragon-serve-hip` (HIP container) | Built in | Refused with an HTTP 400 error (`"images are not supported on the HIP backend"`) |
@@ -89,7 +89,7 @@ What this means in practice:
 - While serving, a request that arrives when the host is nearly out of memory is answered with HTTP
   503 and the reason, instead of risking the whole machine.
 
-`ragon-admin status` shows which server is running and how many conversations it holds.
+`ragon-admin status` shows which server is running; `ragon-admin main-model inspect` also shows how many conversations it holds.
 
 #### What is shared between conversations
 
@@ -100,7 +100,7 @@ Reuse changes only the speed, never the answer.
 It is limited to one repository of one owner. `ragon` marks each request with a scrambled code (a
 hash) of the two, in the `X-Ragon-Share-Scope` header, and the server reuses text only between
 requests with the same code. The server never sees the repository's name or path. Requests without
-the header do not share across conversations. Everything stays in the memory of your node.
+the header share only with other requests without it (within the same account when accounts are on). Everything stays in the memory of your node.
 
 #### Going back to SGLang
 
@@ -127,10 +127,10 @@ SGLang keeps its own limits and settings, below.
 | What you see | What it means | What to do |
 |---|---|---|
 | `ragon-serve` exits with status `3` naming installed memory, host reserve and model GiB | The machine has 32 GiB and is not a Mac | Use the machine as a client connected to a 64 GB+ node ([Nodes](../nodes/overview.md)) |
-| `server start` says "Not enough memory to start ragon-serve" and prints a plan, the load peak and the missing amount | The plan for ten conversations, plus the peak while loading, does not fit in the memory free now | Free memory (close the desktop session, stop other large services), or `ragon-admin server start --engine sglang` |
+| `server start` says "Not enough memory to start ragon-serve" and prints a plan, the load peak and the missing amount | Even reduced to one conversation, the memory plan, host reserve and load peak do not fit in the memory free now | Free memory (close the desktop session, stop other large services), or `ragon-admin server start --engine sglang` |
 | `server start` reports a failed NVFP4 or tool-call check and prints the way back | The engine started but its output failed a check | Run the printed `--engine sglang` command, and report it with `ragon-admin server logs` |
 | A request is answered with HTTP 503 and a `host_memory_low` reason | The machine is nearly out of memory; the server refuses new work to protect the host | Free memory and retry; the work already running continues |
-| A new conversation waits | Ten are already running (or kept warm) | It starts when one finishes; recently used conversations are protected for 30 seconds |
+| A new conversation waits | All session slots are already running (or kept warm: three by default on a DGX Spark, ten on AMD Linux) | It starts when one finishes; recently used conversations are protected for 30 seconds |
 | Which engine is running? | | `ragon-admin status` |
 | Logs | | `ragon-admin server logs` |
 
