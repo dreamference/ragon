@@ -71,6 +71,30 @@ describe("Night Shift for the Scheduled view", () => {
     expect(readTasks(path.join(dir, "none"))).toEqual([]);
   });
 
+  it.fails("bug #5769: keeps the newest tasks regardless of directory order", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-history-"));
+    try {
+      const tasks = path.join(dir, "tasks");
+      fs.mkdirSync(tasks);
+      for (let i = 0; i <= 1000; i++) {
+        fs.writeFileSync(path.join(tasks, `${i}.json`), JSON.stringify({
+          id: String(i), history: [{ at: "2020-01-01T00:00:00Z" }],
+        }));
+      }
+      const [first] = fs.readdirSync(tasks);
+      const newest = first.slice(0, -5);
+      fs.writeFileSync(path.join(tasks, first), JSON.stringify({
+        id: newest, history: [{ at: "2021-01-01T00:00:00Z" }],
+      }));
+
+      const history = readTasks(dir);
+      expect(history).toHaveLength(1000);
+      expect(history[0]?.id).toBe(newest);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // Two runs of the stand-in `ragon` can outlast the suite's 5 s on Linux when the machine is loaded.
   it("queues and drops through ragon night, never writing a task itself", async () => {
     // The real path, as ragon reports where it runs: macOS links /var to /private/var, Windows may hand out a short (8.3) name.
