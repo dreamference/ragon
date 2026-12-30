@@ -7,7 +7,7 @@
   "privacy.no_banner": "Aucune bannière de consentement n'est affichée, sur aucune page.",
   "privacy.gpc": "Lorsque le navigateur envoie Global Privacy Control ou Do Not Track, aucun cookie n'est posé.",
   "privacy.optout": "Un contrôle de refus sur cette page est mémorisé dans le stockage propre du site sur votre appareil jusqu'à ce que vous l'effaciez. Il est lu avant qu'un cookie soit déposé.",
-  "privacy.consent_heading": "UE et Royaume-Uni",
+  "privacy.consent_heading": "Visiteurs de l'UE et du Royaume-Uni",
   "privacy.consent": "Dans l'UE et au Royaume-Uni, les règles exigent un consentement avant la pose de ces cookies. Le site n'affiche aucune demande de consentement dans cette version ; le composant de consentement existe comme ligne facultative et il est désactivé.",
   "privacy.entity_heading": "Responsable de ce site web",
   "privacy.entity_label": "Responsable :",

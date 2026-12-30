@@ -1,7 +1,7 @@
 {
-  "platforms.heading": "Shigar a dandalinka",
+  "platforms.heading": "Shigar a dandamalinka",
   "platforms.lead": "Kowane dandamali yana da sashensa a shafin shigarwa mai ɗauke da umarni, abin da ke biyo baya da umarnin farko.",
-  "platforms.tile_node": "Nodin NVIDIA DGX Spark",
+  "platforms.tile_node": "Kumburin NVIDIA DGX Spark",
   "platforms.tile_linux": "Abokin ciniki na Linux · kumburin AMD",
   "platforms.tile_mac": "Abokin ciniki na Mac · kumburin Mac",
   "platforms.tile_windows": "Abokin ciniki na Windows 11 · kumburin AMD",
@@ -12,7 +12,7 @@
   "platforms.type2": "Windows 11 a kan AMD Ryzen AI Max (Strix Halo, 64 GB ko 128 GB)",
   "platforms.type3": "Linux a kan AMD Ryzen AI Max (Strix Halo, 64 GB ko 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark da na'urori masu dacewa",
-  "platforms.hardware_note": "Waɗannan na'urori suna da tsarin DGX Spark ɗaya: guntu ɗaya da 128 GB na ma'adanar da aka haɗa.",
+  "platforms.hardware_note": "Waɗannan na'urori suna da tsarin DGX Spark ɗaya: guntu ɗaya da 128 GB na haɗaɗɗiyar ƙwaƙwalwa.",
   "platforms.node0": "NVIDIA DGX Spark",
   "platforms.node1": "Acer Veriton GN100",
   "platforms.node2": "ASUS Ascent GX10",

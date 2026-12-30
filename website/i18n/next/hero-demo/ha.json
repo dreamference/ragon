@@ -1,7 +1,7 @@
 {
   "hero-demo.title": "ragon",
   "hero-demo.play": "Kunna",
-  "hero-demo.pause": "Dakatar na ɗan lokaci",
+  "hero-demo.pause": "Dakata",
   "hero-demo.approve": "Amince",
   "hero-demo.reject": "Ƙi",
   "hero-demo.reset": "Sake fara misali",
@@ -23,7 +23,7 @@
   "hero-demo.diff": "Bambanci",
   "hero-demo.approvals": "Amincewa",
   "hero-demo.model": "Samfuri",
-  "hero-demo.model_info": "Samfurin Qwen3.8-27B yana gudana a nodinka. Wannan wurin aiki yana amfani da amsoshin misali.",
+  "hero-demo.model_info": "Samfurin Qwen3.8-27B yana gudana a node ɗinka. Wannan wurin aiki yana amfani da amsoshin misali.",
   "hero-demo.airgap_info": "An kashe hanyar sadarwa a wannan zaren. Fayiloli da umarni suna zama a node.",
   "hero-demo.you": "Kai",
   "hero-demo.project": "Aiki",

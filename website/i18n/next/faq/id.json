@@ -13,7 +13,7 @@
   "faq.q6": "Bisakah saya memakai laptop sebagai klien?",
   "faq.a6": "Ya. Aktifkan node di DGX Spark, AMD Ryzen AI Max (Linux atau Windows 11), atau Mac Apple silicon Anda, pasang klien di laptop Anda, lalu pasangkan keduanya di jaringan lokal.",
   "faq.q7": "Bisakah saya memakai Ragon dari browser?",
-  "faq.a7": "Jalankan <code>ragon web start</code> dan <code>ragon web open</code> di mesin Anda untuk membuka Ask and Work di browser; mode Admin tersedia di antarmuka browser yang sama bagi administrator node.",
+  "faq.a7": "Jalankan <code>ragon web start</code> dan <code>ragon web open</code> di mesin Anda untuk membuka Ask dan Work di browser; mode Admin tersedia di antarmuka browser yang sama bagi administrator node.",
   "faq.q8": "Apa perbedaan Ask and Work?",
   "faq.a8": "Gunakan Ask untuk bertanya. Gunakan Work untuk menjalankan agen di proyek, meninjau perubahannya, dan merespons saat meminta persetujuan (Work menambah keahlian dokumen serta lampiran berkas, dan Admin mengelola node, model, akun, serta cadangan).",
   "faq.q9": "Apa yang terjadi pada perubahan semalam?",
