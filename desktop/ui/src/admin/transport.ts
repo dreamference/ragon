@@ -141,6 +141,20 @@ export async function webSession(): Promise<Session | "refused" | null> {
 }
 
 /**
+ * A browser that no account of this node will ever stand for: signed in with an API key, or on a node without accounts
+ * (also reached over the network, where `webSession` answers null). Its Workspace preferences are the browser's own.
+ * It says nothing about what the browser may do.
+ */
+export async function webBrowserOnly(): Promise<boolean> {
+  const { token, refused } = await accountAccess();
+  if (refused) return false;
+  if (token) return token.startsWith("sk-ragon-");
+  if (storedAccountToken()) return false;
+  const setup = await fetch("/ragon/v1/setup", { cache: "no-store" });
+  return setup.ok && (await setup.json()).accounts === false;
+}
+
+/**
  * Which account this browser's words belong to, as account.ts `windowOwner`: null when no sign-in is confirmed (refused, or not
  * answered for) and the node did not say that it has no accounts. The page's origin is its node.
  */

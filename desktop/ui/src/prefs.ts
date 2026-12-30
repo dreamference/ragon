@@ -228,9 +228,26 @@ function webPrefsKey(scope: WebPrefsScope): string | null {
   return scope === undefined ? STORAGE_KEY : `${STORAGE_KEY}.account.${encodeURIComponent(scope)}`;
 }
 
+/**
+ * What a browser saved before preferences were kept by account goes to the first account that signs in there, once. The old
+ * entry stays for the browser's own store.
+ */
+function handOver(key: string): void {
+  const done = `${STORAGE_KEY}.handed-over`;
+  try {
+    if (localStorage.getItem(done) !== null) return;
+    const old = localStorage.getItem(STORAGE_KEY);
+    if (old !== null && localStorage.getItem(key) === null) localStorage.setItem(key, old);
+    localStorage.setItem(done, "1");
+  } catch {
+    // Blocked storage: nothing to hand over.
+  }
+}
+
 export function readWebPrefs(scope: WebPrefsScope): Prefs {
   const key = webPrefsKey(scope);
   if (key === null) return { ...DEFAULT_PREFS };
+  if (scope !== undefined) handOver(key);
   try {
     return sanitize(JSON.parse(localStorage.getItem(key) ?? "{}"));
   } catch {

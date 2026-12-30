@@ -165,7 +165,7 @@ import { adminLocation, navigateAdmin, principalChanged, readAdminRoute, watchAd
 import { connectAdmin, webAdminMessage } from "./admin/production";
 import { connectAsk } from "./admin/ask/connect";
 import type { AskPorts } from "./admin/ask/port";
-import { adminOnlyInBrowser, canAdmin, mockPrimary, webWindowOwner, webSession, type AdminTransport, type Session } from "./admin/transport";
+import { adminOnlyInBrowser, canAdmin, mockPrimary, webBrowserOnly, webWindowOwner, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
 import { BrowserCard } from "./BrowserCard";
 import { type BrowserModeState, isBrowserToolCall, threadBrowserModes, vettedBrowserShotPath } from "./browserCardModel";
@@ -481,8 +481,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         confirmedNow.current = owner === null ? null : { owner };
         accountIsRef.current(next === "refused" ? "" : owner);
         setWebAccount(next);
-        selectWebPrefs.current(publicPage ? publicUser ?? null : next === "refused" || !next
-          ? null : next.signedIn ? next.user : next.accounts === false && next.local ? undefined : null);
+        // `undefined` is the browser's own store, `null` is "not known yet": nothing is read or written.
+        let scope: WebPrefsScope = null;
+        if (publicPage) scope = publicUser ?? null;
+        else if (next === null) scope = (await webBrowserOnly()) ? undefined : null;
+        else if (next !== "refused") scope = next.signedIn ? next.user : next.accounts === false && next.local ? undefined : null;
+        if (seq !== accountRead.current) return;
+        selectWebPrefs.current(scope);
       }
       accountRetry.current.failed = 0;
       window.clearTimeout(accountRetry.current.timer);
