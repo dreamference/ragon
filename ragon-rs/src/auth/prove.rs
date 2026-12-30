@@ -184,9 +184,10 @@ static SESSION: Mutex<Option<(PathBuf, Proven)>> = Mutex::new(None);
 
 pub(super) fn set_session(home: &Path, peer: Option<Proven>) {
     store::confirm_session(home, peer.clone().map(|peer| {
-        let home = home.to_owned();
+        let (home, asked) = (home.to_owned(), peer.clone());
+        let check = move |key: &str| asked.accepts_key_now(key);
         let save = move |stored: Option<&store::Primary>, entry: &serde_json::Value| peer.first_sign_in(&home, stored, entry);
-        Arc::new(save) as store::FirstSignIn
+        (Arc::new(check) as store::KeyCheck, Arc::new(save) as store::FirstSignIn)
     }));
     *SESSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = peer.map(|peer| (home.to_owned(), peer));
 }
@@ -261,14 +262,15 @@ impl Proven {
 
     /// [`Self::accepts_key`] for a caller that cannot wait: Codex saves a sign-in from inside its own
     /// runtime, which cannot block on another future, so this has a thread and a runtime of its own.
-    fn accepts_key_now(&self, key: &str) -> anyhow::Result<()> {
-        std::thread::scope(|scope| {
+    fn accepts_key_now(&self, key: &str) -> std::io::Result<()> {
+        let answer = std::thread::scope(|scope| {
             let asked = scope.spawn(|| {
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
                 runtime.block_on(self.accepts_key(key))
             });
             asked.join().unwrap_or_else(|_| bail!("The key could not be checked."))
-        })
+        });
+        answer.map_err(|error| std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("{error:#}")))
     }
 
     /// Save a sign-in that Codex completed while none was here. `stored` is the record now: one of another
@@ -282,7 +284,7 @@ impl Proven {
             return Err(refused(strings::fmt(Key::PrimaryConfirmed, &[&bound.primary_name, &short_fingerprint(&bound.authority_sha256)])));
         }
         if let Some(key) = entry["OPENAI_API_KEY"].as_str() {
-            self.accepts_key_now(key).map_err(|error| refused(format!("{error:#}")))?;
+            self.accepts_key_now(key)?;
         }
         if let Some(bound) = stored.filter(|bound| bound.kind.is_some())
             && !store::read_bound(home, bound)?.is_some_and(|former| store::same_identity(&former, entry))
