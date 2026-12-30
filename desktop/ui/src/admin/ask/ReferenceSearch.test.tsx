@@ -86,7 +86,7 @@ describe("ReferenceSearch helpers", () => {
 });
 
 describe("ReferenceSearch component", () => {
-  it.fails("bug #5784: search_finds_control_by_its_localized_label", async () => {
+  it("bug #5784: search_finds_control_by_its_localized_label", async () => {
     await loadAdminLocale("de");
     setAdminLocale("de");
     try {

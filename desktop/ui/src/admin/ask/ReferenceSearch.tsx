@@ -2,7 +2,8 @@
 // installed reference, so it works while the model is busy or down. Every hit is a trusted destination:
 // it resolves against the live catalogue and reference first, and an entry that does not resolve is left out.
 import { useId, useState } from "react";
-import type { Area } from "../english";
+import { areas, type Area } from "../english";
+import { translate } from "../../i18n";
 import type { ResolvedTarget } from "./resolve";
 import type { AskReferenceEntry, AskTarget } from "./port";
 import type { AskT } from "./text";
@@ -10,16 +11,22 @@ import type { AskT } from "./text";
 const usualPages: Area[] = ["dashboard", "jobs", "audit"];
 const maxHits = 6;
 
-/** Entries whose label, text or id contain every word of the query, best (label) matches first. */
-export function searchReference(entries: readonly AskReferenceEntry[], query: string): AskReferenceEntry[] {
+function referenceLabel(entry: AskReferenceEntry): string {
+  return entry.page && entry.id === entry.page ? areas[entry.page] : translate(entry.label);
+}
+
+/** Match displayed labels, English aliases, reference text and IDs, ranking label matches first. */
+export function searchReference(entries: readonly AskReferenceEntry[], query: string,
+  displayedLabel?: (entry: AskReferenceEntry) => string | undefined): AskReferenceEntry[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return [];
   const scored: [number, AskReferenceEntry][] = [];
   for (const entry of entries) {
-    const label = entry.label.toLowerCase();
-    const all = `${label} ${(entry.text ?? "").toLowerCase()} ${entry.id.toLowerCase()}`;
+    const labels = [entry.label, referenceLabel(entry), displayedLabel?.(entry) ?? ""]
+      .map(label => label.toLowerCase());
+    const all = [...labels, (entry.text ?? "").toLowerCase(), entry.id.toLowerCase()].join(" ");
     if (!words.every(word => all.includes(word))) continue;
-    scored.push([words.filter(word => label.includes(word)).length, entry]);
+    scored.push([words.filter(word => labels.some(label => label.includes(word))).length, entry]);
   }
   return scored.sort((a, b) => b[0] - a[0]).map(([, entry]) => entry);
 }
@@ -29,14 +36,21 @@ export function searchReference(entries: readonly AskReferenceEntry[], query: st
  * (an action no page presents) is never a control of any page.
  */
 export function knownControl(entries: readonly AskReferenceEntry[] | undefined) {
-  return (page: Area, control: string): string | undefined => entries?.find(entry => entry.id === control
-    && entry.page !== undefined && (entry.page === page || (entry.pages ?? []).includes(page)))?.label;
+  return (page: Area, control: string): string | undefined => {
+    const entry = entries?.find(entry => entry.id === control
+      && entry.page !== undefined && (entry.page === page || (entry.pages ?? []).includes(page)));
+    return entry && referenceLabel(entry);
+  };
 }
 
 /** Where each search hit goes: its own page (the page itself for a page entry); page-less entries go nowhere. */
+function entryTarget(entry: AskReferenceEntry): AskTarget | undefined {
+  if (!entry.page) return undefined;
+  return entry.id === entry.page ? { area: entry.page } : { area: entry.page, control: entry.id };
+}
+
 export function hitTargets(entries: readonly AskReferenceEntry[], query: string): AskTarget[] {
-  return searchReference(entries, query).flatMap(entry => !entry.page ? []
-    : [entry.id === entry.page ? { area: entry.page } : { area: entry.page, control: entry.id }]);
+  return searchReference(entries, query).flatMap(entry => entryTarget(entry) ?? []);
 }
 
 export function ReferenceSearch({ entries, t, resolve, go }: {
@@ -46,10 +60,16 @@ export function ReferenceSearch({ entries, t, resolve, go }: {
 }) {
   const [query, setQuery] = useState("");
   const id = useId();
-  const hits = hitTargets(entries ?? [], query).flatMap(target => {
-    const resolved = resolve(target);
-    return resolved ? [resolved] : [];
-  }).slice(0, maxHits);
+  const destinations = new Map<AskReferenceEntry, ResolvedTarget & { label?: string }>();
+  if (query.trim()) {
+    for (const entry of entries ?? []) {
+      const target = entryTarget(entry);
+      const destination = target && resolve(target);
+      if (destination) destinations.set(entry, destination);
+    }
+  }
+  const hits = searchReference([...destinations.keys()], query, entry => destinations.get(entry)?.place)
+    .slice(0, maxHits).map(entry => destinations.get(entry)!);
   const pages = usualPages.flatMap(page => {
     const resolved = resolve({ area: page });
     return resolved ? [resolved] : [];
