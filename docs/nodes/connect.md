@@ -60,6 +60,10 @@ you have not signed in yet, `ragon` lists them and you pick one, once. It uses t
 and sends nothing to another cluster until you sign in there instead; see
 [One primary per computer account](accounts.md#one-primary-per-computer-account).
 
+When a node advertises both Ethernet and Wi-Fi, discovery prefers a reachable Ethernet address
+even if only Wi-Fi has an IPv4 address. A search for a remembered or named node gives the
+advertised Ethernet address a short time to appear, then uses Wi-Fi if that address is unavailable.
+
 If the model server of the one you use is stopped or still loading, `ragon`
 says so instead of waiting.
 
