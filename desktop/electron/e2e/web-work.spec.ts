@@ -109,7 +109,6 @@ test("keeps the focused Choose project control in view at 200% (#6103)", async (
   const bounds = await choose.boundingBox();
   expect(bounds).not.toBeNull();
 
-  test.fail(true, "bug #6103: the zoomed sidebar crowds out the project control");
   const { x, y, width, height } = bounds!;
   expect(x).toBeGreaterThanOrEqual(0);
   expect(y).toBeGreaterThanOrEqual(0);

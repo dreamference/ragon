@@ -27,6 +27,12 @@
 /* Narrow windows and phones: the thread list becomes a drawer behind the menu button, and inputs
    are 16px so mobile browsers do not zoom into them. `ragon web` is text-only from other devices
    (specs/DREAMFERENCE_RAGON_ASK.md §4.4; specs/DREAMFERENCE_RAGON_CHAT_REPOS.md §10 G5, G12). */
+/* At larger text sizes the fixed sidebar can consume most of the available Ask column. */
+@media (min-width: 721px) {
+  .work.view-ask:not(.sidebar-hidden, .review-open, .tabs-full) {
+    grid-template-columns: min(var(--sidebar), 45%) minmax(0, 1fr);
+  }
+}
 .drawer-files { display: none; }
 @media (max-width: 720px) {
   .work, .work.review-open, .work.tabs-full { grid-template-columns: 1fr; height: calc(100dvh - var(--title-row, 0px)); }
