@@ -1162,6 +1162,8 @@ impl Bridge {
             return self.next(now);
         }
         let with_attachments = !message.attachments.is_empty();
+        // A turn that was dropped unanswered takes its /stop with it.
+        self.stop_unsaid = false;
         self.phase = Phase::Running {
             thread: thread.clone(),
             turn: None,
@@ -3036,7 +3038,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6217: a stop whose turn was dropped by the air gap is told with a later turn"]
     fn a_stop_dropped_with_its_turn_is_not_told_with_the_next_one() {
         let mut b = connected();
         b.on_message(msg("go", 1), 0);
