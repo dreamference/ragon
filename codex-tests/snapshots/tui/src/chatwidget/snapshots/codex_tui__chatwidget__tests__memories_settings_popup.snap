@@ -1,0 +1,16 @@
+---
+source: tui/src/chatwidget/tests/popups_and_settings.rs
+expression: popup
+---
+  Memories
+  Choose how Ragon uses and creates memories. Changes are saved to config.toml
+
+
+› [x] Use memories       Use memories starting with the next thread
+  [ ] Generate memories  Generate memories from this thread and future threads
+  Reset all memories     Clear local memory files and summaries without changing
+                         existing threads
+
+
+
+  space toggle · enter save/select · esc cancel

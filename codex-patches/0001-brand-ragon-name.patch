@@ -73,6 +73,16 @@ diff --git a/codex-rs/exec/src/event_processor_with_human_output.rs b/codex-rs/e
 diff --git a/codex-rs/tui/src/chatwidget.rs b/codex-rs/tui/src/chatwidget.rs
 --- a/codex-rs/tui/src/chatwidget.rs
 +++ b/codex-rs/tui/src/chatwidget.rs
+@@ -175,3 +175,3 @@
+ const MEMORIES_ENABLE_NOTICE: &str = "Memories will be enabled in the next session.";
+-const MEMORIES_DOC_URL: &str = "https://developers.openai.com/codex/memories";
++const MEMORIES_DOC_URL: &str = "";
+ const PLAN_MODE_REASONING_SCOPE_TITLE: &str = "Apply reasoning change";
+@@ -1048,3 +1048,3 @@
+             subtitle: Some(format!("{label} are disabled in this TUI session.")),
+-            footer_note: (feature == Feature::MemoryTool).then(|| {
++            footer_note: (feature == Feature::MemoryTool && !MEMORIES_DOC_URL.is_empty()).then(|| {
+                 Line::from(vec![
 @@ -2044,3 +2044,3 @@
  
 -const PLACEHOLDER: &str = "Ask Codex to do anything";
@@ -264,3 +274,49 @@ diff --git a/codex-rs/cloud-tasks/src/lib.rs b/codex-rs/cloud-tasks/src/lib.rs
 +            format!("Run `ragon mcp login {server_name}`.")
          };
          let auth_status = match reason {
+diff --git a/codex-rs/tui/src/bottom_pane/memories_settings_view.rs b/codex-rs/tui/src/bottom_pane/memories_settings_view.rs
+--- a/codex-rs/tui/src/bottom_pane/memories_settings_view.rs
++++ b/codex-rs/tui/src/bottom_pane/memories_settings_view.rs
+@@ -35,3 +35,3 @@
+ 
+-const MEMORIES_DOC_URL: &str = "https://developers.openai.com/codex/memories";
++const MEMORIES_DOC_URL: &str = "";
+ 
+@@ -124,3 +124,3 @@
+             Paragraph::new(Line::from(
+-                "Choose how Codex uses and creates memories. Changes are saved to config.toml"
++                "Choose how Ragon uses and creates memories. Changes are saved to config.toml"
+                     .dim(),
+@@ -423,3 +423,3 @@
+         );
+-        let docs_height = if self.reset_confirmation.is_some() {
++        let docs_height = if self.reset_confirmation.is_some() || MEMORIES_DOC_URL.is_empty() {
+             0
+@@ -446,3 +446,3 @@
+         }
+-        if self.reset_confirmation.is_none() {
++        if self.reset_confirmation.is_none() && !MEMORIES_DOC_URL.is_empty() {
+             let docs_area = docs_area.inset(Insets::tlbr(
+@@ -472,3 +472,3 @@
+ 
+-        let docs_height = if self.reset_confirmation.is_some() {
++        let docs_height = if self.reset_confirmation.is_some() || MEMORIES_DOC_URL.is_empty() {
+             0
+diff --git a/codex-rs/tui/src/history_cell/approvals.rs b/codex-rs/tui/src/history_cell/approvals.rs
+--- a/codex-rs/tui/src/history_cell/approvals.rs
++++ b/codex-rs/tui/src/history_cell/approvals.rs
+@@ -60,3 +60,3 @@
+                         "approved".bold(),
+-                        " codex to run ".into(),
++                        " Ragon to run ".into(),
+                         Span::from(snippet).dim(),
+@@ -94,3 +94,3 @@
+                     "approved".bold(),
+-                    " codex to always run commands that start with ".into(),
++                    " Ragon to always run commands that start with ".into(),
+                     snippet,
+@@ -105,3 +105,3 @@
+                         "approved".bold(),
+-                        " codex to run ".into(),
++                        " Ragon to run ".into(),
+                         Span::from(snippet).dim(),

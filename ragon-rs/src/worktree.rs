@@ -64,7 +64,7 @@ const SNAPSHOTS: &str = "refs/ragon/snapshots";
 /// with the git branch added, so the footer always shows the folder and branch edits land in.
 pub const STATUS_LINE: &[&str] = &["model-with-reasoning", "current-dir", "git-branch", "thread-name"];
 
-const USAGE: &str = "Usage: /worktree on | off | status | apply | discard   (/worktree alone opens Codex's worktree picker)";
+const USAGE: &str = "Usage: /worktree on | off | status | apply | discard   (/worktree alone opens Ragon's worktree picker)";
 const CLI_USAGE: &str = "Usage: ragon worktree [status | on | off | list | apply [<id>] | discard [<id>]]";
 
 /// Where new sessions edit.
@@ -996,7 +996,7 @@ fn set(codex_home: &Path, mode: Mode, in_session: bool) -> (Vec<String>, i32) {
         ),
     }];
     if in_session {
-        lines.push("This session stays where it is; the footer shows the folder and branch it edits. Codex's /worktree picker can move this conversation into a worktree now.".to_string());
+        lines.push("This session stays where it is; the footer shows the folder and branch it edits. Ragon's /worktree picker can move this conversation into a worktree now.".to_string());
     }
     if let Ok(value) = std::env::var(ENV_VAR)
         && !value.trim().is_empty()
@@ -1041,7 +1041,7 @@ fn status(codex_home: &Path, cwd: &Path, in_session: bool) -> Vec<String> {
         },
     }
     if in_session {
-        lines.push("The footer's folder is where edits land, should Codex's /worktree picker have moved this conversation since.".to_string());
+        lines.push("The footer's folder is where edits land, should Ragon's /worktree picker have moved this conversation since.".to_string());
     }
     lines
 }
@@ -2153,7 +2153,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5600"]
     fn bug_5600_worktree_status_names_ragon() {
         let home = tempfile::tempdir().unwrap();
         let (lines, exit) = command(home.path(), home.path(), "status", true);

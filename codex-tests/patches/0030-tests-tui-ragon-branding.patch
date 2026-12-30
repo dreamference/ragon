@@ -1,10 +1,9 @@
 diff --git a/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs b/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs
 --- a/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs
 +++ b/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs
-@@ -3236,4 +3236,30 @@
+@@ -3236,4 +3236,28 @@
  
  #[tokio::test]
-+#[ignore = "bug #5600"]
 +async fn bug_5600_disabled_memories_prompts_without_vendor_link() {
 +    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 +    chat.set_feature_enabled(Feature::MemoryTool, /*enabled*/ false);
@@ -16,7 +15,6 @@ diff --git a/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs b/codex-rs
 +}
 +
 +#[tokio::test]
-+#[ignore = "bug #5600"]
 +async fn bug_5600_memories_settings_name_ragon_without_vendor_link() {
 +    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 +    chat.set_feature_enabled(Feature::MemoryTool, /*enabled*/ true);
@@ -35,15 +33,14 @@ diff --git a/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs b/codex-rs
 diff --git a/codex-rs/tui/src/bottom_pane/approval_overlay.rs b/codex-rs/tui/src/bottom_pane/approval_overlay.rs
 --- a/codex-rs/tui/src/bottom_pane/approval_overlay.rs
 +++ b/codex-rs/tui/src/bottom_pane/approval_overlay.rs
-@@ -2301,5 +2301,6 @@
+@@ -2301,5 +2301,5 @@
  
      #[test]
 -    fn exec_history_cell_wraps_with_two_space_indent() {
-+    #[ignore = "bug #5600"]
 +    fn bug_5600_command_approval_history_names_ragon() {
          let command = vec![
              "/bin/zsh".into(),
-@@ -2323,5 +2324,5 @@
+@@ -2323,5 +2323,5 @@
              .collect();
          let expected = vec![
 -            "✔ You approved codex to run".to_string(),

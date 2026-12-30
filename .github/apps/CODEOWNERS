@@ -4179,3 +4179,7 @@
 /runs/5652.sh @dreamference/agent
 /runs/5654.sh @dreamference/agent
 /codex-tests/patches/0030-tests-tui-ragon-branding.patch @dreamference/agent
+/runs/5600.sh @dreamference/agent
+/codex-tests/snapshots/tui/src/chatwidget/snapshots/codex_tui__chatwidget__tests__memories_enable_prompt.snap @dreamference/agent
+/codex-tests/snapshots/tui/src/chatwidget/snapshots/codex_tui__chatwidget__tests__memories_settings_popup.snap @dreamference/agent
+/codex-tests/snapshots/tui/src/chatwidget/tests/snapshots/codex_tui__chatwidget__tests__approval_requests__exec_approval_history_decision_approved_short.snap @dreamference/agent
