@@ -99,7 +99,7 @@ jobs:
   # (and the issue stays open) until the suite collects on Windows. tests/test_windows_qa_gates.py
   # holds the line against a `continue-on-error` or a swallowed exit.
   # The suite needs about two hours on hosted Windows, so it runs in parts, by file and measured time
-  # (scripts/qa/windows_qa_parts.py), each about 21 minutes there, one pytest for each file: `needs.python.result` is a success
+  # (scripts/qa/windows_qa_parts.py), each about 19 minutes there, one pytest for each file: `needs.python.result` is a success
   # only when every part is. On the box the parts run one after another.
   python:
     needs: gate
@@ -109,7 +109,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
+        part: ["1/7", "2/7", "3/7", "4/7", "5/7", "6/7", "7/7"]
     env:
       PART: ${{ matrix.part }}
       PYTHONUTF8: "1"
