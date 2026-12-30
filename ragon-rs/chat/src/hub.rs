@@ -351,6 +351,8 @@ pub struct HubConfig {
     /// After "answer now", how long before the interrupt; the final turn's time (limits.rs).
     pub grace: Duration,
     pub final_budget: Duration,
+    /// How long a turn that waits in the queue runs before its chat is told its place, once.
+    pub place_after: Duration,
     /// A shorter answer bound for one adapter (KakaoTalk's callback window, KAKAO_WECHAT §5.4);
     /// never longer than the shared one.
     pub adapter_answer: std::collections::BTreeMap<String, Duration>,
@@ -383,6 +385,7 @@ impl HubConfig {
             repo_notice_interval: Duration::from_secs(2),
             grace: Duration::from_millis(limits::GRACE_MS),
             final_budget: Duration::from_millis(limits::FINAL_BUDGET_MS),
+            place_after: Duration::from_secs(20),
             adapter_answer: std::collections::BTreeMap::new(),
             kakao_image_delivery: false,
             browser_home: None,

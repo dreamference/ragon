@@ -3111,6 +3111,35 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5776: a queued final turn is interrupted before it has a seat"]
+    fn a_queued_final_turn_keeps_its_time() {
+        for seated in [true, false] {
+            let mut b = connected();
+            b.on_message(msg("compare these two purifiers", 1), 0);
+            b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+            b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
+            let budget = b.limits.answer_ms.unwrap();
+            b.on_tick(budget);
+            b.on_tick(budget + limits::GRACE_MS);
+            let start = budget + limits::GRACE_MS + 1;
+            b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: Some("interrupted".to_string()) }, start);
+            b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u2".to_string() }, start);
+            let place = |position| AgentEvent::QueuePosition { thread: "t1".to_string(), turn: "u2".to_string(), position };
+            b.on_agent(place(Some(3)), start + 2_000);
+            b.on_agent(place(Some(1)), start + 60_000);
+            let interrupts = |actions: &[Action]| actions.iter().any(|a| matches!(a, Action::Interrupt { .. }));
+            let seat = start + 10 * limits::FINAL_BUDGET_MS;
+            assert!(!interrupts(&b.on_tick(seat)), "it waits for its seat");
+            // The seat, or a first word whose seat was not told.
+            b.on_agent(if seated { place(None) } else { AgentEvent::Delta { thread: "t1".to_string(), text: "The".to_string() } }, seat);
+            // Two seconds of its time ran before the queue.
+            let end = seat + limits::FINAL_BUDGET_MS - 2_000;
+            assert!(!interrupts(&b.on_tick(end - 1)));
+            assert!(interrupts(&b.on_tick(end)));
+        }
+    }
+
+    #[test]
     fn the_tool_cap_and_a_long_command_steer_too_and_the_owners_stop_wins() {
         let mut b = connected();
         b.on_message(msg("look it up", 1), 0);

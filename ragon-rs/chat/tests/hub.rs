@@ -1167,6 +1167,98 @@ async fn an_answer_past_its_time_is_steered_then_interrupted_then_given_a_final_
     assert!(!outs.iter().any(|o| matches!(o, Outbound::Notice { text, .. } if text == "Stopped.")));
 }
 
+/// What the app-server says of a turn's place in the primary's queue; `None` once it has a seat.
+fn placed(thread: &str, turn: &str, place: Option<u64>) -> Value {
+    let error = match place {
+        Some(place) => json!({ "message": format!("You are number {place} in the queue"), "codexErrorInfo": "serverOverloaded" }),
+        None => json!({ "message": "Working" }),
+    };
+    event("error", json!({ "threadId": thread, "turnId": turn, "willRetry": true, "error": error }))
+}
+
+/// The notices that came so far.
+fn notices(rx: &mut mpsc::UnboundedReceiver<Outbound>) -> Vec<String> {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|out| match out {
+            Outbound::Notice { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Tracker #5776: one "Still working" message with the place, none for a turn that does not wait or
+/// already writes, and none in KakaoTalk, which says so itself.
+#[tokio::test]
+#[ignore = "bug #5776: a messenger never learns its place in the queue"]
+async fn a_queued_turn_tells_its_place_once() {
+    let mut rig = rig("queue-place", default_script(), false, |config| {
+        config.settings.answer_budget = None;
+        config.place_after = Duration::from_millis(700);
+        config.adapter_answer.insert("kakao".to_string(), Duration::from_secs(60));
+    });
+    rig.inbound.send(text(CHAT, "a queued question")).unwrap();
+    settle().await;
+    rig.inbound.send(text("kakao:alice", "another one")).unwrap();
+    settle().await;
+    for (thread, turn, place) in [("th1", "tu1", 4), ("th1", "tu1", 2), ("th1", "old", 9), ("th2", "tu1", 5)] {
+        rig.events.send(placed(thread, turn, Some(place))).unwrap();
+    }
+    settle().await;
+    assert!(notices(&mut rig.telegram).is_empty(), "not before its time");
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    let told = notices(&mut rig.telegram);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("Still working (") && told[0].ends_with("): You are number 2 in the queue"), "{told:?}");
+    rig.events.send(placed("th1", "tu1", Some(1))).unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(notices(&mut rig.telegram).is_empty(), "never a second one");
+    assert!(notices(&mut rig.kakao).is_empty());
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+    settle().await;
+    notices(&mut rig.telegram);
+    // Seated in time, or writing: nothing is said.
+    for ends in [placed("th1", "tu1", None), event("item/agentMessage/delta", json!({ "threadId": "th1", "turnId": "tu1", "itemId": "a", "delta": "It is" }))] {
+        rig.inbound.send(text(CHAT, "again")).unwrap();
+        settle().await;
+        rig.events.send(placed("th1", "tu1", Some(3))).unwrap();
+        rig.events.send(ends).unwrap();
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        assert!(notices(&mut rig.telegram).is_empty());
+        rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+        settle().await;
+        notices(&mut rig.telegram);
+    }
+}
+
+/// Tracker #5776: the final turn's time does not run while the primary says that it waits.
+#[tokio::test]
+#[ignore = "bug #5776: a queued final turn is interrupted before it has a seat"]
+async fn queued_final_summary_reports_place_and_keeps_budget() {
+    let mut rig = rig("queue-final", default_script(), false, |config| {
+        config.settings.answer_budget = Some(Duration::from_millis(100));
+        config.grace = Duration::from_millis(100);
+        config.final_budget = Duration::from_millis(800);
+        config.place_after = Duration::from_millis(300);
+    });
+    rig.inbound.send(text(CHAT, "compare these two purifiers")).unwrap();
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    assert_eq!(rig.log.params("turn/interrupt").len(), 1);
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "interrupted", "items": [] } }))).unwrap();
+    settle().await;
+    assert_eq!(rig.log.params("turn/start").len(), 2, "the final turn");
+    notices(&mut rig.telegram);
+    rig.events.send(placed("th1", "tu1", Some(3))).unwrap();
+    tokio::time::sleep(Duration::from_millis(1_700)).await;
+    assert_eq!(rig.log.params("turn/interrupt").len(), 1, "it still waits for its seat");
+    let told = notices(&mut rig.telegram);
+    assert!(told.len() == 1 && told[0].ends_with("): You are number 3 in the queue"), "{told:?}");
+    rig.events.send(placed("th1", "tu1", None)).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.log.params("turn/interrupt").len(), 1, "its own time starts now");
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    assert_eq!(rig.log.params("turn/interrupt").len(), 2, "and ends");
+}
+
 /// KakaoTalk's answer bound is its own and tighter (spec §5.4: the answer, the grace and the final
 /// turn must end inside the five-minute callback): a Kakao chat is steered at 200 ms while the
 /// shared bound is a minute, and a Telegram chat on the same hub is not.
