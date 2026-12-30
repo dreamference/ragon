@@ -1,4 +1,4 @@
-/* Interpose only the selected real filesystem call in the private test directory. */
+/* Hold selected filesystem and watchdog calls in the private test fixture. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -43,16 +43,6 @@ static void hold(const char *operation, const char *path)
     hold_at(gate);
 }
 
-ssize_t send(int fd, const void *buf, size_t count, int flags)
-{
-    ssize_t (*real)(int, const void *, size_t, int) = dlsym(RTLD_NEXT, "send");
-    const char *gate = getenv("TELEMETRY_TEST_WATCHDOG_GATE");
-    if (gate && count == sizeof("WATCHDOG=1") - 1 &&
-            memcmp(buf, "WATCHDOG=1", count) == 0)
-        hold_at(gate);
-    return real(fd, buf, count, flags);
-}
-
 static void hold_write(int fd)
 {
     const char *selected = getenv("TELEMETRY_TEST_OPERATION");
@@ -70,6 +60,10 @@ static void hold_write(int fd)
 ssize_t write(int fd, const void *buf, size_t count)
 {
     ssize_t (*real)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
+    const char *gate = getenv("TELEMETRY_TEST_WATCHDOG_GATE");
+    if (gate && count == sizeof("WATCHDOG=1") - 1 &&
+            memcmp(buf, "WATCHDOG=1", count) == 0)
+        hold_at(gate);
     hold_write(fd);
     return real(fd, buf, count);
 }
