@@ -1361,6 +1361,88 @@ else:
     assert_eq!(std::fs::read_to_string(store.join("seq")).unwrap().trim(), seq.to_string());
 }
 
+/// Tracker #6208: a page closed while its change runs must not kill the change half-way, free the node
+/// for a second one, lose its audit line or leave its request ID unconfirmed.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "bug #6208"]
+async fn a_change_whose_connection_closes_runs_to_its_end_under_its_lock_and_keeps_its_answer() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = env("prod-closed-page", true, &[]).await;
+    let home = env._dir.0.join("runtime-home");
+    let (config, bin) = (home.join(".config/dreamference"), home.join(".local/bin"));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(config.join("node-id"), N1).unwrap();
+    std::fs::write(config.join("node-advertise.json"), r#"{"name":"Primary","auth":"primary"}"#).unwrap();
+    let marker = home.join("marker");
+    let admin = bin.join("ragon-admin");
+    std::fs::write(
+        &admin,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, sys, time
+
+req = json.loads(sys.stdin.read())
+if req.get("op") == "job.receipt":
+    print(json.dumps({{"ok": True, "node": req["node"], "job": None}}))
+    sys.exit(0)
+assert req["action"] == "labs.set"
+with open({marker:?}, "a") as out:
+    out.write("started\n")
+    out.flush()
+    time.sleep(1.5)
+    out.write("done\n")
+print(json.dumps({{"ok": True, "summary": "applied"}}))
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    ragon_web_server::admin::runtime::install(&env.server, &home);
+    let marked = || std::fs::read_to_string(&marker).unwrap_or_default();
+    let port = serve(&env).await;
+
+    let body = json!({ "switch": "diffusion_sidecar", "on": true });
+    let path = format!("v1/nodes/{N1}/experiments:set");
+    let key: &'static str = Box::leak(uuid(6208).into_boxed_str());
+    let text = body.to_string();
+    let mut page = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let request = format!(
+        "POST /api/admin/{path} HTTP/1.1\r\nHost: {HOST}\r\nOrigin: {OWN}\r\nAuthorization: Bearer {ANA}\r\nIdempotency-Key: {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{text}",
+        text.len()
+    );
+    tokio::io::AsyncWriteExt::write_all(&mut page, request.as_bytes()).await.unwrap();
+    let begun = std::time::Instant::now();
+    while marked().is_empty() {
+        assert!(begun.elapsed().as_secs() < 30, "the change never started");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    drop(page);
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(marked(), "started\n", "the change was meant to be running still");
+    assert_eq!(lock_of(&env, N1).await["action"], "labs.set", "the node was let go while the change ran");
+
+    let ended = std::time::Instant::now();
+    while !lock_of(&env, N1).await.is_null() {
+        assert!(ended.elapsed().as_secs() < 30, "the node was never let go");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // The lock goes just before the audit line and the kept answer are written.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(marked(), "started\ndone\n", "the change was killed half-way");
+    let results: Vec<Value> = env.audit.0.lock().unwrap().iter().filter(|line| line["action"] == "labs.set").map(|line| line["result"].clone()).collect();
+    assert_eq!(results, [json!("ok")]);
+
+    // The same request again gets the answer the closed page missed, and runs nothing.
+    let mut again = Spec::post(&path, body);
+    again.headers.push(("idempotency-key", key));
+    let (status, answer) = send(&env, &again).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(marked(), "started\ndone\n");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn production_member_job_hop_tracks_signed_status_spoof_rejection_and_terminal_lock_release() {
