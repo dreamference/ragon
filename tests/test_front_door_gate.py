@@ -1791,6 +1791,66 @@ def test_a_primary_in_maintenance_counts_claude_tokens_on_a_compatible_peer(mess
     assert all(not generated(peer.engine) for peer in peers)
 
 
+def count(front):
+    body, headers = ask(front)
+    answer = front.post(body, *headers, path=f"{MESSAGES}/count_tokens")
+    head, _, data = answer.partition(b"\r\n\r\n")
+    return int(head.split()[1]), json.loads(data)
+
+
+def tokenizes(machine, status, answer, asked=None):
+    """The machine's engine answers `/tokenize` like this, and everything else as before."""
+    generate = machine.engine.answer
+
+    def reply(call, body):
+        if call.path != "/tokenize":
+            return generate(call, body)
+        if json.loads(body) == {} and status == 200:  # the gate looks whether the route is there
+            return call.reply(400, b"{}")
+        if asked is not None:
+            asked.append(machine)
+        return call.reply(status, answer)
+
+    machine.engine.answer = reply
+
+
+@pytest.mark.parametrize(
+    ("status", "answer"), [(404, (529, "overloaded_error")), (500, (500, "api_error"))]
+)
+def test_counts_that_nodes_cannot_answer_do_not_stop_their_generation(messages, status, answer):
+    """#5895: two failed counts marked every healthy node down (`ERRORS_TO_DOWN`)."""
+    front, *peers = messages
+    asked = []
+    for peer in peers:
+        tokenizes(peer, status, b'{"error": {"message": "no tokenizer"}}', asked)
+    maintain(front, claude_api=True)
+    for _ in range(3):
+        code, said = count(front)
+        assert (code, said["error"]["type"]) == answer, said
+    assert len(asked) == 6, "each count tries both nodes, so both still take requests"
+    assert answered_by(front) in "ab"
+    assert not generated(front.engine)
+
+
+def test_a_healthy_primary_counts_itself_when_its_nodes_cannot(messages):
+    """#5895: the nodes were asked first, and their 404 was the client's answer."""
+    front, *peers = messages
+    asked = []
+    tokenizes(front, 200, b'{"count": 23}')
+    for peer in peers:
+        tokenizes(peer, 404, b"{}", asked)
+    assert count(front) == (200, {"input_tokens": 23})
+    assert asked == []
+
+
+def test_a_primary_that_cannot_count_asks_its_nodes(messages):
+    front, *peers = messages
+    tokenizes(front, 404, b"{}")
+    for peer in peers:
+        tokenizes(peer, 200, b'{"count": 17}')
+    assert count(front) == (200, {"input_tokens": 17})
+
+
 def test_admin_shows_what_each_user_used_through_the_front_door(messages, tmp_path, monkeypatch):
     """R53: one row a user, with the tokens of the requests that nodes answered, for admins only."""
     front, *_ = messages
