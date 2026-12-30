@@ -382,7 +382,7 @@ mod tests {
 
     #[test]
     fn a_supervisor_that_ends_stops_the_store_through_its_worker() {
-        let mut b = Bench::new("end");
+        let mut b = Bench::new("worker");
         let (heard, said) = channel();
         let worker = worker(&mut b, move |line| heard.send(line.to_string()).unwrap());
         assert_eq!(said.recv_timeout(Duration::from_secs(20)).as_deref(), Ok(ON));
