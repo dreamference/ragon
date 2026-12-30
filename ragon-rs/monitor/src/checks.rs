@@ -519,7 +519,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6016: weekly limit events expire before their reset"]
     fn a_weekly_limit_outlives_event_pruning_and_reports_its_reset() {
         let hit = ts("2015-10-25T05:00:00Z");
         let reset = hit + 7 * 24 * 3600;

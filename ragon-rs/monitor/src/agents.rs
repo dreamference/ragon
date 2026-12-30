@@ -647,7 +647,12 @@ impl Table {
             agent.hours.retain(|hour, _| *hour >= oldest);
         }
         self.agents.retain(|_, agent| agent.last_ts >= now - 24 * 3600);
-        self.events.retain(|event| event.ts >= now - 48 * 3600);
+        self.events.retain(|event| {
+            event.ts >= now - 48 * 3600
+                || matches!(&event.kind, EventKind::Limit(limit)
+                    if limit.reset_of.is_none()
+                        && limit.reset.is_some_and(|reset| reset.saturating_add(3600) > now))
+        });
     }
 }
 
