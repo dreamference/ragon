@@ -283,12 +283,48 @@ pub fn finish_staging(staging: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Recovers what an interrupted swap left behind, before the backup path is reused.
+fn recover_swap(target: &Path, old: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(old) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(io::Error::other("the Desk backup is not a directory")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    match fs::symlink_metadata(target) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(io::Error::other("the Desk installation is not a directory")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return fs::rename(old, target),
+        Err(error) => return Err(error),
+    }
+
+    for name in PRESERVED {
+        let saved = old.join(name);
+        match fs::symlink_metadata(&saved) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+        let destination = target.join(name);
+        match fs::symlink_metadata(&destination) {
+            // Every staged bundle gets an extra/ directory even if it has no packages.
+            Ok(meta) if name == "extra" && meta.is_dir() => fs::remove_dir(&destination)?,
+            Ok(_) => return Err(io::Error::other(format!("{name} exists in both Desk installations"))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        fs::rename(saved, destination)?;
+    }
+    remove_any(old)
+}
+
 /// Swaps `staging` in as `target`, keeping [`PRESERVED`] from the old one. The old tree goes to
 /// `old` first and is deleted at the end, so a failure puts it back.
 pub fn swap_in(staging: &Path, target: &Path, old: &Path) -> Result<(), String> {
+    recover_swap(target, old)
+        .map_err(|error| format!("could not recover the previous Desk setup at {}: {error}", old.display()))?;
     let had_old = fs::symlink_metadata(target).is_ok();
     if had_old {
-        remove_any(old).map_err(|error| error.to_string())?;
         fs::rename(target, old).map_err(|error| format!("could not move the old desk tools aside: {error}"))?;
     }
     if let Err(error) = fs::rename(staging, target) {
@@ -562,6 +598,36 @@ mod tests {
         let (dir, result) = unpack_bytes(&build(&[Item::Link("bin", "."), Item::Dir("x")]));
         result.unwrap();
         assert!(finish_staging(&dir.path().join("out")).is_err());
+    }
+
+    #[test]
+    fn swap_preserves_undo_when_an_interrupted_install_is_retried() {
+        for target_installed in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("desk");
+            let staging = dir.path().join("desk.staging");
+            let old = dir.path().join("desk.old");
+
+            fs::create_dir_all(old.join("undo/folder1")).unwrap();
+            fs::write(old.join("undo/folder1/snapshot"), b"previous snapshot").unwrap();
+            fs::create_dir_all(old.join("extra")).unwrap();
+            fs::write(old.join("extra/package"), b"user package").unwrap();
+            if target_installed {
+                fs::create_dir_all(target.join("bin")).unwrap();
+                finish_staging(&target).unwrap();
+            }
+            fs::create_dir_all(staging.join("bin")).unwrap();
+            finish_staging(&staging).unwrap();
+            fs::write(staging.join("bin/new"), b"new tools").unwrap();
+
+            swap_in(&staging, &target, &old).unwrap();
+
+            assert_eq!(fs::read(target.join("undo/folder1/snapshot")).ok().as_deref(),
+                Some(b"previous snapshot".as_slice()), "retry lost the previous Undo snapshot");
+            assert_eq!(fs::read(target.join("extra/package")).unwrap(), b"user package");
+            assert_eq!(fs::read(target.join("bin/new")).unwrap(), b"new tools");
+            assert!(!old.exists());
+        }
     }
 
     #[test]

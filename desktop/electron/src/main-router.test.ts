@@ -1020,6 +1020,7 @@ const cases = {
       [["rev-parse", "--absolute-git-dir"], (cwd) => cwd],
       [["read-tree", "HEAD"], ""], [["add", "-A"], ""],
       [["write-tree"], sha], [["rev-parse", "HEAD^{tree}"], sha],
+      [["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", sha, "--"], ""],
       [["symbolic-ref", "--quiet", "--short", "HEAD"], "topic"],
       [["switch", "--quiet", "--detach"], ""], [["switch", "--quiet", "topic"], ""],
     );
