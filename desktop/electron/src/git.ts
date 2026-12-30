@@ -557,14 +557,11 @@ async function checkUnstaged(root: string, list: string[], expectedDiff: unknown
     else tracked.push(file);
   }
 
-  async function checkUntracked(files: string[]) {
-    for (const file of files) {
-      const patch = await untrackedPatch(root, file);
-      if (!patch || shown.get(patch.slice(0, patch.indexOf("\n"))) !== patch) throw changed();
-    }
+  for (const file of gone) {
+    const patch = await untrackedPatch(root, file);
+    if (!patch || shown.get(patch.slice(0, patch.indexOf("\n"))) !== patch) throw changed();
   }
-
-  await checkUntracked(gone);
+  // The tracked diff is the last read: a save made while the untracked files were read is in it.
   if (tracked.length) {
     const bytes = await git(root, ["diff", ...UNSTAGED_DIFF_FLAGS, "--", ...tracked], undefined, undefined, LITERAL, "latin1");
     const current = reviewPatches(patchText(Buffer.from(bytes, "latin1")));
@@ -573,9 +570,6 @@ async function checkUnstaged(root: string, list: string[], expectedDiff: unknown
       if (shown.get(header) !== patch) throw changed();
     }
   }
-  // Earlier files could have changed during the other reads. Recheck the selected
-  // untracked entries before either write; the last read already counts for a lone clean.
-  await checkUntracked(tracked.length ? gone : gone.slice(0, -1));
   return { tracked, gone };
 }
 
@@ -586,13 +580,11 @@ export async function discard(root: string, files: unknown, expectedDiff: unknow
   if (gone.length) await git(root, ["clean", "-f", "-q", "--", ...gone], undefined, undefined, LITERAL);
 }
 
-/** The files a patch touches, from its headers; every one must stay inside the repository. */
-export function patchPaths(patch: string): string[] {
-  const found = new Set<string>();
-  for (const match of patch.matchAll(/^(?:---|\+\+\+) (?:[ab]\/)?(.+)$/gm)) {
-    if (match[1] !== "/dev/null") found.add(match[1].replace(/\t.*$/, ""));
-  }
-  return [...found];
+/** The files a patch touches, as `git apply` reads them: a hunk line may look like a header, and Git quotes some names. */
+async function patchPaths(root: string, patch: string): Promise<string[]> {
+  const counts = await git(root, ["apply", "--whitespace=nowarn", "--recount", "--numstat", "-z", "-"], patchBytes(patch));
+  // Each record is "added TAB removed TAB path".
+  return counts.split("\0").filter(Boolean).map((record) => record.split("\t").slice(2).join("\t"));
 }
 
 /**
@@ -601,7 +593,8 @@ export function patchPaths(patch: string): string[] {
  */
 export async function apply(root: string, patch: unknown, options: { cached?: boolean; reverse?: boolean; index?: boolean; zeroContext?: boolean; expectedDiff?: unknown }): Promise<void> {
   if (typeof patch !== "string" || !patch.includes("@@") || patch.length > MAX_OUTPUT) throw new GitError("not a patch");
-  for (const file of patchPaths(patch)) insidePath(root, file);
+  const files = await patchPaths(root, patch);
+  for (const file of files) insidePath(root, file);
   const args = ["apply", "--whitespace=nowarn", "--recount"];
   if (options.cached) args.push("--cached");
   else if (options.index) args.push("--index");
@@ -610,7 +603,7 @@ export async function apply(root: string, patch: unknown, options: { cached?: bo
   if (options.zeroContext) args.push("--unidiff-zero");
   if (options.expectedDiff !== undefined) {
     if (options.index) checkReviewDiff(options.expectedDiff, (await diff(root, "staged")).diff);
-    else await checkUnstaged(root, patchPaths(patch), options.expectedDiff);
+    else await checkUnstaged(root, files, options.expectedDiff);
   }
   await git(root, [...args, "-"], patchBytes(patch));
 }

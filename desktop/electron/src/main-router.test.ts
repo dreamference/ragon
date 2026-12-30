@@ -901,7 +901,17 @@ const cases = {
       expect(commands).toHaveBeenLastCalledWith(restore, f.home);
     })];
   },
-  "git/apply": (f) => [{ root: f.home, patch, cached: true }, gitWrite(f, ["apply", "--whitespace=nowarn", "--recount", "--cached", "-"], Buffer.from(patch))],
+  "git/apply": (f) => {
+    const write = ["apply", "--whitespace=nowarn", "--recount", "--cached", "-"];
+    const { commands, stdin } = stubGit(f, [
+      [["apply", "--whitespace=nowarn", "--recount", "--numstat", "-z", "-"], `1\t1\t${document}\0`],
+      [write, ""],
+    ]);
+    return [{ root: f.home, patch, cached: true }, value(undefined, () => {
+      expect(commands).toHaveBeenLastCalledWith(write, f.home);
+      expect(stdin.end).toHaveBeenLastCalledWith(Buffer.from(patch));
+    })];
+  },
   "git/commit": (f) => {
     const { stdin, commands } = stubGit(f, [
       [["add", "-A"], ""], [["commit", "--quiet", "--file=-"], ""], [["rev-parse", "HEAD"], sha],
