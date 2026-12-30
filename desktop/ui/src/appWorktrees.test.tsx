@@ -4182,6 +4182,56 @@ describe("worktrees", { timeout: 1_200_000 }, () => {
       expect([second, followUp().value]).toEqual(["steer", "queue"]);
     });
 
+    async function followUpSetting() {
+      await open(4);
+      await settle();
+      await click(host.querySelector(".avatar-button"));
+      await click([...host.querySelectorAll(".avatar-menu button")].find((item) => item.textContent?.startsWith("Settings")));
+      return () => host.querySelector<HTMLSelectElement>('select[aria-label="Follow-up behaviour"]')!;
+    }
+    const chooseFollowUp = (select: HTMLSelectElement, value: string) => act(async () => {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    it.each([
+      ["signed in with an API key", "sk-ragon-own", {}],
+      ["on a node without accounts, reached over the network", null, { accounts: false, local: false }],
+    ])("keeps browser Workspace preferences of a browser %s (bug #5922)", async (_name, token, setup) => {
+      inBrowser = true;
+      vi.stubGlobal("fetch", async (url: unknown) => (String(url).endsWith("/setup")
+        ? new Response(JSON.stringify(setup)) : new Response("{}", { status: 404 })));
+      if (token) localStorage.setItem("ragon.account.token", token);
+      localStorage.setItem("ragon.prefs", JSON.stringify({ followUp: "queue" }));
+      const followUp = await followUpSetting();
+      expect(followUp().value).toBe("queue");
+      await chooseFollowUp(followUp(), "steer");
+      expect(JSON.parse(localStorage.getItem("ragon.prefs")!).followUp).toBe("steer");
+    });
+
+    it("hands browser Workspace preferences from before accounts to the first account only (bug #5922)", async () => {
+      inBrowser = true;
+      let user = "first-account";
+      vi.stubGlobal("fetch", async (url: unknown) => (String(url).endsWith("/users/me")
+        ? new Response(JSON.stringify({ username: user, role: "user" })) : new Response("{}", { status: 404 })));
+      const switchTo = async (account: string, token = `token-for-${account}`) => {
+        user = account;
+        localStorage.setItem("ragon.account.token", token);
+        await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: "ragon.account.token" })); });
+        await settle();
+      };
+      localStorage.setItem("ragon.prefs", JSON.stringify({ followUp: "queue" }));
+      await switchTo(user);
+      const followUp = await followUpSetting();
+      const first = followUp().value;
+      await switchTo("second-account");
+      const second = followUp().value;
+      await switchTo("first-account");
+      await chooseFollowUp(followUp(), "steer");
+      await switchTo("", "sk-ragon-own");
+      expect([first, second, followUp().value]).toEqual(["queue", "steer", "queue"]);
+    });
+
     it("in the browser a message is not another account's either", async () => {
       inBrowser = true;
       let user = "ann";
