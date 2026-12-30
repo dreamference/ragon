@@ -675,3 +675,18 @@ pub fn seen_by_git(dir: &Path) -> Result<Vec<String>, String> {
         .map(as_kept)
         .collect())
 }
+
+#[cfg(test)]
+mod verbatim_path_tests {
+    use super::plain;
+    use std::path::Path;
+
+    /// #6247: the prefix goes from a drive path and from a share's.
+    #[test]
+    #[ignore = "bug #6247"]
+    fn a_verbatim_path_is_given_to_programs_plain() {
+        assert_eq!(plain(Path::new(r"\\?\UNC\server\share\x")), r"\\server\share\x");
+        assert_eq!(plain(Path::new(r"\\?\C:\repo")), r"C:\repo");
+        assert_eq!(plain(Path::new("/home/a/repo")), "/home/a/repo");
+    }
+}

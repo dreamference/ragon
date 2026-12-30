@@ -2710,4 +2710,11 @@ mod tests {
         run_git(&fixture.repo(), &["commit", "-q", "--amend", "-m", "rewritten"]);
         assert_start_removes(&fixture, &session);
     }
+
+    /// #6247: a folder on a share canonicalizes to `\\?\UNC\…`, which `git worktree add` cannot use.
+    #[test]
+    #[ignore = "bug #6247"]
+    fn a_share_path_loses_the_verbatim_unc_prefix() {
+        assert_eq!(plain(PathBuf::from(r"\\?\UNC\server\share\x")), PathBuf::from(r"\\server\share\x"));
+    }
 }
