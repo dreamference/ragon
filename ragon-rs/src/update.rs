@@ -1896,7 +1896,23 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         run();
     }
     if !binaries_due {
-        place_plugin_mirror(staged_mirror);
+        if let Some(mirror) = staged_mirror {
+            let dir = install_dir.to_path_buf();
+            let launcher = exe_name.clone();
+            let release = latest.to_string();
+            let result = run_blocking("plugin mirror installation worker failed", move || {
+                let _lock = acquire_destination_lock(&dir)?;
+                let installed = installed_launcher_version(&dir, &launcher)?;
+                if decide(Some(&installed), &release) == Decision::UpToDate {
+                    place_plugin_mirror(Some(mirror));
+                }
+                Ok(())
+            }).await;
+            if let Err(error) = result {
+                let _ = std::fs::remove_dir_all(&work);
+                return Err(error);
+            }
+        }
         let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
         finish_app(staged_app, &work, tag)?;
         return node_result.map(|()| Some(latest.into()));
@@ -1904,19 +1920,15 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     // A staged copy is not the install: it gets no links and names no release in `VERSION`.
     if let Err(error) = install_binaries_async(
         install_dir, &exe_name, latest, source.running, binaries, stage.is_none(),
-        stage.is_none().then_some(named), advisor,
+        stage.is_none().then_some(named), advisor, staged_mirror,
     )
     .await
     {
-        if let Some((stage, _)) = &staged_mirror {
-            let _ = std::fs::remove_file(stage);
-        }
         let _ = std::fs::remove_dir_all(&work);
         return Err(error);
     }
     #[cfg(test)]
     test_before_version();
-    place_plugin_mirror(staged_mirror);
     if cfg!(windows) {
         println!("ℹ️  Windows builds are a preview and are not signed: Smart App Control must be off to run them.");
     }
@@ -1996,30 +2008,34 @@ pub fn plugin_mirror_missing_beside(install_dir: &Path) -> bool {
         .is_some_and(|parent| !parent.join(PLUGIN_MIRROR_ASSET).is_file())
 }
 
-/// Writes the checked plugin mirror beside the install folder as `.plugins-mirror.tar.zst.new`.
-///
-/// Returns the staged file and its destination, or None when the release carries no mirror or
-/// the install folder has no parent. A failed write is an error: nothing has been replaced yet.
-fn stage_plugin_mirror(install_dir: &Path, bytes: Option<Vec<u8>>) -> anyhow::Result<Option<(PathBuf, PathBuf)>> {
+type StagedPluginMirror = (tempfile::TempPath, PathBuf);
+
+/// Stages checked bytes in a unique file beside the destination, on the same filesystem.
+fn stage_plugin_mirror(install_dir: &Path, bytes: Option<Vec<u8>>) -> anyhow::Result<Option<StagedPluginMirror>> {
     let (Some(bytes), Some(parent)) = (bytes, install_dir.parent()) else {
         return Ok(None);
     };
-    let stage = parent.join(".plugins-mirror.tar.zst.new");
-    if let Err(error) = std::fs::write(&stage, &bytes) {
-        let _ = std::fs::remove_file(&stage);
-        return Err(error).with_context(|| format!("could not write {}; nothing was installed", stage.display()));
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".plugins-mirror.");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
     }
+    let stage = (|| -> std::io::Result<_> {
+        let mut stage = builder.tempfile_in(parent)?;
+        stage.write_all(&bytes)?;
+        Ok(stage.into_temp_path())
+    })().with_context(|| format!("could not stage the plugin mirror beside {}; nothing was installed", install_dir.display()))?;
     Ok(Some((stage, parent.join(PLUGIN_MIRROR_ASSET))))
 }
 
-/// Moves a staged plugin mirror into place, and says so when it cannot: the primary then keeps
-/// serving the mirror it had.
-fn place_plugin_mirror(staged: Option<(PathBuf, PathBuf)>) {
+/// Publishes the checked mirror while the caller still holds the destination lock.
+fn place_plugin_mirror(staged: Option<StagedPluginMirror>) {
     let Some((stage, dest)) = staged else {
         return;
     };
-    if let Err(error) = std::fs::rename(&stage, &dest) {
-        let _ = std::fs::remove_file(&stage);
+    if let Err(error) = stage.persist(&dest) {
         eprintln!(
             "⚠️  could not place the plugin mirror at {} ({error}); the primary keeps the mirror it had",
             dest.display()
@@ -2219,6 +2235,7 @@ async fn install_binaries_async(
     links: bool,
     record: Option<&str>,
     advisor: bool,
+    mirror: Option<StagedPluginMirror>,
 ) -> anyhow::Result<()> {
     let dir = install_dir.to_path_buf();
     let record = record.map(str::to_string);
@@ -2252,6 +2269,7 @@ async fn install_binaries_async(
         if advisor_gone {
             remove_advisor(&dir)?;
         }
+        place_plugin_mirror(mirror);
         // Still under the lock: the release named is the one whose programs are there.
         if let Some(version) = record {
             record_version(&dir, &version);
@@ -3560,7 +3578,9 @@ pub(crate) mod tests {
         assert!(plugin_mirror_missing_beside(&bin));
         assert!(stage_plugin_mirror(&bin, None).unwrap().is_none());
         let staged = stage_plugin_mirror(&bin, Some(b"mirror".to_vec())).unwrap();
-        let (stage, dest) = staged.clone().unwrap();
+        let (stage, dest) = staged.as_ref().unwrap();
+        let stage = stage.to_path_buf();
+        let dest = dest.clone();
         assert_eq!(dest, root.path().join(PLUGIN_MIRROR_ASSET));
         assert_eq!(std::fs::read(&stage).unwrap(), b"mirror");
         // Staged is not placed: the mirror is still missing until the move.
@@ -3584,7 +3604,7 @@ pub(crate) mod tests {
         let dest = root.path().join(PLUGIN_MIRROR_ASSET);
         std::fs::create_dir_all(dest.join("keep")).unwrap();
         let staged = stage_plugin_mirror(&bin, Some(b"new".to_vec())).unwrap();
-        let stage = staged.as_ref().unwrap().0.clone();
+        let stage = staged.as_ref().unwrap().0.to_path_buf();
         place_plugin_mirror(staged);
         assert!(!stage.exists());
         assert!(dest.join("keep").is_dir());
@@ -5367,6 +5387,7 @@ pub(crate) mod tests {
             true,
             None,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -5430,6 +5451,7 @@ pub(crate) mod tests {
                     true,
                     None,
                     false,
+                    None,
                 )
                 .await
                 .unwrap_err();
@@ -5463,6 +5485,7 @@ pub(crate) mod tests {
             true,
             None,
             false,
+            None,
         )
         .await
         .unwrap();

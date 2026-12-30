@@ -368,7 +368,6 @@ fn a_plugin_mirror_that_the_signed_sums_do_not_name_is_refused() {
 }
 
 #[test]
-#[ignore = "bug #5956: concurrent updates share the plugin mirror stage"]
 fn a_newer_update_keeps_its_own_plugin_mirror() {
     let key = SigningKey::from_bytes(&[7; 32]);
     let (root, bin) = installed_old();
