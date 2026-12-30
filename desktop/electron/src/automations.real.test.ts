@@ -22,7 +22,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { automationsRequest, closeLocalWebSession, machineRequirements, nothingRunsHere } from "./automations";
 import { realRagon, requireReal } from "./real-ragon";
@@ -471,6 +471,32 @@ describe.skipIf(!canRunReal)("the Automations bridge against the real ragon", ()
       if (user !== BAD) expect(said).toBe(fallback[index]);
     }
   }, 120_000);
+});
+
+it.fails("writes the scheduler's owner for an automation saved without web (#6261)", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-auto-owner-"));
+  const codexHome = path.join(home, ".ragon");
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  fs.mkdirSync(codexHome);
+  vi.stubEnv("RAGON_AUTOMATIONS_NODE", "");
+
+  const save = (id: string) => automationsRequest(
+    codexHome, home, "POST", "/api/automations", { ...BODY, id }, async () => null, "linux",
+  );
+  expect(await save("without-node-id")).toMatchObject({ automation: { owner: "local", sidecar: { node: "local" } } });
+  const sidecar = path.join(codexHome, "ragon-automations", "without-node-id", "ragon.toml");
+  expect(fs.readFileSync(sidecar, "utf8")).toContain('node = "local"');
+
+  const config = path.join(home, ".config", "dreamference");
+  fs.mkdirSync(config, { recursive: true });
+  fs.writeFileSync(path.join(config, "node-id"), "  registered-node\n");
+  expect(await save("with-node-id")).toMatchObject({ automation: { owner: "registered-node" } });
+
+  vi.stubEnv("RAGON_AUTOMATIONS_NODE", "  chosen-node  ");
+  expect(await save("with-override")).toMatchObject({ automation: { owner: "chosen-node" } });
 });
 
 describe.each(["darwin", "win32"] as const)("the Automations bridge without a scheduler (%s)", (platform) => {
