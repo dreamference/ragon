@@ -6,6 +6,11 @@ A rollback returns an installation to the version it ran before the last update,
 
 ## 1. Command and switch
 
+For 0.9.13 the commands below apply to script installs. For installs owned by
+a package manager, see [the packaging update rules](DREAMFERENCE_PACKAGING.md#12-install-update-and-remove).
+The launcher refuses both self-update and self-rollback before downloads or
+writes, and names the manager's command.
+
 | Command | What it does |
 |---|---|
 | `ragon update --rollback` | shows the plan, asks, then goes back one version |
