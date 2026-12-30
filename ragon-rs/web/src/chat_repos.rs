@@ -9191,7 +9191,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    #[ignore = "bug #5457"]
+
     async fn an_index_save_error_removes_the_unpublished_checkout() {
         use std::io::Write;
         use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
@@ -9988,7 +9988,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #5456"]
+
     async fn queued_main_switch_preserves_a_commit_made_on_main() {
         let s = scratch("queued-main");
         let (server, cookie, first) = node_with_a_checkout(&s).await;
@@ -10087,7 +10087,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #4787"]
+
     async fn phone_repository_picker_includes_repositories_after_page_two_hundred() {
         let repos: Vec<Value> = (1..=401)
             .map(|i| {

@@ -2600,7 +2600,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    #[ignore = "bug #5458"]
+
     async fn lan_start_rejects_an_occupied_ipv6_only_port() {
         use std::io::ErrorKind;
 

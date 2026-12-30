@@ -2279,7 +2279,7 @@ esac
     }
 
     #[tokio::test]
-    #[ignore = "bug #4601"]
+
     async fn the_board_reports_why_a_local_job_cannot_be_cancelled() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
