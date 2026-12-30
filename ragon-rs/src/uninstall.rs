@@ -478,13 +478,14 @@ pub fn refusal(version: Option<&str>, bin: &Path, is_node: bool, builds_share_th
 }
 
 /// What `--node` says on Windows, where the node is the installer's.
+#[cfg(any(windows, test))]
 const WINDOWS_NODE: &str = "❌ A Windows node is removed by its installer, from an elevated shell (it takes down the service, \
 its firewall rules and accounts): install.ps1 -Role node -Uninstall (add -RemoveData to delete the node's data too).";
 
 /// Validates the Windows route before any uninstall work starts.
 #[cfg(any(windows, test))]
-fn windows_uninstall_refusal(explicit_node: bool, _exe: &Path, _node_root: Option<&Path>) -> Option<&'static str> {
-    explicit_node.then_some(WINDOWS_NODE)
+fn windows_uninstall_refusal(explicit_node: bool, exe: &Path, node_root: Option<&Path>) -> Option<&'static str> {
+    (explicit_node || node_root.is_some_and(|root| crate::node_update::launcher_is_under(exe, root))).then_some(WINDOWS_NODE)
 }
 
 /// Runs `ragon uninstall …` and returns the exit code.
@@ -2041,7 +2042,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5735: the Windows client uninstall accepts the node launcher"]
     fn windows_client_uninstall_refuses_node_launcher() {
         let temp = tempfile::tempdir().unwrap();
         let node_root = temp.path().join("Program Files/Ragon");

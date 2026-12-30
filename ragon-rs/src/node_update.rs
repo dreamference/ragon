@@ -89,12 +89,17 @@ fn comparable(path: &Path) -> PathBuf {
     PathBuf::from(if cfg!(windows) { text.to_lowercase() } else { text.to_string() })
 }
 
+/// Whether the launcher resolves into the node distribution, including through its PATH junction.
+pub(crate) fn launcher_is_under(exe: &Path, root: &Path) -> bool {
+    comparable(exe).starts_with(comparable(root))
+}
+
 /// Refuses when `exe` is one of the node's own files (under `%ProgramFiles%\Ragon`, reached
 /// directly or through the `C:\Ragon\bin` junction on the machine PATH). Replacing those from
 /// the running service's tree would put a new client beside the old engine with no job check,
 /// stop or rollback, so `ragon update` stops here, before anything is downloaded.
 pub fn refuse_node_own(exe: &Path, install: &NodeInstall) -> anyhow::Result<()> {
-    if comparable(exe).starts_with(comparable(&install.root)) {
+    if launcher_is_under(exe, &install.root) {
         let client = std::env::var_os("LOCALAPPDATA")
             .map(|base| PathBuf::from(base).join(r"Programs\Ragon\bin\ragon.exe").display().to_string())
             .unwrap_or_else(|| r"%LOCALAPPDATA%\Programs\Ragon\bin\ragon.exe".to_string());
