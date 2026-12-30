@@ -844,7 +844,10 @@ def test_dashboard_summary_metrics_and_tags_from_local_state(monkeypatch):
                     "ready",
                     json.dumps({"ids": ["qwen3.8-27b-nvfp4-dflash2"]}),
                 ),
-                (now - 5, "engine_counters", "ok", 0, "ready", '{"sessions":3}'),
+                (
+                    now - 5, "engine_counters", "ok", 0, "ready",
+                    '{"sessions":8,"num_running_reqs":3}',
+                ),
                 (now - 5, "gpu_errors", "ok", 0, "no errors", "{}"),
                 (now - 120, "disk:/test", "degraded", 2, "sample disk full", "{}"),
                 (now - 49 * 3600, "disk:/expired", "down", 3, "expired", "{}"),
@@ -855,7 +858,7 @@ def test_dashboard_summary_metrics_and_tags_from_local_state(monkeypatch):
             "INSERT INTO metrics VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (now - 600, 2.0, 41.5, 80 * 10**9, 128 * 10**9, 52.0, 400 * 10**9, 10**12, 74.0),
-                (now - 60, None, 44.0, 86 * 10**9, 128 * 10**9, 55.0, 401 * 10**9, 10**12, 79.0),
+                (now - 30, None, 44.0, 86 * 10**9, 128 * 10**9, 55.0, 401 * 10**9, 10**12, 79.0),
             ],
         )
 
@@ -4355,3 +4358,47 @@ def test_forge_status_shows_only_a_working_pull_mirror_as_a_mirror(monkeypatch):
         ("owner/app", True),
         ("owner/web", False),
     ]
+
+
+def test_dashboard_uses_idle_activity_and_expires_live_metrics() -> None:
+    db_path = AdminRunner._monitor_db_path()
+    db_path.parent.mkdir(parents=True)
+    now = int(time.time())
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE samples(ts INTEGER, item TEXT, state TEXT, detail TEXT, vals TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE metrics(ts INTEGER PRIMARY KEY, sessions REAL, tokens_per_sec REAL, "
+            "mem_used_bytes INTEGER, mem_total_bytes INTEGER, temp_c REAL, "
+            "disk_used_bytes INTEGER, disk_total_bytes INTEGER, watts REAL)"
+        )
+        conn.execute(
+            "INSERT INTO samples VALUES (?, 'engine_counters', 'ok', 'ready', ?)",
+            (now, '{"sessions":8,"sessions_resident":0,"num_running_reqs":0}'),
+        )
+        conn.execute(
+            "INSERT INTO metrics VALUES (?, 8, 0, NULL, NULL, NULL, NULL, NULL, 74)",
+            (now,),
+        )
+
+    def card():
+        return AdminRunner.run(
+            {"action": "dashboard.summary", "inputs": {}}, platform="linux", airgapped=False
+        )["fields"]
+
+    idle = card()
+    assert idle["sessions"] == 0
+    assert idle["sessionCapacity"] == 8
+    assert idle["gpu"]["inUse"] is False
+    assert idle["watts"] == 74
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE metrics SET ts = ?", (now - 121,))
+        conn.execute("UPDATE samples SET ts = ?", (now - 121,))
+    stale = card()
+    assert stale["sessions"] is None
+    assert stale["sessionCapacity"] is None
+    assert stale["gpu"]["inUse"] is None
+    assert stale["watts"] is None
+    assert any(point["watts"] == 74 for point in stale["history"])

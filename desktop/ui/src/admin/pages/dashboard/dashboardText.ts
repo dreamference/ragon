@@ -21,6 +21,7 @@ export const dashboardText = localized({
   servedModel: "Served model",
   noModel: "None",
   sessionsInUse: "Sessions in use",
+  sessionsWithCapacity: (used: string, capacity: number) => msg("{used} (capacity {capacity})", { used, capacity }),
   memory: "Memory",
   memoryValue: (used: number, total: number) => msg("{used} / {total} GB", { used, total }),
   gpu: "GPU",

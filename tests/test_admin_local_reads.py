@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import sqlite3
 import subprocess
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.groups import AccountsGroups
@@ -437,3 +439,30 @@ def test_storage_clean_caches_does_not_claim_bytes_it_could_not_remove(
     )
     assert (cache_tmp / "kept.bin").exists()
     assert cleaned["fields"]["freedBytes"] == 0
+
+
+def test_disk_alert_keeps_detail_and_cleanup_on_threshold_crossing(monkeypatch, tmp_path: Path):
+    node_id = _seed_home(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        "dreamference.admin.runner.shutil.disk_usage",
+        lambda _: SimpleNamespace(total=100 * 10**9, free=4 * 10**9),
+    )
+    db = AdminRunner._monitor_db_path()
+    db.parent.mkdir(parents=True)
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "CREATE TABLE samples(ts INTEGER, item TEXT, state TEXT, detail TEXT, vals TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO samples VALUES (?, ?, ?, ?, ?)",
+            (int(time.time()), "disk:/fixture", "degraded", "4 GB free on the monitored volume", "{}"),
+        )
+
+    result = AdminRunner.run({"action": "alerts.list", "inputs": {}}, platform="linux")
+    assert result["ok"] is True
+    alerts = result["fields"]["alerts"]
+    disk = [alert for alert in alerts if alert["kind"] in {"low-disk", "disk-full"}]
+    assert len(disk) == 1
+    assert (disk[0]["kind"], disk[0]["node"], disk[0]["detail"], disk[0]["fixAction"]) == (
+        "disk-full", node_id, "4 GB free on the monitored volume", "storage.clean",
+    )

@@ -76,7 +76,7 @@ function fixAnchor(actionId: string, nodeId: string) {
 }
 
 function gpuText({ name, inUse, untested }: NodeCardData["gpu"]): string {
-  const said = t.gpuValue(name, inUse);
+  const said = inUse === null ? (name ?? t.unavailableValue) : t.gpuValue(name, inUse);
   return untested ? t.untestedChip(said) : said;
 }
 
@@ -84,11 +84,12 @@ function nodeFieldStrings(card: NodeCardData) {
   const offline = card.status === "offline" || !card.up;
   const statusText = card.status === "loading" || card.status === "slow" ? t.slowNode : card.up ? t.up : t.down;
   const hasAnyBridge = card.bridges.signal || card.bridges.telegram || card.bridges.discord || card.bridges.matrix;
+  const sessions = offline || card.sessions === null ? t.unavailableValue : String(card.sessions);
   return {
     offline,
     statusText,
     model: offline && card.model === null ? t.unavailableValue : (card.model ?? t.noModel),
-    sessions: offline ? t.unavailableValue : String(card.sessions),
+    sessions: offline || card.sessionCapacity === null ? sessions : t.sessionsWithCapacity(sessions, card.sessionCapacity),
     memory: offline && card.memory.totalGb === 0 ? t.unavailableValue : t.memoryValue(card.memory.usedGb, card.memory.totalGb),
     gpu: offline && card.gpu.name === null ? t.unavailableValue : gpuText(card.gpu),
     temperature: offline && card.temperatureC === null ? t.unavailableValue : t.temperatureValue(card.temperatureC),
@@ -242,7 +243,7 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
   const periodSeries = seriesForSelectedPeriod(state);
   const fleetPoints = fleetChartPoints(periodSeries, state.metric);
   const onlineCount = state.cards.filter(card => card.up).length;
-  const totalSessions = state.cards.filter(card => card.up).reduce((sum, card) => sum + card.sessions, 0);
+  const totalSessions = state.cards.filter(card => card.up).reduce((sum, card) => sum + (card.sessions ?? 0), 0);
   const serversUp = state.cards.filter(card => card.serverUp).length;
   const activeBridges = Array.from(new Set(state.cards.flatMap(card => [
     card.bridges.signal ? "Signal" : "",

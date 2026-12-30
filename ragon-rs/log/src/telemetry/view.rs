@@ -263,7 +263,10 @@ pub fn overview_with(dir: &Path, limits: Limits, now_ms: u64, days: u64) -> Valu
             }));
         }
     });
-    let mut list: Vec<_> = traces.into_iter().filter(|(_, s)| s.spans > 0).collect();
+    let mut list: Vec<_> = traces
+        .into_iter()
+        .filter(|(_, s)| s.spans > 0 && (from..=now_ms).contains(&(s.start / 1_000_000)))
+        .collect();
     let total = list.len();
     list.sort_unstable_by(|a, b| (b.1.start, b.0).cmp(&(a.1.start, a.0)));
     list.truncate(LIST_MAX);
@@ -327,6 +330,9 @@ pub fn trace_with(dir: &Path, limits: Limits, now_ms: u64, id: &str) -> Option<V
             total += 1;
             if spans.len() < SPANS_MAX {
                 spans.push(record);
+            } else if record.parent.is_none() && spans.iter().all(|span| span.parent.is_some()) {
+                // Keep the stored root even when children filled the detail view first.
+                spans[SPANS_MAX - 1] = record;
             }
         }
     });

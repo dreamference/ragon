@@ -279,6 +279,61 @@ fn the_three_signals_go_to_their_paths_at_the_one_collector() {
 }
 
 #[test]
+fn recovered_collector_receives_pending_cumulative_snapshot() {
+    let (ca, tls) = certificate(NAME);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap();
+    let (seen, requests) = channel();
+    let collector = thread::spawn(move || {
+        let answers = [
+            ok(),
+            Some("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".into()),
+            ok(),
+            ok(),
+            ok(),
+        ];
+        for (answer, stream) in answers.into_iter().zip(listener.incoming()) {
+            serve(stream.unwrap(), tls.clone(), answer.as_deref(), &seen);
+        }
+    });
+    let b = start(&ca, TestNet::to(at));
+    let take_request = || {
+        let Seen::Request(head, body) = requests.recv_timeout(SOON).unwrap() else {
+            panic!("collector did not receive an OTLP request");
+        };
+        (head.lines().next().unwrap().to_string(), body)
+    };
+
+    let operation = Operation::registered("gate", "gate.route").unwrap();
+    let span = TraceContext::root().unwrap();
+    let record = Record::span(operation, &span, None, now_ns(), 5, Outcome::Ok).exportable(true);
+    b.generation.take(record.to_json().as_bytes());
+    assert_eq!(take_request().0, "POST /v1/traces HTTP/1.1");
+    let (path, refused) = take_request();
+    assert_eq!(path, "POST /v1/metrics HTTP/1.1");
+    until(|| b.generation.counts().dropped == 1);
+
+    b.generation.take(turn(now_ns()).as_bytes());
+    let (path, recovered) = take_request();
+    assert_eq!(path, "POST /v1/metrics HTTP/1.1");
+    let point = |bytes: &[u8]| {
+        let body: Value = serde_json::from_slice(bytes).unwrap();
+        body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["histogram"]["dataPoints"][0]
+            ["count"].clone()
+    };
+    assert_eq!(point(&refused), "1");
+    assert_eq!(point(&recovered), "1");
+    assert_eq!(take_request().0, "POST /v1/logs HTTP/1.1");
+    until(|| b.generation.counts().sent == 1);
+
+    b.generation.take(turn(now_ns()).as_bytes());
+    assert_eq!(take_request().0, "POST /v1/logs HTTP/1.1");
+    until(|| b.generation.counts().sent == 2);
+    b.generation.cut("test done");
+    collector.join().unwrap();
+}
+
+#[test]
 fn without_a_record_there_is_no_lookup_and_no_connection() {
     let (ca, tls) = certificate(NAME);
     let (at, _sees) = collector(tls, ok());
