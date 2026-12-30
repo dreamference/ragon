@@ -3,6 +3,8 @@
 //! second on a thread. The sources are paths and a command given by the caller, so tests point them
 //! at files of their own and never read the real machine.
 use serde::Serialize;
+use std::io::{Read, Seek};
+use std::process::Stdio;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -67,6 +69,35 @@ fn field_kb(text: &str, key: &str) -> Option<u64> {
         .and_then(|r| r.split_whitespace().next()?.parse().ok())
 }
 
+fn gpu_csv(cmd: &[String]) -> Option<String> {
+    let (program, args) = cmd.split_first()?;
+    // A child inheriting stdout cannot keep a pipe reader blocked after the deadline.
+    let mut stdout = tempfile::tempfile().ok()?;
+    let mut child = ragon_safegit::programs::given(program).ok()?
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone().ok()?)
+        .stderr(Stdio::null())
+        .spawn().ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    stdout.rewind().ok()?;
+    let mut bytes = vec![];
+    stdout.take(4096).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 pub fn read_sample(src: &Sources, t_s: f64) -> Sample {
     let mut s = Sample {
         t_s,
@@ -85,11 +116,7 @@ pub fn read_sample(src: &Sources, t_s: f64) -> Sample {
     if let Some(t) = read(&src.server_status) {
         s.rss_kb = field_kb(&t, "VmRSS:");
     }
-    if let Some(cmd) = &src.gpu_cmd
-        && let Ok(out) = ragon_safegit::programs::given(&cmd[0]).and_then(|mut command| command.args(&cmd[1..]).output())
-        && out.status.success()
-    {
-        let text = String::from_utf8_lossy(&out.stdout);
+    if let Some(text) = src.gpu_cmd.as_deref().and_then(gpu_csv) {
         let cols: Vec<&str> = text
             .lines()
             .next()
