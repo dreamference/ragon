@@ -16,6 +16,7 @@ from recorded_engine import RecordedEngine, chunks, completion
 from test_model_gate import stop_gate
 
 from dreamference.accounts import AccountsService, AccountsStore
+from dreamference.node.node_identity import NodeIdentity
 from dreamference.vllm_server.model_gate_service import ModelGateService
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
@@ -46,6 +47,9 @@ class Node:
         self.fingerprint = (
             ModelGateTls.fingerprint((tls_dir / "ca.pem").read_bytes()) if tls_dir else None
         )
+        if tls:
+            # The accounts service signs for the node ID in the test's isolated home.
+            settings = {**settings, "node_id": NodeIdentity.ensure()}
         (state / "node.json").write_text(json.dumps(settings))
         (state / "auth.json").write_text(json.dumps({"enforce": True}))
         store = AccountsStore(folder / "a" / "accounts.db", primary_name="b", audit_sink=[].append)
