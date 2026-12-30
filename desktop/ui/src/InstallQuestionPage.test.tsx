@@ -212,6 +212,44 @@ describe("the app's first start", () => {
     await vi.waitFor(() => expect(dialog("Welcome to Ragon")).not.toBeNull());
   });
 
+  it.fails("#6472 keeps Tab and Shift+Tab in the visible Welcome controls", async () => {
+    await start({ ask: false, self: null, command: null });
+    await vi.waitFor(() => expect(dialog("Welcome to Ragon")).not.toBeNull());
+    const welcome = dialog("Welcome to Ragon");
+    expect(welcome).toBeInstanceOf(HTMLDialogElement);
+    expect((welcome as HTMLDialogElement).open).toBe(true);
+    expect(welcome?.getAttribute("aria-modal")).toBe("true");
+    const skip = button("Not now");
+    expect(document.activeElement).toBe(skip);
+    const pressTab = (back: boolean) => act(async () => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Tab", shiftKey: back, bubbles: true, cancelable: true,
+      }));
+    });
+    const enabled = welcome!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)");
+    await pressTab(true);
+    expect(document.activeElement).toBe(enabled[enabled.length - 1]);
+    await pressTab(false);
+    expect(document.activeElement).toBe(skip);
+    await click("Not now");
+    expect(dialog("Welcome to Ragon")).toBeNull();
+    await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector(".composer textarea")));
+    expect(sent).toContainEqual(expect.objectContaining({ type: "prefs/write", values: { welcomed: true } }));
+  });
+
+  it.fails("#6472 keeps focus on Welcome while continuing to the selected destination", async () => {
+    await start({ ask: false, self: null, command: null });
+    await vi.waitFor(() => expect(dialog("Welcome to Ragon")).not.toBeNull());
+    await click("Ask a question");
+    await click("Continue");
+    expect(document.activeElement?.textContent).toBe("Two things worth knowing");
+    await click("Continue");
+    expect(document.activeElement?.textContent).toBe("You are set");
+    await click("Start");
+    expect(dialog("Welcome to Ragon")).toBeNull();
+    await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector(".composer textarea")));
+  });
+
   it("asks nobody who has started the app before", async () => {
     await start(QUESTION, { welcomed: true });
     await vi.waitFor(() => expect(host.querySelector(".composer textarea")).not.toBeNull());
