@@ -187,7 +187,6 @@ fn three_changes_undo_the_second_then_undo_the_undo() {
 
 // bug #5936: a different task can take a snapshot after the window chose an ID.
 #[test]
-#[ignore = "bug #5936: numbered restore has no atomic task guard"]
 fn numbered_restore_refuses_a_snapshot_chosen_before_another_task() {
     let fx = Fixture::new();
     let store = fx.store();

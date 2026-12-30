@@ -110,7 +110,7 @@ describe.skipIf(process.platform === "win32")("running ragon desk undo", () => {
     expect(await undo(fake.ragon, work, "t", "task", HOME, envOf(fake))).toEqual({ restored: 1, savedPresent: 4 });
     expect(fs.readFileSync(fake.log, "utf8")).toContain("--change\n1\n");
   });
-  it.fails.each(["task", "back"] as const)("asks the launcher to check task ownership for %s (#5936)", async (target) => {
+  it.each(["task", "back"] as const)("asks the launcher to check task ownership for %s (#5936)", async (target) => {
     const listed = target === "task"
       ? '[{"id":1,"kind":"before_change","task_id":"t","task_start":true}]'
       : '[{"id":1,"kind":"before_undo","task_id":"t","stepped_to":0}]';

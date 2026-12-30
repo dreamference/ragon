@@ -61,7 +61,7 @@ const METADATA_VERSION: u32 = 1;
 // a remembered task here could make a later change look like its original state.
 const MAX_TRACKED_TASKS: usize = 4096;
 const CLI_USAGE: &str =
-    "Usage: ragon desk undo [-C <folder> | --folder <folder>] [--change <N> | --task | --latest-for-task <ID>] [--list] [--json]";
+    "Usage: ragon desk undo [-C <folder> | --folder <folder>] [--change <N> [--for-task <ID>] | --task | --latest-for-task <ID>] [--list] [--json]";
 
 /// Size and retention bounds for a folder's snapshot store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +174,8 @@ pub enum UndoTarget {
     LatestForTask(String),
     /// Restore snapshot `N` (`ragon desk undo --change N`).
     Change(u64),
+    /// Restore a numbered snapshot only if its task still owns the newest history.
+    ChangeForTask(u64, String),
     /// Restore the initial snapshot of the current/latest task, or of a specific task id (`--task`).
     Task(Option<String>),
 }
@@ -552,7 +554,7 @@ impl SnapshotStore {
         ensure_bare_repo(&self.store_dir)?;
         let mut meta = self.load_metadata()?;
         let latest_task = &meta.snapshots.last().ok_or(UndoError::NothingToUndo)?.task_id;
-        if let UndoTarget::LatestForTask(task) = &target
+        if let UndoTarget::LatestForTask(task) | UndoTarget::ChangeForTask(_, task) = &target
             && task != latest_task
         {
             return Err(UndoError::NothingToUndo);
@@ -812,9 +814,9 @@ fn select_target(
             }
             Err(UndoError::NoDifferentSnapshot)
         }
-        UndoTarget::Change(id) => snapshots
+        UndoTarget::Change(id) | UndoTarget::ChangeForTask(id, _) => snapshots
             .iter()
-            .find(|s| s.id == *id)
+            .find(|s| s.id == *id && !matches!(target, UndoTarget::ChangeForTask(_, task) if s.task_id != *task))
             .cloned()
             .ok_or(UndoError::SnapshotNotFound(*id)),
         UndoTarget::Task(explicit_task) => {
@@ -972,6 +974,7 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
     let mut change: Option<u64> = None;
     let mut task = false;
     let mut latest_for_task = None;
+    let mut for_task = None;
     let mut list = false;
     let mut json = false;
     let mut i = 0;
@@ -983,12 +986,16 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
             "--json" => json = true,
             "--list" => list = true,
             "--task" => task = true,
-            "--latest-for-task" => {
+            "--latest-for-task" | "--for-task" => {
                 i += 1;
                 let Some(id) = args.get(i).filter(|id| !id.trim().is_empty() && !id.starts_with('-')) else {
                     return Err(format!("missing task id after '{arg}'\n{CLI_USAGE}"));
                 };
-                latest_for_task = Some(id.clone());
+                if arg == "--for-task" {
+                    for_task = Some(id.clone());
+                } else {
+                    latest_for_task = Some(id.clone());
+                }
             }
             "-C" | "--folder" => {
                 i += 1;
@@ -1025,6 +1032,9 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
         i += 1;
     }
 
+    if for_task.is_some() && change.is_none() {
+        return Err(format!("'--for-task' requires '--change'\n{CLI_USAGE}"));
+    }
     if latest_for_task.is_some() && (list || change.is_some() || task) {
         return Err(format!(
             "'--latest-for-task' cannot be combined with '--list', '--change' or '--task'\n{CLI_USAGE}"
@@ -1046,7 +1056,10 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
     let target = if let Some(id) = latest_for_task {
         UndoTarget::LatestForTask(id)
     } else if let Some(id) = change {
-        UndoTarget::Change(id)
+        match for_task {
+            Some(task) => UndoTarget::ChangeForTask(id, task),
+            None => UndoTarget::Change(id),
+        }
     } else if task {
         UndoTarget::Task(None)
     } else {

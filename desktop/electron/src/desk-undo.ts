@@ -155,7 +155,7 @@ export async function undo(ragon: string, dir: string, task: string, target: "ch
   const snapshot = target === "task" ? records.find((record) => record.kind === "before_change" && record.task_start === true) : last;
   if (!snapshot) throw new Error("There is nothing to undo yet");
   const args = target !== "change"
-    ? undoArguments(folder, snapshot.id)
+    ? [...undoArguments(folder, snapshot.id), "--for-task", task]
     : ["desk", "undo", "-C", folder, "--latest-for-task", task, "--json"];
   const text = await run(ragon, folder, args, env);
   try {
