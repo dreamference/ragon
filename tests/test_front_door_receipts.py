@@ -18,18 +18,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.mark.parametrize(
-    "issue",
-    [
-        5755,
-        pytest.param(
-            5780,
-            marks=pytest.mark.xfail(
-                DARWIN, strict=True, reason="bug #5780: the receipt tries Linux fixtures on macOS"
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("issue", [5755, 5780])
 def test_front_door_receipt_platform(issue: int) -> None:
     platform = "mac" if DARWIN else "linux"
     result = subprocess.run(
