@@ -43,6 +43,8 @@ count = verify_macos_floor(Path(sys.argv[1]))
 print(f"Mach-O floor passed: {count} files at macOS 12.0 or lower")
 PY
 
+"$build_python" -m pip --python "$desk/python/bin/python3" check
+
 "$desk/python/bin/python3" -I - <<'PY'
 import importlib
 
