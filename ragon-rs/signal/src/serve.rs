@@ -208,7 +208,7 @@ struct Daemon {
     automation_reports: bool,
     /// The last sync notice passed on (RAGON_SYNC §18.3), and whether they come here at all;
     /// the first look after a start only notes the newest.
-    sync_seen: Option<u64>,
+    sync_seen: Option<(Option<String>, u64)>,
     sync_notices: bool,
     node_pair_prompts: HashMap<u64, NodePairPrompt>,
     status: Option<OpenStatus>,
@@ -632,18 +632,26 @@ impl Daemon {
         if !self.sync_notices || self.bridge.airgapped() || self.config.owner.is_none() {
             return;
         }
-        let after = self.sync_seen.unwrap_or(0);
-        let Ok(value) = agent::web_json(self.config.port, &self.cookie, &format!("/api/sync/notices?after={after}"), None).await else { return };
-        if self.sync_seen.is_none() {
-            self.sync_seen = Some(value.get("latest").and_then(Value::as_u64).unwrap_or(0));
-            return;
+        let after = self.sync_seen.as_ref().map_or(0, |(_, seq)| *seq);
+        let mut path = format!("/api/sync/notices?after={after}");
+        if let Some(generation) = self.sync_seen.as_ref().and_then(|(generation, _)| generation.as_deref()) {
+            path.push_str("&generation=");
+            path.push_str(generation);
         }
-        for notice in value.get("notices").and_then(Value::as_array).cloned().unwrap_or_default() {
-            let (Some(seq), Some(text)) = (notice.get("seq").and_then(Value::as_u64), notice.get("text").and_then(Value::as_str)) else { continue };
-            let reply = crate::format::reply(&format!("{text} (open Other devices in Ragon)"));
-            self.carry_out(vec![Action::Reply(reply)]).await;
-            self.sync_seen = Some(seq);
+        let Ok(value) = agent::web_json(self.config.port, &self.cookie, &path, None).await else { return };
+        let latest = value.get("seq").and_then(Value::as_u64).or_else(|| value.get("latest").and_then(Value::as_u64));
+        let Some(latest) = latest else { return };
+        let generation = value.get("generation").and_then(Value::as_str).filter(|id| {
+            !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        });
+        if self.sync_seen.is_some() {
+            for notice in value.get("notices").and_then(Value::as_array).into_iter().flatten() {
+                let Some(text) = notice.get("text").and_then(Value::as_str) else { continue };
+                let reply = crate::format::reply(&format!("{text} (open Other devices in Ragon)"));
+                self.carry_out(vec![Action::Reply(reply)]).await;
+            }
         }
+        self.sync_seen = Some((generation.map(str::to_owned), latest));
     }
 
     fn node_pair_binding(&self) -> Option<state::AccountBinding> {
@@ -2230,6 +2238,58 @@ done
         assert_eq!(sent.matches("ragon://automations/run-2").count(), 1, "{sent}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[tokio::test]
+    async fn sync_notices_use_an_in_memory_generation_and_wait_while_airgapped() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = exclusive_dir();
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for (path, body) in [
+                ("/api/sync/notices?after=0", json!({
+                    "latest": 5, "seq": 8, "generation": "first",
+                    "notices": [{ "seq": 5, "text": "Earlier approval" }],
+                })),
+                ("/api/sync/notices?after=8&generation=first", json!({
+                    "latest": 1, "seq": 10, "generation": "second",
+                    "notices": [{ "seq": 1, "text": "Approval needed: Build" }],
+                })),
+                ("/api/sync/notices?after=10&generation=second", json!({
+                    "latest": 1, "seq": 10, "generation": "second", "notices": [],
+                })),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap();
+                assert!(request.starts_with(&format!("GET {path} ")));
+                let body = body.to_string();
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+
+        let mut daemon = fake_daemon(&dir, port);
+        let log = dir.join("sent.log");
+        daemon.push_sync_notices().await;
+        assert_eq!(daemon.sync_seen, Some((Some("first".into()), 8)));
+        assert!(std::fs::read_to_string(&log).unwrap_or_default().is_empty());
+
+        daemon.bridge.on_airgap(true, 1);
+        daemon.push_sync_notices().await;
+        assert_eq!(daemon.sync_seen, Some((Some("first".into()), 8)));
+        daemon.bridge.on_airgap(false, 2);
+        daemon.push_sync_notices().await;
+        daemon.push_sync_notices().await;
+        assert_eq!(daemon.sync_seen, Some((Some("second".into()), 10)));
+        assert_eq!(std::fs::read_to_string(&log).unwrap().matches("Approval needed: Build").count(), 1);
+        server.await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A stand-in for `ragon web`: every thread is off the air gap; `/ws` answers each request and
     /// hands each `work/send` envelope of a turn to the test. The second turn is refused, the third
     /// has no answer: the connection closes.

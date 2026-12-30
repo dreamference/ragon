@@ -442,8 +442,9 @@ async fn command_state(State(server): State<Arc<Server>>, Path(id): Path<String>
 async fn notices(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>) -> Response {
     let Some(live) = server.sync_live() else { return not_found() };
     let after = query.get("after").and_then(|value| crate::ascii_uint::<u64>(value)).unwrap_or(0);
-    let (notices, latest) = live.notices(after);
-    json_response(StatusCode::OK, json!({ "notices": notices, "latest": latest }))
+    let generation = query.get("generation").map(String::as_str);
+    let (notices, latest, seq) = live.notice_page(after, generation);
+    json_response(StatusCode::OK, json!({ "notices": notices, "latest": latest, "seq": seq, "generation": live.generation }))
 }
 
 #[cfg(test)]

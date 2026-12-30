@@ -421,7 +421,6 @@ async fn sync_notices_route_serves_primary_gate_cloud_task_notices() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "bug #5647: approval from the restarted hub was missed")]
 async fn sync_notices_recover_after_a_restart_overtakes_the_cursor() {
     async fn publish(server: &Arc<Server>, request: u64, before: usize, after: usize) {
         let (_, secret) = agent(server, "laptop");

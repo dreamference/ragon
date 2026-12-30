@@ -323,6 +323,7 @@ pub struct Presence {
 /// folder, plus the primary gate's `cloud-notices.json` when configured.
 #[derive(Debug)]
 pub struct Live {
+    pub(crate) generation: String,
     queue_file: PathBuf,
     cloud_notices_file: Option<PathBuf>,
     preview_config: Option<PathBuf>,
@@ -350,7 +351,7 @@ impl Live {
             inner.cloud_seen = stale_cloud_cursor(path, now_secs());
         }
         let (changed, _) = tokio::sync::watch::channel(0);
-        let live = Live { queue_file, cloud_notices_file, preview_config, inner: Mutex::new(inner), changed };
+        let live = Live { generation: auth::random_hex(16), queue_file, cloud_notices_file, preview_config, inner: Mutex::new(inner), changed };
         live.expire_waiting(&mut live.lock(), SystemTime::now());
         live
     }
@@ -734,12 +735,17 @@ impl Live {
 
     /// Notices after `after`, and the newest number.
     pub fn notices(&self, after: u64) -> (Vec<Notice>, u64) {
+        let (notices, latest, _) = self.notice_page(after, None);
+        (notices, latest)
+    }
+
+    pub(crate) fn notice_page(&self, after: u64, generation: Option<&str>) -> (Vec<Notice>, u64, u64) {
         let mut inner = self.lock();
         self.ingest_cloud_notices(&mut inner);
         let latest = inner.notices.back().map_or(0, |notice| notice.seq);
         // A cursor past this run's numbers is from before a restart: every notice since is new.
-        let after = if after > inner.seq { 0 } else { after };
-        (inner.notices.iter().filter(|notice| notice.seq > after).cloned().collect(), latest)
+        let after = if generation.is_some_and(|generation| generation != self.generation) || after > inner.seq { 0 } else { after };
+        (inner.notices.iter().filter(|notice| notice.seq > after).cloned().collect(), latest, inner.seq)
     }
 
     fn ingest_cloud_notices(&self, inner: &mut Inner) {

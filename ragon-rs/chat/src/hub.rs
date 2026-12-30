@@ -1647,11 +1647,13 @@ impl Hub {
                 }
                 _ = pairs.tick() => self.push_pending_pairs().await,
                 _ = node_pairs.tick() => if !self.stops() { self.push_node_pairs().await },
-                _ = repo_notices.tick() => self.push_repo_notices().await,
+                _ = repo_notices.tick() => {
+                    self.push_repo_notices().await;
+                    self.push_sync_notices().await;
+                },
                 _ = reports.tick() => {
                     self.push_reports().await;
                     self.push_automation_reports().await;
-                    self.push_sync_notices().await;
                 }
             }
         }
@@ -3380,11 +3382,25 @@ impl Hub {
     /// 404), never to Telegram at `/airgapped on`, and the first look only notes the newest.
     pub async fn push_sync_notices(&mut self) {
         let seen_file = self.config.dir.join("sync-notice-seen");
-        let seen = std::fs::read_to_string(&seen_file).ok().and_then(|s| s.trim().parse::<u64>().ok());
-        let Ok(value) = self.agent.web(&format!("/api/sync/notices?after={}", seen.unwrap_or(0)), None).await else { return };
-        let latest = value.get("latest").and_then(Value::as_u64).unwrap_or(0);
+        let saved = std::fs::read_to_string(&seen_file).unwrap_or_default();
+        let saved = saved.trim();
+        let (generation, number) = saved.split_once(' ').map_or((None, saved), |(generation, number)| (Some(generation), number));
+        let seen = number.parse::<u64>().ok();
+        let mut path = format!("/api/sync/notices?after={}", seen.unwrap_or(0));
+        if let Some(generation) = generation.filter(|id| id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))) {
+            path.push_str("&generation=");
+            path.push_str(generation);
+        }
+        let Ok(value) = self.agent.web(&path, None).await else { return };
+        let latest = value.get("seq").and_then(Value::as_u64).or_else(|| value.get("latest").and_then(Value::as_u64));
+        let Some(latest) = latest else { return };
+        let generation = value.get("generation").and_then(Value::as_str).filter(|id| !id.is_empty());
+        let record = |seq: u64| {
+            let cursor = generation.map_or_else(|| seq.to_string(), |id| format!("{id} {seq}"));
+            let _ = crate::store::write_private(&seen_file, &cursor);
+        };
         if seen.is_none() {
-            let _ = crate::store::write_private(&seen_file, &latest.to_string());
+            record(latest);
             return;
         }
         let targets: Vec<String> = {
@@ -3403,15 +3419,15 @@ impl Hub {
         let notices = value.get("notices").and_then(Value::as_array).cloned().unwrap_or_default();
         let Some(targets) = self.owner_chats(if notices.is_empty() { Vec::new() } else { targets }).await else { return };
         for notice in notices {
-            let (Some(seq), Some(text)) = (notice.get("seq").and_then(Value::as_u64), notice.get("text").and_then(Value::as_str)) else { continue };
+            let Some(text) = notice.get("text").and_then(Value::as_str) else { continue };
             for chat in &targets {
                 if off_node(adapter_of(chat)) && self.airgapped {
                     continue;
                 }
                 self.send(Outbound::Notice { chat: chat.clone(), text: format!("{text} (open Other devices in Ragon)") });
             }
-            let _ = crate::store::write_private(&seen_file, &seq.to_string());
         }
+        record(latest);
     }
 
     /// Repository notices (`GET /api/repos/notices?after=<seq>`, CHAT_REPOS §5.3, §12.2 G14):
@@ -4951,7 +4967,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    #[should_panic(expected = "bug #5647: the short tick did not deliver the approval")]
     async fn sync_notice_poll_delivers_approval_after_hub_generation_changes() {
         let dir = tempfile::tempdir().unwrap();
         let (agent, mut commands) = AgentHandle::channel();
@@ -4989,6 +5004,40 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.path().join("sync-notice-seen")).unwrap(), "second 11");
         drop(inbound);
         bridge.await.unwrap();
+        service.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sync_notices_bootstrap_legacy_and_migrate_a_numeric_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let cursor = dir.path().join("sync-notice-seen");
+        let (agent, mut commands) = AgentHandle::channel();
+        let mut hub = Hub::new(HubConfig::new(dir.path().into()), agent, Box::new(|| false));
+        hub.threads.chats.insert("matrix:owner".into(), Default::default());
+        let (out, mut notices) = mpsc::unbounded_channel();
+        hub.add_adapter("matrix", out);
+        let service = tokio::spawn(async move {
+            for (expected, answer) in [
+                ("/api/sync/notices?after=0", json!({
+                    "latest": 5, "notices": [{ "seq": 5, "text": "Earlier approval" }],
+                })),
+                ("/api/sync/notices?after=5", json!({
+                    "latest": 5, "seq": 10, "generation": "new-hub", "notices": [],
+                })),
+            ] {
+                let Some(crate::agent::AgentCommand::Web { path, reply, .. }) = commands.recv().await else {
+                    panic!("expected a sync notice poll");
+                };
+                assert_eq!(path, expected);
+                let _ = reply.send(Ok(answer));
+            }
+        });
+        hub.push_sync_notices().await;
+        assert_eq!(std::fs::read_to_string(&cursor).unwrap(), "5");
+        assert!(notices.try_recv().is_err(), "first read suppresses the old notice");
+        hub.push_sync_notices().await;
+        assert_eq!(std::fs::read_to_string(&cursor).unwrap(), "new-hub 10");
+        assert!(notices.try_recv().is_err(), "migration does not replay the old notice");
         service.await.unwrap();
     }
 
