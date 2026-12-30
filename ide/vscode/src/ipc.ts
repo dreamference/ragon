@@ -440,7 +440,7 @@ export class ContextSocket {
 }
 
 /** What the context socket needs from the editor: the collector's slice plus the open folders. */
-export type IpcEditorApi = Pick<EditorApi, "window" | "languages"> & {
+export type IpcEditorApi = Pick<EditorApi, "Range" | "window" | "languages"> & {
   workspace?: EditorApi["workspace"];
 };
 

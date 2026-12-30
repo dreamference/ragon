@@ -183,6 +183,8 @@ interface EditorLike {
 
 /** The slice of the editor API the collector reads. */
 export interface EditorApi {
+  /** The editor's own class: its documents refuse to read a plain object of the same shape. */
+  Range: new (startLine: number, startCharacter: number, endLine: number, endCharacter: number) => Range;
   window: {
     activeTextEditor?: EditorLike;
     visibleTextEditors?: readonly EditorLike[];
@@ -263,13 +265,14 @@ export function collectContext(api: EditorApi, root?: string, includeDiagnostics
       if (editor.selections.length > MAX_SELECTION_RANGES || path.length > MAX_OPEN_TABS_BYTES) return null;
       const { start, end } = selection;
       const limit = MAX_SELECTION_CHARS * 2;
+      const upTo = (last: Position) => new api.Range(start.line, start.character, last.line, last.character);
       if (start.line === end.line) {
-        if (end.character - start.character > limit) read = { start, end: { line: start.line, character: start.character + limit } };
+        if (end.character - start.character > limit) read = upTo({ line: start.line, character: start.character + limit });
       } else {
         const first = document.offsetAt(start);
         if (document.offsetAt(end) - first > limit) {
           if (!document.positionAt) return null;
-          read = { start, end: document.positionAt(first + limit) };
+          read = upTo(document.positionAt(first + limit));
         }
       }
     }
