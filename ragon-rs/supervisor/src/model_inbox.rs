@@ -589,7 +589,23 @@ pub fn swap(prepared: &Prepared, tag: &str, patience: std::time::Duration) -> Re
     let mut done: Vec<(PathBuf, PathBuf, Option<PathBuf>)> = Vec::new();
     for (incoming, target) in &prepared.moves {
         let old = target.with_file_name(format!("{}.old-{tag}", target.file_name().unwrap_or_default().to_string_lossy()));
-        let aside = if target.exists() {
+        // A replay prepares a fresh incoming folder even if this target was already swapped.
+        let aside = if old.exists() {
+            if target.exists() {
+                let staged = fs::read(incoming.join(RECORD));
+                if !matches!((staged, fs::read(target.join(RECORD))), (Ok(a), Ok(b)) if a == b) {
+                    undo(&done);
+                    return Err(format!("cannot reconcile {} with its saved copy", target.display()));
+                }
+                if let Err(e) = fs::remove_dir_all(incoming) {
+                    undo(&done);
+                    return Err(format!("cannot remove the duplicate {}: {e}", incoming.display()));
+                }
+                done.push((incoming.clone(), target.clone(), Some(old)));
+                continue;
+            }
+            Some(old)
+        } else if target.exists() {
             if let Err(e) = rename(target, &old) {
                 undo(&done);
                 return Err(format!("cannot move {} aside: {e}", target.display()));
@@ -1445,7 +1461,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5998: an interrupted folder swap cannot be replayed"]
     fn a_replayed_adoption_recovers_a_partly_committed_generation() {
         for first_in_place in [true, false] {
             let dir = temp("replay-swap");
