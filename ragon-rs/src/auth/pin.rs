@@ -568,7 +568,7 @@ pub(crate) fn write_private(target: &Path, contents: &[u8]) -> anyhow::Result<()
     let dir = target.parent().context("a pin has no folder")?;
     std::fs::create_dir_all(dir).with_context(|| format!("could not make {}", dir.display()))?;
     let staging = dir.join(format!(".{}.{}.tmp", target.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()), std::process::id()));
-    {
+    let write = || -> anyhow::Result<()> {
         use std::io::Write;
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -579,8 +579,12 @@ pub(crate) fn write_private(target: &Path, contents: &[u8]) -> anyhow::Result<()
         }
         let mut file = options.open(&staging).with_context(|| format!("could not write {}", staging.display()))?;
         file.write_all(contents)?;
-    }
-    std::fs::rename(&staging, target).inspect_err(|_| {
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&staging, target)?;
+        Ok(())
+    };
+    write().inspect_err(|_| {
         let _ = std::fs::remove_file(&staging);
     })?;
     restrict_to_current_user(target);

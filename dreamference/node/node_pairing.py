@@ -2482,11 +2482,8 @@ class NodePairing:
             return False
         if not pinned:
             existing = path.read_text().splitlines() if path.is_file() else []
-            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            with staging.open("w") as handle:
-                handle.writelines(f"{line}\n" for line in existing)
-                handle.writelines(f"{cls.host_alias(node_id)} {key}\n" for key in keys)
-            staging.replace(path)
+            lines = [*existing, *(f"{cls.host_alias(node_id)} {key}" for key in keys)]
+            cls._replace_pairing_text(path, "\n".join(lines) + "\n")
         return True
 
     @classmethod
@@ -2502,10 +2499,7 @@ class NodePairing:
         if not kept and not keep_empty:
             path.unlink(missing_ok=True)
             return
-        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        with staging.open("w") as handle:
-            handle.writelines(f"{line}\n" for line in kept)
-        staging.replace(path)
+        cls._replace_pairing_text(path, "".join(f"{line}\n" for line in kept))
 
     @classmethod
     def authorize_on_node(
@@ -3052,7 +3046,18 @@ class NodePairing:
             record = {key: value for key, value in record.items() if key != ADDRESS_KEY}
         path = cls.record_path(record["node"])
         path.parent.mkdir(parents=True, exist_ok=True)
-        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text(json.dumps(record, indent=2) + "\n")
-        Path(staging).chmod(0o600)  # the record may hold the node's wipe token
-        Path(staging).replace(path)
+        cls._replace_pairing_text(path, json.dumps(record, indent=2) + "\n")
+
+    @staticmethod
+    def _replace_pairing_text(path: Path, text: str, *, encoding: str | None = None) -> None:
+        """Flush a private staged file before replacing a pairing record."""
+        descriptor, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        staging = Path(name)
+        try:
+            with os.fdopen(descriptor, "w", encoding=encoding) as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            staging.replace(path)
+        finally:
+            staging.unlink(missing_ok=True)

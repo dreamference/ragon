@@ -1606,7 +1606,6 @@ def test_authorising_adds_one_restricted_line_and_unpairing_removes_only_it(caps
 
 
 @pytest.mark.parametrize("writer", ["authorized_keys", "known_hosts", "node_record"])
-@pytest.mark.xfail(strict=True, reason="bug #6121: a sync failure cannot stop publication")
 def test_pairing_writer_keeps_the_old_file_when_sync_fails(monkeypatch, tmp_path, writer):
     from dreamference.node import NodePairing, NodeServe
 

@@ -330,10 +330,7 @@ class NodeServe:
                 if key is None or key.tag not in (tag, probe_tag, f"{ROLE_KEY_PREFIX}{tag}")
             ]
             kept.append(line)
-            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            staging.write_text("\n".join(kept) + "\n", encoding="utf-8")
-            Path(staging).chmod(0o600)
-            Path(staging).replace(path)
+            NodePairing._replace_pairing_text(path, "\n".join(kept) + "\n", encoding="utf-8")
             _say(f"✅ Authorised for Ragon node operations only ({path}).")
             if issue_wipe and not probe_only:
                 _say(f"{WIPE_TOKEN_PREFIX}{cls.issue_wipe_token(tag)}")
@@ -432,10 +429,9 @@ class NodeServe:
                 for line in lines
                 if (key := KeyLine.read(line)) is None or not key.tag.startswith(ROLE_KEY_PREFIX)
             ]
-            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            staging.write_text("\n".join([*kept, *added]) + "\n", encoding="utf-8")
-            staging.chmod(0o600)
-            staging.replace(path)
+            NodePairing._replace_pairing_text(
+                path, "\n".join([*kept, *added]) + "\n", encoding="utf-8"
+            )
 
     @classmethod
     def staying_keys(cls, but: str = "") -> str:
@@ -548,10 +544,7 @@ class NodeServe:
                 key.naming(primary) if (key := KeyLine.read(line)) and key.tag == tag else line
                 for line in path.read_text(encoding="utf-8").splitlines()
             ]
-            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            staging.write_text("\n".join(named) + "\n", encoding="utf-8")
-            staging.chmod(0o600)
-            staging.replace(path)
+            NodePairing._replace_pairing_text(path, "\n".join(named) + "\n", encoding="utf-8")
             return True
 
     @classmethod
@@ -665,10 +658,7 @@ class NodeServe:
             existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
             kept = [entry for entry in existing if not entry.startswith(f"{tag} ")]
             kept.append(f"{tag} {hashlib.sha256(token.encode()).hexdigest()}")
-            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            staging.write_text("\n".join(kept) + "\n", encoding="utf-8")
-            Path(staging).chmod(0o600)
-            Path(staging).replace(path)
+            NodePairing._replace_pairing_text(path, "\n".join(kept) + "\n", encoding="utf-8")
         return token
 
     @classmethod
@@ -781,10 +771,9 @@ class NodeServe:
             ]
             if len(kept) == len(lines):
                 return False
-            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            staging.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
-            Path(staging).chmod(0o600)
-            Path(staging).replace(path)
+            NodePairing._replace_pairing_text(
+                path, "\n".join(kept) + ("\n" if kept else ""), encoding="utf-8"
+            )
             return True
 
     @classmethod
@@ -885,10 +874,7 @@ class NodeServe:
             if remove_empty and kept != lines and not kept:
                 path.unlink()
             elif kept != lines:
-                staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-                staging.write_text("".join(kept))
-                staging.chmod(0o600)
-                staging.replace(path)
+                NodePairing._replace_pairing_text(path, "".join(kept))
 
     @classmethod
     def serve(cls, request: str | None, key_tag: str | None = None) -> int:
