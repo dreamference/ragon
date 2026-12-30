@@ -77,6 +77,10 @@ fn run_check(args: &[String], codex_home: Option<&Path>, verifier: Option<SumsVe
     let [file] = args else {
         return usage();
     };
+    if matches!(file.as_str(), "--help" | "-h") {
+        println!("Usage: ragon desk check <file>");
+        return 0;
+    }
     let env = match process_env(codex_home, verifier) {
         Ok(env) => env,
         Err(code) => return code,
@@ -213,7 +217,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5706: desk check help enters initialization"]
     fn check_help_does_not_initialize_desk() {
         for flag in ["--help", "-h"] {
             assert_eq!(run(&["check".into(), flag.into()], None), 0, "{flag} should work without a desk home");
