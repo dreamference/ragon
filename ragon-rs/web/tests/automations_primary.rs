@@ -543,6 +543,74 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
 }
 
 #[tokio::test]
+#[ignore = "bug #6060: an offline uncached owner hides the local index"]
+async fn offline_uncached_owner_preserves_local_index() {
+    let scratch = scratch("offline-cold-index");
+    let primary_home = scratch.0.join("home");
+    let codex_home = scratch.0.join("codex");
+    write_node_role(
+        &primary_home,
+        "node-primary",
+        json!({ "name": "Primary", "auth": "primary" }),
+    );
+    write_paired_node_record(&primary_home, MEMBER_NODE_ID);
+
+    let owner = spawn_https_owner(&scratch.0, "node-member", "node-primary").await;
+    let (_device_id, hop_token) =
+        auth::add_device_of(&owner.server.config.state_dir, "primary-hop", auth::DeviceKind::Node).unwrap();
+    let pairing = OwnerPairing {
+        owner: "node-member".into(),
+        node_id: Some(MEMBER_NODE_ID.into()),
+        url: format!("https://localhost:{}", owner.port),
+        device_cookie: format!("ragon_device={hop_token}"),
+        ca_pem: Some(owner.ca_pem.clone()),
+        account_id: None,
+        require_node_pairing: Some(true),
+    };
+    owner.stop().await;
+
+    let primary = Server::new(Config::for_test(&scratch.0, codex_home.clone(), 3100)).unwrap();
+    let control = Arc::new(Control::default());
+    let api = Arc::new(Api::open(
+        &codex_home,
+        "node-primary",
+        control.clone(),
+        Arc::new(|| {}),
+        Arc::new(|| false),
+    ));
+    assert!(install_automations(&primary, &primary_home, api));
+    save_owner_pairing(&primary.config.state_dir, &pairing).unwrap();
+    let cookie = format!("{}={}", auth::SESSION_COOKIE, primary.mint_internal_session());
+
+    let (status, _, created) = call_router(
+        &primary,
+        authed_req(
+            "POST",
+            "/api/automations",
+            &cookie,
+            Some(standalone_create("local-job", &scratch.0, Some("node-primary"))),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    for path in ["/api/automations", "/api/automations/index"] {
+        let (status, _, index) = call_router(&primary, authed_req("GET", path, &cookie, None)).await;
+        assert_eq!(status, StatusCode::OK, "{index}");
+        assert_eq!(index["automations"][0]["id"], "local-job");
+        assert_eq!(index["unavailable_owners"], json!(["node-member"]));
+    }
+
+    let (status, _, reply) = call_router(
+        &primary,
+        authed_req("POST", "/api/automations/local-job/run", &cookie, Some(json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{reply}");
+    assert!(control.take_requested().is_empty());
+}
+
+#[tokio::test]
 async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_without_retry() {
     let scratch = scratch("security");
     let repo = scratch.0.join("repo");
