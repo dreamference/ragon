@@ -550,10 +550,18 @@ fn the_view_reads_all_segments_a_rotated_set_a_half_written_last_line_and_0912_f
     let rotated_dir = home.path().join("rotated").join("telemetry");
     fs::create_dir_all(&rotated_dir).unwrap();
     let sample_ctx = TraceContext::root().unwrap();
-    let sample_span = Record::span(web_submit, &sample_ctx, None, 1_000_000, 1_000, Outcome::Ok);
-    let sample_ev = Record::event(web_submit, Severity::Info, 1_000_100)
+    let sample_ts = (now_ms + 9) * 1_000_000;
+    let sample_span = Record::span(
+        web_submit,
+        &sample_ctx,
+        None,
+        sample_ts,
+        10_000_000,
+        Outcome::Ok,
+    );
+    let sample_ev = Record::event(web_submit, Severity::Info, sample_ts + 100)
         .in_span(&sample_ctx)
-        .duration_ns(500);
+        .duration_ns(9_000_000);
     let (s_line, e_line) = encode_batch(&[sample_span, sample_ev]);
     let pair_bytes = (s_line.unwrap().len() + e_line.unwrap().len() + 2) as u64;
     let one_max = s_line_len(&web_submit) + 1;
@@ -684,7 +692,7 @@ mod linux_sockets {
             UnixListener::bind(&extra_unix_path).unwrap()
         });
 
-        println!("connected");
+        io::stdout().write_all(b"connected\n").unwrap();
         io::stdout().flush().unwrap();
         let _ = io::copy(&mut io::stdin(), &mut io::sink());
         drop(producer);
@@ -746,18 +754,23 @@ mod linux_sockets {
     }
 
     fn wait_connected(child: &mut Child) {
-        let mut line = String::new();
         let mut out = BufReader::new(child.stdout.take().unwrap());
-        out.read_line(&mut line).unwrap();
-        if line.trim() != "connected" {
-            let mut err = String::new();
-            if let Some(mut stderr) = child.stderr.take() {
-                let _ = stderr.read_to_string(&mut err);
+        let mut seen = String::new();
+        loop {
+            let mut line = String::new();
+            let n = out.read_line(&mut line).unwrap();
+            if line.trim() == "connected" {
+                return;
             }
-            panic!("sender did not report connected: stdout={line:?} stderr={err}");
+            seen.push_str(&line);
+            if n == 0 {
+                let mut err = String::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    let _ = stderr.read_to_string(&mut err);
+                }
+                panic!("sender did not report connected: stdout={seen:?} stderr={err}");
+            }
         }
-        // Keep stdout open by forgetting the Pipe reader? No: sender writes nothing more;
-        // dropping stdout is safe because sender only reads stdin now.
     }
 
     fn socket_inodes(pid: u32) -> Result<Vec<(String, u64)>, String> {
@@ -900,7 +913,7 @@ mod linux_sockets {
         let ip = ip_table(store_pid);
         let mut listening = BTreeSet::new();
         let mut accepted = 0usize;
-        let mut unnamed = 0usize;
+        let mut unnamed_inodes = BTreeSet::new();
 
         for (fd, inode) in &store_fds {
             if let Some(proto) = ip.get(inode) {
@@ -935,7 +948,7 @@ mod linux_sockets {
                 }
                 accepted += 1;
             } else if entry.state == 3 && entry.path.is_empty() {
-                unnamed += 1;
+                unnamed_inodes.insert(*inode);
             } else {
                 return Err(format!(
                     "store pid {store_pid} fd {fd} unexpected Unix socket state: {entry:?}"
@@ -954,9 +967,9 @@ mod linux_sockets {
                 sender_pids.len()
             ));
         }
-        if unnamed != 0 && unnamed != 2 {
+        if !unnamed_inodes.is_empty() && unnamed_inodes.len() != 2 {
             return Err(format!(
-                "store pid {store_pid} unexpected unnamed Unix stream count {unnamed}"
+                "store pid {store_pid} unexpected unnamed Unix stream inodes {unnamed_inodes:?}"
             ));
         }
         Ok(())
