@@ -181,6 +181,53 @@ def test_embedding_caller_check_accepts_high_descriptor():
             assert service.gone(high)
 
 
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #5773: cancelled waiter keeps waiting"
+)
+def test_cancelled_embedding_waiter_leaves_slot_for_live_request(served, monkeypatch):
+    from dreamference.chat.embedding.embedding_handler import EmbeddingHandler
+
+    entered = threading.Event()
+    departed = threading.Event()
+    parsed = threading.Event()
+    post = EmbeddingHandler.do_POST
+    body = EmbeddingHandler.asked
+
+    def observe_post(handler):
+        if handler.headers.get("X-Test-Waiter") is None:
+            return post(handler)
+        entered.set()
+        try:
+            return post(handler)
+        finally:
+            departed.set()
+
+    def observe_body(handler):
+        if handler.headers.get("X-Test-Waiter") is not None:
+            parsed.set()
+        return body(handler)
+
+    monkeypatch.setattr(EmbeddingHandler, "do_POST", observe_post)
+    monkeypatch.setattr(EmbeddingHandler, "asked", observe_body)
+    monkeypatch.setattr(module, "WAIT_SECONDS", 10)
+    for _ in range(module.MAX_REQUESTS):
+        assert served.places.acquire(blocking=False)
+    try:
+        with socket.create_connection(("127.0.0.1", served.port), timeout=5) as caller:
+            caller.sendall(
+                b"POST /v1/embeddings HTTP/1.1\r\n"
+                b"Host: localhost\r\nContent-Length: 16\r\nX-Test-Waiter: closed\r\n\r\n"
+            )
+            if not entered.wait(5):
+                pytest.fail("the request did not reach the handler", pytrace=False)
+        assert departed.wait(2), "the disconnected caller is still waiting for a worker slot"
+    finally:
+        for _ in range(module.MAX_REQUESTS):
+            served.places.release()
+    assert not parsed.is_set()
+    assert ask(served, {"input": "live"})[0] == 200
+
+
 def test_health_says_that_the_model_is_loaded(served):
     client = http.client.HTTPConnection("127.0.0.1", served.port, timeout=20)
     client.request("GET", "/health")
