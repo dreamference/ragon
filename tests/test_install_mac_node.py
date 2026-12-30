@@ -370,7 +370,6 @@ def test_a_mac_that_cannot_be_a_node_is_refused_before_any_change(
     assert not (tmp_path / "sudo.log").exists() and not (tmp_path / ".local").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4665: refused Mac still gets a startup warning")
 def test_a_refused_mac_does_not_get_the_small_memory_start_warning(tmp_path, release_server):
     result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M1", FAKE_MEM_GB="16")
     assert result.returncode == 1, result.stdout + result.stderr
@@ -2013,22 +2012,21 @@ def test_a_refused_remote_login_change_leaves_the_finished_install_a_success(
     assert "no Remote Login (SSH) change to undo" in result.stdout
 
 
-# What the real program answers to `server --help`: its usage as an error. The supervisor's own test
-# (ragon-rs/supervisor/tests/host_setup.rs) holds the built program to this file.
+# The supervisor's own test holds the built program's help response to this file.
 SERVER_HELP = json.loads(
     (REPO_ROOT / "ragon-rs/supervisor/tests/server-help.json").read_text(encoding="utf-8")
 )
-# The usage of a release from before the set-up.
-OLD_USAGE = "\n".join(x for x in SERVER_HELP["stderr"].splitlines() if "server setup" not in x)
+# Older releases wrote usage to stderr and exited 2, before they offered server setup.
+OLD_USAGE = 'unknown server command "--help"\n' + "\n".join(
+    line for line in SERVER_HELP["stdout"].splitlines() if "server setup" not in line
+)
 
 
-def setup_launcher(usage=SERVER_HELP["stderr"]):
-    """Stands in for the placed launcher (tracker #4442).
-
-    It answers `server --help` with `usage` as the real one does, and says what it was asked and
-    whether a person was at both ends of it.
-    """
-    answer = f"printf %s {shlex.quote(usage)} >&2; exit {SERVER_HELP['exit']}"
+def setup_launcher(
+    usage: str = SERVER_HELP["stdout"], *, status: int = SERVER_HELP["exit"], stream: int = 1
+) -> bytes:
+    """Stand in for the placed launcher and record the setup call and terminal state."""
+    answer = f"printf %s {shlex.quote(usage)} >&{stream}; exit {status}"
     return SETUP_LAUNCHER.replace("ANSWER_HELP", answer).encode()
 
 
@@ -2097,7 +2095,7 @@ def test_a_mac_release_without_the_set_up_is_passed_over_quietly(
         release_server,
         "--no-model",
         *flags,
-        release=mac_release(launcher=setup_launcher(OLD_USAGE)),
+        release=mac_release(launcher=setup_launcher(OLD_USAGE, status=2, stream=2)),
         terminal_input=answer,
     )
     assert result.returncode == 0, result.stdout + result.stderr

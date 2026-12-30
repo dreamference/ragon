@@ -274,6 +274,10 @@ pub async fn run_cli(args: &[String]) -> i32 {
         std::env::var_os("ProgramData").as_deref(),
     );
     if let Some(refusal) = &node_dirs.refusal {
+        if let Some(line) = ragon_chat::cli::secondary_status_line(args, &home, &browse_primary_name) {
+            println!("{line}");
+            return 0;
+        }
         eprintln!("{refusal}");
         return 1;
     }
@@ -281,7 +285,7 @@ pub async fn run_cli(args: &[String]) -> i32 {
     if accounts.is_none() {
         ragon_chat::sidecar::set_gate_ask(std::sync::Arc::new(|| Box::pin(ask_gate_once(TELEGRAM_SERVE_ASK_S))));
     }
-    ragon_chat::run_cli_supervised(
+    ragon_chat::cli::run_cli_with_browse_supervised(
         args,
         ragon_chat::Environment {
             codex_home,
@@ -294,6 +298,7 @@ pub async fn run_cli(args: &[String]) -> i32 {
             node_dir: node_dirs.node_dir,
             state_dir: node_dirs.state_dir,
         },
+        &browse_primary_name,
     )
     .await
 }

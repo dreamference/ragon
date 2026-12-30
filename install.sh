@@ -146,6 +146,7 @@ HOST_SETUP=1
 HOST_SETUP_YES=0
 MODEL=1
 APP=1
+APP_PROBE_FAILED=0
 DRY_RUN=0
 UNDO_REMOTE_LOGIN=0
 ACCEPT_UNTESTED_CHIP=0
@@ -666,7 +667,7 @@ mac_node_checks() {
         refuse_mac "memory: the size is unknown (sysctl hw.memsize gave no number)"
     elif [ "$MAC_SLOWER" = 1 ] && [ "$gb" -lt "$MAC_SLOWER_MIN_GB" ]; then
         refuse_mac "memory: $gb GB is not enough for this chip: older Apple silicon needs at least $MAC_SLOWER_MIN_GB GB for the full context ($MAC_SUPPORT_NOTE)"
-    elif [ "$gb" -lt "$MAC_SMALL_BELOW_GB" ]; then
+    elif [ "$full_speed" = 1 ] && [ "$gb" -lt "$MAC_SMALL_BELOW_GB" ]; then
         say "  ⚠️  memory: $gb GB. $MAC_SMALL_WARNING"
     elif [ "$gb" -eq "$MAC_TIGHT_GB" ] && [ "$too_old" = 0 ]; then
         say "  ⚠️  memory: $gb GB. $MAC_TIGHT_WARNING"
@@ -1774,13 +1775,21 @@ UPGRADES=""          # every package
 NVIDIA_UPGRADES=""   # NVIDIA's (DGX, CUDA, the driver, the kernels built for it)
 FIRMWARE=""          # one "device: from -> to" per line
 INSTALL_UPDATES=0
+APT_CHECK_FAILED=0
 if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
     say "🔎 Checking for system updates (apt, firmware) ..."
     $SUDO apt-get -o DPkg::Lock::Timeout=300 -qq update > "$WORK/apt-update.log" 2>&1 \
         || say "⚠️  apt-get update failed (see below); the list of updates may be out of date. $(tail -n 1 "$WORK/apt-update.log")"
-    apt-get -s -o Debug::NoLocking=1 full-upgrade 2>/dev/null < /dev/null | awk '/^Inst / {print}' > "$WORK/upgrades" || true
-    UPGRADES="$(awk '{print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
-    NVIDIA_UPGRADES="$(awk 'tolower($0) ~ /nvidia|dgx|cuda/ {print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
+    if apt-get -s -o Debug::NoLocking=1 full-upgrade < /dev/null > "$WORK/apt-simulation" 2> "$WORK/apt-simulation.log"; then
+        awk '/^Inst / {print}' "$WORK/apt-simulation" > "$WORK/upgrades"
+        UPGRADES="$(awk '{print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
+        NVIDIA_UPGRADES="$(awk 'tolower($0) ~ /nvidia|dgx|cuda/ {print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
+    else
+        APT_CHECK_FAILED=1
+        say "⚠️  Could not determine package updates (apt-get -s full-upgrade failed)."
+        cat "$WORK/apt-simulation.log" >&2
+        step failed "package update check: run \`apt-get -s full-upgrade\` for the diagnostic"
+    fi
     if command -v fwupdmgr >/dev/null 2>&1; then
         $SUDO fwupdmgr refresh --force > /dev/null 2>&1 < /dev/null || true
         # fwupdmgr prints its JSON pretty, one key a line: a device's keys at depth 3, a release's
@@ -1799,7 +1808,11 @@ if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
     COUNT="$(printf '%s' "$UPGRADES" | wc -w | tr -d ' ')"
     FW_COUNT="$(printf '%s' "$FIRMWARE" | grep -c . || true)"
     if [ "$COUNT" -gt 0 ] || [ "$FW_COUNT" -gt 0 ]; then
-        say "📦 System updates available: $COUNT package(s), $FW_COUNT firmware update(s)."
+        if [ "$APT_CHECK_FAILED" = 1 ]; then
+            say "📦 System updates available: $FW_COUNT firmware update(s); package updates unknown."
+        else
+            say "📦 System updates available: $COUNT package(s), $FW_COUNT firmware update(s)."
+        fi
         if [ -n "$NVIDIA_UPGRADES" ]; then say "   NVIDIA (DGX, CUDA, driver): $NVIDIA_UPGRADES"; fi
         if [ "$FW_COUNT" -gt 0 ]; then printf '%s\n' "$FIRMWARE" | sed 's/^/   firmware: /'; fi
         if [ -f /dev/stdout ]; then
@@ -1810,7 +1823,7 @@ if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
             if [ -t 0 ]; then read -r answer || true; else read -r answer < /dev/tty || true; fi
             case "$answer" in y|Y|yes|Yes|YES) INSTALL_UPDATES=1 ;; esac
         fi
-    else
+    elif [ "$APT_CHECK_FAILED" = 0 ]; then
         say "✅ No system updates."
     fi
 fi
@@ -2203,9 +2216,16 @@ if [ "$os" = "unknown-linux-gnu" ]; then
                 if app_version="$("$APP_PATH/Ragon" --version --no-sandbox 2>>"$WORK/app.log" < /dev/null)"; then
                     say "   ragon-app --version: $(printf '%s' "$app_version" | head -n 1)"
                 else
-                    missing="$(ldd "$APP_PATH/Ragon" 2>/dev/null | awk '/not found/ {printf "%s ", $1}')"
+                    APP_PROBE_FAILED=1
+                    missing="$(ldd "$APP_PATH/Ragon" 2>/dev/null | awk '/not found/ {printf "%s ", $1}' || true)"
                     say "⚠️  The app did not answer \`ragon-app --version\`${missing:+; libraries missing: $missing(install the packages that provide them)}."
-                    step failed "desktop app: it does not start here${missing:+ (missing $missing)}; see $WORK/app.log"
+                    if (umask 077; mkdir -p "$LOG_DIR" && cat "$WORK/app.log" >> "$LOG"); then
+                        app_diagnostic="Log: $LOG"
+                    else
+                        cat "$WORK/app.log" >&2
+                        app_diagnostic="See the diagnostic above"
+                    fi
+                    step failed "desktop app: it does not start here${missing:+ (missing $missing)}. $app_diagnostic"
                 fi
                 if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
                     say "   This session has no screen: the app is in place and opens from a desktop session. --no-app leaves it out."
@@ -2939,6 +2959,9 @@ if [ "$ROLE" = "node" ]; then
         say "🎉 Done. \`ragon\` is the terminal agent."
     fi
     if [ "$FAILED" = 0 ] && [ "$NEW_MACHINE" = 1 ] && [ "$INSTALL_KIND" = first ] && [ "$MAC_NODE" = 0 ]; then say "   $GROW_NOTE"; fi
+elif [ "$APP_PROBE_FAILED" = 1 ]; then
+    say "❌ The Desktop startup check failed. $app_diagnostic"
+    FAILED=1
 else
     say "🎉 Done. \`ragon\` needs a Ragon node to talk to: start one on a GB10 or an AMD Strix Halo (or on a Mac: run this installer there with --role node), or name one with \`ragon login --primary <address>\`; then run \`ragon\`."
 fi

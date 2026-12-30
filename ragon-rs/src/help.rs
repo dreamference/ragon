@@ -16,6 +16,11 @@ use clap::Command;
 use clap::Parser;
 use clap::error::ErrorKind;
 
+/// Whether a launcher command was called with just its help flag.
+pub(crate) fn requested(args: &[String]) -> bool {
+    matches!(args, [flag] if matches!(flag.as_str(), "--help" | "-h"))
+}
+
 /// Parses `args` into `T` exactly as `T::parse_from` would, but with rebranded help text.
 pub fn parse<T: Parser>(args: Vec<OsString>) -> T {
     try_parse::<T>(args).unwrap_or_else(|error| error.exit())

@@ -93,23 +93,31 @@ class NightShiftRunner:
         Returns:
             int: 0 when the run completed (whatever its tasks did), 1 when it could not run.
         """
+        startup_result = os.environ.pop("RAGON_NIGHT_STARTUP_RESULT", None)
         settings = settings or NightShiftSettings()
         night_dir = night_dir or NightShiftQueue.night_dir()
         auto_ctx = cls._start_automation_window(night_dir)
         if cls._quiet_hours_stop():
+            cls._report_startup(
+                startup_result, "Night Shift is paused during background quiet hours."
+            )
             cls._settle_automation_window(auto_ctx, skipped_reason="background quiet hours")
             return 0
         started = datetime.now().astimezone()
         end = cls.window_end(started, until, minutes, settings.window)
         ragon_bin, vllm_host = cls._resolve_endpoints(ragon_bin, vllm_host)
         if not ragon_bin:
-            print("❌ ragon is not built: run `ragon-admin codex build` first.")  # noqa: T201 - CLI output
+            message = "ragon is not built: run `ragon-admin codex build` first."
+            cls._report_startup(startup_result, message)
+            print(f"❌ {message}")  # noqa: T201 - CLI output
             return 1
 
         admission_refusal: str | None = None
         with NightShiftQueue.runner_lock(night_dir) as held:
             if not held:
-                print("⚠️  Another night run holds the runner lock.")  # noqa: T201 - CLI output
+                message = "Another night run holds the runner lock."
+                cls._report_startup(startup_result, message)
+                print(f"⚠️  {message}")  # noqa: T201 - CLI output
                 cls._settle_automation_window(
                     auto_ctx, skipped_reason="another night run holds runner.lock"
                 )
@@ -124,6 +132,7 @@ class NightShiftRunner:
             pending = cls.pending_tasks(night_dir)
             sent = cls.remote.sent_tasks(night_dir)
             if not pending and not sent:
+                cls._report_startup(startup_result)
                 print(  # noqa: T201 - CLI output
                     f"✅ Night Shift: nothing queued.{cls._audit_only_report(night_dir, started, repeating)}"
                 )
@@ -134,6 +143,8 @@ class NightShiftRunner:
             # A task queued for another node is handed over whatever this machine's own state: that
             # node's runner admits it by that node's checks.
             sent += cls.remote.hand_off(night_dir, pending, notes)
+            if sent:
+                cls._report_startup(startup_result)
             local_tasks = [task for task in pending if not task.get("on")]
             looked_at = pending + [
                 task for task in sent if task["id"] not in {t["id"] for t in pending}
@@ -141,35 +152,21 @@ class NightShiftRunner:
             if local_tasks:
                 idle = settings.idle_minutes if idle_minutes is None else idle_minutes
                 cls.ignore_sessions = ignore_sessions
-                lanes, waiting, reason = cls._admit_lanes(
-                    vllm_host, ragon_bin, settings, idle, end, notes
+                admission_refusal = cls._run_local(
+                    night_dir,
+                    local_tasks,
+                    settings,
+                    ragon_bin,
+                    vllm_host,
+                    idle,
+                    end,
+                    notes,
+                    None if sent else startup_result,
                 )
-                if reason:
-                    admission_refusal = reason
-                    # The tasks on other nodes are still waited for below.
-                    notes.append(f"Not run: {reason}. The tasks stay queued for the next night.")
-                    print(f"⚠️  {reason}")  # noqa: T201 - CLI output
-                else:
-                    local = lanes[0]
-                    notes.append(
-                        cls.budget_note(
-                            local["parallel"], local["budget"], local["kv_pool"], settings
-                        )
-                    )
-                    cls.refresh_indexes(local_tasks, settings, end, notes)
-                    cls.schedule(
-                        night_dir,
-                        local_tasks,
-                        settings,
-                        ragon_bin,
-                        vllm_host,
-                        end,
-                        local["parallel"],
-                        notes,
-                        context_budget=local["budget"],
-                        lanes=lanes,
-                        waiting=waiting,
-                    )
+            elif not sent:
+                cls._report_startup(
+                    startup_result, "No node admitted the queued Night Shift tasks."
+                )
             cls.remote.collect(night_dir, sent, end, notes, wait=False)
         # Waiting for other nodes uses nothing of this machine's, so it does not hold the runner
         # lock: `server start`, `codex build` and `index` refuse while that is held.
@@ -185,6 +182,65 @@ class NightShiftRunner:
             f"Report: {path or 'not written, see ' + str(night_dir / 'tasks')}"
         )
         return 0 if path else 1
+
+    @classmethod
+    def _run_local(  # noqa: PLR0913 - admission and scheduling share the runner's settings
+        cls,
+        night_dir: Path,
+        local_tasks: list[dict[str, Any]],
+        settings: NightShiftSettings,
+        ragon_bin: str,
+        vllm_host: str,
+        idle: float,
+        end: datetime,
+        notes: list[str],
+        startup_result: str | None,
+    ) -> str | None:
+        """Admits the local queue and reports the result before starting any tasks."""
+        lane_notes: list[str] = []
+        lanes, waiting, reason = cls._admit_lanes(
+            vllm_host, ragon_bin, settings, idle, end, lane_notes
+        )
+        cls._report_startup(startup_result, reason)
+        if reason:
+            # The tasks on other nodes are still waited for by the caller.
+            notes.append(f"Not run: {reason}. The tasks stay queued for the next night.")
+            print(f"⚠️  {reason}")  # noqa: T201 - CLI output
+            return reason
+
+        local = lanes[0]
+        notes.append(
+            cls.budget_note(local["parallel"], local["budget"], local["kv_pool"], settings)
+        )
+        notes.extend(lane_notes)
+        cls.refresh_indexes(local_tasks, settings, end, notes)
+        cls.schedule(
+            night_dir,
+            local_tasks,
+            settings,
+            ragon_bin,
+            vllm_host,
+            end,
+            local["parallel"],
+            notes,
+            context_budget=local["budget"],
+            lanes=lanes,
+            waiting=waiting,
+        )
+        return None
+
+    @staticmethod
+    def _report_startup(result_path: str | None, refusal: str | None = None) -> None:
+        """Publishes Desktop's admission result even if the detached run continues."""
+        if result_path is None:
+            return
+        path = Path(result_path)
+        temporary = path.with_suffix(".tmp")
+        # Desktop may close and remove its private result directory while the runner is waiting.
+        with contextlib.suppress(OSError):
+            with temporary.open("x", encoding="utf-8") as handle:
+                handle.write(refusal or "accepted")
+            temporary.replace(path)
 
     @classmethod
     def _queue_new(cls, night_dir: Path, settings: NightShiftSettings, ragon_bin: str) -> list[str]:
@@ -350,11 +406,23 @@ class NightShiftRunner:
         reason = cls.host_refusal(local_host)
         if reason:
             return [], {}, reason
-        lanes, lane_notes = cls.lanes(local_host, settings)
+        lanes, _ = cls.lanes(local_host, settings)
         waiting = {lane["host"]: NightShiftIdleWindow(idle * 60) for lane in lanes}
+        initial_hosts = set(waiting)
         reason = cls.wait_for_idle(local_host, ragon_bin, idle, end, waiting)
+        reason = reason or BackgroundQuietHours.refusal("night")
+        if reason:
+            return [], {}, reason
+
+        lanes, lane_notes = cls.lanes(local_host, settings)
+        # Keep each observed idle interval. A newly discovered server must earn its own.
+        waiting = {
+            lane["host"]: waiting.get(lane["host"], NightShiftIdleWindow(idle * 60))
+            for lane in lanes
+            if lane["host"] in waiting or lane["host"] not in initial_hosts
+        }
         notes.extend(lane_notes)
-        return lanes, waiting, reason or BackgroundQuietHours.refusal("night")
+        return lanes, waiting, None
 
     @classmethod
     def admit(
@@ -558,6 +626,7 @@ class NightShiftRunner:
         active: list[tuple] = []
         end_ts = end.timestamp()
         paused_for: str | None = None
+        lane_waits: dict[str, str] = {}
         while queue or active:
             active = [(thread, run) for thread, run in active if thread.is_alive()]
             if time.time() >= end_ts:
@@ -575,9 +644,8 @@ class NightShiftRunner:
                 for lane in lanes
                 if sum(1 for _, run in active if cls.lane_of(run, vllm_host) == lane["host"])
                 < lane["parallel"]
-                and (
-                    not waiting
-                    or cls._poll_idle(waiting, lane["host"], vllm_host, ragon_bin) is None
+                and cls._lane_ready(
+                    lane, waiting, vllm_host, ragon_bin, notes if queue else None, lane_waits
                 )
             ]
             if queue and free:
@@ -588,19 +656,42 @@ class NightShiftRunner:
                     notes.append(f"Not run: {quiet}. Queued tasks stay for the next night.")
                     queue.clear()
                     continue
-                if started:
+                if started or reason is None:
+                    # Close an expired window on the next pass.
                     paused_for = None
                     continue
                 # Compared without its numbers: the memory reason carries a free-memory figure that
                 # changes on every poll, and noting each one put the same wait in the report eight
                 # times a minute (live run).
-                kind = cls.reason_kind(reason or "")
+                kind = cls.reason_kind(reason)
                 if kind != paused_for:
                     notes.append(
                         f"{datetime.now():%H:%M}: waiting to start the next task: {reason}."
                     )
                     paused_for = kind
             cls.sleep(POLL_S)
+
+    @classmethod
+    def _lane_ready(
+        cls,
+        lane: dict[str, Any],
+        waiting: dict[str, NightShiftIdleWindow] | None,
+        local_host: str,
+        ragon_bin: str,
+        notes: list[str] | None,
+        lane_waits: dict[str, str],
+    ) -> bool:
+        if not waiting:
+            return True
+        host = lane["host"]
+        idle_wait = cls._poll_idle(waiting, host, local_host, ragon_bin)
+        if idle_wait is None:
+            return True
+        reason = idle_wait if isinstance(idle_wait, str) else "its model idle interval"
+        if notes is not None and lane_waits.get(host) != reason:
+            notes.append(f"{lane['name']}: waiting to start the next task: {reason}.")
+            lane_waits[host] = reason
+        return False
 
     @classmethod
     def _start_next(  # noqa: PLR0913
@@ -620,7 +711,7 @@ class NightShiftRunner:
 
         Returns:
             tuple[bool, str | None, str | None]: Whether a task started, else the blocker's reason
-            or the quiet hours'.
+            or the quiet hours'. All three are false or absent when the window closes.
         """
         with contextlib.ExitStack() as stack:
             try:
@@ -630,7 +721,10 @@ class NightShiftRunner:
             lane, reason = cls._pick_lane(free, ragon_bin, active, settings)
             if lane is None:
                 return False, reason, None
-            if quiet := BackgroundQuietHours.refusal("night"):
+            quiet = BackgroundQuietHours.refusal("night")
+            if time.time() >= end_ts:
+                return False, None, None
+            if quiet:
                 return False, None, quiet
             task = queue.pop(0)
             active.append(cls._start_task(night_dir, task, lane, settings, ragon_bin, end_ts))

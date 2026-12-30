@@ -37,8 +37,8 @@ Commands:
   doctor [--json]
       Report the age of the scheduler's last tick, invalid files, requirements and blockers.
   enable [--dry-run]
-      Keep the scheduler loop running on a machine with no `ragon web`: a systemd user unit on
-      Linux, a LaunchAgent on a Mac. Off unless `automations_wave2 = true` under [features].
+      On Linux, keep the scheduler running as a systemd user unit without `ragon web`.
+      Off unless `automations_wave2 = true` under [features].
 ";
 
 /// Resolves `ragon-automations` beside `ragon` or under `~/.local/share/dreamference/ragon/bin`,
@@ -113,7 +113,11 @@ pub fn run_cli(args: &[String]) -> i32 {
             eprintln!("ragon automations: unknown command `{first}`\n\n{USAGE}");
             return 2;
         }
-        eprintln!("ragon automations: `ragon-automations` is not installed beside `ragon`.");
+        if cfg!(target_os = "linux") {
+            eprintln!("ragon automations: `ragon-automations` is not installed beside `ragon`.");
+        } else {
+            eprintln!("ragon automations: the scheduled automations CLI is available only on Linux.");
+        }
         return 1;
     };
     match ragon_safegit::programs::given(&program).and_then(|mut command| command.args(args).status()) {

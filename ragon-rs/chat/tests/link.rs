@@ -2,12 +2,14 @@
 //! (the `ragon-web-server` crate, serving on loopback) and its bridge policy, down to a stand-in
 //! app-server on a Unix socket. No real `ragon`, no model, no messenger.
 
+use std::collections::HashMap;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::Query;
 use futures::SinkExt;
 use futures::StreamExt;
 use ragon_chat::agent::AgentHandle;
@@ -910,10 +912,22 @@ async fn a_bound_telegram_chat_pushes_and_merges_its_checkout() {
     let forge_repo = bare.clone();
     let forge = axum::Router::new()
         .route("/api/v1/version", axum::routing::get(|| async { axum::Json(json!({ "version": "1.22.0" })) }))
-        .route("/api/v1/repos/search", axum::routing::get(move || async move { axum::Json(repos) }))
+        .route(
+            "/api/v1/repos/search",
+            axum::routing::get(move |Query(query): Query<HashMap<String, String>>| async move {
+                if query.get("page").is_none_or(|page| page == "1") {
+                    axum::Json(repos)
+                } else {
+                    axum::Json(json!({ "ok": true, "data": [] }))
+                }
+            }),
+        )
         .route("/api/v1/repos/org/widget/pulls", axum::routing::get({
             let bare = bare.clone();
-            move || async move {
+            move |Query(query): Query<HashMap<String, String>>| async move {
+                if query.get("page").is_some_and(|page| page != "1") {
+                    return axum::Json(json!([]));
+                }
                 let reference = phone_ref(&bare);
                 let branch = reference.strip_prefix("refs/heads/").unwrap();
                 axum::Json(json!([{ "number": 1, "head": { "ref": branch }, "base": { "ref": "main" } }]))

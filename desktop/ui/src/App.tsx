@@ -13,6 +13,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 
 import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, isAskThread, turnInput, viewTabs, within, type Attached } from "./ask";
 import * as bridge from "./bridge";
+import { chipSummary } from "./ideContext";
 import { mayLackLocalNetwork, modelWait, needsNodeChoice, pickable, primaryWait } from "./nodechoice";
 import { copyText } from "./clipboard";
 import { NO_CLOUD_TASKS, StartRow, withOlderTasks, type CloudTaskList } from "./StartRow";
@@ -697,7 +698,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** A permanent worktree is being made: one at a time, so a second click makes no second one. */
   const makingPermanent = useRef(false);
   /** The permanent worktrees made in this window: they are kept as such though saving the preference failed (#3795). */
-  const [madePermanent, setMadePermanent] = useState<string[]>([]);
+  const [madePermanent, setMadePermanent] = useState<Record<string, string>>({});
   const [projectMenu, setProjectMenu] = useState<string | null>(null);
   /** The thread being exported (exportthread.ts) and the home folder its paths are redacted against. */
   /** The menu on a file's path (DESKTOP §16 B14). */
@@ -886,7 +887,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const startingProject = projectNamed(next.project);
   /** The folder the next chat starts in: the project's own, or the one that was chosen. */
   const newCwd = (startingProject ? primaryFolder(startingProject) : null) ?? next.folder;
-  const permanentWorktrees = useMemo(() => [...new Set([...prefs.permanentWorktrees, ...madePermanent])], [prefs.permanentWorktrees, madePermanent]);
+  const permanentWorktrees = useMemo(() => [...new Set([...prefs.permanentWorktrees, ...Object.keys(madePermanent)])], [prefs.permanentWorktrees, madePermanent]);
   // A permanent worktree is itself the checkout to work in: a chat started there makes no second one and does not go to the
   // cloud, unless that was picked after the worktree was chosen. The window's own choice is kept for other folders (#3795).
   // An opened message brings its own, and leaves the window's alone.
@@ -1147,6 +1148,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       // Deep links (`?open=repos|repo:<org>/<repo>|thread:<id>&approval=1`, CHAT_REPOS §12.4 G3),
       // read only after the launch check has passed and the page has its session.
       if (!POPOUT && !linkFollowed.current) await firstAccount.current.waiting;
+      if (!POPOUT && !linkFollowed.current && front.holds() && target?.page === "ask" && target.prompt) {
+        linkRef.current(target, front);
+      }
       const deepLink = linkFollowed.current || refusal.current() ? null : bridge.openTarget();
       let deepLinkThread: string | null = null;
       bridge.applyOpenTarget(deepLink, {
@@ -1444,6 +1448,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const selectedView: ThreadView | null = state.selected ? state.threads[state.selected] ?? null : null;
   // Each view shows only its own kind of thread.
   const selected = selectedView && isAskThread(selectedView.thread, askRoot) === (view === "ask") ? selectedView : null;
+  const watchedQuestion = HOST === "web" && view === "ask" ? selected?.thread.id : undefined;
+  useEffect(() => {
+    if (!watchedQuestion) return;
+    let joining = false;
+    return listen((notification) => {
+      // Status reaches every connection. Join only when the visible question starts running so
+      // merely reading idle history never opens a writer or changes the chat's recency.
+      if (notification.method !== "thread/status/changed" || notification.params.threadId !== watchedQuestion
+          || notification.params.status.type !== "active" || joining || loader.isLoaded(watchedQuestion)) return;
+      joining = true;
+      void readThread(client, loader, dispatch, watchedQuestion, true, null)
+        .catch(() => {})
+        .finally(() => { joining = false; });
+    });
+  }, [watchedQuestion, listen, client, loader]);
   // A thread recorded with a model the server no longer serves runs on the served one: said once, quietly.
   const fallbackLine = modelFallbackLine(selected?.thread.model ?? null, models, servedModel);
   // Several windows (§13): the main process is told what this window shows, and gives the thread's
@@ -1577,6 +1596,30 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const browserSwitchable = browserComposer === true && airgap?.level === "off";
   // The folder the composer's `@` and `$` look in: the shown thread's, or the new thread's.
   const composeRoot = view === "work" ? (selected?.thread.cwd ?? (newCwd || null)) : (selected?.thread.cwd ?? null);
+  const [editorContext, setEditorContext] = useState<bridge.EditorContextSummary | null>(null);
+  const [includeEditorContext, setIncludeEditorContext] = useState(true);
+  useEffect(() => {
+    if (!IN_EDITOR) return;
+    let latest = 0;
+    const refresh = () => {
+      const request = ++latest;
+      void bridge.editorContextSummary(composeRoot).then((summary) => {
+        if (request === latest) setEditorContext(summary);
+      }).catch(() => undefined);
+    };
+    const changed = ({ data }: MessageEvent) => {
+      if (data?.channel !== "work://editor-context") return;
+      if (data.payload?.enable === true) setIncludeEditorContext(true);
+      refresh();
+    };
+    window.addEventListener("message", changed);
+    refresh();
+    return () => {
+      latest += 1;
+      window.removeEventListener("message", changed);
+    };
+  }, [composeRoot]);
+
   // Asked for the chat in front and its folder: at that chat's or that project's `/airgapped on` the launcher looks for no node.
   useEffect(() => {
     if (state.server !== "ready") return;
@@ -1633,8 +1676,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       setInfo(null);
     }
     try {
-      const live = loader.isLoaded(threadId) || state.threads[threadId]?.thread.status.type === "active";
-      await readThread(client, loader, dispatch, threadId, live, servedModel);
+      const thread = state.threads[threadId]?.thread;
+      // Idle means the app-server already has the thread loaded. A browser reading Ask can
+      // rejoin that thread's stream without cold-loading stored history.
+      const joinIdleAsk = HOST === "web" && thread?.status.type === "idle" && isAskThread(thread, askRoot);
+      const live = loader.isLoaded(threadId) || thread?.status.type === "active" || joinIdleAsk;
+      await readThread(client, loader, dispatch, threadId, live, joinIdleAsk ? null : servedModel);
       refreshQueue(threadId);
       client.request("thread/goal/get", { threadId }).then((answer) => dispatch({ type: "goal", threadId, goal: (answer as { goal: ThreadGoal | null }).goal })).catch(() => {});
     } catch (error) {
@@ -2307,6 +2354,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // Words and files are taken before anything is waited for: a message sent from another place meanwhile must not find them (#3795).
     const files = takeFiles(from);
     const composed = asComposed("work", message, files);
+    const editorInput = IN_EDITOR && editorContext && includeEditorContext && composeRoot
+      ? bridge.editorContextInput(composeRoot, files.length ? messageForSend(message) : message).then(
+        (input) => ({ input }), (error: unknown) => ({ error }),
+      )
+      : null;
     sentFrom(from, draft);
     const starting = !selected;
     if (starting) setOpened(null);
@@ -2324,6 +2376,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       // Long pastes go into the message itself: Work writes nothing into a project for them.
       const sent = files.length ? messageForSend(message) : message;
       const typed = [...composeInput(sent, rootSkills, images), ...pluginMentions(sent, plugins)];
+      let fromEditor: bridge.EditorContextInput | null = null;
+      if (editorInput) {
+        const result = await editorInput;
+        if ("error" in result) throw result.error;
+        fromEditor = result.input;
+        if (fromEditor) {
+          const first = typed[0];
+          if (first?.type === "text") first.text = fromEditor.text;
+          if (fromEditor.file) typed.push({ type: "mention", ...fromEditor.file });
+        }
+      }
       if (typed.length === 0) return putBack(files, keyOf("work", target.id, composed.tenure));
       const { input, stamp } = shown?.activeTurnId ? { input: typed, stamp: null } : await withProjectContext(target, typed, starting);
       const cwd = turnCwd(prefsRef.current.worktreeThreads[target.id]);
@@ -2344,6 +2407,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         collaborationMode: planFor(target.id),
       });
       contextSent(target.id, stamp);
+      if (fromEditor?.revision != null) void bridge.editorContextUsed(fromEditor.revision).catch(() => undefined);
       recallLater(message, composed.tenure);
       forgetPreviews(files);
     } catch (error) {
@@ -2510,39 +2574,49 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
   };
 
-  /** Archives one thread on the server, its managed worktree removed (a snapshot kept for Restore), without an undo entry. */
+  /** Archives a thread and starts removing its managed worktree, keeping a snapshot for Restore. */
   const archiveOne = async (threadId: string) => {
     await client.request("thread/archive", { threadId });
-    // Archiving deletes a managed worktree (a snapshot is kept for Restore), never a permanent one.
-    const link = links[threadId];
-    if (link && bridge.git.available() && !permanentWorktrees.includes(link.checkout)) {
-      bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, threadId)
-        .then((kept) => setLink(threadId, { ...link, snapshot: kept })).catch(notice);
-    }
+    const prefsNow = prefsRef.current;
+    const link = prefsNow.worktreeThreads[threadId];
+    const removed = link && bridge.git.available() && !prefsNow.permanentWorktrees.includes(link.checkout)
+      ? bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettingsRef.current.root, threadId).then((snapshot) => {
+          const saved = { ...link, snapshot };
+          setLink(threadId, saved);
+          return saved;
+        }).catch((error) => { notice(error); return null; })
+      : Promise.resolve(null);
     dispatch({ type: "archived", threadId });
     setFound((list) => list && { ...list, hits: list.hits.filter((result) => result.thread.id !== threadId) });
+    return { threadId, removed };
   };
-  /** One undo entry that brings several archived threads back (a project's Archive chats archives them all at once). */
-  const archiveUndo = (label: string, threadIds: string[]) => undoStack.push({
+  type Archived = Awaited<ReturnType<typeof archiveOne>>;
+
+  /** One undo entry for all the threads archived by a single action. */
+  const archiveUndo = (label: string, archived: Archived[]) => undoStack.push({
     label,
     undo: async () => {
-      for (const threadId of threadIds) {
-        const answer = (await client.request("thread/unarchive", { threadId })) as { thread?: Thread };
+      for (const entry of archived) {
+        const saved = await entry.removed;
+        if (saved) {
+          await restoreLinkedWorktree(entry.threadId, saved);
+          entry.removed = Promise.resolve(null);
+        }
+        const answer = (await client.request("thread/unarchive", { threadId: entry.threadId })) as { thread?: Thread };
         if (answer.thread) dispatch({ type: "threads", list: [answer.thread] });
       }
     },
     redo: async () => {
-      for (const threadId of threadIds) {
-        await client.request("thread/archive", { threadId });
-        dispatch({ type: "archived", threadId });
+      for (const entry of archived) {
+        const { removed } = await archiveOne(entry.threadId);
+        entry.removed = removed;
       }
     },
   });
 
   const archive = async (threadId: string) => {
     try {
-      await archiveOne(threadId);
-      archiveUndo("Archive", [threadId]);
+      archiveUndo("Archive", [await archiveOne(threadId)]);
     } catch (error) {
       notice(error);
     }
@@ -2553,12 +2627,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const ids = Object.values(state.threads).filter((view) => view.thread.projectId === project.id && !view.thread.ephemeral).map((view) => view.thread.id);
     if (ids.length === 0) return notice(`${project.name} has no chats to archive.`);
     if (!window.confirm(`Archive the ${ids.length} chat${ids.length === 1 ? "" : "s"} of ${project.name}? Ctrl+Z brings them back.`)) return;
-    const done: string[] = [];
+    const done: Archived[] = [];
     try {
-      for (const id of ids) {
-        await archiveOne(id);
-        done.push(id);
-      }
+      for (const id of ids) done.push(await archiveOne(id));
     } catch (error) {
       notice(error);
     }
@@ -2651,12 +2722,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   /** The choice's Archive: every chosen thread archived, one undo entry bringing them all back. */
   const archiveChosen = async (ids: string[]) => {
-    const done: string[] = [];
+    const done: Archived[] = [];
     try {
-      for (const id of ids) {
-        await archiveOne(id);
-        done.push(id);
-      }
+      for (const id of ids) done.push(await archiveOne(id));
     } catch (error) {
       notice(error);
     }
@@ -3427,7 +3495,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (HOST !== "electron" || !selected || !selectedLink || selectedLink.location !== "worktree" || !bridge.git.available()) return;
     let current = true;
     bridge.worktrees.list(selectedLink.sourceCwd, wtSettings.root)
-      .then((listed) => current && !listed.some((entry) => entry.root === selectedLink.checkout) && setMissingWorktree(selected.thread.id))
+      .then(async (listed) => {
+        if (!current || listed.some((entry) => entry.root === selectedLink.checkout)) return;
+        const roots = listed.map((entry) => entry.root);
+        const same = roots.length ? await bridge.sameFolders(selectedLink.checkout, roots) : [];
+        if (current && !same.length) setMissingWorktree(selected.thread.id);
+      })
       .catch(() => {});
     return () => {
       current = false;
@@ -3435,15 +3508,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [selected?.thread.id, selectedLink?.checkout, selectedLink?.location, wtSettings.root]);
 
   /** Brings a removed worktree back from its snapshot (or a fresh one when no work was kept). */
+  const restoreLinkedWorktree = async (threadId: string, link: WorktreeLink) => {
+    const root = wtSettingsRef.current.root;
+    const created = link.snapshot
+      ? await bridge.worktrees.restore(link.sourceCwd, link.snapshot, root)
+      : await bridge.worktrees.create(link.sourceCwd, null, false, root);
+    await bridge.worktrees.bind(created.root, threadId).catch(() => {});
+    setLink(threadId, { ...link, checkout: created.root, cwd: carry(link.cwd, link.checkout, created.root), snapshot: null });
+    setMissingWorktree((shown) => (shown === threadId ? null : shown));
+  };
+
   const restoreWorktree = async () => {
     if (!selected || !selectedLink) return;
     try {
-      const created = selectedLink.snapshot
-        ? await bridge.worktrees.restore(selectedLink.sourceCwd, selectedLink.snapshot, wtSettings.root)
-        : await bridge.worktrees.create(selectedLink.sourceCwd, null, false, wtSettings.root);
-      await bridge.worktrees.bind(created.root, selected.thread.id).catch(() => {});
-      setLink(selected.thread.id, { ...selectedLink, checkout: created.root, cwd: carry(selectedLink.cwd, selectedLink.checkout, created.root), snapshot: null });
-      setMissingWorktree((shown) => (shown === selected.thread.id ? null : shown));
+      await restoreLinkedWorktree(selected.thread.id, selectedLink);
     } catch (error) {
       notice(error);
     }
@@ -3610,9 +3688,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       const created = await bridge.worktrees.create(project, null, false, wtSettings.root, true);
       claim.resolve({ folder: created.cwd, checkout: true });
-      setMadePermanent((roots) => [...roots, created.root]);
-      // With those a refused write left out, so that the next one saves them too.
-      updatePrefs({ permanentWorktrees: [...new Set([...prefsRef.current.permanentWorktrees, ...madePermanent, created.root])] });
+      const made = { ...madePermanent, [created.root]: created.cwd };
+      setMadePermanent(made);
+      // Include worktrees whose previous preference write was refused.
+      updatePrefs({
+        permanentWorktrees: [...new Set([...prefsRef.current.permanentWorktrees, ...Object.keys(made)])],
+        permanentWorktreeCwds: { ...prefsRef.current.permanentWorktreeCwds, ...made },
+      });
     } catch (error) {
       claim.resolve({ folder: project });
       notice(error);
@@ -4751,11 +4833,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {view === "work" && permanentWorktrees.length > 0 ? (
           <section className="project permanent">
             <h2>Permanent worktrees</h2>
-            {permanentWorktrees.map((checkout) => (
-              <button key={checkout} className="thread" title={checkout} onClick={() => newChatIn(destination.asks(), checkout, true)}>
-                <span className="thread-label"><Icon name="gitFork" size={12} /> {checkout.split(/[\\/]/).slice(-2).join("/")}</span>
-              </button>
-            ))}
+            {permanentWorktrees.map((checkout) => {
+              const cwd = madePermanent[checkout] ?? prefs.permanentWorktreeCwds[checkout];
+              return (
+                <button key={checkout} className="thread" title={checkout} onClick={() => newChatIn(destination.asks(), typeof cwd === "string" ? cwd : checkout, true)}>
+                  <span className="thread-label"><Icon name="gitFork" size={12} /> {checkout.split(/[\\/]/).slice(-2).join("/")}</span>
+                </button>
+              );
+            })}
           </section>
         ) : null}
         <span className="sidebar-spacer" />
@@ -5182,6 +5267,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             onFiles={onFiles} onPaste={onPaste}
             searchFiles={searchFiles} skills={rootSkills}
             leading={<>
+            {editorContext && (
+              <button type="button" className="chip editor-context-chip" aria-label="Editor context" aria-pressed={includeEditorContext}
+                onClick={() => setIncludeEditorContext((shown) => !shown)}>
+                {[chipSummary(editorContext), editorContext.file].filter(Boolean).join(" · ")}
+              </button>
+            )}
             {remoteHandoff && view === "work" ? (
               <details className="composer-run-location">
                 <summary>Run location</summary>

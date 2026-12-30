@@ -66,6 +66,7 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process"
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["handshake"] }
 x509-parser = "0.18"
+unicode-normalization = "0.1"
 # The `[chat]` table of the user's configuration (chat_settings.rs); the Codex workspace's version.
 toml = "0.9.5"
 

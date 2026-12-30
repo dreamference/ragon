@@ -113,16 +113,28 @@ process.stdin.on("end", free).on("data", (part) => {
   return { root: `/${root}`, told: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Told) : []) };
 }
 
+/** Puts the fixture under a symlinked ancestor on Linux, like a symlinked TMPDIR. */
+export function shellFixtureDirectory(dir: string): string {
+  if (process.platform !== "linux") return dir;
+  const target = path.join(dir, "temp-target");
+  const alias = path.join(dir, "temp-alias");
+  fs.mkdirSync(path.join(target, "shell"), { recursive: true });
+  fs.symlinkSync(target, alias, "dir");
+  return path.join(alias, "shell");
+}
+
 /**
  * `source` (JavaScript for Node) behind the script `name`.cmd, and a ComSpec that names no shell in full. On
  * Windows the system's own shell runs it. On Linux and macOS `within` stands the platform in, and the system's
  * folder with a shell that runs `source` for that script only: a start through any other shell finds none.
  */
 export function shellStandIn(dir: string, name: string, source: string): { script: string; env: NodeJS.ProcessEnv; within: <T>(run: () => T) => T } {
-  const script = WINDOWS ? nodeScript(dir, name, source) : `/${path.join(dir, `${name}.cmd`)}`;
-  const root = path.join(dir, "Windows");
+  // The fake Windows holder applies the real launch checks to POSIX paths, where TMPDIR can be a symlink.
+  const fixture = WINDOWS ? dir : fs.realpathSync.native(dir);
+  const script = WINDOWS ? nodeScript(fixture, name, source) : `/${path.join(fixture, `${name}.cmd`)}`;
+  const root = path.join(fixture, "Windows");
   if (!WINDOWS) {
-    runningHolder(dir);
+    runningHolder(fixture);
     fs.writeFileSync(script, "");
     fs.writeFileSync(`${root}\\System32\\cmd.exe`, `#!${process.execPath}\nif (process.argv.at(-1).includes(${JSON.stringify(script)})) {\n${source}}\n`, { mode: 0o755 });
   }

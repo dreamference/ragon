@@ -935,23 +935,39 @@ async fn a_dropped_connection_resumes_from_the_last_event() {
     assert_eq!(stand.frames.lock().unwrap()[1]["d"]["seq"], 2);
 }
 
-#[tokio::test]
-async fn the_identify_limit_stops_the_gateway_before_it_identifies() {
+async fn connect_with_exhausted_identify_limit(tag: &str) -> Ended {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let stand = Gateway { url: url.clone(), frames: Arc::default(), connections: Arc::default(), drops: false };
     let app = Router::new().route("/", axum::routing::get(gateway)).with_state(stand.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let (_rest, api) = stand_in(Arc::new(move |_, _| (StatusCode::OK, json!({ "url": url })))).await;
-    let dir = scratch("identify-limit");
+    let dir = scratch(tag);
     let mut state = DiscordState::load(&dir);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     state.identifies = vec![now; 3];
     state.save(&dir).unwrap();
     let (tx, _rx) = mpsc::unbounded_channel();
     let ended = tokio::time::timeout(Duration::from_secs(20), discord_gateway::connect_once(&api, &dir, &tx, 3)).await.unwrap();
-    assert!(matches!(ended, Ended::Fatal(_)), "{ended:?}");
     assert!(stand.frames.lock().unwrap().is_empty(), "no identify was sent");
+    ended
+}
+
+#[tokio::test]
+async fn the_identify_limit_stops_the_gateway_before_it_identifies() {
+    let ended = connect_with_exhausted_identify_limit("identify-limit").await;
+    assert!(matches!(ended, Ended::Fatal(_)), "{ended:?}");
+}
+
+#[tokio::test]
+async fn identify_limit_reports_supported_recovery() {
+    let Ended::Fatal(reason) = connect_with_exhausted_identify_limit("identify-recovery").await else {
+        panic!("an exhausted identify limit must stop the gateway");
+    };
+    assert!(reason.contains("24-hour limit"), "{reason}");
+    assert!(reason.contains("`ragon chat stop`"), "{reason}");
+    assert!(reason.contains("`ragon chat start`"), "{reason}");
+    assert!(!reason.contains("`ragon chat restart`"), "{reason}");
 }
 
 #[tokio::test]

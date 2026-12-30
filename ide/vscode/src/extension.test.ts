@@ -88,7 +88,8 @@ test("the manifest declares the view and the command that activation registers",
   const views = Object.values(manifest.contributes.views).flat() as { id: string; type: string }[];
   expect(views).toEqual([expect.objectContaining({ id: VIEW_ID, type: "webview" })]);
   expect(manifest.contributes.commands.map((c: { command: string }) => c.command)).toEqual([
-    OPEN_TAB_COMMAND, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND, ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND,
+    OPEN_TAB_COMMAND, "ragon.addFileToThread", "ragon.addSelection",
+    OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND, ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND,
   ]);
   expect(manifest.contributes.menus.commandPalette).toEqual([
     { command: OPEN_DIFF_COMMAND, when: "ragon.nativeDiffs" },
@@ -108,8 +109,8 @@ test("the manifest declares the view and the command that activation registers",
 test("activation registers the panel view and the editor-tab command", () => {
   activate(context, { env: {} });
   expect(registered.views.map((v) => v.id)).toEqual([VIEW_ID]);
-  expect([...registered.commands.keys()]).toEqual([OPEN_TAB_COMMAND]);
-  expect(subscriptions).toHaveLength(2);
+  expect([...registered.commands.keys()]).toEqual(["ragon.addFileToThread", "ragon.addSelection", OPEN_TAB_COMMAND]);
+  expect(subscriptions).toHaveLength(4);
   expect(() => deactivate()).not.toThrow();
 });
 
@@ -393,6 +394,42 @@ function openSidebarView(): FakeWebviewView {
   (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
   return view;
 }
+
+test("the panel shows and attaches only selected editor context", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-editor-context-"));
+  const file = Uri.file(path.join(root, "example.txt"));
+  const selection = { start: { line: 0, character: 0 }, end: { line: 0, character: 7 } };
+  const relative = vi.spyOn(workspace, "asRelativePath").mockReturnValue("example.txt");
+  onTestFinished(() => { relative.mockRestore(); fs.rmSync(root, { recursive: true, force: true }); });
+  const setup = createHarness();
+  activate(context, { ...setup.options, workspaceFolder: () => root });
+  registered.workspaceFolders = [{ uri: Uri.file(root) }];
+  registered.contextEditor = {
+    document: {
+      uri: file,
+      getText: (range) => range ? "include" : "include and leave this out",
+      offsetAt: (position) => position.character,
+    },
+    selection,
+    selections: [selection],
+  };
+
+  const { bridge } = connectPreload(openSidebarView().webview);
+  const request = (extra = {}) => bridge.sendMessageFromView({ type: "work/editor-context", cwd: root, ...extra });
+  expect(await request()).toMatchObject({ activeFile: "example.txt", selectionLines: 1, openTabs: 0 });
+  for (const command of ["ragon.addFileToThread", "ragon.addSelection"]) {
+    expect(manifest.contributes.commands).toContainEqual(expect.objectContaining({ command }));
+    expect(registered.commands.has(command)).toBe(true);
+    await registered.commands.get(command)!();
+  }
+  const attached = await request({ cwd: root, text: "Read this", enabled: true });
+  expect(attached).toMatchObject({
+    text: expect.stringContaining("## Active selection of the file:\ninclude"),
+    file: { name: "example.txt", path: file.fsPath },
+  });
+  expect(attached).not.toEqual(expect.objectContaining({ text: expect.stringContaining("leave this out") }));
+  expect(await request({ cwd: root, text: "Read this", enabled: false })).toMatchObject({ text: "Read this", file: null });
+});
 
 describe("I8-W: panel account router in extension.ts", () => {
   test("routes account/state, account/signIn (incl. -32001/-32002/-32003) and account/signOut through AccountGate and the window's AppServer Requester", async () => {

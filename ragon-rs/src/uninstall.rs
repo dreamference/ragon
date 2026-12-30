@@ -501,10 +501,11 @@ fn windows_uninstall_refusal(explicit_node: bool, exe: &Path, node_root: Option<
 
 /// Runs `ragon uninstall …` and returns the exit code.
 pub fn run_cli(args: &[String]) -> i32 {
-    let Some(options) = parse(args) else {
+    let help = crate::help::requested(args);
+    let Some(options) = parse(args).filter(|_| !help) else {
         println!("{}", if node_uninstall_enabled() { NODE_USAGE } else { USAGE });
         println!("Removes this Ragon install; --purge also removes ~/.ragon (sessions, settings); --yes asks nothing.");
-        return 2;
+        return if help { 0 } else { 2 };
     };
     if options.node && !node_uninstall_enabled() {
         eprintln!("❌ ragon uninstall: --node is disabled. To enable it, set node_uninstall = true under [features] in ~/.config/dreamference/config.toml.");

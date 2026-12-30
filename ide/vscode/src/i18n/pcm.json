@@ -53,5 +53,7 @@
   "dirtyLanded": "Ragon don change {files} for disk. Di edits wey you never save still dey di editor; if you save dem, dem go replace dat change.",
   "dirtyCompare": "Compare dem",
   "dirtyCompareTitle": "{file} (for disk ↔ di edits wey you never save)",
-  "requirementsUnread": "Ragon no fit read {file}, so wetin e fit restrict don off: {why}"
+  "requirementsUnread": "Ragon no fit read {file}, so wetin e fit restrict don off: {why}",
+  "addFileToThreadTitle": "Add file join di chat",
+  "addSelectionTitle": "Add di part wey you select"
 }

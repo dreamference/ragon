@@ -878,6 +878,10 @@ fn send(app: App, backend: &dyn Backend, name: &str, arguments: &Value) -> Value
                 }
                 text_result(format!("Sent through the user's own account.\n\n{}", wrap(app.key(), &answer)), false)
             }
+            Ok(answer) if status == 404 && answer["error"] == "desk work is off" => text_result(
+                format!("Desk Work is off in the running Google service. If Desk Work is enabled in settings, restart the service with `{}` before retrying.", crate::START_HINT),
+                true,
+            ),
             Ok(answer) => render(app, status, &answer),
         },
     }
@@ -1253,7 +1257,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #2150"]
+
     fn a_send_with_a_stale_desk_switch_explains_how_to_restage_it() {
         let (mut stub, _) = sender("send-stale-desk-switch");
         // The launcher offers the tool after Desk Work is enabled. The running

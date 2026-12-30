@@ -307,6 +307,26 @@ export const startServer = async (): Promise<Started> => {
   return started;
 };
 export const stopServer = () => send<void>({ type: "work/stop" });
+export interface EditorContextSummary {
+  activeFile: string | null;
+  selectionLines: number;
+  selectionRanges: number;
+  openTabs: number;
+  diagnostics: number;
+  file: string | null;
+}
+
+export interface EditorContextInput {
+  text: string;
+  file: { name: string; path: string } | null;
+  revision: number | null;
+}
+
+export const editorContextSummary = (cwd: string | null) => send<EditorContextSummary | null>({ type: "work/editor-context", cwd });
+export const editorContextInput = (cwd: string, text: string) =>
+  send<EditorContextInput | null>({ type: "work/editor-context", cwd, text, enabled: true });
+export const editorContextUsed = (used: number) => send<null>({ type: "work/editor-context", used });
+
 export const workTarget = () => send<LinkTarget | null>({ type: "work/target" });
 export const advisorStatus = (cwd: string | null, thread: string | null) => send<AdvisorStatus>({ type: "work/advisor-status", cwd, thread });
 /** Browser use on the server this window talks to: that server's own word, never another's in the same home. */

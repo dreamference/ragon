@@ -53,5 +53,7 @@
   "dirtyLanded": "Ragon changed {files} on disk. Your unsaved edits are still in the editor; saving them replaces that change.",
   "dirtyCompare": "Compare",
   "dirtyCompareTitle": "{file} (on disk ↔ your unsaved edits)",
-  "requirementsUnread": "Ragon could not read {file}, so what it can restrict is off: {why}"
+  "requirementsUnread": "Ragon could not read {file}, so what it can restrict is off: {why}",
+  "addFileToThreadTitle": "Add file to thread",
+  "addSelectionTitle": "Add selection"
 }

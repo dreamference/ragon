@@ -534,6 +534,30 @@ describe("desktop automations bridge", () => {
     }
   });
 
+  it("gives a working web startup command when the endpoint is absent (bug #5636)", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    try {
+      const closed = net.createServer();
+      await new Promise<void>((resolve, reject) => {
+        closed.once("error", reject);
+        closed.listen(0, "127.0.0.1", resolve);
+      });
+      const { port } = closed.address() as net.AddressInfo;
+      await new Promise<void>((resolve, reject) => closed.close((error) => error ? reject(error) : resolve()));
+      for (const [dir, command] of [[codexHome, "ragon web start"], [path.join(home, "custom"), "ragon web serve"]]) {
+        fs.mkdirSync(path.join(dir, "web"), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(path.join(dir, "config.toml"), "[features]\nscheduled_view = true\n");
+        fs.writeFileSync(path.join(dir, "web", "server.json"), JSON.stringify({ port }), { mode: 0o600 });
+        fs.closeSync(fs.openSync(path.join(dir, "web", "token"), "wx", 0o600));
+        await expect(automationsRequest(dir, home, "GET", "/api/automations/runs", undefined, undefined, "linux"))
+          .rejects.toThrow("`" + command + "`");
+      }
+    } finally {
+      closeLocalWebSession();
+      cleanup();
+    }
+  });
+
   it.skipIf(!hasOpenSsl)("never answers a run's action from the local store", async () => {
     const { home, codexHome, cleanup } = tempHome();
     fs.writeFileSync(path.join(codexHome, "config.toml"), "[features]\nscheduled_view = true\n");

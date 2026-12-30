@@ -4,6 +4,7 @@ import errno
 import ipaddress
 import json
 import os
+import random
 import re
 import runpy
 import shutil
@@ -167,7 +168,7 @@ def run_sidecar(service, port, front, root):
 
 
 @contextmanager
-def claimed_pair(offset):
+def claimed_pair(offset, *, wildcard_second=False):
     """Claim both numbers through handoff, even after a holder is closed."""
     with ExitStack() as trials:
         for _ in range(100):
@@ -178,8 +179,11 @@ def claimed_pair(offset):
                 continue
             with ExitStack() as sockets:
                 yield [
-                    sockets.enter_context(socket.create_server((LOCAL, port)))
-                    for port in (first, first + offset)
+                    sockets.enter_context(socket.create_server((host, port)))
+                    for host, port in (
+                        (LOCAL, first),
+                        ("" if wildcard_second else LOCAL, first + offset),
+                    )
                 ]
                 return
     pytest.fail("could not claim adjacent test ports")
@@ -191,12 +195,14 @@ def pair(offset):
     for _ in range(100):
         with ExitStack() as stack:
             first = stack.enter_context(socket.socket())
-            first.bind((LOCAL, 0))
+            # A large offset may never fit above the kernel's current ephemeral port.
+            base = random.randrange(49152, 65536 - offset) if offset > 1 else 0
+            if not bind_port(first, LOCAL, base):
+                continue
             front = first.getsockname()[1]
             second = stack.enter_context(socket.socket())
-            if front + offset > 65535:
-                continue
-            if not bind_second(second, front + offset):
+            host = "" if offset == NODE_LINK_PORT_OFFSET else LOCAL
+            if front + offset > 65535 or not bind_port(second, host, front + offset):
                 continue
             first.listen()
             second.listen()
@@ -205,9 +211,9 @@ def pair(offset):
     pytest.fail("could not reserve a port pair for this worker")
 
 
-def bind_second(sock, port):
+def bind_port(sock, host, port):
     try:
-        sock.bind((LOCAL, port))
+        sock.bind((host, port))
     except OSError as error:
         if error.errno == errno.EADDRINUSE:
             return False
@@ -335,6 +341,38 @@ def check_service(tmp_path, service, occupied, front, span=0):
         )
 
 
+@contextmanager
+def occupied_service_port(service):
+    """Match the address the selected product listener binds."""
+    with socket.socket() as holder:
+        host = "" if service in {"embedding", "gate-container", "gmail", "images"} else LOCAL
+        holder.bind((host, 0))
+        holder.listen()
+        yield holder
+
+
+def test_gmail_port_hold_matches_the_listener():
+    from dreamference.chat.gmail_search_service import GmailSearchService
+    from dreamference.chat.image_search_service import CONTAINER_BIND_HOST
+
+    with occupied_service_port("gmail") as holder:
+        host, port = holder.getsockname()
+        assert host == CONTAINER_BIND_HOST
+        with (
+            pytest.raises(OSError) as conflict,
+            GmailSearchService._http_server((host, port), None),
+        ):
+            pytest.fail("the server bound the occupied port")
+        assert conflict.value.errno == errno.EADDRINUSE
+
+
+def test_advisor_ports_fit_together():
+    from dreamference.advisor.advisor_link_server import BIND
+
+    with pair(NODE_LINK_PORT_OFFSET) as (first, second):
+        assert second.getsockname() == (BIND, first.getsockname()[1] + NODE_LINK_PORT_OFFSET)
+
+
 @pytest.mark.parametrize(
     "service",
     [
@@ -364,9 +402,7 @@ def check_service(tmp_path, service, occupied, front, span=0):
     ],
 )
 def test_occupied_service_port(tmp_path, service):
-    with socket.socket() as holder:
-        holder.bind((LOCAL, 0))
-        holder.listen()
+    with occupied_service_port(service) as holder:
         port = holder.getsockname()[1]
         check_service(tmp_path, service, port, port)
 
@@ -388,7 +424,7 @@ def test_occupied_service_port(tmp_path, service):
 )
 def test_occupied_second_port(tmp_path, service):
     offset = NODE_LINK_PORT_OFFSET if service == "advisor-link" else 1
-    with claimed_pair(offset) as (first, holder):
+    with claimed_pair(offset, wildcard_second=service == "siglip-images") as (first, holder):
         front, occupied = first.getsockname()[1], holder.getsockname()[1]
         first.close()
         check_service(tmp_path, service, occupied, front)
@@ -551,9 +587,7 @@ def test_server_start_with_occupied_gate(tmp_path, monkeypatch, capsys):
         )
 
     monkeypatch.setattr(subprocess, "run", docker)
-    with socket.socket() as holder:
-        holder.bind((LOCAL, 0))
-        holder.listen()
+    with occupied_service_port("gate-container") as holder:
         port = holder.getsockname()[1]
         try:
             manager.start_server(model="qwen3.8-27b-nvfp4-dflash2", port=port, background=False)
@@ -627,7 +661,12 @@ def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
 def test_gate_bridge_port(tmp_path):
     """The host-network gate has a free loopback listener but an occupied gateway."""
     with socket.socket() as holder:
-        holder.bind((BRIDGE, 0))
+        try:
+            holder.bind((BRIDGE, 0))
+        except OSError as error:
+            if error.errno == errno.EADDRNOTAVAIL:
+                pytest.skip("requires a bindable loopback alias for the synthetic bridge")
+            raise
         holder.listen()
         port = holder.getsockname()[1]
         check_service(tmp_path, "gate-bridge", port, port)

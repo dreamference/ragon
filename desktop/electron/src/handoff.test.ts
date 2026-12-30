@@ -260,6 +260,35 @@ describe("cross-computer chat handoff", () => {
     }
   });
 
+  it("failed_import_does_not_publish_partial_rollout (bug #5621)", async () => {
+    const { root, b, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    write(subA, "code.txt", "incoming\n");
+    await send(source.home, source.request, source.id(), subA, file);
+    const sessions = path.join(destination.home, "sessions");
+    const histories = () => fs.readdirSync(sessions, { recursive: true, encoding: "utf8" })
+      .filter((name) => fs.statSync(path.join(sessions, name)).isFile());
+    const before = histories();
+    const writeFile = fsPromises.writeFile.bind(fsPromises);
+    const fault = vi.spyOn(fsPromises, "writeFile").mockImplementation(async (...args) => {
+      const [target, data, options] = args;
+      if (!String(target).startsWith(sessions + path.sep)) return writeFile(...args);
+      await writeFile(target, String(data).slice(0, 8), options);
+      throw Object.assign(new Error("No space left"), { code: "ENOSPC" });
+    });
+    try {
+      await expect(receive(destination.home, destination.request, subB, file))
+        .rejects.toMatchObject({ code: "ENOSPC" });
+    } finally {
+      fault.mockRestore();
+    }
+    expect(histories()).toEqual(before);
+    expect(run(b, "status", "--porcelain")).toBe("");
+    expect(destination.calls).not.toContain("thread/resume");
+    expect(await receive(destination.home, destination.request, subB, file)).toBe(destination.id());
+  });
+
   it("round trips a running chat, its local branch, staged and unstaged diff, and binary changes", async () => {
     const { root, a, b, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA, true);

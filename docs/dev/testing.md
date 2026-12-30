@@ -52,6 +52,9 @@ is about 0.1 s a test. The suite now holds about 6,700 tests - run
 `.venv/bin/python -m pytest tests --collect-only -q` and read the trailing
 "N tests collected" line to count them - and a full run takes tens of minutes.
 
+For a native macOS Python run, put Node.js 22 on the job's `PATH` before pytest.
+The IDE packaging, phone and Ask browser-driver tests invoke Node directly.
+
 The suite runs in parallel with pytest-xdist (pinned in the `dev` extra):
 `-n auto --dist worksteal` starts one worker per core, and an idle worker takes queued tests from a
 busy one, so the few long Night Shift tests do not leave a tail. On a 20-core box the run drops

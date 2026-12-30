@@ -29,6 +29,17 @@ export interface WorkTarget {
   origin?: string;
 }
 
+/** An ordinary drive folder sent by the Windows launcher can use its picker spelling. */
+function launchFolder(cwd: string | null): string | null {
+  if (process.platform !== "win32" || !cwd?.startsWith("\\\\?\\")) return cwd;
+  const drive = cwd.slice(4);
+  if (!/^[a-z]:\\/i.test(drive) || drive.length >= 260) return cwd;
+  const reserved = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])$/i;
+  const parts = drive.slice(3).split("\\");
+  return parts.some((part) => /[ .]$|[/:*?"<>|\u0000-\u001f]/u.test(part) ||
+    reserved.test(part.split(".")[0].trimEnd())) ? cwd : drive;
+}
+
 /** The Work target in `args`, or `null` when they open Ask. Chromium's own switches are ignored. */
 export function workTarget(args: readonly string[]): WorkTarget | null {
   const valueOf = (flag: string): string | null => {
@@ -37,7 +48,7 @@ export function workTarget(args: readonly string[]): WorkTarget | null {
   };
   const link = args.find((arg) => arg.startsWith(`${app.scheme}://`));
   if (link) return linkTarget(link);
-  const target = { cwd: valueOf("--cwd"), thread: valueOf("--thread") };
+  const target = { cwd: launchFolder(valueOf("--cwd")), thread: valueOf("--thread") };
   return args.includes("--work") || target.cwd !== null || target.thread !== null ? target : null;
 }
 

@@ -330,6 +330,8 @@ def until(done: Callable[[], bool], seconds: float, why: Callable[[], str] = str
 @pytest.fixture
 def pair(tmp_path: Path) -> Iterator[Spark]:
     """A shipped kit, watched: the GPU lock of a box may never be free while its model server is stopped."""
+    if sys.platform != "linux":
+        pytest.skip("the Spark fixture requires Linux")
     kit = Spark(tmp_path).make()
     code, said = kit("ship")
     assert code == 0, said

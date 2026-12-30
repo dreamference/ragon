@@ -502,6 +502,9 @@
   "work/browser-status": {
    "ide": "none"
   },
+  "work/editor-context": {
+   "ide": "real"
+  },
   "work/send": {
    "ide": "real"
   },
@@ -620,6 +623,13 @@
    "text": "if (bridge.host() !== \"web\") return null;",
    "decision": "keep",
    "note": "web-only (chat repos, phone, resume, git bar): ide takes the non-web branch; hiding the view is the ide view row's"
+  },
+  {
+   "file": "ScheduledView.tsx",
+   "in": "ScheduledView",
+   "text": "if (bridge.host() === \"electron\") return <NightSchedule {...props} />;",
+   "decision": "keep",
+   "note": "The Night Shift RPCs belong to the Electron bridge. The browser keeps Scheduled automations."
   },
   {
    "file": "SettingsDialog.tsx",

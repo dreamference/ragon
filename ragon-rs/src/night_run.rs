@@ -143,11 +143,15 @@ impl Options {
 
 /// `ragon night run [--all] [--best-of N]`. Returns the exit code.
 pub fn run_cli(dir: &Path, args: &[String]) -> i32 {
-    if !cfg!(windows) {
+    if cfg!(target_os = "macos") {
         println!(
-            "On Linux and macOS the night runner is `ragon-admin night run`, beside host safety; \
-             `ragon night run` is the Windows node's runner."
+            "Night Shift does not run locally on macOS in this release. \
+             To queue a task on a Linux or Windows primary, use `ragon night add --on <primary> <task>`."
         );
+        return 2;
+    }
+    if !cfg!(windows) {
+        println!("On Linux use `ragon-admin night run`, beside host safety.");
         return 2;
     }
     let Ok(ragon) = std::env::current_exe() else {

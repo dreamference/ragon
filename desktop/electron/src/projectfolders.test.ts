@@ -1,8 +1,10 @@
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import unicodeProjects from "../../../ragon-rs/vectors/project-folder-names.json";
 import { Refusal, accountSegment, createFolder, ownFolder, relativeParts, removeEmptyFolder, safeFolderName, writeProjectFile, FILE_LIMIT } from "./projectfolders";
 import { skipWithoutLinks } from "./symlink-support";
 
@@ -16,6 +18,25 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 describe("a project's own folder in the desktop app", () => {
+  it("failed_upload_leaves_no_partial_file (bug #5623)", async () => {
+    const folder = await createFolder(home, "local", "My project");
+    const bytes = Buffer.from("complete upload");
+    const writeFile = fsPromises.writeFile.bind(fsPromises);
+    const fault = vi.spyOn(fsPromises, "writeFile").mockImplementationOnce(async (target, _data, options) => {
+      await writeFile(target, bytes.subarray(0, 3), options);
+      throw Object.assign(new Error("No space left"), { code: "ENOSPC" });
+    });
+    try {
+      await expect(writeProjectFile(home, "local", folder, "note.txt", bytes))
+        .rejects.toMatchObject({ code: "ENOSPC" });
+    } finally {
+      fault.mockRestore();
+    }
+    expect(fs.readdirSync(folder)).toEqual([]);
+    await expect(writeProjectFile(home, "local", folder, "note.txt", bytes)).resolves.toBe("note.txt");
+    expect(fs.readFileSync(path.join(folder, "note.txt"))).toEqual(bytes);
+  });
+
   it("makes the same folder names as ragon web", () => {
     // The cases of a_name_makes_a_safe_folder_name_in_any_script (ragon-rs/web/src/project_folders.rs).
     expect(safeFolderName("API performance")).toBe("api-performance");
@@ -53,4 +74,25 @@ describe("a project's own folder in the desktop app", () => {
     const empty = await createFolder(home, "ann", "empty");
     expect(await removeEmptyFolder(home, "ann", empty)).toBe(true);
   });
+});
+
+it("uses the same Unicode project folders as Web (bug #5645)", async () => {
+  const home = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ragon-project-unicode-"));
+  const codexHome = path.join(home, ".ragon");
+  try {
+    for (const [index, { title, equivalent, folder, legacy }] of unicodeProjects.entries()) {
+      const account = `new-${index}`;
+      expect(path.basename(await createFolder(codexHome, account, title))).toBe(folder);
+      await expect(createFolder(codexHome, account, equivalent)).rejects.toMatchObject({ code: "taken" });
+
+      const legacyAccount = `legacy-${index}`;
+      const legacyPath = path.join(home, "ragon-projects", legacyAccount, legacy);
+      await fs.promises.mkdir(legacyPath, { recursive: true });
+      await expect(createFolder(codexHome, legacyAccount, title)).rejects.toMatchObject({ code: "taken" });
+      expect(await ownFolder(codexHome, legacyAccount, legacyPath)).not.toBeNull();
+      expect(await fs.promises.readdir(path.dirname(legacyPath))).toEqual([legacy]);
+    }
+  } finally {
+    await fs.promises.rm(home, { recursive: true, force: true });
+  }
 });

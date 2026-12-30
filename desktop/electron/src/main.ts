@@ -304,6 +304,10 @@ export async function main(options: MainOptions): Promise<void> {
       appWindows.delete(id);
       hub.close(key);
       sendWindows();
+      if (opening.kind === "full" && !quitting && options.audit === null && !recent(["full"])) {
+        tasks.stopAll();
+        app.quit();
+      }
     });
     sendWindows();
     return win;
@@ -699,6 +703,7 @@ export async function main(options: MainOptions): Promise<void> {
     showView("work", asked);
   });
   app.on("window-all-closed", () => {
+    if (quitting) return;
     tasks.stopAll();
     server.stop();
     app.quit();

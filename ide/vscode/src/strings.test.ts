@@ -65,6 +65,8 @@ test("the manifest's translation files carry the same text as the language files
       "ragon.viewContainerTitle": TABLES[code].viewContainerTitle,
       "ragon.panelTitle": TABLES[code].panelTitle,
       "ragon.openInTab": TABLES[code].openInTabTitle,
+      "ragon.addFileToThread": TABLES[code].addFileToThreadTitle,
+      "ragon.addSelection": TABLES[code].addSelectionTitle,
       "ragon.executableSetting": TABLES[code].executableSetting,
       "ragon.openNativeDiff": TABLES[code].openNativeDiffTitle,
       "ragon.undoTurnChanges": TABLES[code].undoTurnTitle,

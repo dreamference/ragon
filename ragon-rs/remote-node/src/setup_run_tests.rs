@@ -227,6 +227,37 @@ fn a_rerun_writes_the_numbers_it_does_not_know_digit_for_digit() {
 }
 
 #[test]
+fn a_windows_rerun_preserves_or_refuses_an_unpaired_surrogate_in_an_extension() {
+    use crate::record_fault::Records;
+
+    let (home, _) = scratch("unknown-surrogate");
+    let dirs = RemoteDirs::windows(&home);
+    let original = r#"{"dns_name":"remote.example.org","set_up":"before","future":"\ud83d"}"#;
+    std::fs::create_dir_all(&dirs.state).unwrap();
+    std::fs::write(dirs.record(), original).unwrap();
+
+    let found = Records::read(&dirs, &[]);
+    let refused = if found.refusal().is_some() {
+        true
+    } else {
+        let run = ok(&dirs, "remote.example.org", None, found.record.as_ref());
+        let next = record(found.record.as_ref(), &run, &PeerOutcome::NotJoined, "now");
+        write_record(&dirs, &next).is_err()
+    };
+    let written = std::fs::read_to_string(dirs.record()).unwrap();
+    std::fs::remove_dir_all(home).unwrap();
+
+    if refused {
+        assert_eq!(written, original);
+    } else {
+        assert!(
+            written.contains(r#""\ud83d""#),
+            "setup changed the unknown extension's UTF-16 code unit: {written}"
+        );
+    }
+}
+
+#[test]
 fn the_control_plane_serves_the_node_ca_leaf_unless_it_serves_the_public_certificate() {
     let (home, dirs) = scratch("serve");
     let leaf = (home.join("leaf.crt"), home.join("leaf.key"));

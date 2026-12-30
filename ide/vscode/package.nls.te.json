@@ -7,5 +7,7 @@
   "ragon.openNativeDiff": "Ragon: నేటివ్ డిఫ్‌ను తెరవండి",
   "ragon.undoTurnChanges": "Ragon: టర్న్ మార్పులను రద్దు చేయండి",
   "ragon.acceptDiff": "అంగీకరించు",
-  "ragon.declineDiff": "తిరస్కరించు"
+  "ragon.declineDiff": "తిరస్కరించు",
+  "ragon.addFileToThread": "థ్రెడ్‌కు ఫైల్‌ను జోడించండి",
+  "ragon.addSelection": "ఎంచుకున్న భాగాన్ని జోడించండి"
 }

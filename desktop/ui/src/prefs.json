@@ -76,6 +76,10 @@
       "default": [],
       "type": "strings"
     },
+    "permanentWorktreeCwds": {
+      "default": {},
+      "type": "object"
+    },
     "bottomPanel": {
       "default": false,
       "type": "boolean"

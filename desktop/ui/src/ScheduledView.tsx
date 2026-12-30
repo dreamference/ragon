@@ -49,7 +49,7 @@ function ClockFace() {
   );
 }
 
-export function ScheduledView(props: {
+type ScheduledProps = {
   /** `seen`: when everything was last marked read; `onSeen` is Mark all as read (DESKTOP §16 B41). */
   projects: string[]; defaultProject: string | null; seen: string | null; onSeen: (at: string) => void; onClose: () => void; notice: (error: unknown) => void;
   /** DESKTOP §16 B41: the runs opened since (`nightRead`), and one more opened. */
@@ -67,7 +67,20 @@ export function ScheduledView(props: {
   sidebar?: HTMLElement | null;
   /** The automations (AutomationsPanel.tsx), with `[features] scheduled_view` on. */
   automations?: ReactNode;
-}) {
+};
+
+export function ScheduledView(props: ScheduledProps) {
+  if (bridge.host() === "electron") return <NightSchedule {...props} />;
+  return (
+    <section className="page scheduled-page" aria-label="Scheduled">
+      <button className="icon page-close" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button>
+      <p className="planned-note">Night Shift is available in the desktop app.</p>
+      {props.automations}
+    </section>
+  );
+}
+
+function NightSchedule(props: ScheduledProps) {
   const { notice } = props;
   const [data, setData] = useState<{ tasks: bridge.NightTask[]; reports: { name: string; modified: number }[] } | null>(null);
   const [report, setReport] = useState<string | null>(null);

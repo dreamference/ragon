@@ -35,6 +35,9 @@ SETTING: Final[str] = "api_services"
 CONNECT_TIMEOUT_S: Final[float] = 5.0
 # A first request may wait for the service to load its model.
 ANSWER_TIMEOUT_S: Final[float] = 300.0
+# At most two long requests fit within the speech sidecar's memory budget.
+SPEECH_CONCURRENCY: Final[int] = 2
+SPEECH_PATH: Final[str] = "/v1/audio/speech"
 HEAD_LIMIT: Final[int] = 64 << 10
 # The most read of a service's refusal.
 REFUSAL_LIMIT: Final[int] = 64 << 10
@@ -68,7 +71,7 @@ SERVICES: Final[dict[str, ApiService]] = {
         "speech-to-text",
         " Start it on the node with `ragon-admin voice start`.",
     ),
-    "/v1/audio/speech": (
+    SPEECH_PATH: (
         "speech",
         "text-to-speech",
         " `ragon-admin server start` starts it on the node.",
@@ -97,6 +100,7 @@ class ModelGateApiServices:
         """
         self.gate = gate
         self.route = route
+        self.speech_slots = asyncio.Semaphore(SPEECH_CONCURRENCY)
 
     # -- one request ---------------------------------------------------------------------------
 
@@ -216,6 +220,18 @@ class ModelGateApiServices:
     # -- the service ---------------------------------------------------------------------------
 
     async def forward(
+        self,
+        call: Any,  # noqa: ANN401 - a `ClaudeCall`
+        at: tuple[ApiService, int],
+        body: bytes,
+        tap: dict[str, Any],
+    ) -> None:
+        """Waits for room for a speech request before connecting to its service."""
+        slots = self.speech_slots if call.path == SPEECH_PATH else contextlib.nullcontext()
+        async with slots:
+            await self._forward(call, at, body, tap)
+
+    async def _forward(
         self,
         call: Any,  # noqa: ANN401 - a `ClaudeCall`
         at: tuple[ApiService, int],

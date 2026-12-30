@@ -8,6 +8,7 @@
 import { command } from "./platform";
 import { driverOverrides, gitEnv, gitProgram, hardenedArgs } from "./git";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import * as userFs from "./userfs";
 import { CADENCES, type Cadence, cadenceArgs } from "./cadence";
@@ -309,13 +310,57 @@ export function taskNote(nightDir: string, id: unknown): { report: string; text:
   return null;
 }
 
-/** Run now: the runner (`ragon-admin night run`), detached; it refuses on its own when the machine is busy. */
-export function runNow(admin: string): Promise<void> {
-  const child = startProgram(admin, ["night", "run"], { detached: true, stdio: "ignore", hold: "free" });
-  child.unref();
-  return new Promise((resolve, reject) => {
-    child.once("spawn", resolve).on("error", reject);
-  });
+/** Run now: wait for the detached runner's admission result. */
+export async function runNow(admin: string): Promise<void> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-startup-"));
+  const file = path.join(dir, "result");
+  let watcher: fs.FSWatcher | undefined;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const cleanup = () => fs.rmSync(dir, { recursive: true, force: true });
+  process.once("exit", cleanup);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const readResult = () => {
+        try {
+          const result = fs.readFileSync(file, "utf8");
+          child.off("exit", onExit);
+          if (result === "accepted") resolve();
+          else reject(new Error(result));
+          return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+          reject(error);
+          return true;
+        }
+      };
+      watcher = fs.watch(dir, readResult).unref();
+      watcher.once("error", reject);
+      const child = startProgram(admin, ["night", "run"], {
+        detached: true,
+        stdio: "ignore",
+        // On Windows a free holder reports only spawn. A watched runner remains independent
+        // of the app and reports if it exits before writing the admission result.
+        hold: "watched",
+        env: { ...process.env, RAGON_NIGHT_STARTUP_RESULT: file },
+      });
+      const onExit = () => {
+        if (!readResult()) reject(new Error("Night Shift exited before confirming startup."));
+      };
+      child.once("error", reject);
+      child.once("exit", onExit);
+      deadline = setTimeout(() => {
+        if (!readResult()) reject(new Error(
+          "Night Shift did not confirm startup within 30 seconds. It may still be waiting for the model to become idle.",
+        ));
+      }, 30_000).unref();
+      child.unref();
+    });
+  } finally {
+    clearTimeout(deadline);
+    watcher?.close();
+    process.off("exit", cleanup);
+    cleanup();
+  }
 }
 
 /** What a finished task left (DESKTOP_PARITY §4.5 item 18, the owner's decision 7): its last message, its diff, its transcript. */

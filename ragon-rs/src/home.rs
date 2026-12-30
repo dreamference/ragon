@@ -89,6 +89,13 @@ fn set_codex_home() {
     let explicit = raw_codex_home.as_ref().is_some_and(|value| !value.is_empty());
     CODEX_HOME_WAS_EXPLICIT.store(explicit, Ordering::SeqCst);
     CODEX_HOME_SETTLED.store(true, Ordering::SeqCst);
+    if let Some(path) = raw_codex_home.as_deref().filter(|value| !value.is_empty()) {
+        let path = Path::new(path);
+        if !path.exists() {
+            let _ = create_private_dir(path);
+        }
+        return;
+    }
     let Some(home) = ragon_node_locator::home_dir() else {
         return;
     };
@@ -292,6 +299,51 @@ mod tests {
         assert_eq!(resolve(Some(std::ffi::OsStr::new("/elsewhere")), home), None);
         assert_eq!(resolve(None, home), Some(PathBuf::from("/home/u/.ragon")));
         assert_eq!(resolve(Some(std::ffi::OsStr::new("")), home), Some(PathBuf::from("/home/u/.ragon")));
+    }
+
+    #[test]
+    fn explicit_codex_home_is_created_when_missing() {
+        const CHILD: &str = "RAGON_TEST_CREATE_CODEX_HOME";
+        if std::env::var_os(CHILD).is_some() {
+            set_codex_home();
+            codex_utils_home_dir::find_codex_home().expect("resolve the new explicit CODEX_HOME");
+            return;
+        }
+
+        // Startup reads process-wide environment variables. Set them in a child
+        // so other tests can run in parallel with their own homes.
+        let root = tempfile::tempdir().unwrap();
+        let upstream = root.path().join(".codex");
+        std::fs::create_dir(&upstream).unwrap();
+        std::fs::write(upstream.join("history.jsonl"), "{}\n").unwrap();
+        let custom = root.path().join("custom").join("agent");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "home::tests::explicit_codex_home_is_created_when_missing",
+                "--include-ignored",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", root.path())
+            .env("USERPROFILE", root.path())
+            .env("CODEX_HOME", &custom)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(custom.is_dir());
+        assert!(!custom.join("history.jsonl").exists());
+        assert!(!root.path().join(".ragon").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&custom).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@
 // stood in: a handoff the quit cuts off is kept for the next start to tell (tracker #2178).
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,13 +24,13 @@ const desktop = vi.hoisted(() => {
     });
     return self;
   };
-  return { anything, home: "", heard: [] as [string, (event: unknown) => void][] };
+  return { anything, openWork: vi.fn(), openQuick: vi.fn(), openPet: vi.fn(), installTray: vi.fn(), quit: vi.fn(), stop: vi.fn(), home: "", heard: [] as [string, (event: unknown) => void][] };
 });
 
 vi.mock("electron", () => {
   const { anything } = desktop;
   const known: Record<PropertyKey, unknown> = {
-    isPackaged: false, getPath: () => desktop.home, getVersion: () => "0.0.0",
+    quit: desktop.quit, isPackaged: false, getPath: () => desktop.home, getVersion: () => "0.0.0",
     on: (name: string, listener: (event: unknown) => void) => { desktop.heard.push([name, listener]); },
   };
   return {
@@ -41,11 +42,17 @@ vi.mock("electron", () => {
 });
 vi.mock("./app-protocol", () => ({ serve: () => {} }));
 vi.mock("./shell", () => ({
-  installMenu: () => {}, installTray: () => {}, keepAwake: () => {}, notify: () => {}, setMenuLanguage: () => {},
+  installMenu: () => {}, installTray: desktop.installTray, keepAwake: () => {}, notify: () => {}, setMenuLanguage: () => {},
   showAppMenu: () => {}, showContextMenu: () => {}, updateTray: () => {},
 }));
-vi.mock("./work", () => ({ openWork: () => desktop.anything() }));
-vi.mock("./server", () => ({ AppServer: function () { return desktop.anything(); } }));
+vi.mock("./work", () => ({ openWork: () => desktop.openWork() ?? desktop.anything() }));
+vi.mock("./quick", async (original) => ({ ...await original<typeof import("./quick")>(), openQuick: desktop.openQuick, placeQuick: () => {} }));
+vi.mock("./pet", async (original) => ({ ...await original<typeof import("./pet")>(), openPet: desktop.openPet }));
+vi.mock("./server", () => ({
+  AppServer: function () {
+    return new Proxy(desktop.anything(), { get: (target, key) => key === "stop" ? desktop.stop : target[key] });
+  },
+}));
 vi.mock("./sync-host", () => ({ SyncHost: function () { return desktop.anything(); } }));
 // Nothing of the machine is started or asked: only the handoff's git runs. On Windows git's holder is started, and
 // what a holder is told to start is checked where the app starts it.
@@ -87,6 +94,7 @@ beforeEach(() => {
   fs.mkdirSync(tools, { recursive: true });
   fs.writeFileSync(path.join(tools, "git"), "");
   desktop.heard = [];
+  for (const mock of [desktop.openWork, desktop.openQuick, desktop.openPet, desktop.installTray, desktop.quit, desktop.stop]) mock.mockReset();
   for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, desktop.home);
   vi.stubEnv("CODEX_HOME", path.join(desktop.home, ".ragon"));
 });
@@ -127,4 +135,79 @@ it("keeps for the next start the handoff that a quit cut off, and none before th
   for (const [, listener] of quit) listener({ preventDefault() {} });
   fs.rmSync(path.join(desktop.home, "project"), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   expect(await failedHandoff()).toEqual([{ id: expect.stringMatching(/^handoff-/), text: expect.stringContaining("Ragon closed while it saved a chat handoff") }]);
+});
+
+function windowFixture(id: number) {
+  const events = new EventEmitter();
+  let destroyed = false;
+  let visible = true;
+  return Object.assign(events, {
+    webContents: { id, isDestroyed: () => destroyed, send() {} },
+    isDestroyed: () => destroyed,
+    isVisible: () => visible,
+    getNormalBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }),
+    isMaximized: () => false,
+    setResizable() {},
+    setContentSize() {},
+    setPosition() {},
+    getBounds: () => ({ x: 0, y: 0, width: 400, height: 200 }),
+    show() { visible = true; },
+    focus() {},
+    hide() { visible = false; },
+    close() {
+      let prevented = false;
+      events.emit("close", { preventDefault() { prevented = true; } });
+      if (!prevented) {
+        destroyed = true;
+        events.emit("closed");
+      }
+    },
+  });
+}
+
+it.each(["Quick Entry", "pet"] as const)("quits after the last full window closes with %s (#5656)", async (auxiliary) => {
+  const full = windowFixture(1);
+  const extra = windowFixture(2);
+  desktop.openWork.mockReturnValue(full);
+  desktop.openQuick.mockReturnValue(extra);
+  desktop.openPet.mockReturnValue(extra);
+  fs.writeFileSync(path.join(desktop.home, "prefs.json"), JSON.stringify({ petShown: auxiliary === "pet" }));
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+  await main({ work: null, audit: null });
+  if (auxiliary === "Quick Entry") {
+    const tray = desktop.installTray.mock.calls[0][1] as { quickQuestion(): void };
+    tray.quickQuestion();
+    tray.quickQuestion();
+    expect(desktop.openQuick).toHaveBeenCalledOnce();
+    expect(extra.isVisible()).toBe(false);
+  } else {
+    expect(desktop.openPet).toHaveBeenCalledOnce();
+  }
+  expect(desktop.quit).not.toHaveBeenCalled();
+  desktop.quit.mockImplementation(() => {
+    for (const [name, listener] of desktop.heard) {
+      if (name === "before-quit") listener({ preventDefault() {} });
+    }
+  });
+  full.close();
+  expect(full.isDestroyed()).toBe(true);
+  expect(extra.isDestroyed()).toBe(false);
+  expect(desktop.quit).toHaveBeenCalledOnce();
+  expect(desktop.stop).toHaveBeenCalledOnce();
+});
+
+it("keeps the last full window in the tray when enabled (#5656)", async () => {
+  const full = windowFixture(1);
+  const pet = windowFixture(2);
+  desktop.openWork.mockReturnValue(full);
+  desktop.openPet.mockReturnValue(pet);
+  fs.writeFileSync(path.join(desktop.home, "prefs.json"), JSON.stringify({ keepInTray: true, petShown: true }));
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+  await main({ work: null, audit: null });
+  pet.close();
+  expect(desktop.quit).not.toHaveBeenCalled();
+  full.close();
+  expect(full.isVisible()).toBe(false);
+  expect(full.isDestroyed()).toBe(false);
+  expect(desktop.quit).not.toHaveBeenCalled();
 });

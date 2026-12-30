@@ -364,7 +364,7 @@ case " $* " in
             cat "$HOME/apt-simulation-error" >&2
             exit 100
         fi
-        cat "$HOME/upgrades" 2>/dev/null;;
+        if [ -f "$HOME/upgrades" ]; then cat "$HOME/upgrades"; fi;;
     *" -y full-upgrade "*) [ -f "$HOME/apt-fail" ] && exit 100;;
     *" install "*python3-venv*) touch "$HOME/venv-installed";;
 esac
@@ -2197,7 +2197,6 @@ def test_the_update_question_defaults_to_no(tmp_path, release_server):
     assert "available, not installed" in result.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4759: failed apt simulation reports no updates")
 def test_failed_apt_simulation_does_not_report_no_system_updates(tmp_path, release_server):
     diagnostic = "E: Unable to correct problems, you have held broken packages."
     (tmp_path / "apt-simulation-error").write_text(diagnostic + "\n", encoding="utf-8")
@@ -3937,7 +3936,7 @@ def test_a_screenless_node_gets_the_app_too_and_is_told(tmp_path, release_server
     assert "no screen" in result.stdout
 
 
-def _real_deb(tmp_path):
+def _real_deb(tmp_path, app_script='#!/bin/sh\n[ "$1" = --version ] && echo "Ragon 9.9.9"\n'):
     """A .deb made by the real dpkg-deb, laid out as the desktop job's Forge deb maker lays it out.
 
     The executable's name and the package's folder under /usr/lib come from desktop/electron/app.json
@@ -3949,9 +3948,7 @@ def _real_deb(tmp_path):
     tree = tmp_path / "debtree"
     folder = tree / "usr" / "lib" / app["packageName"]
     folder.mkdir(parents=True)
-    (folder / app["executable"]).write_text(
-        '#!/bin/sh\n[ "$1" = --version ] && echo "Ragon 9.9.9"\n'
-    )
+    (folder / app["executable"]).write_text(app_script)
     (folder / "install-sandbox-profile.sh").write_text(
         '#!/bin/sh\necho "profile for $0" >> "$HOME/sandbox.log"\n'
     )
@@ -3989,6 +3986,32 @@ def test_a_real_deb_is_unpacked_by_the_real_dpkg_deb_and_the_app_answers(tmp_pat
     assert (app / "install-sandbox-profile.sh").is_file()
     assert "ragon-app --version: Ragon 9.9.9" in result.stdout
     assert "Installed the desktop app" in result.stdout
+
+
+@pytest.mark.skipif(shutil.which("dpkg-deb") is None, reason="needs the real dpkg-deb")
+def test_client_app_probe_failure_is_reported(tmp_path, release_server, monkeypatch):
+    # The fixture executable is a script. Give the installer's external library probe
+    # the output an ELF executable with a missing runtime library would produce.
+    monkeypatch.setitem(FAKE_TOOLS, "ldd", "echo 'libfixture.so => not found'")
+    diagnostic = "Desktop fixture could not load its runtime library"
+    assets = binaries(signed=False, target=TARGET)
+    assets["ragon_9.9.9_arm64.deb"] = _real_deb(
+        tmp_path, f"#!/bin/sh\necho '{diagnostic}' >&2\nexit 127\n"
+    )
+    result = run_install(
+        tmp_path,
+        release_server(sign(assets)),
+        "--role",
+        "client",
+        env_extra={"REAL_DPKG_DEB": shutil.which("dpkg-deb")},
+    )
+    assert "The app did not answer" in result.stdout, result.stdout + result.stderr
+    assert (tmp_path / ".local/bin/ragon").is_symlink()
+    assert result.returncode == 1, result.stdout
+    assert "Done." not in result.stdout
+    log = Path(result.stdout.rsplit("Log: ", 1)[1].splitlines()[0])
+    assert log.is_relative_to(tmp_path / ".local/state/dreamference")
+    assert diagnostic in log.read_text(encoding="utf-8")
 
 
 def test_the_sandbox_profile_is_written_when_sudo_needs_no_password(tmp_path, release_server):

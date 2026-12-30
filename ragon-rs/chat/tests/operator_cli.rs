@@ -9,7 +9,8 @@ use std::process::Stdio;
 use ragon_chat::bindings::Binding;
 use ragon_chat::bindings::Bindings;
 use ragon_chat::cli::Environment;
-use ragon_chat::cli::run_cli;
+use ragon_chat::cli::SupervisedDirs;
+use ragon_chat::cli::run_cli_with_browse_supervised;
 use ragon_chat::grouplog;
 use ragon_chat::hooks;
 use ragon_chat::hooks::HooksConfig;
@@ -19,7 +20,10 @@ use ragon_chat::relay_client::Endpoint;
 use ragon_chat::store::WecomConfig;
 
 const CHILD_HOME: &str = "RAGON_TEST_OPERATOR_HOME";
+const FIXTURE_PRIMARY_ID: &str = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
+const FIXTURE_PRIMARY_NAME: &str = "fixture-primary";
 const CHILD_ARGS: &str = "RAGON_TEST_OPERATOR_ARGS";
+const CHILD_STATE: &str = "RAGON_TEST_OPERATOR_STATE";
 
 fn environment(home: &Path) -> Environment {
     Environment { codex_home: home.join(".ragon"), home: home.to_path_buf(), ragon: home.join("no-ragon"), accounts: Some(false) }
@@ -30,7 +34,9 @@ fn environment(home: &Path) -> Environment {
 async fn child_runs_the_command() {
     let Some(home) = std::env::var_os(CHILD_HOME) else { return };
     let args: Vec<String> = std::env::var(CHILD_ARGS).unwrap().split('\n').map(str::to_owned).collect();
-    let code = run_cli(&args, environment(Path::new(&home))).await;
+    let browse = |id: &str| (id == FIXTURE_PRIMARY_ID).then(|| FIXTURE_PRIMARY_NAME.to_owned());
+    let dirs = SupervisedDirs { state_dir: std::env::var_os(CHILD_STATE).map(PathBuf::from), ..Default::default() };
+    let code = run_cli_with_browse_supervised(&args, environment(Path::new(&home)), dirs, &browse).await;
     println!("\nEXIT={code}");
 }
 
@@ -87,6 +93,34 @@ fn files_named(under: &Path, name: &str) -> usize {
             here + if entry.path().is_dir() { files_named(&entry.path(), name) } else { 0 }
         })
         .sum()
+}
+
+#[test]
+fn secondary_status_names_primary() {
+    let home = Home::new();
+    let role = home.0.path().join(".config/dreamference/node-advertise.json");
+    std::fs::write(role, serde_json::json!({ "primary": FIXTURE_PRIMARY_ID }).to_string()).unwrap();
+
+    // Use scratch supervisor state so status never queries the host's service manager.
+    let run = |words: &[&str]| {
+        let output = home.child(words)
+            .env(CHILD_STATE, home.0.path().join("node"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        ended(output)
+    };
+    let (start_code, start_text) = run(&["start"]);
+    assert_eq!(start_code, 2, "{start_text}");
+    assert!(start_text.contains(FIXTURE_PRIMARY_NAME), "{start_text}");
+
+    let (status_code, status_text) = run(&["status"]);
+    assert_eq!(status_code, 0, "{status_text}");
+    assert!(
+        status_text.contains(&format!("Phone bridges run on the primary {FIXTURE_PRIMARY_NAME}."))
+            && !status_text.contains("not running (`ragon chat start`)"),
+        "secondary status should direct the operator to {FIXTURE_PRIMARY_NAME}: {status_text}",
+    );
 }
 
 #[test]

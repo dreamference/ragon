@@ -2176,7 +2176,6 @@ def test_admission_waits_for_the_model_to_be_idle(fake_host, monkeypatch):
     assert clock["now"] >= 1000.0 + 60 + 30
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5463: a busy sample starts the idle interval")
 def test_replica_idle_interval_starts_at_first_zero_request_sample(monkeypatch):
     clock = iter((0.0, 30.0, 60.0, 90.0))
     monkeypatch.setattr(
@@ -3041,6 +3040,16 @@ def test_enable_writes_absolute_paths_and_the_window(tmp_path, monkeypatch):
     assert paused is not None and paused[0]["status"] == "PAUSED"
 
 
+def test_clean_enable_names_usable_scheduler_start(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
+
+    assert NightShiftScheduler._enable_linux("01:30-06:15")
+    output = capsys.readouterr().out
+    assert "start ragon web" in output
+    assert "ragon automations enable" not in output
+
+
 def test_enable_refuses_a_window_it_cannot_read_and_installs_nothing(monkeypatch, capsys):
     commands = []
     monkeypatch.setattr(
@@ -3342,11 +3351,16 @@ def test_a_lane_still_in_use_gets_no_task_while_the_idle_one_takes_them(
     )
     tasks = NightShiftQueue.tasks(setup["night"])
     assert [task["result"].get("model_node") for task in tasks] == [takes_them, takes_them]
+    (report,) = (setup["night"] / "reports").glob("*.md")
+    lane_name = local["name"] if in_use == local["host"] else REPLICA["name"]
+    assert (
+        report.read_text(encoding="utf-8").count(
+            f"{lane_name}: waiting to start the next task: its model idle interval."
+        )
+        == 1
+    )
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #5097: admission misses replicas that wake during the idle wait"
-)
 def test_admission_refreshes_replicas_that_wake_during_the_idle_wait(setup, fake_host, monkeypatch):
     from dreamference.node import NodePairing
     from dreamference.node.door_node_list import DoorNodeList
@@ -3386,7 +3400,7 @@ def test_admission_refreshes_replicas_that_wake_during_the_idle_wait(setup, fake
     monkeypatch.setattr(NightShiftRunner, "sleep", staticmethod(wake_replica))
     monkeypatch.setattr(fake_host, "metrics", classmethod(metrics))
     notes: list[str] = []
-    lanes, _, reason = NightShiftRunner._admit_lanes(
+    lanes, waiting, reason = NightShiftRunner._admit_lanes(
         local_host,
         setup["ragon"],
         NightShiftSettings({"nodes": "paired"}),
@@ -3398,11 +3412,33 @@ def test_admission_refreshes_replicas_that_wake_during_the_idle_wait(setup, fake
     assert awake
     assert reason is None
     assert [lane["host"] for lane in lanes] == [local_host, replica_host], notes
+    assert list(waiting) == [replica_host]
     assert any("Also using replica's model server" in note for note in notes)
     assert all("so its model server was not used" not in note for note in notes)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5464: lane probes can outlast the window")
+def test_refused_admission_does_not_announce_replica_use(setup, fake_host, monkeypatch):
+    local = {**REPLICA, "name": "this machine", "node": None, "host": "http://x"}
+    monkeypatch.setattr(
+        NightShiftRunner,
+        "lanes",
+        classmethod(
+            lambda cls, host, settings: ([local, dict(REPLICA)], ["Also using the replica."])
+        ),
+    )
+    monkeypatch.setattr(
+        fake_host,
+        "metrics",
+        classmethod(lambda cls, host, timeout=3.0: {"running": 1.0, "served": 1.0}),
+    )
+    notes: list[str] = []
+    _, _, reason = NightShiftRunner._admit_lanes(
+        local["host"], setup["ragon"], NightShiftSettings({}), 1, datetime.now().astimezone(), notes
+    )
+    assert reason and "until the window closed" in reason
+    assert notes == []
+
+
 def test_slow_standby_probe_does_not_start_a_task_after_window_close(setup, fake_host, monkeypatch):
     task = queue(setup["night"], setup["repo"])
     clock = {"now": 1000.0}

@@ -662,6 +662,9 @@ function order(file: string, args: readonly string[], options: LedOptions): stri
   if (named === null || (options.shell && !isBatch(named)) || !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) return null;
   // The system would find a shell for a script by itself, and hand it the arguments unquoted.
   const script = isBatch(named) ? named : "";
+  // The held walk uses extended paths, but cmd.exe must open the ordinary name it is given.
+  // MAX_PATH includes the terminating NUL.
+  if (script.length >= 260) throw notStarted(script, "ENAMETOOLONG");
   const identity = script ? scriptIdentity(script) : "";
   if (identity === null) return null;
   const program = script ? systemProgram("cmd.exe") : named;
@@ -714,6 +717,9 @@ export function lead(file: string, args: readonly string[], options: LedOptions)
 /** The error of a program that did not start: as Node gives it, or with what Windows did not allow. */
 function notStarted(file: string, code: string): NodeJS.ErrnoException {
   if (code === "ERR_NOT_HELD") return Object.assign(new Error(NOT_HELD), { code, path: file });
+  if (code === "ENAMETOOLONG") {
+    return Object.assign(new Error("The Windows batch launcher path is too long. Use a shorter path."), { code, path: file });
+  }
   return Object.assign(new Error(`spawn ${file} ${code}`), { code, syscall: `spawn ${file}`, path: file });
 }
 
@@ -760,8 +766,9 @@ class HeldProgram extends EventEmitter {
         stdin: stdin === "pipe" ? "given" : "ignore", outputs, hold, heard: (said) => this.heard(said),
       });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ERR_INVALID_ARG_VALUE") throw error;
-      code = "ERR_NOT_HELD";
+      const failure = (error as NodeJS.ErrnoException).code;
+      if (failure === "ERR_INVALID_ARG_VALUE") throw error;
+      code = failure === "ENAMETOOLONG" ? failure : "ERR_NOT_HELD";
     }
     if (this.led) {
       const { child } = this.led;

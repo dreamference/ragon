@@ -101,6 +101,15 @@ describe.skipIf(windows)("a start on Windows", () => {
     Object.defineProperty(process, "platform", real);
   });
 
+  const nightRunner = () => `/${nodeScript(bin, "night.exe", `
+    setTimeout(() => {
+      const fs = require("node:fs");
+      const result = process.env.RAGON_NIGHT_STARTUP_RESULT;
+      fs.writeFileSync(result + ".tmp", "accepted");
+      fs.renameSync(result + ".tmp", result);
+    }, 350);
+  `)}`;
+
   const quiet = { line: () => undefined, stderr: () => undefined, exit: () => undefined };
   const failed = (promise: Promise<unknown>) => promise.then(() => undefined, () => undefined);
   const starts: [what: string, start: () => unknown, program: () => string, hold: string, window?: string][] = [
@@ -113,7 +122,7 @@ describe.skipIf(windows)("a start on Windows", () => {
     ["gh", () => { vi.stubEnv("RAGON_GH", tool); return failed(listPrs(dir, "open")); }, () => tool, "tree"],
     ["ssh -G", () => failed(sshConfigDump(["-G", "host"], dir)), () => `/${bin}/ssh.exe`, "alone"],
     ["an editor", () => launch(tool, ["x"], dir), () => tool, "free", "detached"],
-    ["Night Shift's run now", () => runNow(tool), () => tool, "free", "detached"],
+    ["Night Shift's run now", () => runNow(nightRunner()), () => `/${bin}/night.exe`, "watched", "detached"],
     ["the installed version", () => startInstead([tool], ["x"]), () => tool, "watched", "detached"],
     ["the helper that names it", () => { try { installedVersion("own", { platform: "win32", state: dir, rescue: tool }); } catch { /* Its answer is no command. */ } }, () => tool, "tree"],
     ["a question to PowerShell", () => failed(windowsServiceCommand("ragon")), () => systemProgram("WindowsPowerShell\\v1.0\\powershell.exe"), "tree"],
@@ -125,6 +134,10 @@ describe.skipIf(windows)("a start on Windows", () => {
     expect(holder.told()[0]).toMatchObject({ program: program(), hold, window, script: "" });
     expect(new Set(node.files)).toEqual(new Set([systemProgram("WindowsPowerShell\\v1.0\\powershell.exe")]));
   }, 20_000);
+
+  it("waits for Night Shift admission after the Windows holder starts it (bug #5634)", async () => {
+    await expect(runNow(nightRunner())).resolves.toBeUndefined();
+  });
 
   it("hands a script to the system's own shell, and names it to the holder, whoever starts it", async () => {
     const shell = shellStandIn(dir, "tool", 'console.log("[]");\n');
@@ -169,6 +182,18 @@ describe.skipIf(windows)("a start on Windows", () => {
     expect(() => startProgram(cmd, ["/d", "/c", "echo", "a b"], { cwd: dir })).toThrow(expect.objectContaining({ code: "ERR_INVALID_ARG_VALUE" }));
     expect(holder.told()).toHaveLength(1);
   }, 20_000);
+
+  it("refuses a long Windows batch path before starting a command (bug #5648)", async () => {
+    const longDir = path.join(dir, ...Array(5).fill("a".repeat(55)));
+    fs.mkdirSync(longDir, { recursive: true });
+    const batch = shellStandIn(longDir, "launcher", "process.exit(0);");
+    expect(batch.script.length).toBeGreaterThanOrEqual(260);
+    await expect(batch.within(() => launch(batch.script, [], dir))).rejects.toMatchObject({
+      code: "ENAMETOOLONG",
+      message: expect.stringContaining("batch launcher"),
+    });
+    expect(fs.existsSync(path.join(longDir, "told"))).toBe(false);
+  });
 
   it("refuses a script selected through a directory link before starting its shell", async () => {
     const file = shellStandIn(dir, "checked", 'console.log("checked");\n').script;

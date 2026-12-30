@@ -286,6 +286,10 @@ pub fn run_with_owned(args: &[String], mut hooks: Box<dyn NodeHooks + Send>) -> 
 /// [`run`] with the launcher's hooks (used by `run` only; the other commands ignore them; `run
 /// --service` runs without them: use [`run_with_owned`] for hooks the service should have).
 pub fn run_with(args: &[String], hooks: &mut dyn NodeHooks) -> i32 {
+    if matches!(args, [flag] if matches!(flag.as_str(), "--help" | "-h")) {
+        println!("{USAGE}");
+        return 0;
+    }
     if args.first().map(String::as_str) == Some("job") {
         return crate::job_cli::run(&args[1..], hooks.airgap_reader());
     }

@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 
 use crate::policy::{AdminCatalogue, AdminLists, POLICY_JSON, Policy};
 use super::job_runner::{self, Ending, Files};
-use super::{job_process, telemetry_export};
+use super::{ask_actions, job_process, telemetry_export};
 
 const MAX_REQUEST_BYTES: usize = 1_048_576;
 const READ_WORKER_GREETING: &str = "{\"ready\":true,\"mode\":\"read-only\"}\n";
@@ -990,10 +990,12 @@ fn host_memory_gb() -> (f64, f64) {
     (0.0, 64.0)
 }
 
-fn read_fleet_tags(home: &Path) -> Map<String, Value> {
-    read_json_file(&state_dir(home).join("fleet-tags.json"))
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
+fn read_fleet_tags(home: &Path) -> Option<BTreeMap<String, Vec<String>>> {
+    let legacy = state_dir(home).join("fleet-tags.json");
+    let mut tags = ask_actions::read_tags(&legacy)?;
+    // The canonical writer's edits take precedence for nodes it has already recorded.
+    tags.extend(ask_actions::read_tags(&ask_actions::fleet_tags_path(home))?);
+    Some(tags)
 }
 
 const BACKUP_UNAVAILABLE: &str = "Backups from this page require a Linux node in this version.";
@@ -1096,11 +1098,8 @@ fn dashboard_summary(home: &Path, chip: Option<&str>) -> Value {
     let (used_gb, total_gb) = host_memory_gb();
     let level = node_airgap_level(home);
     let has_src = has_source_tree(home);
-    let fleet_tags = read_fleet_tags(home);
-    let node_tags = fleet_tags
-        .get(&node_id)
-        .cloned()
-        .unwrap_or_else(|| json!([]));
+    let fleet_tags = read_fleet_tags(home).unwrap_or_default();
+    let node_tags = fleet_tags.get(&node_id).cloned().unwrap_or_default();
     let problems: Vec<_> = disk_problem(free_bytes, total_bytes).into_iter().collect();
     ok_answer(
         format!("{} problem(s)", problems.len()),
@@ -1603,31 +1602,44 @@ fn action_fleet_tag(home: &Path, action: &str, inputs: &Value) -> Value {
     let Some(tag) = inputs.get("tag").and_then(Value::as_str) else {
         return refused("Missing tag.", "inputs");
     };
-    let path = state_dir(home).join("fleet-tags.json");
-    let mut map = read_fleet_tags(home);
-    let mut list: Vec<String> = map
-        .get(node)
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    if action == "fleet.tag.set" {
-        if !list.iter().any(|t| t == tag) {
-            list.push(tag.to_string());
-            list.sort();
-        }
+    match update_fleet_tags(home, node, tag, action == "fleet.tag.set") {
+        Ok(tags) => ok_answer("Fleet tags updated.", json!({ "node": node, "tags": tags, "changed": true })),
+        Err(_) => refused("Could not update fleet tags.", "config_unwritable"),
+    }
+}
+
+fn update_fleet_tags(home: &Path, node: &str, tag: &str, add: bool) -> std::io::Result<Vec<String>> {
+    let path = ask_actions::fleet_tags_path(home);
+    std::fs::create_dir_all(state_dir(home))?;
+    // Use the canonical writer's lock across the read, merge, and atomic replacement.
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let lock = options.open(path.with_extension("lock"))?;
+    lock.lock()?;
+    let mut map = read_fleet_tags(home)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "Unreadable fleet tags"))?;
+    let tags = map.entry(node.to_string()).or_default();
+    if add {
+        tags.push(tag.to_string());
+        tags.sort();
+        tags.dedup();
     } else {
-        list.retain(|t| t != tag);
+        tags.retain(|entry| entry != tag);
     }
-    map.insert(node.to_string(), json!(list));
-    if atomic_write_json(&path, &Value::Object(map)).is_err() {
-        return refused("Could not update fleet tags.", "config_unwritable");
+    let updated = tags.clone();
+    atomic_write_json(&path, &json!(map))?;
+    // Once copied, retire the old store so later canonical deletions stay deleted.
+    match std::fs::remove_file(state_dir(home).join("fleet-tags.json")) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
-    ok_answer("Fleet tags updated.", json!({ "node": node, "tags": list, "changed": true }))
+    Ok(updated)
 }
 
 fn action_model_list(home: &Path) -> Value {
@@ -2907,11 +2919,16 @@ fn cancel_job(
     let Some(mut rec) = read_json_file(&rec_path) else {
         return refused(NO_JOB_MSG, "no_job");
     };
+    let local_refusal = |summary: &str, code: &str| {
+        let mut answer = refused(summary, code);
+        answer["local"] = json!(true);
+        answer
+    };
     let mut did = "The job has ended.".to_string();
     if is_open(&rec) {
         let mut ending = match end() {
             Ok(ending) => ending,
-            Err(why) => return refused(&why, "cancel"),
+            Err(why) => return local_refusal(&why, "cancel"),
         };
         // No runner has begun (one that is just starting, or one of a version before): nothing is
         // stopped or called cancelled unless the recorded process is held first.
@@ -2923,14 +2940,14 @@ fn cancel_job(
                 held(one)
             });
             if let Err(why) = ended {
-                return refused(why, "not_stopped");
+                return local_refusal(why, "not_stopped");
             }
             ending.outcome = if stopped { job_runner::Outcome::Ended } else { job_runner::Outcome::Gone };
         }
         did = ending.outcome.did();
         // It may have finished just before.
         let Some(latest) = read_json_file(&rec_path) else {
-            return refused(&format!("{did} The record of the job could not be read again, so the job is not marked as cancelled."), "cancel");
+            return local_refusal(&format!("{did} The record of the job could not be read again, so the job is not marked as cancelled."), "cancel");
         };
         rec = latest;
         if is_open(&rec) {
@@ -2945,7 +2962,7 @@ fn cancel_job(
                 _ => Err(std::io::Error::other("it does not read back")),
             });
             if let Err(err) = marked {
-                return refused(&format!("{did} The job could not be marked as cancelled ({err}), so it is still shown as running. Cancel it again."), "cancel");
+                return local_refusal(&format!("{did} The job could not be marked as cancelled ({err}), so it is still shown as running. Cancel it again."), "cancel");
             }
         }
         ending.marked();
@@ -2954,7 +2971,7 @@ fn cancel_job(
     if listed.is_none_or(|row| row["state"] != rec["state"])
         && let Err(err) = upsert_index_entry(home, &rec)
     {
-        return refused(&format!("{did} The job has ended, but the list of jobs could not be updated ({err}). Cancel it again."), "cancel");
+        return local_refusal(&format!("{did} The job has ended, but the list of jobs could not be updated ({err}). Cancel it again."), "cancel");
     }
     json!({ "ok": true, "local": true, "record": scrub_job_record(rec) })
 }
@@ -3130,6 +3147,30 @@ mod tests {
 
     use super::*;
     use job_process::tests::Running;
+
+    #[test]
+    fn native_fleet_tags_share_the_admin_state_file() {
+        let home = tempfile::tempdir().unwrap();
+        let state = state_dir(home.path());
+        let canonical = state.join("admin-fleet-tags.json");
+        let legacy = state.join("fleet-tags.json");
+        atomic_write_json(&canonical, &json!({"node-a":["existing"]})).unwrap();
+        atomic_write_json(&legacy, &json!({"node-a":["obsolete"],"node-b":["legacy"]})).unwrap();
+
+        let answer = run_one(home.path(), &json!({
+            "action":"fleet.tag.set", "inputs":{"node":"node-a","tag":"native"}
+        }));
+        assert_eq!(answer["ok"], true, "{answer}");
+        let admin_tags = |node| super::super::ask_actions::node_tags_in(&canonical, node).unwrap();
+        assert_eq!(admin_tags("node-a"), ["existing", "native"]);
+        assert_eq!(admin_tags("node-b"), ["legacy"]);
+
+        // The dashboard and placement reader both see changes by the canonical writer.
+        atomic_write_json(&canonical, &json!({"node-a":["from-admin"]})).unwrap();
+        assert_eq!(admin_tags("node-a"), ["from-admin"]);
+        let answer = run_one(home.path(), &json!({"action":"dashboard.summary"}));
+        assert_eq!(answer["fields"]["fleetTags"], json!({"node-a":["from-admin"]}));
+    }
 
     /// An empty model folder is a list without models; one that cannot be listed is an error
     /// (tracker #4273).

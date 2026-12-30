@@ -34,22 +34,39 @@ export interface FileDiff {
 }
 
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+const QUOTED_PATH = String.raw`"(?:[^"\\]|\\.)*"`;
+const DIFF_PATHS = new RegExp(`^(${QUOTED_PATH}|a/.+?) (${QUOTED_PATH}|b/.+)$`);
+const PATH_ENCODER = new TextEncoder();
+const PATH_DECODER = new TextDecoder("utf-8", { ignoreBOM: true });
+const ESCAPED_BYTES = new Map([
+  ["a", 7], ["b", 8], ["t", 9], ["n", 10], ["v", 11], ["f", 12], ["r", 13], ['"', 34], ["\\", 92],
+]);
 
 /** Git quotes tabs, quotes and non-ASCII path bytes in its diff headers. */
-function gitPath(name: string): string {
-  const field = name.replace(/\t.*$/, "");
-  if (!field.startsWith('"') || !field.endsWith('"')) return field;
-  const escapes: Record<string, string> = { a: "\x07", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
-  const path = field.slice(1, -1).replace(/(?:\\[0-7]{3})+|\\./g, (escaped) => {
-    if (escaped.length === 2) return escapes[escaped[1]] ?? escaped[1];
-    const octal = escaped.match(/[0-7]{3}/g) ?? [];
-    return new TextDecoder().decode(Uint8Array.from(octal, (byte) => parseInt(byte, 8)));
-  });
-  return path;
+function decodeGitPath(name: string): string {
+  if (!name.startsWith('"') || !name.endsWith('"')) return name;
+  const bytes: number[] = [];
+  for (const [part, escape] of name.slice(1, -1).matchAll(/\\([0-7]{3}|[abfnrtv"\\])|[^\\]+|\\/g)) {
+    if (escape) bytes.push(ESCAPED_BYTES.get(escape) ?? Number.parseInt(escape, 8));
+    else for (const byte of PATH_ENCODER.encode(part)) bytes.push(byte);
+  }
+  return PATH_DECODER.decode(Uint8Array.from(bytes));
+}
+
+function patchPath(prefix: "a" | "b", name: string): string {
+  const full = prefix + "/" + name;
+  if (!/[\x00-\x20"\\\x7f-\uffff]/.test(full)) return full;
+  let quoted = '"';
+  for (const byte of PATH_ENCODER.encode(full)) {
+    if (byte === 34 || byte === 92) quoted += "\\" + String.fromCharCode(byte);
+    else if (byte < 32 || byte >= 127) quoted += "\\" + byte.toString(8).padStart(3, "0");
+    else quoted += String.fromCharCode(byte);
+  }
+  return quoted + '"';
 }
 
 function stripPrefix(name: string): string {
-  return gitPath(name).replace(/^[ab]\//, "");
+  return decodeGitPath(name.split("\t", 1)[0]).replace(/^[ab]\//, "");
 }
 
 /** Parses a unified diff of one or more files (git's, or `---`/`+++` pairs without `diff --git`). */
@@ -94,8 +111,8 @@ export function parseDiff(text: string): FileDiff[] {
       }
       file.header.push(line);
       if (line.startsWith("diff --git ")) {
-        const names = line.slice(11).match(/^"?a\/(.+?)"? "?b\/(.+?)"?$/);
-        if (names) file.path = names[2];
+        const names = DIFF_PATHS.exec(line.slice(11));
+        if (names) file.path = stripPrefix(names[2]);
       } else if (line.startsWith("--- ")) {
         const name = stripPrefix(line.slice(4));
         if (name === "/dev/null") file.status = "added";
@@ -108,8 +125,8 @@ export function parseDiff(text: string): FileDiff[] {
       else if (line.startsWith("deleted file mode")) file.status = "deleted";
       else if (line.startsWith("rename from ")) {
         file.status = "renamed";
-        file.oldPath = gitPath(line.slice(12));
-      } else if (line.startsWith("rename to ")) file.path = gitPath(line.slice(10));
+        file.oldPath = decodeGitPath(line.slice(12));
+      } else if (line.startsWith("rename to ")) file.path = decodeGitPath(line.slice(10));
       else if (line.startsWith("Preview omitted: ")) file.omission = line.slice("Preview omitted: ".length);
       else if (line.startsWith("Binary files ") || line === "GIT binary patch") file.binary = true;
       continue;
@@ -153,7 +170,7 @@ export function hunkPatch(file: FileDiff, index: number): string {
       return `--- ${field.replace(/^("?)b\//, "$1a/")}\n${destination}\n${hunkText(file.hunks[index])}\n`;
     }
   }
-  const header = file.header.length ? file.header : [`--- a/${file.oldPath ?? file.path}`, `+++ b/${file.path}`];
+  const header = file.header.length ? file.header : [`--- ${patchPath("a", file.oldPath ?? file.path)}`, `+++ ${patchPath("b", file.path)}`];
   return [...header, hunkText(file.hunks[index])].join("\n") + "\n";
 }
 
@@ -191,8 +208,9 @@ export function editPatch(file: FileDiff, index: number, edited: string): string
   const after = edited.replace(/\r\n/g, "\n").replace(/\n$/, "");
   if (after === before) return null;
   const oldLines = newSide(hunk);
-  // A CRLF file keeps its line endings: the text box gives the edited lines without them.
-  const eol = oldLines.length && oldLines.every((line) => line.endsWith("\r")) ? "\r" : "";
+  // An all-deletion hunk has no current lines, so use the removed lines to infer CRLF.
+  const endingLines = oldLines.length ? oldLines : hunk.lines.map((line) => line.text);
+  const eol = endingLines.length && endingLines.every((line) => line.endsWith("\r")) ? "\r" : "";
   const newLines = after === "" ? [] : after.split("\n").map((line) => line + eol);
   // The lines the edit kept at either end are the patch's context, as git expects; what is left between
   // them is replaced. An edit of a hunk's first or last line leaves no context there, which git takes
@@ -208,9 +226,9 @@ export function editPatch(file: FileDiff, index: number, edited: string): string
   const start = oldLines.length ? hunk.newStart : hunk.newStart + 1;
   const header = `@@ -${oldLines.length ? start : start - 1},${oldLines.length} +${newLines.length ? start : start - 1},${newLines.length} @@`;
   return [
-    `diff --git a/${file.path} b/${file.path}`,
-    `--- a/${file.path}`,
-    `+++ b/${file.path}`,
+    `diff --git ${patchPath("a", file.path)} ${patchPath("b", file.path)}`,
+    `--- ${patchPath("a", file.path)}`,
+    `+++ ${patchPath("b", file.path)}`,
     header,
     ...oldLines.slice(0, head).map((line) => ` ${line}`),
     ...removed.map((line) => `-${line}`),
@@ -227,7 +245,7 @@ export function zeroContext(patch: string): boolean {
 
 /** The whole file as a patch. */
 export function filePatch(file: FileDiff): string {
-  const header = file.header.length ? file.header : [`--- a/${file.oldPath ?? file.path}`, `+++ b/${file.path}`];
+  const header = file.header.length ? file.header : [`--- ${patchPath("a", file.oldPath ?? file.path)}`, `+++ ${patchPath("b", file.path)}`];
   return [...header, ...file.hunks.map(hunkText)].join("\n") + "\n";
 }
 

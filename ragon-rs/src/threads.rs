@@ -229,9 +229,13 @@ pub fn messages(thread: &Thread) -> Vec<Message> {
         .collect()
 }
 
+const USAGE: &str = concat!(
+    "usage: ragon threads list [--limit N] [--from signal|telegram|discord|matrix|web|any] [--json]\n",
+    "       ragon threads show <id|prefix> [--json]",
+);
+
 fn usage() -> i32 {
-    eprintln!("usage: ragon threads list [--limit N] [--from signal|telegram|discord|matrix|web|any] [--json]");
-    eprintln!("       ragon threads show <id|prefix> [--json]");
+    eprintln!("{USAGE}");
     2
 }
 
@@ -344,6 +348,10 @@ pub fn run_in(home: &Path, args: &[String], out: &mut dyn std::io::Write) -> i32
 
 /// `ragon threads …` from a shell: the home is `$CODEX_HOME`.
 pub fn run_cli(args: &[String]) -> i32 {
+    if crate::help::requested(args) {
+        println!("{USAGE}");
+        return 0;
+    }
     let Ok(home) = codex_utils_home_dir::find_codex_home() else {
         eprintln!("ragon threads: no Ragon home");
         return 1;

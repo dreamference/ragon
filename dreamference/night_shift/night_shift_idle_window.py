@@ -39,8 +39,11 @@ class NightShiftIdleWindow:
             self.last_served is not None and metrics["served"] != self.last_served
         )
         self.last_served = metrics["served"]
-        if busy or self.quiet_since is None:
-            self.quiet_since = now
-        if not busy and now - self.quiet_since >= self.seconds:
-            return None
+        if busy:
+            self.quiet_since = None
+        else:
+            if self.quiet_since is None:
+                self.quiet_since = now
+            if now - self.quiet_since >= self.seconds:
+                return None
         return min(IDLE_POLL_S, max(1.0, self.seconds))

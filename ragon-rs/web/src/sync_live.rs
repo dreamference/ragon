@@ -350,7 +350,9 @@ impl Live {
             inner.cloud_seen = stale_cloud_cursor(path, now_secs());
         }
         let (changed, _) = tokio::sync::watch::channel(0);
-        Live { queue_file, cloud_notices_file, preview_config, inner: Mutex::new(inner), changed }
+        let live = Live { queue_file, cloud_notices_file, preview_config, inner: Mutex::new(inner), changed };
+        live.expire_waiting(&mut live.lock(), SystemTime::now());
+        live
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -384,6 +386,21 @@ impl Live {
             return;
         }
         let _ = auth::write_private(&self.queue_file, &serde_json::to_string(&waiting).unwrap_or_default());
+    }
+
+    fn expire_waiting(&self, inner: &mut Inner, now: SystemTime) {
+        let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let mut changed = false;
+        for command in &mut inner.commands {
+            if command.state == "waiting" && since_epoch.saturating_sub(Duration::from_secs(command.at)) > QUEUE_FOR {
+                command.state = "expired".to_string();
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_queue(inner);
+            self.bump(inner);
+        }
     }
 
     fn online_hosts<'a>(inner: &'a Inner, device: &str, now: SystemTime) -> impl Iterator<Item = (&'a String, &'a Host)> {
@@ -455,6 +472,7 @@ impl Live {
                 changed = true;
             }
         }
+        self.expire_waiting(&mut inner, now);
         // Commands nobody answered in time.
         for command in inner.commands.iter_mut() {
             if command.state == "delivered" && command.delivered.as_ref().is_some_and(|(_, at)| now.duration_since(*at).unwrap_or_default() > ANSWER_WITHIN) {
@@ -469,10 +487,6 @@ impl Live {
                 command.state = "expired".to_string();
                 changed = true;
             }
-            if command.state == "waiting" && age > QUEUE_FOR {
-                command.state = "expired".to_string();
-                changed = true;
-            }
         }
         // Commands for this host: its device's, for a thread it holds, or that no host of the
         // device holds (a host can resume a thread), oldest first.
@@ -482,17 +496,30 @@ impl Live {
             .collect();
         // A thread no host holds is resumed by the desktop app when it is open, not by an agent
         // attached to another server, where the owner would not see it.
-        let desktop_elsewhere = Self::online_hosts(&inner, &caller.device, now).any(|(id, host)| *id != host_id && host.kind == "desktop");
-        let this_is_agent = inner.hosts.get(&host_id).is_some_and(|host| host.kind != "desktop");
+        let mut desktop_elsewhere = false;
+        let mut desktop_projects = BTreeSet::new();
+        for (_, host) in Self::online_hosts(&inner, &caller.device, now).filter(|(id, host)| id.as_str() != host_id.as_str() && host.kind == "desktop") {
+            desktop_elsewhere = true;
+            desktop_projects.extend(host.projects.iter().cloned());
+        }
+        let this_host = &inner.hosts[&host_id];
+        let this_is_agent = this_host.kind != "desktop";
+        let projects = this_host.projects.clone();
         let mut out = Vec::new();
         let mut requeue = false;
         for command in inner.commands.iter_mut() {
             let mine = command.device == caller.device
                 && (command.state == "queued" || command.state == "waiting")
-                && match &command.thread {
-                    Some(thread) if holding.contains(thread) => true,
-                    Some(thread) if held_elsewhere.contains(thread) => false,
-                    _ => !(this_is_agent && desktop_elsewhere),
+                && if command.kind == "start" {
+                    command.cwd.as_ref().is_some_and(|cwd| {
+                        projects.contains(cwd) && !(this_is_agent && desktop_projects.contains(cwd))
+                    })
+                } else {
+                    match &command.thread {
+                        Some(thread) if holding.contains(thread) => true,
+                        Some(thread) if held_elsewhere.contains(thread) => false,
+                        _ => !(this_is_agent && desktop_elsewhere),
+                    }
                 };
             if mine {
                 requeue |= command.state == "waiting";
@@ -580,7 +607,8 @@ impl Live {
 
     /// The events of a thread after `after`, and its state.
     pub fn follow(&self, thread: &str, after: u64) -> Following {
-        let inner = self.lock();
+        let mut inner = self.lock();
+        self.expire_waiting(&mut inner, SystemTime::now());
         // Numbers start again with every run: a cursor past them was given out before a restart.
         let restarted = after > inner.seq;
         let after = if restarted { 0 } else { after };
@@ -611,6 +639,7 @@ impl Live {
         }
         let now = SystemTime::now();
         let mut inner = self.lock();
+        self.expire_waiting(&mut inner, now);
         let online = Self::online_hosts(&inner, owner, now).next().is_some();
         let text = ask.text.as_ref().map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
         if text.as_ref().is_some_and(|text| text.len() > TEXT_CAP) {
@@ -698,7 +727,9 @@ impl Live {
     }
 
     pub fn command_state(&self, id: u64) -> Option<Command> {
-        self.lock().commands.iter().find(|command| command.id == id).map(Command::told)
+        let mut inner = self.lock();
+        self.expire_waiting(&mut inner, SystemTime::now());
+        inner.commands.iter().find(|command| command.id == id).map(Command::told)
     }
 
     /// Notices after `after`, and the newest number.
@@ -1187,6 +1218,44 @@ mod tests {
     }
 
     #[test]
+    fn start_routes_to_the_host_offering_its_project() {
+        let live = Live::new(scratch("start-project"));
+        let laptop = device("lap", auth::Scope::Control, true);
+        let phone = device("ph", auth::Scope::Control, false);
+        let shared_project = "/projects/shared".to_string();
+        let agent_project = "/projects/agent".to_string();
+        let mut desktop = post(vec![], &[]);
+        desktop.projects.push(shared_project.clone());
+        let agent = HostPost {
+            host: "agent-1".to_string(),
+            kind: "agent".to_string(),
+            projects: vec![agent_project.clone(), shared_project.clone()],
+            ..HostPost::default()
+        };
+        assert!(live.host_post(&laptop, desktop.clone(), &owners, &title).is_empty());
+        assert!(live.host_post(&laptop, agent.clone(), &owners, &title).is_empty());
+        assert!(live.presence("lap").projects.contains(&agent_project));
+
+        let start = |cwd| live.command(&phone, Ask {
+            kind: "start".to_string(),
+            cwd: Some(cwd),
+            text: Some("go".to_string()),
+            ..Ask::default()
+        }, "lap").unwrap().id;
+        let agent_command = start(agent_project);
+        let shared_command = start(shared_project.clone());
+
+        let desktop_commands = live.host_post(&laptop, desktop.clone(), &owners, &title);
+        assert_eq!(desktop_commands.iter().map(|command| command.id).collect::<Vec<_>>(), [shared_command]);
+        let agent_commands = live.host_post(&laptop, agent.clone(), &owners, &title);
+        assert_eq!(agent_commands.iter().map(|command| command.id).collect::<Vec<_>>(), [agent_command]);
+
+        let shared_command = start(shared_project);
+        assert!(live.host_post(&laptop, agent, &owners, &title).is_empty());
+        assert_eq!(live.host_post(&laptop, desktop, &owners, &title)[0].id, shared_command);
+    }
+
+    #[test]
     fn the_queue_for_an_offline_device_is_counted_per_thread_and_a_device_is_online_by_its_own_hosts() {
         let live = Live::new(scratch("per-thread"));
         let phone = device("ph", auth::Scope::Control, false);
@@ -1300,6 +1369,46 @@ mod tests {
         old(25);
         assert!(live.host_post(&laptop, post(vec![], &[]), &owners, &title).is_empty(), "too old to hand over");
         assert_eq!(live.command_state(sent.id).unwrap().state, "expired");
+    }
+
+    #[test]
+    fn expired_waiting_messages_do_not_fill_queue_after_restart() {
+        let dir = scratch("expired-after-restart");
+        let live = Live::new(dir.clone());
+        let phone = device("ph", auth::Scope::Control, false);
+        for _ in 0..QUEUE_PER_THREAD {
+            live.command(&phone, send_ask(Some(T), Some("old")), "lap").unwrap();
+        }
+        {
+            let mut inner = live.lock();
+            for command in &mut inner.commands {
+                command.at = now_secs() - QUEUE_FOR.as_secs() - 1;
+            }
+            live.save_queue(&inner);
+        }
+
+        assert!(live.follow(T, 0).queued.is_empty(), "a follower does not need a host post to stop seeing old messages");
+        assert!(live.command(&phone, send_ask(Some(T), Some("new")), "lap").is_ok());
+        drop(live);
+
+        let live = Live::new(dir.clone());
+        let queued = live.follow(T, 0).queued;
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].text.as_deref(), Some("new"));
+
+        // An older hub can leave an already expired entry on disk when it shuts down.
+        {
+            let mut inner = live.lock();
+            inner.commands[0].at = now_secs() - QUEUE_FOR.as_secs() - 1;
+            live.save_queue(&inner);
+        }
+        drop(live);
+        let live = Live::new(dir);
+        assert!(live.follow(T, 0).queued.is_empty());
+        let saved: Vec<Command> = serde_json::from_str(&std::fs::read_to_string(&live.queue_file).unwrap()).unwrap();
+        assert!(saved.is_empty(), "expired entries are removed from the persisted queue");
+        let laptop = device("lap", auth::Scope::Control, true);
+        assert!(live.host_post(&laptop, post(vec![], &[]), &owners, &title).is_empty());
     }
 
     #[test]

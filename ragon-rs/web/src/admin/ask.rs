@@ -308,8 +308,14 @@ fn words(text: &str) -> Vec<String> {
         .to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
         .filter(|word| word.chars().count() >= 3 && !STOP_WORDS.contains(word))
-        .map(|word| word.trim_end_matches('s').to_string())
-        .filter(|word| word.len() >= 3)
+        .map(|word| {
+            let stem = word.strip_suffix('s').unwrap_or(word);
+            if stem.ends_with('s') || stem.chars().count() < 3 {
+                word.to_owned()
+            } else {
+                stem.to_owned()
+            }
+        })
         .collect();
     out.sort();
     out.dedup();
@@ -3094,6 +3100,30 @@ mod tests {
     }
 
     #[test]
+    fn reference_ranks_dns_for_a_short_acronym_query() {
+        let reference = Reference::parse(
+            &json!({
+                "pages": [{"id": "accounts"}],
+                "controls": [{"page": "accounts", "id": "profile", "kind": "button"}],
+                "actions": [],
+                "cli": [
+                    {"path": "stream"},
+                    {"path": "stress"},
+                    {"path": "backup"},
+                    {"path": "dns"}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        for (query, expected) in [("Show DNS", "dns"), ("stress", "stress"), ("backups", "backup")] {
+            let hits = reference.search(query, Some("accounts"), None, &[]);
+            assert_eq!(hits.first().map(|doc| doc.id.as_str()), Some(expected), "{query}");
+        }
+    }
+
+    #[test]
     fn page_actions_survive_a_tight_excerpt_on_each_registered_page() {
         let reference = Reference::parse(&json!({
             "pages": [{"id":"accounts"}, {"id":"nodes"}], "controls": [],
@@ -3707,6 +3737,18 @@ mod tests {
         let prompt = messages(reference(), &q, &[]);
         let data = asked_with(&prompt);
         assert!(!data.lines().any(|line| line.starts_with("- fact.dashboard.state@node-1")), "{data}");
+    }
+
+    #[test]
+    #[ignore = "bug #4428"]
+    fn changing_the_model_includes_the_model_name_field_in_the_ask_reference() {
+        let q = question("dashboard", "Where do I change the model?");
+        let prompt = messages(reference(), &q, &[]);
+        let data = asked_with(&prompt);
+        assert!(
+            data.contains("control main-model.set.modelName on page models"),
+            "the Ask reference gives no Models → Model name field for this question"
+        );
     }
 
     #[test]
@@ -4581,6 +4623,25 @@ mod tests {
         // A control that is not a fact adds nothing.
         let plain = checked(reference, &catalogue, &q, r#"{"answer":"Here.","go":"backup.now","goPage":"dashboard","goNode":"node-1"}"#);
         assert!(plain.body["citations"].as_array().unwrap().is_empty(), "{}", plain.body);
+    }
+
+    #[test]
+    #[ignore = "bug #4427"]
+    fn an_audit_retention_answer_in_other_words_still_cites_the_retention_fact() {
+        let q = question("audit", "How long is the admin audit kept?");
+        let reply = checked(
+            reference(),
+            &catalogue(),
+            &q,
+            r#"{"answer":"The admin audit is kept for 90 days; lines older than that are removed."}"#,
+        );
+        assert_eq!(reply.status, 200);
+        assert!(reply.body["summary"].as_str().unwrap().contains("90 days"));
+        let citations = reply.body["citations"].as_array().expect("Ask citations");
+        assert!(
+            citations.iter().any(|citation| citation["id"] == "fact.audit.retention"),
+            "evidence not cited: fact.audit.retention; {}", reply.body
+        );
     }
 
     #[test]

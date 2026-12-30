@@ -1388,7 +1388,7 @@ const WEB_ROUTES: Array<[AutomationHttpMethod, RegExp]> = [
 /** Apply, Discard and the diff run Git over a whole checkout. */
 const GIT_TIMEOUT_MS = 120_000;
 
-export const WEB_NEEDED = "Automation runs need ragon web on this machine: start it with `ragon web`.";
+export const WEB_NEEDED = "Automation runs need ragon web on this machine: start it with `ragon web start`.";
 
 /** The scheduler ticks at least once a minute (`MAX_SLEEP_MS` in ragon-rs/automations-sched/src/engine.rs). */
 const TICK_IS_FRESH_MS = 120_000;
@@ -1545,7 +1545,16 @@ export async function automationsRequest(
   }
 
   const why = notRunHere(platform, codexHome);
-  if (webOnly) throw new Error(why ?? WEB_NEEDED);
+  if (webOnly) {
+    const ownHome = path.join(homeDir, ".ragon");
+    const realHome = (dir: string) => fs.promises.realpath(dir).catch(() => null);
+    const isOwnHome = path.resolve(codexHome) === path.resolve(ownHome) ||
+      await realHome(codexHome) === (await realHome(ownHome) ?? ownHome);
+    if ((platform === "linux" || platform === "darwin") && !isOwnHome) {
+      throw new Error("Automation runs need ragon web on this machine: run `ragon web serve` with CODEX_HOME set to this app's home.");
+    }
+    throw new Error(why ?? WEB_NEEDED);
+  }
   if (why) refuseUnrunnable(codexHome, method, routePath, body, why);
   const answer = method === "GET"
     ? localAutomationsRequest(codexHome, homeDir, method, routePath, body)

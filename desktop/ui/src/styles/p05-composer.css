@@ -6,6 +6,8 @@
 .composer-actions { display: flex; gap: 6px; align-items: center; padding: 6px 8px 8px; }
 /* Every control of the box's foot is 28px tall. */
 .composer-actions :is(.chip, button.icon, button.steer) { height: 28px; }
+.composer-actions .editor-context-chip { display: block; min-width: 0; max-width: 50%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.composer-actions .editor-context-chip[aria-pressed="false"] { color: var(--muted); background: transparent; }
 .composer-actions button.icon { justify-content: center; width: 28px; padding: 0; line-height: 18px; border-radius: 50%; }
 .composer-actions button.icon:not(:hover) { color: var(--faint); }
 .composer-actions select { border: none; background-color: transparent; font-size: 13px; color: var(--muted); padding-block: 4px; padding-inline-start: 6px; border-radius: 6px; cursor: pointer; }

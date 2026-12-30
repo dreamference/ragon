@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { findEditors, execProgram, openCommand, openOrReveal, systemDataDirs, terminalCommand, whyNotOpened } from "./editors";
 import { hunkPatch, parseDiff, underDirectory } from "../../ui/src/diff";
@@ -638,7 +638,7 @@ describe("editors", () => {
       expect(await whyNotOpened(path.join(dir, "readme.txt"), "document", platform, "")).toMatch(/^readme.txt is not a document type/);
     }
     // Folders open in the file manager, except a bundle a Mac would launch.
-    for (const platform of ["win32", "darwin", "linux"] as const) expect(await whyNotOpened(plain, "folder", platform, "")).toBeNull();
+    for (const platform of ["win32", "linux", process.platform] as const) expect(await whyNotOpened(plain, "folder", platform, "")).toBeNull();
     expect(await whyNotOpened(app, "folder", "darwin", "")).toMatch(/^Tool.app is a bundle a Mac would launch/);
     expect(await whyNotOpened(app, "folder", "linux", "")).toBeNull();
     expect(await whyNotOpened(path.join(dir, "notes.md"), "folder", "linux", "")).toBe("notes.md is not a folder");
@@ -654,11 +654,65 @@ describe("editors", () => {
     await expect(openOrReveal(path.join(dir, "disk.dmg"), system, "document", "darwin", "")).rejects.toThrow(/shown in its folder instead/);
     await expect(openOrReveal(path.join(dir, "readme.txt"), system, "document", "linux", "")).rejects.toThrow(/shown in its folder instead/);
     await expect(openOrReveal(path.join(dir, "missing.md"), system, "document", "linux", "")).rejects.toThrow("missing.md is not there");
-    await openOrReveal(plain, system, "folder", "darwin", "");
+    await openOrReveal(plain, system, "folder", process.platform, "");
     await expect(openOrReveal(app, system, "folder", "darwin", "")).rejects.toThrow(/bundle/);
     expect(calls).toEqual(["open report.pdf", "show help.chm", "show disk.dmg", "show readme.txt", "open project", "show Tool.app"]);
     await expect(openOrReveal(path.join(dir, "notes.md"), { ...system, openPath: async () => "no app for this type" }, "document", "linux", "")).rejects.toThrow("no app for this type");
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.skipIf(process.platform !== "darwin")("opens an ordinary dotted directory on macOS (bug #5643)", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-open-folder-"));
+    const plain = path.join(dir, "project.v2");
+    const app = path.join(dir, "Tool.app");
+    const link = path.join(dir, "project-link");
+    try {
+      fs.mkdirSync(plain);
+      fs.mkdirSync(app);
+      fs.symlinkSync(app, link, "dir");
+      const calls: string[] = [];
+      const system = {
+        openPath: async (target: string) => (calls.push(`open ${target}`), ""),
+        showItemInFolder: (target: string) => void calls.push(`show ${target}`),
+      };
+      await expect(openOrReveal(app, system, "folder")).rejects.toThrow(/bundle/);
+      await expect(openOrReveal(link, system, "folder")).rejects.toThrow(/bundle/);
+      await openOrReveal(plain, system, "folder");
+      expect(calls).toEqual([`show ${app}`, `show ${link}`, `open ${plain}`]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("discovers code.cmd on an absolute Windows PATH (bug #5639)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-editors-cmd-"));
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const originalStat = fs.statSync.bind(fs);
+    const windowsBin = String.raw`C:\Editors`;
+    const stat = vi.spyOn(fs, "statSync").mockImplementation(((file, options) => {
+      const probe = String(file);
+      if (path.win32.dirname(probe) === windowsBin) {
+        return originalStat(path.join(dir, path.win32.basename(probe)), options);
+      }
+      return originalStat(file, options);
+    }) as typeof fs.statSync);
+    const command = path.win32.join(windowsBin, "code.cmd");
+    try {
+      fs.writeFileSync(path.join(dir, "code.cmd"), "");
+      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+      vi.stubEnv("PATH", "relative");
+      expect(findEditors(dir, [])).toEqual([]);
+      vi.stubEnv("PATH", '"' + windowsBin + '"');
+      expect(findEditors(dir, [])).toContainEqual({ id: "code", name: "VS Code", command });
+      fs.writeFileSync(path.join(dir, "code.exe"), "");
+      expect(findEditors(dir, []).find((editor) => editor.id === "code")?.command)
+        .toBe(path.win32.join(windowsBin, "code.exe"));
+    } finally {
+      vi.unstubAllEnvs();
+      Object.defineProperty(process, "platform", platform);
+      stat.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   // They are launched in the repository's folder: a name found through a relative PATH entry would be

@@ -274,7 +274,6 @@ def test_review_repair_targets_the_active_speech_revision(
     assert (current / "model.bin").is_file(), "active speech snapshot still lacks model.bin"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5460: fetch accepts invalid speech metadata")
 def test_whisper_fetch_repairs_nonempty_invalid_active_metadata(model_hub, monkeypatch, tmp_path):
     model_hub.put(STT_MODEL, *STT_FILES)
     place = model_hub.cache / ("models--" + STT_MODEL.replace("/", "--"))

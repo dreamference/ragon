@@ -1287,7 +1287,7 @@ async fn pair_signal(args: &[String], resolve_gate: impl std::future::Future<Out
     // The user's command reads the user's key only (in the user's profile, wherever CODEX_HOME
     // is); the machine store is the supervised bridge's (ragon_chat::bindings::supervised_service_key).
     let Some(service_key) = user_service_key(profile) else {
-        writeln!(io.out, "This machine has no node service key (RAGON_API_KEY or ~/.config/dreamference/service-key), so it cannot redeem a binding: `ragon-admin node service-key` makes one on the primary.")?;
+        writeln!(io.out, "This machine has no node service key (RAGON_API_KEY or ~/.config/dreamference/service-key), so it cannot redeem a binding: ask the primary node administrator to configure the service key for this profile, then rerun `ragon signal setup`.")?;
         return Ok(Outcome::done(1));
     };
     let response = primary.authed_json(reqwest::Method::POST, "/ragon/v1/bindings", Some(request)).await?;

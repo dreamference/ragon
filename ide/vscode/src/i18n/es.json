@@ -53,5 +53,7 @@
   "dirtyLanded": "Ragon modificó {files} en el disco. Sus ediciones sin guardar siguen en el editor; si las guarda, reemplazará ese cambio.",
   "dirtyCompare": "Comparar",
   "dirtyCompareTitle": "{file} (en disco ↔ sus ediciones sin guardar)",
-  "requirementsUnread": "Ragon no pudo leer {file}, así que lo que puede restringir está desactivado: {why}"
+  "requirementsUnread": "Ragon no pudo leer {file}, así que lo que puede restringir está desactivado: {why}",
+  "addFileToThreadTitle": "Añadir archivo a la conversación",
+  "addSelectionTitle": "Añadir selección"
 }

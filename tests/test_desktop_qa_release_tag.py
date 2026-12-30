@@ -46,8 +46,8 @@ def test_install_leg_skips_without_release():
 
 
 def _run_exec_leg(tmp_path: Path, ragon_body: str) -> tuple[dict, str]:
-    if sys.platform == "win32":
-        pytest.skip("scripts/qa/desktop_linux_qa.sh is a Linux bash QA script")
+    if sys.platform != "linux":
+        pytest.skip("the desktop exec leg requires Linux")
     import json
 
     text = SCRIPT.read_text(encoding="utf-8")

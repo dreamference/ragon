@@ -6,7 +6,7 @@
 # service manager, icacls and ragon are fake .cmd files that append their arguments to a log; the
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
-param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [switch]$PublicServiceOnly)
+param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [switch]$PublicServiceOnly, [int]$Regression)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -15,7 +15,7 @@ $Tree = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Script
 if ($Errors.Count) { throw "install.ps1 does not parse: $($Errors[0].Message)" }
 $Pieces = @()
 foreach ($Statement in $Tree.EndBlock.Statements) {
-    if ($Statement -is [Management.Automation.Language.FunctionDefinitionAst] -and $Statement.Name -match '^(Get-Node|Test-Zip|Expand-Node|Invoke-Node|Set-Node|Remove-Node|Test-Node|Find-Node|Stop-Node|Close-Node|Save-Node|New-Node|Install-RagonNode|Uninstall-RagonNode)') {
+    if ($Statement -is [Management.Automation.Language.FunctionDefinitionAst] -and $Statement.Name -match '^(Get-Node|Test-Zip|Expand-Node|Invoke-Node|Set-Node|Remove-Node|Test-Node|Find-Node|Stop-Node|Close-Node|Save-Node|New-Node|Install-RagonNode|Uninstall-RagonNode|Replace-ClientBinary)') {
         $Pieces += $Statement.Extent.Text
     } elseif ($Statement -is [Management.Automation.Language.AssignmentStatementAst] -and $Statement.Left.Extent.Text -match '^\$Node(Service|Job|Sandbox|Sshd|Trusted)') {
         $Pieces += $Statement.Extent.Text
@@ -889,6 +889,83 @@ function Test-InstallKind {
         Check "the answer is one plain word" ([IO.File]::ReadAllText($File)) "join`n"
     } finally { Remove-Item -Recurse -Force -LiteralPath (Split-Path -Parent (Split-Path -Parent $File)) -ErrorAction SilentlyContinue }
 }
+function Test-KeepDataUninstall {
+    $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-keep-data-" + [Guid]::NewGuid().ToString("N"))
+    try {
+        $Paths = Get-NodePaths (Join-Path $Temp "pf") (Join-Path $Temp "pd")
+        New-Item -ItemType Directory -Force -Path $Paths.Bin, $Paths.Models, $Paths.NodeState | Out-Null
+        [IO.File]::WriteAllText((Join-Path $Paths.Bin "ragon.exe"), "launcher")
+        $Weight = Join-Path $Paths.Models "weights.bin"
+        [IO.File]::WriteAllText($Weight, "weights")
+        $Id = Get-NodeId $Paths
+        $Hooks = @{
+            Processes = { }; WebTask = { }; Sid = { }; Me = { "fixture" }; WebState = { $Temp }
+            JobService = { }; RemoveFirewall = { }; Busy = { }
+        }
+        # The service manager and ACL tools are Windows-only. All file operations are real.
+        function Invoke-NodeNative { return 0 }
+        Uninstall-RagonNode $Paths @{ Ragon = "fixture"; Icacls = "fixture" } $Hooks "" $false | Out-Null
+        Check "uninstall keeps the model weights" ([IO.File]::ReadAllText($Weight)) "weights"
+        Check "uninstall clears the service state" (Test-Path -LiteralPath $Paths.NodeState) $false
+        $Active = (Test-Path -LiteralPath $Paths.NodeId) -and [bool]([IO.File]::ReadAllText($Paths.NodeId).Trim())
+        Check "kept data does not mark the machine as an active node" $Active $false
+        Check "reinstall restores the same node identity" (Get-NodeId $Paths) $Id
+    } finally {
+        Remove-Item -Recurse -Force -LiteralPath $Temp
+    }
+}
+
+function Test-UnicodeNodeRecord {
+    $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-unicode-record-" + [Guid]::NewGuid().ToString("N"))
+    try {
+        $Paths = Get-NodePaths (Join-Path $Temp "pf") (Join-Path $Temp "pd")
+        New-Item -ItemType Directory -Force -Path $Paths.Bin | Out-Null
+        [IO.File]::WriteAllText((Join-Path $Paths.Bin "ragon.exe"), "launcher")
+        $Choice = Join-Path (Join-Path $Temp ("caf" + [char]0xE9)) "node-choice"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Choice) | Out-Null
+        [IO.File]::WriteAllText($Choice, (Get-NodeChoiceText))
+        Save-NodeRecord $Paths "v0.9.13" @() 8000 "" "" $Choice
+        Check "the record starts at its first key, without a BOM" ([IO.File]::ReadAllBytes($Paths.Record)[0]) ([byte][char]"t")
+        $SavedChoice = [IO.File]::ReadAllLines($Paths.Record) | Where-Object { $_ -like "choice=*" }
+        $Hooks = @{
+            Processes = { }; WebTask = { }; Sid = { }; Me = { "fixture" }; WebState = { $Temp }
+            JobService = { }; RemoveFirewall = { }; Busy = { }
+        }
+        function Invoke-NodeNative { return 0 }
+        Uninstall-RagonNode $Paths @{ Ragon = "fixture" } $Hooks "" $false | Out-Null
+        Check "the recorded choice path round-trips" $SavedChoice "choice=$Choice"
+        Check "uninstall removes the recorded choice file" (Test-Path -LiteralPath $Choice) $false
+    } finally {
+        Remove-Item -Recurse -Force -LiteralPath $Temp
+    }
+}
+
+function Test-ClientPublishFailure {
+    $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-client-publish-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $Temp | Out-Null
+    try {
+        $Target = Join-Path $Temp "ragon.exe"
+        $Stage = Join-Path $Temp "missing.exe"
+        [IO.File]::WriteAllText($Target, "old launcher")
+        Throws "a missing staged binary fails publication" { Replace-ClientBinary $Stage $Target } "missing[.]exe"
+        Check "failed publication keeps the launcher at its original path" (Test-Path -LiteralPath $Target) $true
+        if (Test-Path -LiteralPath $Target) {
+            Check "the old launcher bytes survive" ([IO.File]::ReadAllText($Target)) "old launcher"
+        }
+    } finally {
+        Remove-Item -Recurse -Force -LiteralPath $Temp
+    }
+}
+
+if (-not $Regression -or $Regression -eq 5609) { Test-KeepDataUninstall }
+if (-not $Regression -or $Regression -eq 5627) { Test-UnicodeNodeRecord }
+if (-not $Regression -or $Regression -eq 5620) { Test-ClientPublishFailure }
+if ($Regression) {
+    if ($Failures -or -not $Count) { throw "$Failures of $Count regression checks failed" }
+    Write-Host "All $Count regression checks passed."
+    return
+}
+
 Test-NodeProcesses
 Test-InstallKind
 if ($KindOnly) {

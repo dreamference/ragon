@@ -633,15 +633,12 @@ impl CommandHost<'_> {
     /// Does `work` with what runs from the node's folder and this account's own web page.
     #[cfg(windows)]
     fn with_page<T>(&self, work: impl FnOnce(&ragon_web_server::page_process::node::Node) -> T) -> anyhow::Result<T> {
-        use ragon_supervisor::{advisor_stage, job_service, public_service, windows_service};
+        use ragon_supervisor::windows_service;
         use ragon_web_server::page_process::{node::Node, windows};
         let codex_home = ragon_node_locator::codex_home().context("this account's Ragon folder is not known")?;
         let own = ragon_node_locator::home_dir().is_some_and(|home| ragon_automations_sched::host::is_owner_home(&codex_home, &home));
         let task = if own { ragon_web_server::cli::windows_user_task().ok() } else { None };
-        let services = || {
-            let names = [&self.install.service, &job_service::name(&self.install.service), advisor_stage::SERVICE, public_service::SERVICE_NAME];
-            names.iter().map(|name| Ok(windows_service::query(name)?.map_or(0, |found| found.pid))).collect()
-        };
+        let services = || page_service_pids(&self.install.service, |name| Ok(windows_service::query(name)?.map_or(0, |found| found.pid)));
         Ok(work(&Node {
             root: &self.install.root,
             state: &ragon_web_server::auth::state_dir(&codex_home),
@@ -653,6 +650,19 @@ impl CommandHost<'_> {
             pause: Duration::from_secs(1),
         }))
     }
+}
+
+#[cfg(any(windows, test))]
+fn page_service_pids(service: &str, query: impl FnMut(&str) -> std::io::Result<u32>) -> std::io::Result<Vec<u32>> {
+    use ragon_supervisor::{advisor_stage, job_service, public_service};
+    let names = [
+        service,
+        &job_service::Work::Jobs.name(service),
+        &job_service::Work::Night.name(service),
+        advisor_stage::SERVICE,
+        public_service::SERVICE_NAME,
+    ];
+    names.into_iter().map(query).collect()
 }
 
 impl NodeHost for CommandHost<'_> {
@@ -1133,6 +1143,66 @@ mod native_proof;
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn check_pages_recognizes_running_night_worker() {
+        use ragon_web_server::page_process::{Answer, Held, Listed, Machine, node::Node};
+        use std::{collections::BTreeSet, io};
+
+        struct Processes(Vec<u32>);
+
+        impl Machine for Processes {
+            fn hold(&self, _: u32) -> io::Result<Option<Box<dyn Held>>> {
+                // A service process may be listed even when this open is refused.
+                Err(io::ErrorKind::PermissionDenied.into())
+            }
+
+            fn processes(&self) -> io::Result<Vec<Listed>> {
+                Ok(self.0.iter().map(|&pid| Listed { pid, parent: 0, started: 0, name: "ragon.exe".into() }).collect())
+            }
+
+            fn account(&self) -> io::Result<String> {
+                Ok("fixture".into())
+            }
+
+            fn listens(&self, _: u32, _: u16) -> io::Result<bool> {
+                unreachable!("no web server record")
+            }
+
+            fn answers(&self, _: &Path, _: u16) -> Option<Answer> {
+                unreachable!("no web server record")
+            }
+
+            fn programs(&self, _: &Path) -> io::Result<BTreeSet<String>> {
+                Ok(BTreeSet::from(["ragon.exe".into()]))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let services = || page_service_pids("ragon-node", |name| {
+            Ok(match name {
+                "ragon-node" => 10,
+                "ragon-node-jobs" => 11,
+                "ragon-node-night" => 12,
+                _ => 0,
+            })
+        });
+        let known = Processes(vec![10, 11, 12]);
+        let node = Node {
+            root: dir.path(),
+            state: dir.path(),
+            task: None,
+            services: &services,
+            own: 1,
+            machine: &known,
+            shell: &|_| unreachable!("no web task"),
+            pause: Duration::ZERO,
+        };
+        let unknown = Processes(vec![10, 11, 12, 13]);
+        let why = Node { machine: &unknown, ..node }.look().err().expect("unrelated process blocks the update");
+        assert!(why.contains("process 13"), "{why}");
+        assert!(node.look().is_ok(), "{:?}", node.look().err());
+    }
 
     struct FakeHost<'a> {
         install: &'a NodeInstall,

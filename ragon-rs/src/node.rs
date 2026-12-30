@@ -2199,6 +2199,10 @@ pub fn is_pairing_words(args: &[&str]) -> bool {
 
 /// Runs `ragon node …` and returns the exit code.
 pub async fn run_cli(args: &[String]) -> i32 {
+    if crate::help::requested(args) {
+        println!("{USAGE}");
+        return 0;
+    }
     if let Some(result) = crate::node_model_transfer::command(args) { return result; }
     if let Request::Pairing(rest) = Request::from_args(args) {
         return match rest.as_slice() {
