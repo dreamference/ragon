@@ -1,0 +1,41 @@
+diff --git a/codex-rs/codex-api/src/sse/responses.rs b/codex-rs/codex-api/src/sse/responses.rs
+--- a/codex-rs/codex-api/src/sse/responses.rs
++++ b/codex-rs/codex-api/src/sse/responses.rs
+@@ -1094,2 +1094,37 @@
++    #[tokio::test]
++    #[ignore = "bug #6378: legacy terminal frames drop the output limit"]
++    async fn length_cut_never_decodes_as_completed() {
++        let delta = json!({"type": "response.output_text.delta", "delta": "Before the call. "});
++        let terminal = json!({
++            "type": "response.completed",
++            "response": {
++                "id": "resp_cut",
++                "status": "incomplete",
++                "incomplete_details": {"reason": "max_output_tokens"},
++            },
++        });
++        let sse = format!(
++            "event: response.output_text.delta\ndata: {delta}\n\nevent: response.completed\ndata: {terminal}\n\n"
++        );
++
++        let events = collect_events(&[sse.as_bytes()]).await;
++        assert_eq!(events.len(), 2);
++        assert_matches!(&events[0], Ok(ResponseEvent::OutputTextDelta(delta)) if delta == "Before the call. ");
++        assert_matches!(&events[1], Err(ApiError::Stream(message)) if message.contains("max_output_tokens"));
++    }
++
++    #[tokio::test]
++    async fn finished_response_decodes_as_completed() {
++        let terminal = json!({
++            "type": "response.completed",
++            "response": {"id": "resp_finished", "status": "completed"},
++        });
++        let sse = format!("event: response.completed\ndata: {terminal}\n\n");
++
++        let events = collect_events(&[sse.as_bytes()]).await;
++        assert_eq!(events.len(), 1);
++        assert_matches!(&events[0], Ok(ResponseEvent::Completed { response_id, .. }) if response_id == "resp_finished");
++    }
++
+     #[tokio::test]
+     async fn emits_completed_without_stream_end() {
