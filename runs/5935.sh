@@ -8,7 +8,7 @@ prepare_run_python
 cd "$RUN_REPO"
 
 status=0
-run_pytest 5 --runxfail tests/test_swe_bench_node_identity.py || status=1
+run_pytest 7 --runxfail tests/test_swe_bench_node_identity.py || status=1
 export_codex || exit 1
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 export HOME="$fixture/home"

@@ -11,9 +11,9 @@ import pytest
 from test_model_gate_auth import Engine, enforce, live, sign_in  # noqa: F401
 
 from dreamference.node.service_key import ServiceKey
-from dreamference.swe_bench import SweBenchRunner
+from dreamference.swe_bench import SweBenchNodeRoute, SweBenchRunner
 from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
-from dreamference.vllm_server.model_gate import GATE_DIR
+from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate_service import NODE_FILE
 from dreamference.vllm_server.model_gate_tls import CA_CERT, SERVER_CERT, ModelGateTls
 from tests.test_swe_bench import _bench_clock, bench, run  # noqa: F401
@@ -37,8 +37,8 @@ def prepare_gate(live_gate, accounts):
         ),
         encoding="utf-8",
     )
-    GATE_DIR.mkdir(parents=True, exist_ok=True)
-    (GATE_DIR / NODE_FILE).write_bytes((state / NODE_FILE).read_bytes())
+    model_gate.GATE_DIR.mkdir(parents=True, exist_ok=True)
+    (model_gate.GATE_DIR / NODE_FILE).write_bytes((state / NODE_FILE).read_bytes())
     if accounts:
         enforce(live_gate, True)
         sign_in(live_gate)
@@ -109,7 +109,6 @@ def tls_model_call(endpoint, environment, expected_ca, expected_leaf):
 
 
 @pytest.mark.parametrize("live", ["tls"], indirect=True)
-@pytest.mark.xfail(strict=True, reason="bug #5935: the task receives a plain HTTP model URL")
 def test_task_session_starts_on_a_node_with_accounts(live, bench, monkeypatch):  # noqa: F811
     prepare_gate(live, True)
     tls = ModelGateTls.directory()
@@ -120,7 +119,6 @@ def test_task_session_starts_on_a_node_with_accounts(live, bench, monkeypatch): 
 
 
 @pytest.mark.parametrize("live", ["tls"], indirect=True)
-@pytest.mark.xfail(strict=True, reason="bug #5935: the trusted host fingerprint is not passed")
 def test_plain_info_cannot_supply_the_task_fingerprint(live, bench, monkeypatch, tmp_path):  # noqa: F811
     prepare_gate(live, True)
     trusted = ModelGateTls.directory() / CA_CERT
@@ -148,7 +146,6 @@ def test_plain_info_cannot_supply_the_task_fingerprint(live, bench, monkeypatch,
 
 
 @pytest.mark.parametrize("live", ["tls"], indirect=True)
-@pytest.mark.xfail(strict=True, reason="bug #5935: the relay advertises a plain HTTP URL")
 def test_accounts_relay_preserves_the_nodes_tls_certificate(live, monkeypatch):  # noqa: F811
     prepare_gate(live, True)
     origin = f"https://{NAME}:{live['port']}"
@@ -197,7 +194,6 @@ def test_a_node_without_accounts_keeps_its_http_model_url(live, bench, monkeypat
 
 
 @pytest.mark.parametrize("live", ["tls"], indirect=True)
-@pytest.mark.xfail(strict=True, reason="bug #5935: the task has no trusted TLS settings")
 def test_wrong_fingerprint_stops_the_task_before_sending_credentials(
     live,  # noqa: F811
     bench,  # noqa: F811
@@ -227,3 +223,24 @@ def test_wrong_fingerprint_stops_the_task_before_sending_credentials(
         tls_model_call(endpoint, environment, tls / CA_CERT, tls / SERVER_CERT)
     assert received == []
     assert Engine.seen == []
+
+
+@pytest.mark.parametrize("live", ["tls"], indirect=True)
+def test_no_task_starts_when_the_nodes_authority_cannot_be_read(live, bench, monkeypatch, capsys):  # noqa: F811
+    prepare_gate(live, True)
+    (ModelGateTls.directory() / CA_CERT).unlink()
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", f"http://{GATEWAY}:{live['port']}")
+    monkeypatch.setattr(SweBenchDocker, "ensure_network", lambda _name: GATEWAY)
+    assert run(bench, instances=[INSTANCE], evaluate=False) == 1
+    assert not [call for call in bench["docker"].calls if call[0] == "run"]
+    assert "certificate authority cannot be read" in capsys.readouterr().out
+
+
+def test_a_route_keeps_the_scheme_of_a_relayed_server_and_brackets_an_ipv6_gateway():
+    relayed = SweBenchNodeRoute.relayed
+    assert relayed("192.0.2.1", 40001, "https://node-b.local") == "https://192.0.2.1:40001"
+    assert relayed("2001:db8::1", 40001, "http://node-b.local") == "http://[2001:db8::1]:40001"
+    assert [SweBenchNodeRoute.port_of(f"{s}://node-b.local") for s in ("https", "http")] == [
+        443,
+        8000,
+    ]
