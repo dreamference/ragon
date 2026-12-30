@@ -1362,35 +1362,6 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         || fail "cannot put the node's virtualenv in $VENV_DIR: $refusal. Nothing was downloaded or installed; set RAGON_VENV to a new or empty folder, and run this again."
 fi
 
-# Use the same state and lock as ragon update and ragon-rescue, before reading a release.
-# An install through the old paths cannot change a machine that has an update record.
-case "$os" in
-    apple-darwin) UPDATE_STATE="/Library/Application Support/Ragon Update" ;;
-    *) UPDATE_STATE=/var/lib/ragon-update ;;
-esac
-UPDATE_LOCK_HELD=0
-
-lock_update_state() {
-    local lock="$UPDATE_STATE/update.lock" record="$UPDATE_STATE/record.json" status=0
-    [ -d "$UPDATE_STATE" ] || return 0
-    if [ -L "$lock" ] || { [ -e "$lock" ] && [ ! -f "$lock" ]; }; then
-        fail "cannot lock $lock: it is not a plain file. Nothing was downloaded or installed."
-    fi
-    if { exec 5<> "$lock"; } 2>"$WORK/update-lock.log"; then
-        take_lock 5 0 || status=$?
-        case "$status" in
-            0) UPDATE_LOCK_HELD=1 ;;
-            1) fail "another update or rollback is running. Nothing was downloaded or installed." ;;
-            *) fail "cannot lock $lock. Nothing was downloaded or installed." ;;
-        esac
-    elif [ -w "$lock" ] || { [ ! -e "$lock" ] && [ -w "$UPDATE_STATE" ]; }; then
-        fail "cannot open $lock: $(<"$WORK/update-lock.log")"
-    fi
-    if [ -e "$record" ] || [ -L "$record" ]; then
-        fail "an update record exists at $record. If an update or rollback is unfinished, run ragon-rescue --resume; otherwise use ragon update. Nothing was downloaded or installed."
-    fi
-}
-
 WORK="$(mktemp -d)"
 KEEPALIVE=""
 MOUNTED=""
@@ -1399,17 +1370,8 @@ cleanup() {
     if [ -n "$MOUNTED" ]; then hdiutil detach "$MOUNTED" -force -quiet 2>/dev/null || true; fi
     rm -rf "$WORK"
     if [ -n "$KEEPALIVE" ]; then kill "$KEEPALIVE" 2>/dev/null || true; fi
-    if [ "$UPDATE_LOCK_HELD" = 1 ]; then
-        # A daemon may have inherited the descriptor. Release the lock explicitly.
-        if command -v flock > /dev/null 2>&1; then flock -u 5 || true
-        elif command -v perl > /dev/null 2>&1; then
-            perl -e 'open(my $file, "<&=", 5) and flock($file, 8)' || true
-        fi
-        exec 5>&-
-    fi
 }
 trap cleanup EXIT
-lock_update_state
 
 # -- the release -----------------------------------------------------------------------------
 

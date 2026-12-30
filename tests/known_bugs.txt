@@ -50,3 +50,4 @@
 5480 ragon-rs/desk/src/undo/tests.rs::a_stream_list_left_by_an_interrupted_snapshot_is_dropped
 4714 desktop/electron/src/ipc-account.test.ts::ignores an inherited RAGON_BIN in the missing-launcher fixture (bug #4714)
 4857 ragon-docs-rs/src/requests.rs::drain_keeps_concurrent_rebuild
+4758 tests/test_release_install.py::test_install_stops_before_a_download_when_the_shared_update_lock_is_held
