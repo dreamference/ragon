@@ -308,8 +308,14 @@ fn words(text: &str) -> Vec<String> {
         .to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
         .filter(|word| word.chars().count() >= 3 && !STOP_WORDS.contains(word))
-        .map(|word| word.trim_end_matches('s').to_string())
-        .filter(|word| word.len() >= 3)
+        .map(|word| {
+            let stem = word.strip_suffix('s').unwrap_or(word);
+            if stem.ends_with('s') || stem.chars().count() < 3 {
+                word.to_owned()
+            } else {
+                stem.to_owned()
+            }
+        })
         .collect();
     out.sort();
     out.dedup();
@@ -3094,7 +3100,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5557: reference search discards short words ending in s"]
     fn reference_ranks_dns_for_a_short_acronym_query() {
         let reference = Reference::parse(
             &json!({
