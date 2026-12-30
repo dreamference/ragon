@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import time
 import sys
 import urllib.error
 from pathlib import Path
@@ -229,3 +231,35 @@ def test_remote_update_call_branches(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(NodeApiRoute, "send", reply(202, done))
     ran = Updates._call_remote_update(MEMBER, "updates:run", {})
     assert ran["ok"] is True and ran["fields"] == {"version": "9"}
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5746: legacy restore leaves the newer VERSION")
+def test_completed_legacy_rollback_restores_version_and_reports_running_unit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = tmp_path / "bin" / "ragon"
+    binary.parent.mkdir()
+    binary.write_text("old launcher", encoding="utf-8")
+    version = tmp_path / "VERSION"
+    version.write_text("v1.0.0\n", encoding="utf-8")
+    monkeypatch.setattr(Updates, "_ragon_executable", staticmethod(lambda: str(binary)))
+    assert Updates._stash_current_binary(binary, "1.0.0")
+    binary.write_text("new launcher", encoding="utf-8")
+    version.write_text("v1.1.0\n", encoding="utf-8")
+
+    def systemctl(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert args[:3] == ["systemctl", "--user", "show"]
+        started = int(time.monotonic() * 1_000_000)
+        return subprocess.CompletedProcess(
+            args, 0, f"Id=ragon-web.service\nExecMainStartTimestampMonotonic={started}\n"
+        )
+
+    monkeypatch.setattr(subprocess, "run", systemctl)
+    result = Updates.update_rollback({"nodes": [LOCAL]})
+
+    assert result["ok"] is True
+    assert binary.read_text(encoding="utf-8") == "old launcher"
+    assert version.read_text(encoding="utf-8") == "v1.0.0\n"
+    assert "Rolled back" not in result["summary"]
+    assert "ragon-web.service" in result["fields"]["items"][0]["summary"]
+    assert "update.restart" in result["fields"]["items"][0]["summary"]
