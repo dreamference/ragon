@@ -660,29 +660,46 @@ impl Probe for SystemProbe {
     }
 
     fn is_pid_alive(&mut self, pid: i32) -> bool {
-        let proc_stat = PathBuf::from(format!("/proc/{pid}/stat"));
-        if proc_stat.exists() {
+        #[cfg(target_os = "linux")]
+        {
+            let proc_stat = PathBuf::from(format!("/proc/{pid}/stat"));
+            if !proc_stat.exists() {
+                return false;
+            }
             if let Ok(contents) = std::fs::read_to_string(&proc_stat)
                 && let Some(rparen) = contents.rfind(')')
             {
-                let rest = contents[rparen + 1..].trim_start();
-                if rest.starts_with('Z') {
-                    return false;
-                }
+                return !contents[rparen + 1..].trim_start().starts_with('Z');
             }
-            return true;
+            true
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(all(unix, not(target_os = "linux")))]
+        {
+            // Signal zero checks existence and permission without sending a signal.
+            (unsafe { libc::kill(pid, 0) }) == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, WAIT_TIMEOUT};
+            use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+            use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
+
+            // A process handle is signaled at exit, including when its exit code is 259.
+            unsafe {
+                let handle = OpenProcess(SYNCHRONIZE, 0, pid as u32);
+                if handle == 0 {
+                    return std::io::Error::last_os_error().raw_os_error()
+                        == Some(ERROR_ACCESS_DENIED as i32);
+                }
+                let running = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+                CloseHandle(handle);
+                running
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             false
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            ragon_safegit::programs::start("kill")
-                .args(["-0", &pid.to_string()])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
         }
     }
 
@@ -1548,7 +1565,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6112: permission-denied and Windows PID probes report live processes as exited"]
     fn system_probe_reports_live_pids() {
         let mut probe = SystemProbe::new();
         assert!(probe.is_pid_alive(std::process::id() as i32), "current process");
