@@ -218,7 +218,7 @@ Read the docs: [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/)
 64 GB unified memory runs an entry node; 128 GB runs a full node. On Linux and Windows, physical 32 GB machines are refused at start with a plain message in GiB (use client mode instead). An Apple M5 Mac with 32 GB can still be installed by hand (install.sh --role node), for one short conversation at a time, and starts with a small-memory warning, unless macOS reports no memory size or not even one short session fits in the available memory. AMD and Apple silicon nodes serve text and code only and refuse image requests.
 
 - NVIDIA DGX Spark (128 GB unified memory, Linux, text and image input)
-- Apple silicon Mac (M2 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5; M2, M3 and M4 untested; macOS 27.2+)
+- Apple silicon Mac (M2 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5; M2, M3 and M4 supported; macOS 27.2+)
 - Windows 11 on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB)
 - Linux on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB, Ubuntu 24.04)
 
@@ -266,7 +266,7 @@ Each cell about another product quotes that product's own public documentation, 
 <details>
 <summary><b>Do I need a DGX Spark?</b></summary>
 
-A DGX Spark runs the model. Ragon also runs the model on Linux with AMD Ryzen AI Max (64 GB or 128 GB); physical 32 GB machines are refused with a plain message in GiB. Apple silicon Macs (M2 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5; M2, M3 and M4 untested) and Windows 11 with AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB) can run the model too. Any Linux, macOS or Windows 11 computer can connect as a client (Windows uses [the PowerShell install script](install.ps1)).
+A DGX Spark runs the model. Ragon also runs the model on Linux with AMD Ryzen AI Max (64 GB or 128 GB); physical 32 GB machines are refused with a plain message in GiB. Apple silicon Macs (M2 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5; M2, M3 and M4 supported) and Windows 11 with AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB) can run the model too. Any Linux, macOS or Windows 11 computer can connect as a client (Windows uses [the PowerShell install script](install.ps1)).
 
 </details>
 
