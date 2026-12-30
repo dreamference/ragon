@@ -3090,7 +3090,7 @@ case ":$USER_PATH:" in
         esac
         say ""
         say "⚠️  $LINK_DIR is not on your PATH. Add it for new terminals, then open a new one:"
-        say "     echo 'export PATH=\"$LINK_DIR:\$PATH\"' >> $PROFILE"
+        say "     echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> $PROFILE"
         ;;
 esac
 

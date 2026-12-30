@@ -824,11 +824,10 @@ def test_the_path_hint_names_the_shell_profile_and_the_line_to_add(tmp_path, rel
         env_extra={"SHELL": "/bin/zsh"},
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    line = f'export PATH="{tmp_path / ".local/bin"}:$PATH"'
+    line = 'export PATH="$HOME/.local/bin:$PATH"'
     assert f"echo '{line}' >> ~/.zprofile" in result.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6404: the printed PATH command cannot quote the home path")
 def test_path_hint_parses_with_apostrophe_in_home(tmp_path, release_server):
     home = tmp_path / "tester's home"
     home.mkdir()
