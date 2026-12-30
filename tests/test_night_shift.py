@@ -2324,14 +2324,12 @@ def eastern_local_time(monkeypatch):
         time.tzset()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5795: repeated hour ends on the next day")
 def test_window_end_uses_second_occurrence_on_fall_back(eastern_local_time):
     now = datetime(2026, 11, 1, 6, 10, tzinfo=UTC).astimezone()
     end = NightShiftRunner.window_end(now, "01:40", None, "01:00-07:00")
     assert end.astimezone(UTC) == datetime(2026, 11, 1, 6, 40, tzinfo=UTC)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5795: fallback uses the current UTC offset")
 def test_next_night_start_uses_tomorrows_utc_offset(eastern_local_time, tmp_path, monkeypatch):
     from dreamference.night_shift import night_shift_scheduler
 
