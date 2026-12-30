@@ -781,7 +781,9 @@ pub fn file_hashes(dir: &Path) -> BTreeMap<String, String> {
                 Ok(metadata) if metadata.is_symlink() => std::fs::read_link(&path)
                     .map(|target| link_text(&target).into_bytes())
                     .unwrap_or_default(),
-                _ => std::fs::read(&path).unwrap_or_default(),
+                Ok(metadata) if metadata.is_file() => std::fs::read(&path).unwrap_or_default(),
+                // A pipe or a socket is listed and never opened: opening a pipe waits for its writer.
+                _ => Vec::new(),
             };
             (relative, hex(&Sha256::digest(&bytes)))
         })
@@ -1419,7 +1421,6 @@ mod tests {
     /// #6246: a named pipe with no writer is never opened; reading one blocks for ever.
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6246"]
     fn file_hashes_does_not_open_a_fifo() {
         let dir = scratch("fifo");
         std::fs::write(dir.join("SKILL.md"), SKILL).unwrap();
