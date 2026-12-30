@@ -61,7 +61,6 @@ def _stored(audit):
     return [json.loads(raw) for raw in audit.path.read_text(encoding="utf-8").splitlines()]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6234: unreadable audit row")
 def test_a_cut_character_does_not_hide_the_other_lines(audit):
     _action(audit, action="first")
     _action(audit, action="last")

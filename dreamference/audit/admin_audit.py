@@ -394,9 +394,13 @@ class AdminAudit:
 
     @classmethod
     def _read(cls, path: Path) -> Iterator[dict[str, Any]]:
-        with contextlib.suppress(FileNotFoundError), path.open(encoding="utf-8") as handle:
+        with contextlib.suppress(FileNotFoundError), path.open("rb") as handle:
             for raw in handle:
-                line = cls._parse(raw)
+                try:
+                    text = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+                line = cls._parse(text)
                 if line is not None:
                     yield line
 

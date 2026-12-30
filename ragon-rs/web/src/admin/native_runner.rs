@@ -1893,9 +1893,12 @@ fn action_audit(home: &Path, action: &str, inputs: &Value) -> Value {
     let res_filter = inputs.get("result").and_then(Value::as_str).unwrap_or("any");
 
     let audit_path = state_dir(home).join("admin-audit.jsonl");
-    let raw_text = std::fs::read_to_string(audit_path).unwrap_or_default();
+    let raw = std::fs::read(audit_path).unwrap_or_default();
     let mut items = Vec::new();
-    for (idx, line) in raw_text.lines().enumerate() {
+    for (idx, line) in raw.split(|byte| *byte == b'\n').enumerate() {
+        let Ok(line) = std::str::from_utf8(line) else {
+            continue;
+        };
         let Ok(row) = serde_json::from_str::<Value>(line) else {
             continue;
         };
@@ -3873,7 +3876,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6234"]
     fn audit_reads_the_good_rows_around_a_cut_character() {
         let home = tempfile::tempdir().unwrap();
         let state = state_dir(home.path());
