@@ -1028,7 +1028,7 @@ mod tests {
     /// logging each call; `status` is the given exit.
     fn script(log: &Path, status_exit: i32, tag: &str) -> Vec<u8> {
         format!(
-            "#!/bin/sh\n# {tag}\nshift\necho \"{tag} $*\" >> '{}'\ncase \"$1 $2\" in\n\"job list\") echo '[]';;\n\"status \") exit {status_exit};;\nesac\nexit 0\n",
+            "#!/bin/sh\n# {tag}\nshift\necho \"{tag} $*\" >> '{}'\ncase \"$1 $2\" in\n\"job list\") echo '[]';;\n\"status \") url=${{0%/*}}/../canary-url; if [ -f \"$url\" ]; then cat \"$url\"; fi; exit {status_exit};;\nesac\nexit 0\n",
             log.display()
         )
         .into_bytes()
@@ -1182,6 +1182,71 @@ mod tests {
             assert!(!healthy || named(node.previous_ragon()));
             assert_eq!(node.engine_dir("0.9.11").join(install_record::ENGINE_NAME).is_file(), healthy);
         }
+    }
+
+    #[test]
+    #[ignore = "bug #6028: model listing alone passes update health"]
+    fn an_engine_that_cannot_complete_is_rolled_back() {
+        let (dir, node) = node("mac-canary");
+        let log = dir.path().join("calls.log");
+        put_script(&node.ragon(), script(&log, 0, "old"));
+        put_script(&node.staged_ragon(), script(&log, 0, "new"));
+        let requests = serve_canary(&node, false, || {
+            let host = CommandHost { node: &node, wait_s: 1 };
+            swap(&node, &host, "0.9.11").unwrap()
+        });
+        let (outcome, requests) = requests;
+        assert!(matches!(outcome, Outcome::RolledBack { reason, restarted: true }
+            if reason.contains("/v1/responses answered 503")));
+        assert_eq!(requests, ["GET /v1/models HTTP/1.1", "POST /v1/responses HTTP/1.1"]);
+        assert_eq!(std::fs::read_link(node.engine_link()).unwrap(), Path::new("engine-0.9.10"));
+    }
+
+    fn serve_canary<T>(node: &MacNode, complete: bool, action: impl FnOnce() -> T) -> (T, Vec<String>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        std::fs::write(node.prefix.join("canary-url"), format!("url: http://{address}/v1/models\n")).unwrap();
+        let worker = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for mut stream in listener.incoming().flatten() {
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let request = line.trim_end().to_owned();
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.strip_prefix("Content-Length: ") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                let (status, body) = if request.starts_with("GET ") {
+                    ("200 OK", r#"{"data":[{"id":"fixture"}]}"#)
+                } else if complete {
+                    ("200 OK", concat!(
+                        "data: ",
+                        r#"{"type":"response.completed","response":{"output":[{"type":"function_call","name":"get_weather","call_id":"c1","arguments":"{\"city\":\"Paris\"}"}]}}"#,
+                        "\n\n"
+                    ))
+                } else {
+                    ("503 Service Unavailable", "fixture completion failed")
+                };
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                requests.push(request);
+            }
+            requests
+        });
+        let result = action();
+        drop(std::net::TcpStream::connect(address).unwrap());
+        (result, worker.join().unwrap())
     }
 
     #[test]
