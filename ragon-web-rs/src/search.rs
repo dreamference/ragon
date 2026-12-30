@@ -756,6 +756,15 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5665"]
+    fn remote_search_recovery_names_both_platforms() {
+        let hint = start_hint(Some(&remote()));
+        assert!(hint.contains("On the node: Linux: ragon-admin searxng start"), "{hint}");
+        assert!(hint.contains("macOS: ragon server status"), "{hint}");
+        assert!(hint.contains("docs/nodes/mac-sidecars.md"), "{hint}");
+    }
+
+    #[test]
     fn on_a_client_the_hint_says_where_to_type_the_command() {
         assert_eq!(start_hint(None), "Start it with: ragon-admin searxng start");
         assert_eq!(
