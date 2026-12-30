@@ -12,6 +12,7 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 
@@ -21,6 +22,7 @@ from dreamference.chat import image_search_sidecar as image_module
 from dreamference.chat import speech_sidecar as speech_module
 from dreamference.chat.image_search_sidecar import ImageSearchSidecar
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK
+from dreamference.chat.speech_model_fetch import SpeechModelFetch
 from dreamference.chat.speech_sidecar import (
     STT_CONTAINER_NAME,
     STT_HOST_PORT,
@@ -271,6 +273,39 @@ def test_review_repair_targets_the_active_speech_revision(
     assert SpeechSidecar.ensure_on_node() is None
     assert docker.detached_exit() == 0
     assert (current / "model.bin").is_file(), "active speech snapshot still lacks model.bin"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5460: fetch accepts invalid speech metadata")
+def test_whisper_fetch_repairs_nonempty_invalid_active_metadata(model_hub, monkeypatch, tmp_path):
+    model_hub.put(STT_MODEL, *STT_FILES)
+    place = model_hub.cache / ("models--" + STT_MODEL.replace("/", "--"))
+    active = place / "snapshots" / "1"
+    (active / "config.json").write_text("{", encoding="utf-8")
+    (active / "tokenizer.json").write_text("{}", encoding="utf-8")
+
+    # A local replacement for the network download, with valid JSON metadata.
+    (tmp_path / "huggingface_hub.py").write_text(
+        """from pathlib import Path
+
+def snapshot_download(model, cache_dir, allow_patterns):
+    repo = Path(cache_dir) / ("models--" + model.replace("/", "--"))
+    snapshot = repo / "snapshots" / "2"
+    snapshot.mkdir(parents=True)
+    for pattern in allow_patterns:
+        (snapshot / pattern.replace("*", "json")).write_text("{}")
+    (repo / "refs").mkdir(exist_ok=True)
+    (repo / "refs" / "main").write_text("2")
+    return str(snapshot)
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    boot = [sys.executable, "-c", speech_module.STT_BOOT_SCRIPT]
+    assert subprocess.run(boot, check=False).returncode == 1
+
+    subprocess.run([sys.executable, *SpeechModelFetch.command(STT_MODEL, 15)[1:]], check=True)
+
+    assert subprocess.run(boot, check=False).returncode == 0, "fetch left a model boot rejects"
 
 
 class _Health(http.server.BaseHTTPRequestHandler):

@@ -429,6 +429,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5461"]
+    fn a_short_page_about_human_checks_is_read() {
+        let article = answered(
+            "CAPTCHA",
+            "Sites ask you to verify you are human. A CAPTCHA is one way they do this.",
+        );
+        let text = render_text(&article, 1000);
+        assert!(text.starts_with("# CAPTCHA\n\n"), "{text}");
+    }
+
+    #[test]
     fn a_page_that_is_about_human_checks_is_read_as_a_page() {
         let article = answered(
             "CAPTCHA",
