@@ -23,7 +23,6 @@ from dreamference.night_shift import (
 )
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5763: manual runs skip sidecars")
 def test_manual_night_round_queues_due_automation_template_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, built_example: Any
 ) -> None:
@@ -43,13 +42,29 @@ def test_manual_night_round_queues_due_automation_template_once(
     repo.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(
-        ["git", "-c", "user.name=fixture", "-c", "user.email=fixture", "commit",
-         "-qm", "base", "--allow-empty"], cwd=repo, check=True,
+        [
+            "git",
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture",
+            "commit",
+            "-qm",
+            "base",
+            "--allow-empty",
+        ],
+        cwd=repo,
+        check=True,
     )
     now = datetime.now().astimezone()
     weekday = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[now.weekday()]
     NightShiftAutomations.add_template(
-        codex_home, repo, "Review the changelog", "weekly", weekday, best_of=2,
+        codex_home,
+        repo,
+        "Review the changelog",
+        "weekly",
+        weekday,
+        best_of=2,
         now=now - timedelta(days=1),
     )
     night = codex_home / "night"

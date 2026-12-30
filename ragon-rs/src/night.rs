@@ -300,6 +300,20 @@ pub fn run_cli(args: &[String]) -> i32 {
     if args.first().is_some_and(|verb| verb == "run") {
         return crate::night_run::run_cli(&dir, &args[1..]);
     }
+    if args.len() == 1 && args[0] == "queue-due-templates" {
+        return match queue_due_templates(&dir, None) {
+            Ok(notes) => {
+                for note in notes {
+                    println!("{note}");
+                }
+                0
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                1
+            }
+        };
+    }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let request = Request::from_args(args);
     if let Some(refusal) = client_refusal(&request, runner_present(), &primary_name) {
@@ -311,6 +325,19 @@ pub fn run_cli(args: &[String]) -> i32 {
         println!("{line}");
     }
     i32::from(failed) * 2
+}
+
+/// Shares template dispatch between the manual runners and the automation scheduler.
+pub(crate) fn queue_due_templates(dir: &Path, repo: Option<&Path>) -> Result<Vec<String>, String> {
+    use ragon_automations_sched::host::{HostMachine, home_dir};
+
+    if !runner_present() {
+        return Ok(Vec::new());
+    }
+    let codex_home = dir.parent().ok_or("could not resolve CODEX_HOME")?;
+    let home = home_dir().ok_or("could not resolve the user home")?;
+    let ragon = std::env::current_exe().map_err(|err| err.to_string())?;
+    HostMachine::new(&home, codex_home).with_ragon_bin(ragon).queue_due_night_templates(repo)
 }
 
 /// `line` without control characters but tab and newline. The report and a task's record carry
