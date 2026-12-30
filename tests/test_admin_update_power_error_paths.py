@@ -93,6 +93,20 @@ def test_update_check_reports_unsigned_release_and_up_to_date(
     assert res["summary"] == "Up to date on 1.2.3."
 
 
+@pytest.mark.xfail(strict=True, reason="bug #4760: Admin offers an older release as an update")
+def test_update_check_does_not_offer_an_older_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Updates, "_installed_version", classmethod(lambda _c: "0.9.12-rc.1"))
+    Updates.RELEASE_CHECK = lambda _repo: {
+        "tag_name": "v0.9.11",
+        "assets": [{"name": "SHA256SUMS"}, {"name": "SHA256SUMS.sig"}],
+    }
+
+    result = Updates.update_check({})
+
+    assert result["ok"] is True
+    assert result["fields"]["updateAvailable"] is False, result["summary"]
+
+
 def test_fetch_latest_release_maps_http_and_network_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     def http_404(*_a: Any, **_k: Any) -> Any:
         raise urllib.error.HTTPError("u", 404, "nf", None, None)  # type: ignore[arg-type]
