@@ -313,3 +313,36 @@ fn a_way_back_that_fails_or_cannot_be_known_keeps_the_record() {
     pc.record = Some("{".into());
     assert!(look_back(&mut pc).is_err());
 }
+
+#[test]
+#[ignore = "bug #6278: the first change of each setting must record its own old value"]
+fn a_second_run_keeps_the_value_it_replaces() {
+    let mut pc = Pc::factory(Some("yes"));
+    pc.readings.dedicated = Some(98_128);
+    pc.readings.physical = Some(32_426);
+    pc.readings.graphics = Some((98_304, vec![32_768, 98_304]));
+    assert_eq!(run(&Form::Ask, &mut pc), DONE, "{}", pc.said);
+    assert_eq!(pc.done, ["record", "page file", "restart"]);
+    pc.restarted();
+    pc.readings.dedicated = Some(32_512);
+    pc.readings.physical = Some(97_962);
+    pc.readings.graphics.as_mut().unwrap().0 = 32_768;
+    assert_eq!(run(&Form::Ask, &mut pc), DONE, "{}", pc.said);
+    pc.restarted();
+    let back = look_back(&mut pc).unwrap().unwrap();
+    assert_eq!(back.graphics, Some((98_304, 32_768)));
+
+    let mut pc = Pc::factory(Some("yes"));
+    pc.readings.page_files = Some(vec![r"C:\pagefile.sys 100000 100000".into()]);
+    pc.readings.page_file_active = Some(100_000);
+    assert_eq!(run(&Form::Ask, &mut pc), DONE, "{}", pc.said);
+    assert_eq!(pc.done, ["record", "graphics"]);
+    pc.restarted();
+    let user_page = vec![r"C:\pagefile.sys 4096 4096".into()];
+    pc.readings.page_files = Some(user_page.clone());
+    pc.readings.page_file_active = Some(4096);
+    assert_eq!(run(&Form::Ask, &mut pc), DONE, "{}", pc.said);
+    pc.restarted();
+    let back = look_back(&mut pc).unwrap().unwrap();
+    assert_eq!(back.page.map(|(_, before)| before), Some(user_page));
+}
