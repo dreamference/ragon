@@ -2416,6 +2416,53 @@ def paused_rig(**kw):
     return nodes, rig
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6331: silent upstreams never pause")
+def test_silent_open_upstream_pauses_and_redials(monkeypatch):
+    monkeypatch.setattr(mgr, "UPSTREAM_PING_S", 0.02, raising=False)
+    monkeypatch.setattr(mgr, "UPSTREAM_IDLE_S", 0.15, raising=False)
+
+    async def go():
+        nodes, rig = paused_rig()
+        settings = rig.router.settings
+        open_simulated = settings.opener
+        server, client, cleanup, _ = await ws_pair()
+        serving = asyncio.create_task(nodes["B"].serve(server))
+        first = True
+
+        async def open_node(name):
+            nonlocal first
+            if name == "B" and first:
+                first = False
+                return client
+            return await open_simulated(name)
+
+        settings.opener = open_node
+        try:
+            async with rig:
+                await rig.start()
+                await subscribe(rig, "b1")
+                await asyncio.sleep(0.25)
+                assert rig.router.upstreams["B"].link is client
+                assert not rig.router.paused
+
+                rig.broken.add("B")
+                serving.cancel()
+                await asyncio.gather(serving, return_exceptions=True)
+                assert not server.closed
+                await until_paused(rig, "B")
+
+                rig.broken.remove("B")
+                await until_paused(rig, "B", present=False)
+                assert "B" in rig.opened
+                assert rig.router.upstreams["B"].link is not client
+        finally:
+            serving.cancel()
+            await asyncio.gather(serving, return_exceptions=True)
+            await cleanup()
+
+    run(go())
+
+
 def test_a_dropped_node_pauses_its_threads_with_state_reason_and_time():
     async def go():
         nodes, rig = paused_rig()
