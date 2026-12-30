@@ -65,6 +65,8 @@ echo "$label" > "$here/containers/$name"
 hang=$(cat $here/hang 2>/dev/null || echo @no-step@)
 case "$all" in
 *"$hang"*) echo $$ > $here/pid; exec sleep 120;;
+*"sh -s"*) cat >/dev/null; [ ! -e "$here/setup-out" ] || cat "$here/setup-out";;
+*"ragon exec"*) cat >/dev/null; [ ! -e "$here/exec-out" ] || cat "$here/exec-out";;
 *rev-parse*) echo {commit};;
 *" diff "*) cat $here/diff;;
 *) cat > /dev/null;;
@@ -760,6 +762,33 @@ def test_a_step_that_floods_a_stream_is_ended_while_it_is_read(tmp_path, stream)
     )
     assert done.code != 0 and not (tmp_path / "reached").exists()
     assert len(done.out) + len(done.err) < 32 * MIB and time.monotonic() - began < 15
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6210: display output replaces the process exit code")
+@pytest.mark.parametrize("step", ["setup", "exec"])
+def test_non_utf8_stdout_in_setup_or_exec_does_not_fail_zero_exit_step(primary, step):
+    (primary.folder / f"{step}-out").write_bytes(b"finished \xff\n")
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+
+    code = AdminRunner.execute_job(primary.units.pop())
+    ended = primary.record(task_id)
+    assert (code, ended["status"], ended["diff"], ended["error"]) == (0, "completed", DIFF, None)
+    if step == "exec":
+        assert ended["turns"][-1] == {"role": "assistant", "text": "finished \ufffd\n"}
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6210: malformed patch bytes have a generic error")
+def test_non_utf8_cloud_diff_reports_its_encoding_error(primary):
+    (primary.folder / "diff").write_bytes(DIFF.encode().replace(b"+new\n", b"+new\xff\n"))
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+
+    assert AdminRunner.execute_job(primary.units.pop()) == 1
+    ended = primary.record(task_id)
+    assert ended["status"] == "failed"
+    assert ended["error"] == "The diff contains non-UTF-8 bytes."
+    assert not ended.get("diff")
 
 
 def test_a_step_gets_its_input_while_it_writes_and_its_bytes_are_not_changed(tmp_path):
