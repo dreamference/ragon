@@ -3607,6 +3607,30 @@ mod tests {
     }
 
     #[test]
+    fn native_backup_jobs_refuse_with_the_platform_reason() {
+        for (action, inputs) in [
+            ("backup.now", json!({})),
+            ("backup.restore", json!({"backup": "backup-1.tar.gz"})),
+        ] {
+            let home = temp_home("backup-job");
+            let answer = run_one(
+                &home,
+                &json!({
+                    "op": "job.start",
+                    "node": "11111111-1111-4111-8111-111111111111",
+                    "action": action,
+                    "inputs": inputs,
+                    "admin": { "id": "u1", "username": "ana" },
+                }),
+            );
+            assert_eq!(answer["greyed"], true, "{action}: {answer}");
+            assert_eq!(answer["reason"], "Backups from this page require a Linux node in this version.");
+            assert!(!jobs_dir(&home).exists(), "{action} left a job behind");
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    #[test]
     fn native_backup_status_ignores_old_success_and_archive() {
         let home = tempfile::tempdir().unwrap();
         let archive = home.path().join("backup-1.tar.gz");
