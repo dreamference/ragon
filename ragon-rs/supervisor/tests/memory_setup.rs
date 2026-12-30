@@ -168,3 +168,13 @@ fn an_entry_with_a_multi_byte_first_character_is_not_understood() {
     assert_eq!(code, 4, "{said}");
     has(&said, &["the page file's setting is not understood", "Nothing was changed"]);
 }
+
+#[test]
+#[ignore = "bug #6290: the memory plan is refused without administrator rights"]
+fn a_plan_without_rights_shows_the_change() {
+    for value in ["false", "null"] {
+        let (code, said) = plan(value, FACTORY, &[("\"administrator\": true", &format!("\"administrator\": {value}"))]);
+        assert_eq!(code, 3, "{said}");
+        has(&said, &["graphics memory: 2 GB now, 96 GB after", "Nothing was changed"]);
+    }
+}
