@@ -24,6 +24,7 @@ from test_night_shift_judge_through_gate import gate as judge_gate  # noqa: F401
 
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.node.node_settings import NodeSettings
+from dreamference.node.service_key import ServiceKey
 from dreamference.vllm_server import model_gate, model_gate_auth
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_auth import (
@@ -588,6 +589,28 @@ def test_a_credential_in_the_url_is_401_and_never_logged(live, mode):
         assert_invalid(call(live, path=f"/v1/chat/completions?{query}"))
     assert key not in " ".join(live["lines"])
     assert Engine.seen == []
+
+
+def lists_a_model(self):
+    """`Engine.do_GET` of an engine that names its model."""
+    body = b'{"data": [{"id": "m"}]}'
+    self.send_response(200)
+    self.send_header("Content-Length", str(len(body)))
+    self.end_headers()
+    self.wfile.write(body)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6160: the readiness check sends no key")
+def test_readiness_check_succeeds_with_sign_in_required(live, monkeypatch):
+    monkeypatch.setattr(Engine, "do_GET", lists_a_model)
+    Engine.release.set()
+    name = live["store"].ensure_service_account("0a1b2c3d-0000")["username"]
+    ServiceKey.write(live["store"].mint_key(name, "node"))
+    manager = VLLMServerManager(f"http://127.0.0.1:{live['port']}")
+    enforce(live, False)
+    assert manager.check_health(timeout=10)
+    enforce(live, True)
+    assert manager.check_health(timeout=10)
 
 
 @pytest.mark.parametrize("mode", [False, True])
