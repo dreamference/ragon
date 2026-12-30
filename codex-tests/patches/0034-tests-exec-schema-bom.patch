@@ -2,13 +2,12 @@ diff --git a/codex-rs/exec/tests/suite/output_schema.rs b/codex-rs/exec/tests/su
 index be1d256..20bd4c8 100644
 --- a/codex-rs/exec/tests/suite/output_schema.rs
 +++ b/codex-rs/exec/tests/suite/output_schema.rs
-@@ -61,6 +61,40 @@ async fn exec_includes_output_schema_in_request() -> anyhow::Result<()> {
+@@ -61,6 +61,39 @@ async fn exec_includes_output_schema_in_request() -> anyhow::Result<()> {
      Ok(())
  }
  
 +// Windows PowerShell 5.1 writes `-Encoding UTF8` files with a byte order mark.
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+#[ignore = "bug #6480"]
 +async fn exec_output_schema_accepts_a_utf8_bom() -> anyhow::Result<()> {
 +    let test = test_codex_exec();
 +    let schema = serde_json::json!({
