@@ -55,6 +55,11 @@ tar = "0.4"
 [dev-dependencies]
 ragon-node-package = { path = "../node-package" }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2.182"
+serde_json = "1"
+tempfile = "3.23.0"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
