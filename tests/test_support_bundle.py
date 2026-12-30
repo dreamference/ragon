@@ -1324,7 +1324,6 @@ def test_diag_redacts_truncated_certificate_log(monkeypatch: pytest.MonkeyPatch)
     assert "fixture-certificate-fragment" not in text
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6023: job history takes the component log budget")
 @pytest.mark.parametrize(
     ("limit", "cap"), [("MAX_TOTAL_RAW_BYTES", 16 * 1024), ("MAX_ARCHIVE_ENTRIES", 7)]
 )

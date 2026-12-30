@@ -8,6 +8,7 @@ failing closed when any prohibited marker or unredacted structured value survive
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import hashlib
 import io
@@ -22,7 +23,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -1827,14 +1828,16 @@ class SupportBundle:
                 entries.append((f"config/{file_name}", entry[0]))
                 redacted_total += entry[1]
 
-        log_entries, log_redacted = cls._collect_logs(
+        log_entries, log_redacted, limits_reached = cls._collect_logs(
             base_home,
             redactor=redactor,
             extra_secrets=extra_secrets,
             exclude_dir=exclude_dir,
-            reserved=reserved,
+            reserved=reserved + 1,
         )
         entries.extend(log_entries)
+        if limits_reached:
+            entries.append(("log-collection.json", '{"limits_reached": true}\n'))
         redacted_total += log_redacted
         return entries, redacted_total
 
@@ -1923,7 +1926,7 @@ class SupportBundle:
         extra_secrets: Sequence[str],
         exclude_dir: Path,
         reserved: int,
-    ) -> tuple[list[tuple[str, str]], int]:
+    ) -> tuple[list[tuple[str, str]], int, bool]:
         roots = (
             ("state", base_home / ".local" / "state" / "dreamference"),
             ("cache", base_home / ".cache" / "dreamference" / "logs"),
@@ -1933,34 +1936,45 @@ class SupportBundle:
         redacted = 0
         excluded = exclude_dir.resolve() if exclude_dir.exists() else exclude_dir
         content_free = cls._content_free(base_home)
+        safe_roots = [
+            (prefix, root) for prefix, root in roots if cls._reached_without_link(root, base_home)
+        ]
+        candidates = (
+            (prefix, file_path, arc_rel)
+            for components in ((True,) if content_free else (True, False))
+            for prefix, root in safe_roots
+            for file_path, arc_rel in cls._iter_safe_log_files(
+                root, excluded, components=components
+            )
+        )
 
-        for prefix, root in roots:
-            if not cls._reached_without_link(root, base_home):
+        limits_reached = False
+        for index, (prefix, file_path, arc_rel) in enumerate(candidates):
+            if (
+                index >= MAX_ARCHIVE_ENTRIES
+                or len(collected) >= MAX_ARCHIVE_ENTRIES - reserved
+                or budget >= MAX_TOTAL_RAW_BYTES
+            ):
+                return collected, redacted, True
+            cap = min(MAX_FILE_BYTES, MAX_TOTAL_RAW_BYTES - budget)
+            if cap < MAX_FILE_BYTES:
+                with contextlib.suppress(OSError):
+                    info = file_path.lstat()
+                    limits_reached |= stat.S_ISREG(info.st_mode) and info.st_size > cap
+            entry = cls._collect_single_log(
+                file_path,
+                cap,
+                redactor=redactor,
+                extra_secrets=extra_secrets,
+                content_free_as=file_path.name.split(".", 1)[0] if content_free else None,
+            )
+            if entry is None:
                 continue
-            for file_path, arc_rel in cls._iter_safe_log_files(root, excluded):
-                component = file_path.name.split(".", 1)[0]
-                if content_free and not cls._is_component_log(arc_rel, component):
-                    continue
-                if (
-                    len(collected) >= MAX_ARCHIVE_ENTRIES - reserved
-                    or budget >= MAX_TOTAL_RAW_BYTES
-                ):
-                    return collected, redacted
-                cap = min(MAX_FILE_BYTES, MAX_TOTAL_RAW_BYTES - budget)
-                entry = cls._collect_single_log(
-                    file_path,
-                    cap,
-                    redactor=redactor,
-                    extra_secrets=extra_secrets,
-                    content_free_as=component if content_free else None,
-                )
-                if entry is None:
-                    continue
-                scrubbed, count, raw_used = entry
-                budget += raw_used
-                collected.append((f"logs/{prefix}/{arc_rel}", scrubbed))
-                redacted += count
-        return collected, redacted
+            scrubbed, count, raw_used = entry
+            budget += raw_used
+            collected.append((f"logs/{prefix}/{arc_rel}", scrubbed))
+            redacted += count
+        return collected, redacted, limits_reached
 
     @staticmethod
     def _content_free(base_home: Path) -> bool:
@@ -2035,15 +2049,15 @@ class SupportBundle:
         return scrubbed, count, raw_used
 
     @classmethod
-    def _iter_safe_log_files(cls, root: Path, excluded: Path) -> list[tuple[Path, str]]:
+    def _iter_safe_log_files(
+        cls, root: Path, excluded: Path, *, components: bool
+    ) -> Iterator[tuple[Path, str]]:
         if is_link(root) or not root.is_dir():
-            return []
-        found: list[tuple[Path, str]] = []
+            return
         stack: list[tuple[Path, tuple[str, ...]]] = [(root, ())]
-        while stack and len(found) < MAX_ARCHIVE_ENTRIES:
+        while stack:
             current, parts = stack.pop()
-            cls._scan_log_dir(current, parts, excluded, stack, found)
-        return sorted(found, key=lambda pair: pair[1])
+            yield from cls._scan_log_dir(current, parts, excluded, stack, components=components)
 
     @classmethod
     def _scan_log_dir(
@@ -2052,8 +2066,9 @@ class SupportBundle:
         parts: tuple[str, ...],
         excluded: Path,
         stack: list[tuple[Path, tuple[str, ...]]],
-        found: list[tuple[Path, str]],
-    ) -> None:
+        *,
+        components: bool,
+    ) -> Iterator[tuple[Path, str]]:
         try:
             children = sorted(current.iterdir(), key=lambda item: item.name)
         except OSError:
@@ -2061,10 +2076,17 @@ class SupportBundle:
         for child in children:
             if not cls._lies_below(child, current):
                 continue
-            if child.is_dir() and cls._allow_dir(child, parts, excluded):
-                stack.append((child, (*parts, child.name)))
-            elif child.is_file() and cls._allow_log_file(child):
-                found.append((child, "/".join((*parts, child.name))))
+            if child.is_dir():
+                relevant = not components or (not parts and child.name == LOGS_ARCHIVE_ROOT)
+                if relevant and cls._allow_dir(child, parts, excluded):
+                    stack.append((child, (*parts, child.name)))
+                continue
+            if not child.is_file() or not cls._allow_log_file(child):
+                continue
+            relative = "/".join((*parts, child.name))
+            component = child.name.split(".", 1)[0]
+            if cls._is_component_log(relative, component) == components:
+                yield child, relative
 
     @staticmethod
     def _allow_dir(directory: Path, parts: tuple[str, ...], excluded: Path) -> bool:
