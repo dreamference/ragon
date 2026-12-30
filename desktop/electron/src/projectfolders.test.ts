@@ -1,7 +1,8 @@
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Refusal, accountSegment, createFolder, ownFolder, relativeParts, removeEmptyFolder, safeFolderName, writeProjectFile, FILE_LIMIT } from "./projectfolders";
 import { skipWithoutLinks } from "./symlink-support";
@@ -16,6 +17,25 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 describe("a project's own folder in the desktop app", () => {
+  it.fails("failed_upload_leaves_no_partial_file (bug #5623)", async () => {
+    const folder = await createFolder(home, "local", "My project");
+    const bytes = Buffer.from("complete upload");
+    const writeFile = fsPromises.writeFile.bind(fsPromises);
+    const fault = vi.spyOn(fsPromises, "writeFile").mockImplementationOnce(async (target, _data, options) => {
+      await writeFile(target, bytes.subarray(0, 3), options);
+      throw Object.assign(new Error("No space left"), { code: "ENOSPC" });
+    });
+    try {
+      await expect(writeProjectFile(home, "local", folder, "note.txt", bytes))
+        .rejects.toMatchObject({ code: "ENOSPC" });
+    } finally {
+      fault.mockRestore();
+    }
+    expect(fs.readdirSync(folder)).toEqual([]);
+    await expect(writeProjectFile(home, "local", folder, "note.txt", bytes)).resolves.toBe("note.txt");
+    expect(fs.readFileSync(path.join(folder, "note.txt"))).toEqual(bytes);
+  });
+
   it("makes the same folder names as ragon web", () => {
     // The cases of a_name_makes_a_safe_folder_name_in_any_script (ragon-rs/web/src/project_folders.rs).
     expect(safeFolderName("API performance")).toBe("api-performance");
