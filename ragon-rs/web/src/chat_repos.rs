@@ -9982,6 +9982,35 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "bug #4787"]
+    async fn phone_repository_picker_includes_repositories_after_page_two_hundred() {
+        let repos: Vec<Value> = (1..=401)
+            .map(|i| {
+                json!({
+                    "full_name": format!("org/repo-{i}"),
+                    "default_branch": "main",
+                    "permissions": { "pull": true },
+                    "clone_url": format!("http://127.0.0.1:1/org/repo-{i}.git")
+                })
+            })
+            .collect();
+        let (forge_url, forge, _handle) = start_fake_forge_with_state(Value::Array(repos)).await;
+        forge.page_cap.store(2, std::sync::atomic::Ordering::SeqCst);
+        let s = scratch("large-forge-listing");
+        let (server, _) = test_server(&s.dir, Some(forge_url), true);
+        let cookie = owner_cookie(&server).await;
+
+        let (status, listed, _) = get_json(&server, &cookie, "/api/repos").await;
+        assert_eq!(status, StatusCode::OK);
+        let entries = listed.as_array().expect("the picker receives a repository array");
+        assert!(
+            entries.iter().any(|entry| entry["repo"] == "org/repo-401"),
+            "the picker omitted org/repo-401 on page 201 ({} repositories returned)",
+            entries.len()
+        );
+    }
+
+    #[tokio::test]
     async fn forge_lists_are_read_to_the_end_when_the_forge_caps_pages_below_fifty() {
         let repos: Vec<Value> = (0..5)
             .map(|i| json!({ "full_name": format!("org/r{i}"), "default_branch": "main", "permissions": { "pull": true, "push": true }, "clone_url": format!("http://127.0.0.1:1/org/r{i}.git") }))
