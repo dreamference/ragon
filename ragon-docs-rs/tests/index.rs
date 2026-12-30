@@ -250,7 +250,6 @@ fn a_rebuild_defers_on_unreadable_quiet_hours_before_removing_the_database() {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "bug #6223: a non-UTF-8 path aborts the extraction batch"]
 fn a_name_that_is_not_utf8_does_not_stop_the_other_files() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;

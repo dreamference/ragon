@@ -314,8 +314,13 @@ pub fn scan(conn: &mut Connection, found: &[discover::Candidate]) -> Result<Scan
     let known = store::documents(conn)?;
     let mut out = Scan::default();
     let tx = conn.transaction()?;
-    let on_disk: HashMap<&str, &discover::Candidate> =
+    let mut on_disk: HashMap<&str, &discover::Candidate> =
         found.iter().map(|c| (c.rel.as_str(), c)).collect();
+    // Discovery stores display paths lossily. A usable file owns its key if a malformed name
+    // maps to the same spelling.
+    for candidate in found.iter().filter(|c| c.abs.to_str().is_some()) {
+        on_disk.insert(candidate.rel.as_str(), candidate);
+    }
     for (path, row) in &known {
         if !on_disk.contains_key(path.as_str()) {
             store::delete_document(&tx, row.id)?;
@@ -325,12 +330,23 @@ pub fn scan(conn: &mut Connection, found: &[discover::Candidate]) -> Result<Scan
     // Hashes already present, for duplicates: originals only.
     let mut by_hash: HashMap<String, i64> = HashMap::new();
     {
-        let mut stmt = tx.prepare("SELECT sha256, id FROM documents WHERE sha256 IS NOT NULL AND dup_of IS NULL AND status IN ('ok', 'pending') ORDER BY id")?;
-        for row in stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+        let mut stmt = tx.prepare("SELECT sha256, id, path FROM documents WHERE sha256 IS NOT NULL AND dup_of IS NULL AND status IN ('ok', 'pending') ORDER BY id")?;
+        for (sha, id, path) in stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
             .flatten()
         {
-            by_hash.entry(row.0).or_insert(row.1);
+            if on_disk
+                .get(path.as_str())
+                .is_some_and(|c| c.abs.to_str().is_some())
+            {
+                by_hash.entry(sha).or_insert(id);
+            }
         }
     }
     // Originals before their copies: a browser's `x (1).pdf` or a `Copy of x` is the duplicate,
@@ -347,6 +363,24 @@ pub fn scan(conn: &mut Connection, found: &[discover::Candidate]) -> Result<Scan
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .ok();
+        if candidate.abs.to_str().is_none() {
+            if on_disk[candidate.rel.as_str()].abs.to_str().is_some() {
+                continue;
+            }
+            let status = "failed: the path is not UTF-8";
+            if let Some((id, size, mtime, _, old_status)) = &current {
+                if old_status == status
+                    && *size == candidate.size as i64
+                    && *mtime == candidate.mtime_ns
+                {
+                    out.unchanged += 1;
+                    continue;
+                }
+                store::delete_document(&tx, *id)?;
+            }
+            upsert(&tx, candidate, None, status, None)?;
+            continue;
+        }
         if let Some((id, size, mtime, _, status)) = &current {
             if *size == candidate.size as i64 && *mtime == candidate.mtime_ns && status != "pending"
             {
