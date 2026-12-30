@@ -3,6 +3,7 @@
 //! desktop app serve the same files and a store moves between platforms unchanged. An image's id is
 //! the first 16 hex digits of its source URL's SHA-256.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -130,11 +131,12 @@ impl Store {
         let id = file_id(source_url);
         let target = self.path(&id);
         let temporary = target.with_file_name(format!("{id}.jpg.{}.{:?}.tmp", std::process::id(), std::thread::current().id()));
+        // The collector must not see the renamed file before its row is recorded.
+        let db = self.db();
         let written = std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, &target));
         let _ = std::fs::remove_file(&temporary);
         written?;
-        self.db()
-            .execute(
+        db.execute(
                 "INSERT OR REPLACE INTO images (file_id, source_url, phash, title, created) VALUES (?1,?2,?3,?4,?5)",
                 params![id, source_url, phash.map(|h| h as i64), title, now()],
             )
@@ -145,42 +147,62 @@ impl Store {
     /// Deletes images older than `max_age`, then the oldest until the files fit `max_bytes`;
     /// returns how many went.
     pub fn collect_garbage(&self, now: f64, max_age: f64, max_bytes: u64) -> usize {
-        let rows: Vec<(String, f64)> = {
-            let db = self.db();
-            let Ok(mut statement) = db.prepare("SELECT file_id, created FROM images ORDER BY created ASC") else {
-                return 0;
-            };
+        let db = self.db();
+        let rows = (|| {
+            let mut statement = db.prepare("SELECT file_id, created FROM images ORDER BY created ASC")?;
             statement
-                .query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<f64>>(1)?.unwrap_or(0.0))))
-                .map(|rows| rows.flatten().collect())
-                .unwrap_or_default()
-        };
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?.unwrap_or(0.0))))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })();
+        let Ok(rows) = rows else { return 0 };
+        let known: HashSet<_> = rows.iter().map(|(id, _)| id.as_str()).collect();
+        let orphans = std::fs::read_dir(&self.images_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let id = name.to_str()?.strip_suffix(".jpg")?;
+                if !valid_id(id) || known.contains(id) {
+                    return None;
+                }
+                let metadata = entry.metadata().ok()?;
+                if !metadata.is_file() {
+                    return None;
+                }
+                let created = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs_f64();
+                Some((id.to_owned(), created, metadata.len()))
+            })
+            .collect::<Vec<_>>();
+        let mut files: Vec<_> = rows
+            .into_iter()
+            .map(|(id, created)| {
+                let size = std::fs::symlink_metadata(self.path(&id)).map_or(0, |m| m.len());
+                (id, created, size)
+            })
+            .chain(orphans)
+            .collect();
+        files.sort_by(|a, b| a.1.total_cmp(&b.1));
+
+        let mut total: u64 = files.iter().map(|(_, _, size)| size).sum();
         let mut removed = 0;
-        let mut survivors = Vec::new();
-        for (id, created) in rows {
-            if now - created > max_age {
-                self.delete(&id);
+        for (id, created, size) in files {
+            if (now - created > max_age || total > max_bytes) && self.delete(&db, &id) {
+                total -= size;
                 removed += 1;
-            } else {
-                let size = std::fs::metadata(self.path(&id)).map(|m| m.len()).unwrap_or(0);
-                survivors.push((id, size));
             }
-        }
-        let mut total: u64 = survivors.iter().map(|(_, s)| s).sum();
-        for (id, size) in survivors {
-            if total <= max_bytes {
-                break;
-            }
-            self.delete(&id);
-            total -= size;
-            removed += 1;
         }
         removed
     }
 
-    fn delete(&self, file_id: &str) {
-        let _ = std::fs::remove_file(self.path(file_id));
-        let _ = self.db().execute("DELETE FROM images WHERE file_id=?1", params![file_id]);
+    fn delete(&self, db: &Connection, file_id: &str) -> bool {
+        match std::fs::remove_file(self.path(file_id)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+        let _ = db.execute("DELETE FROM images WHERE file_id=?1", params![file_id]);
+        true
     }
 }
 
@@ -195,7 +217,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5966"]
     fn a_file_without_a_row_is_collected() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
