@@ -124,8 +124,7 @@ describe("the child", () => {
   });
 
   // Node's own `shell: true` takes ComSpec as it stands, from the folder the child runs in.
-  /* bug #5669: the holder rejects the symlinked fixture path on Linux. */
-  (process.platform === "linux" ? it.fails : it)("starts a .cmd through the system's shell, whatever ComSpec says", async () => {
+    it("starts a .cmd through the system's shell, whatever ComSpec says", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-shell-"));
     const lines: string[] = [];
     const errs: string[] = [];

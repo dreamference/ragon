@@ -129,10 +129,12 @@ export function shellFixtureDirectory(dir: string): string {
  * folder with a shell that runs `source` for that script only: a start through any other shell finds none.
  */
 export function shellStandIn(dir: string, name: string, source: string): { script: string; env: NodeJS.ProcessEnv; within: <T>(run: () => T) => T } {
-  const script = WINDOWS ? nodeScript(dir, name, source) : `/${path.join(dir, `${name}.cmd`)}`;
-  const root = path.join(dir, "Windows");
+  // The fake Windows holder applies the real launch checks to POSIX paths, where TMPDIR can be a symlink.
+  const fixture = WINDOWS ? dir : fs.realpathSync.native(dir);
+  const script = WINDOWS ? nodeScript(fixture, name, source) : `/${path.join(fixture, `${name}.cmd`)}`;
+  const root = path.join(fixture, "Windows");
   if (!WINDOWS) {
-    runningHolder(dir);
+    runningHolder(fixture);
     fs.writeFileSync(script, "");
     fs.writeFileSync(`${root}\\System32\\cmd.exe`, `#!${process.execPath}\nif (process.argv.at(-1).includes(${JSON.stringify(script)})) {\n${source}}\n`, { mode: 0o755 });
   }

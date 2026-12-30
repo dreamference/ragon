@@ -54,8 +54,7 @@ describe("versionCheckEnabled", () => {
   });
 });
 
-/* bug #5669: the holder rejects the symlinked fixture path on Linux. */
-(process.platform === "linux" ? test.fails : test)("asks a .cmd through the system's shell, whatever ComSpec says", async () => {
+test("asks a .cmd through the system's shell, whatever ComSpec says", async () => {
   const shell = shellStandIn(shellFixtureDirectory(dir), "ragon", 'console.log("ragon 0.9.12");\n');
   expect(await shell.within(() => sessionCompatibility(shell.script, shell.env, "0.9.12"))).toEqual({ level: "ok", message: null });
 });
