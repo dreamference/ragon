@@ -206,7 +206,7 @@ Sources: [itechguides, all eight compared](https://www.itechguides.com/all-nvidi
 - `nvidia-smi` names the GPU `NVIDIA GB10` and reports `memory.total` as `[N/A]` (unified memory), which `detect_gb10_hardware()` already tolerates; the PCI id is `10de:2e12`.
 - DGX OS 7 is Ubuntu 24.04, so the apt package names (`sysstat`, `earlyoom`, `bubblewrap`, `avahi-daemon`), the AppArmor user-namespace restriction and the systemd user session are the same on all of them.
 - The driver is 580 or later on every shipped image, which the CUDA 13 images (the SGLang default and the NGC vLLM base) need. Nothing checks the version; none older exists for this chip.
-- The default model, its pinned SGLang image (pulled, not built) and 64 GB of swap fit the smallest drive any of them ships, 1 TB.
+- The default model, the pinned image of its SGLang fallback, and 64 GB of swap fit the smallest drive any of them ships, 1 TB.
 
 **What differs, and how each is handled:**
 - **DMI names.** Shown by `status`, never matched (§2). Only this ASUS's strings and the DGX Spark's published ones are known.

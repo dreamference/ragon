@@ -202,7 +202,7 @@ ragon-admin server start [--model MODEL] [--port 8000] [--engine ragon|sglang] [
 
 **Behaviour:**
 1. Refuses while a Night Shift run holds its lock (§4.21), then runs the host-safety pre-flight (`check_host_safety`).
-2. Resolves the serving engine (`--engine`, else `server_engine` in the config, else the model's default: `ragon-serve` for the default model since 0.9.0, with SGLang one flag away; when LoRA adapters are installed for the model and `ragon-serve` is resolved without `--engine`, it falls back to SGLang, and an explicit `--engine ragon` is refused). On a node it then starts the Google service, image search and speech-to-text when absent (`ensure_on_node`); a failure is a warning naming the command to retry and never blocks the model.
+2. Resolves the serving engine (`--engine`, else `server_engine` in the config, else the model's default: `ragon-serve` for the default model since 0.9.0, with SGLang one flag away; when the pinned ragon-serve build lacks `lora-adapters` and adapters are installed for the model, a start without `--engine` falls back to SGLang if that recipe is available, and an explicit `--engine ragon` is refused). On a node it then starts the Google service, image search and speech-to-text when absent (`ensure_on_node`); a failure is a warning naming the command to retry and never blocks the model.
 3. Starts the diffusion sidecar `dreamference-diffusion-<diffusion-port>` **first**, unless `--no-diffusion`, so that vLLM's free-memory check accounts for it. When its image is not on the machine, the model starts without it, the image is downloaded once the model serves, and the sidecar starts when the model server is restarted (`server stop`, then `server start`).
 4. Starts the engine in Docker, under the PSI memory-pressure watchdog. It streams logs and memory until the health check passes, runs the correctness and streamed `/v1/responses` tool-call canaries (`ToolCallCanary`), then exits, leaving the server running.
 
@@ -224,7 +224,7 @@ docker run --ipc=host --network host --restart unless-stopped --name dreamferenc
   --entrypoint vllm <image> serve <hf_repo> [vllm flags]
 ```
 
-The line above is the vLLM form. A model whose recipe names `engine: sglang` (the default model does) gets the same `docker run` prefix and mounts, and `SGLangLaunchBuilder` builds what follows the image; for `engine: ragon` (`--engine ragon`), `RagonServeLaunchBuilder` builds the `ragon-serve` launch (`DREAMFERENCE_INFERENCE.md`).
+The line above is the vLLM form. A model whose resolved engine is `sglang` (the default model's alternate recipe in `engine_recipes`: `--engine sglang`, or the LoRA fallback in step 2) gets the same `docker run` prefix and mounts, and `SGLangLaunchBuilder` builds what follows the image; for `engine: ragon` (the default model's engine since 0.9.0, `QWEN38_DEFAULT_ENGINE`), `RagonServeLaunchBuilder` builds the `ragon-serve` launch (`DREAMFERENCE_INFERENCE.md`). (#4456)
 
 The container's memory limit is derived from the model's `gpu_memory_utilization` plus headroom, capped below total memory by a host reserve. `--memory-swap` equals `--memory`, so the container cannot swap.
 
@@ -555,12 +555,13 @@ The private Matrix homeserver behind `ragon chat`'s Matrix adapter (`chat/matrix
 
 ```bash
 ragon-admin adapter list [--available] [--json]
-ragon-admin adapter install [NAME] [--repo <org>/<repo>@<commit>] [--third-party] [--hf-token TOKEN]
+ragon-admin adapter install NAME [--hf-token TOKEN]
+ragon-admin adapter install --repo <org>/<repo>@<commit> [--third-party] [--hf-token TOKEN]
 ragon-admin adapter remove NAME
 ragon-admin adapter verify [NAME]
 ```
 
-Installs and manages LoRA adapters for the served base model on a node (`cli/adapter_command.py`, `DREAMFERENCE_RAGON_ADAPTERS.md` §3). Only `install` uses the network; `list`, `verify` and `remove` read local files only. Installed adapters are served by SGLang at the next `ragon-admin server start` and listed in `/v1/models` as `<base>+<name>` for `ragon --adapter <name>` or `/adapter <name>`.
+Installs and manages LoRA adapters for the served base model on a node (`cli/adapter_command.py`, `DREAMFERENCE_RAGON_ADAPTERS.md` §3). `install` takes exactly one source, NAME or `--repo`, and `--third-party` only with `--repo`; both sources, neither, or `--third-party` with NAME exits 2 with the reason before anything is fetched (#4532). Only `install` uses the network; `list`, `verify` and `remove` read local files only. At the next `ragon-admin server start`, installed adapters are served by an adapter-capable ragon-serve build or the SGLang fallback (step 2 of §4.6) and listed in `/v1/models` as `<base>+<name>` for `ragon --adapter <name>` or `/adapter <name>`.
 
 ### 4.30. `ragon-admin forge`
 
@@ -620,7 +621,7 @@ enable_prefix_caching = true
 enable_chunked_prefill = true
 attention_backend = "auto"
 # kv_cache_dtype unset = use the model recipe's value
-# server_engine unset = use the model's default ("sglang"; "ragon" opts into ragon-serve)
+# server_engine unset = use the model's default ("ragon" for the default model; "sglang" opts into SGLang)
 ragon_gmail = true
 ragon_airgapped = "off"     # off | on
 ragon_compaction_ledger = true    # hand the agent a rule-built ledger after each compaction
@@ -659,7 +660,7 @@ A `sandbox = …` line left in an older file is ignored: the option was removed.
 | `DREAMFERENCE_CONFIG_PATH` | (resolver order, §5) | Config file path |
 | `DREAMFERENCE_VLLM_HOST` | `http://localhost:8000` | vLLM endpoint. Also read by `ragon`'s launcher. |
 | `DREAMFERENCE_MODEL` | `qwen3.8-27b-nvfp4-dflash2` | Main model alias |
-| `DREAMFERENCE_SERVER_ENGINE` | (unset: model's default, `sglang`) | Engine `server start` serves the model with (`ragon`, `sglang` or `vllm`); also `server_engine` in the config file and `server start --engine` |
+| `DREAMFERENCE_SERVER_ENGINE` | (unset: model's default, `ragon` for the default model) | Engine `server start` serves the model with (`ragon`, `sglang` or `vllm`); also `server_engine` in the config file and `server start --engine` |
 | `DREAMFERENCE_DIFFUSION_MODEL` | `tiny-a2d-coder-0.5b-diffusion` | Diffusion sidecar model |
 | `DREAMFERENCE_DRAFT_MODEL` | (unset) | Draft model alias |
 | `DREAMFERENCE_SPECULATIVE_TOKENS` | `8` | Speculative token count |

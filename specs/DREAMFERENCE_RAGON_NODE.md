@@ -243,7 +243,7 @@ From the sources' outlines and a search; Phase 1 starts by repeating the search 
 | `ragon-rs/src/lib.rs` `OFFLINE_CHATGPT_BASE_URL` | `http://127.0.0.1:9/…` | unchanged: it is a deliberate dead end |
 | `desktop/src-tauri/tauri.conf.json` window `url` | `http://localhost:3000/app` | unchanged, for the same reason. *Replaced by the Electron app in `desktop/electron/`, which loads no node address* |
 | `ragon-web-rs/src/search.rs` `DEFAULT_SEARXNG_URL` | `http://127.0.0.1:8888` | the locator's address when not a node (§6.2) |
-| `ragon-web-rs/src/search.rs` `SEARXNG_START_HINT` | `ragon-admin searxng start` | on a client: "on the node: …" |
+| `ragon-web-rs/src/search.rs` `SEARXNG_START_HINT` | `ragon-admin searxng start` | For local macOS search, give `ragon server status` and `docs/nodes/mac-sidecars.md`. For an unreachable search service advertised by a remote node, give the Linux and macOS instructions labelled for use on the node. Keep the separate diagnostics for an unreachable node and one that does not share search (CODEX §4.1, #5665) |
 | `ragon-code-rs/src/index/probe.rs` | asks the served model's `/metrics` whether it is busy, to freeze indexers | skipped when this machine is not a node: a remote model's load is no reason to pause a laptop's indexer (§8.3) |
 | `ragon-rs/src/usage.rs` (`/usage`) | to be read in Phase 1: whether it asks the server or only local session files | the locator's address if it asks the server |
 
