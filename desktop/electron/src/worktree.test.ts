@@ -57,8 +57,7 @@ function repo(): { source: string; root: string } {
 }
 
 describe("managed worktrees", () => {
-  // Expected failure, bug #6188.
-  it.fails("restores the intact snapshot after an interrupted worktree removal (#6188)", async () => {
+  it("restores the intact snapshot after an interrupted worktree removal (#6188)", async () => {
     const { source, root } = repo();
     const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
     const tracked = path.join(checkout, "src", "main.py");
