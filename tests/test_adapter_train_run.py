@@ -87,6 +87,26 @@ def test_write_config_round_trips() -> None:
     assert text.endswith("\n")
 
 
+def test_write_config_keeps_what_the_person_added() -> None:
+    run = AdapterTrainRun("node-a")
+    run.write_config({"epochs": 3})
+    path = run.directory / atr.CONFIG_FILE
+    hosts = {"base": "http://base", "adapter": "http://adapter"}
+    path.write_text(json.dumps({"epochs": 3, "eval_hosts": hosts}), encoding="utf-8")
+    run.write_config({"epochs": 4})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"epochs": 4, "eval_hosts": hosts}
+
+
+@pytest.mark.parametrize("text", ["{", "[1]"], ids=["broken", "a-list"])
+def test_write_config_replaces_a_file_that_is_no_recipe(text: str) -> None:
+    run = AdapterTrainRun("node-a")
+    run.write_config({})
+    path = run.directory / atr.CONFIG_FILE
+    path.write_text(text, encoding="utf-8")
+    run.write_config({"epochs": 3})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"epochs": 3}
+
+
 def test_stage_classes_cover_every_stage() -> None:
     assert set(atr.STAGE_CLASSES) == set(atr.STAGES)
 
