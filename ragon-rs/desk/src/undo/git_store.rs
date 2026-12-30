@@ -1091,3 +1091,41 @@ fn walk_candidate_components<'a>(
     }
     Ok(rel_acc.map(|rel| (rel, cur)))
 }
+
+#[cfg(test)]
+mod git_reader_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "bug #6235"]
+    fn git_reader_timeout_ends_the_child_holding_stdout() {
+        let marker = tempfile::NamedTempFile::new().unwrap();
+        #[cfg(unix)]
+        let mut wrapper = {
+            let mut command = Command::new("sh");
+            command.args(["-c", "sleep 4 & echo started > \"$MARKER\"; wait"]);
+            command
+        };
+        #[cfg(windows)]
+        let mut wrapper = {
+            let mut command = Command::new("cmd.exe");
+            command.args([
+                "/d",
+                "/c",
+                "echo started > \"%MARKER%\" & powershell.exe -NoProfile -Command Start-Sleep -Seconds 4",
+            ]);
+            command
+        };
+        wrapper.env("MARKER", marker.path());
+
+        let start = Instant::now();
+        let error = run_git_with_reader(wrapper, io::empty(), Duration::from_secs(1)).unwrap_err();
+        assert!(fs::read_to_string(marker.path()).unwrap().contains("started"));
+        assert!(error.to_string().contains("timed out"), "{error}");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "Git's child kept its output pipe open for {:?}",
+            start.elapsed()
+        );
+    }
+}
