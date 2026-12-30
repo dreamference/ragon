@@ -161,3 +161,11 @@ fn a_readings_file_never_changes_a_computer() {
     assert_eq!(out.status.code(), Some(2));
     has(&String::from_utf8_lossy(&out.stderr), &["--readings needs --plan"]);
 }
+
+#[test]
+#[ignore = "bug #6296: a multi-byte start of the page file path panics"]
+fn an_entry_with_a_multi_byte_first_character_is_not_understood() {
+    let (code, said) = plan("page-file-bom", FACTORY, &[(r"?:\\pagefile.sys", r"\ufeffC:\\pagefile.sys 0 0")]);
+    assert_eq!(code, 4, "{said}");
+    has(&said, &["the page file's setting is not understood", "Nothing was changed"]);
+}
