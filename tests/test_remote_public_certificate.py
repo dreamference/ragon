@@ -539,6 +539,9 @@ def test_a_notice_that_cannot_be_updated_stops_no_renewal(monkeypatch, caplog, f
     assert RemotePublicCertificate.install_timer() is True
     calls = _refusing_lego(monkeypatch, BOX, first=None)
     lego = RemotePublicCertificate._run
+    # What follows an order (the control plane's copy, the push to the box) is not the subject.
+    monkeypatch.setattr(RemotePublicCertificate, "due", classmethod(lambda cls, name: False))
+    monkeypatch.setattr(RemoteRelayCertificate, "pushed", classmethod(lambda cls, r, n: True))
 
     def run(cls, argv, env=None, timeout=0):
         if fault == "daemon-reload" and "daemon-reload" in argv:
