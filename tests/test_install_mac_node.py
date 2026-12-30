@@ -2432,3 +2432,15 @@ def test_a_mac_is_asked_once_and_never_without_a_terminal(tmp_path, release_serv
     again = installed(tmp_path, release_server, "--no-model", terminal_input="2\n")
     assert again.returncode == 0, again.stdout + again.stderr
     assert WORDS["question"] not in again.stdout and saved(tmp_path, "install-kind") is None
+
+
+def test_a_retry_restores_a_model_left_in_the_state_step(tmp_path, release_server):
+    # #5932: an interrupted adoption left the only model aside; the next run puts it back.
+    state = tmp_path / "mac/state-root"
+    left = state / ".step.previous/model"
+    left.mkdir(parents=True)
+    (left / "model.safetensors").write_bytes(b"local weights")
+    (state / "node").mkdir()
+    done = installed(tmp_path, release_server, "--no-model", FAKE_ROLE_UID="401")
+    assert done.returncode == 0, done.stdout
+    assert (state / "node/model/model.safetensors").read_bytes() == b"local weights"

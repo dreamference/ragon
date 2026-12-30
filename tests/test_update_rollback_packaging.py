@@ -391,3 +391,14 @@ def test_every_reader_of_a_service_knows_the_guard_that_the_set_up_writes():
     # The set-up of one service asks for its guard in the words that ragon-rescue reads.
     assert 'const GUARD: &str = "--guard=";' in rescue
     assert 'format!("--guard={service}")' in maker
+
+
+def test_both_per_user_service_writers_record_the_stable_launcher():
+    # #6089: the helper has its own test; this one fails when a writer stops asking it.
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "ragon-rs"
+    web = (root / "web/src/cli.rs").read_text(encoding="utf-8")
+    automations = (root / "automations-cli/src/enable.rs").read_text(encoding="utf-8")
+    assert web.count("machine::user_service_launcher(&environment.ragon)") == 2
+    assert "machine::user_service_launcher(&current)" in automations
