@@ -585,6 +585,8 @@ function PathControl({ value, unset, placeholder, label, change, onSave }: { val
 
 function Worktrees(props: SettingsProps) {
   const { text: t } = useDesktopText();
+  const [keepDraft, setKeepDraft] = useState<string | null>(null);
+  const [keepError, setKeepError] = useState<string | null>(null);
   return (
     <>
       <h3>{t("pageWorktrees")}</h3>
@@ -595,7 +597,24 @@ function Worktrees(props: SettingsProps) {
         <SwitchRow title={t("autoDelete")} note={t("autoDeleteNote")}
           checked={props.worktrees.autoCleanup} onChange={(value) => props.onWorktree("worktree-auto-cleanup-enabled", value)} />
         <SettingRow title={t("autoDeleteLimit")} note={t("autoDeleteLimitNote")}>
-          <input type="number" min={1} max={200} value={props.worktrees.keep} aria-label={t("autoDeleteLimit")} onChange={(event) => Number(event.target.value) > 0 && props.onWorktree("worktree-keep-count", Math.floor(Number(event.target.value)))} />
+          <input type="number" min={1} max={200} step={1} required value={keepDraft ?? props.worktrees.keep}
+            aria-label={t("autoDeleteLimit")} aria-invalid={keepError !== null}
+            onChange={(event) => {
+              setKeepDraft(event.currentTarget.value);
+              setKeepError(null);
+            }}
+            onBlur={(event) => {
+              if (keepDraft === null) return;
+              const field = event.currentTarget;
+              const value = field.valueAsNumber;
+              if (!Number.isInteger(value) || value < 1 || value > 200) {
+                setKeepError(field.validationMessage || "1–200");
+                return;
+              }
+              if (value !== props.worktrees.keep) props.onWorktree("worktree-keep-count", value);
+              setKeepDraft(null);
+            }} />
+          {keepError !== null ? <span className="setting-note" role="alert">{keepError}</span> : null}
         </SettingRow>
         <SwitchRow title={t("acrossRepos")} note={t("acrossReposNote")}
           checked={props.worktrees.acrossRepos} onChange={(value) => props.onWorktree(ACROSS_REPOS_KEY, value)} />

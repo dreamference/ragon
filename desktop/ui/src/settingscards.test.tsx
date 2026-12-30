@@ -266,7 +266,7 @@ describe("every Settings group is the one card", () => {
     expect(main().textContent).toContain("Saved. New chats read it.");
   });
 
-  it.fails("Worktrees saves only a whole auto-delete limit from 1 to 200 (#6503)", async () => {
+  it("Worktrees saves only a whole auto-delete limit from 1 to 200 (#6503)", async () => {
     const { onWorktree } = await show("worktrees");
     const field = main().querySelector<HTMLInputElement>('input[aria-label="Auto-delete limit"]')!;
     const edit = async (value: string) => {
