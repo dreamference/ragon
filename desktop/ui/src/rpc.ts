@@ -17,6 +17,7 @@ import type { GetAccountResponse } from "./protocol/v2/GetAccountResponse";
 import type { PermissionProfileListResponse } from "./protocol/v2/PermissionProfileListResponse";
 import type { ThreadCompactStartResponse } from "./protocol/v2/ThreadCompactStartResponse";
 import type { ThreadListResponse } from "./protocol/v2/ThreadListResponse";
+import type { ThreadTurnsListResponse } from "./protocol/v2/ThreadTurnsListResponse";
 import type { ThreadReadResponse } from "./protocol/v2/ThreadReadResponse";
 import type { ThreadResumeResponse } from "./protocol/v2/ThreadResumeResponse";
 import type { ThreadSearchResponse } from "./protocol/v2/ThreadSearchResponse";
@@ -47,6 +48,7 @@ interface Responses {
   "thread/resume": ThreadResumeResponse;
   "thread/read": ThreadReadResponse;
   "thread/list": ThreadListResponse;
+  "thread/turns/list": ThreadTurnsListResponse;
   "thread/search": ThreadSearchResponse;
   "thread/compact/start": ThreadCompactStartResponse;
   "thread/revert": ThreadRevertResponse;

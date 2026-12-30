@@ -301,7 +301,7 @@ it("bug #5750: startup recall keeps copies beyond the first twenty pages", async
   expect(app.of("recall/prune")[0].keep).toEqual(["older-ask"]);
 });
 
-it.fails("bug #5760: Stop all interrupts an active child without a locally loaded turn", async () => {
+it("bug #5760: Stop all interrupts an active child without a locally loaded turn", async () => {
   const child = { ...THREAD, id: "child", parentThreadId: THREAD.id, name: "Working child", status: { type: "active", activeFlags: [] } };
   const finishing = { ...child, id: "finishing", name: "Finishing child" };
   const app = await start({

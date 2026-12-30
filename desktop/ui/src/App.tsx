@@ -2482,6 +2482,27 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     interruptTurn(client, dispatch, selected.thread.id, selected.activeTurnId).catch(notice);
   };
 
+  const stopSubagent = async (threadId: string) => {
+    const child = stateRef.current.threads[threadId];
+    if (!child || !isWorking(stateRef.current, threadId)) return;
+    try {
+      let turnId = child.activeTurnId;
+      if (!turnId) {
+        const { data: [latest] } = await client.request("thread/turns/list", { threadId, limit: 1, itemsView: "notLoaded" });
+        const current = stateRef.current;
+        if (!isWorking(current, threadId)) return;
+        if (!latest) throw new Error("The server did not return a turn. Open the chat and try again.");
+        if (latest.status !== "inProgress") return;
+        const seen = current.threads[threadId]?.turns.find((turn) => turn.id === latest.id);
+        if (seen && seen.status !== "inProgress") return;
+        turnId = latest.id;
+      }
+      await interruptTurn(client, dispatch, threadId, turnId);
+    } catch (error) {
+      notice(`Could not stop ${child.thread.agentNickname || child.thread.name || "subagent"}: ${reason(error)}`);
+    }
+  };
+
   const setName = async (threadId: string, name: string) => {
     await client.request("thread/name/set", { threadId, name });
     const updated = { method: "thread/name/updated", params: { threadId, threadName: name } } as ServerNotification;
@@ -5025,11 +5046,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         ) : null}
         {selected && !agentsHidden ? (
           <SubagentsPanel agents={subagents(state, selected.thread.id)} working={(id) => isWorking(state, id)}
-            onOpen={(id) => void openThread(id, destination.asks())} onStop={(id) => {
-              const active = state.threads[id]?.activeTurnId;
-              if (active) interruptTurn(client, dispatch, id, active).catch(notice);
-              else notice("Open the subagent to stop it: this window has not seen its turn start.");
-            }} onClose={() => setAgentsHidden(true)} />
+            onOpen={(id) => void openThread(id, destination.asks())} onStop={(id) => void stopSubagent(id)}
+            onClose={() => setAgentsHidden(true)} />
         ) : null}
         {(() => {
           const live = selected?.activeTurnId ? selected.turns.find((turn) => turn.id === selected.activeTurnId)?.checklist : null;
