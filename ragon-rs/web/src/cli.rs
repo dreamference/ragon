@@ -2498,6 +2498,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&state);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "bug #5458"]
+    async fn lan_start_rejects_an_occupied_ipv6_only_port() {
+        use std::io::ErrorKind;
+
+        for _ in 0..10 {
+            let held = match bind_ipv6_only(0) {
+                Ok(listener) => listener,
+                Err(error) if matches!(error.kind(), ErrorKind::AddrNotAvailable | ErrorKind::Unsupported) => return,
+                Err(error) if error.raw_os_error() == Some(libc::EAFNOSUPPORT) => return,
+                Err(error) => panic!("could not set up an IPv6 listener: {error}"),
+            };
+            let port = held.local_addr().unwrap().port();
+            let ipv4 = SocketAddr::from(([0, 0, 0, 0], port));
+            if std::net::TcpListener::bind(ipv4).is_err() {
+                continue;
+            }
+
+            let result = bind(port, true).await;
+            if std::net::TcpListener::bind(ipv4).is_err() && result.is_err() {
+                continue;
+            }
+            let error = result.expect_err("LAN startup accepted an occupied IPv6 port and served only IPv4");
+            assert_eq!(error.kind(), ErrorKind::AddrInUse);
+            return;
+        }
+        panic!("no IPv6 test listener got a port that was free on IPv4");
+    }
+
     /// Bug #2663: Windows says "access denied" for a port held for one program alone or reserved; on
     /// Unix the same word means a port below 1024, which no program needs to hold.
     #[test]
