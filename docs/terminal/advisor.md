@@ -53,7 +53,7 @@ Once it is set up, a line at the start of each new session on that machine names
 
 While a session in the terminal waits for the advisor, its status line begins with “Alt+S to skip”. Press `Alt+S` and the session goes on at once without the advice. Other sessions that wait for the advisor go on waiting. The key is not offered in a session on another machine (`--remote`), or in the desktop and web windows.
 
-To change this for every session, set the level in `~/.config/dreamference/config.toml`. `node` names the paired node that `ragon advise --status` looks for first; a session still asks only the advisor that was set up on its machine. Give each advisor node its own name: when two of them share the name you set, neither is asked.
+To change this for every session, set the level in `~/.config/dreamference/config.toml`. `node` names the paired node that `ragon advise --status` looks for first; a session still asks only the advisor set up on its machine or in its primary's cluster. Give each advisor node its own name: when two of them share the name you set, neither is asked.
 
 ```toml
 [advisor]
