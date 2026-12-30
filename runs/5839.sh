@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none platform=linux,spark scope=shared kit=release tools=git,python3.11
+# est_minutes=1 needs=none platform=linux,spark scope=shared tools=git,python3.11
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 5839 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 launcher=${RAGON_E2E_RAGON:-}
 if [[ -z $launcher ]]; then
+    require_kit || exit 1
     launcher=$(linux_launcher) || exit 1
 fi
 "$RUN_PYTHON" - "$launcher" "$fixture" <<'PY'
