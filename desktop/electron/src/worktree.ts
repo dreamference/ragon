@@ -17,7 +17,7 @@ import { devNull, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { GitError, git, gitPatch, printedPath, unfinished } from "./git";
+import { GitError, INTERNAL_IDENTITY, git, gitPatch, printedPath, unfinished } from "./git";
 import * as userFs from "./userfs";
 
 export interface ManagedWorktree {
@@ -144,7 +144,7 @@ export async function snapshot(checkout: string, name: string, preserveExisting 
     await checkTree?.(checkout, head, tree);
     const headTree = (await git(checkout, ["rev-parse", "HEAD^{tree}"])).trim();
     if (tree === headTree) return null;
-    const commit = (await git(checkout, ["commit-tree", tree, "-p", head, "-m", `Ragon snapshot of ${checkout}`])).trim();
+    const commit = (await gitWith(checkout, INTERNAL_IDENTITY, ["commit-tree", tree, "-p", head, "-m", `Ragon snapshot of ${checkout}`])).trim();
     const ref = `${SNAPSHOTS}/${name.replace(/[^A-Za-z0-9._-]/g, "-")}`;
     if (preserveExisting) {
       // An empty old value makes creation atomic even across concurrent removals.

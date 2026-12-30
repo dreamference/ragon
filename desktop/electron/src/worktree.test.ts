@@ -1209,7 +1209,7 @@ describe("bottom-panel tasks", () => {
 });
 
 describe("a checkout with no Git identity (#5918)", () => {
-  it.fails("dirty_snapshot_has_internal_identity", async () => {
+  it("dirty_snapshot_has_internal_identity", async () => {
     const { source } = repo();
     // An empty name of the repository's own wins over the global one.
     run(source, "config", "user.name", "");

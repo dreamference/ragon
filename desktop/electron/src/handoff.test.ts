@@ -916,7 +916,7 @@ describe("a cut-off handoff notice that cannot be read", () => {
 });
 
 describe("a checkout with no Git identity (#5918)", () => {
-  it.fails("hands off the pending changes", async () => {
+  it("hands off the pending changes", async () => {
     const { root, a, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA);
     const destination = appServer(root, "home-b", subB);

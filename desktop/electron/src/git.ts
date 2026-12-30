@@ -207,6 +207,14 @@ function cutOff(args: string[], timeoutMs: number): string {
   return `${said} It may have done all of its work or only a part. Look at the repository's status and log${args[0] === "push" ? ", and at the branch on the remote" : ""}.`;
 }
 
+/** The author of the commits the app makes for itself (snapshots, a hand-off's stash): they need no identity of the user's. */
+export const INTERNAL_IDENTITY = {
+  GIT_AUTHOR_NAME: "Ragon",
+  GIT_AUTHOR_EMAIL: "ragon@localhost",
+  GIT_COMMITTER_NAME: "Ragon",
+  GIT_COMMITTER_EMAIL: "ragon@localhost",
+};
+
 /** Runs `git args` in `cwd`; resolves with stdout, rejects with git's own message. */
 export function git(cwd: string, args: string[], input?: string | Buffer, timeoutMs = 60_000, extraEnv: Record<string, string> = {}, encoding: "utf8" | "latin1" = "utf8", beforeSpawn?: () => void): Promise<string> {
   const missing = gitToolsMissing();

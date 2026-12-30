@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
-import { GitError, git, present, printedPath, unfinished } from "./git";
+import { GitError, INTERNAL_IDENTITY, git, present, printedPath, unfinished } from "./git";
 import { parseToml } from "./toml";
 
 const MAX_FILE = 64 * 1024 * 1024;
@@ -343,7 +343,7 @@ export async function send(home: string, request: Request, threadId: string, cwd
       (dirty ? `If your pending changes are missing there, they are in its Git stash "${label}". ` : "") +
       `If ${file} is missing, hand the chat off again.`);
     if (dirty) {
-      await git(root, ["stash", "push", "--include-untracked", "--message", label]);
+      await git(root, ["stash", "push", "--include-untracked", "--message", label], undefined, undefined, INTERNAL_IDENTITY);
       stash = await labelledStash(root, label);
       if (!stash) throw new Error("Git could not save the pending changes.");
     }
