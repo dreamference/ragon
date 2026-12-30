@@ -2122,7 +2122,6 @@ def test_admission_waits_for_the_model_to_be_idle(fake_host, monkeypatch):
     assert clock["now"] >= 1000.0 + 60 + 30
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5463: a busy sample starts the idle interval")
 def test_replica_idle_interval_starts_at_first_zero_request_sample(monkeypatch):
     clock = iter((0.0, 30.0, 60.0, 90.0))
     monkeypatch.setattr(
