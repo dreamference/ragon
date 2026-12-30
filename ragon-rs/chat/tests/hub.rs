@@ -3253,3 +3253,16 @@ async fn whoami_and_sessions_say_that_this_node_has_no_accounts() {
         assert_eq!(next(&mut rig.matrix).await, Outbound::Notice { chat: "matrix:!s:x".into(), text: said.into() }, "{command}");
     }
 }
+
+#[tokio::test]
+#[ignore = "bug #6132"]
+async fn stop_after_new_still_stops_the_running_turn() {
+    let mut rig = rig("stop-after-new", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "something slow")).unwrap();
+    settle().await;
+    rig.inbound.send(text(CHAT, "/new")).unwrap();
+    settle().await;
+    rig.inbound.send(text(CHAT, "/stop")).unwrap();
+    settle().await;
+    assert_eq!(rig.log.params("turn/interrupt"), [json!({ "threadId": "th1", "turnId": "tu1" })]);
+}
