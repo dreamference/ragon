@@ -1283,3 +1283,25 @@ def test_bundle_still_reads_a_home_that_lies_behind_a_link(
     _names, text = _build_bundle_members(home, home=home)
 
     assert "INSIDE_MARKER" in text
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6025: redacted JSON cannot be encoded")
+@pytest.mark.parametrize("prefix", ["", "event: "])
+def test_redacted_json_log_with_lone_surrogate_is_encodable(
+    monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: NODE_A))
+    home = Path.home()
+    logs = home / ".local" / "state" / "dreamference" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "server.log").write_text(
+        prefix + r'{"message":"\ud800 café","api_key":"fixture-value"}' + "\n",
+        encoding="utf-8",
+    )
+
+    names, text = _build_bundle_members(home)
+
+    assert "logs/state/logs/server.log" in names
+    assert r"\ud800 café" in text
+    assert '"api_key": "[secret]"' in text
+    assert "fixture-value" not in text
