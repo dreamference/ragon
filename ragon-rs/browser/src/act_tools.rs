@@ -9360,6 +9360,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6270"]
+    fn aria_multiselect_ends_with_exactly_the_asked_options() {
+        let inspection = inspection_of(vec![], vec![]);
+        let mut listbox = control(
+            1,
+            "div",
+            &[("aria-multiselectable", "true")],
+            "Example",
+            None,
+            FormScopeId::Unformed(1),
+        );
+        listbox.role = "listbox".to_owned();
+        listbox.select_options = [(2, "alpha", true), (3, "bravo", false)]
+            .into_iter()
+            .map(|(backend_node_id, text, selected)| SelectOptionInfo {
+                backend_node_id,
+                value_attr: None,
+                label_attr: None,
+                text: text.to_owned(),
+                disabled: false,
+                selected,
+                selected_is_live: true,
+            })
+            .collect();
+
+        for (wanted, toggles) in [
+            (vec![], vec![2]),
+            (vec!["alpha"], vec![]),
+            (vec!["bravo"], vec![2, 3]),
+        ] {
+            let values = wanted.iter().map(|value| (*value).to_owned()).collect::<Vec<_>>();
+            let SelectPlan::AriaOptions { option_backend_ids, .. } =
+                plan_select_operation(&inspection, &listbox, &values).unwrap()
+            else {
+                panic!("expected an ARIA select plan");
+            };
+            assert_eq!(option_backend_ids, toggles, "ARIA values {wanted:?}");
+        }
+    }
+
+    #[test]
     fn browser_user_rules_do_not_count_a_select_placeholder_as_filled() {
         let option = |id: u32, value: &str, text: &str, selected: Option<bool>, attr: bool| {
             SelectOptionInfo {
