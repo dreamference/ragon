@@ -285,6 +285,7 @@ PUSH_PRIMARY = "eeeeeeee-2222-4333-8444-555555555555"
 PUSH_PUBLIC_KEY = (
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGZpeHR1cmUtcHVibGljLWtleS1vZi10aGUtcGFpcmVy ragon-node"
 )
+PUSH_KEY = PUSH_PUBLIC_KEY.split()[1]
 PASSWORD_CANARY = "fixture-password-canary"
 
 
@@ -701,13 +702,13 @@ def test_a_push_whose_key_goes_before_the_node_follows_saves_nothing(push_record
     assert push_recording.roles == []  # the accounts service followed nobody
     push_recording.failure = None
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
-    assert "AAAAfixture" in push_recording.authorized.read_text()
+    assert PUSH_KEY in push_recording.authorized.read_text()
 
 
 def test_a_push_of_an_earlier_primary_names_no_key(push_recording):
     push_recording.failure = "no tag"
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
-    assert "AAAAfixture ragon-node" in push_recording.authorized.read_text()
+    assert f"{PUSH_KEY} ragon-node" in push_recording.authorized.read_text()
 
 
 def test_node_push_refuses_a_secondary_following_another_primary(push_recording):
@@ -1573,12 +1574,12 @@ def test_a_pushed_primary_removes_the_key_of_the_former_one(push_recording, fail
             assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
         assert not NodePairing.record_path(NODE).exists()
         text = push_recording.authorized.read_text()
-        assert "AAAAformer" in text and "AAAAfixture" not in text
+        assert "AAAAformer" in text and PUSH_KEY not in text
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert NodePairing.record_path(NODE).is_file()
     text = push_recording.authorized.read_text()
     assert "AAAAformer" not in text and text.startswith("ssh-ed25519 AAAAown me\n")
-    assert text.endswith(f" AAAAfixture primary={PUSH_PRIMARY} ragon-node\n")
+    assert text.endswith(f" {PUSH_KEY} primary={PUSH_PRIMARY} ragon-node\n")
 
 
 @pytest.mark.parametrize("failure", ["follow", "record"])
@@ -1617,10 +1618,10 @@ def test_a_push_cut_off_after_its_record_is_finished_by_the_next(push_recording,
         assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert NodePairing.record_path(NODE).is_file()
     text = push_recording.authorized.read_text()
-    assert "AAAAformer" in text and "AAAAfixture" in text
+    assert "AAAAformer" in text and PUSH_KEY in text
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     [line] = push_recording.authorized.read_text().splitlines()
-    assert line.endswith(f" AAAAfixture primary={PUSH_PRIMARY} ragon-node")
+    assert line.endswith(f" {PUSH_KEY} primary={PUSH_PRIMARY} ragon-node")
 
 
 @pytest.mark.parametrize("step", ["_save", "publish"])
@@ -1642,7 +1643,7 @@ def test_a_push_broken_off_while_its_record_is_published_keeps_its_key(
         broken.setattr(NodePairing, step, break_off)
         assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert NodePairing.record_path(NODE).is_file()
-    assert "AAAAfixture" in push_recording.authorized.read_text()
+    assert PUSH_KEY in push_recording.authorized.read_text()
     assert removal.exists() is (step == "_save")
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert not removal.exists()
@@ -1668,7 +1669,7 @@ def test_a_push_to_a_node_that_refuses_the_paired_key_says_how_to_pair_again(
     removed = NodeRemove.remove(NODE, AccountsStore(), local_only=True)
     assert removed["removed"], removed
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
-    assert "AAAAfixture" in push_recording.authorized.read_text()
+    assert PUSH_KEY in push_recording.authorized.read_text()
 
 
 def test_a_push_says_which_key_an_earlier_version_left(push_recording, capsys):
@@ -4932,7 +4933,7 @@ def test_a_push_without_the_nodes_word_leaves_no_key_without_a_record(
 ):
     """#1756: the same for a push; the next one finishes it."""
     _push_without_the_word(push_recording, monkeypatch, revoked)
-    kept, has_key = NodePairing.stored(NODE), "AAAAfixture" in push_recording.authorized.read_text()
+    kept, has_key = NodePairing.stored(NODE), PUSH_KEY in push_recording.authorized.read_text()
     assert (kept is not None) == has_key == (not revoked)
     assert not NodePairing.is_member(NODE)
     # `node remove` asks over the key, so the host key that the login used has to be known.
@@ -5384,7 +5385,7 @@ def test_a_killed_push_leaves_a_host_key_that_node_remove_reaches(
     )
     assert killed.returncode == _KILLED_PUSH_EXIT, killed.stderr
     assert (NodePairing.stored(NODE) or {}).get("unconfirmed") is True
-    assert "AAAAfixture" in push_recording.authorized.read_text()
+    assert PUSH_KEY in push_recording.authorized.read_text()
 
     monkeypatch.setattr(NodeCertificate, "revoke", classmethod(lambda cls, _node_id: None))
     monkeypatch.setattr(NodePoolTimer, "install", classmethod(lambda cls: True))
@@ -5402,7 +5403,7 @@ def test_a_killed_push_leaves_a_host_key_that_node_remove_reaches(
     assert not NodePairing.known_hosts().exists() or (
         NodePairing.host_alias(NODE) not in NodePairing.known_hosts().read_text()
     )
-    assert "AAAAfixture" not in push_recording.authorized.read_text()
+    assert PUSH_KEY not in push_recording.authorized.read_text()
     with patch.dict(
         os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
     ):

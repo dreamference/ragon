@@ -301,8 +301,9 @@ class NodePairing:
 
     @staticmethod
     def _whole_key(fields: list[str]) -> bool:
-        """Whether a public key line names its type and holds the whole key: an SSH key is a row of
-        strings, each behind its length, the type first, so a cut one does not add up.
+        """Whether a public key line names its type and holds the whole key.
+
+        An SSH key is a row of strings, each behind its length, the type first: a cut one does not add up.
         """
         if len(fields) < MIN_KEY_FIELDS:
             return False

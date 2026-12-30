@@ -6586,7 +6586,8 @@ class Watch:
         key = NodePairing.key_path()
         key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         key.write_text("PRIVATE-OWN")
-        key.with_name(f"{key.name}.pub").write_text("ssh-ed25519 AAAAown a comment")
+        whole = "AAAAC3NzaC1lZDI1NTE5AAAAIGZpeHR1cmUtb3duLXB1YmxpYy1rZXktMDAwMDAwMDAw"
+        key.with_name(f"{key.name}.pub").write_text(f"ssh-ed25519 {whole} a comment")
         monkeypatch.setattr(SshLinkProbe, "_connect_s", lambda *_: self._ask("connect") or 0.001)
         monkeypatch.setattr(NodePairing, "_pinned_host_keys", lambda *_: ["ssh-ed25519 AAAAhost"])
         monkeypatch.setattr(SshReply, "read", self._reply)
