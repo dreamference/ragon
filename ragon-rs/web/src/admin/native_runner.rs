@@ -2844,7 +2844,7 @@ pub fn execute_job(home: &Path, job_id: &str) -> i32 {
     };
     if matches!(
         record.get("state").and_then(Value::as_str),
-        Some("done" | "failed" | "cancelled")
+        Some("done" | "failed" | "cancelled" | "interrupted")
     ) {
         return 0;
     }
@@ -2894,6 +2894,36 @@ fn scrub_job_record(mut record: Value) -> Value {
     record
 }
 
+/// Refresh a local record when its detached process has exited without recording an outcome.
+fn refresh_local_job(home: &Path, id: &str) -> Option<Value> {
+    let dir = jobs_dir(home);
+    let path = dir.join(format!("{id}.json"));
+    let record = read_json_file(&path)?;
+    if !is_open(&record) {
+        return Some(record);
+    }
+    let Ok(pid) = std::fs::read_to_string(dir.join(format!("{id}.pid"))) else {
+        return Some(record);
+    };
+    if !job_process::recorded_process_is_gone(&pid) {
+        return Some(record);
+    }
+    let Ok(Some(_held)) = Files::new(dir, id).try_hold_idle() else {
+        return Some(record);
+    };
+    let mut latest = read_json_file(&path)?;
+    if is_open(&latest) {
+        let mut interrupted = latest.clone();
+        interrupted["state"] = json!("interrupted");
+        interrupted["ended"] = json!(now_iso_utc());
+        interrupted["result"] = json!({ "ok": false, "summary": "The job process exited without recording a result." });
+        if atomic_write_json(&path, &interrupted).is_ok() {
+            latest = interrupted;
+        }
+    }
+    Some(latest)
+}
+
 fn job_list_op(home: &Path, request: &Value) -> Value {
     let filter_node = match request.get("node") {
         None | Some(Value::Null) => None,
@@ -2905,6 +2935,17 @@ fn job_list_op(home: &Path, request: &Value) -> Value {
         .filter(|row| match filter_node {
             Some(wanted) => row.get("node").and_then(Value::as_str) == Some(wanted),
             None => true,
+        })
+        .map(|row| {
+            let Some(id) = row["id"].as_str().filter(|id| valid_hex_len(id, 16)) else { return row };
+            if is_open(&row)
+                && let Some(record) = refresh_local_job(home, id)
+                && !is_open(&record)
+                && record["node"] == row["node"]
+            {
+                return upsert_index_entry(home, &record).unwrap_or_else(|_| index_projection(&record));
+            }
+            row
         })
         .collect();
     json!({ "ok": true, "jobs": jobs })
@@ -2918,7 +2959,10 @@ fn job_status_op(home: &Path, request: &Value) -> Value {
     else {
         return refused(BAD_REQUEST_MSG, "request");
     };
-    if let Some(rec) = read_json_file(&jobs_dir(home).join(format!("{id}.json"))) {
+    if let Some(rec) = refresh_local_job(home, id) {
+        if rec["state"] == "interrupted" {
+            let _ = upsert_index_entry(home, &rec);
+        }
         return json!({ "ok": true, "local": true, "record": scrub_job_record(rec) });
     }
     if let Some(entry) = load_index(home)
@@ -3918,7 +3962,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6181"]
     fn a_job_whose_program_is_gone_is_listed_as_interrupted() {
         for status_first in [false, true] {
             let home = tempfile::tempdir().unwrap();

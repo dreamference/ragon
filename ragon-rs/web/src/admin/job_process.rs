@@ -39,6 +39,16 @@ pub(super) fn state_of(pid: u32) -> State {
     Held::open(pid).map_or_else(|state| state, |held| held.state())
 }
 
+/// Whether the recorded process is known to have exited.
+pub(super) fn recorded_process_is_gone(record: &str) -> bool {
+    let Some((pid, started)) = recorded(record) else { return false };
+    match state_of(pid) {
+        State::Gone => true,
+        State::Since(now) => started.is_some_and(|then| then != now),
+        State::Unknown => false,
+    }
+}
+
 /// Ends the process a job's `.pid` file (`None`: it could not be read) names, through `end`.
 /// `Ok` once that process runs no more; `Err` says why it may still run.
 pub(super) fn stop(record: Option<&str>, end: impl FnOnce(&Held) -> Result<(), &'static str>) -> Result<(), &'static str> {
