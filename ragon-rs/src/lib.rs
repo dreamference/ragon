@@ -496,28 +496,44 @@ fn remote_sessions_on(home: &Path) -> bool {
 
 /// The original argument parse distinguishes user settings from the launcher's injected -c
 /// arguments, even when the user explicitly supplied the same key and value as the launcher.
-fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> bool {
-    remote_sessions_on(home)
-        && command.clone().try_get_matches_from(args).is_ok_and(|matches| {
-            matches.subcommand_name().is_none()
-                && [
-                    "raw_overrides",
-                    "enable",
-                    "disable",
-                    "web_search",
-                    "auto_review",
-                    "worktree",
-                    "no_daemon",
-                    "config_profile_v2",
-                    "strict_config",
-                    "bypass_hook_trust",
-                    "oss",
-                    "remote",
-                    "remote_auth_token_env",
-                ]
-                .iter()
-                .all(|id| matches.value_source(id) != Some(clap::parser::ValueSource::CommandLine))
+fn ordinary_daemon_launch(command: &Command, args: &[OsString]) -> bool {
+    command.clone().try_get_matches_from(args).is_ok_and(|matches| {
+        matches.subcommand_name().is_none()
+            && [
+                "raw_overrides",
+                "enable",
+                "disable",
+                "web_search",
+                "auto_review",
+                "worktree",
+                "no_daemon",
+                "config_profile_v2",
+                "strict_config",
+                "bypass_hook_trust",
+                "oss",
+                "remote",
+                "remote_auth_token_env",
+            ]
+            .iter()
+            .all(|id| matches.value_source(id) != Some(clap::parser::ValueSource::CommandLine))
+    })
+}
+
+/// Check both the root and the resume/fork arguments before the launcher adds settings.
+fn no_user_daemon_overrides(command: &Command, args: &[OsString]) -> bool {
+    let has_overrides = |matches: &clap::ArgMatches| {
+        matches.ids().any(|id| {
+            matches!(
+                id.as_str(),
+                "raw_overrides" | "enable" | "disable" | "web_search" | "config_profile_v2"
+                    | "strict_config" | "bypass_hook_trust" | "oss"
+            ) && matches.value_source(id.as_str()) == Some(clap::parser::ValueSource::CommandLine)
         })
+    };
+    command.clone().try_get_matches_from(args).is_ok_and(|matches| {
+        !has_overrides(&matches)
+            && matches.subcommand().is_none_or(|(_, subcommand)| !has_overrides(subcommand))
+    })
 }
 
 /// Rewrites the command line so Codex talks to the local model, doing the setup that requires.
@@ -1476,14 +1492,16 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // The vendor's channels stay shut whatever a project's `.codex/config.toml` says (plugins.rs).
     let args = compat_tui::with_settings(args, &plugins::vendor_settings());
     let args = compat_hooks::with_hooks(args, hook_plan, &codex_home);
+    let remote_sessions = tui && remote_sessions_on(&codex_home);
     let implicit_daemon = interactive
+        && remote_sessions
         && configured.level == airgapped::Level::Off
         && compat_mode.mode == compat::Mode::Off
         && !refine::enabled_now()
         && std::env::var_os("RAGON_API_KEY").is_none()
         && std::env::var_os("OPENAI_API_KEY").is_none()
         && adapter_flag.is_none()
-        && ordinary_daemon_launch(command, &original, &codex_home);
+        && ordinary_daemon_launch(command, &original);
     // A command runs with the daemon's environment, so only a terminal with the same one joins.
     let shares = implicit_daemon && daemon_env::may_join(&codex_home);
     if implicit_daemon && !shares {
@@ -1498,9 +1516,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         daemon_env::pass_on();
     }
     IMPLICIT_DAEMON.store(shares, std::sync::atomic::Ordering::Relaxed);
-    // With remote sessions off, embedded mode is intentional. Do not have the TUI
-    // try to auto-start a daemon and blame our injected settings when it stays embedded.
-    let args = if interactive && !remote_sessions_on(&codex_home) {
+    // When the launcher selects embedded mode, its injected settings must not
+    // produce a CLI override warning. Keep warnings for settings supplied by the user.
+    let quiet_embedded = tui && !shares
+        && (!remote_sessions || no_user_daemon_overrides(command, &original));
+    let args = if quiet_embedded {
         compat_tui::with_settings(args, &["features.daemon_auto_start=false".to_string()])
     } else {
         args
