@@ -334,23 +334,34 @@ def test_a_rejected_recipe_variable_stops_the_loading_monitor_and_says_why():
     assert monitor.fatal and "VLLM_KERNEL_PIN" in monitor.fatal
 
 
-def _fake_engine(adapters, unload_status=200):
-    """An engine that yields on every call and records which adapters it holds."""
+def _fake_engine(adapters, unload=(200, b""), limit=1, keeps=None):
+    """An engine that yields on every call, holds `limit` adapters at most and refuses one more.
+
+    `unload` is its answer to every unload; with `keeps` it refuses for those adapters alone.
+    """
     held = set()
+    adapters.asked = []
 
     async def engine_call(method, path, payload):
         await asyncio.sleep(0)
         if path == "/v1/models":
             data = [{"id": name, "parent": "base"} for name in sorted(held)]
             return 200, json.dumps({"data": data}).encode()
+        name = payload["lora_name"]
         if path == "/load_lora_adapter":
+            adapters.asked.append(name)
             # A load takes a while; the other request's checks finish meanwhile.
             await asyncio.sleep(0.05)
-            held.add(payload["lora_name"])
+            if len(held) >= limit:
+                return 400, b"no room"
+            held.add(name)
             return 200, b""
-        if unload_status == 200:
-            held.discard(payload["lora_name"])
-        return unload_status, b""
+        unloaded = unload
+        if keeps is not None:
+            unloaded = (500, b"") if name in keeps else (200, b"")
+        if unloaded == (200, b""):
+            held.discard(name)
+        return unloaded
 
     adapters.engine_call = engine_call
     adapters.files_problem = lambda entry: None
@@ -378,15 +389,33 @@ def test_concurrent_loads_of_different_adapters_keep_to_the_limit(tmp_path):
     assert len(held) <= 1 and len(adapters.loaded) <= 1
 
 
-def test_an_unload_the_engine_refuses_makes_the_gate_ask_again(tmp_path):
+@pytest.mark.parametrize(
+    ("status", "answer"),
+    [(500, b""), (0, b""), (200, b'{"success": false}')],
+    ids=["refused", "no-answer", "success-false"],
+)
+def test_an_unload_that_did_not_happen_frees_no_place(tmp_path, status, answer):
     from dreamference.vllm_server.model_gate_adapters import ModelGateAdapters
 
     adapters = ModelGateAdapters(str(tmp_path), ("127.0.0.1", 1))
-    _fake_engine(adapters, unload_status=500)
+    held = _fake_engine(adapters, unload=(status, answer))
     listing = _listing("a", "b")
-    asyncio.run(adapters.ensure_loaded("a", listing))
-    asyncio.run(adapters.ensure_loaded("b", listing))
-    # The gate forgot "a" while the engine still holds it; only a fresh look at the engine knows.
-    assert list(adapters.loaded) == ["b"]
     assert asyncio.run(adapters.ensure_loaded("a", listing)) is None
-    assert sorted(adapters.loaded) == ["a", "b"]
+    # The engine holds one at most and keeps "a": no load of "b" may be asked for.
+    assert asyncio.run(adapters.ensure_loaded("b", listing))
+    assert held == {"a"} and adapters.asked == ["a"]
+    assert asyncio.run(adapters.ensure_loaded("a", listing)) is None
+
+
+def test_after_a_refused_unload_the_next_load_tries_another_adapter(tmp_path):
+    from dreamference.vllm_server.model_gate_adapters import ModelGateAdapters
+
+    adapters = ModelGateAdapters(str(tmp_path), ("127.0.0.1", 1))
+    held = _fake_engine(adapters, limit=2, keeps={"a"})
+    listing = {**_listing("a", "b", "c"), "max_loaded": 2}
+    for name in ("a", "b"):
+        assert asyncio.run(adapters.ensure_loaded(name, listing)) is None
+    assert asyncio.run(adapters.ensure_loaded("c", listing))
+    assert held == {"a", "b"}
+    assert asyncio.run(adapters.ensure_loaded("c", listing)) is None
+    assert held == {"a", "c"}

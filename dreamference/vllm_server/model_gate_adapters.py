@@ -225,7 +225,8 @@ class ModelGateAdapters:
         problem = await asyncio.to_thread(self.files_problem, entry)
         if problem:
             return problem
-        await self.make_room(int(str(listing.get("max_loaded") or 8)))
+        if not await self.make_room(int(str(listing.get("max_loaded") or 8))):
+            return "the engine did not unload another adapter to make room for it"
         # ragon-serve takes the adapter's name in its library; SGLang the path.
         status, body = await self.engine_call(
             "POST",
@@ -235,18 +236,18 @@ class ModelGateAdapters:
                 "lora_path": entry.get(LIBRARY_NAME_FIELD) or entry["path"],
             },
         )
-        if status != HTTP_OK or not self.load_succeeded(body):
+        if status != HTTP_OK or not self.succeeded(body):
             shown = body[:300].decode("utf-8", "replace") or "no answer"
             return f"the engine did not load {name}: {shown}"
         self.loaded[name] = True
         return None
 
     @classmethod
-    def load_succeeded(cls, body: bytes) -> bool:
-        """Whether an engine's 200 answer to a load says it worked (a body with `success: false` does not).
+    def succeeded(cls, body: bytes) -> bool:
+        """Whether an engine's 200 answer to a load or unload says it worked (`success: false` does not).
 
         Args:
-            body: The load answer's body.
+            body: The answer's body.
 
         Returns:
             bool: False only when the body is JSON that reports a failure.
@@ -307,19 +308,39 @@ class ModelGateAdapters:
         adapters = listing.get("adapters")
         for name in list(self.loaded):
             if not isinstance(adapters, dict) or name not in adapters:
-                del self.loaded[name]
-                await self.engine_call("POST", "/unload_lora_adapter", {"lora_name": name})
+                await self.unload(name)
 
-    async def make_room(self, limit: int) -> None:
+    async def make_room(self, limit: int) -> bool:
         """Unloads the least recently used adapters until one more fits.
 
         Args:
             limit: The most the engine holds at once.
+
+        Returns:
+            bool: False when the engine refused to unload one, so that there is no room.
         """
         while len(self.loaded) >= max(1, limit):
-            oldest, _ = self.loaded.popitem(last=False)
-            # An engine that refuses may still hold it: the next load asks what it holds.
-            await self.engine_call("POST", "/unload_lora_adapter", {"lora_name": oldest})
+            if not await self.unload(next(iter(self.loaded))):
+                return False
+        return True
+
+    async def unload(self, name: str) -> bool:
+        """Unloads one adapter; its place is free only when the engine says so.
+
+        Args:
+            name: An adapter of `loaded`.
+
+        Returns:
+            bool: False when the engine did not unload it. It then counts as the most recently used,
+            so that the next load tries another one.
+        """
+        # Out before the question: a request for it must not take it for loaded meanwhile.
+        del self.loaded[name]
+        status, body = await self.engine_call("POST", "/unload_lora_adapter", {"lora_name": name})
+        if status == HTTP_OK and self.succeeded(body):
+            return True
+        self.loaded[name] = True
+        return False
 
     @classmethod
     def files_problem(cls, entry: object) -> str | None:

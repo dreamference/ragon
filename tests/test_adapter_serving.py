@@ -735,20 +735,40 @@ def test_an_adapter_the_engine_holds_that_the_list_does_not_name_is_unloaded(gat
     assert not [entry for entry in Engine.seen if entry[1] == "/load_lora_adapter"]
 
 
-def test_after_an_unload_the_engine_refused_the_gate_asks_the_engine_again(gate):
+def test_an_unload_the_engine_refuses_is_a_503_and_no_load(gate):
+    port = gate["port"]
     for name in ("rust", "cpp"):
-        call(gate["port"], "/v1/responses", {"model": f"{BASE}+{name}"})
+        call(port, "/v1/responses", {"model": f"{BASE}+{name}"})
     Engine.unload_status = 500
-    # Two held: ts makes room by unloading rust, which the engine refuses and still holds.
-    call(gate["port"], "/v1/responses", {"model": f"{BASE}+ts"})
-    assert sorted(Engine.loaded) == ["cpp", "rust", "ts"]
-    Engine.unload_status = 200
     Engine.seen = []
-    call(gate["port"], "/v1/responses", {"model": f"{BASE}+cpp"})
+    # Two held: ts needs room, and the engine refuses to unload rust.
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        call(port, "/v1/responses", {"model": f"{BASE}+ts"})
+    assert refused.value.code == 503
+    assert json.load(refused.value)["error"]["code"] == "adapter_unavailable"
+    assert [entry[1] for entry in Engine.seen] == ["/v1/models", "/unload_lora_adapter"]
+    assert Engine.loaded == ["rust", "cpp"]
+    # Still held, so it is asked for again without a load.
+    Engine.seen = []
+    assert b"rust" in call(port, "/v1/responses", {"model": f"{BASE}+rust"})
     assert [entry[:2] for entry in Engine.seen] == [
         ("GET", "/v1/models"),
         ("POST", "/v1/responses"),
     ]
+    Engine.unload_status = 200
+    assert b"ts" in call(port, "/v1/responses", {"model": f"{BASE}+ts"})
+    assert Engine.loaded == ["rust", "ts"]
+
+
+def test_an_unlisted_adapter_the_engine_keeps_still_takes_its_place(gate):
+    Engine.loaded = ["removed", "cpp"]
+    Engine.unload_status = 500
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
+    assert refused.value.code == 503
+    assert not [entry for entry in Engine.seen if entry[1] == "/load_lora_adapter"]
+    # A listed one that is held is served all the same.
+    assert b"cpp" in call(gate["port"], "/v1/responses", {"model": f"{BASE}+cpp"})
 
 
 @pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/completions", "/v1/responses"])
