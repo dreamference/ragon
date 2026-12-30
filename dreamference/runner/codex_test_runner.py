@@ -263,12 +263,14 @@ class CodexTestRunner:
     @staticmethod
     def _copy_snapshot_overlay(workspace_dir: str) -> bool:
         """Copy Ragon's snapshot overlay files onto the exported workspace."""
-        if not pathlib.Path(SNAPSHOT_OVERLAY_DIR).is_dir():
+        overlay_dir = CodexBrandedBuilder._long_path(SNAPSHOT_OVERLAY_DIR)
+        if not pathlib.Path(overlay_dir).is_dir():
             return True
-        for root, _, files in os.walk(SNAPSHOT_OVERLAY_DIR):
+        workspace_dir = CodexBrandedBuilder._long_path(workspace_dir)
+        for root, _, files in os.walk(overlay_dir):
             for name in files:
-                relative = os.path.relpath(str(pathlib.Path(root, name)), SNAPSHOT_OVERLAY_DIR)
-                target = CodexBrandedBuilder._long_path(str(pathlib.Path(workspace_dir, relative)))
+                relative = os.path.relpath(str(pathlib.Path(root, name)), overlay_dir)
+                target = str(pathlib.Path(workspace_dir, relative))
                 if not pathlib.Path(target).is_file():
                     # The test it belonged to was renamed or removed upstream.
                     _say(f"❌ codex-tests/snapshots/{relative} replaces no upstream snapshot.")
@@ -330,6 +332,7 @@ class CodexTestRunner:
             dict: Path relative to `codex-rs` → SHA-256 of its content.
         """
         hashes = {}
+        workspace_dir = CodexBrandedBuilder._long_path(workspace_dir)
         for root, dirs, files in os.walk(workspace_dir):
             dirs[:] = [d for d in dirs if d != CARGO_TARGET_DIR_NAME]
             for name in files:
@@ -374,7 +377,10 @@ class CodexTestRunner:
         Returns:
             int: 0 if every rewritten snapshot was accepted, 1 if any needs a person to look at it.
         """
-        workspace_dir = str(pathlib.Path(TEST_SOURCE_DIR, "codex-rs"))
+        workspace_dir = CodexBrandedBuilder._long_path(
+            str(pathlib.Path(TEST_SOURCE_DIR, "codex-rs"))
+        )
+        overlay_dir = CodexBrandedBuilder._long_path(SNAPSHOT_OVERLAY_DIR)
         commit = CodexBrandedBuilder.source_commit()
         after = cls.snapshot_hashes(workspace_dir)
         changed = sorted(path for path, digest in after.items() if before.get(path) != digest)
@@ -397,7 +403,7 @@ class CodexTestRunner:
             if upstream.returncode != 0 or not cls.differs_only_by_name(upstream.stdout, ragon):
                 refused.append(relative)
                 continue
-            target = str(pathlib.Path(SNAPSHOT_OVERLAY_DIR, relative))
+            target = str(pathlib.Path(overlay_dir, relative))
             pathlib.Path(target).parent.mkdir(exist_ok=True, parents=True)
             with pathlib.Path(target).open("w") as handle:
                 handle.write(ragon)

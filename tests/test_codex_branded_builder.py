@@ -2909,6 +2909,7 @@ def test_a_standalone_rustc_works_without_a_rustup_home(tmp_path, monkeypatch):
 
 def _snapshots_that_tell_codex(workspace: Path) -> list[str]:
     """The TUI's expected screens that still name Codex in the approval's refusal."""
+    workspace = Path(CodexBrandedBuilder._long_path(str(workspace)))
     return [
         str(snap.relative_to(workspace))
         for snap in (workspace / "tui").rglob("*.snap")
