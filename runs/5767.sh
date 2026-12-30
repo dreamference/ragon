@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none
+# est_minutes=1 needs=none platform=linux scope=shared
 set -eu
 
 platform=${RUN_PLATFORM:-unknown}
@@ -20,7 +20,8 @@ head=${RUN_HEAD:-$(git -C "$source_repo" rev-parse HEAD)}
 if [ -z "${RUN_PLATFORM:-}" ]; then
     platform=$(uname -s | tr '[:upper:]' '[:lower:]')
 fi
-ragon=${RUN_RAGON:-$(command -v ragon)}
+ragon=${RUN_RAGON:-$(command -v ragon || true)}
+if [ ! -x "$ragon" ]; then echo "no built ragon: set RUN_RAGON to the launcher built at RUN_HEAD" >&2; exit 1; fi
 fixture=$(mktemp -d)
 fixture=$(cd "$fixture" && pwd -P)
 export HOME="$fixture/home" CODEX_HOME="$fixture/home/.ragon"
