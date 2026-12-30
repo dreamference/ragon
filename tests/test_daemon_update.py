@@ -116,17 +116,22 @@ def _record_update_target(monkeypatch):
     monkeypatch.setattr(model_gate_service, name, script.replace(launch, record))
 
 
-@pytest.fixture
-def node(monkeypatch):
-    """A client's home and its primary, whose two switches are on."""
-    built = Path(binary("ragon")).resolve()
-    root = fresh_root()
+def _stage_invoked_launcher(built, root):
     ragon = root / "invoked" / ("ragon.exe" if WINDOWS else "ragon")
     ragon.parent.mkdir()
     try:
         os.link(built, ragon)
     except OSError:
         shutil.copy2(built, ragon)
+    return ragon
+
+
+@pytest.fixture
+def node(monkeypatch):
+    """A client's home and its primary, whose two switches are on."""
+    built = Path(binary("ragon")).resolve()
+    root = fresh_root()
+    ragon = _stage_invoked_launcher(built, root)
     _record_update_target(monkeypatch)
     model = HeldModel()
     asyncio.run(model.start())

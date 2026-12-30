@@ -44,14 +44,14 @@ def test_status_polling_does_not_depend_on_mermaid():
     status, _, body = _get("/")
     assert status == 200
     script = body.decode("utf-8").rsplit("<script>", 1)[1].split("</script>", 1)[0]
-    fixture = '''
+    fixture = """
 globalThis.setInterval = (callback, delay) => console.log(callback.name, delay);
 globalThis.fetch = async (url) => {
     console.log(url);
     return {json: async () => ({hardware: {}, vllm: {models: []}, context: {}})};
 };
 globalThis.document = {getElementById: () => ({style: {}})};
-'''
+"""
     result = subprocess.run(
         [str(Path(node).resolve())],
         input=fixture + script,
