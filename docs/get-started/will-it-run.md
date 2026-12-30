@@ -1,6 +1,6 @@
 # Will it run on your machine?
 
-<p>The offline fit check (`fit.sh` and `fit.ps1`) ships as a release asset.</p>
+The offline fit check (`fit.sh` and `fit.ps1`) ships as a release asset.
 
 The fit check reads your chip, memory, graphics, operating system and free disk before you install Ragon. It tells you in a few seconds whether the machine can run the model itself or should use Ragon as a client.
 
@@ -17,7 +17,7 @@ sh ./fit.sh
 On Windows, in PowerShell:
 
 ```powershell
-.\fit.ps1
+powershell -ExecutionPolicy Bypass -File .\fit.ps1
 ```
 
 If your release has no fit script for your operating system, use the [system requirements](system-requirements.md) to check your machine.
@@ -52,7 +52,7 @@ The [website fit table](https://ragon.dreamference.ai/#fit) shows each listed ch
 
 ## The next step
 
-- **Full or entry node:** the fit check gives node installation guidance. Follow the [installation instructions](installation.md) once you have enough free disk. `--role node` (`install.sh`) runs the verified fit check first and stops cleanly on Linux before changing the machine if the check reports client only (without `--role`, the installer goes on and installs the client); the Windows node is `install.ps1 -Role node` (on macOS, `install.sh --role node` needs macOS 27.2 or newer and an Apple M5 or later at full speed, or an untested M2, M3 or M4 with at least 48 GB, which you confirm; on an M5 from 32 GB to below 48 GB, when nothing else refuses the Mac, it says that the fit check counts the Mac as client only, below 36 GB it also prints the small-memory warning, and it goes on).
+- **Full or entry node:** the fit check gives node installation guidance. Follow the [installation instructions](installation.md) once you have enough free disk. `--role node` (`install.sh`) runs the verified fit check first and stops cleanly on Linux before changing the machine if the check reports client only (without `--role`, the installer goes on and installs the client); the Windows node has [its own two commands](../nodes/windows.md) (on macOS, `install.sh --role node` needs macOS 27.2 or newer and an Apple M5 or later at full speed, or an untested M2, M3 or M4 with at least 48 GB, which you confirm; on an M5 from 32 GB to below 48 GB, when nothing else refuses the Mac, it says that the fit check counts the Mac as client only, below 36 GB it also prints the small-memory warning, and it goes on).
 - **Client only:** Install the client and use a node on your network. See [Installation](installation.md#install-a-release) and [System requirements](system-requirements.md).
 
 Use the fit check or the system requirements before requesting a node installation. The installer runs an automatic fit check as its first step.
