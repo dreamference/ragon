@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -1054,5 +1055,21 @@ describe("git's own exit status comes back on the error (#4399)", () => {
     expect(different).toBeInstanceOf(git.GitError);
     expect(different?.exitCode).toBe(1);
     expect(missing?.exitCode).toBe(128);
+  });
+});
+
+describe("Branch review without the common commit (#5919)", () => {
+  it.fails("branch_diff_handles_missing_shallow_merge_base", async () => {
+    const origin = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-shallow-")));
+    run(origin, "init", "-q");
+    run(origin, "commit", "-q", "--allow-empty", "-m", "base");
+    run(origin, "checkout", "-q", "-b", "topic");
+    run(origin, "commit", "-q", "--allow-empty", "-m", "work");
+    run(origin, "checkout", "-q", "main");
+    run(origin, "commit", "-q", "--allow-empty", "-m", "moved on");
+    const clone = `${origin}-clone`;
+    run(origin, "clone", "-q", "--depth", "1", "--no-single-branch", pathToFileURL(origin).href, clone);
+    run(clone, "checkout", "-q", "topic");
+    await expect(git.diff(clone, "branch")).rejects.toThrow(/shallow clone.*git fetch --unshallow/s);
   });
 });
