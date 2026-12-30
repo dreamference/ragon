@@ -2303,6 +2303,44 @@ mod mac_node_exporter {
     }
 
     #[test]
+    #[ignore = "bug #5742: a published engine can skip the rest of the update"]
+    fn retry_completes_after_interruption_before_start() {
+        use crate::mac_node_update::{MacHost, swap};
+
+        struct CutBeforeStart;
+        impl MacHost for CutBeforeStart {
+            fn jobs_in_flight(&self) -> anyhow::Result<usize> { Ok(0) }
+            fn stop(&self) -> anyhow::Result<()> { Ok(()) }
+            fn start_healthy(&self) -> anyhow::Result<()> { unreachable!("interrupted before start") }
+            fn engine_installed(&self, _: &Path) -> anyhow::Result<()> {
+                std::panic::panic_any("cut after link publication")
+            }
+        }
+
+        let mac = Mac::on("0.9.11");
+        let old_ragon = std::fs::read(mac.node.ragon()).unwrap();
+        let started = mac.root.path().join("started");
+        let program = format!(
+            "#!/bin/sh\ncase \"$2 $3\" in\n'job list') echo '[]';;\n'start --wait') touch '{}' ;;\n'status ') test -f '{}' ;;\nesac\n",
+            started.display(), started.display(),
+        );
+        write(&mac.node.staged_ragon(), program.as_bytes());
+        write(&mac.node.staged_exporter(), b"new exporter");
+        write(&mac.node.staged_engine("0.9.12").join("bin/ragon-serve"), b"new engine");
+
+        let cut = std::panic::catch_unwind(|| swap(&mac.node, &CutBeforeStart, "0.9.12")).unwrap_err();
+        assert_eq!(cut.downcast_ref::<&str>(), Some(&"cut after link publication"));
+        assert_eq!(node_at(&mac.node.prefix).unwrap().version, "0.9.12");
+        assert!(mac.node.exporter().is_file());
+        assert!(!started.exists());
+
+        mac.update("0.9.12", &EVERYWHERE).unwrap();
+        assert!(started.is_file(), "retry reported current with the node still down");
+        assert_eq!(std::fs::read(mac.node.previous_ragon()).unwrap(), old_ragon);
+        assert_eq!(std::fs::read(mac.node.engine_dir("0.9.11").join("bin/ragon-serve")).unwrap(), b"old");
+    }
+
+    #[test]
     fn an_update_brings_the_exporter_once() {
         let mac = Mac::on("0.9.12");
         let client = std::fs::read(mac.root.path().join("client/bin/ragon")).unwrap();
