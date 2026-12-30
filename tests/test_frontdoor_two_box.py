@@ -861,7 +861,17 @@ def test_a_whole_answer_or_one_at_its_token_limit_ended_well(kind, response):
         ("response.incomplete", {"usage": USAGE}),
         ("response.incomplete", None),
     ],
-    ids=["repetition", "repetition-older-engine", "repetition-as-completed", "unknown", "status-completed", "no-reason", "no-details", "usage-only", "no-response"],
+    ids=[
+        "repetition",
+        "repetition-older-engine",
+        "repetition-as-completed",
+        "unknown",
+        "status-completed",
+        "no-reason",
+        "no-details",
+        "usage-only",
+        "no-response",
+    ],
 )
 def test_an_answer_cut_for_another_reason_did_not_end_well(kind, response):
     turn = turn_after(kind, response)
