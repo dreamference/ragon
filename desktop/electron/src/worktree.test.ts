@@ -56,6 +56,25 @@ function repo(): { source: string; root: string } {
 }
 
 describe("managed worktrees", () => {
+  it.fails.each([false, true])("preserves ignored local files during handoff (branch=%s) (#5950)", async (withBranch) => {
+    const { source, root } = repo();
+    const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    if (withBranch) await worktree.createBranch(created.root, "agent/ignored");
+    const file = path.join("build", "out.bin");
+    fs.mkdirSync(path.join(created.root, "build"), { recursive: true });
+    fs.writeFileSync(path.join(created.root, file), "committed bytes");
+    run(created.root, "add", "-f", file);
+    run(created.root, "commit", "-qm", "track output");
+    const localHead = run(source, "rev-parse", "HEAD");
+    const worktreeHead = run(created.root, "rev-parse", "HEAD");
+
+    await expect(worktree.handOff("toLocal", created.root, source, root, "t1")).rejects.toThrow(/build[/\\]out\.bin/);
+    expect(fs.readFileSync(path.join(source, file), "utf8")).toBe("x");
+    expect(run(source, "rev-parse", "HEAD")).toBe(localHead);
+    expect(run(created.root, "rev-parse", "HEAD")).toBe(worktreeHead);
+    if (withBranch) expect(run(created.root, "symbolic-ref", "--short", "HEAD")).toBe("agent/ignored");
+  });
+
   it("keeps the original bytes through hand-off, restore and bring my changes (#4770)", async () => {
     const { source, root } = repo();
     const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
