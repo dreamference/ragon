@@ -871,6 +871,27 @@ fn discard_is_refused_while_a_nested_repository_has_a_commit_only_a_tag_names() 
 }
 
 #[test]
+#[ignore = "bug #5390"]
+fn discard_is_refused_while_an_ignored_bare_repository_without_head_holds_a_commit() {
+    let run = "run-damaged-bare";
+    let folder = "build/damaged.git";
+    let (rig, work, repo, wt) = run_with_submodule(run);
+    let bare = wt.join(folder);
+    let upstream = work.path().join("upstream");
+    git_cmd(&wt, &["clone", "-q", "--bare", "--no-hardlinks", upstream.to_str().unwrap(), folder]);
+    let commit = git_cmd(&bare, &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "recoverable"]);
+    git_cmd(&bare, &["branch", "recoverable", &commit]);
+    assert_eq!(git_cmd(&wt, &["check-ignore", folder]), folder);
+    std::fs::remove_file(bare.join("HEAD")).unwrap();
+
+    assert_discard_refused(&rig, run, &repo, &wt, folder);
+    assert_eq!(
+        std::fs::read_to_string(bare.join("refs/heads/recoverable")).unwrap().trim(),
+        commit,
+    );
+}
+
+#[test]
 fn discard_is_refused_while_a_nested_repository_has_no_commit_yet() {
     let (rig, _work, repo, wt) = run_with_submodule("run-nested-4");
     let lib = wt.join("lib");
