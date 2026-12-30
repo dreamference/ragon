@@ -173,6 +173,19 @@ describe("a scripted session", () => {
     expect(run([{ type: "opened", thread: thread("t8", "/w", 5000) }], opened).threads.t8.thread.updatedAt).toBe(5000);
   });
 
+  it.fails("reopened_running_turn_renders_subsequent_agent_message_deltas (#6476)", () => {
+    const snapshotTurn = { id: "running", status: "inProgress", error: null, items: [] };
+    const resumed = run([{ type: "opened", thread: thread("t1", "/project", 100, { turns: [snapshotTurn] as unknown as Thread["turns"] }) }], opened);
+    const streamed = run([
+      note("item/agentMessage/delta", { threadId: "t1", turnId: "running", itemId: "reply", delta: "First " }),
+      note("item/agentMessage/delta", { threadId: "t1", turnId: "running", itemId: "reply", delta: "second" }),
+    ], resumed);
+    expect(streamed.threads.t1.activeTurnId).toBe("running");
+    expect(streamed.threads.t1.turns[0].items).toMatchObject([
+      { type: "agentMessage", id: "reply", text: "First second" },
+    ]);
+  });
+
   it("reopening a running thread keeps what streamed after the server's snapshot, and a revert still removes turns", () => {
     const streamed = run([
       note("turn/started", { threadId: "t1", turn: { id: "u6", status: "inProgress", items: [], error: null } }),
