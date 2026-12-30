@@ -1074,7 +1074,7 @@ describe("native IDE diffs and undo", () => {
       }
     }
 
-    test.fails("bug #5890: dirty_buffer_is_guarded_without_native_diffs", () => surface(async (fixture) => {
+    test("bug #5890: dirty_buffer_is_guarded_without_native_diffs", () => surface(async (fixture) => {
       const file = local(fixture, "file.txt");
       fixture.open("file.txt", "before\n").type("unsaved");
       fixture.start();
@@ -1086,7 +1086,7 @@ describe("native IDE diffs and undo", () => {
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
     }, null));
 
-    test.fails("bug #5890: an automatic edit to a dirty buffer warns without native diffs", () => surface(async (fixture) => {
+    test("bug #5890: an automatic edit to a dirty buffer warns without native diffs", () => surface(async (fixture) => {
       const file = local(fixture, "file.txt");
       const editor = fixture.open("file.txt", "before\n");
       editor.type("unsaved");
@@ -1099,9 +1099,8 @@ describe("native IDE diffs and undo", () => {
       expect(registered.executions.some(({ id }) => id === "vscode.diff")).toBe(false);
     }, null));
 
-    test("off: the panel's answer goes out as before and no title-bar command exists", () => surface(async (fixture) => {
+    test("off: the panel accepts a clean file and no title-bar command exists", () => surface(async (fixture) => {
       local(fixture, "file.txt");
-      fixture.open("file.txt", "before\n").type("unsaved");
       fixture.start();
       fixture.item([update("file.txt")], false);
       ask(fixture);

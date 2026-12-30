@@ -185,8 +185,7 @@ function attachSurface(
   const diffs = documents && cwd && isEditorRoot()
     ? new DiffSession(cwd, isEditorRoot, (thread) => filter.placeOf(thread), documents, system)
     : null;
-  // Every answer passes the session's check also where no native diff can be shown: an Accept then still needs a request
-  // understood whole and its change in progress; unsaved edits are guarded where native diffs are on.
+  // The approval session checks the whole request, its progress and unsaved edits with or without native diffs.
   const approvals = new ApprovalSession(
     (thread) => filter.placeOf(thread), (message) => server.send(message), documents, locale,
     documents ? () => approvalsWaiting(documents) : undefined, system,

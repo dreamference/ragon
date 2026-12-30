@@ -128,7 +128,7 @@ export class ApprovalSession {
   constructor(
     private readonly placeOf: (thread: string) => string | null,
     private readonly send: (message: unknown) => Promise<void>,
-    /** Null when native diffs are off: then no file of a change is tracked, and an Accept still needs its change in progress. */
+    /** Null when native diffs are off, so the warning offers no native comparison. */
     private readonly documents: DiffDocuments | null,
     private readonly locale: () => string,
     private readonly changed?: () => void,
@@ -191,7 +191,7 @@ export class ApprovalSession {
     this.items.set(key, { turn, changes, shown: shownChanges(raw, "with texts"), digest });
     if (this.items.size > MAX_ITEMS) this.items.delete(this.items.keys().next().value!);
     if (this.waiting) this.changed?.();
-    if (done && item?.status === "completed" && changes && this.documents) void this.warnLanded(key, this.documents);
+    if (done && item?.status === "completed" && changes) void this.warnLanded(key);
   }
 
   /** One file change request, kept also when it does not say what it is about: such a request takes no Accept. */
@@ -253,9 +253,7 @@ export class ApprovalSession {
     if (REFUSING.includes(decision as string)) return null;
     // A change that is over takes nothing but a refusal, whatever else is wrong with the answer (#4227).
     if (this.asked.seen(request.id)?.state === "over") return stringsFor(this.locale()).approvalOver;
-    // Unsaved edits are known only with native diffs; what the request is and takes is known with them or without.
-    const documents = this.documents;
-    const shape = (documents ? this.dirtyBlock(request.item, documents) : null) ?? this.notTaken(request, decision);
+    const shape = this.dirtyBlock(request.item) ?? this.notTaken(request, decision);
     // Whether the change is in progress is asked last: whatever else is wrong with the answer is named first.
     return shape ?? (running ? this.notRunning(request) : null);
   }
@@ -384,19 +382,24 @@ export class ApprovalSession {
     return request.stale ? strings.approvalReplaced : strings.approvalNotRunning;
   }
 
-  private dirtyBlock(item: string | null, documents: DiffDocuments): string | null {
+  private dirtyBlock(item: string | null): string | null {
     const { own, unknown } = this.dirtyIn(item);
     const [first] = [...own, ...unknown];
-    return first ? fillText(documents.strings.approvalDirty, { file: vscode.workspace.asRelativePath(first) }) : null;
+    return first ? fillText(stringsFor(this.locale()).approvalDirty, { file: vscode.workspace.asRelativePath(first) }) : null;
   }
 
   /** A change landed on a file with unsaved edits: the editor keeps them, and the user hears of it. */
-  private async warnLanded(item: string, documents: DiffDocuments): Promise<void> {
+  private async warnLanded(item: string): Promise<void> {
     const dirty = this.dirtyIn(item).own;
     if (!dirty.length) return;
     const names = dirty.map((uri) => vscode.workspace.asRelativePath(uri));
-    const choice = await vscode.window.showWarningMessage(
-      fillText(documents.strings.dirtyLanded, { files: names.join(", ") }), documents.strings.dirtyCompare);
+    const documents = this.documents;
+    const message = fillText(stringsFor(this.locale()).dirtyLanded, { files: names.join(", ") });
+    if (!documents) {
+      await vscode.window.showWarningMessage(message);
+      return;
+    }
+    const choice = await vscode.window.showWarningMessage(message, documents.strings.dirtyCompare);
     if (choice !== documents.strings.dirtyCompare) return;
     for (const uri of dirty) {
       let text = "";
