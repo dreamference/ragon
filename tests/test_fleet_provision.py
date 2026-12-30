@@ -837,9 +837,11 @@ def test_a_dry_run_reads_and_changes_nothing(fleet, capsys):
     assert "would change" in out and "node prepare" in out
 
 
-def test_another_model_is_assigned_there(fleet, vllm_recipes):
+def test_another_model_is_assigned_there(fleet, vllm_recipes, monkeypatch):
     FakeSession.machines = {"spark-1": StandIn()}
-    assert provision(["spark-1"], model="test-vllm-nvfp4") == 0
+    target = "test-vllm-nvfp4"
+    monkeypatch.setattr(NodeProvisioner, "_served_model", lambda self, host, port: target)
+    assert provision(["spark-1"], model=target) == 0
     assert any(
         "main-model set test-vllm-nvfp4" in c for c in FakeSession.machines["spark-1"].commands
     )
