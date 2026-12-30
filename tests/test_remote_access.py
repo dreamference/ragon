@@ -49,6 +49,7 @@ from dreamference.remote import (
     RemoteTunnel,
     remote_settings,
 )
+from dreamference.remote.remote_box import REMOVED_MARK
 from dreamference.remote.remote_settings import CLIENT_ARCHIVES, NODE_PEER_PREFIXES
 from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
@@ -3374,3 +3375,46 @@ def test_a_bundle_carries_the_matrix_ca_and_its_fingerprint(monkeypatch):
         MatrixCertificateAuthority.ca_certificate()
     )
     assert len(bundle["matrix_ca_fingerprint"]) == 64
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6209: a failed haproxy purge reports the box clean")
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux relay box scripts run GNU tools")
+@pytest.mark.parametrize("manager", ["apt-get", "dnf"])
+def test_box_remove_fails_and_keeps_manifest_when_package_purge_fails(manager, tmp_path):
+    """The real removal script, its system folders moved under `tmp_path` and only stubs to call."""
+    root, stubs = tmp_path / "root", tmp_path / "bin"
+    stubs.mkdir()
+    relay_dir = root / "opt/ragon-relay"
+    for folder in (relay_dir, root / "etc/haproxy", root / "etc/systemd/system"):
+        folder.mkdir(parents=True)
+    manifest = relay_dir / "MANIFEST"
+    manifest.write_text("haproxy=installed\n", encoding="utf-8")
+    (relay_dir / "netbird-relay").write_text("binary", encoding="utf-8")
+    for name in ("grep", "mv", "rm", "find"):
+        (stubs / name).symlink_to(shutil.which(name))
+    quiet = ("systemctl", "sshd", "pkill", "userdel", "ufw", "firewall-cmd", manager)
+    for name in quiet:
+        (stubs / name).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (stubs / name).chmod(0o755)
+    script = RemoteBox.remove_script()
+    for folder in ("/opt/", "/etc/", "/var/"):
+        script = script.replace(folder, f"{root}{folder}")
+
+    def remove():
+        return subprocess.run(
+            [shutil.which("bash"), "-c", script],
+            env={"PATH": str(stubs)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    (stubs / manager).write_text("#!/bin/sh\nexit 100\n", encoding="utf-8")
+    failed = remove()
+    assert failed.returncode != 0 and REMOVED_MARK not in failed.stdout, failed.stderr
+    assert manifest.read_text(encoding="utf-8") == "haproxy=installed\n"
+    assert [path.name for path in relay_dir.iterdir()] == ["MANIFEST"]
+    (stubs / manager).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    retried = remove()
+    assert retried.returncode == 0 and REMOVED_MARK in retried.stdout, retried.stderr
+    assert not relay_dir.exists()
