@@ -178,7 +178,7 @@ jobs:
           # The logs are named, not globbed: a log that cannot be read fails the step.
           ignored="$(cat "$log.automations" "$log.automations-runner" "$log.automations-sched" |
             { grep -v -E '^test (lock_holder_process|scheduled_cron_edits_its_worktree_through_the_real_app_server|windows_service_registration_records_one_run) \.\.\. ignored($|, )' || true; } |
-            { grep -v -E '^test .* \.\.\. ignored, bug #[0-9]+$' || true; } |
+            { grep -v -E '^test [^ ]+( - should panic)? \.\.\. ignored, bug #[0-9]+$' || true; } |
             { grep '^test .* \.\.\. ignored' || true; })"
           if [ -n "$ignored" ]; then
             printf 'unexpected ignored automations tests:\n%s\n' "$ignored" >&2

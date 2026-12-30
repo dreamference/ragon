@@ -16,6 +16,8 @@ ACCOUNTED_IGNORES = {
     ("automations-runner", "scheduled_cron_edits_its_worktree_through_the_real_app_server"),
     ("automations-sched", "windows_service_registration_records_one_run"),
 }
+# scripts/known_bugs_rust.py runs these and expects them to fail.
+BUG_MARK = re.compile(r'#\[ignore = "bug #[0-9]+"\]')
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the steps run on Linux only")
 
@@ -166,7 +168,13 @@ def test_the_windows_automations_step_refuses_an_unaccounted_ignored_test(tmp_pa
 
     line = "test extra_case ... ignored"
     for number, (said, green) in enumerate(
-        ((f"{line}, bug #5390", True), (f"{line}, bug", False), (f"{line}, slow bug #5390", False))
+        (
+            (f"{line}, bug #5390", True),
+            ("test extra_case - should panic ... ignored, bug #5390", True),
+            (f"{line}, bug", False),
+            (f"{line}, slow bug #5390", False),
+            (f"{line}, temporary skip ... ignored, bug #5390", False),
+        )
     ):
         marked = {**clean, "automations-sched": f"{clean['automations-sched']}{said}\n"}
         code = _run_windows_automations(tmp_path / f"bug-mark-{number}", marked)[0]
@@ -190,14 +198,19 @@ def test_the_windows_automations_step_refuses_an_unaccounted_ignored_test(tmp_pa
     assert _run_windows_automations(tmp_path / "zero-ok", zero_ok)[0] != 0
 
 
+def test_a_bug_mark_is_read_in_the_source_as_in_the_log() -> None:
+    assert BUG_MARK.fullmatch('#[ignore = "bug #5390"]')
+    for reason in ("bug", "slow bug #5390", "bug #5390 later", "bug #\uff15\uff13\uff19\uff10"):
+        assert BUG_MARK.search(f'#[ignore = "{reason}"]') is None, reason
+
+
 def test_windows_automations_sources_and_checks_cover_every_ignored_test() -> None:
     found: set[tuple[str, str]] = set()
     attr_re = re.compile(r"#\[[^\]]*\bignore\b[^\]]*\]")
-    bug_mark = r'#\[ignore = "bug #\d+"\]'  # scripts/known_bugs_rust.py expects these to fail
     fn_re = re.compile(r"\bfn\s+([A-Za-z0-9_]+)\s*\(")
     for crate in AUTOMATIONS_CRATES:
         for source in sorted((ROOT / "ragon-rs" / crate).rglob("*.rs")):
-            text = re.sub(bug_mark, "", source.read_text(encoding="utf-8"))
+            text = BUG_MARK.sub("", source.read_text(encoding="utf-8"))
             for match in attr_re.finditer(text):
                 fn_match = fn_re.search(text, match.end())
                 assert fn_match is not None, f"unattached ignore attribute in {source}"
