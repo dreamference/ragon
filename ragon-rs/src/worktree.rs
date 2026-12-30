@@ -1667,6 +1667,28 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6227"]
+    fn apply_ignores_diff_noprefix() {
+        let fixture = Fixture::new("apply-noprefix");
+        let repo = fixture.repo();
+        let run_git = |args: &[&str]| {
+            let output = git(&repo, args, None).unwrap();
+            assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        };
+        run_git(&["config", "diff.noprefix", "true"]);
+        let base = git_text(&repo, &["rev-parse", "HEAD"]).unwrap();
+        run_git(&["checkout", "-qb", "side"]);
+        std::fs::write(repo.join("sub/new.txt"), "added in sub\n").unwrap();
+        run_git(&["add", "sub/new.txt"]);
+        run_git(&["commit", "-qm", "add nested file"]);
+        let side = git_text(&repo, &["rev-parse", "HEAD"]).unwrap();
+        run_git(&["checkout", "-q", "main"]);
+        apply_between(&repo, &base, &side, "side").unwrap_or_else(|lines| panic!("{lines:?}"));
+        assert!(!repo.join("new.txt").exists(), "apply wrote the file at the repository root");
+        assert_eq!(std::fs::read_to_string(repo.join("sub/new.txt")).unwrap(), "added in sub\n");
+    }
+
+    #[test]
     fn apply_between_lands_at_the_top_from_a_subfolder_and_refuses_an_unknown_commit() {
         let fixture = Fixture::new("between");
         let repo = fixture.repo();
