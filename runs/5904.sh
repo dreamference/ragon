@@ -6,7 +6,7 @@ start_run 5904 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 copy_source desktop/ui
 cd "$fixture/source/desktop/ui"
 install_js > "$RUN_EVIDENCE/npm.log" 2>&1
-npm test -- src/TerminalView.test.tsx -t terminal_start_synchronizes_initial_fit_and_term \
+npm test -- src/TerminalView.test.tsx src/terminal.test.ts src/AppShortcuts.test.tsx -t '#5904' \
     --reporter=json --outputFile="$RUN_EVIDENCE/terminal.json"
-expect_vitest_passes "$RUN_EVIDENCE/terminal.json" 1 terminal_start_synchronizes_initial_fit_and_term || exit 1
+expect_vitest_passes "$RUN_EVIDENCE/terminal.json" 3 '#5904' || exit 1
 finish_run

@@ -3551,6 +3551,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (IN_EDITOR) return notice("Use the editor's own terminal.");
     const cwd = workFolder ?? (view === "work" ? newCwd || null : null);
     if (!cwd) return notice("Open a chat in a project, or name a project folder, to open a terminal there.");
+    // A plain folder shows its terminals with the details only.
+    if (plainWork && selected) setDeskDetails(selected.thread.id);
     const session = hub.start({ threadId: selected?.thread.id ?? null, cwd, profile: profile === ":approve-for-me" ? ":workspace" : profile, shell: prefs.terminalShell, title, script },
       (processId, code, error) => {
         setTerminals((list) => list.map((entry) => (entry.processId === processId ? { ...entry, exitCode: code, error } : entry)));

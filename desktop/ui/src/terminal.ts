@@ -60,6 +60,10 @@ export function plainTail(text: string, lines = 80): string {
   }).join("\n").trim();
 }
 
+/** How long a new tab waits for its pane's size, and the size it starts at when no pane shows it. */
+const FIT_WAIT_MS = 1000;
+const UNFITTED = { rows: 24, cols: 100 };
+
 export class TerminalHub {
   private readonly sinks = new Map<string, (bytes: Uint8Array) => void>();
   private readonly pending = new Map<string, Uint8Array[]>();
@@ -135,8 +139,9 @@ export class TerminalHub {
   }
 
   /**
-   * Creates a session for a shell (or `script`) in `cwd`. Its first fitted size starts
-   * the process; the server answers `command/exec` when it exits.
+   * Creates a session for a shell (or `script`) in `cwd`. Its first fitted size starts the process,
+   * or a usual size when no pane shows it soon: a command never waits for a hidden pane. The server
+   * answers `command/exec` when it exits.
    */
   start(options: { threadId: string | null; cwd: string; profile: string | null; shell: string | null; title?: string; script?: string | null },
     exited: (processId: string, code: number, error: string | null) => void): TerminalSession {
@@ -149,6 +154,10 @@ export class TerminalHub {
       }).then((answer) => exited(processId, (answer as { exitCode?: number }).exitCode ?? 0, null))
         .catch((error: unknown) => exited(processId, -1, error instanceof Error ? error.message : String(error)));
     });
+    // Started or closed meanwhile: nothing is left to launch.
+    setTimeout(() => {
+      if (this.launches.has(processId)) void this.resize(processId, UNFITTED.rows, UNFITTED.cols);
+    }, FIT_WAIT_MS);
     return { processId, threadId: options.threadId, cwd: options.cwd, title: options.title ?? "Terminal", exitCode: null, error: null };
   }
 
