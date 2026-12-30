@@ -1444,6 +1444,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const selectedView: ThreadView | null = state.selected ? state.threads[state.selected] ?? null : null;
   // Each view shows only its own kind of thread.
   const selected = selectedView && isAskThread(selectedView.thread, askRoot) === (view === "ask") ? selectedView : null;
+  const watchedQuestion = HOST === "web" && view === "ask" ? selected?.thread.id : undefined;
+  useEffect(() => {
+    if (!watchedQuestion) return;
+    let joining = false;
+    return listen((notification) => {
+      // Status reaches every connection. Join only when the visible question starts running so
+      // merely reading idle history never opens a writer or changes the chat's recency.
+      if (notification.method !== "thread/status/changed" || notification.params.threadId !== watchedQuestion
+          || notification.params.status.type !== "active" || joining || loader.isLoaded(watchedQuestion)) return;
+      joining = true;
+      void readThread(client, loader, dispatch, watchedQuestion, true, null)
+        .catch(() => {})
+        .finally(() => { joining = false; });
+    });
+  }, [watchedQuestion, listen, client, loader]);
   // A thread recorded with a model the server no longer serves runs on the served one: said once, quietly.
   const fallbackLine = modelFallbackLine(selected?.thread.model ?? null, models, servedModel);
   // Several windows (§13): the main process is told what this window shows, and gives the thread's
@@ -1633,8 +1648,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       setInfo(null);
     }
     try {
-      const live = loader.isLoaded(threadId) || state.threads[threadId]?.thread.status.type === "active";
-      await readThread(client, loader, dispatch, threadId, live, servedModel);
+      const thread = state.threads[threadId]?.thread;
+      // Idle means the app-server already has the thread loaded. A browser reading Ask can
+      // rejoin that thread's stream without cold-loading stored history.
+      const joinIdleAsk = HOST === "web" && thread?.status.type === "idle" && isAskThread(thread, askRoot);
+      const live = loader.isLoaded(threadId) || thread?.status.type === "active" || joinIdleAsk;
+      await readThread(client, loader, dispatch, threadId, live, joinIdleAsk ? null : servedModel);
       refreshQueue(threadId);
       client.request("thread/goal/get", { threadId }).then((answer) => dispatch({ type: "goal", threadId, goal: (answer as { goal: ThreadGoal | null }).goal })).catch(() => {});
     } catch (error) {

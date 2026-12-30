@@ -622,6 +622,13 @@
    "note": "web-only (chat repos, phone, resume, git bar): ide takes the non-web branch; hiding the view is the ide view row's"
   },
   {
+   "file": "ScheduledView.tsx",
+   "in": "ScheduledView",
+   "text": "if (bridge.host() === \"electron\") return <NightSchedule {...props} />;",
+   "decision": "keep",
+   "note": "The Night Shift RPCs belong to the Electron bridge. The browser keeps Scheduled automations."
+  },
+  {
    "file": "SettingsDialog.tsx",
    "in": "Documents",
    "text": "{bridge.host() === \"electron\" ? <button disabled={busy} onClick={() => bridge.chooseFolder().then((c",
