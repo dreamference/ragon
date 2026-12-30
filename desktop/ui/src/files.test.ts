@@ -41,6 +41,15 @@ describe("files", () => {
     expect(treeEntries(entries).map((entry) => entry.fileName)).toEqual(["docs", "Src", "A.md", "b.py"]);
   });
 
+  it.fails("#5834 shows both UTF-16 byte orders and rejects binary exports", () => {
+    for (const raw of ["\xff\xfeh\0\xe9\0", "\xfe\xff\0h\0\xe9"]) {
+      expect(decodeFile(btoa(raw))).toMatchObject({ text: "hé", bytes: raw.length });
+    }
+    for (const raw of ["\xff\xfe\0\0h\0\0\0", "\0\0\xfe\xff\0\0\0h", "\xff\xfe\0\xd8", "\xfe\xff\0h\0\0", "\xe9"]) {
+      expect(decodeFile(btoa(raw)).text).toBeNull();
+    }
+  });
+
   it("decodes text, and calls a file with a NUL byte or bad UTF-8 binary", () => {
     expect(decodeFile(b64("héllo\n"))).toEqual({ text: "héllo\n", bytes: 7 });
     expect(decodeFile(btoa("\x89PNG\r\n\x1a\n\x00\x00"))).toEqual({ text: null, bytes: 10 });

@@ -860,6 +860,35 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5834"]
+    fn bom_marked_utf16_text_is_indexable() {
+        use crate::extract::{extract_file, Readers};
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("export.txt");
+        let readers = Readers::new(temp.path());
+        for bytes in [
+            &b"\xff\xfeh\0\xe9\0\n\0"[..],
+            &b"\xfe\xff\0h\0\xe9\0\n"[..],
+            &b"h\xe9\n"[..],
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(sniff(&path, Kind::Text), Ok(()), "{bytes:?}");
+            let extracted = extract_file(&path, Kind::Text, &readers, None).unwrap();
+            assert_eq!(extracted.units[0].text.trim(), "hé");
+        }
+        for bytes in [
+            &b"\xff\xfe\0\0h\0\0\0"[..],
+            &b"\0\0\xfe\xff\0\0\0h"[..],
+            &b"\xff\xfe\0\xd8"[..],
+            &b"\xfe\xff\0h\0\0"[..],
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(sniff(&path, Kind::Text).is_err(), "{bytes:?}");
+        }
+    }
+
+    #[test]
     fn a_lying_extension_is_caught_by_the_sniff() {
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("movie.pdf");
