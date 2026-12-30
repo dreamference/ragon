@@ -1,3 +1,4 @@
+import contextlib
 import os
 import subprocess
 import sys
@@ -968,7 +969,7 @@ def test_a_recipe_s_nested_values_are_isolated_per_call():
         assert ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, engine) == original
 
 
-def _tensorize_in_docker(tmp_path, monkeypatch, image_ready=True, returncode=0):
+def _tensorize_in_docker(tmp_path, monkeypatch, image_ready=True, returncode=0, during=None):
     # Runs tensorize_model with docker present and every outside call faked; the fake `docker run`
     # writes what the container would, at the host path of the file it was told to write.
     import re
@@ -1012,7 +1013,9 @@ def _tensorize_in_docker(tmp_path, monkeypatch, image_ready=True, returncode=0):
     docker_runs, written = [], []
 
     def run(argv, *args, **kwargs):
-        if argv[0] == "docker":
+        if argv[0] == "docker" and argv[1] != "run":
+            docker_runs.append(argv)
+        elif argv[0] == "docker":
             docker_runs.append(argv)
             mounts = {}
             for i, a in enumerate(argv):
@@ -1034,6 +1037,8 @@ def _tensorize_in_docker(tmp_path, monkeypatch, image_ready=True, returncode=0):
                     written.append(host)
                     host.parent.mkdir(parents=True, exist_ok=True)
                     host.write_bytes(b"tensors")
+            if during:
+                during(docker_runs)
         return types.SimpleNamespace(returncode=returncode, stdout="", stderr="")
 
     monkeypatch.setattr("subprocess.run", run)
@@ -1063,6 +1068,48 @@ def test_the_container_writes_the_tensors_under_another_name_and_the_host_rename
     tdir, _, written, _ = _tensorize_in_docker(tmp_path, monkeypatch)
     assert [path.name for path in written] == ["model.tensors.partial"]
     assert (tdir / "model.tensors").exists() and not (tdir / "model.tensors.partial").exists()
+
+
+def _assert_the_container_was_removed(tmp_path, runs):
+    name = runs[0][runs[0].index("--name") + 1]
+    assert "--init" in runs[0]
+    assert ["docker", "rm", "-f", name] in runs[1:]
+    assert not list(tmp_path.rglob("model.tensors*"))
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6348: the serializer container is left running")
+def test_an_interrupted_serialization_removes_its_container(tmp_path, monkeypatch):
+    seen = []
+
+    def interrupt(runs):
+        seen.append(runs)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        _tensorize_in_docker(tmp_path, monkeypatch, during=interrupt)
+    _assert_the_container_was_removed(tmp_path, seen[0])
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6348: a stop signal leaves the container running")
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("signal_name", ["SIGTERM", "SIGHUP"])
+def test_a_stop_signal_removes_the_serializer_container(tmp_path, monkeypatch, signal_name):
+    import signal
+
+    signum = getattr(signal, signal_name)
+    before = signal.getsignal(signum)
+    seen = []
+
+    def stop(runs):
+        seen.append(runs)
+        # Without a handler the signal would end the test process; the container stays.
+        if callable(signal.getsignal(signum)):
+            os.kill(os.getpid(), signum)
+
+    with contextlib.suppress(KeyboardInterrupt):
+        _tensorize_in_docker(tmp_path, monkeypatch, during=stop)
+    assert signal.getsignal(signum) == before
+    _assert_the_container_was_removed(tmp_path, seen[0])
 
 
 def test_tensorize_does_not_run_a_container_whose_image_is_missing(tmp_path, monkeypatch):
