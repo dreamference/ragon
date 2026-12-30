@@ -245,12 +245,46 @@ class AdapterTrainEval:
         """
         return self.out_dir / EVAL_DIR / name
 
+    @classmethod
+    def incomplete_reason(cls, base: dict[str, Any], adapter: dict[str, Any]) -> str | None:
+        """Why two arms cannot be compared: both must attempt the same tasks to the end, once each.
+
+        Args:
+            base: The base's `resolved` and `attempted` task ids, and `stopped`.
+            adapter: The adapter's.
+
+        Returns:
+            str | None: The reason, or None when the comparison is complete.
+        """
+        arms = ((BASE, base), (ADAPTER, adapter))
+        stopped = [name for name, arm in arms if arm.get("stopped")]
+        if stopped:
+            return f"stopped early ({', '.join(stopped)})"
+        repeated = [name for name, arm in arms if len(set(arm["attempted"])) < len(arm["attempted"])]
+        if repeated:
+            return f"a task was attempted more than once ({', '.join(repeated)})"
+        if set(base["attempted"]) != set(adapter["attempted"]):
+            return "the base and the adapter attempted different tasks"
+        return None
+
+    @classmethod
+    def wins(cls, arm: dict[str, Any]) -> set[str]:
+        """The tasks an arm resolved, each counted once and only when it was attempted.
+
+        Args:
+            arm: Its `resolved` and `attempted` task ids.
+
+        Returns:
+            set[str]: The task ids.
+        """
+        return set(arm["resolved"]) & set(arm["attempted"])
+
     def check_holdout(self) -> dict[str, Any]:
         """E1: the hold-out resolve rate, base against adapter.
 
         Returns:
             dict[str, Any]: The counts and `gain` (at least two more); `incomplete` and no gain when
-            an arm stopped early or the arms attempted different tasks.
+            the arms cannot be compared (`incomplete_reason`).
         """
         if self.holdout_runner is None:
             return {
@@ -260,24 +294,19 @@ class AdapterTrainEval:
             }
         base = self.holdout_runner(self.hosts[BASE], BASE)
         adapter = self.holdout_runner(self.hosts[ADAPTER], ADAPTER)
-        stopped = [name for name, arm in ((BASE, base), (ADAPTER, adapter)) if arm.get("stopped")]
-        complete = not stopped and set(base["attempted"]) == set(adapter["attempted"])
-        difference = len(adapter["resolved"]) - len(base["resolved"])
+        reason = self.incomplete_reason(base, adapter)
+        base_wins, adapter_wins = self.wins(base), self.wins(adapter)
+        difference = len(adapter_wins) - len(base_wins)
         entry: dict[str, Any] = {
-            "status": "ran" if complete else INCOMPLETE,
-            "base_resolved": len(base["resolved"]),
-            "adapter_resolved": len(adapter["resolved"]),
-            "attempted": len(base["attempted"]),
+            "status": INCOMPLETE if reason else "ran",
+            "base_resolved": len(base_wins),
+            "adapter_resolved": len(adapter_wins),
+            "attempted": len(set(base["attempted"])),
             "difference": difference,
-            "gain": complete and difference >= GAIN_MIN,
+            "gain": reason is None and difference >= GAIN_MIN,
             "warnings": [],
         }
-        if not complete:
-            reason = (
-                f"stopped early ({', '.join(stopped)})"
-                if stopped
-                else "the base and the adapter attempted different tasks"
-            )
+        if reason:
             entry["warnings"].append(f"E1: incomplete, {reason}: not made the default")
         elif not entry["gain"]:
             entry["warnings"].append(

@@ -56,6 +56,7 @@ def test_all_checks_pass_and_one_report_is_written(tmp_path: Path) -> None:
     [
         pytest.param("base", True, id="base-before-first"),
         pytest.param("base", False, id="base-after-last"),
+        pytest.param("adapter", True, id="adapter-before-first"),
         pytest.param("adapter", False, id="adapter-after-last"),
     ],
 )
@@ -102,6 +103,69 @@ def test_arms_that_attempted_different_tasks_cannot_recommend_the_adapter(
     assert "attempted different tasks" in (tmp_path / "eval" / "report.md").read_text(
         encoding="utf-8"
     )
+
+
+def _arms(base: dict[str, Any], adapter: dict[str, Any]) -> Any:
+    return lambda host, label: base if label == "base" else adapter
+
+
+@pytest.mark.parametrize(
+    ("base_attempted", "adapter_attempted", "wins", "arm"),
+    [
+        pytest.param(["a", "b"], ["a", "a", "b"], ["a", "a"], "adapter", id="one-win-twice"),
+        pytest.param(["a", "b"], ["a", "a", "b"], ["a", "b"], "adapter", id="adapter-two-wins"),
+        pytest.param(["a", "a", "b"], ["a", "b"], ["a", "b"], "base", id="base-two-wins"),
+    ],
+)
+def test_a_task_attempted_twice_makes_the_comparison_incomplete(
+    tmp_path: Path,
+    base_attempted: list[str],
+    adapter_attempted: list[str],
+    wins: list[str],
+    arm: str,
+) -> None:
+    runner = _arms(
+        {"resolved": [], "attempted": base_attempted},
+        {"resolved": wins, "attempted": adapter_attempted},
+    )
+
+    report = _stage(tmp_path, holdout_runner=runner).execute()
+
+    assert report["E1"]["status"] == "incomplete"
+    assert not report["E1"]["gain"] and not report["make_default"]
+    assert report["E1"]["warnings"] == [
+        f"E1: incomplete, a task was attempted more than once ({arm}): not made the default"
+    ]
+
+
+@pytest.mark.parametrize(
+    "resolved", [["a", "a"], ["a", "x"]], ids=["the-same-task-twice", "a-task-not-attempted"]
+)
+def test_a_win_counts_once_and_only_for_an_attempted_task(
+    tmp_path: Path, resolved: list[str]
+) -> None:
+    runner = _arms(
+        {"resolved": [], "attempted": ["a", "b"]},
+        {"resolved": resolved, "attempted": ["a", "b"]},
+    )
+
+    report = _stage(tmp_path, holdout_runner=runner).execute()
+
+    assert report["E1"]["status"] == "ran"
+    assert (report["E1"]["adapter_resolved"], report["E1"]["difference"]) == (1, 1)
+    assert not report["E1"]["gain"] and not report["make_default"]
+
+
+def test_the_order_of_the_attempted_tasks_does_not_matter(tmp_path: Path) -> None:
+    runner = _arms(
+        {"resolved": [], "attempted": ["a", "b"]},
+        {"resolved": ["b", "a"], "attempted": ["b", "a"]},
+    )
+
+    report = _stage(tmp_path, holdout_runner=runner).execute()
+
+    assert report["E1"]["status"] == "ran"
+    assert report["E1"]["gain"] and report["make_default"]
 
 
 def test_speed_warns_above_five_percent_and_refuses_nothing(tmp_path: Path) -> None:
