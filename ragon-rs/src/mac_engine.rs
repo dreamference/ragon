@@ -64,10 +64,12 @@ const ENV_PROGRAM: &str = "/usr/bin/env";
 pub const LAN_HOST: &str = "0.0.0.0";
 
 /// The engine's listen address for the supervisor's probe host: a loopback probe means "this
-/// machine", so the engine listens on [`LAN_HOST`]; any other address is where it listens.
+/// machine", so the engine listens on every interface in the probe address family.
+/// Any other address is where it listens.
 pub fn listen_host(probe_host: &str) -> &str {
     match probe_host {
-        "127.0.0.1" | "localhost" | "::1" => LAN_HOST,
+        "127.0.0.1" | "localhost" => LAN_HOST,
+        "::1" => "::",
         other => other,
     }
 }
@@ -416,7 +418,6 @@ mod tests {
         let args = s(&["run", "--state-dir", "/n", "--host", "node.example"]);
         let out = with_engine(&args, || Some(128), None, None, |_| false, present(&NODE)).unwrap();
         assert_eq!(value(&ragon_supervisor::cli::parse(&out).unwrap().engine, "--host"), Some("node.example"));
-        assert_eq!(listen_host("::1"), LAN_HOST);
     }
 
     #[test]
@@ -435,7 +436,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6022: an IPv6 probe gets an IPv4 listener"]
     fn an_ipv6_probe_gets_an_ipv6_listener() {
         let args = s(&["run", "--state-dir", "/n", "--host", "::1"]);
         let out = with_engine(&args, || Some(128), None, None, |_| false, present(&NODE)).unwrap();
