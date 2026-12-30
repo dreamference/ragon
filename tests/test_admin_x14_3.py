@@ -284,7 +284,13 @@ def test_update_rollback_fails_when_a_stashed_sibling_is_gone(
     monkeypatch.setattr(
         AdminUpdatePowerActions, "_ragon_executable", staticmethod(lambda: str(ragon))
     )
-    monkeypatch.setattr(AdminUpdatePowerActions, "UPDATE_RUNNER", lambda _b: (True, "ok"))
+
+    def update_everything(_binary: str) -> tuple[bool, str]:
+        for path in (ragon, host):
+            path.write_text("#!/bin/sh\necho new\n")
+        return True, "ok"
+
+    monkeypatch.setattr(AdminUpdatePowerActions, "UPDATE_RUNNER", update_everything)
     assert _run("update.run", {})["ok"] is True
     (bin_dir / ".codex-code-mode-host.rollback").unlink()
     rolled = _run("update.rollback", {"nodes": [LOCAL_NODE]})

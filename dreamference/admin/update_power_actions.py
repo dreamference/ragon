@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import filecmp
+import hashlib
 import http.client
 import json
 import os
@@ -70,6 +71,7 @@ UPDATE_COPY_GONE: Final[str] = (
     " installer; updates work again after that."
 )
 UPDATE_LOCK_FILE: Final[str] = ".update.lock"
+INSTALL_LOCK_FILE: Final[str] = ".install.lock"
 ROLLBACK_SUFFIX: Final[str] = ".rollback"
 KEPT_SUFFIX: Final[str] = ".keep"
 WINDOWS: Final[str] = "nt"
@@ -346,6 +348,19 @@ class AdminUpdatePowerActions:
                 continue
             stashed[name] = str(backup)
         return stashed
+
+    @staticmethod
+    def _installed_digests(target: Path) -> dict[str, str]:
+        """Identify the launcher and every installed sibling, including optional programs."""
+        digests = {}
+        for path in (target, *(target.with_name(name) for name in SIBLING_BINARIES)):
+            try:
+                with path.open("rb") as program:
+                    digests[path.name] = hashlib.file_digest(program, "sha256").hexdigest()
+            except FileNotFoundError:
+                if path == target:
+                    raise
+        return digests
 
     @classmethod
     def _restore_siblings(cls, prev: Mapping[str, Any], target: Path) -> list[str]:
@@ -675,6 +690,13 @@ class AdminUpdatePowerActions:
                 }
         (cls._admin_state_dir() / UPDATE_PENDING_FILE).unlink(missing_ok=True)
         answer = cls._updated(ok, summary, prev_ver)
+        if stashed and answer["fields"]["changed"]:
+            with contextlib.suppress(OSError):
+                kept = cls._read_state_json(UPDATE_PREV_FILE)
+                cls._write_state_json(
+                    UPDATE_PREV_FILE,
+                    {**kept, "installedDigests": cls._installed_digests(Path(binary))},
+                )
         cls._settle_aside_backup(prior, keep_new=answer["fields"]["changed"])
         return answer
 
@@ -948,6 +970,48 @@ class AdminUpdatePowerActions:
             return cls._refused(
                 "No previous release backup is stored on this node.", code="unavailable"
             )
+        if not record_status:
+            return cls._restore_local_backup(prev, target, backup, record_status=False)
+        return cls._restore_checked_backup(prev, target, backup)
+
+    @classmethod
+    def _restore_checked_backup(
+        cls, prev: Mapping[str, Any], target: Path, backup: Path
+    ) -> dict[str, Any]:
+        # A terminal updater takes this lock before replacing the launcher and its siblings.
+        with contextlib.ExitStack() as stack:
+            try:
+                fd = os.open(
+                    target.with_name(INSTALL_LOCK_FILE), os.O_RDWR | os.O_CREAT, PRIVATE_FILE_MODE
+                )
+                handle = stack.enter_context(os.fdopen(fd, "r+"))
+                FileLock.lock(handle, wait=False)
+                installed = prev.get("installedDigests")
+                matches = bool(installed) and installed == cls._installed_digests(target)
+            except BlockingIOError:
+                return cls._unchanged("An installation is running on this node.", code="busy")
+            except OSError:
+                return cls._unchanged(
+                    "Could not verify the installed programs for rollback.", code="unavailable"
+                )
+            if not matches:
+                return cls._unchanged(
+                    "The stored rollback backup does not match the installed programs.",
+                    code="unavailable",
+                )
+            answer = cls._restore_local_backup(prev, target, backup, record_status=True)
+            if answer["ok"] is not True:
+                return answer
+            with contextlib.suppress(OSError):
+                (cls._admin_state_dir() / UPDATE_PREV_FILE).unlink()
+                for path in cls._backup_files(prev):
+                    path.unlink(missing_ok=True)
+            return answer
+
+    @classmethod
+    def _restore_local_backup(
+        cls, prev: Mapping[str, Any], target: Path, backup: Path, *, record_status: bool
+    ) -> dict[str, Any]:
         tmp = target.with_name(f".{target.name}.restore.{os.getpid()}.tmp")
         try:
             shutil.copy2(backup, tmp)

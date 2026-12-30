@@ -135,8 +135,9 @@ def program(name: str, version: str, next_version: str = "0.9.12") -> str:
     return f"""#!/bin/sh
 if [ "$1" = update ]; then
     cd "$(dirname "$0")" || exit 1
-    [ '{version}' = {next_version} ] && echo 'Ragon {next_version} is current.' && exit 0
-    sed 's/{version}/{next_version}/' ragon > .new && chmod 755 .new && mv .new ragon
+    next_version=${{FIXTURE_NEXT_VERSION:-{next_version}}}
+    [ '{version}' = "$next_version" ] && echo "Ragon $next_version is current." && exit 0
+    sed "s/{version}/$next_version/" ragon > .new && chmod 755 .new && mv .new ragon
     touch "$HOME/half-done"
     case "${{FIXTURE_UPDATE_FAILURE:-}}" in
         timeout) exec sleep 30 ;;
@@ -145,7 +146,7 @@ if [ "$1" = update ]; then
     esac
     while [ -e "$HOME/hold" ]; do sleep 0.05; done
     for each in codex-code-mode-host ragon-node-monitor; do
-        sed 's/{version}/{next_version}/' "$each" > .new && chmod 755 .new && mv .new "$each"
+        sed "s/{version}/$next_version/" "$each" > .new && chmod 755 .new && mv .new "$each"
     done
     exit 0
 fi
@@ -292,7 +293,6 @@ def updated(folder: Path) -> None:
     assert versions(folder) == ["0.9.12", "0.9.12", "0.9.12"]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6385: stale rollback is accepted")
 @pytest.mark.parametrize("replaced", ["ragon", "codex-code-mode-host", "ragon-glm53-pair"])
 def test_local_rollback_refuses_stale_backup_after_external_update(
     programs: Path, replaced: str
@@ -307,7 +307,6 @@ def test_local_rollback_refuses_stale_backup_after_external_update(
     assert {name: (programs / name).read_bytes() for name in installed} == installed
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6385: rollback can be repeated")
 def test_local_rollback_can_only_be_used_once(programs: Path) -> None:
     updated(programs)
     assert run("update.rollback", {"nodes": [NODE]})["ok"] is True
@@ -370,7 +369,7 @@ def test_failed_update_restores_programs_and_keeps_older_rollback(
 ) -> None:
     updated(programs)
     (node / "half-done").unlink()
-    (programs / "ragon").write_text(program("ragon", "0.9.12", "0.9.13"), encoding="utf-8")
+    monkeypatch.setenv("FIXTURE_NEXT_VERSION", "0.9.13")
     monkeypatch.setenv("FIXTURE_UPDATE_FAILURE", failure)
     monkeypatch.setattr(update_power_actions, "CLI_TIMEOUT_S", 2)
 

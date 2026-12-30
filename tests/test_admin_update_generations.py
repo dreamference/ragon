@@ -162,10 +162,24 @@ def _start(inputs: dict[str, Any], step_up: object = True) -> dict[str, Any]:
     )
 
 
-def test_d8_a_machine_that_was_never_set_up_restores_its_older_backup(node: Node) -> None:
+def test_d8_a_machine_that_was_never_set_up_restores_its_older_backup(
+    node: Node, monkeypatch: pytest.MonkeyPatch
+) -> None:
     missing = _rollback({"nodes": [OWN]})
     assert missing["ok"] is False and "No previous release backup" in missing["summary"]
     node.keep_a_backup()
+    installed = node.ragon.read_bytes()
+    unverified = _rollback({"nodes": [OWN]})
+    assert unverified["ok"] is False and "does not match" in unverified["summary"]
+    assert node.ragon.read_bytes() == installed
+
+    def install_release(binary: str) -> tuple[bool, str]:
+        Path(binary).write_bytes(installed)
+        return True, "Updated."
+
+    node.ragon.write_text("#!/bin/sh\necho 'ragon 0.9.12'\n")
+    monkeypatch.setattr(AdminUpdatePowerActions, "UPDATE_RUNNER", install_release)
+    assert AdminUpdatePowerActions.update_run({})["fields"]["changed"] is True
     assert _rollback({"nodes": [OWN]})["ok"] is True
     assert "0.9.12" in node.ragon.read_text()
     assert not node.asked.exists()

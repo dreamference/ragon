@@ -164,7 +164,7 @@ def test_local_rollback_without_backup_is_refused_and_copy_failure_is_reported(
             "backupPath": str(backup),
         },
     )
-    failed = Act._local_rollback()
+    failed = Act._local_rollback(record_status=False)
     assert failed["ok"] is False
     assert failed["summary"] == "Could not restore the previous Ragon binary."
     assert not (home / "nodir").exists()
