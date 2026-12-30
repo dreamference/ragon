@@ -55,6 +55,7 @@ export interface ReviewPaneProps {
   setEditor: (editor: string | null) => void;
   /** Bumped when a turn ends, so the pane reads the repository again. */
   refreshKey: number;
+  onRefresh?: () => void;
   onComments: (text: string) => void;
   onRevertTurn: (() => void) | null;
   generateMessage: (root: string, diff: string) => Promise<string>;
@@ -549,6 +550,7 @@ export function ReviewPane(props: ReviewPaneProps) {
         <button className="icon" title={props.layout === "split" ? "Show the diff in one column" : "Show the old and the new side by side"} aria-label="Switch the view" onClick={() => props.setLayout(props.layout === "split" ? "unified" : "split")}>{props.layout === "split" ? "One column" : "Side by side"}</button>
         <button className="icon" title="Read the repository again" aria-label="Refresh" onClick={() => {
           setLinesTick((tick) => tick + 1);
+          props.onRefresh?.();
           void load();
         }}><Icon name="undo" size={14} /></button>
       </header>

@@ -1098,7 +1098,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
     });
 
 
-    it.fails("shows Abort after refreshing Review for an external merge (bug #6426)", async () => {
+    it("shows Abort after refreshing Review for an external merge (bug #6426)", async () => {
       let mergeInProgress = false;
       const answer = await opening(() => mergeInProgress);
       await answer.make();
