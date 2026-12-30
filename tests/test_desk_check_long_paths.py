@@ -122,7 +122,6 @@ def _long_directory(root: Path) -> Path:
     return directory
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6486: a long ordinary Windows path is not opened")
 def test_an_existing_pdf_at_a_long_ordinary_path_is_opened(
     desk_check, tmp_path, monkeypatch, capsys, request
 ):
@@ -141,3 +140,11 @@ def test_an_existing_pdf_at_a_long_ordinary_path_is_opened(
 
     assert opened == [PREFIX + str(file)], capsys.readouterr().out
     assert "Could not open packet.pdf:" in capsys.readouterr().out
+
+
+def test_a_file_that_cannot_be_read_names_the_filesystem_error(desk_check, tmp_path, capsys):
+    missing = tmp_path / "gone.pdf"
+
+    assert desk_check.check([str(missing)], root=tmp_path, worker_command=None, docs_command=None) == 2
+
+    assert f"Could not open gone.pdf: {os.strerror(2)}." in capsys.readouterr().out

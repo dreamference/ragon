@@ -26,6 +26,7 @@ LINE_BREAKS: Final = ("\n", "\r")
 WINDOWS: Final = os.name == "nt"
 # Without this prefix Windows refuses a path of 260 characters or more.
 EXTENDED_PREFIX: Final = "\\\\?\\"
+MAX_PATH: Final = 260
 
 
 class CheckError(Exception):
@@ -197,11 +198,19 @@ def check(args: list[str], *, root: Path, worker_command, docs_command: Path | N
     """Reopen a file, check its content and optionally render its pages."""
     source = Path(args[0]).absolute()
     mode = source.suffix.lower().removeprefix(".")
-    if mode not in FILE_TYPES or not source.is_file():
-        print("Could not open the file. Desk check supports DOCX, XLSX, PPTX and PDF files.")
-        return 2
     # Work reads measured facts after the single-line opening record.
     report_name = source.name.replace("\r", r"\r").replace("\n", r"\n")
+    if len(str(source)) >= MAX_PATH:
+        source = _extended(source)
+    refusal = "Could not open the file. Desk check supports DOCX, XLSX, PPTX and PDF files."
+    if mode in FILE_TYPES:
+        try:
+            source.stat()
+        except OSError as error:
+            refusal = f"Could not open {report_name}: {error.strerror}."
+    if mode not in FILE_TYPES or not source.is_file():
+        print(refusal)
+        return 2
     if len(args) > 1:
         docs_command = Path(args[1]).absolute()
     with tempfile.TemporaryDirectory(prefix="ragon-desk-check-") as directory:
