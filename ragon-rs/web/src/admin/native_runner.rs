@@ -1123,7 +1123,7 @@ fn dashboard_summary(home: &Path, chip: Option<&str>) -> Value {
             "serverUp": server_up,
             "sessions": 0,
             "memory": { "usedGb": used_gb, "totalGb": total_gb },
-            "gpu": gpu_card(chip, server_up),
+            "gpu": { "name": chip, "inUse": server_up },
             "temperatureC": null,
             "watts": null,
             "disk": { "freeGb": free_bytes / 1_000_000_000, "totalGb": total_bytes / 1_000_000_000 },
@@ -1135,13 +1135,6 @@ fn dashboard_summary(home: &Path, chip: Option<&str>) -> Value {
             "problems": [],
         }),
     )
-}
-
-/// The GPU line of the node's card. On a Mac the GPU is a part of the chip, and a chip that Ragon was
-/// not tested on is marked.
-fn gpu_card(chip: Option<&str>, in_use: bool) -> Value {
-    let untested = chip.is_some_and(ragon_supervisor::mac_chip::untested);
-    json!({ "name": chip, "inUse": in_use, "untested": untested })
 }
 
 fn action_server_status(home: &Path) -> Value {
