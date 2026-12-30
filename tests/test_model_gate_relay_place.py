@@ -99,6 +99,45 @@ def test_a_paired_host_is_the_place_only_while_it_is_linked(tmp_path, monkeypatc
     run(go())
 
 
+def accounts_lookup_fails(c, control, monkeypatch):
+    """The admission still knows the owner's account; the relay's own lookup gets no answer."""
+
+    async def unanswered(_bearer):
+        raise OSError("accounts service timed out")
+
+    for node in c.nodes.values():
+        auth = node["gate"].auth
+        check = auth.check_credential
+
+        async def admitted(bearer, headers, check=check):
+            return {**await check(bearer, headers), "sub": OWNER.sub}
+
+        monkeypatch.setattr(auth, "check_credential", admitted)
+    monkeypatch.setattr(control, "identify", unanswered)
+    monkeypatch.setattr(control.hosts, "identify", unanswered)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6053: a failed accounts lookup places a linked desktop's session on the primary",
+)
+@pytest.mark.parametrize(("origin", "switch"), [("P", "true"), ("S", "true"), ("P", "false")])
+def test_a_linked_host_stays_first_when_controller_identity_lookup_fails(
+    tmp_path, monkeypatch, origin, switch
+):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, host):
+            relay_switch(c.nodes["P"], switch)
+            if switch == "true":  # Without the switch a linked host needs no pairing.
+                pair(control, record)
+            accounts_lookup_fails(c, control, monkeypatch)
+            assert await answer_at(c.nodes[origin], CONTROLLER) == ANSWER
+            assert host.seen == [REQUEST]
+
+    run(go())
+
+
 @pytest.mark.parametrize("node_id", ["relay:x", "relay:"])
 def test_no_node_can_carry_a_name_that_reads_as_a_paired_host(node_id):
     def parsed(own, peer):
