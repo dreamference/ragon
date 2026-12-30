@@ -180,6 +180,16 @@ impl ImageSearch {
             Some(r) => r.rank(query, &kept.iter().map(|(_, t)| shrink(t, 80)).collect::<Vec<_>>()),
             None => (0..kept.len()).collect(),
         };
+        self.persist_winners(&kept, &pending, order, need)
+    }
+
+    fn persist_winners(
+        &self,
+        kept: &[(Candidate, Vec<u8>)],
+        pending: &[Option<mpsc::Receiver<Option<Vec<u8>>>>],
+        order: Vec<usize>,
+        need: usize,
+    ) -> Vec<(String, String)> {
         let mut winners = Vec::new();
         for index in order {
             if winners.len() >= need {
@@ -269,6 +279,34 @@ mod tests {
 
     fn cand(url: &str) -> Candidate {
         Candidate { image_url: url.into(), thumb_url: url.into(), title: "t".into(), file_id: None }
+    }
+
+    #[test]
+    #[ignore = "bug #5968"]
+    fn a_full_image_that_does_not_decode_is_not_a_winner() {
+        let dir = tempfile::tempdir().unwrap();
+        let search = ImageSearch {
+            store: Arc::new(Store::open(dir.path()).unwrap()),
+            searxng: Searxng::new("not-used"),
+            embedder: None,
+            ranker: None,
+            fetcher: Fetcher::default(),
+        };
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 4).write_to(&mut encoded, image::ImageFormat::Png).unwrap();
+        let good = encoded.into_inner();
+        let broken = good[..12].to_vec();
+        let bad_url = "https://example.test/broken.png";
+        let good_url = "https://example.test/good.png";
+        let kept = [(cand(bad_url), good.clone()), (cand(good_url), good.clone())];
+        let pending = [broken, good].map(|payload| {
+            let (send, receive) = mpsc::channel();
+            send.send(Some(payload)).unwrap();
+            Some(receive)
+        });
+        let winners = search.persist_winners(&kept, &pending, vec![0, 1], 1);
+        assert_eq!(winners, vec![(crate::store::file_id(good_url), "t".into())]);
+        assert!(search.store.lookup_source(bad_url).is_none());
     }
 
     #[test]

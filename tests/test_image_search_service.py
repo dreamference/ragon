@@ -895,6 +895,21 @@ def test_a_full_download_refusal_drops_the_winner_instead_of_failing(tmp_path):
     assert service._run_funnel("q", [cand], 1) == []
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5968: truncated full images are stored")
+def test_a_full_image_that_does_not_decode_is_not_a_winner(tmp_path):
+    broken, good = _candidate("broken"), _candidate("good")
+    table = {
+        broken["thumb_url"]: _blocky_jpeg(1),
+        good["thumb_url"]: _blocky_jpeg(2),
+        broken["image_url"]: _jpeg("red")[:16],
+        good["image_url"]: _jpeg("blue"),
+    }
+    service, _ = _service(tmp_path, {"q": [broken, good]}, table)
+    result = service.search(["q"], count=1)
+    assert result["response"].startswith("![image good]")
+    assert service.store.lookup_source(broken["image_url"]) is None
+
+
 # --- Wiring and the HTTP front -------------------------------------------------------------
 
 
