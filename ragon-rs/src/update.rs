@@ -3896,6 +3896,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5953: the sweep deletes unrelated .old files"]
+    fn the_sweep_leaves_files_that_are_not_moved_aside_programs() {
+        let dir = tempfile::tempdir().unwrap();
+        let leftovers = ["ragon.exe.old", "ragon.exe.2.old", "ragon-search.exe.3.old"];
+        let unrelated = ["notes.old", "ragon.exe.backup.old", "ragon.exe.02.old", "ragon.exe.1.old"];
+        for name in leftovers.into_iter().chain(unrelated) {
+            std::fs::write(dir.path().join(name), name).unwrap();
+        }
+
+        sweep_old_in(dir.path());
+
+        for name in leftovers {
+            assert!(!dir.path().join(name).exists(), "left updater backup {name}");
+        }
+        for name in unrelated {
+            assert_eq!(
+                std::fs::read(dir.path().join(name)).ok().as_deref(),
+                Some(name.as_bytes()),
+                "removed unrelated file {name}"
+            );
+        }
+    }
+
+    #[test]
     fn a_patch_releases_candidate_sorts_before_it_and_after_the_one_before() {
         assert_eq!(decide(Some("0.9.9.2-rc.1"), "0.9.9.2"), Decision::Install);
         assert_eq!(decide(Some("0.9.9.2-rc.1"), "0.9.9.2-rc.2"), Decision::Install);
