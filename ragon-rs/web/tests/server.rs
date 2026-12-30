@@ -377,9 +377,17 @@ async fn safari_socket_policy_names_only_the_requested_authority() {
         let mut req = Request::get("/").header(header::HOST, host).header(header::COOKIE, &cookie)
             .extension(ragon_web_server::tls::Encrypted(tls)).body(Body::empty()).unwrap();
         if public { req.extensions_mut().insert(ragon_web_server::public::FromPublic); }
-        let (status, headers, page) = call(&server, req).await;
-        assert_eq!(status, StatusCode::OK);
-        let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        let mut app = server::router(server.clone());
+        if public {
+            let config = ragon_web_server::public::PublicConfig::new(host, false).unwrap();
+            app = ragon_web_server::public::public_router(config, app);
+        }
+        let response = app.oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers().get_all(header::CONTENT_SECURITY_POLICY).iter().count(), 1);
+        let policy = response.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_owned();
+        let page = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let page = String::from_utf8(page.to_vec()).unwrap();
         let connect = format!("connect-src 'self' {scheme}://{host}");
         assert_eq!(policy.split(';').map(str::trim).find(|d| d.starts_with("connect-src")), Some(connect.as_str()));
         for tag in page.split('<').filter(|tag| tag.starts_with("meta ") && tag.to_ascii_lowercase().contains("content-security-policy")) {

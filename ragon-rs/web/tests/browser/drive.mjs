@@ -81,14 +81,22 @@ const scenarios = {
     }, args[0]);
   },
   async safariPdfWorker(page) {
-    // WebKit 15.4 uses child-src for workers. Drop the modern directive from both
-    // policies so Chromium exercises the same fallback with the shipped module.
-    const legacy = (policy) => policy.replace(/\bworker-src\s+[^;"]+;?/gi, "");
+    // Chromium also consults script-src when child-src is absent. Have it enforce
+    // the worker sources selected by WebKit (child-src, falling back to default-src).
+    const legacy = (policy) => {
+      const directives = new Map(policy.split(";").map((part) => {
+        const [name, ...sources] = part.trim().split(/\s+/);
+        return [name, sources.join(" ")];
+      }));
+      const sources = directives.get("child-src") ?? directives.get("default-src");
+      return policy.replace(/\bworker-src\s+[^;]+/, `worker-src ${sources}`);
+    };
     await page.route(base + "/", async (route) => {
       const response = await route.fetch();
       const headers = response.headers();
       headers["content-security-policy"] = legacy(headers["content-security-policy"]);
-      const body = (await response.text()).replace(/<meta\b[^>]*http-equiv="Content-Security-Policy"[^>]*>/gi, legacy);
+      const body = (await response.text()).replace(/(<meta\b[^>]*http-equiv="Content-Security-Policy"[^>]*content=")([^"]+)(")/gi,
+        (_, start, policy, end) => start + legacy(policy) + end);
       await route.fulfill({ response, headers, body });
     });
     await signIn(page, "reader", "reader-pw-1");
