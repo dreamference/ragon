@@ -96,7 +96,7 @@ describe("findMatches (G8)", () => {
 });
 
 describe("OutputView (G8)", () => {
-  it.fails("bug #5754: limits highlights in the full-screen output and reports the limit", () => {
+  it("bug #5754: limits highlights in the full-screen output and reports the limit", () => {
     const output = "x".repeat(10_000);
     const thread = makeThread("thread-1", makeCommandItem("cmd-1", "test", output));
     const host = document.createElement("div");

@@ -104,7 +104,7 @@ import { agentsPath, initPrompt } from "./init";
 import { editedTurn, recordVersion, stepVersion, versionsAt, type MessageVersions } from "./versions";
 import { attemptKey, nextToSummarize, serverIdle, summarize, summaryMatches, summaryOf, withSummary } from "./summaries";
 import { ClosedSurfaces, History, UndoStack, nextScale, type MenuEntry, type Place } from "./shell";
-import { findRanges, mark } from "./find";
+import { FIND_MATCH_LIMIT, findRanges, mark } from "./find";
 import { nearBottom } from "./follow";
 import { chronological, moveToSection, nextAttention, pinnedFirst, readThreadPages, recentThreads, renameStart, stepThread, THREAD_PAGES, threadLink, toggled, type Section } from "./threads";
 import { TerminalHub, decode, terminalMessage, type TerminalSession } from "./terminal";
@@ -4867,7 +4867,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                 if (event.key === "Enter") { event.preventDefault(); (event.shiftKey ? commands.findPrevious : commands.findNext)(); }
                 if (event.key === "Escape") { event.preventDefault(); setFindOpen(false); }
               }} />
-            <span className="find-count">{findQuery ? (findCount ? `${Math.min(findAt, findCount - 1) + 1} of ${findCount}` : "none") : ""}</span>
+            <span className="find-count">{findQuery ? (findCount ? `${Math.min(findAt, findCount - 1) + 1} of ${findCount}${findCount === FIND_MATCH_LIMIT ? " (limit reached)" : ""}` : "none") : ""}</span>
             <button className="icon" aria-label="Previous match" onClick={commands.findPrevious}><Icon name="chevronLeft" size={14} /></button>
             <button className="icon" aria-label="Next match" onClick={commands.findNext}><Icon name="chevronRight" size={14} /></button>
             <button className="icon" aria-label="Close find" onClick={() => setFindOpen(false)}><Icon name="x" size={14} /></button>

@@ -25,7 +25,7 @@ describe("occurrences", () => {
 });
 
 describe("findRanges", () => {
-  it.fails("bug #5754: bounds matches within a single output text node", () => {
+  it("bug #5754: bounds matches within a single output text node", () => {
     const root = document.body.appendChild(document.createElement("pre"));
     root.textContent = "x".repeat(10_000);
     const ranges = findRanges(root, "x");

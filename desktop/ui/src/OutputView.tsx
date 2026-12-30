@@ -5,7 +5,7 @@
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { copyText } from "./clipboard";
-import { occurrences } from "./find";
+import { FIND_MATCH_LIMIT, occurrences } from "./find";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
 
 export interface OutputMatch {
@@ -24,7 +24,7 @@ export interface ClipboardWriter {
 }
 
 /**
- * Find all non-overlapping case-insensitive occurrences of `query` in `text`.
+ * Find up to FIND_MATCH_LIMIT non-overlapping case-insensitive occurrences of `query` in `text`.
  * An empty query (`query.length === 0`) or empty text returns no matches.
  */
 export function findMatches(text: string, query: string): OutputMatch[] {
@@ -42,7 +42,7 @@ export function formatMatchCount(activeIndex: number, total: number, query: stri
   if (query.length === 0) return "";
   if (total <= 0) return "0 of 0";
   const clamped = Math.min(Math.max(0, activeIndex), total - 1);
-  return `${clamped + 1} of ${total}`;
+  return `${clamped + 1} of ${total}${total === FIND_MATCH_LIMIT ? " (limit reached)" : ""}`;
 }
 
 /** Read a `commandExecution` item live from the store by `threadId` and `itemId`. */
