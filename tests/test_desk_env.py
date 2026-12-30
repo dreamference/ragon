@@ -563,6 +563,21 @@ def test_soffice_rejects_non_conversion_arguments(desk, arguments):
     assert b"LibreOffice" in result.stderr
 
 
+@pytest.mark.parametrize("filename", ["Q1:Budget.xlsx", "-draft.docx"])
+def test_soffice_accepts_local_operands_with_colon_and_leading_dash(desk, filename):
+    (desk.root.parent / filename).write_bytes(b"fixture")
+    desk.host_tool(
+        "soffice",
+        """
+        import pathlib, sys
+        print(pathlib.Path(sys.argv[-1]).read_text())
+        """,
+    )
+    result = desk.run("soffice", "--headless", "--convert-to", "pdf", filename)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b"fixture\n"
+
+
 def test_pdf_fallback_uses_password_for_encrypted_pdf(desk, sample_pdf):
     canvas = pytest.importorskip("reportlab.pdfgen.canvas")
     pdfencrypt = pytest.importorskip("reportlab.lib.pdfencrypt")

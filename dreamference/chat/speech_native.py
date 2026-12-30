@@ -30,6 +30,7 @@ from dreamference.chat.speech_faster_whisper import MODEL, FasterWhisper
 from dreamference.chat.speech_stand_in import StandInTranscriber
 from dreamference.chat.speech_transcriber import Transcriber
 from dreamference.chat.speech_unavailable import SpeechUnavailable
+from dreamference.chat.speech_undecodable import SpeechUndecodable
 
 __all__ = [
     "FasterWhisper",
@@ -198,6 +199,9 @@ class SpeechHandler(SidecarRequestHandler):
                 if prompt
                 else self.transcriber.transcribe(audio, media)
             )
+        except SpeechUndecodable:
+            self._send(415, {"detail": UNDECODABLE_DETAIL})
+            return
         except SpeechUnavailable as exc:
             self._send(503, {"error": f"{SIDECAR_UNAVAILABLE}: {exc}"})
             return

@@ -148,7 +148,8 @@ def test_the_dictionary_prompt_reaches_the_transcriber(served):
     assert recorder.prompts[-1] in (None, "")
 
 
-def test_faster_whisper_passes_the_prompt_as_initial_prompt(tmp_path):
+def test_faster_whisper_passes_the_prompt_as_initial_prompt(tmp_path, monkeypatch):
+    monkeypatch.setattr(FasterWhisper, "_validate_recording", staticmethod(lambda _: None))
     seen = {}
 
     class Model:
@@ -163,6 +164,26 @@ def test_faster_whisper_passes_the_prompt_as_initial_prompt(tmp_path):
     seen.clear()
     fw.transcribe(b"x", "audio/wav")
     assert seen.get("initial_prompt") in (None, "")
+
+
+def test_damaged_recording_reports_undecodable_audio(served):
+    av = pytest.importorskip("av")
+
+    class DecoderOnlyModel:
+        def transcribe(self, recording, **kwargs):
+            with av.open(recording) as container:
+                next(container.decode(audio=0))
+            raise RuntimeError("inference should not receive the damaged recording")
+
+    model = FasterWhisper()
+    model._model = DecoderOnlyModel()
+    damaged = b"RIFF\x24\x00\x00\x00WAVEfmt "
+    status, answer = post(
+        served(model),
+        multipart("b0", damaged, "audio/wav"),
+        "multipart/form-data; boundary=b0",
+    )
+    assert (status, answer) == (415, {"detail": speech_native.UNDECODABLE_DETAIL})
 
 
 def test_unknown_path_is_404(served):
@@ -285,6 +306,7 @@ def test_local_model_is_initialized_once(monkeypatch, tmp_path):
     import types
     from concurrent.futures import ThreadPoolExecutor
 
+    monkeypatch.setattr(FasterWhisper, "_validate_recording", staticmethod(lambda _: None))
     for name in ("model.bin", "config.json", "tokenizer.json"):
         (tmp_path / name).write_bytes(b"fixture")
     entered, overlapping, duplicate = threading.Event(), threading.Event(), threading.Event()
@@ -351,6 +373,7 @@ def test_oversized_transcript_returns_unavailable(served, monkeypatch):
     from dreamference.chat import speech_faster_whisper
 
     monkeypatch.setattr(speech_faster_whisper, "MAX_TRANSCRIPT_CHARS", 3)
+    monkeypatch.setattr(FasterWhisper, "_validate_recording", staticmethod(lambda _: None))
     model = FasterWhisper()
     model._model = SimpleNamespace(transcribe=lambda _: ([SimpleNamespace(text="long")], None))
     code, response = post(
@@ -414,6 +437,7 @@ def test_existing_local_snapshot_can_be_opened(tmp_path, monkeypatch):
     monkeypatch.setitem(
         sys.modules, "huggingface_hub", SimpleNamespace(try_to_load_from_cache=lookup)
     )
+    monkeypatch.setattr(FasterWhisper, "_validate_recording", staticmethod(lambda _: None))
     assert FasterWhisper(model_dir=str(tmp_path)).transcribe(b"sample", "audio/webm") == ""
     lookup.assert_called_once_with(STT_MODEL, "model.bin", cache_dir=str(tmp_path))
     loader.assert_called_once_with(

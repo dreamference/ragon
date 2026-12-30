@@ -3081,23 +3081,33 @@ fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+const MAX_ATTACHMENT_NAME_BYTES: usize = 255;
+
+fn attachment_name(name: &str, suffix: &str) -> String {
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    let extension = &extension[..extension.floor_char_boundary(MAX_ATTACHMENT_NAME_BYTES - suffix.len() - 1)];
+    let stem = &stem[..stem.floor_char_boundary(MAX_ATTACHMENT_NAME_BYTES - suffix.len() - extension.len())];
+    let stem = if stem.is_empty() { "_" } else { stem };
+    format!("{stem}{suffix}{extension}")
+}
+
 /// A file name a browser sent, made safe to write: its last component, printable, not hidden.
 pub fn clean_file_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let cleaned: String = base.chars().filter(|c| !c.is_control()).take(128).collect();
-    let cleaned = cleaned.trim().trim_start_matches('.').to_string();
-    if cleaned.is_empty() { "attachment".to_string() } else { cleaned }
+    let cleaned: String = base.chars().filter(|c| !c.is_control()).collect();
+    let cleaned = cleaned.trim().trim_start_matches('.');
+    if cleaned.is_empty() { "attachment".to_string() } else { attachment_name(cleaned, "") }
 }
 
 /// The paths in `folder` an upload of `name` may take, in order: `name`, then `stem-1.ext`, ...
 fn upload_paths(folder: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
-    let (stem, extension) = match name.rsplit_once('.') {
-        Some((stem, extension)) if !stem.is_empty() => (stem.to_string(), format!(".{extension}")),
-        _ => (name.to_string(), String::new()),
-    };
+    let name = name.to_string();
     let folder = folder.to_path_buf();
-    std::iter::once(folder.join(name))
-        .chain((1..).map(move |n| folder.join(format!("{stem}-{n}{extension}"))))
+    std::iter::once(folder.join(&name))
+        .chain((1..).map(move |n| folder.join(attachment_name(&name, &format!("-{n}")))))
 }
 
 /// A file an upload is writing. It is removed when this is dropped, which is also what happens when
@@ -3990,6 +4000,40 @@ mod tests {
         let mut named = HeaderMap::new();
         named.insert(header::HOST, HeaderValue::from_static("front.example"));
         assert!(server.through_proxy(&named));
+    }
+
+    async fn assert_long_attachment_uploads_keep_the_extension(stem: String) {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        let root = server.ask_root();
+        let folder = ask::new_folder_for(&root, "ask").unwrap();
+        ask::link_thread(&root, "t1", &folder).unwrap();
+        let name = format!("{stem}.md");
+        for (index, content) in ["first", "second"].into_iter().enumerate() {
+            let query = HashMap::from([("thread".into(), "t1".into()), ("name".into(), name.clone())]);
+            let request = Request::new(axum::body::Body::from(content));
+            let response = upload(State(server.clone()), Query(query), request).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            let answer: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let path = Path::new(answer["path"].as_str().unwrap());
+            assert_eq!(path.parent(), Some(folder.as_path()));
+            let saved = path.file_name().unwrap().to_str().unwrap();
+            assert!(saved.ends_with(if index == 0 { ".md" } else { "-1.md" }), "{saved:?}");
+            assert!(saved.len() <= 255);
+            assert_eq!(std::fs::read_to_string(path).unwrap(), content);
+        }
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn uploads_keep_extension_on_duplicate_long_unicode_names() {
+        assert_long_attachment_uploads_keep_the_extension("界".repeat(84)).await;
+    }
+
+    #[tokio::test]
+    async fn uploads_keep_extension_on_long_ascii_names() {
+        assert_long_attachment_uploads_keep_the_extension("a".repeat(180)).await;
     }
 
     #[test]

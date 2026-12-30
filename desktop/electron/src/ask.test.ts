@@ -285,6 +285,22 @@ describe("Ask folders", () => {
     expect(cleanFileName("a\u0000b\nc.txt")).toBe("abc.txt");
   });
 
+  it.each(["界".repeat(84), "a".repeat(180)])("#5832 writes duplicate long attachments with their extension (%s)", (stem) => {
+    const root = path.join(scratch("long-upload"), "ask");
+    const folder = newFolder(root);
+    linkThread(root, "t1", folder);
+    const upload = { thread: "t1", name: `${stem}.md`, kind: "file" as const, data: Buffer.from("first").toString("base64") };
+    const first = writeUpload(root, upload).path;
+    const second = writeUpload(root, { ...upload, data: Buffer.from("second").toString("base64") }).path;
+    expect(path.dirname(first)).toBe(folder);
+    expect(path.dirname(second)).toBe(folder);
+    expect(first).toMatch(/\.md$/);
+    expect(second).toMatch(/-1\.md$/);
+    expect(Buffer.byteLength(path.basename(second))).toBeLessThanOrEqual(255);
+    expect(fs.readFileSync(first, "utf8")).toBe("first");
+    expect(fs.readFileSync(second, "utf8")).toBe("second");
+  });
+
   // The stand-in `ragon` is a real process: when the machine is loaded it can outlast the suite's 5 s on Linux.
   it("compose their prompt with ragon itself, in the Ask root", async () => {
     const dir = scratch("compose");
