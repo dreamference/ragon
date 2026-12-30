@@ -26,7 +26,7 @@ function colours(): Record<string, string> {
 export function TerminalView(props: { hub: TerminalHub; processId: string; visible: boolean; focus: number }) {
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
-  const fit = useRef<FitAddon | null>(null);
+  const fit = useRef<(() => void) | null>(null);
   const { hub, processId } = props;
 
   useEffect(() => {
@@ -44,7 +44,6 @@ export function TerminalView(props: { hub: TerminalHub; processId: string; visib
     terminal.loadAddon(fitter);
     terminal.open(host.current);
     term.current = terminal;
-    fit.current = fitter;
     terminal.attachCustomKeyEventHandler((event) => {
       // Cleared here and not also sent to the shell, whose own Ctrl+L redrew its prompt beside the one kept.
       if (event.type === "keydown" && matches(event, keyAction("clearTerminal"))) {
@@ -58,15 +57,26 @@ export function TerminalView(props: { hub: TerminalHub; processId: string; visib
       return true;
     });
     const typed = terminal.onData((data) => void hub.write(processId, data).catch(() => {}));
-    const resized = terminal.onResize(({ rows, cols }) => void hub.resize(processId, rows, cols).catch(() => {}));
+    let lastSize: { rows: number; cols: number } | undefined;
+    const sendSize = ({ rows, cols }: { rows: number; cols: number }) => {
+      if (lastSize?.rows === rows && lastSize.cols === cols) return;
+      lastSize = { rows, cols };
+      void hub.resize(processId, rows, cols).catch(() => {});
+    };
+    const resized = terminal.onResize(sendSize);
     const detach = hub.attach(processId, (bytes) => terminal.write(bytes));
-    const observer = new ResizeObserver(() => {
+    const fitView = () => {
       try {
-        if (host.current && host.current.offsetWidth > 0) fitter.fit();
+        if (!host.current?.offsetWidth || !fitter.proposeDimensions()) return;
+        fitter.fit();
+        // xterm emits no resize event when the fit matches its current geometry.
+        sendSize(terminal);
       } catch {
         // Not laid out yet.
       }
-    });
+    };
+    fit.current = fitView;
+    const observer = new ResizeObserver(fitView);
     observer.observe(host.current);
     // A theme change (theme.ts): read after the frame, once Appearance's overrides for it are set too.
     const unfollow = theme()?.subscribe(() => requestAnimationFrame(() => {
@@ -80,17 +90,14 @@ export function TerminalView(props: { hub: TerminalHub; processId: string; visib
       resized.dispose();
       terminal.dispose();
       term.current = null;
+      fit.current = null;
     };
   }, [hub, processId]);
 
   useEffect(() => {
     if (!props.visible) return;
     requestAnimationFrame(() => {
-      try {
-        fit.current?.fit();
-      } catch {
-        // Not laid out yet.
-      }
+      fit.current?.();
       term.current?.focus();
     });
   }, [props.visible, props.focus]);

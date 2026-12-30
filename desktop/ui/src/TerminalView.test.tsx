@@ -111,13 +111,14 @@ describe("TerminalView", () => {
     expect(h.keyHandler?.({ type: "keyup", key: "clearTerminal" })).toBe(true);
   });
 
-  it.fails("terminal_start_synchronizes_initial_fit_and_term (bug #5904)", () => {
+  it("terminal_start_synchronizes_initial_fit_and_term (bug #5904)", () => {
     const server = new ScriptedServer({ "command/exec": () => new Promise(() => {}) });
     const hub = new TerminalHub(server.client);
     const session = hub.start(
-      { threadId: null, cwd: "/w", profile: ":workspace", shell: null, size: { rows: 24, cols: 100 } },
+      { threadId: null, cwd: "/w", profile: ":workspace", shell: null },
       () => {},
     );
+    expect(server.sent).toEqual([]);
     TerminalView({ hub, processId: session.processId, visible: true, focus: 1 });
     h.effects[0]?.();
     h.effects[1]?.();
