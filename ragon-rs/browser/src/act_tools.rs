@@ -3078,7 +3078,7 @@ fn compute_click_center(box_model: &Value) -> io::Result<(f64, f64)> {
 
 fn sanitize_text_for_input(text: &str, single_line: bool) -> String {
     if !single_line {
-        return text.to_owned();
+        return text.replace("\r\n", "\n");
     }
     // Single-line `<input>` never receives raw CR/LF unless `submit: true` explicitly sends Enter.
     text.replace("\r\n", " ").replace(['\r', '\n'], " ")
@@ -7421,7 +7421,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6273: CRLF text cannot pass the post-type submit check"]
     fn crlf_text_is_submitted_once() {
         let (rd, ad, state, recorded, _dir, channel, _turn) =
             chat_fixture("div", &[("contenteditable", "")], "textbox");
