@@ -3,10 +3,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { areas } from "../english";
-import type { NodeInfo } from "../transport";
+import type { Action, AdminTransport, NodeInfo } from "../transport";
+import { loadAdminLocale, setAdminLocale, translate } from "../../i18n";
+import { locateControl } from "./AskBox";
 import type { AskReferenceEntry, AskTarget } from "./port";
 import { ReferenceSearch, hitTargets, knownControl, searchReference } from "./ReferenceSearch";
-import type { ResolvedTarget } from "./resolve";
+import { resolveTarget, type ResolvedTarget } from "./resolve";
 import { askText } from "./text";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -84,6 +86,45 @@ describe("ReferenceSearch helpers", () => {
 });
 
 describe("ReferenceSearch component", () => {
+  it.fails("bug #5784: search_finds_control_by_its_localized_label", async () => {
+    await loadAdminLocale("de");
+    setAdminLocale("de");
+    try {
+      const entries: AskReferenceEntry[] = [
+        { id: "storage.clean", page: "storage", label: "storage clean" },
+      ];
+      const action: Action = {
+        id: "storage.clean", area: "storage", label: translate("Safe clean-up"), risk: "change",
+        inputs: {}, effect: () => "", command: () => "",
+      };
+      const transport = { nodes: [primaryNode], catalogue: () => [action] } as AdminTransport;
+      const go = vi.fn<(target: TargetHit) => void>();
+      const resolve = (target: AskTarget): TargetHit | null => {
+        const destination = resolveTarget(transport, target, primaryNode, knownControl(entries));
+        return destination && { ...destination, label: destination.place.split(" → ")[1] };
+      };
+      act(() => root.render(<ReferenceSearch entries={entries} t={askText("de").t} resolve={resolve} go={go} />));
+      const input = host.querySelector<HTMLInputElement>('[data-testid="ask-search-input"]')!;
+      setSearchInput(input, "Sicheres Bereinigen");
+      const hit = host.querySelector<HTMLButtonElement>('[data-testid="ask-search-hit"]');
+      expect(hit?.dataset.control).toBe("storage.clean");
+      expect(hit?.textContent).toContain("Sicheres Bereinigen");
+      act(() => hit!.click());
+
+      const page = document.createElement("section");
+      const control = page.appendChild(document.createElement("button"));
+      control.textContent = "Sicheres Bereinigen";
+      vi.spyOn(control, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+      expect(locateControl(page, go.mock.calls[0][0])).toBe(control);
+      const referenceOnly = knownControl([{ id: "storage.clean", page: "storage", label: "Safe clean-up" }]);
+      expect(referenceOnly("storage", "storage.clean")).toBe("Sicheres Bereinigen");
+      setSearchInput(input, "storage clean");
+      expect(host.querySelector<HTMLButtonElement>('[data-testid="ask-search-hit"]')?.dataset.control).toBe("storage.clean");
+    } finally {
+      setAdminLocale("en");
+    }
+  });
+
   it("renders labelled input and filtered usual pages, omitting nav when none resolve", () => {
     const go = vi.fn<(target: TargetHit) => void>();
     act(() => root.render(<ReferenceSearch entries={sampleEntries} t={t} resolve={resolverFor(new Set(["dashboard", "audit"]))} go={go} />));
