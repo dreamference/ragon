@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "Không thể đọc nhật ký kiểm toán.",
   "admin.audit.auditText.exported": "Đã lưu {n} dòng vào {name}.",
   "admin.audit.auditText.retention": "Các dòng cũ hơn 90 ngày sẽ bị xóa.",
+  "admin.backups.backupsText.linuxRequired": "Trong phiên bản này, việc sao lưu từ trang này cần một nút Linux.",
   "admin.backups.backupsText.loading": "Đang đọc trạng thái sao lưu.",
   "admin.backups.backupsText.unreadable": "Không thể đọc trạng thái sao lưu.",
   "admin.backups.backupsText.unavailable": "Nút này không có sao lưu.",

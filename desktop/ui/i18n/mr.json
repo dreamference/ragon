@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "परीक्षण वाचता आले नाही.",
   "admin.audit.auditText.exported": "{name} मध्ये {n} ओळ जतन केल्या.",
   "admin.audit.auditText.retention": "90 दिवसांहून जुन्या ओळ काढून टाकल्या जातात.",
+  "admin.backups.backupsText.linuxRequired": "या आवृत्तीत या पृष्ठावरून बॅकअप घेण्यासाठी Linux नोड आवश्यक आहे.",
   "admin.backups.backupsText.loading": "बॅकअप स्थिती वाचत आहे.",
   "admin.backups.backupsText.unreadable": "बॅकअप स्थिती वाचता आली नाही.",
   "admin.backups.backupsText.unavailable": "या नोडकडे बॅकअप उपलब्ध नाहीत.",

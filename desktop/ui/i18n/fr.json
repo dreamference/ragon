@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "Le journal d'audit n'a pas pu être lu.",
   "admin.audit.auditText.exported": "{n} lignes enregistrées dans {name}.",
   "admin.audit.auditText.retention": "Les lignes de plus de 90 jours sont supprimées.",
+  "admin.backups.backupsText.linuxRequired": "Dans cette version, les sauvegardes depuis cette page nécessitent un nœud Linux.",
   "admin.backups.backupsText.loading": "Lecture de l'état des sauvegardes.",
   "admin.backups.backupsText.unreadable": "L'état des sauvegardes n'a pas pu être lu.",
   "admin.backups.backupsText.unavailable": "Ce nœud ne propose pas de sauvegardes.",

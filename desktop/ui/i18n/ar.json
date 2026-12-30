@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "تعذّرت قراءة سجلّ التدقيق.",
   "admin.audit.auditText.exported": "تم حفظ {n} سطر في {name}.",
   "admin.audit.auditText.retention": "تُحذف الأسطر الأقدم من 90 يومًا.",
+  "admin.backups.backupsText.linuxRequired": "يتطلب النسخ الاحتياطي من هذه الصفحة عقدة Linux في هذا الإصدار.",
   "admin.backups.backupsText.loading": "جارٍ قراءة حالة النسخ الاحتياطي.",
   "admin.backups.backupsText.unreadable": "تعذّرت قراءة حالة النسخ الاحتياطي.",
   "admin.backups.backupsText.unavailable": "لا يوفّر هذا العُقد نسخًا احتياطية.",

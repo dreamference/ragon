@@ -16,6 +16,7 @@ GATE = SCRIPT.with_name("engine_host_ctest.sh")
 # Stands in for the downloads and build tools of the gate; CTest reports what FIXTURE holds.
 TOOL = """#!/bin/bash
 case "$(basename "$0") $*" in
+  "sha256sum "*) cat > /dev/null ;; # the gate pipes into it: unread input ends the gate with 141
   "ctest "*--show-only*) cat "$FIXTURE/registered.json" ;;
   "ctest "*)
     while [[ $1 != -R ]]; do shift; done

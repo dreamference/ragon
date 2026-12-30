@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "Denetim okunamadı.",
   "admin.audit.auditText.exported": "{n} satır {name} dosyasına kaydedildi.",
   "admin.audit.auditText.retention": "90 günden eski satırlar kaldırılır.",
+  "admin.backups.backupsText.linuxRequired": "Bu sürümde bu sayfadan yedek almak için bir Linux düğümü gerekir.",
   "admin.backups.backupsText.loading": "Yedekleme durumu okunuyor.",
   "admin.backups.backupsText.unreadable": "Yedekleme durumu okunamadı.",
   "admin.backups.backupsText.unavailable": "Bu düğümde yedekleme yok.",

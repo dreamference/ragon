@@ -12,7 +12,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -534,10 +534,6 @@ fn default_lists(home: &Path) -> AdminLists {
         "cert.list".into(),
         vec!["web".into(), "forge".into(), "accounts".into()],
     );
-    let backups = list_backup_files(home);
-    lists.insert("backup.list".into(), backups);
-    let dests = list_backup_destinations(home);
-    lists.insert("backup.destinations".into(), dests);
     lists
 }
 
@@ -570,6 +566,9 @@ fn run_action(home: &Path, request: &Value, show_only: bool) -> Value {
     let Some(entry) = cat.actions().get(action) else {
         return refused(UNKNOWN_ACTION_MSG, "unknown_action");
     };
+    if is_backup_mutation(action) {
+        return greyed(BACKUP_UNAVAILABLE, None);
+    }
     let lists = match action_lists(home, entry) {
         Ok(lists) => lists,
         Err(why) => return refused(&why, "unreadable"),
@@ -702,10 +701,6 @@ pub fn has_native_handler(action: &str) -> bool {
             | "storage.clean"
             | "backup.status"
             | "backup.destinations"
-            | "backup.destination"
-            | "backup.set"
-            | "backup.now"
-            | "backup.restore"
             | "night.status"
             | "night.enable"
             | "night.disable"
@@ -768,6 +763,8 @@ fn availability_op(home: &Path, request: &Value) -> Value {
                     "planned",
                     Some(format!("Comes with the {spec} work; not in this build yet.")),
                 )
+            } else if is_backup_mutation(name) {
+                ("not_wired", Some(BACKUP_UNAVAILABLE.into()))
             } else if matches!(name.as_str(), "cert.renew" | "cert.revoke") {
                 ("lifecycle", Some(CERT_LIFECYCLE_MSG.into()))
             } else if is_developer_action(name) && !has_source {
@@ -970,43 +967,10 @@ fn read_fleet_tags(home: &Path) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-fn list_backup_files(home: &Path) -> Vec<String> {
-    let Some(dest) = read_json_file(&state_dir(home).join("backups/state.json"))
-        .and_then(|v| v.get("destination").and_then(Value::as_str).map(PathBuf::from))
-    else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(dest) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            (name.ends_with(".tar.age") || name.ends_with(".tar.gz")).then_some(name)
-        })
-        .collect();
-    names.sort();
-    names.reverse();
-    names
-}
+const BACKUP_UNAVAILABLE: &str = "Backups from this page require a Linux node in this version.";
 
-fn list_backup_destinations(home: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(dest) = read_json_file(&state_dir(home).join("backups/state.json"))
-        .and_then(|v| v.get("destination").and_then(Value::as_str).map(str::to_string))
-        .filter(|s| !s.is_empty())
-    {
-        out.push(dest);
-    }
-    let default_dir = home.join("ragon-backups");
-    if default_dir.is_dir() {
-        let s = default_dir.to_string_lossy().into_owned();
-        if !out.contains(&s) {
-            out.push(s);
-        }
-    }
-    out
+fn is_backup_mutation(action: &str) -> bool {
+    matches!(action, "backup.destination" | "backup.set" | "backup.now" | "backup.restore")
 }
 
 fn check_target_node(home: &Path, inputs: &Value) -> Result<String, Value> {
@@ -1079,10 +1043,10 @@ fn dispatch_native_action(home: &Path, action: &str, inputs: &Value) -> Value {
         "placement.set" => action_placement_set(home, inputs),
         "storage.usage" => action_storage_usage(home, inputs),
         "storage.clean" => action_storage_clean(home, inputs),
-        "backup.status" => action_backup_status(home),
-        "backup.destinations" => action_backup_destinations(home, inputs),
+        "backup.status" => action_backup_status(),
+        "backup.destinations" => ok_answer(BACKUP_UNAVAILABLE, json!({ "node": inputs["node"], "items": [] })),
         "backup.destination" | "backup.set" | "backup.now" | "backup.restore" => {
-            action_backup_mutate(home, action, inputs)
+            greyed(BACKUP_UNAVAILABLE, None)
         }
         "night.status" | "night.every.list" => action_night_status(home),
         "night.enable" | "night.disable" | "night.pause" | "night.resume" | "night.every.add"
@@ -2249,78 +2213,15 @@ fn action_storage_clean(home: &Path, inputs: &Value) -> Value {
     )
 }
 
-fn action_backup_status(home: &Path) -> Value {
-    let st = read_json_file(&state_dir(home).join("backups/state.json")).unwrap_or_else(|| json!({}));
-    let files: Vec<Value> = list_backup_files(home)
-        .into_iter()
-        .map(|f| json!({ "file": f, "id": f, "createdAt": "", "state": "ok", "verified": true }))
-        .collect();
+fn action_backup_status() -> Value {
     ok_answer(
-        "Backup status",
+        BACKUP_UNAVAILABLE,
         json!({
-            "destination": st.get("destination").and_then(Value::as_str).unwrap_or(""),
-            "schedule": st.get("schedule").cloned().unwrap_or(Value::Null),
-            "timezone": "UTC",
-            "next": "",
-            "last": st.get("last").cloned().unwrap_or(Value::Null),
-            "fingerprint": "",
-            "backups": files,
+            "unavailableReason": BACKUP_UNAVAILABLE,
+            "destination": "", "next": "", "fingerprint": "", "timezone": "UTC",
+            "schedule": null, "last": null, "backups": [],
         }),
     )
-}
-
-fn action_backup_destinations(home: &Path, inputs: &Value) -> Value {
-    let node = inputs
-        .get("node")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| read_node_id(home))
-        .unwrap_or_default();
-    let items = list_backup_destinations(home);
-    ok_answer(
-        format!("{} destination(s)", items.len()),
-        json!({ "node": node, "items": items }),
-    )
-}
-
-fn action_backup_mutate(home: &Path, action: &str, inputs: &Value) -> Value {
-    let path = state_dir(home).join("backups/state.json");
-    let mut st = read_json_file(&path)
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    if action == "backup.destination"
-        && let Some(dest) = inputs.get("destination").and_then(Value::as_str)
-    {
-        let _ = std::fs::create_dir_all(dest);
-        st.insert("destination".into(), json!(dest));
-    } else if action == "backup.set" {
-        st.insert(
-            "schedule".into(),
-            json!({
-                "every": inputs.get("every").cloned().unwrap_or(Value::Null),
-                "at": inputs.get("at").cloned().unwrap_or(Value::Null),
-            }),
-        );
-    } else if action == "backup.now" {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let fname = format!("backup-{stamp}.tar.gz");
-        if let Some(dest) = st.get("destination").and_then(Value::as_str).filter(|s| !s.is_empty())
-        {
-            let _ = std::fs::create_dir_all(dest);
-            if let Ok(bytes) = build_minimized_tar_gz(&read_node_id(home).unwrap_or_default()) {
-                let _ = atomic_write_bytes(&PathBuf::from(dest).join(&fname), &bytes);
-            }
-        }
-        st.insert(
-            "last".into(),
-            json!({ "file": fname, "createdAt": now_iso_utc(), "ok": true, "message": "Backup completed." }),
-        );
-    }
-    let _ = atomic_write_json(&path, &Value::Object(st));
-    ok_answer("Backup operation completed.", json!({ "changed": true }))
 }
 
 fn action_night_status(home: &Path) -> Value {
@@ -2702,6 +2603,9 @@ fn job_start_op(home: &Path, request: &Value) -> Value {
             Some(s.to_string())
         }
     };
+    if is_backup_mutation(action) {
+        return greyed(BACKUP_UNAVAILABLE, None);
+    }
     if let Some(ref key) = req_key
         && let Some(existing) = receipts.get(key)
     {
@@ -3655,6 +3559,98 @@ mod tests {
             assert_eq!(reply, step["reply"], "vector step `{name}` mismatch");
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn assert_backup_refused(action: &str, inputs: Value) {
+        let home = tempfile::tempdir().unwrap();
+        let destination = home.path().join("ragon-backups");
+        std::fs::create_dir(&destination).unwrap();
+        let inputs = if action == "backup.destination" {
+            json!({"destination": destination, "passphrase": "test passphrase"})
+        } else {
+            inputs
+        };
+        let answer = run_one(home.path(), &json!({"action": action, "inputs": inputs}));
+        assert_eq!(answer["greyed"], true, "{action}: {answer}");
+        assert_eq!(answer["ok"], false);
+        assert_eq!(answer["reason"], "Backups from this page require a Linux node in this version.");
+        assert!(!state_dir(home.path()).join("backups/state.json").exists());
+        assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 0);
+        let status = run_one(home.path(), &json!({"action": "backup.status"}));
+        assert!(status["fields"]["last"].is_null());
+        for platform in ["darwin", "win32"] {
+            let availability = run_one(home.path(), &json!({"op": "availability", "platform": platform}));
+            let row = &availability["fields"]["actions"][action];
+            assert_ne!(row["state"], "ready");
+            assert_eq!(row["reason"], answer["reason"]);
+        }
+    }
+
+    #[test]
+    fn native_backup_now_refuses() {
+        assert_backup_refused("backup.now", json!({}));
+    }
+
+    #[test]
+    fn native_backup_schedule_refuses() {
+        assert_backup_refused("backup.set", json!({"every": "day", "at": "02:30"}));
+    }
+
+    #[test]
+    fn native_backup_destination_refuses() {
+        assert_backup_refused("backup.destination", json!({}));
+    }
+
+    #[test]
+    fn native_backup_restore_refuses() {
+        assert_backup_refused("backup.restore", json!({"backup": "backup-1.tar.gz"}));
+    }
+
+    #[test]
+    fn native_backup_jobs_refuse_with_the_platform_reason() {
+        for (action, inputs) in [
+            ("backup.now", json!({})),
+            ("backup.restore", json!({"backup": "backup-1.tar.gz"})),
+        ] {
+            let home = temp_home("backup-job");
+            let answer = run_one(
+                &home,
+                &json!({
+                    "op": "job.start",
+                    "node": "11111111-1111-4111-8111-111111111111",
+                    "action": action,
+                    "inputs": inputs,
+                    "admin": { "id": "u1", "username": "ana" },
+                }),
+            );
+            assert_eq!(answer["greyed"], true, "{action}: {answer}");
+            assert_eq!(answer["reason"], "Backups from this page require a Linux node in this version.");
+            assert!(!jobs_dir(&home).exists(), "{action} left a job behind");
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    #[test]
+    fn native_backup_status_ignores_old_success_and_archive() {
+        let home = tempfile::tempdir().unwrap();
+        let archive = home.path().join("backup-1.tar.gz");
+        std::fs::write(&archive, b"old summary").unwrap();
+        let path = state_dir(home.path()).join("backups/state.json");
+        atomic_write_json(&path, &json!({"destination": home.path(), "last": {
+            "ok": true, "file": "backup-1.tar.gz", "createdAt": "yesterday", "message": "Backup completed."
+        }})).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        let status = run_one(home.path(), &json!({"action": "backup.status"}));
+        assert_eq!(status["ok"], true);
+        let fields = &status["fields"];
+        assert_eq!(fields["unavailableReason"], "Backups from this page require a Linux node in this version.");
+        for key in ["destination", "next", "fingerprint"] {
+            assert_eq!(fields[key], "");
+        }
+        assert!(fields["last"].is_null() && fields["schedule"].is_null());
+        assert_eq!(fields["backups"], json!([]));
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert_eq!(std::fs::read(&archive).unwrap(), b"old summary");
     }
 
     #[test]

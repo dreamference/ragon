@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "Die Prüfung konnte nicht gelesen werden.",
   "admin.audit.auditText.exported": "{n} Zeilen in {name} gespeichert.",
   "admin.audit.auditText.retention": "Zeilen, die länger als 90 Tage zurückliegen, werden entfernt.",
+  "admin.backups.backupsText.linuxRequired": "Für Sicherungen über diese Seite ist in dieser Version ein Linux-Knoten erforderlich.",
   "admin.backups.backupsText.loading": "Backup-Status wird geladen.",
   "admin.backups.backupsText.unreadable": "Der Backup-Status konnte nicht gelesen werden.",
   "admin.backups.backupsText.unavailable": "Dieser Knoten bietet keine Backups an.",

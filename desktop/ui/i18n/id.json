@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "Audit tidak dapat dibaca.",
   "admin.audit.auditText.exported": "Menyimpan {n} baris ke {name}.",
   "admin.audit.auditText.retention": "Baris yang lebih lama dari 90 hari dihapus.",
+  "admin.backups.backupsText.linuxRequired": "Pada versi ini, pencadangan dari halaman ini memerlukan simpul Linux.",
   "admin.backups.backupsText.loading": "Membaca status backup.",
   "admin.backups.backupsText.unreadable": "Status backup tidak dapat dibaca.",
   "admin.backups.backupsText.unavailable": "Node ini tidak menyediakan backup.",

@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "Não foi possível ler a auditoria.",
   "admin.audit.auditText.exported": "Salvas {n} linhas em {name}.",
   "admin.audit.auditText.retention": "Linhas com mais de 90 dias são removidas.",
+  "admin.backups.backupsText.linuxRequired": "Nesta versão, as cópias de segurança a partir desta página exigem um nó Linux.",
   "admin.backups.backupsText.loading": "Lendo o estado do backup.",
   "admin.backups.backupsText.unreadable": "Não foi possível ler o estado do backup.",
   "admin.backups.backupsText.unavailable": "Este nó não oferece backups.",

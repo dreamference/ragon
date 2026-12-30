@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "تفتیش کو پڑھا نہیں جا سکا۔",
   "admin.audit.auditText.exported": "{n} سطریں {name} میں محفوظ کی گئیں۔",
   "admin.audit.auditText.retention": "90 دن سے پرانی سطریں حذف کر دی جاتی ہیں۔",
+  "admin.backups.backupsText.linuxRequired": "اس ورژن میں اس صفحے سے بیک اپ لینے کے لیے Linux نوڈ درکار ہے۔",
   "admin.backups.backupsText.loading": "بیک اپ کی حالت پڑھی جا رہی ہے۔",
   "admin.backups.backupsText.unreadable": "بیک اپ کی حالت پڑھی نہ جا سکی۔",
   "admin.backups.backupsText.unavailable": "یہ نوڈ کوئی بیک اپ پیش نہیں کرتا۔",

@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "Hakwezi kusoma ukaguzi.",
   "admin.audit.auditText.exported": "Hifadhi mistari {n} kwenye {name}.",
   "admin.audit.auditText.retention": "Mistari ya zamani zaidi ya siku 90 huondolewa.",
+  "admin.backups.backupsText.linuxRequired": "Katika toleo hili, unahitaji nodi ya Linux ili kuhifadhi nakala kutoka ukurasa huu.",
   "admin.backups.backupsText.loading": "Inasoma hali ya hifadhi.",
   "admin.backups.backupsText.unreadable": "Hali ya hifadhi haikwezi kusomwa.",
   "admin.backups.backupsText.unavailable": "Nodi hii haina huduma za hifadhi.",

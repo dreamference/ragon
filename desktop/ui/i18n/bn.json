@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "অডিট পড়া যায়নি।",
   "admin.audit.auditText.exported": "{n}টি লাইন {name}-এ সংরক্ষিত হয়েছে।",
   "admin.audit.auditText.retention": "৯০ দিনের পুরনো লাইন মুছে ফেলা হয়।",
+  "admin.backups.backupsText.linuxRequired": "এই সংস্করণে এই পৃষ্ঠা থেকে ব্যাকআপ নিতে একটি Linux নোড প্রয়োজন।",
   "admin.backups.backupsText.loading": "ব্যাকআপের অবস্থা পড়া হচ্ছে।",
   "admin.backups.backupsText.unreadable": "ব্যাকআপের অবস্থা পড়া যায়নি।",
   "admin.backups.backupsText.unavailable": "এই নোডে কোনো ব্যাকআপ নেই।",

@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "監査ログを読み込めませんでした。",
   "admin.audit.auditText.exported": "{n} 行を {name} に保存しました。",
   "admin.audit.auditText.retention": "90 日以上前の行は削除されます。",
+  "admin.backups.backupsText.linuxRequired": "このバージョンでは、このページからバックアップするには Linux ノードが必要です。",
   "admin.backups.backupsText.loading": "バックアップの状態を読み込んでいます。",
   "admin.backups.backupsText.unreadable": "バックアップの状態を読み込めませんでした。",
   "admin.backups.backupsText.unavailable": "このノードにはバックアップがありません。",

@@ -671,6 +671,7 @@
   "admin.audit.auditText.failed": "无法读取审计记录。",
   "admin.audit.auditText.exported": "已将 {n} 条记录保存到 {name}。",
   "admin.audit.auditText.retention": "90 天以前的记录会被删除。",
+  "admin.backups.backupsText.linuxRequired": "此版本需要 Linux 节点才能从此页面备份。",
   "admin.backups.backupsText.loading": "正在读取备份状态。",
   "admin.backups.backupsText.unreadable": "无法读取备份状态。",
   "admin.backups.backupsText.unavailable": "此节点没有提供备份。",
