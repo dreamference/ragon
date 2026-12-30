@@ -63,7 +63,7 @@ describe("the window's preferences", () => {
     expect(prefs.read().shellApprovalDeny).toBe(false);
   });
 
-  it.fails("#6346 keeps a copy of damaged preferences before saving", () => {
+  it("#6346 keeps a copy of damaged preferences before saving", () => {
     const folder = scratch();
     const damaged = "{not JSON";
     fs.writeFileSync(path.join(folder, "prefs.json"), damaged);

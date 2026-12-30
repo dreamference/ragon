@@ -71,7 +71,7 @@ describe("what the app says when it starts", () => {
     fs.rmSync(desktop.home, { recursive: true, force: true });
   });
 
-  it.fails("#6346 preserves earlier questions when preferences cannot be parsed", async () => {
+  it("#6346 preserves earlier questions when preferences cannot be parsed", async () => {
     const home = path.join(desktop.home, ".ragon");
     enableRecall(home);
     writeRecall(home, "thread-1", 42, "An earlier question");
