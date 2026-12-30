@@ -515,3 +515,21 @@ def test_a_command_rejects_unknown_arguments(command, capsys):
     with pytest.raises(SystemExit) as info:
         DreamferenceCLIController.run_cli([command, "--no-such-option"])
     assert info.value.code == 2
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #4456: two pages describe SGLang as the default"
+)
+def test_docs_do_not_call_sglang_the_default_model_engine() -> None:
+    """Catch the stale default-engine claims in the model-copy and server-start docs."""
+    root = Path(__file__).resolve().parents[1]
+    stale_claims = {
+        "docs/dev/remote-access.md": "the default model (`qwen3.8-27b-nvfp4-dflash2` on sglang)",
+        "specs/DREAMFERENCE_CLI.md": "engine: sglang` (the default model does)",
+    }
+    problems = []
+    for path, claim in stale_claims.items():
+        doc = " ".join((root / path).read_text(encoding="utf-8").lower().split())
+        if claim in doc:
+            problems.append(f"{path}: {claim}")
+    assert not problems, "The default model uses ragon-serve. Stale claims:\n" + "\n".join(problems)
