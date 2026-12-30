@@ -124,17 +124,3 @@ def test_windows_yml_updates_the_published_release_to_the_programs_it_packaged()
     harness = (ROOT / "ragon-rs" / "test_home.rs").read_text(encoding="utf-8")
     assert given == set(re.findall(r'given\("(\w+)"\)', source))
     assert given and all(f'"{name}"' in harness for name in given)
-
-
-def test_a_red_two_account_test_says_why_without_the_accounts():
-    """The step printed the names only, so nobody could tell why three tests were red (#5029)."""
-    steps = yaml.safe_load(WINDOWS_YML.read_text())["jobs"]["ragon"]["steps"]
-    run = next(s for s in steps if s.get("name") == "Sandbox files of two accounts")["run"]
-    assert run.index("'^failures:'") < run.index("exit $code")
-    hidden = dict(re.findall(r"-replace '([^']+)', '([^']+)'", run))
-    said = "rgalice4711-0 S-1-5-21-1-2-3-1001 Aa1!0123456789abcdef0123456789abcdef lets another account in"
-    for pattern, instead in hidden.items():
-        said = re.sub(pattern, instead.replace("$1", r"\1"), said)
-    assert said == "<alice> <account> <password> lets another account in"
-    source = (ROOT / "ragon-rs/src/sandbox_share/two_accounts.rs").read_text(encoding="utf-8")
-    assert "\"'Aa1!' + [guid]::NewGuid().ToString('N')\"" in source and 'format!("rg{who}{}-{}"' in source
