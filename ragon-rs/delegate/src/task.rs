@@ -413,12 +413,23 @@ impl Ledger {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("ledger: {e}"))?;
         }
+        // One write of the whole line, under a lock: several sessions share the file, and a
+        // line written in pieces is read back as none at all. The lock is on a file beside the
+        // ledger: a Windows lock on the ledger itself would refuse the reads of `records`.
+        let line = format!("{record}\n");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(self.path.with_extension("jsonl.lock"))
+            .map_err(|e| format!("ledger: {e}"))?;
+        lock.lock().map_err(|e| format!("ledger: {e}"))?;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)
             .map_err(|e| format!("ledger: {e}"))?;
-        writeln!(file, "{record}").map_err(|e| format!("ledger: {e}"))
+        file.write_all(line.as_bytes()).map_err(|e| format!("ledger: {e}"))
     }
 
     fn records(&self) -> Vec<Value> {
@@ -1626,7 +1637,6 @@ pub(crate) mod tests {
 
     /// The environment of a test: its folders are in the temp folder, so none is open to all.
     #[test]
-    #[ignore = "bug #6126: concurrent ledger appends tear records"]
     fn concurrent_ledger_appends_preserve_every_record() {
         let dir = std::env::temp_dir().join(format!("ragon-ledger-append-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
