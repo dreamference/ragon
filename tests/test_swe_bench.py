@@ -1523,6 +1523,7 @@ def _redirects_to_a_follower(handler):
         dict(FOLLOWER, follows="fixture-primary\n"),
         dict(FOLLOWER, follows="primär"),
         FOLLOWER_BODY + b" " * 65536,
+        b'{"node_id":"fixture-node","accounts":true,"follows":"fixture-primary","extra":NaN}',
         FOLLOWER_BODY.replace(b"fixture-cluster", b"\xff").replace(b"fixture-node", b"\xff"),
         b"[" * 60000,
         _answers_cut_short,
@@ -1541,6 +1542,7 @@ def _redirects_to_a_follower(handler):
         "newline-in-id",
         "no-ascii-id",
         "too-long",
+        "nan",
         "no-utf-8",
         "too-deep",
         "cut-short",
@@ -1610,14 +1612,20 @@ def _run_files(store):
     }
 
 
-def test_a_resumed_run_with_open_tasks_is_refused_on_a_follower(bench, bench_model_http, capsys):
-    routes, requests = bench_model_http
+def _run_with_an_open_task(bench):
+    """A run whose first instance is finished and whose second has not started."""
     assert run(bench, instances=IDS[:1]) == 0
     store = SweBenchRunStore("r1")
     manifest = store.manifest()
     manifest["instances"].append(IDS[1])
     manifest["images"][IDS[1]] = {"image": f"{REPOSITORY}:acme-widget-2", "digest": "d"}
     store.manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    return store
+
+
+def test_a_resumed_run_with_open_tasks_is_refused_on_a_follower(bench, bench_model_http, capsys):
+    routes, requests = bench_model_http
+    store = _run_with_an_open_task(bench)
     routes["/ragon/v1/info"] = _bench_node_info(follows="fixture-primary")
     before, calls = _run_files(store), len(bench["docker"].calls)
     assert store.finished() == IDS[:1]
@@ -3928,9 +3936,14 @@ def test_a_benchmark_is_refused_once_when_every_server_is_a_followers(two_lanes,
     assert capsys.readouterr().out.count("follows another primary") == 1
 
 
+@pytest.mark.parametrize("resumed", [False, True], ids=["new", "resumed"])
 def test_no_instance_starts_when_the_one_usable_replica_is_gone_after_the_wait(
-    two_lanes, monkeypatch, capsys
+    two_lanes, monkeypatch, capsys, resumed
 ):
+    store = _run_with_an_open_task(two_lanes) if resumed else SweBenchRunStore("r1")
+    before, calls = _run_files(store), list(two_lanes["docker"].calls)
+    two_lanes["opened"].clear()
+    capsys.readouterr()
     two_lanes["follows"].add("http://localhost:8000")
     both, looks = SweBenchRunner.lanes, []
 
@@ -3942,9 +3955,63 @@ def test_no_instance_starts_when_the_one_usable_replica_is_gone_after_the_wait(
     monkeypatch.setattr(SweBenchRunner, "lanes", classmethod(lanes))
 
     assert run(two_lanes, instances=IDS[:2]) == 1
-    assert _servers_of_containers(two_lanes) == [] and two_lanes["opened"] == []
-    assert SweBenchRunStore("r1").manifest() is None
+    assert len(looks) == 2
+    assert _run_files(store) == before and store.directory.exists() == resumed
+    assert two_lanes["docker"].calls == calls and two_lanes["opened"] == []
     assert capsys.readouterr().out.count("follows another primary") == 1
+
+
+@pytest.mark.parametrize("follower", [True, False], ids=["follower", "primary"])
+def test_only_a_followers_run_is_admitted_before_it_takes_the_lock(
+    two_lanes, monkeypatch, follower
+):
+    store = _run_with_an_open_task(two_lanes)
+    before, calls = _run_files(store), len(two_lanes["docker"].calls)
+    if follower:
+        two_lanes["follows"].add("http://localhost:8000")
+    seen = []
+
+    def admit(cls, *arguments):
+        locked = NightShiftQueue.runner_holder() is not None
+        seen.append((locked, len(two_lanes["docker"].calls) > calls))
+        return "the model server is busy"
+
+    monkeypatch.setattr(QuietMachine, "admit", classmethod(admit))
+
+    assert run(two_lanes) == 1
+    # A primary's own gate must be held before the wait, which needs the lock and the network.
+    assert seen == [(not follower, not follower)]
+    if follower:
+        assert _run_files(store) == before
+
+
+def test_a_followers_run_does_not_wait_while_another_run_holds_the_lock(
+    two_lanes, monkeypatch, capsys
+):
+    two_lanes["follows"].add("http://localhost:8000")
+    monkeypatch.setattr(
+        QuietMachine, "admit", classmethod(lambda cls, *arguments: pytest.fail("waited"))
+    )
+    with NightShiftQueue.runner_lock(NightShiftQueue.night_dir()) as held:
+        assert held and run(two_lanes, instances=IDS[:2]) == 1
+    assert "a Night Shift run holds the runner lock" in capsys.readouterr().out
+
+
+def test_a_run_recorded_during_a_followers_wait_keeps_its_shard(two_lanes, monkeypatch, capsys):
+    two_lanes["follows"].add("http://localhost:8000")
+    store, waits = SweBenchRunStore("r1"), []
+
+    def admit(cls, *arguments):
+        waits.append(1)
+        if len(waits) == 1:
+            assert run(two_lanes, instances=IDS[:2], shard="1/2") == 0
+            waits.append(_run_files(store))
+
+    monkeypatch.setattr(QuietMachine, "admit", classmethod(admit))
+
+    assert run(two_lanes, instances=IDS[:2], shard="2/2") == 1
+    assert _run_files(store) == waits[-1]
+    assert "it was started with shard 1/2" in capsys.readouterr().out
 
 
 def test_a_follower_behind_a_front_door_is_refused_without_asking_a_node(bench, monkeypatch):
