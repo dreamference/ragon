@@ -60,7 +60,7 @@ A watch is read-only: the administrator sees the account's threads and progress 
 - on the phone page: opening a chat of a [linked computer](#using-the-phone-page) from its notification, and notifications while the page is closed;
 - on a computer that runs such commands: `ragon exec-server` with `--remote-transport direct`, which refuses to start while the switch is off.
 
-The switch is `remote_sessions = true` under `[features]` in the agent configuration, `~/.ragon/config.toml`, of the computer it is for. The primary reads that file when its server starts, so after a change there run `ragon server stop` and then `ragon server start`. No other file on the primary turns the switch on or off.
+The switch is `remote_sessions = true` under `[features]` in the agent configuration, `~/.ragon/config.toml`, of the computer it is for. The primary reads that file when its server starts, so after a change there run `ragon-admin server stop` and then `ragon-admin server start` (on a Mac or Windows primary, `ragon server stop` and `ragon server start`). No other file on the primary turns the switch on or off.
 
 An open desktop app follows a change of the switch within a few seconds. When you turn it off, other computers lose their access to this one, connections from this app to other computers and over SSH end, and **Keep computer awake** stops. A turn that is already running goes on where it runs. When you turn it on again, access you had allowed comes back, unless the app was started with the switch off: then restart it.
 
