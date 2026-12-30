@@ -947,4 +947,33 @@ mod tests {
         assert!(matches!(refused, Destination::Overlay(_)));
         assert!(book.lock().unwrap()[name].is_empty());
     }
+
+    #[test]
+    #[ignore = "bug #6458: a damaged node.json is never repaired"]
+    fn damaged_node_record_is_quarantined_and_repaired() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("node.json");
+        let logged_out = serde_json::json!({"daemonStatus": "NeedsLogin"});
+        let live = Network {
+            addresses: vec!["100.64.0.0/10".into()],
+            domain: "example.internal".into(),
+        };
+        for damaged in [&b""[..], b"{\"node\"", b"[]"] {
+            std::fs::write(&path, damaged).unwrap();
+            update_record(&path, |record| {
+                record["node"] = "n".into();
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(read_record(&path).unwrap()["node"], "n");
+            assert_eq!(std::fs::read(temp.path().join("node.json.damaged")).unwrap(), damaged);
+            // The lost record may have named a network: a logged-out VPN proves nothing.
+            assert!(Network::network_for_status(&path, Some(&logged_out)).is_err());
+            std::fs::write(&path, damaged).unwrap();
+            let learned = Network::remember_at(&path, Some(live.clone())).unwrap();
+            assert_eq!(learned.as_ref(), Some(&live));
+            let kept = Network::network_for_status(&path, Some(&logged_out)).unwrap();
+            assert_eq!(kept.as_ref(), Some(&live));
+        }
+    }
 }
