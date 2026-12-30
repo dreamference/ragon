@@ -750,11 +750,7 @@ async fn run_inner(user_args: &[String], adapter_flag: Option<&str>) -> anyhow::
             "print mode needs a prompt: ragon --compat claude -p \"…\", or pipe it in.".into(),
         )?);
     };
-    // A custom command or a skill typed as `/name args`, as at Claude Code's prompt (compat_commands.rs).
-    let prompt = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| crate::compat_commands::expand_prompt(&prompt, &cwd))
-        .unwrap_or(prompt);
+    let (prompt, cwd) = in_session_folder(&request, prompt);
     // The model server, found once here and handed to the child, and the model it serves.
     let host = crate::node::session_host(false, false).await?;
     let limit = crate::session_wait_limit(&host, false);
@@ -794,9 +790,16 @@ async fn run_inner(user_args: &[String], adapter_flag: Option<&str>) -> anyhow::
     if !request.allowed.is_empty() || !request.disallowed.is_empty() {
         command.env(crate::compat_permissions::RULES_ENV, crate::compat_permissions::rules_to_env(&request.allowed, &request.disallowed));
     }
-    let cwd = std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default();
     let translator = Translator::new(request.format, &model, &cwd, base.max_model_len, request.max_turns);
     run_session(command, &request, &prompt, &std::env::temp_dir(), translator, std::io::stdout().lock())
+}
+
+/// The prompt as it goes to the session, and the folder the stream's `init` message names.
+fn in_session_folder(_request: &Request, prompt: String) -> (String, String) {
+    let cwd = std::env::current_dir().ok();
+    // A custom command or a skill typed as `/name args`, as at Claude Code's prompt (compat_commands.rs).
+    let prompt = cwd.as_deref().and_then(|cwd| crate::compat_commands::expand_prompt(&prompt, cwd)).unwrap_or(prompt);
+    (prompt, cwd.map(|dir| dir.display().to_string()).unwrap_or_default())
 }
 
 fn run_session(
@@ -934,6 +937,26 @@ mod tests {
             assert_eq!(result["num_turns"], 0);
             assert!(result["errors"][0].as_str().unwrap().contains("needs a prompt"));
         }
+    }
+
+    #[test]
+    #[ignore = "bug #5993"]
+    fn print_expands_the_selected_projects_command() {
+        // The private Ragon home of this case (test_home.rs): trust is read from its config.toml.
+        let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+        let project = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(project.path()).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join(".claude/commands")).unwrap();
+        std::fs::write(root.join(".claude/commands/hello.md"), "Greet from the chosen project.").unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let folder = root.to_str().unwrap();
+        std::fs::write(home.join("config.toml"), format!("[projects.{}]\ntrust_level = \"trusted\"\n", toml_string(folder))).unwrap();
+
+        let request = parse(&strings(&["-p", "-C", folder, "/hello"])).unwrap();
+        let (prompt, cwd) = in_session_folder(&request, "/hello".to_string());
+        assert_eq!(prompt, "Greet from the chosen project.");
+        assert_eq!(cwd, folder);
     }
 
     #[test]
