@@ -2467,6 +2467,41 @@ def test_the_real_wheel_is_built_without_writing_into_the_checkout(tmp_path):
     assert after == before, "the wheel build wrote into the checkout"
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #4887: the dev extra requests a macOS 13+ PDFium wheel on macOS 12",
+)
+def test_the_dev_extra_does_not_require_macos_13_wheels_on_macos_12(tmp_path):
+    from packaging.requirements import Requirement
+
+    wheel = _real_wheel(tmp_path / "wheel")
+    with zipfile.ZipFile(wheel) as archive:
+        metadata = next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
+        requirements = [
+            Requirement(line.removeprefix("Requires-Dist:").strip())
+            for line in archive.read(metadata).decode().splitlines()
+            if line.startswith("Requires-Dist:")
+        ]
+
+    macos_12_dev = {
+        "extra": "dev",
+        "os_name": "posix",
+        "platform_machine": "arm64",
+        "platform_release": "21.4.0",
+        "platform_system": "Darwin",
+        "sys_platform": "darwin",
+    }
+    incompatible = [
+        str(requirement)
+        for requirement in requirements
+        if requirement.name == "pypdfium2"
+        and str(requirement.specifier) == "==5.15.2"
+        and (requirement.marker is None or requirement.marker.evaluate(macos_12_dev))
+    ]
+    assert not incompatible, f"macOS 12.3 dev install requests a macOS 13+ wheel: {incompatible}"
+
+
 def _installed_satisfies(metadata, requirement):
     try:
         return requirement.specifier.contains(metadata.version(requirement.name), prereleases=True)
