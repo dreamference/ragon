@@ -121,6 +121,12 @@ def _run(root: Path, *more: str) -> int:
     return plan.main(["--version", VERSION, "--root", str(root), *more])
 
 
+@pytest.mark.parametrize("machine", ["aarch64", "x86_64"])
+@pytest.mark.parametrize("system", [GNU, MAC, WIN])
+def test_the_release_plan_ships_the_profiler(machine, system):
+    assert f"ragon-profile-{machine}-{system}.gz" in plan.planned_assets(ROOT, VERSION, INPUTS)
+
+
 def test_the_plan_names_every_file_the_last_release_published():
     assert _published_0_9_11() - plan.planned_assets(ROOT, VERSION, INPUTS) == set()
 
@@ -131,7 +137,7 @@ def _new_since_0_9_11() -> set[str]:
     names |= {f"ragon-desktop-{VERSION}-windows-{arch}.files" for arch in ("arm64", "x64")}
     names.add(f"ragon-glm53-pair-aarch64-{GNU}.gz")  # staged: the DGX Spark advisor's program
     for machine in ("aarch64", "x86_64"):
-        for name in ("ragon-rescue", "ragon-primary-watchdog", "ragon-name"):
+        for name in ("ragon-rescue", "ragon-primary-watchdog", "ragon-name", "ragon-profile"):
             names |= {f"{name}-{machine}-{system}.gz" for system in (GNU, MAC, WIN)}
         # Linux had the automations runner already, and never gets the telemetry exporter.
         for name in ("ragon-automation-run-one", "ragon-telemetry-export"):
@@ -147,7 +153,7 @@ def test_the_plan_adds_only_the_files_new_since_then():
 @pytest.mark.parametrize("ide", [False, True])
 def test_the_plan_is_exactly_what_the_jobs_build(ide):
     built = _published_0_9_11() | _new_since_0_9_11()
-    assert len(built) == 107
+    assert len(built) == 113
     if ide:
         built |= {f"ragon-vscode-{VERSION}.vsix", "ragon-vscode.sha256sums"}
     planned = plan.planned_assets(ROOT, VERSION, {**INPUTS, "build_ide_extension": ide})

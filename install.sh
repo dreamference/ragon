@@ -1301,7 +1301,7 @@ done
 REQUIRED="ragon codex-code-mode-host"
 # ragon-rescue is the update rollback's program, which `ragon update --set-up-rollback` copies to its
 # fixed path. ragon-automation-run-one runs what `ragon web` starts at its time.
-OPTIONAL="ragon-search ragon-fetch ragon-code ragon-automation-run-one ragon-rescue ragon-primary-watchdog ragon-name"
+OPTIONAL="ragon-search ragon-fetch ragon-code ragon-automation-run-one ragon-rescue ragon-primary-watchdog ragon-name ragon-profile"
 [ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automations"
 # Sends telemetry to the admin's own collector once an admin sets one; the node's supervisor starts it.
 [ "$(uname -s)" = Darwin ] && OPTIONAL="$OPTIONAL ragon-telemetry-export"
@@ -2094,7 +2094,7 @@ for name in $INSTALLED; do
     # and `ragon signal` and the automations scheduler find their sibling binaries there too.
     # Setup takes the advisor's program from this folder, never from the PATH.
     # `ragon-delegate` is linked: the delegation plugin runs it, and must not depend on which `ragon` is installed.
-    case "$name" in ragon-rescue|ragon-primary-watchdog|ragon-telemetry-export|ragon-name|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal|ragon-glm53-pair) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
+    case "$name" in ragon-rescue|ragon-primary-watchdog|ragon-telemetry-export|ragon-name|ragon-profile|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal|ragon-glm53-pair) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
 done
 if [ -n "$PLUGIN_MIRROR" ]; then
     rm -f "$INSTALL_DIR/.$PLUGIN_MIRROR.new"

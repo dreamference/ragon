@@ -9,6 +9,7 @@ import argparse
 import json
 import socket
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -469,7 +470,40 @@ def test_profile_forwards_its_arguments_to_the_ragon_profile_binary(monkeypatch)
         DreamferenceCLIController.run_cli(["profile", "run", "--shape", "one-stream", "--help"])
     assert info.value.code == 3
     assert calls == [[binary, "run", "--shape", "one-stream", "--help"]]
-    assert Path(binary).as_posix().endswith("/bin/ragon-profile")
+    suffix = ".exe" if sys.platform == "win32" else ""
+    assert Path(binary).name == f"ragon-profile{suffix}"
+    assert Path(binary).parent.name == "bin"
+
+
+def test_profile_resolves_the_windows_release_install(tmp_path, monkeypatch):
+    from dreamference.runner import codex_branded_builder as builder
+
+    local = tmp_path / "local"
+    checkout = tmp_path / "checkout"
+    monkeypatch.setattr(builder, "IS_WINDOWS", True)
+    monkeypatch.setattr(builder, "EXE_SUFFIX", ".exe")
+    monkeypatch.setattr(builder, "INSTALL_DIR", str(checkout))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.delenv("RAGON_INSTALL_DIR", raising=False)
+    assert Path(DreamferenceCLIController.profile_binary()) == checkout / "bin" / "ragon-profile.exe"
+
+    installed = local / "Programs" / "Ragon" / "bin"
+    installed.mkdir(parents=True)
+    (installed / "ragon.exe").touch()
+    assert Path(DreamferenceCLIController.profile_binary()) == installed / "ragon-profile.exe"
+
+    custom = tmp_path / "custom"
+    monkeypatch.setenv("RAGON_INSTALL_DIR", str(custom))
+    assert Path(DreamferenceCLIController.profile_binary()) == custom / "ragon-profile.exe"
+
+
+def test_profile_resolves_a_custom_unix_install(tmp_path, monkeypatch):
+    from dreamference.runner import codex_branded_builder as builder
+
+    monkeypatch.setattr(builder, "IS_WINDOWS", False)
+    monkeypatch.setattr(builder, "EXE_SUFFIX", "")
+    monkeypatch.setenv("RAGON_INSTALL_DIR", str(tmp_path))
+    assert Path(DreamferenceCLIController.profile_binary()) == tmp_path / "bin" / "ragon-profile"
 
 
 def test_profile_says_so_when_the_binary_is_not_built(monkeypatch, capsys):

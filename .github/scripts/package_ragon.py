@@ -27,6 +27,7 @@ WINDOWS_REQUIRED = (
     "ragon-telemetry-export",
     "ragon-name",
     "ragon-automation-run-one",
+    "ragon-profile",
 )
 WINDOWS_ONLY = ("codex-windows-sandbox-setup", "codex-command-runner")
 
