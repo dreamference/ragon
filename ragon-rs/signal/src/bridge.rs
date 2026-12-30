@@ -1407,16 +1407,19 @@ impl Bridge {
                 }
             }
             AgentEvent::QueuePosition { thread, turn, position } => {
-                if let Phase::Running { thread: running, turn: Some(active), queue_position, .. } = &mut self.phase
+                if let Phase::Running { thread: running, turn: Some(active), queue_position, watch, .. } = &mut self.phase
                     && *running == thread && *active == turn
                 {
+                    watch.queued(position.is_some(), now);
                     *queue_position = position;
                 }
             }
             AgentEvent::Delta { thread, text } => {
-                if let Phase::Running { thread: running, answer, .. } = &mut self.phase
+                if let Phase::Running { thread: running, answer, watch, .. } = &mut self.phase
                     && *running == thread
                 {
+                    // Its first word shows the seat, also when that was not told.
+                    watch.queued(false, now);
                     answer.push_str(&text);
                 }
             }
@@ -3111,7 +3114,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5776: a queued final turn is interrupted before it has a seat"]
     fn a_queued_final_turn_keeps_its_time() {
         for seated in [true, false] {
             let mut b = connected();

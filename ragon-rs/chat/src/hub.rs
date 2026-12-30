@@ -409,6 +409,9 @@ struct Turn {
     last_draft: Instant,
     /// Its bounds (limits.rs).
     watch: Watch,
+    /// Its place in the primary's queue, and whether its chat was told one.
+    place: Option<u64>,
+    place_told: bool,
     /// Why the bridge interrupted it, when it did.
     limit_reason: Option<String>,
     /// The chat stopped it, so an end that reads as interrupted is its end.
@@ -562,6 +565,17 @@ fn text_choice(text: &str, replies: usize) -> Option<usize> {
     }
 }
 
+/// What a retried `error` says of the turn's place in the primary's queue (ragon-rs/queue): the place,
+/// or `Some(None)` once it has a seat. None for Codex's own retries.
+fn queue_place(error: &Value) -> Option<Option<u64>> {
+    let message = error.get("message").and_then(Value::as_str)?;
+    match error.get("codexErrorInfo").and_then(Value::as_str) {
+        Some("serverOverloaded") => message.strip_prefix("You are number ")?.strip_suffix(" in the queue")?.parse().ok().map(Some),
+        None if message == "Working" => Some(None),
+        _ => None,
+    }
+}
+
 impl Turn {
     fn new(chat: String, to: String, link: LinkId) -> Turn {
         Turn {
@@ -574,6 +588,8 @@ impl Turn {
             dirty: false,
             last_draft: Instant::now(),
             watch: Watch::new(now_ms()),
+            place: None,
+            place_told: false,
             limit_reason: None,
             stopped: false,
             stop_pending: false,
@@ -2895,6 +2911,9 @@ impl Hub {
             "item/agentMessage/delta" => {
                 if let Some(turn) = self.turns.get_mut(&thread) {
                     let item = params.get("itemId").and_then(Value::as_str).unwrap_or_default();
+                    // Its first word shows the seat, also when that was not told.
+                    turn.place = None;
+                    turn.watch.queued(false, now_ms());
                     turn.delta(item, params.get("delta").and_then(Value::as_str).unwrap_or_default());
                 }
             }
@@ -2924,10 +2943,18 @@ impl Hub {
                 }
             }
             "error" => {
-                if params.get("willRetry") != Some(&Value::Bool(true))
-                    && let Some(turn) = self.turns.get_mut(&thread)
-                {
-                    turn.error = params.pointer("/error/message").and_then(Value::as_str).map(str::to_string);
+                // KakaoTalk's window runs on while a turn waits, and its callback says "Still working".
+                let own_window = self.turns.get(&thread).is_some_and(|turn| self.config.adapter_answer.contains_key(adapter_of(&turn.chat)));
+                if let Some(turn) = self.turns.get_mut(&thread) {
+                    if params.get("willRetry") != Some(&Value::Bool(true)) {
+                        turn.error = params.pointer("/error/message").and_then(Value::as_str).map(str::to_string);
+                    } else if !own_window
+                        && params.get("turnId").and_then(Value::as_str) == turn.id.as_deref()
+                        && let Some(place) = queue_place(&params["error"])
+                    {
+                        turn.place = place;
+                        turn.watch.queued(place.is_some(), now_ms());
+                    }
                 }
             }
             "turn/completed" => self.finish(&thread, &params["turn"]).await,
@@ -3984,6 +4011,11 @@ impl Hub {
             if !touched(&on) && !moved_here {
                 continue;
             }
+            // What was told of its place while the link was down is lost; a place still held is told again.
+            if let Some(turn) = self.turns.get_mut(&thread) {
+                turn.place = None;
+                turn.watch.queued(false, now_ms());
+            }
             if let Ok(opened) = agent.request("thread/resume", json!({ "threadId": thread })).await {
                 self.follows(&thread, &agent, &opened);
                 // Its questions now come over this link.
@@ -4820,6 +4852,21 @@ impl Hub {
         for draft in drafts {
             self.send(draft);
         }
+        // A turn that waits in the queue says so once (the one-message rule), with its place.
+        let after = self.config.place_after.as_millis() as u64;
+        let mut places = Vec::new();
+        for turn in self.turns.values_mut().filter(|turn| !turn.withheld && !turn.stopped && !turn.place_told) {
+            let waited = now_ms().saturating_sub(turn.started_ms);
+            if let Some(place) = turn.place.filter(|_| waited >= after && turn.items.is_empty()) {
+                turn.place_told = true;
+                let secs = waited / 1000;
+                let time = if secs < 60 { format!("{secs}s") } else { format!("{}m{:02}s", secs / 60, secs % 60) };
+                places.push((turn.to.clone(), format!("Still working ({time}): You are number {place} in the queue")));
+            }
+        }
+        for (to, line) in places {
+            self.notice(&to, line);
+        }
         // A group whose folder was changed, cleared or no longer allowed answers nothing any more.
         let groups = self.approvals.values().any(|p| p.group.is_some()).then(|| Groups::load(&self.config.dir));
         let moved = |p: &Pending| p.group.as_ref().is_some_and(|ask| groups.as_ref().and_then(|groups| groups.folder(&p.chat)) != Some(ask.folder.as_str()));
@@ -5112,6 +5159,8 @@ mod tests {
             dirty: false,
             last_draft: Instant::now(),
             watch: Watch::new(0),
+            place: None,
+            place_told: false,
             limit_reason: None,
             stopped: false,
             stop_pending: false,

@@ -75,6 +75,8 @@ pub struct Watch {
     /// Commands still running: item id → (started, the command).
     commands: HashMap<String, (u64, String)>,
     stage: Stage,
+    /// Since when the final turn waits for a seat at the primary.
+    queued_ms: Option<u64>,
     /// The final turn after an interrupted one.
     pub final_turn: bool,
 }
@@ -124,11 +126,21 @@ pub const GAVE_UP: &str = "No answer came in time, so I stopped it. Ask again, m
 
 impl Watch {
     pub fn new(now_ms: u64) -> Watch {
-        Watch { started_ms: now_ms, tools: 0, commands: HashMap::new(), stage: Stage::Running, final_turn: false }
+        Watch { started_ms: now_ms, tools: 0, commands: HashMap::new(), stage: Stage::Running, queued_ms: None, final_turn: false }
     }
 
     pub fn final_turn(now_ms: u64) -> Watch {
         Watch { final_turn: true, ..Watch::new(now_ms) }
+    }
+
+    /// The primary says that the turn waits for a seat, or no longer does. A final turn's time stands
+    /// still meanwhile; a first turn's goes on.
+    pub fn queued(&mut self, waits: bool, now_ms: u64) {
+        if waits && self.final_turn {
+            self.queued_ms.get_or_insert(now_ms);
+        } else if let Some(since) = self.queued_ms.take() {
+            self.started_ms += now_ms.saturating_sub(since);
+        }
     }
 
     /// A tool call started; `command` is a command's text, for its own time limit.
@@ -175,7 +187,7 @@ impl Watch {
     /// The clock: what to do now, at most once per stage.
     pub fn check(&mut self, now_ms: u64, limits: &Limits) -> Option<Verdict> {
         if self.final_turn {
-            if self.stage != Stage::Interrupted && now_ms.saturating_sub(self.started_ms) >= limits.final_ms {
+            if self.stage != Stage::Interrupted && self.queued_ms.is_none() && now_ms.saturating_sub(self.started_ms) >= limits.final_ms {
                 self.stage = Stage::Interrupted;
                 return Some(Verdict::Interrupt(format!("the final answer took over {}", span(limits.final_ms))));
             }

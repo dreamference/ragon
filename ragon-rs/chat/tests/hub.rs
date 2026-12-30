@@ -1189,7 +1189,6 @@ fn notices(rx: &mut mpsc::UnboundedReceiver<Outbound>) -> Vec<String> {
 /// Tracker #5776: one "Still working" message with the place, none for a turn that does not wait or
 /// already writes, and none in KakaoTalk, which says so itself.
 #[tokio::test]
-#[ignore = "bug #5776: a messenger never learns its place in the queue"]
 async fn a_queued_turn_tells_its_place_once() {
     let mut rig = rig("queue-place", default_script(), false, |config| {
         config.settings.answer_budget = None;
@@ -1232,7 +1231,6 @@ async fn a_queued_turn_tells_its_place_once() {
 
 /// Tracker #5776: the final turn's time does not run while the primary says that it waits.
 #[tokio::test]
-#[ignore = "bug #5776: a queued final turn is interrupted before it has a seat"]
 async fn queued_final_summary_reports_place_and_keeps_budget() {
     let mut rig = rig("queue-final", default_script(), false, |config| {
         config.settings.answer_budget = Some(Duration::from_millis(100));
