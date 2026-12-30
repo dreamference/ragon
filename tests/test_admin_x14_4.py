@@ -417,3 +417,48 @@ def test_refused_fleet_import_leaves_settings_nodes_and_placement_unchanged(
     restored = _run("fleet.import", {"file": bad, "passphrase": PASSPHRASE})
     assert restored["ok"] is False
     assert on_disk() == before
+
+
+@pytest.mark.parametrize("error", [ValueError, OSError])
+@pytest.mark.parametrize("failing", ["placement", "accounts"])
+def test_a_fleet_import_that_fails_after_its_checks_is_put_back(
+    fleet_accounts_backup: tuple[dict[str, Any], str],
+    fleet_restore_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failing: str,
+    error: type[Exception],
+) -> None:
+    upload, _ = fleet_accounts_backup
+    sections = FleetFile.open(base64.b64decode(upload["data"]), PASSPHRASE)
+    sections["settings"] = {"nightShift": {"bestOf": 3}}
+    sections["nodes"] = [{"node": "a" * 32, "name": "house-9"}]
+    sections["placement"] = {"rules": {"a" * 32: {"accepts": False}}}
+    sealed = FleetFile.seal(sections, PASSPHRASE)
+    changed = {**upload, "size": len(sealed), "data": base64.b64encode(sealed).decode("ascii")}
+
+    def on_disk() -> dict[str, bytes]:
+        return {
+            str(p): p.read_bytes()
+            for p in fleet_restore_home.rglob("*")
+            if p.is_file() and p.suffix in {".toml", ".json", ".db"}
+        }
+
+    name = f"_apply_{failing}"
+    real = getattr(AdminClusterIndexActions, name).__func__
+    wrote: list[dict[str, bytes]] = []
+
+    def fails_on_the_live_files(cls, payload, target=None):
+        if failing == "placement" and target is not None:
+            return real(cls, payload, target)  # the check, on copies
+        if failing == "placement":
+            real(cls, payload)
+        wrote.append(on_disk())
+        raise error("the disk went away")
+
+    monkeypatch.setattr(AdminClusterIndexActions, name, classmethod(fails_on_the_live_files))
+    before = on_disk()
+    restored = _run("fleet.import", {"file": changed, "passphrase": PASSPHRASE})
+    assert restored["ok"] is False
+    assert wrote and wrote[0] != before  # something had been written when it failed
+    assert on_disk() == before
+
