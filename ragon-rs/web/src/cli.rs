@@ -544,6 +544,9 @@ pub fn unit_text_on(ragon: &Path, lan: bool, port: u16) -> String {
          Description=Ragon web server (ragon web)\n\
          \n\
          [Service]\n\
+         Type=notify\n\
+         Environment=RAGON_WEB_SYSTEMD_READY=1\n\
+         TimeoutStartSec=30s\n\
          SyslogIdentifier=ragon-web\n\
          EnvironmentFile=-%h/.config/dreamference/log.env\n\
          LogExtraFields=RAGON_COMPONENT=web\n\
@@ -1008,8 +1011,32 @@ fn install_and_restart(environment: &Environment, lan: bool, port: u16) -> Resul
         let _ = launchctl(&["bootout", &format!("{domain}/{LAUNCHD_LABEL}")]);
         launchctl(&["bootstrap", &domain, &path.display().to_string()])
     } else {
-        systemctl(&["daemon-reload"]).and_then(|()| systemctl(&["restart", UNIT_NAME]))
+        systemctl(&["daemon-reload"])
+            .and_then(|()| systemctl(&["restart", UNIT_NAME]))
+            .map_err(|why| format!("{why}. See `journalctl --user -u {UNIT_NAME}` for startup errors."))
     }
+}
+
+// Only the unit written by web start requests readiness from this command.
+#[cfg(target_os = "linux")]
+fn notify_systemd_ready() -> std::io::Result<()> {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixDatagram};
+
+    if std::env::var_os("RAGON_WEB_SYSTEMD_READY").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        return Ok(());
+    }
+    let name = std::env::var_os("NOTIFY_SOCKET")
+        .ok_or_else(|| std::io::Error::other("systemd did not provide NOTIFY_SOCKET"))?;
+    let socket = UnixDatagram::unbound()?;
+    socket.set_nonblocking(true)?;
+    if let Some(abstract_name) = name.as_encoded_bytes().strip_prefix(b"@") {
+        socket.connect_addr(&SocketAddr::from_abstract_name(abstract_name)?)?;
+    } else {
+        socket.connect(name)?;
+    }
+    socket.send(b"READY=1")?;
+    Ok(())
 }
 
 /// Opens a URL in this machine's browser, without waiting for it.
@@ -1705,7 +1732,14 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             if running.staging { ", staging certificate" } else { "" }
         );
     }
-    let result = server::serve_with_lan_policy(server, listeners, tls, lan, shutdown).await;
+    #[cfg(target_os = "linux")]
+    let readiness = notify_systemd_ready();
+    #[cfg(not(target_os = "linux"))]
+    let readiness = Ok(());
+    let result = match readiness {
+        Ok(()) => server::serve_with_lan_policy(server, listeners, tls, lan, shutdown).await,
+        Err(err) => Err(err),
+    };
     let mut unrecorded = false;
     if let Some(running) = public {
         if let Err(reason) = running.stop().await {
@@ -1879,6 +1913,8 @@ fn start(args: &[String], environment: &Environment) -> i32 {
         eprintln!("{err}");
         return 1;
     }
+    #[cfg(target_os = "linux")]
+    let port = if port == 0 { running_port(&environment.state_dir()) } else { port };
     println!(
         "Ragon web server started on http://127.0.0.1:{port}/{}. Open it with `ragon web open` and sign in with your Ragon username and password.",
         if lan { ", and on the LAN" } else { "" }
@@ -2706,7 +2742,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    #[ignore = "bug #6086"]
     async fn linux_web_start_fails_when_service_never_becomes_ready() {
         use std::os::unix::fs::PermissionsExt;
         const CHILD: &str = "RAGON_WEB_READINESS_TEST_HOME";
