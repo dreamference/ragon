@@ -860,6 +860,45 @@ mod tests {
         assert_eq!(Mode::parse("maybe"), None);
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #5607"]
+    fn failed_mode_write_preserves_config() {
+        use std::os::unix::process::CommandExt;
+
+        const FIXTURE: &str = "RAGON_TEST_WORKTREE_LIMIT_HOME";
+        if let Some(home) = std::env::var_os(FIXTURE) {
+            let error = write_mode(Path::new(&home), Mode::Worktree).unwrap_err();
+            assert!(error.contains("could not write"), "{error}");
+            return;
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        let original = format!("model = \"{}\"\n\n[desktop]\ngit-worktree-root = \"project\"\n", "x".repeat(2048));
+        std::fs::write(&config, &original).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "worktree::tests::failed_mode_write_preserves_config", "--include-ignored"])
+            .env(FIXTURE, home.path());
+        // SAFETY: only async-signal-safe syscalls run after fork. The limit is
+        // installed in the child, so other tests can still write normally.
+        unsafe {
+            child.pre_exec(|| {
+                let limit = libc::rlimit { rlim_cur: 1024, rlim_max: 1024 };
+                if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+                    || libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let output = child.output().unwrap();
+        assert!(output.status.success(), "limited writer failed: {}", String::from_utf8_lossy(&output.stdout));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+        assert!(std::fs::read_to_string(&config).unwrap() == original, "failed mode change altered config.toml");
+    }
+
     #[test]
     fn a_local_session_is_left_where_it_is() {
         let fixture = Fixture::new("local");
