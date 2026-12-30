@@ -1669,6 +1669,7 @@ fn what_other_chats_ask_never_crowds_out_a_heartbeats_helper() {
 struct KilledRunner {
     server: ChannelTransport,
     turn_started: bool,
+    kill_before_turn_reply: bool,
     dead: bool,
 }
 
@@ -1676,6 +1677,10 @@ impl Transport for KilledRunner {
     fn send(&mut self, msg: &Value) -> std::io::Result<()> {
         if self.dead {
             return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the runner is dead"));
+        }
+        if self.kill_before_turn_reply && msg["method"] == "turn/start" {
+            self.dead = true;
+            panic!("the runner is killed before turn/start replies");
         }
         self.server.send(msg)
     }
@@ -1693,6 +1698,42 @@ impl Transport for KilledRunner {
         }
         got
     }
+}
+
+#[test]
+#[should_panic(expected = "bug #5614: the interrupted checkout must be recorded")]
+fn interrupted_start_keeps_checkout_discoverable() {
+    let fx = fixture();
+    git_project(&fx.project);
+    let auto = automation(&fx, AutomationKind::Cron, "Check.", RunMode::Worktree);
+    let (server, _) = spawn_stub(Stub::new(Turn::Close));
+    let input = RunInput {
+        store: &fx.store,
+        automation: &auto,
+        run_id: "run-1".to_owned(),
+        scheduled_at_ms: 1,
+        project: fx.project.clone(),
+        machine: None,
+        limits: Limits::new(None, None),
+        deadline_override: None,
+    };
+    let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(&input, &FakeHost { airgapped: false, desk_work: false, no_browser: false }, |_, _, _| {
+            Ok(Client::new(KilledRunner { server, turn_started: false, kill_before_turn_reply: true, dead: false }))
+        })
+    })).expect_err("the runner must reach turn/start");
+    assert_eq!(died.downcast_ref::<&str>().copied(), Some("the runner is killed before turn/start replies"));
+
+    let wt = fx.codex_home.join("session-worktrees").join("run-1");
+    assert!(wt.join(".git").is_file(), "Git created a linked checkout");
+    let branch = Command::new("git").args(["symbolic-ref", "--short", "HEAD"]).current_dir(&wt).output().unwrap();
+    assert!(branch.status.success());
+    assert_eq!(String::from_utf8_lossy(&branch.stdout).trim(), "automation/daily-check/run-1");
+
+    let saved = fx.store.load_run(&auto.id, "run-1").unwrap();
+    assert_eq!(saved.state, RunState::Starting);
+    assert_eq!(saved.worktree.as_deref(), wt.to_str(), "bug #5614: the interrupted checkout must be recorded");
+    assert_eq!(saved.branch.as_deref(), Some("automation/daily-check/run-1"));
 }
 
 /// Bug #1343: a heartbeat writes no policy into the chat, so a killed one leaves nothing to put back.
@@ -1715,7 +1756,7 @@ fn a_chat_left_at_never_by_a_killed_runner_gets_its_policy_back_at_the_next_star
     };
     let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run(&input, &FakeHost { airgapped: false, desk_work: false, no_browser: false }, |_, _, _| {
-            Ok(Client::new(KilledRunner { server, turn_started: false, dead: false }))
+            Ok(Client::new(KilledRunner { server, turn_started: false, kill_before_turn_reply: false, dead: false }))
         })
     }));
     assert!(died.is_err(), "the first runner was meant to die mid-turn");
