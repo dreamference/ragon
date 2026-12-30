@@ -427,7 +427,7 @@ async fn search(github: &GitHub, words: &[String]) -> Result<Vec<String>, String
     // Nothing answered: that is no search, so no claim that nothing matches.
     if unreachable.len() == CATALOGUES.len() + 1 {
         let errors: Vec<String> = unreachable.into_iter().map(|error| format!("Not searched: {error}")).collect();
-        return Err(format!("No skill catalogue could be searched.\n{}", errors.join("\n")));
+        return Err(format!("The skill catalogues are unavailable: none could be searched.\n{}", errors.join("\n")));
     }
     let width = found.iter().map(|(source, _)| source.len()).max().unwrap_or(0);
     let mut lines: Vec<String> = found
