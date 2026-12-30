@@ -268,6 +268,32 @@ describe("Settings in the chosen language", () => {
   });
 });
 
+/** The names a page shows: its headings, its cards and its settings, without the test's own data. */
+const NOT_A_NAME = /^(MEMORY\.md|memory_summary\.md|a\.b|p1|k[1-4]|Em 01234567)$/;
+/** What a name says of this machine or of one project: a key, a folder. */
+const PLACE = / (?:para (?:todos os projetos|p1)|com Ctrl\+Alt\+Space)$/;
+const shownNames = () => [...document.querySelectorAll(".settings-page :is(h3, h4, .setting-card-title, .setting-title)")]
+  .map((node) => [...node.childNodes].filter((child) => child.nodeType === 3).map((child) => child.textContent).join("").trim().replace(PLACE, ""))
+  .filter((name) => name && !NOT_A_NAME.test(name));
+
+it.each(views)("%s is found by every name it shows in the chosen language (bug #5785)", async (_name, page, extra, then) => {
+  await show("pt", dialog(page, { language: { locale: "pt", choice: "pt" }, ...extra }));
+  await then?.(desktopMessages.pt);
+  const names = shownNames();
+  if (extra?.customize !== null) expect(names).not.toEqual([]);
+  const finds = (query: string) => settingsNavigation(query, true, "pt", true).some(({ pages }) => pages.some(({ id }) => id === page));
+  expect(names.filter((name) => !finds(name))).toEqual([]);
+});
+
+it("finds a setting by its name in every language, and by its English name (bug #5785)", async () => {
+  for (const locale of Object.keys(desktopMessages) as AdminLocale[]) {
+    await loadAdminLocale(locale);
+    const find = (query: string) => settingsNavigation(query, true, locale).flatMap(({ pages }) => pages.map(({ id }) => id));
+    for (const query of [desktopMessages[locale].accent, "Accent"]) expect(find(query), `${locale} ${query}`).toContain("appearance");
+    expect(find(desktopMessages[locale].branchPrefix), locale).toContain("git");
+  }
+});
+
 it("finds Appearance by the displayed language control (bug #5785)", async () => {
   await loadAdminLocale("de");
   const find = (query: string) => settingsNavigation(query, true, "de").flatMap(({ pages }) => pages.map(({ id }) => id));
