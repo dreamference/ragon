@@ -352,6 +352,7 @@ export const en = localized({
   groupAllow: "Allow a group", groupDisallow: "Disallow a group", groupList: "List allowed groups",
   groupMemberAdd: "Add a named member", groupMemberRemove: "Remove a named member", groupMemberList: "List named members",
   groupMessenger: "Messenger", groupId: "Group ID (include the messenger prefix)", groupMember: "Stable member ID",
+  messengerThreadHelp: "A pause keeps the current thread by default. Send /new to start fresh. To enable a timeout, set new_thread_after_hours to a positive number in the [chat] section of the node’s user configuration.",
   desktopRootUnavailable: "Desktop sandbox profile setup requires the root-helper ticket path or running `ragon-admin desktop install` at the node.",
   startServerHelp: "Starts the model server on the node with its configured options after checking host memory safety.",
   // The shared action form field (F15a): marker, accepted range and format, and one error per field.

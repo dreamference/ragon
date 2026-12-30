@@ -23,7 +23,7 @@ pub enum Input {
     Question(String),
 }
 
-pub const HELP: &str = "Write a question and Ragon answers it in this conversation's thread.\n\n\
+pub const HELP: &str = "By default, this conversation keeps its thread after a pause. Use /new to start fresh.\n\n\
 /new — start a new thread (the last one stays in your history)\n\
 /stop — stop the answer being written\n\
 /status — what is running\n\

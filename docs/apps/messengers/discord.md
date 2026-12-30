@@ -48,6 +48,8 @@ the same people. `/stop` appears within a minute of allowing the channel.
 
 ## Use and manage the bridge
 
+Your thread continues after a pause by default. See [conversation settings](overview.md#keep-or-start-a-conversation) to start fresh or enable a timeout.
+
 Approvals and the stop control appear in the direct message. The bridge connects to Discord from the node and pauses in air-gapped mode.
 
 Use `ragon chat status` to check the bridge, `ragon chat discord users` to see pairings and `ragon chat discord remove <id>` to remove one. Run `ragon chat discord off` to turn the bridge off and remove its local setup.

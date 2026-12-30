@@ -20,6 +20,8 @@ Ask Ragon questions in a one-to-one chat with your KakaoTalk channel.
 
 ## Use and manage the channel
 
+Your thread continues after a pause by default. See [conversation settings](overview.md#keep-or-start-a-conversation) to start fresh or enable a timeout.
+
 Kakao can read messages and answers sent through the channel. Approvals appear as quick replies. If an answer takes longer than Kakao waits, use the `/answer` quick reply. The bridge pauses in air-gapped mode.
 
 Use `ragon chat kakao users` to list pairings, `ragon chat kakao remove <key>` to remove one and `ragon chat kakao off` to turn the bridge off.

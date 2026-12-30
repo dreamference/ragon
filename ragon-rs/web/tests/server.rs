@@ -3518,7 +3518,6 @@ async fn an_approval_is_passed_on_only_for_what_its_request_asks_now() {
 }
 
 #[tokio::test]
-#[ignore = "bug #6267: the settings route reports a four-hour timer by default"]
 async fn default_silence_is_disabled_in_the_chat_settings_route() {
     let dir = tempfile::tempdir().unwrap();
     let config = config(dir.path(), 3100, Vec::new());

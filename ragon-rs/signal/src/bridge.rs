@@ -275,9 +275,6 @@ const APPROVAL_LIMIT: usize = format::MAX_PARTS * format::PART_LIMIT;
 const TOO_LONG_TO_APPROVE: &str = "A request is too long to approve here, so it was declined. Answer such a request in the app.";
 /// The owner is told the web server is down once it has been down this long.
 pub const DOWN_NOTICE_MS: u64 = 10_000;
-/// A question after this long a silence starts a new thread, unless `[chat]
-/// new_thread_after_hours` says otherwise (§19.2).
-pub const NEW_THREAD_AFTER_MS: u64 = 4 * 3600 * 1000;
 /// The answer's message (§19.8): what the status line says at once (linked mode), how often the
 /// message may change, and how many times. Signal lets a message be edited ten times, and the
 /// answer that replaces it is one more: at most three of the changes say what the agent is doing,
@@ -792,7 +789,7 @@ impl Bridge {
             uploaded: std::collections::HashMap::new(),
             last_exchange: None,
             last_activity_ms: None,
-            new_thread_after_ms: Some(NEW_THREAD_AFTER_MS),
+            new_thread_after_ms: None,
             limits: Limits::default(),
             status_line: false,
             stream: true,
@@ -2176,7 +2173,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6267: Signal starts a thread after silence by default"]
     fn default_silence_keeps_the_signal_thread() {
         let mut b = connected_messages();
         answered(&mut b, "a song", "about falling", 0);
@@ -2190,6 +2186,7 @@ mod tests {
     fn a_question_after_a_long_silence_starts_a_new_thread_and_says_how_to_go_back() {
         let mut b = connected();
         let hour = 3_600_000;
+        b.new_thread_after_ms = Some(4 * hour);
         answered(&mut b, "a song", "about falling", 0);
         assert_eq!(b.current.as_deref(), Some("t1"));
         // Within the gap: the same thread.
@@ -2215,9 +2212,10 @@ mod tests {
     }
 
     #[test]
-    fn a_conversation_saved_before_activity_was_kept_starts_fresh() {
+    fn an_enabled_timer_starts_fresh_when_the_saved_conversation_has_no_activity_time() {
         let mut b = Bridge::new(Some("t9".to_string()), vec![ThreadRef { id: "t9".to_string(), title: "old".to_string() }], Info::default());
         b.on_agent(AgentEvent::Connected, 0);
+        b.new_thread_after_ms = Some(4 * 3_600_000);
         let first = b.on_message(msg("hello", 1), 5);
         assert_eq!(notices(&first), vec!["New thread; /use 2 to go back."]);
         assert!(first.contains(&Action::StartThread));

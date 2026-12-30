@@ -498,10 +498,9 @@ impl ChatSettings {
     /// `/api/chat/settings`' answer; a missing field keeps the bridge's default (`ragon web`'s
     /// `chat_settings.rs` has the same defaults).
     pub fn from_json(value: &Value) -> ChatSettings {
-        let millis = |key: &str, default_s: u64| match value.get(key).and_then(Value::as_u64) {
-            Some(0) => None,
-            Some(seconds) => Some(seconds * 1000),
-            None => Some(default_s * 1000),
+        let millis = |key: &str, default_s: u64| match value.get(key).and_then(Value::as_u64).unwrap_or(default_s) {
+            0 => None,
+            seconds => Some(seconds * 1000),
         };
         let night_reports = value.get("nightReportTo").and_then(Value::as_array).map_or(true, |to| to.iter().any(|m| m.as_str() == Some("signal")));
         let automation_reports = value
@@ -510,7 +509,7 @@ impl ChatSettings {
             .map_or(night_reports, |to| to.iter().any(|m| m.as_str() == Some("signal")));
         ChatSettings {
             desk_work: value["deskWork"].as_bool().unwrap_or(false),
-            new_thread_after_ms: millis("newThreadAfterSeconds", crate::bridge::NEW_THREAD_AFTER_MS / 1000),
+            new_thread_after_ms: millis("newThreadAfterSeconds", 0),
             answer_ms: millis("answerSeconds", 180),
             command_ms: millis("commandSeconds", 60),
             tool_calls: match value.get("toolCalls").and_then(Value::as_u64) {
@@ -998,7 +997,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6267: an older settings response enables the timer"]
     fn default_silence_is_disabled_when_signal_settings_omit_it() {
         assert_eq!(ChatSettings::from_json(&json!({})).new_thread_after_ms, None);
     }
@@ -1007,7 +1005,6 @@ mod tests {
     fn chat_settings_come_from_ragon_web_with_the_bridges_defaults() {
         assert_eq!(ChatSettings::from_json(&json!({"newThreadAfterSeconds": 7200})).new_thread_after_ms, Some(7_200_000));
         assert_eq!(ChatSettings::from_json(&json!({"newThreadAfterSeconds": 0})).new_thread_after_ms, None);
-        assert_eq!(ChatSettings::from_json(&json!({})).new_thread_after_ms, Some(crate::bridge::NEW_THREAD_AFTER_MS));
         let defaults = ChatSettings::default();
         assert_eq!((defaults.answer_ms, defaults.tool_calls, defaults.command_ms), (Some(180_000), Some(25), Some(60_000)));
         let set = ChatSettings::from_json(&json!({"answerSeconds": 60, "toolCalls": 0, "commandSeconds": 30}));

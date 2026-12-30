@@ -260,6 +260,7 @@ export function AdminPage({
   const heading = area === "dashboard" ? en.fleetOverview : area === "audit" ? en.fleetAudit
     : area === "keys" ? areas.keys : area === "usage" ? usageText.heading : area === "traces" ? areas.traces : en.page(areas[area], node.name);
   return <><h1>{heading}</h1>
+    {area === "messengers" && node.state !== "offline" && actions.length > 0 && <p>{en.messengerThreadHelp}</p>}
     {transport.primaryUnknown && ["dashboard", "nodes", "accounts", "keys", "backups", "updates"].includes(area) &&
       <div role="status"><p>{en.primaryUnknown}</p>
         {transport.refreshAskMode && <button type="button" data-admin-control="primary-unknown-retry"

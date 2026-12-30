@@ -21,6 +21,16 @@ Send a short question first to confirm setup. Each bridge has its own support fo
 
 Phone messenger chats use the bridge's account binding. On a shared node, pair through your own Ragon sign-in where supported. See [Accounts](../../nodes/accounts.md).
 
+## Keep or start a conversation
+
+By default, a message after a pause continues your current thread. Send `/new` to
+start a fresh thread or `/use N` to return to a recent one from `/threads`.
+
+The shared setting is `new_thread_after_hours` in the `[chat]` table of the
+node's user configuration at `~/.config/dreamference/config.toml`. Its default
+is `0` (off). A saved value keeps working. Set a positive number of hours to
+start a new thread automatically after that much inactivity.
+
 ## Browser approvals from a private chat
 
 Phone browser approvals are off by default. To enable them, set this in the node's Ragon

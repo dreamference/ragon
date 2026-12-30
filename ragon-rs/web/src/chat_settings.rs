@@ -4,7 +4,7 @@
 //!
 //! ```toml
 //! [chat]
-//! new_thread_after_hours = 4   # a message after this long a silence starts a new thread; 0: never
+//! new_thread_after_hours = 0   # off; set positive hours to start a new thread after a silence
 //! answer_seconds = 180         # an answer's time, then the agent is told to answer now; 0: no limit
 //! tool_calls = 25              # an answer's tool calls, the same; 0: no limit
 //! command_seconds = 60         # one command's time in a chat session, the same; 0: no limit
@@ -25,8 +25,6 @@ use std::time::Duration;
 use serde_json::Value;
 use serde_json::json;
 
-/// A message after this long a silence starts a new thread.
-pub const DEFAULT_NEW_THREAD_AFTER: Duration = Duration::from_secs(4 * 3600);
 /// An answer's time before the agent is told to answer with what it has.
 pub const DEFAULT_ANSWER_BUDGET: Duration = Duration::from_secs(180);
 /// An answer's tool calls before the same.
@@ -70,7 +68,7 @@ pub struct ChatSettings {
 impl Default for ChatSettings {
     fn default() -> ChatSettings {
         ChatSettings {
-            new_thread_after: Some(DEFAULT_NEW_THREAD_AFTER),
+            new_thread_after: None,
             answer_budget: Some(DEFAULT_ANSWER_BUDGET),
             tool_calls: Some(DEFAULT_TOOL_CALLS),
             command_timeout: Some(DEFAULT_COMMAND_TIMEOUT),

@@ -21,6 +21,8 @@ If you use Ragon's [remote access](../../nodes/remote.md), the homeserver can us
 
 ## Who can read a direct chat {#matrix-private}
 
+Your thread continues after a pause by default. See [conversation settings](overview.md#keep-or-start-a-conversation) to start fresh or enable a timeout.
+
 Before the bot reads a message in a direct chat, and before each thing it sends there, it asks the
 homeserver who can read the room. It uses the room only when you are the one other person in it.
 Someone who is invited and has not joined yet counts. So does anyone who could join without an invitation.

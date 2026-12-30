@@ -282,7 +282,7 @@ pub fn base_of(chat: &str) -> &str {
     }
 }
 
-pub const HELP: &str = "Ragon, from your phone. Each conversation is an Ask thread on your machine.\n\
+pub const HELP: &str = "By default, this conversation keeps its Ask thread after a pause. Use /new to start fresh.\n\
 /new — the next message starts a new thread\n\
 /stop — stop the running answer\n\
 /threads — your recent threads\n\

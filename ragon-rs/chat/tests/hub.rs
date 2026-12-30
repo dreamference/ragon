@@ -1059,7 +1059,6 @@ async fn complete_turn(rig: &mut Rig, thread: &str, n: usize) {
 }
 
 #[tokio::test]
-#[ignore = "bug #6267: the shared chat default starts a thread after silence"]
 async fn default_silence_keeps_the_chat_thread() {
     let now = Arc::new(AtomicU64::new(1_000_000));
     let clock = now.clone();

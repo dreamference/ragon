@@ -22,6 +22,8 @@ On a node without accounts, issue the pairing code on the node with `ragon chat 
 
 ## Use the bot
 
+Your thread continues after a pause by default. See [conversation settings](overview.md#keep-or-start-a-conversation) to start fresh or enable a timeout.
+
 Approvals appear as buttons in the chat. The bridge pauses while air-gapped. Rich Telegram answers are off by default; set `telegram_rich = true` under `[chat]` in `~/.config/dreamference/config.toml` and run `ragon chat start` again to enable them. For the supervised Telegram sidecar, set the flag in the node's `config.toml` if that file exists, then restart the sidecar.
 
 ## Open Work from Telegram {#work-on-a-repository-from-your-phone}

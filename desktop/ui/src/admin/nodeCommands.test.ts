@@ -65,6 +65,8 @@ describe("the actions the web server refuses (tracker #1164)", () => {
     // An action the web server runs keeps its form.
     const server = render(h(AdminPage, { area: "messengers", session, node: transport.nodes[0], transport, openJob() {} }));
     expect(server).toContain('data-admin-control="matrix.stop"');
+    expect(server).toContain("Send /new to start fresh.");
+    expect(server).toContain("new_thread_after_hours");
     expect(sent).toEqual([]);
   });
 });

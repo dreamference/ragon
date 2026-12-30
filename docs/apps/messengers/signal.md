@@ -20,6 +20,8 @@ For Signal. Signal, the Signal logo, and all related names, designs, and slogans
 
 ## What linking shares
 
+Your thread continues after a pause by default. See [conversation settings](overview.md#keep-or-start-a-conversation) to start fresh or enable a timeout.
+
 Signal links the bridge as a device on your own account. The linked device receives the account's incoming messages. Ragon answers Note to Self and any [group you allow](#signal-groups), and discards other messages. Keep the keys on the node protected and remove the linked device in Signal when you stop using it.
 
 Ragon's replies appear in Note to Self. Keep the chat open if you want to follow a reply from your own linked device. At `/airgapped on`, the bridge pauses.
