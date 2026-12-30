@@ -193,11 +193,11 @@ mod stdio_task {
         input.flush().unwrap();
     }
 
-    fn cancellation(eof: bool) {
+    fn cancellation(eof: bool, during_acceptance: bool) {
         let parent = std::env::var_os("RUN_EVIDENCE")
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::current_dir().unwrap());
-        let root = Fixture(parent.join(format!("delegate-stdio-{}-{eof}", std::process::id())));
+        let root = Fixture(parent.join(format!("delegate-stdio-{}-{eof}-{during_acceptance}", std::process::id())));
         fs::create_dir(&root.0).unwrap();
         let repo = root.0.join("repo");
         let source = root.0.join("source");
@@ -211,9 +211,19 @@ mod stdio_task {
         let launcher = root.0.join("fixture-ragon");
         fs::write(&launcher, r#"#!/bin/sh
 set -eu
-[ "$1" != sandbox ] || exit 0
-[ "$1" = exec ]
-printf 'changed\n' > message.txt
+if [ "$1" = sandbox ]; then
+    for arg do
+        if [ "$arg" = test_check.py::test_check ] && [ "$DURING_ACCEPTANCE" = yes ]; then
+            break
+        fi
+    done
+    [ "$arg" = test_check.py::test_check ] && [ "$DURING_ACCEPTANCE" = yes ] || exit 0
+else
+    [ "$1" = exec ]
+    printf 'changed\n' > message.txt
+    printf 'new\n' > new.txt
+    [ "$DURING_ACCEPTANCE" != yes ] || exit 0
+fi
 printf '%s\n' "$$" > "$FIXTURE/started"
 for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     if [ -f "$FIXTURE/release" ]; then
@@ -230,6 +240,7 @@ exit 1
             .env("XDG_CONFIG_HOME", root.0.join("config"))
             .env("CODEX_HOME", root.0.join("home"))
             .env("FIXTURE", &root.0)
+            .env("DURING_ACCEPTANCE", if during_acceptance { "yes" } else { "no" })
             .env("DREAMFERENCE_DELEGATE_RAGON", &launcher)
             .env("DREAMFERENCE_DELEGATE_ALLOW_CLASSES", "T1")
             .stdin(Stdio::piped())
@@ -249,7 +260,7 @@ exit 1
         send(&mut input, json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": "task", "arguments": {
-                "class": "T1", "worktree": source, "allowed_files": ["message.txt"],
+                "class": "T1", "worktree": source, "allowed_files": ["message.txt", "new.txt"],
                 "steps": ["Change the fixture message"],
                 "acceptance": {"runner": "pytest", "target": "test_check.py::test_check"}
             }}
@@ -293,15 +304,28 @@ exit 1
             (true, "original\n"),
             "cancellation must end the fixture before release and leave the source clean"
         );
+        assert!(!source.join("new.txt").exists());
+        let index = Command::new("git").current_dir(&source).args(["ls-files", "new.txt"]).output().unwrap();
+        assert!(index.status.success() && index.stdout.is_empty());
     }
 
     #[test]
     fn cancelled_stdio_task_exits_without_writing_back() {
-        cancellation(false);
+        cancellation(false, false);
     }
 
     #[test]
     fn eof_stops_stdio_task_without_writing_back() {
-        cancellation(true);
+        cancellation(true, false);
+    }
+
+    #[test]
+    fn cancelled_acceptance_does_not_write_back() {
+        cancellation(false, true);
+    }
+
+    #[test]
+    fn eof_during_acceptance_does_not_write_back() {
+        cancellation(true, true);
     }
 }

@@ -1264,3 +1264,25 @@ pub(crate) mod tests {
         assert!(repo_root(base.join("main").to_str().unwrap()).is_ok());
     }
 }
+
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_does_not_wait_for_worktree_write() {
+        let request = Arc::new(Cancellation::default());
+        let writing = request.begin_write().unwrap();
+        let other = request.clone();
+        let (done, cancelled) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            other.cancel();
+            done.send(other.requested()).unwrap();
+        });
+        let result = cancelled.recv_timeout(Duration::from_secs(2));
+        drop(writing);
+        worker.join().unwrap();
+        assert_eq!(result, Ok(true));
+    }
+}
