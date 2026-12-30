@@ -126,6 +126,12 @@ describe("a terminal's text for the thread", () => {
 });
 
 describe("a tab's output as text", () => {
+  it.fails("plain_tail_keeps_text_between_st_terminated_osc_sequences (bug #5902)", () => {
+    const output = "\x1b]0;title\x1b\\hello\r\n\x1b]0;next\x1b\\world\r\nprogress 1\rprogress 2";
+    expect(plainTail(output)).toBe("hello\nworld\nprogress 2");
+    expect(plainTail(output, 2)).toBe("world\nprogress 2");
+  });
+
   it("drops the terminal's other escapes too: a character set, keypad modes, cursor saves", () => {
     // `tput sgr0` writes ESC ( B before ESC [ m; less writes ESC = and ESC >.
     expect(plainTail("\x1b(B\x1b[mdone\x1b=\x1b>\x1b7 ok\x1b8\x1b]0;title\x07")).toBe("done ok");
