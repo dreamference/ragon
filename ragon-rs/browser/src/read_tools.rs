@@ -4663,14 +4663,27 @@ fn linux_system_browser(root: &Path) -> Option<PathBuf> {
     [
         "usr/bin/chromium",
         "usr/bin/chromium-browser",
-        "snap/bin/chromium",
         "usr/bin/google-chrome-stable",
         "usr/bin/google-chrome",
         "usr/bin/brave-browser",
+        // The browser inside the snap, which can use the profile folder, unlike its launcher.
+        "snap/chromium/current/usr/lib/chromium-browser/chrome",
     ]
     .into_iter()
     .map(|name| root.join(name))
-    .find(|candidate| candidate.is_file())
+    .find(|candidate| candidate.is_file() && !starts_the_snap(candidate))
+}
+
+/// Whether `path` only starts the confined chromium snap: a link to `snap`, or Ubuntu's script.
+#[cfg(target_os = "linux")]
+fn starts_the_snap(path: &Path) -> bool {
+    use std::io::Read;
+    if std::fs::canonicalize(path).is_ok_and(|real| real.file_name().is_some_and(|name| name == "snap")) {
+        return true;
+    }
+    let mut head = Vec::new();
+    let read = std::fs::File::open(path).and_then(|file| file.take(16 * 1024).read_to_end(&mut head));
+    read.is_ok() && head.starts_with(b"#!") && String::from_utf8_lossy(&head).contains("/snap/bin/chromium")
 }
 
 pub(crate) fn resolve_clean_browser_executable(codex_home: &Path) -> io::Result<PathBuf> {
@@ -10670,7 +10683,6 @@ mod airgap_layers_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "bug #6158"]
     fn the_snap_launcher_is_never_chosen_as_the_clean_browser() {
         let root = tempfile::tempdir().unwrap();
         let put = |name: &str, text: &str| {
