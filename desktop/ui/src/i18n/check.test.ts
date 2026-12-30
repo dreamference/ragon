@@ -101,7 +101,7 @@ describe("Admin translation rows (T18)", () => {
     expect(checkTranslationRow("en", row)).toEqual([{ key, issue: "hidden-value" }]);
   });
 
-  it.fails("rejects a plain Arabic active-session count (bug #5786)", () => {
+  it("rejects a plain Arabic active-session count (bug #5786)", () => {
     const key = "admin.accounts.accountsText.sessionsSummary";
     const arabic = rows["../../i18n/ar.json"];
     const keep = shared.ar as AdminMessage[];
@@ -113,7 +113,7 @@ describe("Admin translation rows (T18)", () => {
     expect(checkShippedRow("ja", japanese, shared.ja as AdminMessage[]).filter((issue) => issue.key === key)).toEqual([]);
   });
 
-  it.fails("inflects the shipped Arabic active-session count (bug #5786)", () => {
+  it("inflects the shipped Arabic active-session count (bug #5786)", () => {
     const { t } = createAdminI18n("ar");
     const key = "admin.accounts.accountsText.sessionsSummary";
     expect(t(key, { count: 1 })).toBe("جلسة نشطة واحدة");

@@ -38,8 +38,14 @@ function characterLimit(key: string, source: string): number {
 }
 
 // A plural case the language never selects is harmless; a missing "other" is caught by the parser.
-function pluralsValid(message: string): boolean {
-  for (const cases of pluralCases(message).values()) if (!cases.includes("other")) return false;
+function pluralsValid(message: string, locale: AdminLocale, key: AdminMessage): boolean {
+  const plurals = pluralCases(message);
+  for (const cases of plurals.values()) if (!cases.includes("other")) return false;
+  // The Arabic active-session label needs distinct singular and dual nouns and adjectives.
+  if (locale === "ar" && key === "admin.accounts.accountsText.sessionsSummary") {
+    const count = plurals.get("count");
+    return Boolean(count?.includes("one") && count.includes("two"));
+  }
   return true;
 }
 
@@ -71,7 +77,7 @@ export function checkTranslationRow(
       issues.push({ key, issue: "empty" });
       continue;
     }
-    if (!argumentsMatch(source[key], message) || !pluralsValid(message)) {
+    if (!argumentsMatch(source[key], message) || !pluralsValid(message, locale, key)) {
       issues.push({ key, issue: "placeholders" });
       continue;
     }

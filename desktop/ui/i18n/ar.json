@@ -1560,7 +1560,7 @@
   "admin.accounts.accountsText.removeGroupAria": "إزالة المجموعة {group}",
   "admin.accounts.accountsText.noDevicesOrSessions": "لا توجد أجهزة مسجّلة الدخول أو جلسات نشطة.",
   "admin.accounts.accountsText.devicesSummary": "الأجهزة المسجّلة الدخول: {devices}",
-  "admin.accounts.accountsText.sessionsSummary": "{count} جلسات نشطة",
+  "admin.accounts.accountsText.sessionsSummary": "{count, plural, zero {لا جلسات نشطة} one {جلسة نشطة واحدة} two {جلستان نشطتان} few {# جلسات نشطة} many {# جلسة نشطة} other {# جلسة نشطة}}",
   "admin.accounts.accountsText.sessionOptionLabel": "{device} ({client} #{id})",
   "admin.accounts.accountsText.keysNote": "مفاتيح API العادية لهذا الشخص حسب الاسم وآخر استخدام. لا تُعرض قيم المفاتيح أبداً.",
   "admin.accounts.accountsText.revokeKeyAria": "سحب المفتاح {keyName} ({username})",

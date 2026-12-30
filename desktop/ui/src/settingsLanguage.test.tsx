@@ -332,7 +332,7 @@ it("opens Settings from a translated chat palette query (bug #5785)", async () =
   expect(open).toHaveBeenCalledOnce();
 });
 
-it.fails("formats Profile counts in the chosen language (bug #5786)", async () => {
+it("formats Profile counts in the chosen language (bug #5786)", async () => {
   const tokens = 48210;
   const locale = tokens.toLocaleString() === tokens.toLocaleString("de") ? "en" : "de";
   await show(locale, dialog("profile"));

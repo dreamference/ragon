@@ -629,7 +629,7 @@ function WorktreeList({ folders, root }: { folders: string[]; root: string | nul
 }
 
 function Profile({ who }: { who: { name: string; line: string | null } | null }) {
-  const { text: t, line } = useDesktopText();
+  const { locale, text: t, line } = useDesktopText();
   const [data, setData] = useState<bridge.Insights | null | "loading">("loading");
   useEffect(() => {
     if (bridge.host() !== "web") bridge.insights().then(setData).catch(() => setData(null));
@@ -647,13 +647,14 @@ function Profile({ who }: { who: { name: string; line: string | null } | null })
   if (!data?.sessions) {
     return <>{head}<div className="profile-empty"><RagonMark size={72} /><p>{t("noSessions")}</p><p>{t("noSessionsNote")}</p></div></>;
   }
-  const days = (n: number) => (n === 1 ? t("oneDay") : line("dayCount", { n: n.toLocaleString() }));
+  const number = (n: number) => n.toLocaleString(locale ?? undefined);
+  const days = (n: number) => (n === 1 ? t("oneDay") : line("dayCount", { n: number(n) }));
   const rows: [string, string][] = [
-    [data.sessions.toLocaleString(), line("statSessions", { days: days(data.days) })],
-    [data.lifetimeTokens.toLocaleString(), t("statTokens")],
-    data.peakDay ? [data.peakDay.day, line("statBusiestTokens", { n: data.peakDay.tokens.toLocaleString() })] : ["–", t("statBusiest")],
+    [number(data.sessions), line("statSessions", { days: days(data.days) })],
+    [number(data.lifetimeTokens), t("statTokens")],
+    data.peakDay ? [data.peakDay.day, line("statBusiestTokens", { n: number(data.peakDay.tokens) })] : ["–", t("statBusiest")],
     [data.currentStreak ? days(data.currentStreak) : "–", line("statStreak", { days: days(data.longestStreak) })],
-    [data.longestSession ? line("minuteCount", { n: data.longestSession.minutes.toLocaleString() }) : "–", t("statLongest")],
+    [data.longestSession ? line("minuteCount", { n: number(data.longestSession.minutes) }) : "–", t("statLongest")],
   ];
   return (
     <>
