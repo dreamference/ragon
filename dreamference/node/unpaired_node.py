@@ -84,7 +84,8 @@ class UnpairedNode:
         from dreamference.accounts.accounts_store import AccountsStore
 
         store = AccountsStore.default_path()
-        if not store.exists():
+        # A start that ended before its first table leaves an empty file: nobody has an account there.
+        if not store.exists() or store.stat().st_size == 0:
             return None
         try:
             with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as db:

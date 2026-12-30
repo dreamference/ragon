@@ -312,9 +312,6 @@ def test_the_command_it_names_exists_with_the_pairing_switch_on_and_off():
             assert DreamferenceCLIController.build_parser().parse_args(words[1:])
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #5619: an accounts file that was never filled counts as unreadable"
-)
 def test_interrupted_empty_accounts_initialization_is_recoverable(capsys):
     store = AccountsStore.default_path()
     store.parent.mkdir(parents=True, exist_ok=True)
