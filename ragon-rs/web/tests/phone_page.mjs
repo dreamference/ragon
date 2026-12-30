@@ -541,14 +541,7 @@ async function oversized_approval_keeps_other_cards_usable() {
   assert.equal(p.els.approvals.children.length, 1, "the newer approval supersedes the notice");
   assert.match(text(p.els.approvals), /cmd-next/);
 }
-if (process.env.RAGON_PROVE_RED === "6081") {
-  await oversized_approval_keeps_other_cards_usable();
-} else {
-  // Strict expected failure, bug #6081. An unrelated error or an unexpected pass fails the test.
-  await assert.rejects(oversized_approval_keeps_other_cards_usable, {
-    code: "ERR_ASSERTION", message: "large approval needs an answer elsewhere",
-  });
-}
+await oversized_approval_keeps_other_cards_usable();
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/approval-scope.json", import.meta.url), "utf8"));
 for (const { name, method, params, ran, changes, approve, shown } of vectors.cases) {

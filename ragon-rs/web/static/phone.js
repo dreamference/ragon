@@ -226,7 +226,10 @@
     over: "The agent says that this step is already over, so it can only be declined.",
     unreadable: "The agent did not say that this step is in progress, so it can only be declined.",
   };
-  function end(key) { if (asked.delete(key)) changes++; }
+  function end(key) {
+    if (asked.get(key)?.oversized) drop(JSON.parse(key));
+    if (asked.delete(key)) changes++;
+  }
   // News of the item these requests are about: what they showed goes when it says otherwise, and one that is closed stays so.
   function withdraw(from, evidence, closed, kind) {
     for (const entry of asked.values()) {
@@ -295,10 +298,10 @@
     withdraw(about, evidence, isClosed(state) ? state : undefined, kind);
   }
   // Takes in one message. Returns the ids of the approvals a newer request took the place of.
-  function take(m) {
+  function take(m, oversized) {
     const p = isObject(m.params) ? m.params : {};
     if (typeof m.method === "string") {
-      if (m.id !== undefined) return ask(m.id, m.method, p);
+      if (m.id !== undefined) return ask(m.id, m.method, p, oversized);
       notice(m.method, p);
     } else if (isObject(m.result) && isObject(m.result.thread)) {
       const { id, turns } = m.result.thread;
@@ -306,9 +309,9 @@
     }
     return [];
   }
-  function ask(id, method, p) {
+  function ask(id, method, p, oversized) {
     const key = JSON.stringify(id), before = asked.get(key), ended = [];
-    const again = before !== undefined && before.method === method && same(before.params, p);
+    const again = before !== undefined && !oversized && !before.oversized && before.method === method && same(before.params, p);
     if (before && !again) { end(key); ended.push(id); }
     if (!Object.hasOwn(KNOWN, method)) return ended;
     const t = idOf(p.threadId), turn = idOf(p.turnId), item = idOf(p.itemId), named = idOf(p.approvalId) || item;
@@ -316,6 +319,14 @@
     for (const [other, e] of [...asked]) {
       if (other === key || !named || e.thread !== t || e.turn !== turn || e.named !== named) continue;
       end(other); ended.push(JSON.parse(other));
+    }
+    if (oversized) {
+      // Retain only the identity needed to retire or supersede the notice. It cannot be answered here.
+      const bounded = (value) => value.length <= 256 ? value : "";
+      if (t && t.length <= 256 && (typeof id === "string" || Number.isSafeInteger(id)) && String(id).length <= 256) {
+        asked.set(key, { method, thread: t, turn: bounded(turn), item: bounded(item), named: bounded(named), oversized });
+      }
+      return ended;
     }
     const known = t && turn && item ? knownOf(JSON.stringify([t, turn, item])) : undefined, now = known?.evidence;
     // Sent again as it was (a session opened again): what was withdrawn stays so.
@@ -348,7 +359,7 @@
   // What a card shows of an approval; null when it does not wait.
   function seenOf(id) {
     const entry = asked.get(JSON.stringify(id));
-    if (!entry) return null;
+    if (!entry || entry.oversized) return null;
     const { method, params, evidence, closed } = entry;
     const wants = method === "item/fileChange/requestApproval" ? "changes" : idOf(params.command) ? null : "command";
     return { method, params, item: wants && evidence && wants in evidence ? evidence : null, ...(closed ? { state: closed } : {}) };
@@ -487,16 +498,17 @@
   function onMessage(m) {
     const before = changes;
     // One that a newer question took the place of has no card any more, whatever the newer one is.
-    for (const id of take(m)) drop(id);
+    const oversized = m.id !== undefined && APPROVALS.includes(m.method) && JSON.stringify(m).length > 8192;
+    for (const id of take(m, oversized)) drop(id);
     if (m.id !== undefined && m.method && !APPROVALS.includes(m.method) && !ELSEWHERE.includes(m.method)) drop(m.id);
-    route(m);
+    route(m, oversized);
     if (changes !== before) renderApprovals();
   }
   // Ids are the connection's, not a session's.
   function drop(id) {
     for (const [t, cards] of [...approvals]) if (cards.delete(id) && !cards.size) approvals.delete(t);
   }
-  function route(m) {
+  function route(m, oversized) {
     if (m.id !== undefined && !m.method && pending.has(m.id)) {
       const w = pending.get(m.id); pending.delete(m.id);
       m.error ? w.reject(new Error(m.error.message || "refused")) : w.resolve(m.result);
@@ -517,12 +529,12 @@
       const known = cards.get(m.id);
       if (known && (elsewhere ? known.elsewhere : same(known.message, m))) return;
       if (typeof m.id !== "string" && !Number.isSafeInteger(m.id)) return;
-      if (String(m.id).length > 256 || (!elsewhere && JSON.stringify(m).length > 8192)) return stopOnOverflow();
+      if (String(m.id).length > 256) return stopOnOverflow();
       let count = 0;
       for (const group of approvals.values()) count += group.size;
       if (count >= MAX_PENDING) return stopOnOverflow();
       // Of a question answered elsewhere only the thread is kept: its form can be large and is never drawn.
-      cards.set(m.id, elsewhere ? { message: { id: m.id, method: m.method, params: { threadId: t } }, elsewhere }
+      cards.set(m.id, elsewhere || oversized ? { message: { id: m.id, method: m.method, params: { threadId: t } }, elsewhere, oversized }
         : { message: m, sending: false, note: "" });
       notify("approval", t);
       if (t === thread) renderApprovals();
@@ -601,8 +613,10 @@
     const message = entry.message, t = threadOf(message);
     const box = document.createElement("div"); box.className = "card";
     const what = document.createElement("div");
-    if (entry.elsewhere) {
-      say(what, "This session waits for an answer that this page cannot give. Answer it in the Ragon app or the terminal.");
+    if (entry.elsewhere || entry.oversized) {
+      say(what, entry.oversized
+        ? "This approval is too large to display here. Answer it in the Ragon app or the terminal."
+        : "This session waits for an answer that this page cannot give. Answer it in the Ragon app or the terminal.");
       box.append(what); $("approvals").append(box);
       return;
     }
