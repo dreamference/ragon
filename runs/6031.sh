@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# est_minutes=2
+# est_minutes=2 needs=none platform=linux,spark scope=shared kit=none tools=git,python3.11,pytest
 # An adapter eval whose hold-out comparison is incomplete never recommends the adapter.
 # No model, engine or container is started. Needs the development Python environment.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
-head=$(git rev-parse HEAD)
+cd "${RUN_REPO:-$(dirname "$0")/..}"
+head=${RUN_HEAD:-$(git rev-parse HEAD)}
 platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)
 work=$(mktemp -d)
 finish() {
