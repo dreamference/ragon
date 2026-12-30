@@ -2586,3 +2586,5 @@
 /runs/test_5012_observe.mjs @dreamference/quality
 /tests/test_native_run_receipts.py @dreamference/quality
 /runs/hooks_route.py @dreamference/quality
+
+/runs/6010.sh                                    @dreamference/agent

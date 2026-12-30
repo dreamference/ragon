@@ -2612,7 +2612,7 @@ pub fn configure_codex_home(
     // A writable root of the sandbox (see `updated_config`) has to exist to be mounted.
     let _ = std::fs::create_dir_all(codex_home.join("skills"));
     let config_path = codex_home.join("config.toml");
-    let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
+    let existing = read_config_or_empty(&config_path)?;
     // 0.9.9 and 0.9.10 forced `features.remote_plugin = false` into `config.toml`; lift that
     // forced setting once when upgrading to 0.9.11 (V18 / S26) so the primary's plugin mirror is
     // enabled by default while a user's own later `remote_plugin = false` is kept.
@@ -2651,6 +2651,18 @@ fn lift_legacy_forced_remote_plugin(existing: &str) -> String {
 
 /// Replaces a file by writing a sibling and renaming it over the original.
 ///
+/// Treat a missing config as a first start, preserving any file that cannot be read.
+pub(crate) fn read_config_or_empty(path: &Path) -> anyhow::Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+            && std::fs::symlink_metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(String::new())
+        }
+        result => result.with_context(|| format!("could not read {}", path.display())),
+    }
+}
+
 /// Every launch rewrites the catalog and may rewrite `config.toml`, and a second `ragon` starting
 /// at the same moment reads them. `std::fs::write` truncates first, so that reader could see an
 /// empty or half-written file and refuse to start; a rename is atomic, so it sees one version or
@@ -4964,7 +4976,6 @@ args = ["apps", "serve", "gmail"]
     }
 
     #[test]
-    #[ignore = "bug #6010"]
     fn startup_preserves_an_unreadable_config() {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join("config.toml");
