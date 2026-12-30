@@ -7,6 +7,15 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// A terminal's process starts at its pane's first fitted size (#5904), and nothing has a size here. This gives
+// the pane one for the whole test, so that "no terminal behind the dialog" can fail too.
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class { activate() {} dispose() {} fit() {} proposeDimensions() { return { rows: 24, cols: 80 }; } },
+}));
+
+// The window takes its kind when it is imported, and only the desktop app's has the terminal panel.
+vi.hoisted(() => { window.ragonWindowType = "electron"; });
+
 import { App } from "./App";
 import { ENGLISH, type AccountState } from "./account";
 
@@ -81,6 +90,7 @@ beforeEach(() => {
   localStorage.clear();
   window.location.hash = "#work";
   vi.stubGlobal("fetch", async () => new Response("{}", { status: 404 }));
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(800);
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -93,6 +103,7 @@ afterEach(() => {
   delete window.ragonWindowType;
   window.location.hash = "";
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 /** Sets an input the way typing does, so React sees the change. */

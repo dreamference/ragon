@@ -2121,5 +2121,6 @@
   "admin.messageLog.messageLogText.newer": "Messages wey new pass",
   "admin.messageLog.messageLogText.loading": "We dey read the messages…",
   "admin.messageLog.messageLogText.failed": "We no fit read the messages.",
-  "admin.shell.en.browserOnlyAdmin": "Dem dey open Admin of this node inside browser for the node itself."
+  "admin.shell.en.browserOnlyAdmin": "Dem dey open Admin of this node inside browser for the node itself.",
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (e fit carry {capacity})"
 }

@@ -2121,5 +2121,6 @@
   "admin.messageLog.messageLogText.newer": "Daha yeni mesajlar",
   "admin.messageLog.messageLogText.loading": "Mesaj günlüğü okunuyor…",
   "admin.messageLog.messageLogText.failed": "Mesaj günlüğü okunamadı.",
-  "admin.shell.en.browserOnlyAdmin": "Bu düğümün Admin sayfası, düğümün kendisinde tarayıcıda açılır."
+  "admin.shell.en.browserOnlyAdmin": "Bu düğümün Admin sayfası, düğümün kendisinde tarayıcıda açılır.",
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (kapasite {capacity})"
 }

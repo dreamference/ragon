@@ -2121,5 +2121,6 @@
   "admin.messageLog.messageLogText.newer": "Более новые сообщения",
   "admin.messageLog.messageLogText.loading": "Чтение журнала сообщений…",
   "admin.messageLog.messageLogText.failed": "Не удалось прочитать журнал сообщений.",
-  "admin.shell.en.browserOnlyAdmin": "Admin этого узла открывается в браузере на самом узле."
+  "admin.shell.en.browserOnlyAdmin": "Admin этого узла открывается в браузере на самом узле.",
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (вместимость: {capacity})"
 }

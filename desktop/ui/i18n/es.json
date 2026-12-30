@@ -2121,5 +2121,6 @@
   "admin.messageLog.messageLogText.newer": "Mensajes más recientes",
   "admin.messageLog.messageLogText.loading": "Leyendo el registro de mensajes…",
   "admin.messageLog.messageLogText.failed": "No se pudo leer el registro de mensajes.",
-  "admin.shell.en.browserOnlyAdmin": "Admin de este nodo se abre en el navegador del propio nodo."
+  "admin.shell.en.browserOnlyAdmin": "Admin de este nodo se abre en el navegador del propio nodo.",
+  "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (capacidad: {capacity})"
 }
