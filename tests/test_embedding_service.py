@@ -171,14 +171,25 @@ def test_the_work_ends_when_the_caller_has_hung_up(served):
 
 def test_embedding_caller_check_accepts_high_descriptor():
     fcntl = pytest.importorskip("fcntl")
-    service = EmbeddingService(Words())
-    caller, peer = socket.socketpair()
-    with caller, peer:
-        descriptor = fcntl.fcntl(caller, fcntl.F_DUPFD, 1024)
-        with socket.socket(fileno=descriptor) as high:
-            assert service.answer({"input": "live"}, high)["usage"]["total_tokens"] == 1
-            peer.close()
-            assert service.gone(high)
+    resource = pytest.importorskip("resource")
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard <= 1024:
+        pytest.skip("the hard descriptor limit does not permit a socket above 1023")
+    raise_soft_limit = soft != resource.RLIM_INFINITY and soft <= 1024
+    if raise_soft_limit:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (1025, hard))
+    try:
+        service = EmbeddingService(Words())
+        caller, peer = socket.socketpair()
+        with caller, peer:
+            descriptor = fcntl.fcntl(caller, fcntl.F_DUPFD, 1024)
+            with socket.socket(fileno=descriptor) as high:
+                assert service.answer({"input": "live"}, high)["usage"]["total_tokens"] == 1
+                peer.close()
+                assert service.gone(high)
+    finally:
+        if raise_soft_limit:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
 
 
 def test_cancelled_embedding_waiter_leaves_slot_for_live_request(served, monkeypatch):
