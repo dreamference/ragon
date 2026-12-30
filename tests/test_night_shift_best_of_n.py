@@ -262,6 +262,36 @@ def test_when_every_attempt_passes_the_judge_picks_and_the_report_names_every_at
     assert best["test_command"] == TEST
 
 
+@pytest.mark.xfail(
+    strict=True, reason="bug #4839: retained attempt patches lose CRLF and non-UTF-8 bytes"
+)
+def test_kept_attempt_patch_applies_without_changing_file_bytes(bon):
+    repo = bon["repo"]
+    assert git(repo, "config", "core.autocrlf", "false").returncode == 0
+    file = repo / "latin1.txt"
+    file.write_bytes(b"caf\xe9\r\nold line\r\n")
+    assert git(repo, "add", file.name).returncode == 0
+    assert git(repo, "commit", "-qm", "Add CRLF fixture").returncode == 0
+
+    task = queue(bon["night"], repo)
+    attempt = NightShiftTaskRun(
+        bon["night"],
+        task,
+        NightShiftSettings({}),
+        bon["ragon"],
+        time.time() + 60,
+        attempt=2,
+    )
+    assert attempt._prepare_worktree() is None
+    changed = b"caf\xe9\r\nnew line\r\n"
+    (attempt.worktree / file.name).write_bytes(changed)
+    kept = attempt._staged_change()
+
+    applied = git(repo, "apply", kept["diff"])
+    assert applied.returncode == 0, applied.stderr
+    assert file.read_bytes() == changed
+
+
 def test_without_a_test_command_the_judge_alone_decides_and_the_report_says_so(bon, monkeypatch):
     status, record, _ = run_best_of(bon, monkeypatch, ["fine", "bad", "GOOD"], test=None)
     assert status == "done"
