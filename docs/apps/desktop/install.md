@@ -20,6 +20,10 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 
 Open **Ragon** from the application menu on Linux, **Applications** on macOS or **Start** on Windows. Sign in with your Ragon account when prompted. If your model runs on another computer, [connect to your node](../../nodes/connect.md).
 
+
+If the copy of Ragon Desktop you are updating is running, the installer finishes installing the
+terminal commands and leaves the app in place. Close Ragon and rerun the installer to update the app.
+
 ## On Linux
 
 The installer offers the desktop app on Debian and Ubuntu for Arm and x86-64, including DGX Spark. If it reports missing desktop libraries, install the packages it lists.
