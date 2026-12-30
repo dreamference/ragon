@@ -268,14 +268,14 @@ describe("Settings in the chosen language", () => {
   });
 });
 
-it.fails("finds Appearance by the displayed language control (bug #5785)", async () => {
+it("finds Appearance by the displayed language control (bug #5785)", async () => {
   await loadAdminLocale("de");
   const find = (query: string) => settingsNavigation(query, true, "de").flatMap(({ pages }) => pages.map(({ id }) => id));
   expect(find("auto-delete")).toEqual(["worktrees"]);
   expect(find("Sprache")).toContain("appearance");
 });
 
-it.fails("opens Settings from a translated chat palette query (bug #5785)", async () => {
+it("opens Settings from a translated chat palette query (bug #5785)", async () => {
   await loadAdminLocale("de");
   const open = vi.fn();
   const onQuery = vi.fn();

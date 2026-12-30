@@ -10,7 +10,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Key
 import { commandText, noteText } from "./i18n/commandText";
 import { DesktopLanguageSetting, desktopLabel, desktopLine, useDesktopText } from "./i18n/desktop";
 import type { DesktopMessage } from "./i18n/desktopMessages";
-import type { AdminLocale } from "./i18n";
+import { createAdminI18n, type AdminLocale } from "./i18n";
 import * as bridge from "./bridge";
 import { Icon, RagonMark, type IconName } from "./icons";
 import { AccountKnown, Kept } from "./Kept";
@@ -128,10 +128,14 @@ const GROUP_NAMES = { Personal: "groupPersonal", Integrations: "groupIntegration
 /** The pages a search leaves (R17): the label or a word of the page contains the query; groups with none are dropped. */
 export function settingsNavigation(query: string, desktop: boolean, locale: AdminLocale | null = null, reviewSettings = false, webProfile = false): { group: Group; pages: { id: SettingsPage; label: string }[] }[] {
   const q = query.trim().toLowerCase();
+  const language = desktop && locale ? createAdminI18n(locale).t("admin.shell.en.language") : "";
   const pages = PAGES
     .filter((page) => (!page.desktopOnly || desktop || (page.id === "profile" && webProfile)) && (!page.reviewSettings || reviewSettings))
     .map((page) => ({ ...page, label: page.id === "shortcuts" ? shortcutsTitle(locale) : desktopLabel(page.label, locale) }))
-    .filter((page) => !q || `${page.label} ${page.words ?? ""}`.toLowerCase().includes(q));
+    .filter((page) => {
+      const languageWords = page.id === "appearance" && language ? `Language ${language}` : "";
+      return !q || `${page.label} ${page.words ?? ""} ${languageWords}`.toLowerCase().includes(q);
+    });
   return GROUPS.map((group) => ({ group, pages: pages.filter((page) => page.group === group) })).filter((entry) => entry.pages.length);
 }
 

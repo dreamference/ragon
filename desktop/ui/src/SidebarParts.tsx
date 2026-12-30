@@ -383,12 +383,13 @@ export interface PaletteChat { id: string; title: string; key: string | null; su
 /** The centred search palette (R14): chats, Quick actions, Settings. `onQuery` hears what is typed; `found` are the chats it was said in. */
 export function SearchPalette(props: { chats: PaletteChat[]; found: PaletteChat[]; onQuery: (query: string) => void; actions: { id: string; label: string; icon: IconName; key?: string; run: () => void }[]; onOpenChat: (id: string) => void; onSettings: () => void; onClose: () => void }) {
   const { text, shared } = useDesktopText();
+  const settingsLabel = text("settings");
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
   const titled = props.chats.filter((chat) => !needle || `${chat.title}\n${chat.summary ?? ""}`.toLowerCase().includes(needle)).slice(0, 30);
   const chats = needle ? [...titled, ...props.found.filter((chat) => !titled.some((each) => each.id === chat.id))] : titled;
   const actions = props.actions.filter((action) => !needle || action.label.toLowerCase().includes(needle));
-  const settings = !needle || "settings".includes(needle);
+  const settings = !needle || settingsLabel.toLowerCase().includes(needle) || "settings".includes(needle);
   const first = () => {
     if (chats[0]) props.onOpenChat(chats[0].id);
     else if (actions[0]) actions[0].run();
@@ -423,8 +424,8 @@ export function SearchPalette(props: { chats: PaletteChat[]; found: PaletteChat[
           ))}
           {settings ? (
             <>
-              <h3 className="palette-group">{text("settings")}</h3>
-              <button role="option" aria-selected="false" className="palette-option" onClick={() => { props.onClose(); props.onSettings(); }}><Icon name="settings" size={14} /><span className="palette-title">{text("settings")}</span></button>
+              <h3 className="palette-group">{settingsLabel}</h3>
+              <button role="option" aria-selected="false" className="palette-option" onClick={() => { props.onClose(); props.onSettings(); }}><Icon name="settings" size={14} /><span className="palette-title">{settingsLabel}</span></button>
             </>
           ) : null}
           {!chats.length && !actions.length && !settings ? <p className="empty small">{text("noMatches")}</p> : null}
