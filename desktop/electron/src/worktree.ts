@@ -16,8 +16,7 @@ import { devNull } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { GitError, git, gitPatch, printedPath } from "./git";
-import { unfinished } from "./handoff";
+import { GitError, git, gitPatch, printedPath, unfinished } from "./git";
 import * as userFs from "./userfs";
 
 export interface ManagedWorktree {
