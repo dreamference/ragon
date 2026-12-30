@@ -413,8 +413,7 @@ fn the_cli_writes_the_files_and_exits_zero() {
     assert_eq!(ragon_profile::cli::run(&args), 0);
     let runs: Vec<_> = std::fs::read_dir(out.join("runs")).unwrap().collect();
     assert_eq!(runs.len(), 1);
-    // An unknown shape is refused before anything is probed. (fanout-32 is a real shape now: with
-    // the default URL it would run against whatever listens on the node's port 8000.)
+    // An unknown shape is refused before anything is probed.
     assert_eq!(
         ragon_profile::cli::run(&["run".into(), "fanout-33".into()]),
         1
@@ -592,7 +591,6 @@ fn foreign_request_still_running_discards_a_repetition() {
 }
 
 #[test]
-#[ignore = "bug #5999"]
 fn fanout_cli_requires_window_before_posting() {
     let dir = tmp("fanout-cli");
     let f = fake(
@@ -604,9 +602,12 @@ fn fanout_cli_requires_window_before_posting() {
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-profile"))
         .args(["run", "fanout-32", "--yes", "--reps", "1", "--no-gpu", "--url"])
         .arg(format!("http://{}", f.addr))
-        .arg("--log").arg(&f.log)
-        .arg("--out").arg(&out)
-        .arg("--lock").arg(dir.join("gpu.lock"))
+        .arg("--log")
+        .arg(&f.log)
+        .arg("--out")
+        .arg(&out)
+        .arg("--lock")
+        .arg(dir.join("gpu.lock"))
         .output()
         .unwrap();
     let posts = *f.done.lock().unwrap();

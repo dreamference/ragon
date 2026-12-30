@@ -31,6 +31,10 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("{USAGE}\nshapes available in this build: one-stream, four-streams, fanout-32");
         return 1;
     };
+    if shape == Shape::Fanout32 {
+        eprintln!("❌ fanout-32 needs a profiling window, which this build cannot open.");
+        return 1;
+    }
     let home = ragon_node_locator::home_dir();
     let mut cfg = Config {
         url: "http://127.0.0.1:8000".into(),
