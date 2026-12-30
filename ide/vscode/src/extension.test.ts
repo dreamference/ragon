@@ -2041,6 +2041,18 @@ describe("native IDE diffs and undo", () => {
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
     }));
 
+    test.fails("bug #5900: decline_stale_preview_of_same_pending_request", () => surface(async (fixture) => {
+      const file = local(fixture, "file.txt", "before\nend\n");
+      fixture.start();
+      fixture.item([{ ...update("file.txt"), diff: "@@ -1,2 +1,2 @@\n-before\n+after\n end\n" }], false);
+      ask(fixture);
+      await run(OPEN_DIFF_COMMAND);
+      const right = registered.tabs[0].input.modified!;
+      fs.writeFileSync(file, "before\nend\nby another program\n");
+      await run(DECLINE_DIFF_COMMAND, right);
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
+    }));
+
     test("a diff that is out of date is redrawn, not answered", () => surface(async (fixture) => {
       const file = local(fixture, "file.txt", "before\nend\n");
       fixture.start();
