@@ -484,6 +484,35 @@ async function addMenuItem(label: string): Promise<void> {
 }
 
 describe("The composer in the window", () => {
+  it.fails("unsupported_image_drop_offers_working_alternatives (#6500)", async () => {
+    const chat = await openChat();
+    window.ragonWindowType = "web";
+    await chat.write("Keep this draft");
+    const file = new File(["image"], "photo.png", { type: "image/png" });
+    const picker = host.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+    Object.defineProperty(picker, "files", { configurable: true, value: [file] });
+    await act(async () => picker.dispatchEvent(new Event("change", { bubbles: true })));
+    await chat.press("Enter");
+    await vi.waitFor(() => expect(host.textContent).toContain("Ask"));
+    await chat.click('button[aria-label="Remove photo.png"]');
+    const pickerOfferedAlternative = host.textContent?.includes("open this chat in Desktop Work or attach the image in browser Ask");
+
+    for (const shiftKey of [false, true]) {
+      const drop = Object.assign(new Event("drop", { bubbles: true, cancelable: true }), {
+        dataTransfer: { files: [file] }, shiftKey,
+      });
+      await act(async () => chat.box.dispatchEvent(drop));
+      expect(drop.defaultPrevented).toBe(true);
+    }
+
+    expect(chat.box.value).toBe("Keep this draft");
+    expect(chat.sent("turn/start")).toEqual([]);
+    expect({
+      picker: pickerOfferedAlternative,
+      drop: host.textContent?.includes("open this chat in Desktop Work or attach the image in browser Ask"),
+    }).toEqual({ picker: true, drop: true });
+  });
+
   it("does not send an attachment whose chip was removed (#3425)", async () => {
     const chat = await openChat();
     await choose(["first.png", "second.png", "third.png"]);
