@@ -51,7 +51,7 @@ export interface NodeCardData {
   serverUp: boolean;
   sessions: number;
   memory: { usedGb: number; totalGb: number };
-  gpu: { name: string | null; inUse: boolean; untested?: boolean };
+  gpu: { name: string | null; inUse: boolean };
   temperatureC: number | null;
   watts: number | null;
   version: string;
@@ -245,7 +245,7 @@ export function parseSummaryAnswer(
       serverUp: raw.serverUp === true,
       sessions: Math.trunc(nonNeg(raw.sessions)),
       memory: { usedGb: Math.round(nonNeg(mem.usedGb) * 10) / 10, totalGb: Math.round(nonNeg(mem.totalGb) * 10) / 10 },
-      gpu: { name: typeof gpu.name === "string" && gpu.name ? gpu.name : null, inUse: gpu.inUse === true, untested: gpu.untested === true },
+      gpu: { name: typeof gpu.name === "string" && gpu.name ? gpu.name : null, inUse: gpu.inUse === true },
       temperatureC: finite(raw.temperatureC),
       watts: finite(raw.watts),
       version: raw.version,

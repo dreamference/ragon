@@ -201,7 +201,6 @@
   "admin.dashboard.dashboardText.gpu": "GPU",
   "admin.dashboard.dashboardText.gpuValue": "{name} · в использовании",
   "admin.dashboard.dashboardText.gpuValue.2": "{name} · свободно",
-  "admin.dashboard.dashboardText.untestedChip": "{gpu} · непроверенный чип",
   "admin.dashboard.dashboardText.temperature": "Температура",
   "admin.dashboard.dashboardText.temperatureValue": "{temp} °C",
   "admin.dashboard.dashboardText.version": "Версия",

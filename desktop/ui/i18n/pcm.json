@@ -201,7 +201,6 @@
   "admin.dashboard.dashboardText.gpu": "GPU",
   "admin.dashboard.dashboardText.gpuValue": "{name} · dey use am",
   "admin.dashboard.dashboardText.gpuValue.2": "{name} · free",
-  "admin.dashboard.dashboardText.untestedChip": "{gpu} · chip wey we never test",
   "admin.dashboard.dashboardText.temperature": "Temperature",
   "admin.dashboard.dashboardText.temperatureValue": "{temp} °C",
   "admin.dashboard.dashboardText.version": "Version",
