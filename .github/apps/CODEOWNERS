@@ -1502,6 +1502,7 @@
 /dreamference/admin/sealed_file.py                 @dreamference/security @dreamference/web
 /tests/test_primary_backup.py                      @dreamference/security @dreamference/web
 /tests/test_atomic_state_fsync.py                @dreamference/nodes
+/tests/test_footprint_watchdog.py               @dreamference/web
 /tests/test_admin_backups.py                      @dreamference/security @dreamference/web
 /tests/test_admin_x15_results_3.py                @dreamference/security @dreamference/web
 /dreamference/admin/cluster_index_actions.py      @dreamference/security @dreamference/web
