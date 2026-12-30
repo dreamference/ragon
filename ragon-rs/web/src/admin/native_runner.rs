@@ -918,7 +918,16 @@ fn list_local_models(home: &Path) -> Result<Vec<String>, String> {
     Ok(set.into_iter().collect())
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_DISK_BYTES: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+}
+
 fn host_disk_bytes(path: &Path) -> (u64, u64) {
+    #[cfg(test)]
+    if let Some(reading) = TEST_DISK_BYTES.get() {
+        return reading;
+    }
     #[cfg(unix)]
     {
         use std::ffi::CString;
@@ -3103,6 +3112,27 @@ mod cancel_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "bug #5813"]
+    fn native_alerts_lists_the_active_disk_cleanup() {
+        use serde_json::json;
+
+        let home = tempfile::tempdir().unwrap();
+        let request = json!({"action": "alerts.list", "inputs": {}});
+        super::TEST_DISK_BYTES.set(Some((50_000_000_000, 100_000_000_000)));
+        let healthy = super::run_one(home.path(), &request);
+        super::TEST_DISK_BYTES.set(Some((4_000_000_000, 100_000_000_000)));
+        let low = super::run_one(home.path(), &request);
+        super::TEST_DISK_BYTES.set(None);
+        assert_eq!(healthy["fields"]["alerts"], json!([]));
+        assert_eq!(low["summary"], "1 active alert(s)");
+        let alert = &low["fields"]["alerts"][0];
+        assert_eq!(alert["kind"], "disk-full");
+        assert_eq!(alert["detail"], "4 GB free");
+        assert_eq!(alert["fixAction"], "storage.clean");
+        assert_eq!(low["fields"]["items"], low["fields"]["alerts"]);
+    }
+
     #[test]
     fn the_card_marks_an_untested_chip() {
         let card = |chip| super::gpu_card(chip, true);
