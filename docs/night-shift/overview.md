@@ -31,7 +31,7 @@ In a `ragon` session the same commands are `/night add`, `/night report` and `/n
 
 ## When it runs
 
-Night Shift works between 20:00 and 08:00 (01:00 and 07:00 on a Windows primary) unless you choose another window:
+On a Linux node the default window is 20:00 to 08:00. A Windows primary uses 01:00 to 07:00 for tasks sent to it. On Linux, use these commands to choose a different window:
 
 ```bash
 ragon-admin night enable --window 23:00-06:00
@@ -40,7 +40,7 @@ ragon-admin night disable   # turn it off
 ```
 
 It gives way to you. A run starts only after the model has been idle for 10 minutes with no `ragon`
-session open. It skips the night when a benchmark is running. It never starts or loads the model
+session open. On Linux, a scheduled Night Shift start is skipped if a benchmark is running. It never starts or loads the model
 server. If the machine is busy for the whole window, the tasks stay queued for the next night.
 
 ## Which machines

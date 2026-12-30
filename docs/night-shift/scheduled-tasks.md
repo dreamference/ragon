@@ -145,7 +145,7 @@ ragon-admin night migrate --undo
   is less than 12 hours late (or one period, if shorter); older misses are recorded as `missed`.
 - **A benchmark or GPU job is running.** A standalone run waits with the inbox note
   "held back by a benchmark; it runs after the benchmark ends" and starts once it finishes (a
-  manual `run` is skipped with "benchmark running: run now refused").
+  manual `run` that starts a model turn is skipped with "benchmark running: run now refused"). Running a Night Shift template manually just queues a task and is allowed.
 - **The model server is down.** Ragon retries every 5 minutes for up to 30 minutes, then skips with
   "model down".
 - **The project folder is gone.** The run is skipped with "project not found".

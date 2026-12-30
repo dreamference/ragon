@@ -23,7 +23,7 @@ From a shell, write `ragon night add …`, `ragon night list` and so on. Queuein
 | `--best-of N` | How many attempts this task gets (3 unless you change it) |
 | `--on <primary>` | From a client: send the task to your primary, which works it once. Other [nodes](../nodes/connect.md) only compute the model and refuse it |
 
-Without `--test`, Night Shift uses `[night] test` from `dreamference.toml` or detects `pytest`, `cargo test` or `npm test`; when none is found, the model compares the attempts and picks one.
+Without `--test`, Night Shift uses `[night] test` from `dreamference.toml` or your user configuration, or detects `pytest`, `cargo test` or `npm test`. In best-of-N mode, with no test command, the model judges the attempts that left changes if more than one did.
 
 ## Repeat a task
 
