@@ -544,7 +544,10 @@ export async function diff(root: string, scope: Scope, commit?: string | null): 
     case "branch": {
       const base = await baseBranch(root);
       if (!base) return { scope, diff: "", against: null };
-      const mergeBase = (await git(root, ["merge-base", base, "HEAD"])).trim();
+      const mergeBase = (await git(root, ["merge-base", base, "HEAD"]).catch(async (error: unknown) => {
+        if ((await git(root, ["rev-parse", "--is-shallow-repository"])).trim() !== "true") throw error;
+        throw new GitError(`This is a shallow clone: its history does not reach the commit where this branch left ${base}, so the two cannot be compared. Run "git fetch --unshallow" in the repository, then open Branch review again.`);
+      })).trim();
       return { scope, diff: patchText(await gitPatch(root, ["diff", ...DIFF_FLAGS, mergeBase])), against: base };
     }
   }

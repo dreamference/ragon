@@ -1059,7 +1059,7 @@ describe("git's own exit status comes back on the error (#4399)", () => {
 });
 
 describe("Branch review without the common commit (#5919)", () => {
-  it.fails("branch_diff_handles_missing_shallow_merge_base", async () => {
+  it("branch_diff_handles_missing_shallow_merge_base", async () => {
     const origin = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-shallow-")));
     run(origin, "init", "-q");
     run(origin, "commit", "-q", "--allow-empty", "-m", "base");
