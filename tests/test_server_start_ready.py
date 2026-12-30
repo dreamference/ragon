@@ -263,6 +263,37 @@ def test_ctrl_c_while_a_sidecar_is_set_up_clears_loading_and_loads_no_model(
     assert launched == []
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6057: a refused start or unrelated stop hides a node")
+@pytest.mark.parametrize("operation", ["start", "stop", "remove"])
+def test_a_refused_replacement_preserves_the_serving_advertisement(monkeypatch, tmp_path, operation):
+    from dreamference.node.node_service_file import NodeServiceFile
+
+    service = tmp_path / "ragon-node.service"
+    service.write_text(NodeServiceFile.render(8000, "a" * 32, "1", "ready", main=True))
+    monkeypatch.setattr(NodeServiceFile, "service_path", service)
+    monkeypatch.setattr(DreamferenceCLIController, "_ensure_node_sidecars", lambda *args: None)
+    monkeypatch.setattr(DreamferenceCLIController, "_end_node_sidecars", lambda **kwargs: None)
+    monkeypatch.setattr(
+        DiffusionServerManager, "remove_leftover", classmethod(lambda cls, *args: None)
+    )
+
+    def refuse(manager, **kwargs):
+        raise RuntimeError("Engine image preflight refused")
+
+    if operation == "start":
+        monkeypatch.setattr(VLLMServerManager, "start_server", refuse)
+        monkeypatch.setattr(controller, "create_model_loading_monitor", lambda *a, **k: Monitor(99))
+        with pytest.raises(RuntimeError, match="Engine image preflight refused"):
+            DreamferenceCLIController.run_cli([*NVFP4, "--engine", "sglang"])
+    else:
+        monkeypatch.setattr(VLLMServerManager, f"{operation}_server", lambda *a, **k: None)
+        DreamferenceCLIController.run_cli(["server", operation, "--port", "8100"])
+
+    advertised = NodeServiceFile.read()
+    assert advertised is not None
+    assert (advertised["state"], advertised["port"], advertised.get("main")) == ("ready", "8000", "1")
+
+
 def test_a_google_service_that_fails_on_a_node_never_blocks_the_model(start, monkeypatch, capsys):
     started = []
     monkeypatch.setattr(GoogleService, "ensure_on_node", classmethod(lambda cls, *a, **k: False))
