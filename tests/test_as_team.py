@@ -216,6 +216,10 @@ def test_the_last_matching_code_owners_line_wins(path: str, teams: set[str]):
     assert as_team.TeamRegistry().owning_teams(path) == teams
 
 
+def test_individual_run_script_keeps_its_declared_owner():
+    assert as_team.TeamRegistry().owning_teams("runs/4471.sh") == {"quality"}
+
+
 def test_every_tracked_path_has_an_owner_of_its_own_or_from_its_folder():
     """R20: a new file inherits its folder's owner; only a folder with no owner fails."""
     owners = as_team.TeamRegistry().code_owners

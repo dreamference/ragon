@@ -75,6 +75,7 @@
 /tests/test_browser_turns_built.py                  @dreamference/quality
 /tests/test_browser_runtime_folder.py @dreamference/quality
 /tests/test_ragon_commands_built.py @dreamference/quality
+/runs/ @dreamference/release
 /runs/4947.sh @dreamference/quality
 /tests/work_composer_driver.js @dreamference/quality
 /tests/test_phone_page_browser.py @dreamference/quality
@@ -172,6 +173,9 @@
 /tests/ask_conformance_stage_a.py                @dreamference/quality
 /scripts/ask_conformance_admin.py              @dreamference/quality
 /scripts/advisor_stage_answers.py              @dreamference/quality
+/runs/4434.sh @dreamference/agent
+/runs/4472.sh @dreamference/release
+/runs/5290.sh @dreamference/quality
 /runs/4471.sh                                            @dreamference/quality
 /runs/5179.sh                                            @dreamference/quality
 /runs/4522.sh                                   @dreamference/quality
@@ -1989,7 +1993,6 @@
 /runs/2856.sh @dreamference/quality
 /runs/3347.sh @dreamference/quality
 
-/runs/ @dreamference/release
 /runs/5280.sh                                    @dreamference/nodes
 /runs/898.sh                                      @dreamference/docs
 /runs/4761.sh @dreamference/release

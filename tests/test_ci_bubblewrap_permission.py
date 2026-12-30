@@ -44,6 +44,13 @@ STEPS = [
     ),
 ]
 
+CODE_INDEX = (
+    "release-build.yml",
+    "ragon",
+    "Install the code indexers and their sandbox",
+    "ragon-admin code setup",
+)
+
 # Steps that ask scripts/ci/userns_profiles.sh: workflow, job, step, the programs that get a profile,
 # and the words of the command the step is there for (None: the step only prepares later ones).
 SHARED = [
@@ -126,7 +133,14 @@ def _run(
     log, apparmor, loaded = (tmp_path / part for part in ("log", "apparmor.d", "loaded"))
     log.touch()
     export = home / ".cache/dreamference/ragon-codex/src/codex-rs"
-    folders = (programs, work / "scripts/ci", work / "scripts/qa", home / ".cargo/bin", export)
+    folders = (
+        programs,
+        work / "scripts/ci",
+        work / "scripts/qa",
+        home / ".cargo/bin",
+        export,
+        tmp_path / "jdk/bin",
+    )
     for folder in (*folders, apparmor, loaded):
         folder.mkdir(parents=True, exist_ok=True)
     if (ROOT / SCRIPT).exists():
@@ -170,6 +184,10 @@ case "$1" in
 esac""",
         programs / "python": python,
         programs / "pip": record,
+        programs / "curl": record,
+        programs / "sha256sum": "cat >/dev/null",
+        home / ".cargo/bin/rustup": record,
+        tmp_path / "jdk/bin/java": record,
         programs / "ragon": record,
         programs / "ragon-docs": record,
         programs / "ragon-admin": f"{record}\necho '{answer}'",
@@ -195,6 +213,7 @@ bwrap traced""",
             "RAGON_BIN": str(programs),
             "RUNNER_TEMP": str(tmp_path),
             "APPARMOR_DIR": str(apparmor),
+            "JAVA_HOME_17_X64": str(tmp_path / "jdk"),
         },
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -222,13 +241,12 @@ def test_the_step_lets_bubblewrap_and_nothing_else_make_a_user_namespace(
     assert f"{RULE}=0" not in log, "the step turns the rule off for the whole runner"
     assert done.returncode == 0, log + done.stderr
     # The profile is loaded and tried out before what the step is there for.
-    order = [
-        "sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap",
-        "bwrap --ro-bind",
-        f"sysctl -n {RULE}",
-        does,
-    ]
-    assert [log.index(words) for words in order] == sorted(log.index(words) for words in order)
+    assert (
+        log.index(f"sudo apparmor_parser -r {tmp_path}/apparmor.d/ragon-bwrap")
+        < log.rindex("bwrap --ro-bind")
+        < log.index(f"sysctl -n {RULE}")
+        < log.index(does)
+    )
 
 
 @linux_only
@@ -311,6 +329,19 @@ def test_a_program_the_image_has_a_profile_for_gets_no_second_one(
     assert done.returncode == 0, log + done.stdout + done.stderr
     assert "ragon-bwrap" not in log
     assert does is None or does in log
+
+
+@linux_only
+@pytest.mark.parametrize(("workflow", "job", "name", "does"), [*STEPS, CODE_INDEX])
+def test_the_step_reuses_the_images_bubblewrap_profile(
+    tmp_path: Path, workflow: str, job: str, name: str, does: str
+) -> None:
+    _image(tmp_path, "bwrap", "bwrap (enforce)\n", starts=True)
+    done, log = _run(tmp_path, workflow, job, name, profile_loads=True)
+
+    assert done.returncode == 0, log + done.stdout + done.stderr
+    assert does in log
+    assert "ragon-bwrap" not in log
 
 
 # Profiles that name a program and do not attach to it when a step starts it.
