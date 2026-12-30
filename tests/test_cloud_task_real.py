@@ -13,11 +13,14 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
+import cloud_task_real_probe as probe
 import pytest
 import yaml
 from conftest import profile_home
 
+import dreamference.remote.cloud_job_consumer as cjc
 from dreamference.remote.cloud_task_image import DIGEST_RE
 from dreamference.remote.cloud_task_worker import RUNTIMES
 
@@ -57,7 +60,32 @@ def real_task():
     if "missing" in said:
         assert not REQUIRED, said["missing"]
         pytest.skip(said["missing"])
+    # The product's message names no cause: the worker's own error and its last steps do.
+    assert not said["worker"], "The task's worker raised:\n" + "\n".join(said["worker"])
+    ended = {key: said[key] for key in ("status", "error")}
+    assert said["status"] == "completed", json.dumps([ended, said["steps"][-3:]], indent=1)
     return said
+
+
+def test_the_probe_notes_the_token_as_the_shipped_sandbox_takes_it(monkeypatch):
+    """Tracker #6467: the probe's wrapper had an earlier signature, seen only by the release build."""
+    given, tokens = [], []
+    probe.note_tokens(monkeypatch, tokens)
+    sandbox = cjc.Sandbox("linux", {}, worker=SimpleNamespace(sign_in=given.append))
+    sandbox.prepare("token")
+    assert tokens == given == ["token"]
+
+
+def test_the_probe_keeps_what_the_worker_raised(monkeypatch):
+    def broken(inputs, *, progress, log):
+        raise TypeError("the worker's own reason")
+
+    raised = []
+    monkeypatch.setattr(cjc, "run_unit_job", broken)
+    probe.note_worker(monkeypatch, raised)
+    with pytest.raises(TypeError):
+        cjc.run_unit_job({}, progress=None, log=None)
+    assert len(raised) == 1 and "TypeError: the worker's own reason" in raised[0]
 
 
 @pytest.fixture
