@@ -1070,7 +1070,10 @@ class ApprovalCoordinator(
                     skipped.add(UndoSkipped(origin.displayPath, Messages.text("undoSymbolicLink"))); continue
                 }
                 val now = try {
-                    if (move != null && origin.fsPath != current.fsPath && read(origin) != null) {
+                    // On a disk that ignores case, the old name of a case-only rename finds the renamed file itself.
+                    val renamedInPlace = origin.fsPath.equals(current.fsPath, ignoreCase = true) &&
+                        fs.realpath(origin.diskPath)?.let { it == fs.realpath(current.diskPath) } == true
+                    if (move != null && origin.fsPath != current.fsPath && !renamedInPlace && read(origin) != null) {
                         skipped.add(UndoSkipped(origin.displayPath, Messages.text("undoNameTaken"))); continue
                     }
                     read(current)

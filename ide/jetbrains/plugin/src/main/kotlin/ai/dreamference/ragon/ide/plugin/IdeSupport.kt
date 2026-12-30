@@ -55,7 +55,9 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
             if (norm(doc.text) != norm(s.current)) return M.text("undoChanged")
             if (doc !in restored && FileDocumentManager.getInstance().isDocumentUnsaved(doc)) return M.text("undoUnsavedEdits")
         }
-        if (s.currentPath != s.beforePath && lfs.refreshAndFindFileByPath(s.beforePath) != null) return M.text("undoNameTaken")
+        // On a disk that ignores case, the old name of a case-only rename finds the current file itself.
+        val occupant = if (s.currentPath != s.beforePath) lfs.refreshAndFindFileByPath(s.beforePath) else null
+        if (occupant != null && occupant != current) return M.text("undoNameTaken")
         return null
     }
 
@@ -101,7 +103,8 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
                         }
                     }, relocate = {
                         if (current != null && s.currentPath != s.beforePath) {
-                            if (directory.findChild(target.name) != null) error(M.text("undoNameTaken"))
+                            val child = directory.findChild(target.name)
+                            if (child != null && child != current) error(M.text("undoNameTaken"))
                             if (current.parent != directory) current.move(this, directory)
                             if (current.name != target.name) current.rename(this, target.name)
                         }

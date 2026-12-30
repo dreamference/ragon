@@ -5,7 +5,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertFalse
-import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -599,12 +598,10 @@ class ApprovalsTest {
         c.handleServerMessage(mapOf("method" to "item/completed", "params" to mapOf("threadId" to "th", "turnId" to "t1", "item" to mapOf(
             "type" to "fileChange", "id" to "m1", "status" to "completed", "changes" to listOf(mapOf("path" to "readme.md", "kind" to mapOf("type" to "update", "move_path" to "README.md"), "diff" to diff))))))
         val plan = c.planUndo("th", "t1")
-        assertFailsWith<AssertionError> {   // bug #6067
-            assertEquals(emptyList<UndoSkipped>(), plan.skipped)
-            val step = plan.steps.single()
-            assertEquals("/work/p/README.md", step.currentPath)
-            assertEquals("/work/p/readme.md", step.beforePath)
-            assertEquals("a\nb\n", step.before)
-        }
+        assertEquals(emptyList<UndoSkipped>(), plan.skipped)
+        val step = plan.steps.single()
+        assertEquals("/work/p/README.md", step.currentPath)
+        assertEquals("/work/p/readme.md", step.beforePath)
+        assertEquals("a\nb\n", step.before)
     }
 }

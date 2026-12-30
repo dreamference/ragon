@@ -11,7 +11,6 @@ import org.testng.SkipException
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 
 class IdeUndoCaseRenameTest {
@@ -43,11 +42,9 @@ class IdeUndoCaseRenameTest {
                         "diff" to "@@ -1 +1 @@\n-before\n+after\n"))))))
                 app.invokeAndWait {
                     val result = assertNotNull(approvals.undoTurn(IdeUndoApplier(project), "th"))
-                    assertFailsWith<AssertionError> {   // bug #6067
-                        assertEquals(emptyList(), result.skipped)
-                        assertEquals(listOf("readme.md"), directory.list()?.filter { it.equals(renamed.name, ignoreCase = true) })
-                        assertEquals("before\n", directory.resolve("readme.md").readText())
-                    }
+                    assertEquals(emptyList(), result.skipped)
+                    assertEquals(listOf("readme.md"), directory.list()?.filter { it.equals(renamed.name, ignoreCase = true) })
+                    assertEquals("before\n", directory.resolve("readme.md").readText())
                 }
             } finally {
                 app.invokeAndWait { projects.forceCloseProject(project) }
