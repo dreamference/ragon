@@ -527,7 +527,20 @@ pub(super) fn run_git_checked(
     args: &[&str],
     input: &[u8],
 ) -> Result<Vec<u8>, UndoError> {
-    let out = run_git_with_stdin(git_command(store_dir, args)?, input, GIT_TIMEOUT)?;
+    run_git_checked_with_index(store_dir, args, input, None)
+}
+
+fn run_git_checked_with_index(
+    store_dir: &Path,
+    args: &[&str],
+    input: &[u8],
+    index: Option<&Path>,
+) -> Result<Vec<u8>, UndoError> {
+    let mut command = git_command(store_dir, args)?;
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    let out = run_git_with_stdin(command, input, GIT_TIMEOUT)?;
     if !out.status.success() {
         return Err(UndoError::Git(format!(
             "git {:?} failed: {}",
@@ -554,21 +567,27 @@ pub(super) fn hash_blob(
     Ok(oid)
 }
 
-/// Feed checked object IDs to the private index. Git never resolves workspace paths.
+/// Feed checked object IDs to a fresh index. An interrupted Git process can leave
+/// its native lock behind, so the index must never be reused by another snapshot.
 pub(super) fn write_snapshot_tree(
     store_dir: &Path,
     id: u64,
     entries: &BTreeMap<RelPath, TreeEntry>,
 ) -> Result<String, UndoError> {
-    reset_index_empty(store_dir)?;
-    let mut index = Vec::new();
+    let scratch = tempfile::Builder::new().prefix("ragon-desk-index-").tempdir()?;
+    let index = scratch.path().join("index");
+    let run = |args: &[&str], input: &[u8]| {
+        run_git_checked_with_index(store_dir, args, input, Some(&index))
+    };
+    run(&["read-tree", "--empty"], &[])?;
+    let mut index_info = Vec::new();
     for (rel, entry) in entries {
-        write!(index, "{} {}\t", entry.mode, entry.oid)?;
-        index.extend_from_slice(rel.as_bytes());
-        index.push(0);
+        write!(index_info, "{} {}\t", entry.mode, entry.oid)?;
+        index_info.extend_from_slice(rel.as_bytes());
+        index_info.push(0);
     }
-    run_git_checked(store_dir, &["update-index", "-z", "--index-info"], &index)?;
-    let tree_out = run_git_checked(store_dir, &["write-tree"], &[])?;
+    run(&["update-index", "-z", "--index-info"], &index_info)?;
+    let tree_out = run(&["write-tree"], &[])?;
     let tree = String::from_utf8_lossy(&tree_out).trim().to_string();
     if !is_valid_oid(&tree) {
         return Err(UndoError::Git(format!("unexpected tree oid {tree:?}")));
@@ -718,34 +737,25 @@ pub(super) fn read_snapshot(
     Ok(entries)
 }
 
-pub(crate) fn reset_index_empty(store_dir: &Path) -> Result<(), UndoError> {
-    let _ = run_git_checked(store_dir, &["read-tree", "--empty"], &[])?;
-    Ok(())
-}
-
-pub(crate) fn sync_index_to_snapshot(
-    store_dir: &Path,
-    id: u64,
-) -> Result<(), UndoError> {
-    let ref_name = snapshot_ref(id);
-    run_git_checked(store_dir, &["read-tree", &ref_name], &[])?;
-    Ok(())
-}
-
 /// Reclaims unreachable loose and packed objects inside `<store_dir>`.
 pub(crate) fn prune_unreachable_objects(store_dir: &Path) -> Result<(), UndoError> {
+    // Only the retained refs should keep objects alive. Ignore any index left
+    // by an older version, without touching it or an older writer's lock.
+    let scratch = tempfile::Builder::new().prefix("ragon-desk-index-").tempdir()?;
+    let index = scratch.path().join("index");
     let pack_dir = store_dir.join("objects").join("pack");
     let has_packs = fs::read_dir(&pack_dir)
         .ok()
         .is_some_and(|mut it| it.any(|e| e.ok().is_some_and(|f| f.path().extension() == Some(OsStr::new("pack")))));
     if has_packs {
-        run_git_checked(
+        run_git_checked_with_index(
             store_dir,
             &["repack", "-ad", "-q", "--window=0", "--depth=0"],
             &[],
+            Some(&index),
         )?;
     }
-    run_git_checked(store_dir, &["prune", "--expire=now"], &[])?;
+    run_git_checked_with_index(store_dir, &["prune", "--expire=now"], &[], Some(&index))?;
     Ok(())
 }
 

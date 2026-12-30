@@ -125,7 +125,28 @@ pub fn write_mode(codex_home: &Path, mode: Mode) -> Result<PathBuf, String> {
     }
     document["desktop"][KEY] = toml_edit::value(mode.value());
     std::fs::create_dir_all(codex_home).map_err(|err| format!("could not create {}: {err}", codex_home.display()))?;
-    std::fs::write(&path, document.to_string()).map_err(|err| format!("could not write {}: {err}", path.display()))?;
+    let save = || -> std::io::Result<()> {
+        use std::io::Write;
+
+        // Follow an existing config symlink as before, but stage beside its
+        // destination so the final replacement stays on the same filesystem.
+        let destination = if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_symlink()) {
+            path.canonicalize()?
+        } else {
+            path.clone()
+        };
+        let mut staging = tempfile::NamedTempFile::new_in(destination.parent().unwrap_or(codex_home))?;
+        match std::fs::metadata(&destination) {
+            Ok(meta) => staging.as_file().set_permissions(meta.permissions())?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        staging.write_all(document.to_string().as_bytes())?;
+        staging.as_file().sync_all()?;
+        staging.persist(destination)?;
+        Ok(())
+    };
+    save().map_err(|err| format!("could not write {}: {err}", path.display()))?;
     Ok(path)
 }
 
@@ -372,7 +393,10 @@ fn create(codex_home: &Path, dir: &Path) -> Result<(Session, PathBuf, bool), Str
         applied: None,
         applied_commit: None,
     };
-    session.write().map_err(|err| format!("the session record could not be written ({err})"))?;
+    if let Err(err) = session.write() {
+        remove(&session);
+        return Err(format!("the session record could not be written ({err})"));
+    }
     let dirty = git_text(&source, &["status", "--porcelain"]).is_some_and(|status| !status.is_empty());
     let cwd = checkout.join(relative);
     Ok((session, if cwd.is_dir() { cwd } else { checkout }, dirty))
@@ -1058,6 +1082,44 @@ mod tests {
         assert_eq!(Mode::parse("maybe"), None);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn failed_mode_write_preserves_config() {
+        use std::os::unix::process::CommandExt;
+
+        const FIXTURE: &str = "RAGON_TEST_WORKTREE_LIMIT_HOME";
+        if let Some(home) = std::env::var_os(FIXTURE) {
+            let error = write_mode(Path::new(&home), Mode::Worktree).unwrap_err();
+            assert!(error.contains("could not write"), "{error}");
+            return;
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        let original = format!("model = \"{}\"\n\n[desktop]\ngit-worktree-root = \"project\"\n", "x".repeat(2048));
+        std::fs::write(&config, &original).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "worktree::tests::failed_mode_write_preserves_config", "--include-ignored"])
+            .env(FIXTURE, home.path());
+        // SAFETY: only async-signal-safe syscalls run after fork. The limit is
+        // installed in the child, so other tests can still write normally.
+        unsafe {
+            child.pre_exec(|| {
+                let limit = libc::rlimit { rlim_cur: 1024, rlim_max: 1024 };
+                if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+                    || libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let output = child.output().unwrap();
+        assert!(output.status.success(), "limited writer failed: {}", String::from_utf8_lossy(&output.stdout));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+        assert!(std::fs::read_to_string(&config).unwrap() == original, "failed mode change altered config.toml");
+    }
+
     #[test]
     fn a_local_session_is_left_where_it_is() {
         let fixture = Fixture::new("local");
@@ -1068,6 +1130,28 @@ mod tests {
         assert!(prepared.lines.is_empty());
         assert_eq!(prepared.cwd, None);
         assert!(sessions(&fixture.home()).is_empty());
+    }
+
+    #[test]
+    fn record_write_failure_does_not_orphan_worktree() {
+        let fixture = Fixture::new("record-write");
+        // The real Git checkout and the session record would occupy the same path.
+        let repo = fixture.root.join(RECORD);
+        std::fs::rename(fixture.repo(), &repo).unwrap();
+        let worktrees_before = git_text(&repo, &["worktree", "list", "--porcelain"]).unwrap();
+        let branches_before = git_text(&repo, &["for-each-ref", "refs/heads/"]).unwrap();
+
+        let error = create(&fixture.home(), &repo).err().expect("writing the session record should fail");
+        assert!(error.contains("the session record could not be written"), "{error}");
+
+        assert_eq!(
+            git_text(&repo, &["worktree", "list", "--porcelain"]).unwrap(),
+            worktrees_before,
+            "a failed registration left a Git worktree behind",
+        );
+        assert_eq!(git_text(&repo, &["for-each-ref", "refs/heads/"]).unwrap(), branches_before);
+        assert!(sessions(&fixture.home()).is_empty());
+        assert_eq!(std::fs::read_dir(fixture.home().join(DIR)).unwrap().count(), 0);
     }
 
     #[test]
