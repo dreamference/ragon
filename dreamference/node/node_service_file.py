@@ -7,7 +7,10 @@ place. Every method that writes is a no-op when the file does not exist, so a no
 enabled is never advertised by a side effect.
 """
 
+import ipaddress
+import json
 import re
+import subprocess
 import sys
 import threading
 from collections.abc import Iterator
@@ -38,6 +41,10 @@ AUTH_PRIMARY: Final[str] = "primary"
 
 # The TXT record keys `update()` checks in the installed file.
 NODE_RECORD: Final[str] = "node"
+WIRED_RECORD: Final[str] = "wired"
+TXT_LIMIT: Final[int] = 255
+LINK_UP: Final[str] = "LOWER_UP"
+GLOBAL_SCOPE: Final[str] = "global"
 MAIN_RECORD: Final[str] = "main"
 ADVISOR_RECORD: Final[str] = "advisor"
 ROLE_RECORD: Final[str] = "role"
@@ -57,6 +64,7 @@ class NodeServiceFile:
 
     # Where Avahi looks. A class attribute so tests point it at a scratch folder.
     service_path: Path = Path("/etc/avahi/services/ragon-node.service")
+    net_interfaces: Path = Path("/sys/class/net")
     # Held by one change at a time inside this process; the file lock covers other processes.
     _in_process: threading.Lock = threading.Lock()
 
@@ -127,8 +135,13 @@ class NodeServiceFile:
             records.append(f"platform={platform}")
         if display_name:
             records.append(f"{DISPLAY_NAME_RECORD}={display_name}")
-        places = ((CLUSTER_RECORD, cluster), (ROLE_RECORD, role), (PRIMARY_RECORD, primary))
-        records += [f"{key}={value}" for key, value in places if value]
+        optional = (
+            (CLUSTER_RECORD, cluster),
+            (ROLE_RECORD, role),
+            (PRIMARY_RECORD, primary),
+            (WIRED_RECORD, cls._wired_addresses()),
+        )
+        records += [f"{key}={value}" for key, value in optional if value]
         lines = [
             "<?xml version=\"1.0\" standalone='no'?>",
             '<!DOCTYPE service-group SYSTEM "avahi-service.dtd">',
@@ -144,6 +157,47 @@ class NodeServiceFile:
         lines += cls._forge_lines(node_id, forge)
         lines += ["</service-group>", ""]
         return "\n".join(lines)
+
+    @classmethod
+    def _wired_addresses(cls) -> str:
+        if not cls.net_interfaces.is_dir():
+            return ""
+        try:
+            output = subprocess.run(
+                ["ip", "-j", "address", "show", "up"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            interfaces = json.loads(output.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return ""
+        addresses = set()
+        for interface in interfaces:
+            device = cls.net_interfaces / interface["ifname"]
+            if (
+                LINK_UP not in interface["flags"]
+                or not device.exists()
+                or device.resolve().is_relative_to("/sys/devices/virtual")
+                or (device / "wireless").exists()
+            ):
+                continue
+            addresses.update(
+                info["local"]
+                for info in interface.get("addr_info", ())
+                if info["scope"] == GLOBAL_SCOPE
+            )
+        # One DNS-SD TXT string is limited to 255 bytes, including its key.
+        result = ""
+        for address in sorted(
+            addresses, key=lambda value: (ipaddress.ip_address(value).version, value)
+        ):
+            entry = f"{result},{address}" if result else address
+            if len(f"{WIRED_RECORD}={entry}") > TXT_LIMIT:
+                break
+            result = entry
+        return result
 
     @classmethod
     def _forge_lines(cls, node_id: str, forge: tuple[str, int] | None) -> list[str]:

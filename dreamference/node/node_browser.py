@@ -3,7 +3,8 @@
 (specs/DREAMFERENCE_RAGON_NODE.md §5): `ragon-admin node status` shows it so the owner sees what
 clients see. Clients themselves browse with the launcher's own code, not with this.
 
-Each machine is kept once, at the address that is easiest to reach: IPv4 first, then an IPv6
+Each machine is kept once, preferring advertised wired addresses. Within a tier, choose IPv4
+first, then an IPv6
 address with no scope, then a link-local IPv6 address, which is given its interface (`fe80::1%eth0`)
 because without one neither ssh nor a socket can use it (once `node add` passed a bare
 `fe80::…` to ssh, which answered "Invalid argument"). The launcher ranks the same way
@@ -15,9 +16,10 @@ import ipaddress
 import re
 import shutil
 import subprocess
+from pathlib import Path
 from typing import Final
 
-from dreamference.node.node_service_file import SERVICE_TYPE
+from dreamference.node.node_service_file import SERVICE_TYPE, WIRED_RECORD
 
 # What NVIDIA's first-boot wizard publishes on every finished unit (FLEET §3, §9.1).
 SSH_SERVICE_TYPE: Final[str] = "_ssh._tcp"
@@ -59,8 +61,7 @@ class NodeBrowser:
             and the TXT records by key. Docker's bridges and container interfaces are left out:
             Avahi answers on them too, and no client is there.
         """
-        best: dict[str, dict[str, str]] = {}
-        order: list[str] = []
+        grouped: dict[str, list[dict[str, str]]] = {}
         for line in output.splitlines():
             fields = line.split(";", 9)
             if (
@@ -88,15 +89,41 @@ class NodeBrowser:
                     "port": fields[8],
                 }
             )
-            identity = entry.get("node", entry["name"])
-            if not merge:
-                identity = f"{len(order)}"
-            if identity not in best:
-                order.append(identity)
-                best[identity] = entry
-            elif cls.rank(entry["address"]) < cls.rank(best[identity]["address"]):
-                best[identity] = entry
-        return [best[identity] for identity in order]
+            identity = entry.get("node", entry["name"]) if merge else str(len(grouped))
+            grouped.setdefault(identity, []).append(entry)
+        if not merge:
+            return [entries[0] for entries in grouped.values()]
+        return [cls._preferred(entries) for entries in grouped.values()]
+
+    @classmethod
+    def _preferred(cls, entries: list[dict[str, str]]) -> dict[str, str]:
+        wired = {
+            cls._address_key(address)
+            for entry in entries
+            for address in entry.get(WIRED_RECORD, "").split(",")
+            if address
+        }
+
+        def preference(entry: dict[str, str]) -> tuple[bool, int, bool]:
+            interface = entry["interface"]
+            legacy_wired = (
+                interface.startswith(("eth", "en"))
+                and not (Path("/sys/class/net") / interface / "wireless").exists()
+            )
+            address = entry["address"]
+            return cls._address_key(address) not in wired, cls.rank(address), not legacy_wired
+
+        preferred = min(entries, key=preference)
+        if wired:
+            preferred[WIRED_RECORD] = ",".join(sorted(wired))
+        return preferred
+
+    @staticmethod
+    def _address_key(address: str) -> str:
+        try:
+            return str(ipaddress.ip_address(address.strip().split("%", 1)[0]))
+        except ValueError:
+            return address
 
     @classmethod
     def scoped(cls, address: str, interface: str) -> str:

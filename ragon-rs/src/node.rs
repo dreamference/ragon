@@ -121,7 +121,13 @@ fn after_answer(wanted: Option<&Node>, found: &[Advert]) -> Listen {
         }
         // A host name, an address or an id is one machine's. A cluster's name may be another's too.
         return if let Some(seen) = found.iter().find(|seen| matches(seen, &wanted.name)) {
-            if seen.follows.is_some() { until_its_primary(seen, found) } else { Listen::Stop }
+            if seen.follows.is_some() {
+                until_its_primary(seen, found)
+            } else if waiting_for_wired(seen) {
+                Listen::Settle
+            } else {
+                Listen::Stop
+            }
         } else if found.iter().any(|seen| names_cluster(seen, &wanted.name)) {
             Listen::Settle
         } else {
@@ -132,7 +138,8 @@ fn after_answer(wanted: Option<&Node>, found: &[Advert]) -> Listen {
     match same_id().find(|seen| seen.addresses.contains(&wanted.address)).or_else(|| same_id().next()) {
         None => Listen::Deadline,
         Some(seen) if seen.follows.is_some() => until_its_primary(seen, found),
-        Some(seen) if seen.addresses.contains(&wanted.address) => Listen::Stop,
+        Some(seen) if waiting_for_wired(seen) => Listen::Settle,
+        Some(seen) if prefers_wired(seen) || seen.addresses.contains(&wanted.address) => Listen::Stop,
         Some(_) => Listen::Settle,
     }
 }
@@ -623,9 +630,10 @@ pub struct Advert {
     pub node: Node,
     /// The DNS-SD target name, before any TLS identity checks.
     pub dns_host: String,
-    /// Every usable address the node answered on, best first; `node.address` is the first, or
-    /// the remembered one when the node still answers there.
+    /// Every usable address the node answered on, best first.
     pub addresses: Vec<String>,
+    /// Addresses advertised as wired, whether or not they have resolved yet.
+    pub wired: Vec<IpAddr>,
     /// The advertised contract version; a higher one than [`locator::PROTO`] is refused.
     pub proto: u32,
     /// `stopped`, `loading` or `ready`; empty when the node does not say.
@@ -779,11 +787,10 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
             return Resolution::Choose { adverts: choices, gone: Some(label(remembered).to_string()) };
         }
         if let Some(advert) = at_remembered.or_else(|| same_id.first().copied()) {
-            // A node with several addresses (two interfaces, or seen from its own machine) keeps
-            // the one that is remembered for as long as it answers there: the address changes,
-            // and the line that says so appears, only when the node has really moved.
+            // Keep the remembered address for ambiguous claimants and when no wired address
+            // has resolved. Otherwise use the browse's preferred wired address.
             let mut advert = advert.clone();
-            if advert.addresses.iter().any(|address| *address == remembered.address) {
+            if (same_id.len() > 1 || !prefers_wired(&advert)) && at_remembered.is_some() {
                 advert.node.address = remembered.address.clone();
             }
             let note = (advert.node.address != remembered.address).then(|| now_at(&advert));
@@ -916,6 +923,7 @@ pub fn matches(advert: &Advert, name: &str) -> bool {
     node.name.to_lowercase() == name
         || node.name.to_lowercase() == name.trim_end_matches(".local")
         || node.address.to_lowercase() == name
+        || advert.addresses.iter().any(|address| address.eq_ignore_ascii_case(&name))
         || (name.len() >= 4 && !node.node.is_empty() && node.node.to_lowercase().starts_with(&name))
 }
 
@@ -2764,7 +2772,10 @@ pub fn advert_from(fullname: &str, port: u16, addresses: &[IpAddr], records: &[(
         .strip_suffix(locator::SERVICE_TYPE)
         .map(|name| name.trim_end_matches('.'))
         .unwrap_or(fullname);
-    let usable = usable_addresses(addresses);
+    let wired = usable_addresses(
+        &record("wired").unwrap_or_default().split(',').filter_map(|value| value.trim().parse().ok()).collect::<Vec<_>>(),
+    );
+    let usable = prefer_wired(addresses, &wired);
     let mut node = Node {
         node: record("node").unwrap_or_default().to_string(),
         name: name.to_string(),
@@ -2784,6 +2795,7 @@ pub fn advert_from(fullname: &str, port: u16, addresses: &[IpAddr], records: &[(
     Some(Advert {
         dns_host: String::new(),
         addresses: usable.iter().map(IpAddr::to_string).collect(),
+        wired,
         node,
         // An advert without the record predates nothing: it is treated as the first contract.
         proto: record("proto").and_then(|value| value.parse().ok()).unwrap_or(1),
@@ -2822,6 +2834,23 @@ pub fn usable_addresses(addresses: &[IpAddr]) -> Vec<IpAddr> {
     usable.into_iter().map(|(_, address)| address).collect()
 }
 
+fn prefer_wired(addresses: &[IpAddr], wired: &[IpAddr]) -> Vec<IpAddr> {
+    let mut usable = usable_addresses(addresses);
+    usable.sort_by_key(|address| !wired.contains(address));
+    usable
+}
+
+fn prefers_wired(advert: &Advert) -> bool {
+    advert.node.address.parse::<IpAddr>().is_ok_and(|address| advert.wired.contains(&address))
+}
+
+fn waiting_for_wired(advert: &Advert) -> bool {
+    let Some(preferred) = advert.wired.first() else {
+        return false;
+    };
+    Some(*preferred) != advert.node.address.parse().ok()
+}
+
 /// Adds a node to those found, or adds the addresses of this answer to one already there: answers
 /// arrive per interface and per address family, and one node must be one row, at its best address.
 /// One node is one instance name (its host name, on every interface) with one id: another name
@@ -2842,10 +2871,14 @@ fn merge(found: &mut Vec<Advert>, advert: Advert, preserve_web_endpoints: bool) 
                 .chain(advert.addresses.iter())
                 .filter_map(|address| address.parse().ok())
                 .collect();
-            let usable = usable_addresses(&all);
+            let wired = usable_addresses(
+                &existing.wired.iter().chain(&advert.wired).copied().collect::<Vec<_>>(),
+            );
+            let usable = prefer_wired(&all, &wired);
             let address = usable.first().map(IpAddr::to_string).unwrap_or_else(|| existing.node.address.clone());
             *existing = Advert {
                 addresses: usable.iter().map(IpAddr::to_string).collect(),
+                wired,
                 node: Node { address, ..advert.node },
                 ..advert
             };
@@ -2962,6 +2995,7 @@ mod tests {
         Advert {
             dns_host: String::new(),
             addresses: vec![address.to_string()],
+            wired: Vec::new(),
             node: Node {
                 node: id.to_string(),
                 name: name.to_string(),
@@ -3035,8 +3069,7 @@ mod tests {
         assert_eq!(after_answer(Some(&named("192.168.50.105")), &[spark1()]), Listen::Stop);
     }
 
-    #[::core::prelude::v1::test]
-    #[should_panic(expected = "bug #4474: advertised wired IPv6 lost to Wi-Fi IPv4")]
+    #[test]
     fn browse_merges_wired_records_and_addresses_across_families() {
         let wifi = advert_from(
             "example", 8000, &["192.0.2.10".parse().unwrap()],
@@ -3053,8 +3086,7 @@ mod tests {
         }
     }
 
-    #[::core::prelude::v1::test]
-    #[should_panic(expected = "bug #4474: remembered or named browse ended before the wired answer")]
+    #[test]
     fn targeted_browse_settles_for_a_preferred_wired_address_and_keeps_wifi_if_absent() {
         let wifi = advert_from(
             "example", 8000, &["192.0.2.10".parse().unwrap()],

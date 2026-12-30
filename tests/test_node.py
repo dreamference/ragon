@@ -1197,9 +1197,6 @@ def test_a_node_seen_under_two_names_is_one_node_at_its_first_address_of_the_bes
     assert (node["name"], node["address"]) == ("example", f"{prefix}.10")
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #4474: discovery can prefer Wi-Fi while a wired link is available"
-)
 def test_a_peer_prefers_the_wired_address_and_falls_back_to_wifi():
     # RFC 5737 addresses for the two links on the same advertised node.
     prefix = "192.0.2"
@@ -1216,14 +1213,13 @@ def test_a_peer_prefers_the_wired_address_and_falls_back_to_wifi():
     assert node["address"] == wifi
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4474: wired records are not merged across answers")
 def test_wired_txt_from_another_answer_prefers_ipv6_over_wifi():
     wifi = (
-        '=;wlan0;IPv4;example;_ragon-node._tcp;local;example.local;192.0.2.10;8000;'
+        "=;wlan0;IPv4;example;_ragon-node._tcp;local;example.local;192.0.2.10;8000;"
         '"node=example-node" "wired=2001:db8::20"'
     )
     wired = (
-        '=;wlan0;IPv6;example;_ragon-node._tcp;local;example.local;2001:db8::20;8000;'
+        "=;wlan0;IPv6;example;_ragon-node._tcp;local;example.local;2001:db8::20;8000;"
         '"node=example-node"'
     )
     for answers in ((wifi, wired), (wired, wifi)):
@@ -1231,6 +1227,34 @@ def test_wired_txt_from_another_answer_prefers_ipv6_over_wifi():
         assert node["address"] == "2001:db8::20"
     (node,) = NodeBrowser.parse(wifi)
     assert node["address"] == "192.0.2.10"
+
+
+def test_node_advertises_only_addresses_of_live_wired_interfaces(tmp_path, monkeypatch):
+    net = tmp_path / "net"
+    (net / "eth0").mkdir(parents=True)
+    (net / "eth1").mkdir()
+    (net / "wlan0" / "wireless").mkdir(parents=True)
+    adapters = [
+        {
+            "ifname": interface,
+            "flags": flags,
+            "addr_info": [{"scope": "global", "local": address} for address in addresses],
+        }
+        for interface, flags, addresses in [
+            ("eth0", ["UP", "LOWER_UP"], ["2001:db8::20", "192.0.2.20"]),
+            ("eth1", ["UP"], ["192.0.2.30"]),
+            ("wlan0", ["UP", "LOWER_UP"], ["192.0.2.40"]),
+        ]
+    ]
+    monkeypatch.setattr(NodeServiceFile, "net_interfaces", net)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda argv, **_: subprocess.CompletedProcess(argv, 0, stdout=json.dumps(adapters)),
+    )
+
+    text = NodeServiceFile.render(8000, NODE_ID, "0.9.13")
+    assert NodeServiceFile.parse(text)["wired"] == "192.0.2.20,2001:db8::20"
 
 
 def test_addresses_rank_ipv4_then_global_ipv6_then_link_local_then_anything_else():

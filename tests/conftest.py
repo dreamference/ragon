@@ -252,6 +252,7 @@ def _isolate_node_advert(tmp_path_factory, monkeypatch):
 
     scratch = tmp_path_factory.mktemp("avahi") / "ragon-node.service"
     monkeypatch.setattr(NodeServiceFile, "service_path", scratch)
+    monkeypatch.setattr(NodeServiceFile, "net_interfaces", scratch.parent / "net")
     monkeypatch.setattr(
         NodeAdvertiser,
         "run_privileged",
