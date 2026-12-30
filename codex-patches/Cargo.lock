@@ -13052,6 +13052,7 @@ dependencies = [
  "ragon-airgapped",
  "ragon-safegit",
  "regex-lite",
+ "same-file",
  "serde",
  "serde_json",
  "toml 0.9.11+spec-1.1.0",
