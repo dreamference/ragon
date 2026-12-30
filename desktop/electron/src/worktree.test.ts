@@ -4,6 +4,7 @@
 // both ways, environments read from .codex/ and .ragon/ and written to .ragon/ only, and a
 // task's output. Each repository lives in a temporary folder with no global git configuration.
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -331,6 +332,29 @@ describe("managed worktrees", () => {
     expect(run(source, "status", "--porcelain")).toContain("src/new.py");
     await expect(worktree.create({ sourceCwd: source, base: "--upload-pack=x", withChanges: false, worktreeRoot: root })).resolves.toBeTruthy();
     await expect(worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: "relative" })).rejects.toThrow("absolute");
+  }, 45_000);
+
+  it.fails("restores a binary snapshot larger than the diff display buffer (bug #6183)", async () => {
+    const { source, root } = repo();
+    const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const bytes = randomBytes(16 * 1024 * 1024);
+    bytes[0] = 0;
+    fs.writeFileSync(path.join(created.root, "large.bin"), bytes);
+    const snapshot = await worktree.remove(source, created.root, root, "large");
+    const restored = await worktree.restore(source, snapshot!, root);
+    expect(fs.readFileSync(path.join(restored.root, "large.bin")).equals(bytes)).toBe(true);
+  }, 45_000);
+
+  it.fails("removes the unpublished checkout when snapshot application fails (bug #6183)", async () => {
+    const { source, root } = repo();
+    const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    // The source's .worktreeinclude supplies an ignored .env to each new checkout.
+    // A snapshot that adds .env cannot apply over that existing file.
+    fs.writeFileSync(path.join(created.root, ".env"), "different\n");
+    run(created.root, "add", "-f", ".env");
+    const snapshot = run(created.root, "commit-tree", run(created.root, "write-tree"), "-p", "HEAD", "-m", "snapshot");
+    await expect(worktree.restore(source, snapshot, root)).rejects.toThrow(".env");
+    expect((await worktree.list(source, root)).map((entry) => entry.root)).toEqual([created.root]);
   }, 45_000);
 
   // Creating, snapshotting, and restoring real Git worktrees can exceed 5 s on macOS x64 CI.
@@ -758,7 +782,8 @@ describe("managed worktrees", () => {
       expect(run(ignored, "tag", "--no-merged", "origin/main")).toBe("v0");
       const marker = path.join(path.dirname(source), "ran-fsmonitor");
       const probe = path.join(path.dirname(source), "probe.mjs");
-      fs.writeFileSync(probe, `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
+      fs.writeFileSync(probe, `import { randomBytes } from "node:crypto";
+import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
       run(ignored, "config", "core.fsmonitor", `"${process.execPath}" "${probe}"`);
       expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
       expect(fs.existsSync(checkout)).toBe(false);
