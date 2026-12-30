@@ -650,6 +650,10 @@ pub fn validate(dir: &Path) -> Result<Staged, String> {
             "refused: the name {name:?} is not a legal skill name (lowercase letters, digits and hyphens, at most 64)"
         ));
     }
+    let reserved = crate::links::LINK_PREFIX;
+    if name.starts_with(reserved) {
+        return Err(format!("refused: the name {name:?} starts with {reserved:?}, which is kept for the folders of linked skills"));
+    }
     let files = files_of(dir);
     // Codex searches a skills folder to any depth, so a `SKILL.md` deeper down is offered as a skill
     // of its own that ragon skill list, disable and the catalogue budget never see. One in a hidden
@@ -1391,7 +1395,6 @@ mod tests {
 
     /// #6213: a name under the prefix of the link folders is refused before anything is installed.
     #[test]
-    #[ignore = "bug #6213"]
     fn validate_refuses_reserved_from_prefix() {
         let dir = scratch("reserved-prefix");
         std::fs::write(dir.join("SKILL.md"), "---\nname: from-example\ndescription: Read notes.\n---\n# x\n").unwrap();
