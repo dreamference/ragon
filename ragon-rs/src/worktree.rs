@@ -1451,6 +1451,26 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), "model = [\n");
     }
 
+    #[test]
+    #[ignore = "bug #6229: the launcher does not record use of a resumed worktree"]
+    fn a_session_another_process_works_in_is_not_removed() {
+        let fixture = Fixture::new("resumed");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (mut session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        session.pid = 0;
+        session.write().unwrap();
+
+        let (mut unused, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        unused.pid = 0;
+        unused.write().unwrap();
+
+        prepare(vec!["ragon".into()], args(&["resume"]), &home, false, &session.checkout.join("sub"));
+        prepare(vec!["ragon".into()], Vec::new(), &home, true, &repo);
+
+        assert!(session.checkout.is_dir(), "the resumed session lost its checkout");
+        assert!(!unused.checkout.exists(), "an unused clean checkout should still be removed");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_record_without_a_pid_is_finished_and_a_process_of_another_user_is_running() {
