@@ -567,7 +567,13 @@ impl CommandHost<'_> {
 #[cfg(any(windows, test))]
 fn page_service_pids(service: &str, query: impl FnMut(&str) -> std::io::Result<u32>) -> std::io::Result<Vec<u32>> {
     use ragon_supervisor::{advisor_stage, job_service, public_service};
-    let names = [service, &job_service::name(service), advisor_stage::SERVICE, public_service::SERVICE_NAME];
+    let names = [
+        service,
+        &job_service::Work::Jobs.name(service),
+        &job_service::Work::Night.name(service),
+        advisor_stage::SERVICE,
+        public_service::SERVICE_NAME,
+    ];
     names.into_iter().map(query).collect()
 }
 
@@ -1044,7 +1050,6 @@ mod tests {
     use std::cell::RefCell;
 
     #[test]
-    #[ignore = "bug #5618: a running Night Shift service blocks the update preflight"]
     fn check_pages_recognizes_running_night_worker() {
         use ragon_web_server::page_process::{Answer, Held, Listed, Machine, node::Node};
         use std::{collections::BTreeSet, io};
