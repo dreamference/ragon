@@ -2096,6 +2096,99 @@ esac
         result.unwrap();
     }
 
+    /// Tracker #6253: a member that lost a job (pruned, its folder wiped) or is no longer paired takes
+    /// one row with it, never the list.
+    #[tokio::test]
+    #[ignore = "bug #6253"]
+    async fn board_6253_one_lost_or_unpaired_member_job_does_not_fail_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let (config, bin) = (home.join(".config/dreamference"), home.join(".local/bin"));
+        std::fs::create_dir_all(config.join("nodes")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let local = "11111111-1111-4111-8111-111111111111";
+        let member = "22222222-2222-4222-8222-222222222222";
+        let gone = "33333333-3333-4333-8333-333333333333";
+        std::fs::write(config.join("node-id"), local).unwrap();
+        std::fs::write(config.join("node-advertise.json"), r#"{"auth":"primary"}"#).unwrap();
+        std::fs::write(
+            config.join(format!("nodes/{member}.json")),
+            json!({ "node": member, "name": "Member", "user": "sample" }).to_string(),
+        )
+        .unwrap();
+        // The primary's index and receipts are the native runner's own; only the hop is a stand-in.
+        let member_ssh = bin.join("member-ssh");
+        let asked = home.join("asked");
+        std::fs::write(
+            &member_ssh,
+            format!("#!/bin/sh\ncat >/dev/null\necho \"$1\" >>{asked:?}\necho '{{\"ok\":false,\"refused\":\"no_job\",\"summary\":\"no such job\"}}'\n"),
+        )
+        .unwrap();
+        let admin = bin.join("ragon-admin");
+        std::fs::write(
+            &admin,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, os, subprocess, sys
+
+text = sys.stdin.read()
+req = json.loads(text)
+if sys.argv[1:] == ["node", "admin-hop"]:
+    print(json.dumps([{member_ssh:?}]) if req["op"] == "resolve" else json.dumps("token"))
+    sys.exit(0)
+env = dict(os.environ, RAGON_TEST_6253_REQUEST=text)
+test = "admin::runtime::tests::board_6253_native_runner_answers"
+out = subprocess.run([{exe:?}, "--exact", test, "--ignored", "--nocapture"], env=env, capture_output=True, text=True).stdout
+print(next(line.split("ANSWER ", 1)[1] for line in out.splitlines() if "ANSWER " in line))
+"#,
+                exe = std::env::current_exe().unwrap(),
+            ),
+        )
+        .unwrap();
+        for script in [&member_ssh, &admin] {
+            std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (lost, done, unpaired) = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc");
+        for (id, node, state) in [(lost, member, "running"), (done, member, "done"), (unpaired, gone, "running")] {
+            let record = json!({ "id": id, "node": node, "action": "server.stop", "admin": { "id": "u1", "username": "ana" },
+                "started": "2026-12-01T00:00:00Z", "ended": null, "state": state });
+            let answer = super::super::native_runner::run_one(home, &json!({ "op": "job.index", "record": record }));
+            assert_eq!(answer["ok"], true, "{answer}");
+        }
+
+        let server = Server::new(Config::for_test(home, home.join("ragon"), 3100)).unwrap();
+        install(&server, home);
+        let board = server.admin.jobs.board();
+        let states = |rows: Vec<Value>| -> Vec<(String, String)> {
+            let mut states: Vec<_> = rows.iter()
+                .map(|row| (row["id"].as_str().unwrap().to_owned(), row["state"].as_str().unwrap().to_owned())).collect();
+            states.sort();
+            states
+        };
+        let expected = |rows: &[(&str, &str)]| -> Vec<(String, String)> {
+            rows.iter().map(|(id, state)| (id.to_string(), state.to_string())).collect()
+        };
+        let rows = board.list(Some(member)).await.expect("the member's other jobs are listed");
+        let row = rows.iter().find(|row| row["id"] == lost).unwrap();
+        assert!(row["ended"].is_string() && row["admin"]["id"] == "u1" && row["action"] == "server.stop", "{row}");
+        assert_eq!(states(rows), expected(&[(lost, "interrupted"), (done, "done")]));
+        // The lost job is settled: it ages out as every ended one, and its member is not asked again.
+        for _ in 0..2 {
+            let rows = board.list(None).await.expect("all other jobs are listed");
+            assert_eq!(states(rows), expected(&[(lost, "interrupted"), (done, "done"), (unpaired, "unknown")]));
+        }
+        assert_eq!(std::fs::read_to_string(&asked).unwrap(), format!("admin-job status {lost}\n"));
+    }
+
+    /// No test of its own: the native `ragon-admin admin-exec` of the test above, one request a process.
+    #[test]
+    #[ignore = "run by board_6253_one_lost_or_unpaired_member_job_does_not_fail_the_list"]
+    fn board_6253_native_runner_answers() {
+        let Ok(request) = std::env::var("RAGON_TEST_6253_REQUEST") else { return };
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        println!("\nANSWER {}", super::super::native_runner::run_one(&home, &serde_json::from_str(&request).unwrap()));
+    }
+
     #[tokio::test]
     async fn t9_startup_registers_paired_inventory_and_the_member_hop() {
         let home = std::env::temp_dir().join(format!("ragon-admin-t9-{}", rand::random::<u64>()));
