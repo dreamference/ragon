@@ -245,13 +245,6 @@ pub fn raised_step_command() -> String {
     "$Steps = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Ragon Setup'; $Admins = @('S-1-5-18', 'S-1-5-32-544'); $Closed = try { $Item = Get-Item -Force -LiteralPath $Steps -ErrorAction Stop; $List = Get-Acl -LiteralPath $Steps -ErrorAction Stop; $Kind = [Security.Principal.SecurityIdentifier]; $Rules = @($List.GetAccessRules($true, $true, $Kind)); $Item.PSIsContainer -and -not ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $List.AreAccessRulesProtected -and ($Admins -contains $List.GetOwner($Kind).Value) -and ($Rules.Count -gt 0) -and (@($Rules | Where-Object { ($Admins -notcontains $_.IdentityReference.Value) -and (([string]$_.AccessControlType -ne 'Allow') -or ([int]$_.FileSystemRights -band -bnot 0x1200A9)) }).Count -eq 0) } catch { $false }; if ($Closed) { Get-ChildItem -LiteralPath $Steps -Directory | Where-Object { $_.Name -match '^[0-9a-f]{32}$' -and $_.CreationTime -lt (Get-Date).AddHours(-1) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue; if (-not (Get-ChildItem -LiteralPath $Steps -Force)) { Remove-Item -LiteralPath $Steps -ErrorAction SilentlyContinue } }".to_string()
 }
 
-/// The PowerShell with which the primary's watchdog removes its own service and this program of it, which
-/// only administrators can change. One line, to paste.
-pub fn watchdog_command(program: &Path, purge: bool) -> String {
-    let purge = if purge { " --purge" } else { "" };
-    format!("& {} uninstall{purge}; if ($LASTEXITCODE) {{ throw 'it was not removed' }}", quoted(&program.to_string_lossy()))
-}
-
 /// What `powershell.exe -EncodedCommand` takes: the script in UTF-16LE, in base64. No quoting of
 /// a command line can then go wrong.
 pub fn encoded(script: &str) -> String {
@@ -481,19 +474,9 @@ pub fn refusal(version: Option<&str>, bin: &Path, is_node: bool, builds_share_th
 #[cfg(any(windows, test))]
 fn windows_client_admin_cleanup(
     rule_dirs: &[PathBuf],
-    watchdog: Option<&Path>,
-    purge: bool,
     run_elevated: impl Fn(&str) -> Result<(), String>,
     left: &mut Vec<String>,
 ) {
-    // The steps that may need someone at the screen come first.
-    if let Some(program) = watchdog {
-        let command = watchdog_command(program, purge);
-        match run_elevated(&command) {
-            Ok(()) => println!("✅ The primary's watchdog removed."),
-            Err(why) => left.push(format!("the primary's watchdog: {why}; an administrator removes it with, in PowerShell: {command}")),
-        }
-    }
     let command = format!("{}; {}", firewall_command(rule_dirs), raised_step_command());
     match run_elevated(&command) {
         Ok(()) => println!("✅ Firewall: this install's mDNS rules removed."),
@@ -1353,10 +1336,6 @@ mod platform {
             format!("its entry in your Path ({})", bin.display()),
             format!("the mDNS firewall rules of {} and the setup's logs in Program Files (an Administrator step)", rule_dirs.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>().join(" and ")),
         ];
-        let watchdog = ragon_primary_watchdog::installed_program().ok().filter(|program| program.is_file());
-        if let Some(program) = &watchdog {
-            plan.push(format!("the primary's watchdog and its service ({} uninstall, an Administrator step)", program.display()));
-        }
         if let Some(file) = &stale_record {
             plan.push(format!("{} (the record of a desktop app that is gone)", file.display()));
         }
@@ -1380,7 +1359,7 @@ mod platform {
 
         let mut left = Vec::new();
         left.extend(remove_web_service(ragon_node_locator::home_dir().as_deref(), codex_home));
-        windows_client_admin_cleanup(&rule_dirs, watchdog.as_deref(), options.purge, run_elevated, &mut left);
+        windows_client_admin_cleanup(&rule_dirs, run_elevated, &mut left);
         match registry::remove_from_user_path(bin) {
             Ok(true) => println!("✅ Path: {} removed (new terminals see it).", bin.display()),
             Ok(false) => {}
@@ -1726,16 +1705,6 @@ mod tests {
     }
 
     #[test]
-    fn the_watchdog_command_quotes_the_program_and_fails_when_it_does() {
-        let program = Path::new(r"C:\Program Files\O'Brien\ragon-primary-watchdog.exe");
-        let line = r"& 'C:\Program Files\O''Brien\ragon-primary-watchdog.exe' uninstall";
-        let fails = "; if ($LASTEXITCODE) { throw 'it was not removed' }";
-        assert_eq!(watchdog_command(program, false), format!("{line}{fails}"));
-        assert_eq!(watchdog_command(program, true), format!("{line} --purge{fails}"));
-    }
-
-    #[test]
-    #[ignore = "bug #5736: client uninstall schedules removal of the primary watchdog"]
     fn windows_per_user_uninstall_keeps_primary_watchdog() {
         let temp = tempfile::tempdir().unwrap();
         let watchdog = temp.path().join("ragon-primary-watchdog.exe");
@@ -1745,8 +1714,6 @@ mod tests {
         let mut left = Vec::new();
         windows_client_admin_cleanup(
             &[client_bin],
-            Some(&watchdog),
-            true,
             |command| {
                 commands.borrow_mut().push(command.to_owned());
                 Ok(())
@@ -1756,6 +1723,7 @@ mod tests {
         let commands = commands.into_inner();
         assert_eq!(commands.len(), 1, "client uninstall only elevates for client cleanup: {commands:?}");
         assert!(commands[0].contains("Get-NetFirewallRule"));
+        assert_eq!(std::fs::read(&watchdog).unwrap(), b"machine-owned watchdog fixture");
         assert!(left.is_empty());
     }
 
