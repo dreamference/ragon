@@ -1,6 +1,6 @@
 # The Ragon service: one service, one port, one design on Linux, Windows and Mac
 
-**Status:** specification only, nothing of it is built. **Decided by the owner** on 2026-12-29 in three rounds, 48 answers (§0.2), and six rulings of 23:52Z the same day: [FRONTDOOR](./DREAMFERENCE_FRONTDOOR.md) stands wherever the two differed. FrontDoor is the design of the site; this document says how each machine runs it (§18). **Built** in steps by the dates of FrontDoor's stages, 0.9.13 and 0.9.14 (§16); it gates 1.0. **Tracker:** ragon-tracker #5426, specification #5434, steps #5437, #5439, #5441, #5442, #5444, #5445, #5446, #5448, #5449, #5450, #5451, #5452, #5478 and #5117, gate #5432 (§16).
+**Status:** specification only, nothing of it is built. **Decided by the owner** on 2026-12-29 in three rounds, 48 answers (§0.2), and six rulings of 23:52Z the same day: [FRONTDOOR](./DREAMFERENCE_FRONTDOOR.md) stands wherever the two differed. Five answers of 2026-12-30 on company networks came after them (§0.2). FrontDoor is the design of the site; this document says how each machine runs it (§18). **Built** in steps by the dates of FrontDoor's stages, 0.9.13 and 0.9.14 (§16); it gates 1.0. **Tracker:** ragon-tracker #5426, specification #5434, steps #5437, #5439, #5441, #5442, #5444, #5445, #5446, #5448, #5449, #5450, #5451, #5452, #5478 and #5117, gate #5432 (§16), company network #5514.
 
 ## 0. How to read this
 
@@ -85,6 +85,18 @@ The text is the owner's record, word for word. The last column names the ruling 
 | C7 | Reliability rules chosen: every request has a deadline and can be cancelled; retries only for requests marked safe to repeat, with a request id. (NOT chosen in this round: one health path for every part; versioned messages across one release. The spec may still propose them; they are not owner rules.) | 5.9 | – |
 | C8 | Fast links: BUILD THE RDMA PATH FOR DGX SPARK PAIRS NOW (not "TCP first, measure"). | 13 | – |
 
+**Company networks.** On 2026-12-30 the owner answered twelve questions on running Ragon inside a large company network, a bar for 1.0 on one site. Five of them say what the service does:
+
+| Answer of 2026-12-30 | Text | Section |
+|---|---|---|
+| 2 | Discovery: the company's DNS name is the normal way in a company (a DNS service record read when present); multicast is a convenience that may be off. | 5.11 |
+| 3 | Certificates: the door can present a certificate issued by the company for its name; the primary's own authority stays for the node links only. | 5.11 |
+| 4 | Trust: a "company network" mode: nothing listens beyond loopback except the door and the node port, both with TLS and identity; the home default (trusted LAN) stays. | 5.11 |
+| 5 | Outbound: honour the system's proxy settings and the company's trusted certificates everywhere that goes out; one test behind an inspecting proxy. | 9.3 |
+| 7 | Routed networks: primary and nodes may sit in different subnets with firewalls between: one documented port per needed direction, by name, no multicast, no SSH. | 5.11 |
+
+The others (6 and 8 to 12) are not this document's; ragon-tracker #5514 carries them.
+
 ### 0.3 Where two decisions meet
 
 This table is about answers and decisions that meet outside the six rulings. Where a later round and an earlier decision differ, the later one decides, and this table says so. What the six rulings changed is in §0.2, and every point of contact with FrontDoor is in §18.
@@ -100,6 +112,8 @@ This table is about answers and decisions that meet outside the six rulings. Whe
 | C4, mutual TLS as the identity; C8 | The identity stays with C4: the ends agree on RDMA over that connection. The bytes on the cable are not protected by it. Asked as Q2 |
 | C7, a request can be cancelled; B9, a job goes on without its sender | A request and a job are two things. The request ends when the job is on disk (S6.16) |
 | C8, "now"; B19, the order of the steps | RDMA comes in 0.9.13 (E11), on the link of step E8, and does not wait for the front port to carry the link (E10, 0.9.14) |
+| C8, RDMA without encryption on a direct cable; answer 4 of 2026-12-30, TLS on everything in company-network mode | Answer 4, in that mode only: the cable then carries TLS. Asked as Q21 |
+| B8, the overlay and the relay box stay as they are; answer 5 of 2026-12-30, everything that goes out honours the proxy | Both: what cannot pass a proxy is not led round it, and says so. Asked as Q22 |
 
 ## 1. The line between the service and the user's program
 
@@ -329,6 +343,7 @@ The program folders are those of [UPDATE_ROLLBACK §3](./DREAMFERENCE_RAGON_UPDA
 | Key | Made | Used for |
 |---|---|---|
 | the machine's key and certificate | the key at setup; the certificate by the primary's authority, for a node at pairing | the TLS of the machine's one port; mutual TLS between the primary and a node |
+| the door's company key and certificate (the primary only, when an administrator sets one) | the key on the primary, with a signing request for the company's authority; the certificate is brought in by the administrator | the door's TLS towards everybody but the cluster's machines (§5.11) |
 | certificate authority (the primary only) | at setup | signs the certificates of its nodes |
 | the peer's certificate | at pairing | on a node: who is its primary; on the primary: which nodes are its own |
 | sign-in signing key (the primary only) | at setup | the accounts part |
@@ -384,7 +399,7 @@ mDNS, the announcement of §5.4, is multicast on UDP 5353 and is the system's ow
 
 ### 5.2 What the door speaks
 
-This is the primary's door; what the node port knows is in §5.6. HTTPS with HTTP/2; HTTP/1.1 is accepted (C1). TLS 1.3, and 1.2 for programs of others. Answers stream as server-sent events. The certificate comes from the primary's authority and a client keeps it from the first contact, as today ([AUTH §6](./DREAMFERENCE_AUTH.md)).
+This is the primary's door; what the node port knows is in §5.6. HTTPS with HTTP/2; HTTP/1.1 is accepted (C1). TLS 1.3, and 1.2 for programs of others. Answers stream as server-sent events. The certificate comes from the primary's authority and a client keeps it from the first contact, as today ([AUTH §6](./DREAMFERENCE_AUTH.md)); with a company's certificate §5.11 says what differs.
 
 | Path | Goes to | Who |
 |---|---|---|
@@ -428,12 +443,12 @@ A primary sends nothing about a user to a node (FRONTDOOR R17). A node knows its
 
 The service announces `_ragon-node._tcp` with the same keys as today: through Avahi on Linux, through the system's own responder on the Mac, by itself on Windows. On Linux it asks Avahi over D-Bus, as the cluster's name does today; the file in `/etc/avahi/services` goes, because it belongs to root. Clients browse as now and see primaries only.
 
-- **S5.10.** A machine MUST be found by its node id, and no program may keep an address as the way to it. A remembered address may be tried first, and counts only when the certificate that answers names the node id. Test: `tests/test_ragon_service_discovery.py::test_a_node_with_a_new_address_is_found_by_id`.
+- **S5.10.** A machine MUST be found by its node id, and no program may keep an address as the way to it. A remembered address may be tried first, and counts only when the certificate that answers names the node id, or, at a door with a company's certificate, the DNS name that was asked for (§5.11). Test: `tests/test_ragon_service_discovery.py::test_a_node_with_a_new_address_is_found_by_id`.
 - **S5.11.** The announcement MUST be made only while the machine's port answers, and is withdrawn when the service stops. Test: `tests/test_ragon_service_discovery.py::test_a_stopped_service_is_not_announced`.
 
 Only primaries are shown to people (FRONTDOOR R11). A node announces itself with its place in the cluster, so that its primary finds it again at a new address; no client offers it. The off switch, `--no-advertise`, stays. The announcement carries the door port and no secret.
 
-**With the air gap on** the service looks for nobody and connects to nobody (S9.8). The announcement stays: it goes no further than the local link, says only that this node is here, and without it no client in a closed network would find its primary. That is a reading of B14, and part of question Q11.
+**With the air gap on** the service looks for nobody and connects to nobody (S9.8). The announcement stays: it goes no further than the local link, says only that this node is here, and without it a client in a closed network would find its primary only by a DNS name (§5.11). That is a reading of B14, and part of question Q11.
 
 ### 5.5 Pairing without SSH
 
@@ -533,6 +548,42 @@ A model request that a primary sends to a node is marked safe: the node computes
 The door decides it by the placement of FRONTDOOR §2.4, and nothing in the service decides it a second time. A conversation goes to its home. It moves only when the home is gone, or is still full when the wait of rule 2 in FRONTDOOR §2.4.2 has ended; then it goes to any machine that this placement picks, on any of the three systems (FRONTDOOR R20, R21, R69). A part that restarts, a drain and an update change where a conversation goes only through that placement.
 
 - **S5.34.** A conversation whose home fits it and has a seat MUST go to its home, also when a machine of another platform is faster or has nothing to do. Test: `tests/test_ragon_service_door.py::test_a_conversation_goes_home_first`.
+
+### 5.11 Inside a company's network
+
+FrontDoor gives a cluster one name and lets a client type it (FRONTDOOR R9, R11). In a company that name is one of the company's own DNS, and four things follow. Each can be used without the others, and none changes a primary on which nobody sets it.
+
+**Found by name.** A client takes the name that a person or the company's settings gave it. Without one it asks the DNS for the service record `_ragon-node._tcp` in the machine's own domain; the record gives name and port, and the client shows the name and asks once before it uses it, because a DNS answer proves nothing. Only then does it look at the list of §5.4. Pairing keeps a DNS name of the other side beside the node id, where there is one: the name gives the address, the certificate says who answers. A machine without a DNS name is found by the announcement only, so not across subnets, and pairing says that.
+
+- **S5.35.** With multicast blocked, a client MUST find the primary, and a primary and its node each other, by DNS name alone. Test: `tests/test_ragon_service_discovery.py::test_everybody_is_found_by_dns_name_without_multicast`.
+
+**The company's certificate.** An administrator can give the door a certificate that the company issued for its name. The key is made on the primary (S4.3), and `ragon-admin` writes the signing request. A client checks such a certificate as any program does: the chain against the certificates that its system trusts, and the name against the one that was asked for. It asks nothing at first contact and nothing when the certificate is renewed. A client whose system does not trust the company's authority does what FRONTDOOR R13 says. The cluster's own machines ask the door for the primary's node id instead of its DNS name and get the authority's certificate, on the same port **(guess: that each of our programs can choose by the name that is asked for; measured in step N4)**. The status names the day on which the certificate ends from 30 days before, and the door never goes back to another one by itself. Without a company's certificate FRONTDOOR R12 and R13 hold unchanged (question Q20).
+
+- **S5.36.** With a company's certificate set, the door MUST present it to every caller except the cluster's own machines, whose links use the authority's certificates and accept no other. Test: `tests/test_ragon_service_door.py::test_the_company_certificate_is_for_the_door_only`.
+
+**Company-network mode.** It is a setting of each machine, off by default, made at setup or with `ragon-admin` by an administrator; the primary's status names a node that does not have it. With it on:
+
+- the only listener of Ragon beyond loopback is the machine's one port: the door on the primary, the node port on a node. The announcement is off, and on Windows with it UDP 5353;
+- at the door S5.24 says who comes in, and an optional key (FRONTDOOR OP23) does not exist, however Q9 is answered; at the node port the primary's certificate decides (S5.19);
+- while a port of §16.2 is still open on the machine, the mode cannot be turned on, and the refusal names the port;
+- a direct cable between two DGX Sparks carries TLS (question Q21).
+
+At home nothing changes: the announcement, the trust at first contact and the rest of this document hold as they are.
+
+- **S5.37.** In company-network mode a scan of all TCP and UDP ports from another machine MUST find the machine's one port and nothing else of Ragon, and that port answers only over TLS and by the rules of S5.24 or S5.19. Test: `tests/test_ragon_service_door.py::test_company_mode_leaves_one_port_with_tls_and_identity`.
+
+**Subnets with firewalls between them.** These are all the directions that a cluster needs. Each is one TCP port, opened from the left to the right; the answers come back on the same connection.
+
+| From | To | Port | For |
+|---|---|---|---|
+| a client, a browser, a phone, another tool | the primary | the door port, 443 | everything a user does |
+| the primary | each node | the node port, 443 (question Q13) | model requests and control (§5.6) |
+| each node | the primary | the door port, 443 | pairing, models (§5.8), leaving the cluster |
+| an advisor stage | its paired neighbour | that machine's one port, 443, from step E10 on; until then the port of S13.57 | the engine link, only where an advisor is split |
+
+Nothing goes from one node to another besides the last row, and nothing from the primary to a client. What leaves the site is in §9. SSH is in no row: each use of it between machines ends with its step in §16.2. `ragon-admin node push` (§5.5) is an installer that needs SSH; where a firewall stops it, Ragon is installed at the new machine itself. When a direction is closed, the status names the two machines and the port.
+
+- **S5.38.** A cluster whose machines are in different subnets MUST do all its work with only the ports of this table open, by name, without multicast and without SSH. Test: `tests/test_ragon_service_peer.py::test_a_cluster_works_across_subnets_on_the_listed_ports`.
 
 ## 6. Jobs run as the paired user
 
@@ -813,6 +864,23 @@ The air gap meant here is the machine's, which an administrator sets for the ser
 - **S9.7.** A release MUST pass this audit on a real machine of each of the three systems. Test: `tests/test_ragon_service_egress.py::test_the_release_gate_asks_for_three_audits`.
 
 The system's own traffic (mDNS, updates of the system, certificate checks) is outside the verdict, and the report says so, as today.
+
+### 9.3 A proxy, and the certificates that a company trusts
+
+In a company the way out is often a proxy, and some proxies open the TLS of what passes and close it again with a certificate of the company. A part that ignores either does not work there.
+
+- The supervisor reads the system's proxy settings with their exceptions, and the certificates that the system trusts. It hands both to every part that has an outward row, to those in containers too, at the start and again after a change **(guess: where each system keeps the proxy for an account that nobody signs in with, and whether an automatic configuration file can be read there; measured in step N1)**. Where the system has no such setting, an administrator names the proxy with `ragon-admin`. Its password, if it has one, is a key (S4.8).
+- `ragon update` and setup are no parts, but they go out too and do the same. The signature of a release is still what proves it.
+- When the proxy does not answer or refuses, the part says so. It never goes round it.
+- **The cluster's own links are not meant.** Loopback, and the connections between primary, nodes and stages, go direct, and no certificate of the system vouches for a machine of the cluster: only the primary's authority does, or between stages the kept key. A proxy that opens such a link breaks it, and that is right.
+- The sign-in provider's own trusted certificate ([ENTERPRISE_AUTH §2](./DREAMFERENCE_ENTERPRISE_AUTH.md)) stays limited to that provider and is used beside those of the system.
+- With the air gap on nothing changes: a part that is stopped reaches no proxy either.
+- What cannot pass an HTTP proxy, the overlay client's UDP and the tunnel of §7.4, is question Q22.
+
+- **S9.9.** Every connection that a part, setup or an update opens to a destination outside the cluster MUST follow the system's proxy settings and accept the certificates that the system trusts. Test: `tests/test_ragon_service_egress.py::test_every_part_goes_out_through_an_inspecting_proxy`.
+- **S9.10.** The audit MUST judge a connection to the proxy by the destination that was asked of the proxy, and one whose destination it cannot see makes the result "not proven". Test: `tests/test_ragon_service_egress.py::test_the_audit_sees_through_the_proxy`.
+
+The proxy itself, the DNS names of paired machines and the provider are rows of the one list (S9.1) that an administrator's setting fills in. How the audit learns the destination on each system is measured in step N11 **(guess: from the request to the proxy, which is readable when the way to the proxy is not encrypted)**.
 
 ## 10. The model server as a child
 
@@ -1171,6 +1239,7 @@ Found with `rg -n -i "forced command|over SSH|SSH pairing|:2222|:3200|enable-lin
 | 57 | `docs/dev/advisor.md` | "Under air-gap `on`, `ragon advise` still asks an Advisor that setup installed on this box" | it still asks; with the machine's air gap on, an advisor that is split over machines rests and says so | N1 |
 | 58 | `docs/nodes/air-gap.md` | "It does not unplug the node: downloads you start yourself, updates and [remote access](remote.md) still use the network." | that stays true of a session's level. The machine's level stops remote access and everything else that the service opens; an update that a person starts is the person's | N1, N9 |
 | 20 | FRONTDOOR OP22, OP32, OP35 | "That port is the one exception to R9 until stage 2"; "Plain admin jobs stay."; "Git goes directly to the machine that hosts the forge." | the first ends as FrontDoor says, in stage 2; the second stays, sent by the primary through the node port and not over SSH; the third stays, git goes to the primary and there through the door | N3, N5, N8 |
+| 60 | FRONTDOOR R12 | "The certificate comes from the primary's own authority." | stays where no company's certificate is set; where one is, the door presents that one and the authority's is for the cluster's own links (S5.36). Question Q20 | N2, N4 |
 | 21 | FRONTDOOR R35 | "The node port accepts only the primary's certificate." (port 18200) | stays word for word, for every path (S5.19); only the number changes (question Q13) | N4 |
 | 22 | RAGON_ASK §4 | "run as a systemd user unit, `ragon-web.service`" | on the primary a part of the service, on a node nothing; on a client only while the user runs it, with no start at sign-in (S1.4) | N10 |
 | 23 | MAC_NODE §4.2 | "Automatic login (owner's decision, 2026-12-04)." | no sign-in is needed and setup turns none on (A3); a setting that exists stays. In force when E1 has passed; question Q1 | E1, E9 |
@@ -1248,6 +1317,8 @@ Work on the service follows them like any other work. Where the service touches 
 | Somebody stands in the middle of a pairing | the codes differ: S5.13, S13.21. The code is no secret, so listening gives nothing |
 | A node is stolen or taken over | S5.15 takes its certificate back; until then it can do only what §5.6 names, and a node cannot order its primary: S5.18 |
 | A false announcement on the network | it only gives an address; the certificate decides (§5.4) |
+| A false DNS answer | the same: S5.10; a name that only the DNS gave is shown and confirmed once (§5.11) |
+| A certificate that the company's systems trust is used to pose as the primary or a node | the cluster's machines accept the primary's authority only: S5.36, §9.3. Towards a client it works, as for every site of the company |
 | Weights are changed on the way or at the giver | S12.20, S12.21 |
 | A taken-over stage sends a false header | S13.51 |
 | Somebody taps the RDMA link or changes its bytes | possible only on the direct cable, and there nothing of ours would notice it: S13.61, Q2 |
@@ -1295,17 +1366,17 @@ The rows stand in the order of building. **Needs** names the steps whose work th
 | E2 | The stage's own system job before N1, the supervisor's stage child from N1 on (§13.1); pairing by a compared code, the choice of the link, the weights of a stage | E1 | #5437; the pairing code is shared with N4 | 0.9.12 if proven in time, else 0.9.13 | S13.17 before N1, S13.12 from N1 on; S13.21 | Three Macs with Remote Login off are set up by three commands; after a restart of all three, nobody signed in, the chain answers on the temporary port 7611. Before N1, test the standalone job and restore the node job on removal. From N1, test the supervisor's stage child, remove the role and verify the node service keeps running. Use the existing stage transport until E8. | none |
 | E3 | Status over the stage link; removal, with a comparison like that of S8.17 for what E2 makes | E2 | #5437 | as E2 | S13.41 | Status during an answer: the same tokens. After `remove`: no job, key, listener or file of the stage is left. Before N1, test the standalone job and restore the node job on removal. From N1, test the supervisor's stage child, remove the role and verify the node service keeps running. Use the existing stage transport until E8. | the comparison covers the stage only, by the install record that the Mac has today; N1 widens it to the machine |
 | **0.9.13** | | | | | | | |
-| N1 | The account, folders, keys, logs, `parts.json`, the supervisor on Linux and its watcher on all three systems, one status; the place in the cluster and what runs there (S1.6); setup, control and uninstall of a clean machine (§8.1, §8.2, §8.5); the air gap's level (S9.2, S9.3, S9.8); the advisor stages that exist by then on Macs and Windows nodes become children | none; for the part on a Mac's stage E2, if it is in | #5439; the stages #5437 | 0.9.13 | S2.1 | One of each system: set up on a clean machine, restarted, nobody signed in, the status answers; a killed part comes back; a stopped supervisor is ended and comes back; uninstalled, also after a half-made setup, and the comparison is empty. A Mac with the own job of E2: updated, one stage runs, as a child | a small test program as the part; on Linux no model |
+| N1 | The account, folders, keys, logs, `parts.json`, the supervisor on Linux and its watcher on all three systems, one status; the place in the cluster and what runs there (S1.6); setup, control and uninstall of a clean machine (§8.1, §8.2, §8.5); the air gap's level (S9.2, S9.3, S9.8); the proxy and the trusted certificates handed to every part (S9.9; each part that goes out uses them from its own step on); the advisor stages that exist by then on Macs and Windows nodes become children | none; for the part on a Mac's stage E2, if it is in | #5439; the stages #5437 | 0.9.13 | S2.1 | One of each system: set up on a clean machine, restarted, nobody signed in, the status answers; a killed part comes back; a stopped supervisor is ended and comes back; uninstalled, also after a half-made setup, and the comparison is empty. A Mac with the own job of E2: updated, one stage runs, as a child | a small test program as the part; on Linux no model |
 | E4 | The ledger, the watch and the order at boot | N1 | #5441 | 0.9.13 | S11.2 | One of each: a load past the budget is refused, a forced shortage ends the large child only | a test program that takes memory on command is the large child; the same proof runs with the real engines in E6 and E7 |
 | E5 | The weights folder and the copying of §12.2 | N1 | #5441 | 0.9.13 | S12.10 | A Linux node of the last release: its weights copied, cut in the middle, gone on, every hash right, the old server serving all the while and again after the way back; a full disk in the middle; no byte of weights downloaded | the script gives the "answer of the service" that commits the move; the real one comes with E7 and N12 |
-| N2 | The primary's door on 443 on all three systems (Mac and Windows primaries are FrontDoor's stage 2): TLS, sign-in for everything, the pages and the model's paths, the announcement | N1 | #5439 | 0.9.13 | S5.24 | One of each as a primary: a client finds it and gets an answer through 443; without a sign-in it gets none; port 3100 is closed. A node beside it shows no page and no sign-in. Of the other old ports only those that §16.2 still lists are open | the model server of the last release, started in its own way, stands behind the door |
+| N2 | The primary's door on 443 on all three systems (Mac and Windows primaries are FrontDoor's stage 2): TLS, sign-in for everything, the pages and the model's paths, the announcement; the primary found by DNS name (S5.35); the company's certificate (S5.36) | N1 | #5439 | 0.9.13 | S5.24 | One of each as a primary: a client finds it and gets an answer through 443; without a sign-in it gets none; port 3100 is closed. A node beside it shows no page and no sign-in. Of the other old ports only those that §16.2 still lists are open. Once with multicast blocked and a certificate of a test company: found by DNS name, no question at first contact | the model server of the last release, started in its own way, stands behind the door |
 | E6 | Mac and Windows engines on loopback, under the ledger; on a primary the local face takes port 8000 | E4, E5, N2 | #5441, #5451 | 0.9.13 | S10.3 | One of each: a client gets its answer through the door only, port 8000 is closed to the network, a forced shortage ends the engine only. As a node: a program on the machine itself gets no answer. A small primary loads its model only when its node is gone | none |
 | E7 | The Linux container under `ragon`, and the half of an advisor pair of DGX Sparks as a part; on a primary the local face takes port 8000 | E4, E5, N2 | #5441 | 0.9.13 | S10.12 | A DGX Spark and an AMD machine: it serves, port 8000 is closed to the network, the trip kills it, a killed supervisor leaves no container, a `daemon-reload` does not hurt it | none |
 | N3 | Web search, image search and speech as parts of the primary | N2, E4 | #5442 | 0.9.13 | S7.1 | One of each: a search, a picture and a recording from a client; their old ports are closed, and on a node none of the three runs | none |
 | E9 | The start with nobody signed in | E6, E7 | #5441, #5451 | 0.9.13 | S11.20 | Each of the three systems restarted at the sign-in screen, automatic sign-in off; a client on another machine asks the primary; the first answer is timed from the start point, then a long prompt; once with the network 30 seconds late, once with the disk of the weights late | none |
 | E8 | The FlatBuffers frame and one TLS link for every pair, still on its temporary ports | none; for the three Macs E2 | #5452 | 0.9.13 | S13.51 | Three Macs and one pair: the recorded answers come out the same; a key that is not pinned gets nothing | a pair of DGX Sparks or Windows nodes uses the keys of today's pairing until N4 |
 | E11 | RDMA for two DGX Sparks, agreed over the link of E8 | E7, E8 | #5117 | 0.9.13 | S13.61 | The cabled pair on its temporary port: RDMA is really in use and the other end is the paired one; it answers; the cable is pulled, it goes on over TLS | as E8 |
-| N4 | Pairing by a compared code with a certificate of the primary's authority; the node port with mutual TLS, the requests of §5.6 and their schema; SSH pairings moved over | N2, E6, E7; the pairing code of E2, or it is built here | #5444 | 0.9.13 | S5.12, S5.19 | A primary and a node of different systems with SSH off: paired, status, model set, a question answered by the node, removed. A signed-in user, an API key, a browser and another node get nothing from the node; port 18200 is closed | none |
+| N4 | Pairing by a compared code with a certificate of the primary's authority; the node port with mutual TLS, the requests of §5.6 and their schema; SSH pairings moved over; nodes found by DNS name, the authority's certificate for them beside the company's (S5.35, S5.36) | N2, E6, E7; the pairing code of E2, or it is built here | #5444 | 0.9.13 | S5.12, S5.19 | A primary and a node of different systems with SSH off: paired, status, model set, a question answered by the node, removed. A signed-in user, an API key, a browser and another node get nothing from the node; port 18200 is closed. Once more in two subnets with multicast blocked and a company's certificate at the door | none |
 | N14 | Updates of the nodes, ordered at the primary | N4 | none yet | 0.9.13 | S8.23 | A primary and two nodes: updated one after the other while questions are answered; then a version that does not answer: that node goes back and the order stops | none |
 | **0.9.14** | | | | | | | |
 | N5 | Jobs as a bound account on the primary, and an administrator's plain job on a node, on three systems | N4 | #5444 | 0.9.14 | S6.1 | One of each as a primary and as a node: a job runs as the named account with nobody signed in, trips its cap, survives the sender. An agent run and a night task sent to the node are refused. Two people on the primary and two administrators with jobs on one node at the same time, with the cases of S6.8 and S6.17 | none |
@@ -1317,8 +1388,8 @@ The rows stand in the order of building. **Needs** names the steps whose work th
 | N10 | Pages and Admin on the primary; no start at sign-in on a client | N2, N5 | #5446 | 0.9.14 | S1.4, S7.14 | A client of each system: nothing of Ragon runs after a restart | none |
 | N15 | Moving the primary: the restore on another machine and the guided command (§8.6) | N4, N7, N8 | none yet | 0.9.14 | S8.24 | A primary with a node and a client is restored on a second machine, once with a cut in the middle: accounts, forge and a bridge's link are there, the node and the client accept it once, and no node held a copy before or after | none |
 | E10 | The engine link through the front port | N2, E8, E11; for the three Macs E2 | #5478 | 0.9.14 | S13.55 | Three Macs and a cabled pair: ports 7611 to 7614 and 18930 are closed, the chain and the pair answer | none |
-| N11 | The audit of the service against the one list | N3, E12, N6, N7, N8, N9, N10, E10 | #5450 | 0.9.14 | S9.4 | The audit with every part on, and again with the air gap on, on one of each | none |
-| N12 | The move of existing machines as a whole, the way back, uninstall of a moved machine | E9, N11 | #5449 | 0.9.14 | S8.11 | A primary and a node of the last release of each system, the primary with its parts on: moved, with a cut at each step of §8.4, used, moved back with the new records, moved again; an update whose new version does not answer; uninstalled, and the comparison is empty | none |
+| N11 | The audit of the service against the one list, also behind a proxy (S9.10) | N3, E12, N6, N7, N8, N9, N10, E10 | #5450 | 0.9.14 | S9.4 | The audit with every part on, and again with the air gap on, on one of each; once behind an inspecting proxy with a certificate of its own, with every other way out closed (S9.9) | none |
+| N12 | The move of existing machines as a whole, the way back, uninstall of a moved machine; company-network mode (S5.37) and the whole cluster across subnets (S5.38), because only here the last old port and the last use of SSH are gone | E9, N11 | #5449 | 0.9.14 | S8.11 | A primary and a node of the last release of each system, the primary with its parts on: moved, with a cut at each step of §8.4, used, moved back with the new records, moved again; an update whose new version does not answer; uninstalled, and the comparison is empty. A primary and a node in two subnets, only the ports of §5.11 open, the mode on: a scan of each, then a job, a model copy and an update | none |
 | **1.0** | | | | | | | |
 | N13 | The gate: a program lists every listening port and every Ragon process of a primary and of a node | N12 | #5432 | 1.0 | S16.1 | Every platform after a power cut: one service, one port, nothing left in §16.2, one door in the cluster | none |
 
@@ -1357,6 +1428,9 @@ A test that only sees the good case proves little. These rules need more than on
 | S2.6 | the service account can change the program; the definition; a folder above either |
 | S5.19, S5.32, S5.33 | a signed-in user, an API key, an administrator's browser, another node, an unpaired machine or a program on the node itself gets more than the one sentence; the stage's paired neighbour gets anything but the engine link, or somebody else gets the link; a primary that is not this node's own gets in; a removed one still does |
 | S5.34 | a conversation moves while its home has a seat; it moves before the wait has ended; it does not move when the home is gone |
+| S5.35, S5.38 | multicast gets through in the test; an address was kept from before; one direction of the table is closed and nothing says so; one more port, or SSH, was open and used |
+| S5.36 | a client gets the authority's certificate; a node gets the company's, or accepts it from a false primary; an ended certificate is replaced by another one without an administrator |
+| S5.37 | one listener more, TCP or UDP; the port answers without TLS; the primary has no nodes and serves without a key; the mode goes on while an old port is open |
 | S5.30, S6.8, S6.17 | a second person, a second administrator with a job on the same node, or a newly bound account reads a job; sees it in the list; cancels it. Both jobs run at the same time |
 | S6.5 | one limit is missing: memory, time, number of processes |
 | S6.18 | one of the four kinds is accepted; it is accepted because the primary itself sent it |
@@ -1366,6 +1440,7 @@ A test that only sees the good case proves little. These rules need more than on
 | S8.11, S8.22, S12.14 | a cut in copying, in checking, at the switch, before the first answer, in taking the old files away, in setting the links: two ways can start, or none, or a file is lost |
 | S8.17, S8.19 | a thing of ours is left; an account or a right that was there before is gone; a change by somebody else is called ours; a link leads nowhere; a second run fails |
 | S9.6 | the door, a stage, the copying part or a job sender opens a connection to a peer; and it has to stay green when a peer opens one |
+| S9.9 | one part, one container, setup or the update goes direct, or refuses the proxy's certificate; a part goes round a proxy that is down; a link of the cluster goes to the proxy, or accepts a certificate of the system |
 | S10.21, S11.20 | somebody is signed in at any time before the answer; the machine only answers the status; the answer comes after 180 seconds; no session list was recorded |
 | S11.14, S11.27 | the kill path allocates; the values in force would let Linux take the supervisor first |
 | S12.12, S8.13 | a damaged source leads to a download, or to a stopped old server |
@@ -1393,6 +1468,8 @@ The dates are those of FrontDoor's stages. The trains are the owner's of 2026-12
 | No stage | 0.9.14, as B19 says | N5, E12, N6, N7, N8, N9, N10, E10, N11, N12 |
 | After 1.0 (§4.3) | after 1.0 | a second primary on stand-by, and with it any copy of the primary's records on another machine |
 
+The five points of 2026-12-30 make no step of their own. In 0.9.13 come the DNS name and the company's certificate (N2, N4) and the hand-over of proxy and certificates (N1); in 0.9.14 the audit behind a proxy (N11), and company-network mode and the proof across subnets as a whole (N12). Nothing of them is in 0.9.12.
+
 N4 stood in 0.9.14 before the rulings. It is in 0.9.13 now, because the updates of stage 2 go over its channel. Whether these steps fit the trains has not been measured: nothing of this kind has been built before that would give a time. The leads say so when N1 and E4 are done. Open faults of the sign-in and of the gate are carried in their own issues; no step designs around them.
 
 ## 17. Open questions
@@ -1418,15 +1495,18 @@ None of them reopens an answer or a ruling. Each has a default that holds until 
 17. **Q17. Who can read the authority's key.** FRONTDOOR R37 says only root. The service signs a node's certificate without root, from the Admin page too (FRONTDOOR R57), and A9 keeps keys readable by the service only. Ruling c settles that the authority exists and issues the certificates of the nodes; it does not say who may read the file. *Default:* A9: the file is in `keys/` of the primary, for the service account and root, and only the pairing step gets it (S4.4). If R37 is to hold word for word, each pairing needs the administrator's password at the primary.
 18. **Q18. How a node accepts a primary that was moved.** FrontDoor says that each client asks once, and nothing about nodes. *Default:* the same for a node: the restored authority is known to it, and an administrator confirms the new machine once on the node. It then refuses the old one. No node changes its primary because of a certificate alone.
 19. **Q19. A primary that holds an advisor stage.** Such a machine runs no model server (S11.5), and the primary is a full node (FRONTDOOR R33). *Default:* allowed, as today's advisor setup allows it: the primary then counts as one without a model of its own, its questions go to its nodes, and setup says that without a node it answers no question until the stage is removed.
+20. **Q20. Clients that already know the primary when it gets a company's certificate.** FRONTDOOR R12 and R13 know only the authority's certificate, kept from first contact, and OP24 makes a client stop at another one. *Default:* FrontDoor holds word for word until an administrator sets a company's certificate. Then each client that kept the old one stops once, says that the primary has a new certificate, and asks once (OP24). From then on it trusts the company's authority for that name (§5.11), and a renewal asks nothing. The administrator is told this before the change.
+21. **Q21. The direct cable in company-network mode.** Answer 4 of 2026-12-30 wants TLS on what listens beyond loopback; RDMA between two DGX Sparks (C8) is not encrypted (Q2). *Default:* the mode turns on the setting of Q2 that keeps TLS on the cable, and the status says that RDMA rests because of it. Outside the mode Q2 stays as it is.
+22. **Q22. What cannot pass the company's proxy.** The overlay client sends UDP and the tunnel to the relay box is SSH (§7.4); neither is made for an HTTP proxy, and B8 leaves the relay box unchanged. *Default:* they follow the system's settings as far as their programs can. Where that is not enough, remote access does not start and the status says why; nothing goes round the proxy. The same holds for a proxy that wants another sign-in than a name and a password.
 
 ## 18. Against FrontDoor
 
 FrontDoor is the design of the site; this document says how each machine runs it. There is one set of rules: where both speak of a thing, FrontDoor's number is in force and the number here is how it is done, except in the rows marked "differs, not ruled". The third column has one of four states:
 
-- **same**: both said the same before the rulings;
+- **same**: both said the same before the rulings, or a point that was added later fits FrontDoor as it is;
 - **changed, a** to **f**: this document said something else, or nothing, and was changed by that ruling (§0.2);
 - **open**: FrontDoor is silent, and the question has a default;
-- **differs, not ruled**: an answer of 2026-12-29 departs from FrontDoor and none of the six rulings names it. The default is followed until the owner decides.
+- **differs, not ruled**: an answer of 2026-12-29 or 2026-12-30 departs from FrontDoor and none of the six rulings names it. The default is followed until the owner decides.
 
 ### 18.1 Machines and the door
 
@@ -1440,7 +1520,11 @@ FrontDoor is the design of the site; this document says how each machine runs it
 | R9, OP19: one name, one port for everything, on the primary | B4, §5.1, S5.1, S5.3 | changed, d | the door runs on the primary only; the system opens 443 for it without root (§3.2) |
 | R9 is about the primary; the number of the node port | §5.1 | open, Q13 | 443 on a node too |
 | R10, R11: found by name and certificate; only primaries are shown | B6, §5.4, S5.10 | same | a node's announcement is for its primary |
+| R9, R11: the name comes from discovery; a typed name also works | answer 2 of 2026-12-30, §5.11, S5.35 | same | in a company the name is one of its DNS; multicast may be off |
 | R12, R13: HTTPS, the authority's certificate, trust at first contact | C1, §5.2, §5.5 | changed, d | clients speak HTTP/2 or HTTP/1.1 to the primary's door and to nothing else |
+| R12, R13, OP24: the authority's certificate at the door, a stop at another one | answer 3 of 2026-12-30, S5.36 | differs, not ruled: Q20 | FrontDoor holds until an administrator sets a company's certificate; then the door presents that one, and the authority's is for the cluster's own links |
+| OP21: how other tools trust the primary | S5.36 | same | the authority's certificate stays a download; with a company's certificate a tool needs none |
+| R9, OP22, OP23: exceptions to the one port and to the key | answer 4 of 2026-12-30, S5.37 | same outside the mode; inside it differs, not ruled; no question, because answer 4 says it in so many words | in company-network mode there is no exception |
 | R14, §1.3: the old model port on loopback, on the primary | A15, §5.1, S5.2, S5.33 | changed, d | the local face exists on the primary; a node has none |
 | OP23: the key stays optional while there are no nodes | B12, S5.24, S5.30 | differs, not ruled: Q9 | from the network everybody is asked; on the primary itself a request without a key is served until 1.0 |
 | R15: API keys; OP37: an administrator's header that names a node | §5.2, §5.3, S5.7 | same | both are checked at the door; the header is no identity and counts for an administrator only |
@@ -1460,7 +1544,8 @@ FrontDoor is the design of the site; this document says how each machine runs it
 | R34 and the link inside that pool | S13.22, S13.55 | open, Q15 | unchanged: neighbours keep each other's keys |
 | R35: mutual TLS, the primary issues, the node accepts only the primary | B5, C2, C4, §5.5, §5.6, S5.19, S5.32 | changed, c and d | the node port refuses everybody else, for every path |
 | R36, OP40: the service enforces it on all of its ports | S5.1, S5.33, S10.3 | same | engine and parts are on loopback and closed to other accounts |
-| R36: "SSH stays for the admin and the primary." | B5, §5.6, row 17 | differs, not ruled; no question, because B5 says it in so many words and rulings c and d leave that half of B5 | the administrator's SSH stays; the primary no longer needs it from N4 on, for jobs N5, for models E12 |
+| R35, R40: the link and the model copy are "on the LAN" | answer 7 of 2026-12-30, §5.11, S5.38 | differs, not ruled; no question, because answer 7 says it in so many words | they also work between subnets, on the listed ports |
+| R36: "SSH stays for the admin and the primary." | B5, §5.6, row 17 | differs, not ruled; no question, because B5 says it in so many words and rulings c and d leave that half of B5; answer 7 of 2026-12-30 says it again | the administrator's SSH stays; the primary no longer needs it from N4 on, for jobs N5, for models E12 |
 | R37: the authority's key is on the primary | §4.2, S4.9 | changed, b and c | it signs every node's certificate and is on no node |
 | R37: only root reads that key | §3.2, S4.4, row 18 | differs, not ruled: Q17 | the service account of the primary reads it, for the pairing step only |
 | R38: the backup is the primary's; moving is a restore | §4.2, §8.6, S8.24 | changed, b | one guided command; nothing on a node |
@@ -1483,6 +1568,7 @@ FrontDoor is the design of the site; this document says how each machine runs it
 | R49, OP33: a cap on agent runs | S6.11, S11.6 | same | the ledger of the primary counts them |
 | R50: traffic inside the cluster goes on with the air gap on | B14, §9.1, S9.8 | differs, not ruled: Q11 | the service opens no connection, to a peer neither |
 | R50, A54: the audit covers the primary; nodes "later" | §9.2, N11 | differs, not ruled; no question, because B14 only brings the "later" forward | it covers the service on every machine, in 0.9.14 |
+| R50 and the way out through a company's proxy: not mentioned | answer 5 of 2026-12-30, §9.3, S9.9, S9.10 | open, Q22 | every part uses the system's proxy and trusted certificates; the cluster's own links go direct |
 | R51, OP34: histories on a node's disk are encrypted | §4.2 | same | nothing is written there before that is built; the key is not in §4.2 yet |
 | R52, R53: routing log, usage | §4.3 | same | both are records of the primary; no line leaves the machine |
 | R54, R55, R57: the Nodes page, caps, pairing by one click | B10, §7.5, §5.5 | changed, d | the pages are a part of the primary and exist nowhere else |
@@ -1495,7 +1581,7 @@ FrontDoor is the design of the site; this document says how each machine runs it
 | §4.2, A47: the guided command | §8.6, N15 | changed, b | before 1.0 |
 | §4.3, A83: a primary on stand-by | – | changed, b | after 1.0; until then nothing is prepared for it |
 
-Not in these tables, because the service does not touch them: R8 and R60 to R65 (proof, documents and rollout of 0.9.12), and the open points that only set a value or a word of FrontDoor (OP1 to OP11, OP14 to OP18, OP20, OP21, OP28 to OP30, OP36, OP42).
+Not in these tables, because the service does not touch them: R8 and R60 to R65 (proof, documents and rollout of 0.9.12), and the open points that only set a value or a word of FrontDoor (OP1 to OP11, OP14 to OP18, OP20, OP28 to OP30, OP36, OP42).
 
 
 ## Sources
