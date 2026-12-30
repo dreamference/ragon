@@ -20,6 +20,7 @@ import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.newvfs.ManagingFS
 import java.io.File
 
 /** Unsaved edits, as the editor's document manager knows them. */
@@ -60,9 +61,10 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
 
     override fun apply(steps: List<UndoStep>): List<UndoOutcome> {
         val outcomes = ArrayList<UndoOutcome>()
+        val restored = LinkedHashMap<Int, Document>()
         WriteCommandAction.runWriteCommandAction(project, M.text("undoCommand"), "ragon.undo", Runnable {
             val lfs = LocalFileSystem.getInstance()
-            val restored = HashSet<Document>()
+            val restoredDocuments = HashSet<Document>()
             for (s in steps) {
                 try {
                     val root = project.basePath ?: error(M.text("undoOutsideProject"))
@@ -71,7 +73,7 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
                         if (ai.dreamference.ragon.ide.WorkspaceFiles.hasSymlinkSegment(root, resolved.fsPath)) error(M.text("undoSymbolicLink"))
                         if (resolved.diskPath != diskPath) error(M.text("undoChanged"))
                     }
-                    val refusal = preflight(lfs, s, restored)
+                    val refusal = preflight(lfs, s, restoredDocuments)
                     if (refusal != null) { outcomes.add(UndoOutcome(s.displayPath, false, refusal)); continue }
                     val current = lfs.refreshAndFindFileByPath(s.currentPath)
                     val before = s.before
@@ -113,13 +115,38 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
                             if (doc != null && doc.text != originalText) doc.setText(requireNotNull(originalText))
                         }
                     })
-                    if (outcome.done) originalDoc?.let(restored::add)
                     outcomes.add(outcome)
+                    if (outcome.done) originalDoc?.let {
+                        restoredDocuments.add(it)
+                        restored[outcomes.lastIndex] = it
+                    }
                 } catch (e: Exception) {
                     outcomes.add(UndoOutcome(s.displayPath, false, e.message ?: M.text("undoNotRestored")))
                 }
             }
         })
+        val documents = FileDocumentManager.getInstance()
+        for ((index, doc) in restored) {
+            val saved = try {
+                documents.saveDocumentAsIs(doc)
+                !documents.isDocumentUnsaved(doc)
+            } catch (_: Exception) {
+                false
+            }
+            if (!saved) outcomes[index] = outcomes[index].copy(done = false, reason = M.text("undoNotRestored"), partial = true)
+        }
+        // Newer IDEs may defer VFS writes. Older IDEs write synchronously and lack this method.
+        if (restored.isNotEmpty()) {
+            try {
+                ManagingFS::class.java.getMethod("flushPendingUpdates").invoke(ManagingFS.getInstance())
+            } catch (_: NoSuchMethodException) {
+                // Older IDE.
+            } catch (_: ReflectiveOperationException) {
+                for (index in restored.keys) {
+                    outcomes[index] = outcomes[index].copy(done = false, reason = M.text("undoNotRestored"), partial = true)
+                }
+            }
+        }
         // The command itself never ran (no outcome at all): every step is reported as not done.
         return if (outcomes.size == steps.size) outcomes else steps.map { UndoOutcome(it.displayPath, false, M.text("undoNotApplied")) }
     }

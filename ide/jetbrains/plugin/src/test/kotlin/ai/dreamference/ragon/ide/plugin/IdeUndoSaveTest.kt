@@ -8,7 +8,6 @@ import com.intellij.testFramework.TestApplicationManager
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -35,8 +34,8 @@ class IdeUndoSaveTest {
 
                     assertEquals(2, outcomes.size)
                     assertTrue(outcomes.all { it.done }, outcomes.toString())
-                    // bug #6063: restoring the editor document leaves the disk text unchanged.
-                    assertFailsWith<AssertionError> { assertEquals("before  \n", changed.readText()) }
+                    assertEquals("before  \n", changed.readText())
+                    assertEquals("restored\n", removed.readText())
                 }
             } finally {
                 app.invokeAndWait { projects.forceCloseProject(project) }
