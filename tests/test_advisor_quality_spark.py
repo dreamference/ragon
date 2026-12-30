@@ -336,13 +336,16 @@ def pair(tmp_path: Path) -> Iterator[Spark]:
     stop, look = threading.Event(), threading.Lock()
     kit.seen = []
 
+    def once() -> None:
+        with look:
+            for stage in (0, 1):
+                server = tmp_path / f"spark{stage}/server"
+                if not server.exists() and kit.free(stage) and not server.exists():
+                    kit.seen.append(stage)
+
     def watch() -> None:
         while not stop.wait(0.02):
-            with look:
-                for stage in (0, 1):
-                    server = tmp_path / f"spark{stage}/server"
-                    if not server.exists() and kit.free(stage) and not server.exists():
-                        kit.seen.append(stage)
+            once()
 
     def forget() -> None:
         """Drop what the watcher saw, also in a look under way. Put the servers back first."""
