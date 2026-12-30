@@ -5,7 +5,8 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 5596 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 require_kit || exit 1
 if [[ $RUN_PLATFORM == mac ]]; then
-    RAGON_STAND_IN_BIN=$(mac_app) || exit 1
+    RAGON_STAND_IN_BIN="$RUN_KIT/bin/ragon"
+    test -x "$RAGON_STAND_IN_BIN" || exit 1
 else
     RAGON_STAND_IN_BIN=$(linux_launcher) || exit 1
 fi
