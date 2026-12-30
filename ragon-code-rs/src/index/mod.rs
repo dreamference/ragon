@@ -428,6 +428,23 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6479: rewriting changes or removes user bytes"]
+    fn write_cbmignore_preserves_user_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repo {
+            root: dir.path().to_path_buf(),
+            main_root: dir.path().to_path_buf(),
+            is_git: false,
+        };
+        let path = dir.path().join(".cbmignore");
+        for content in [b"vendor/\n".as_slice(), b"folder/\r\n\r\n", b"\xff\n"] {
+            std::fs::write(&path, content).unwrap();
+            write_cbmignore(&repo, &Settings::default()).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), content);
+        }
+    }
+
+    #[test]
     fn write_cbmignore_preserves_user_lines_and_strips_empty_managed_file() {
         let dir = tempfile::tempdir().unwrap();
         let repo = Repo {
