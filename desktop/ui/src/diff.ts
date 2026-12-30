@@ -1,3 +1,4 @@
+import type { DesktopMessage } from "./i18n/desktopMessages";
 // Unified diffs as the review pane reads them (specs/DREAMFERENCE_RAGON_DESKTOP_PARITY.md §2.5,
 // §3.5 "own renderer over `git diff` output"): files, hunks and numbered lines; one hunk or one file
 // as a patch of its own, for `git apply` to stage, unstage or revert; the split view's rows; and the
@@ -343,23 +344,39 @@ export function changeDiff(change: { kind?: { type?: string } | null; diff?: str
  * wrote is in no diff, so the question says so when any removed turn ran one (`commandExecution`).
  * Nor does Revert undo what the later turns changed: only the diff of `turns[index]` is applied.
  */
-export function revertQuestion(turns: RevertedTurn[], index: number): string {
+export function revertQuestion(
+  turns: RevertedTurn[],
+  index: number,
+  translate?: (key: DesktopMessage, values?: Record<string, number>) => string,
+): string {
+  const turn = turns[index];
   const later = turns.length - 1 - index;
   const removed = turns.slice(index);
-  const what = `${later > 0 ? `this turn and the ${later} after it` : "this turn"} from the chat`;
-  // The engine sends no diff for an edit it could not record: the completed `fileChange` item still says one happened.
-  const edited = (turn: RevertedTurn | undefined) => turn?.items.some((item) => item.type === "fileChange" && item.status === "completed");
-  // It sends an empty one when the edits cancelled out, and also when it lost track after an earlier diff.
-  const files = turns[index]?.diff?.trim() ? " and undo the file changes it made"
-    : edited(turns[index]) ? (turns[index].diff === null
-      ? "; it changed files, but they cannot be undone here, so the edits stay on disk"
-      : "; it edited files, but no change is recorded that could be undone here (the edits cancelled out, or they were not recorded), so files stay as they are")
-    : "; it made no file changes this window knows of, so files stay as they are";
-  const shell = removed.some((turn) => turn.items.some((item) => item.type === "commandExecution"))
-    ? ` Changes made by shell commands in ${later > 0 ? "these turns" : "this turn"} are not undone.`
-    : "";
-  const kept = turns.slice(index + 1).some((turn) => turn.diff?.trim() || edited(turn))
-    ? ` File changes made by the ${later > 1 ? `${later} turns` : "turn"} after it are not undone.`
-    : "";
-  return `Remove ${what}${files}?${kept}${shell} The conversation cannot be brought back from here.`;
+  // A completed file edit can lack a diff, or have an empty one after edits cancelled out or tracking was lost.
+  const edited = (entry: RevertedTurn | undefined) => entry?.items.some((item) => item.type === "fileChange" && item.status === "completed");
+  const files = turn?.diff?.trim() ? "revertUndo"
+    : !edited(turn) ? "revertNoEdits"
+    : turn.diff === null ? "revertUnrecorded" : "revertEmpty";
+  const shell = removed.some((entry) => entry.items.some((item) => item.type === "commandExecution"));
+  const kept = removed.slice(1).some((entry) => entry.diff?.trim() || edited(entry));
+
+  if (translate) {
+    const question = later > 0 ? translate("revertRemoveLater", { count: later }) : translate("revertRemove");
+    const lines = [question, translate(files)];
+    if (kept) lines.push(translate("revertLaterEdits"));
+    if (shell) lines.push(translate("revertShellEdits"));
+    lines.push(translate("revertIrreversible"));
+    return lines.join(" ");
+  }
+
+  const what = later > 0 ? `this turn and the ${later} after it` : "this turn";
+  const fileClause = {
+    revertUndo: " and undo the file changes it made",
+    revertUnrecorded: "; it changed files, but they cannot be undone here, so the edits stay on disk",
+    revertEmpty: "; it edited files, but no change is recorded that could be undone here (the edits cancelled out, or they were not recorded), so files stay as they are",
+    revertNoEdits: "; it made no file changes this window knows of, so files stay as they are",
+  }[files];
+  const laterWarning = kept ? ` File changes made by the ${later > 1 ? `${later} turns` : "turn"} after it are not undone.` : "";
+  const shellWarning = shell ? ` Changes made by shell commands in ${later > 0 ? "these turns" : "this turn"} are not undone.` : "";
+  return `Remove ${what} from the chat${fileClause}?${laterWarning}${shellWarning} The conversation cannot be brought back from here.`;
 }

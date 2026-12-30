@@ -1676,7 +1676,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const thread = selected.thread;
     const diff = turn.diff?.trim() ? turn.diff : null;
     // What shell commands changed is in no diff: the question says so when the turns ran any.
-    if (!window.confirm(revertQuestion(selected.turns, selected.turns.findIndex((entry) => entry.id === turn.id)))) return;
+    const locale = language.locale;
+    const question = revertQuestion(
+      selected.turns,
+      selected.turns.findIndex((entry) => entry.id === turn.id),
+      locale && locale !== "en" ? (key, values = {}) => desktopLine(key, locale, values) : undefined,
+    );
+    if (!window.confirm(question)) return;
     if (diff) {
       const place = bridge.git.available() ? await bridge.git.enclosing(thread.cwd) : null;
       if (!place) throw new Error("Undoing a turn's file changes needs its folder in a git repository: nothing was changed.");
@@ -5676,7 +5682,7 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
     <section className={`turn turn-${turn.status}`}>
       {shown}
       <AdvisorAnswers entries={turn.advisor} />
-      {turn.status === "inProgress" ? <TurnProgress waiting={turn.waiting ?? turn.quiet} /> : null}
+      {turn.status === "inProgress" ? <TurnProgress waiting={turn.waiting} quiet={turn.quiet} /> : null}
       {Object.entries(turn.approvalReviews ?? {}).map(([id, { review, action }]) => (
         <div key={id} className="turn-note" role="status">
           {action.type === "command" ? <><code>{action.command}</code>{" · "}</> : null}Local review {review.status}{review.riskLevel ? ` (${review.riskLevel} risk)` : ""}. {review.rationale}
@@ -5716,9 +5722,14 @@ function RowMark({ view, listed }: { view: ThreadView | undefined; listed: Threa
 }
 
 /** Under a running turn: that it works, or its place in the queue while all seats are taken. */
-export function TurnProgress({ waiting }: { waiting?: string | null }) {
-  const { text: t } = useDesktopText();
-  return waiting ? <span className="typing" role="status">{waiting}</span> : <span className="typing" aria-hidden="true">{t("working")}</span>;
+export function TurnProgress({ waiting, quiet }: { waiting?: string | null; quiet?: string | null }) {
+  const { locale, line, text: t } = useDesktopText();
+  // Older launchers send this notice as text. Decode only the desktop notice, leaving other progress intact.
+  const notice = locale && locale !== "en" && !waiting && quiet
+    ? /^Waiting for (.+): nothing received for (\d+) seconds\. It may be busy with a long prompt or be gone\.$/.exec(quiet)
+    : null;
+  const message = notice ? line("nodeQuiet", { node: notice[1], seconds: notice[2] }) : waiting ?? quiet;
+  return message ? <span className="typing" role="status">{message}</span> : <span className="typing" aria-hidden="true">{t("working")}</span>;
 }
 
 /** Under the open thread's turns: why it stands still (a paused session's reason and since when, S25). */

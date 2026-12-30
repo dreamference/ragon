@@ -742,14 +742,14 @@ function pad2(n: number): string {
   return String(n).padStart(2, "0");
 }
 
-export function describeRrule(raw: string): string {
+export function describeRrule(raw: string, heartbeat = false): string {
   try {
     const parsed = parseRrule(raw);
     const time = parsed.byHour?.length === 1 && parsed.byMinute?.length === 1
       ? ` at ${pad2(parsed.byHour[0])}:${pad2(parsed.byMinute[0])}`
       : "";
     if (parsed.freq === "MINUTELY") {
-      if (parsed.interval < 5) return `Every ${parsed.interval} min (runs every 5 min on Ragon)`;
+      if (heartbeat && parsed.interval < 5) return `Every ${parsed.interval} min (runs every 5 min on Ragon)`;
       return parsed.interval === 1 ? "Every minute" : `Every ${parsed.interval} minutes`;
     }
     if (parsed.freq === "HOURLY") {

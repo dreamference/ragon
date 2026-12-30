@@ -43,6 +43,21 @@ async function show(over: Partial<AutomationsPanelProps> = {}, runs: AutomationR
 }
 
 describe("the automations", () => {
+
+  it("Scheduled shows the real cron cadence (bug #5870)", async () => {
+    const minutely = (kind: "cron" | "heartbeat", interval: number) => {
+      const id = `${kind}-${interval}`;
+      const item = sampleAutomation({ id });
+      return { ...item, file: { ...item.file!, kind, rrule: `FREQ=MINUTELY;INTERVAL=${interval};BYSECOND=0` } };
+    };
+    await show({}, [], [minutely("cron", 1), minutely("cron", 2), minutely("heartbeat", 1)]);
+    const schedules = [...box.querySelectorAll(".automation-row td:nth-child(2)")].map((cell) => cell.textContent);
+    expect(schedules).toHaveLength(3);
+    expect(schedules[2]).toContain("runs every 5 min on Ragon");
+    expect(schedules[0]).toContain("Every minute");
+    expect(schedules[1]).toContain("Every 2 minutes");
+  });
+
   it("lists them by state, and changes one at its owner", async () => {
     const paused = { ...sampleAutomation({ id: "lint" }), file: { ...active.file!, id: "lint", name: "Lint", status: "PAUSED" as const } };
     const broken = sampleAutomation({ id: "broken", file: null, valid: false, validation_error: "invalid weekday `MON` in BYDAY" });

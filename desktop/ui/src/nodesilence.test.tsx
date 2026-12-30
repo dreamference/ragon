@@ -7,6 +7,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { Turn } from "./App";
+import { DesktopLanguage } from "./i18n/desktop";
+import type { AdminLocale } from "./i18n";
 import type { ServerNotification } from "./protocol/ServerNotification";
 import type { Thread } from "./protocol/v2/Thread";
 import { initialState, reduce, type Action, type WorkState } from "./store";
@@ -24,8 +26,8 @@ const ended = note("turn/completed", { turn: turn("u1", "interrupted") });
 const warning = (message: string) => note("warning", { message });
 
 const running = run([{ type: "threads", list: [thread] }, note("turn/started", { turn: turn("u1", "inProgress") })], initialState);
-const drawn = (state: WorkState) => state.threads.t1.turns.map((view) => renderToStaticMarkup(
-  <Turn turn={view} last onRevert={() => undefined} onEdit={null} onFork={null} commandOutput="running" />));
+const drawn = (state: WorkState, locale: AdminLocale | null = null) => state.threads.t1.turns.map((view) => renderToStaticMarkup(
+  <DesktopLanguage.Provider value={locale}><Turn turn={view} last onRevert={() => undefined} onEdit={null} onFork={null} commandOutput="running" /></DesktopLanguage.Provider>));
 const times = (html: string) => html.split(STOPPED).length - 1;
 
 describe("a turn stopped because the model node fell silent", () => {
@@ -64,6 +66,13 @@ describe("a turn whose model node has sent nothing for a while", () => {
   const retry = (message: string, codexErrorInfo: unknown) =>
     note("error", { turnId: "u1", willRetry: true, error: { message, codexErrorInfo, additionalDetails: null } });
   const quiet = run([warning(QUIET)], running);
+
+  it("silent-node progress uses the selected Desktop language (bug #5878)", () => {
+    const named = run([warning(QUIET.replace("box", "Fixture: alpha"))], running);
+    const html = drawn(named, "ja")[0];
+    expect(html).toContain('role="status"');
+    expect(html).toContain("Fixture: alpha から30秒間応答がありません。");
+  });
 
   it("says who is waited for, in place of Working, until the node answers", () => {
     expect(drawn(running)[0]).toContain("Working");
