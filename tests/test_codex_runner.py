@@ -134,8 +134,12 @@ def test_stale_code_index_is_not_reported_built(monkeypatch, capsys, stale):
         return stale not in bin_names
 
     monkeypatch.setattr(builder_module.sys, "platform", "linux")
-    monkeypatch.setattr(builder_module.CodexBrandedBuilder, "is_current", classmethod(lambda cls: True))
-    monkeypatch.setattr(builder_module.CodexBrandedBuilder, "crate_is_current", classmethod(current))
+    monkeypatch.setattr(
+        builder_module.CodexBrandedBuilder, "is_current", classmethod(lambda cls: True)
+    )
+    monkeypatch.setattr(
+        builder_module.CodexBrandedBuilder, "crate_is_current", classmethod(current)
+    )
     monkeypatch.setattr(
         builder_module.CodexBrandedBuilder,
         "build",
