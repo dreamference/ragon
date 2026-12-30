@@ -960,7 +960,9 @@ fn installed_mac_jobs_require_the_paired_peer_and_an_active_certificate() {
     use std::os::unix::net::UnixStream;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::os::unix::fs::PermissionsExt;
     let node = Installed::new("paired-jobs", administers);
+    fs::set_permissions(&node.state.0, fs::Permissions::from_mode(0o755)).unwrap();
     let primary = Primary::new();
     let socket = node.state.0.join(job_socket::SOCKET_NAME);
     let store = Store::new(node.state.0.join("jobs"));
@@ -982,6 +984,7 @@ fn installed_mac_jobs_require_the_paired_peer_and_an_active_certificate() {
             assert!(list().is_err());
             node.service.keep(&primary.pairing_key(PRIMARY, NODE), || Ok(())).unwrap();
             assert!(list().is_err(), "pairing is pending");
+            assert_eq!(fs::metadata(&node.state.0).unwrap().permissions().mode() & 0o777, 0o755);
             node.serve(INSTALL_OPERATION, &certificate_for(&node, (&primary, PRIMARY), &Authority::new())).unwrap();
             assert!(list().unwrap().is_empty());
             let mut client = UnixStream::connect(&socket).unwrap();
@@ -992,7 +995,7 @@ fn installed_mac_jobs_require_the_paired_peer_and_an_active_certificate() {
             client.write_all(b"0000").unwrap();
             drop(client);
             assert!(repo.join("HEAD").is_file(), "the daemon created the bare repository");
-            let binding = node.state.0.join(job_socket::BINDING);
+            let binding = job_socket::binding_path(&node.state.0);
             let held = fs::read_to_string(&binding).unwrap();
             let (_, pin) = held.split_once('\n').unwrap();
             fs::write(&binding, format!("{}\n{pin}", job_socket::current_uid().wrapping_add(1))).unwrap();

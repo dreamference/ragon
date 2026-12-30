@@ -265,7 +265,7 @@ impl NodeKeeper {
         let was_open = primary(&self.home).is_none();
         #[cfg(unix)]
         if uid.is_some() && what == FOLLOW && !primary_pin::path(&self.home).try_exists().unwrap_or(true) {
-            let path = self.home.join(ragon_supervisor::job_socket::BINDING);
+            let path = ragon_supervisor::job_socket::binding_path(&self.home);
             if let Err(e) = fs::remove_file(path) && e.kind() != io::ErrorKind::NotFound {
                 return (1, String::new(), format!("could not clear the former job account: {e}"));
             }

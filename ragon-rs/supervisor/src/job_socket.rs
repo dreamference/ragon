@@ -33,11 +33,13 @@ fn answer_error(reason: &str) -> Vec<u8> {
 
 /// The installed daemon owns both the binding and the queue. A new primary
 /// pairing establishes the SSH account's uid.
-pub const BINDING: &str = "paired-job-user";
+pub fn binding_path(state: &Path) -> PathBuf {
+    crate::followed_primary::pin_path(state).with_file_name("paired-job-user")
+}
 
 fn bound_uid(state: &Path) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
-    let path = state.join(BINDING);
+    let path = binding_path(state);
     let meta = fs::symlink_metadata(&path).ok()?;
     if !meta.is_file() || meta.uid() != current_uid() || meta.mode() & 0o077 != 0 { return None; }
     let binding = fs::read_to_string(path).ok()?;
@@ -52,7 +54,7 @@ pub fn bind_uid(state: &Path, uid: u32) -> io::Result<()> {
     if pin.is_empty() || bound_uid(state).is_some_and(|held| held != uid) {
         return Err(io::Error::other("the node is bound to another job user; unpair it first"));
     }
-    crate::private_file::write(&state.join(BINDING), format!("{uid}\n{pin}").as_bytes())
+    crate::private_file::write(&binding_path(state), format!("{uid}\n{pin}").as_bytes())
 }
 
 /// Wakes the job runner as soon as a submission or cancel arrives on the socket.
@@ -221,18 +223,7 @@ impl SocketServer {
         while !stop.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    let allowed = match &self.installed_state {
-                        Some(state) => {
-                            let tls = state.join(".local/share/dreamference/cluster-tls");
-                            if tls.join("node.pem").is_file() && tls.join("trust.pem").is_file() {
-                                bound_uid(state)
-                            } else {
-                                None
-                            }
-                        }
-                        None => Some(self.job_uid.unwrap_or_else(current_uid)),
-                    };
-                    if !allowed.is_some_and(|uid| peer_uid(&stream) == Some(uid)) {
+                    if !self.admits(&stream) {
                         let _ = stream.write_all(&answer_error("this socket serves the node's job user only"));
                         continue;
                     }
@@ -254,10 +245,25 @@ impl SocketServer {
         Ok(())
     }
 
+    fn admits(&self, stream: &UnixStream) -> bool {
+        let Some(peer) = peer_uid(stream) else { return false };
+        match &self.installed_state {
+            Some(state) => {
+                let tls = state.join(".local/share/dreamference/cluster-tls");
+                bound_uid(state) == Some(peer) && tls.join("node.pem").is_file() && tls.join("trust.pem").is_file()
+            }
+            None => self.job_uid.unwrap_or_else(current_uid) == peer,
+        }
+    }
+
     fn serve_one(&self, mut stream: UnixStream) -> io::Result<()> {
         stream.set_nonblocking(false)?;
         let mut line = String::new();
         BufReader::new(stream.try_clone()?).take(1 << 20).read_line(&mut line)?;
+        // The pairing can be removed between connecting and sending a request.
+        if self.installed_state.is_some() && !self.admits(&stream) {
+            return stream.write_all(&answer_error("this socket serves the node's job user only"));
+        }
         if self.installed_state.is_some() && line.starts_with("git-") {
             return self.git(&line, stream);
         }
@@ -291,11 +297,10 @@ impl SocketServer {
 /// Sends one line over `socket` and reads the full answer.
 pub fn request(socket: &Path, line: &str) -> io::Result<Vec<u8>> {
     let mut stream = UnixStream::connect(socket)?;
-    stream.write_all(line.as_bytes())?;
-    stream.write_all(b"\n")?;
-    stream.shutdown(std::net::Shutdown::Write)?;
+    let sent = writeln!(stream, "{line}").and_then(|_| stream.shutdown(std::net::Shutdown::Write));
     let mut out = Vec::new();
     stream.read_to_end(&mut out)?;
+    if out.is_empty() { sent?; }
     Ok(out)
 }
 
