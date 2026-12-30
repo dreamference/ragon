@@ -821,7 +821,6 @@ async fn pair_telegram_reads_the_supervised_nodes_key_places_and_the_profile_nev
 }
 
 #[test]
-#[ignore = "bug #5638: missing service key points to an unsupported command"]
 async fn signal_missing_setup_points_to_supported_recovery() {
     let (stub, profile) = (stub(&[]), tempdir("signal-missing-setup"));
     let home = profile.join("ragon-home");
