@@ -1085,12 +1085,15 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
                 matches!(user_args[index].as_str(), "cloud" | "cloud-tasks" | "apply" | "a")
             })
         {
-            let resolved = node::resolve_host(false).await;
-            let host = if matches!(user_args[index].as_str(), "cloud" | "cloud-tasks") {
-                resolved.context("Cloud tasks require a Ragon primary. Run `ragon login --primary <address>`.")
-            } else {
-                resolved
-            }?;
+            if matches!(user_args[index].as_str(), "cloud" | "cloud-tasks") {
+                let known = node::inputs();
+                anyhow::ensure!(
+                    known.is_node || known.primary.is_some() || known.configured.is_some()
+                        || known.remembered.is_some() || known.session.is_some(),
+                    "Cloud tasks require a Ragon primary. Run `ragon login --primary <address>`."
+                );
+            }
+            let host = node::resolve_host(false).await?;
             let codex_home = codex_utils_home_dir::find_codex_home()
                 .context("could not resolve CODEX_HOME")?
                 .as_path()
