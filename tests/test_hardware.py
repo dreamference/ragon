@@ -785,6 +785,36 @@ def test_a_cached_model_is_sized_by_its_blobs_not_also_by_its_snapshot_links(mon
     assert ModelDownloader._get_cache_size(model_key) == "2.0 KB"
 
 
+
+@pytest.mark.xfail(strict=True, reason="bug #6015: a config-only snapshot counts as cached")
+@pytest.mark.parametrize("writes_weights", [False, True])
+def test_download_refetches_config_only_snapshot(monkeypatch, tmp_path, writes_weights):
+    from dreamference.hardware import ModelDownloader
+    from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
+
+    model = "qwen3.8-27b-nvfp4-dflash2"
+    repo = ModelMatrixRegistry.resolve_hf_repo(model)
+    revision = ModelMatrixRegistry.pinned_revision(model)
+    assert revision
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    snapshot = tmp_path / ("models--" + repo.replace("/", "--")) / "snapshots" / revision
+    snapshot.mkdir(parents=True)
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    fetches = []
+
+    def fetch(**kwargs):
+        fetches.append((kwargs["repo_id"], kwargs["revision"]))
+        if writes_weights:
+            (snapshot / "model.safetensors").write_bytes(b"weights")
+        return str(snapshot)
+
+    monkeypatch.setattr("huggingface_hub.snapshot_download", fetch)
+    monkeypatch.setattr("shutil.which", lambda name: None if name == "huggingface-cli" else name)
+    downloaded = ModelDownloader.download_model(model)
+    assert fetches == [(repo, revision)]
+    assert downloaded is writes_weights
+
+
 def test_an_interrupted_download_is_not_taken_for_a_downloaded_model():
     # download_model() skips the fetch for a model it finds, so a partial snapshot never resumed.
     import json
