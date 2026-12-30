@@ -943,11 +943,20 @@ def served(tmp_path, monkeypatch, request):
             return {"markdown": "ok"}
 
     stub = _Stub()
+    secret = getattr(request, "param", "s3cret")
+    if secret == "upstream-fixture":
+        class Unavailable:
+            host = ""
+
+            def search_images(self, query):
+                raise OSError("search upstream unavailable")
+
+        stub, _ = _service(tmp_path, {}, {})
+        stub.searxng = Unavailable()
     monkeypatch.setattr(mod, "build_service", lambda: stub)
     monkeypatch.setattr(mod, "ThreadingHTTPServer", _Loopback)
     monkeypatch.setattr(mod.time, "sleep", lambda s: threading.Event().wait(60))
     monkeypatch.delenv(mod.SECRET_ENV, raising=False)
-    secret = getattr(request, "param", "s3cret")
     thread = threading.Thread(target=mod.serve, kwargs={"secret": secret}, daemon=True)
     thread.start()
     for _ in range(200):
@@ -1073,6 +1082,21 @@ def test_a_search_with_no_queries_is_a_bad_request(served):
         )[0]
         == 400
     )
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5964: all upstream queries failed")
+@pytest.mark.parametrize("served", ["upstream-fixture"], indirect=True)
+def test_all_failed_queries_are_an_error(served):
+    port, _, _ = served
+    status, data = _http(
+        port,
+        "POST",
+        "/search",
+        body=json.dumps({"queries": ["first", "second"]}),
+        headers={"X-Ragon-Image-Token": "upstream-fixture"},
+    )
+    assert status == 502
+    assert json.loads(data)["error"] == "search upstream unavailable"
 
 
 def test_a_search_failure_answers_500_instead_of_hanging(served):

@@ -234,6 +234,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5964"]
+    fn all_failed_queries_are_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut svc = service(dir.path(), "fixture");
+        // An invalid upstream URL fails immediately without resolving a host.
+        svc.search.searxng = crate::upstream::Searxng::new("not-a-url");
+        let body = br#"{"queries":["first","second"]}"#;
+        let length = body.len().to_string();
+        let head = request("POST", "/search", &[(AUTH_HEADER, "fixture"), ("Content-Length", &length)]);
+        let response = svc.handle(&head, &mut body.as_slice());
+        assert_eq!(response.status, 502);
+        assert!(serde_json::from_slice::<Value>(&response.body).unwrap()["error"].is_string());
+    }
+
+    #[test]
     fn get_routes_answer_health_status_and_unknown_images() {
         let dir = tempfile::tempdir().unwrap();
         let svc = service(dir.path(), "s");
