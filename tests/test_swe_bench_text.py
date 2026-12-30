@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import locale
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -103,3 +104,51 @@ def test_the_comparator_reads_the_harness_report_when_there_is_no_grading_record
         json.dumps(report, ensure_ascii=False).encode(encoding)
     )
     assert _script("swe_bench_compare").load_run(tmp_path, "run").resolved == {"a__b-1"}
+
+
+@pytest.mark.parametrize("kind", ["foreign", "tracked", "untracked"])
+@pytest.mark.xfail(strict=True, reason="bug #6184")
+def test_fetch_refuses_a_dirty_or_foreign_tree(tmp_path: Path, kind: str) -> None:
+    """The updater must refuse before fetching or resetting a caller's clone."""
+    script = _script("swe_bench_compare")
+    origin = tmp_path / "origin"
+    target = tmp_path / "target"
+
+    def git(directory: Path, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(directory), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    origin.mkdir()
+    git(origin, "init", "-b", "main")
+    tracked = origin / "evaluation/verified/example/metadata.yaml"
+    tracked.parent.mkdir(parents=True)
+    tracked.write_text("original\n", encoding="utf-8")
+    git(origin, "add", ".")
+    git(origin, "config", "user.name", "fixture")
+    git(origin, "config", "user.email", "fixture@example.invalid")
+    git(origin, "commit", "-m", "fixture")
+    git(tmp_path, "clone", origin.as_uri(), str(target))
+    git(target, "sparse-checkout", "set", "--no-cone", *script.SPARSE_PATTERNS)
+    if kind != "foreign":
+        git(target, "remote", "set-url", "origin", script.EXPERIMENTS_URL)
+        git(target, "config", f"url.{origin.as_uri()}.insteadOf", script.EXPERIMENTS_URL)
+    if kind == "tracked":
+        (target / tracked.relative_to(origin)).write_text("local edit\n", encoding="utf-8")
+    if kind == "untracked":
+        (target / "untracked.txt").write_text("local file\n", encoding="utf-8")
+
+    before = git(target, "status", "--porcelain")
+    origin_before = git(target, "rev-parse", "origin/main")
+    tracked.write_text("upstream update\n", encoding="utf-8")
+    git(origin, "commit", "-am", "fixture update")
+    message = "SWE-bench/experiments" if kind == "foreign" else "uncommitted"
+    with pytest.raises(SystemExit, match=message):
+        script.fetch_experiments(target)
+    assert git(target, "status", "--porcelain") == before
+    assert git(target, "rev-parse", "origin/main") == origin_before
+    if kind == "tracked":
+        assert (target / tracked.relative_to(origin)).read_text(encoding="utf-8") == "local edit\n"
