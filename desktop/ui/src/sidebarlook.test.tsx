@@ -98,7 +98,7 @@ describe("the rail", () => {
     expect(onPin.mock.calls).toEqual([["activity"], ["activity"]]);
   });
 
-  it.fails("#6095 moves keyboard focus through Account and returns it on Escape", async () => {
+  it("#6095 moves keyboard focus through Account and returns it on Escape", async () => {
     await show(<AvatarMenu initial="R" name="Account" line={null} label="Account" settingsKey="" shortcutsKey="" onSettings={noop} onShortcuts={noop} onWhatsNew={noop} onGuide={noop} onLogOut={noop} />);
     const account = host.querySelector<HTMLButtonElement>(".avatar-button")!;
     const press = (key: string) => act(async () => {

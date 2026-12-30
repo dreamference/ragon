@@ -3,7 +3,7 @@
 // that takes the sidebar's body, the search palette, and the sidebar foot (node status, air-gapped
 // mark). Drawn here, wired in App.tsx.
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { useDesktopText } from "./i18n/desktop";
@@ -32,19 +32,19 @@ export const ACTIVITY_SECTIONS = [
 export const sectionShown = (hidden: readonly string[], id: string) => !hidden.includes(id);
 
 /** Closes a menu on a click outside it or on Escape. */
-export function useDismiss(open: boolean, close: () => void) {
+export function useDismiss(open: boolean, close: () => void, escape: () => void = close) {
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (!open) return;
     const down = (event: MouseEvent) => { if (!ref.current?.contains(event.target as Node)) close(); };
-    const key = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); close(); } };
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); escape(); } };
     document.addEventListener("mousedown", down);
     document.addEventListener("keydown", key);
     return () => {
       document.removeEventListener("mousedown", down);
       document.removeEventListener("keydown", key);
     };
-  }, [open, close]);
+  }, [open, close, escape]);
   return ref;
 }
 
@@ -120,16 +120,53 @@ export function AvatarMenu(props: {
   /** English keeps this menu's own small letters; the Help menu's texts are the same words in every other language. */
   const menuText = (key: DesktopMessage, english: string) => (locale && locale !== "en" ? text(key) : english);
   const [help, setHelp] = useState(false);
-  const ref = useDismiss(open, () => { setOpen(false); setHelp(false); });
-  const done = (run: () => void) => () => { setOpen(false); setHelp(false); run(); };
+  const trigger = useRef<HTMLButtonElement>(null);
+  const helpTrigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLSpanElement>(null);
+  const submenu = useRef<HTMLSpanElement>(null);
+  const close = () => { setOpen(false); setHelp(false); };
+  const closeHelp = () => { setHelp(false); helpTrigger.current?.focus(); };
+  const ref = useDismiss(open, close, () => {
+    if (help) closeHelp();
+    else { close(); trigger.current?.focus(); }
+  });
+  useEffect(() => { if (open) menu.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus(); }, [open]);
+  useEffect(() => { if (help) submenu.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus(); }, [help]);
+  const done = (run: () => void) => () => { close(); run(); };
+
+  function move(event: ReactKeyboardEvent<HTMLSpanElement>) {
+    if (!(event.target instanceof HTMLElement)) return;
+    const group = event.target.closest('[role="menu"]');
+    if (!group) return;
+    if (event.key === "ArrowRight" && event.target === helpTrigger.current && !help) {
+      event.preventDefault();
+      setHelp(true);
+      return;
+    }
+    if (event.key === "ArrowLeft" && group === submenu.current) {
+      event.preventDefault();
+      closeHelp();
+      return;
+    }
+    const items = [...group.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')]
+      .filter((item) => item.closest('[role="menu"]') === group);
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    const count = items.length;
+    const next = event.key === "Home" ? 0 : event.key === "End" ? count - 1
+      : event.key === "ArrowDown" ? (index + 1) % count : event.key === "ArrowUp" ? (index + count - 1) % count : null;
+    if (next !== null) {
+      event.preventDefault();
+      items[next]?.focus();
+    }
+  }
   return (
     <span className="menu-anchor avatar-anchor" ref={ref}>
-      <button className="rail-button avatar-button" aria-label={props.label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button ref={trigger} className="rail-button avatar-button" aria-label={props.label} aria-haspopup="menu" aria-expanded={open} onClick={() => open ? close() : setOpen(true)}>
         <span className="avatar" aria-hidden="true">{props.initial}</span>
         {open ? null : <span role="tooltip" className="tip">{props.label}</span>}
       </button>
       {open ? (
-        <span className="menu avatar-menu" role="menu" aria-label={props.label}>
+        <span ref={menu} className="menu avatar-menu" role="menu" aria-label={props.label} onKeyDown={move}>
           <span className="menu-line account-head" role="presentation">
             <span className="avatar" aria-hidden="true">{props.initial}</span>
             <span className="account-name">{props.name}</span>
@@ -140,9 +177,9 @@ export function AvatarMenu(props: {
           {props.onToggleTheme ? <button role="menuitem" onClick={done(props.onToggleTheme)}><Icon name={props.shownTheme === "dark" ? "sun" : "moon"} size={16} />{props.shownTheme === "dark" ? text("lightTheme") : text("darkTheme")}</button> : null}
           <hr className="chat-menu-sep" />
           <span className="menu-anchor" role="presentation">
-            <button role="menuitem" aria-haspopup="menu" aria-expanded={help} onClick={() => setHelp(!help)}><Icon name="info" size={16} />{text("menuHelp")}<span className="menu-key"><Icon name="chevronRight" size={12} /></span></button>
+            <button ref={helpTrigger} role="menuitem" aria-haspopup="menu" aria-expanded={help} onClick={() => help ? closeHelp() : setHelp(true)}><Icon name="info" size={16} />{text("menuHelp")}<span className="menu-key"><Icon name="chevronRight" size={12} /></span></button>
             {help ? (
-              <span className="menu submenu" role="menu" aria-label={text("menuHelp")}>
+              <span ref={submenu} className="menu submenu" role="menu" aria-label={text("menuHelp")}>
                 <button role="menuitem" onClick={done(props.onWhatsNew)}><Icon name="bell" size={16} />{menuText("whatsNew", "What's new")}</button>
                 <button role="menuitem" onClick={done(props.onShortcuts)}><Icon name="keyboard" size={16} />{menuText("keyboardShortcuts", "Keyboard shortcuts")}<span className="menu-key">{props.shortcutsKey}</span></button>
                 <button role="menuitem" onClick={done(props.onGuide)}><Icon name="file" size={16} />{text("userGuide")}</button>
