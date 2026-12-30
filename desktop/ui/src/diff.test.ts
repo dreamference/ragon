@@ -252,7 +252,7 @@ describe("legacy bytes and CRLF files (#4770)", () => {
   });
 });
 
-it.fails("quoted_git_names_round_trip_through_review_and_hunk_edit (bug #5629)", () => {
+it("quoted_git_names_round_trip_through_review_and_hunk_edit (bug #5629)", () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "review-path-"));
   const file = "caf\u00e9 notes.txt";
   const git = (...args: string[]) => execFileSync(
