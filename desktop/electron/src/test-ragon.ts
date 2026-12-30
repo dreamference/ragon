@@ -113,6 +113,16 @@ process.stdin.on("end", free).on("data", (part) => {
   return { root: `/${root}`, told: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Told) : []) };
 }
 
+/** Puts the fixture under a symlinked ancestor on Linux, like a symlinked TMPDIR. */
+export function shellFixtureDirectory(dir: string): string {
+  if (process.platform !== "linux") return dir;
+  const target = path.join(dir, "temp-target");
+  const alias = path.join(dir, "temp-alias");
+  fs.mkdirSync(path.join(target, "shell"), { recursive: true });
+  fs.symlinkSync(target, alias, "dir");
+  return path.join(alias, "shell");
+}
+
 /**
  * `source` (JavaScript for Node) behind the script `name`.cmd, and a ComSpec that names no shell in full. On
  * Windows the system's own shell runs it. On Linux and macOS `within` stands the platform in, and the system's
