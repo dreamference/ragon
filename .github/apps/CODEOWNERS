@@ -2155,3 +2155,4 @@
 /codex-tests/patches/0031-tests-exec-mcp-startup-warning.patch @dreamference/agent
 /codex-patches/0084-exec-mcp-startup-warning.patch @dreamference/agent
 /runs/5686.sh @dreamference/agent
+/codex-tests/patches/0032-tests-exec-stop-hook-error.patch @dreamference/agent
