@@ -197,6 +197,29 @@ describe("window-side git", () => {
     expect(fs.existsSync(path.join(root, "b.txt"))).toBe(true);
   });
 
+  it.fails("keeps the unmerged index entries when Review accepts a file (#5959)", async () => {
+    const root = repo();
+    try {
+      run(root, "reset", "--hard", "HEAD");
+      run(root, "checkout", "-q", "-b", "side");
+      fs.writeFileSync(path.join(root, "a.txt"), "side\n");
+      run(root, "commit", "-qam", "side");
+      run(root, "checkout", "-q", "main");
+      fs.writeFileSync(path.join(root, "a.txt"), "main\n");
+      run(root, "commit", "-qam", "main");
+      run(root, "checkout", "-q", "side");
+      expect(() => run(root, "rebase", "main")).toThrow();
+      const unmerged = run(root, "ls-files", "-u", "--", "a.txt");
+      expect(unmerged.trim().split("\n")).toHaveLength(3);
+
+      const accept = await git.stage(root, ["a.txt"]).catch((error: unknown) => error);
+      expect(run(root, "ls-files", "-u", "--", "a.txt")).toBe(unmerged);
+      expect(accept).toMatchObject({ message: expect.stringContaining("unresolved conflict") });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("commits what is staged, or everything, and shows the Commit and Branch scopes", async () => {
     const root = repo();
     run(root, "checkout", "-q", "-b", "feature");
