@@ -308,13 +308,13 @@ def _prepare_search(data: Path) -> None:
 
     # Feed the exact bytes that passed the bounded, no-follow read to the shared settings writer.
     with tempfile.TemporaryDirectory(dir=data) as directory:
-        staged = Path(directory) / path.name
-        staged.write_bytes(existing)
+        upgraded = Path(directory) / path.name
+        upgraded.write_bytes(existing)
         result = SearxngSettings.ensure(directory)
         if result == UNWRITTEN:
             raise OSError("could not write SearXNG settings")
         if result == WRITTEN and _read_config(path) == existing:
-            staged.replace(path)
+            upgraded.replace(path)
 
 
 class MacSidecars:
