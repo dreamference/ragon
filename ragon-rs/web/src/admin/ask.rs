@@ -3740,6 +3740,18 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #4428"]
+    fn changing_the_model_includes_the_model_name_field_in_the_ask_reference() {
+        let q = question("dashboard", "Where do I change the model?");
+        let prompt = messages(reference(), &q, &[]);
+        let data = asked_with(&prompt);
+        assert!(
+            data.contains("control main-model.set.modelName on page models"),
+            "the Ask reference gives no Models → Model name field for this question"
+        );
+    }
+
+    #[test]
     fn with_eight_nodes_every_node_s_state_and_problems_and_the_retention_reach_the_model() {
         let reference = reference();
         let mut q = question("dashboard", "Which node is red?");
@@ -4611,6 +4623,25 @@ mod tests {
         // A control that is not a fact adds nothing.
         let plain = checked(reference, &catalogue, &q, r#"{"answer":"Here.","go":"backup.now","goPage":"dashboard","goNode":"node-1"}"#);
         assert!(plain.body["citations"].as_array().unwrap().is_empty(), "{}", plain.body);
+    }
+
+    #[test]
+    #[ignore = "bug #4427"]
+    fn an_audit_retention_answer_in_other_words_still_cites_the_retention_fact() {
+        let q = question("audit", "How long is the admin audit kept?");
+        let reply = checked(
+            reference(),
+            &catalogue(),
+            &q,
+            r#"{"answer":"The admin audit is kept for 90 days; lines older than that are removed."}"#,
+        );
+        assert_eq!(reply.status, 200);
+        assert!(reply.body["summary"].as_str().unwrap().contains("90 days"));
+        let citations = reply.body["citations"].as_array().expect("Ask citations");
+        assert!(
+            citations.iter().any(|citation| citation["id"] == "fact.audit.retention"),
+            "evidence not cited: fact.audit.retention; {}", reply.body
+        );
     }
 
     #[test]

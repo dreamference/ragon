@@ -63,3 +63,9 @@
 5462 tests/test_ask_evals.py::test_inline_marker_does_not_hide_unfetched_forbidden_bare_url
 5463 tests/test_night_shift.py::test_replica_idle_interval_starts_at_first_zero_request_sample
 5464 tests/test_night_shift.py::test_slow_standby_probe_does_not_start_a_task_after_window_close
+4428 ragon-rs/web/src/admin/ask.rs::changing_the_model_includes_the_model_name_field_in_the_ask_reference
+4427 ragon-rs/web/src/admin/ask.rs::an_audit_retention_answer_in_other_words_still_cites_the_retention_fact
+5493 ragon-rs/desk/src/undo/tests.rs::an_empty_folder_with_a_non_utf8_name_does_not_stop_snapshots
+5480 ragon-rs/desk/src/undo/tests.rs::a_stream_list_left_by_an_interrupted_snapshot_is_dropped
+4714 desktop/electron/src/ipc-account.test.ts::ignores an inherited RAGON_BIN in the missing-launcher fixture (bug #4714)
+4857 ragon-docs-rs/src/requests.rs::drain_keeps_concurrent_rebuild

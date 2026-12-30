@@ -322,6 +322,56 @@ fn files_over_200_mib_are_not_stored_reported_and_preserved_across_undo() {
 }
 
 #[test]
+#[ignore = "bug #5480"]
+fn a_stream_list_left_by_an_interrupted_snapshot_is_dropped() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let doc = fx.folder.join("document.txt");
+    fs::write(&doc, b"before").unwrap();
+    let first = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot;
+    let interrupted_id = first.id + 1;
+    let store_dir = store.store_dir();
+    let mut captured = store
+        .workspace
+        .capture(store_dir, MAX_FILE_BYTES, SnapshotKind::BeforeChange)
+        .unwrap();
+    let rel = git_store::RelPath::from_bytes(b"document.txt").unwrap();
+    let stream_oid = git_store::hash_blob(store_dir, io::Cursor::new(b"interrupted stream")).unwrap();
+    // Seed the durable Git state left by a Windows capture before it saves metadata.
+    captured
+        .entries
+        .get_mut(&rel)
+        .unwrap()
+        .streams
+        .insert(b"note".to_vec(), stream_oid.clone());
+    let stream_tree = write_streams(store_dir, interrupted_id, &captured.entries)
+        .unwrap()
+        .unwrap();
+    let stream_ref = format!("refs/streams/{interrupted_id}");
+    git_store::run_git_checked(store_dir, &["rev-parse", "--verify", &stream_ref], &[]).unwrap();
+
+    drop(store);
+    let store = fx.store();
+    fs::write(&doc, b"after").unwrap();
+    let retry = store.snapshot_at(Some("t"), None, 2).unwrap().snapshot;
+    assert_eq!(retry.id, interrupted_id);
+    assert_eq!(retry.streams, None);
+    let retained = store.snapshot_at(Some("t"), None, MAX_AGE_SECS + 3).unwrap();
+    assert!(retained.dropped_ids.contains(&interrupted_id));
+
+    let store_dir = store.store_dir();
+    let has_ref =
+        git_store::run_git_checked(store_dir, &["rev-parse", "--verify", &stream_ref], &[]).is_ok();
+    let has_object =
+        |oid: &str| git_store::run_git_checked(store_dir, &["cat-file", "-e", oid], &[]).is_ok();
+    assert_eq!(
+        (has_ref, has_object(&stream_tree), has_object(&stream_oid)),
+        (false, false, false),
+        "expired snapshot still pins its interrupted stream ref, tree or blob"
+    );
+}
+
+#[test]
 fn retention_drops_snapshots_past_30_days_and_caps_store_bytes_oldest_first() {
     let fx = Fixture::new();
     // Part 1: 30-day retention.
@@ -1129,6 +1179,31 @@ fn cli_list_json_empty_dirs_readonly_and_special_filenames() {
     assert!(!surplus_empty.exists());
     assert!(!surplus_special.exists());
     assert!(!ro_file.exists());
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #5493"]
+fn an_empty_folder_with_a_non_utf8_name_does_not_stop_snapshots() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let fx = Fixture::new();
+    let store = fx.store();
+    let empty = fx.folder.join(OsStr::from_bytes(b"a\xffb"));
+    let doc = fx.folder.join("document.txt");
+    fs::create_dir(&empty).unwrap();
+    fs::write(&doc, b"before").unwrap();
+
+    let saved = store.snapshot_at(Some("t"), None, 1).unwrap_or_else(|err| {
+        panic!("an empty directory with a byte name prevented the snapshot: {err}")
+    });
+    fs::remove_dir(&empty).unwrap();
+    fs::write(&doc, b"after").unwrap();
+
+    let (code, _, err) = fx.cli(&["--change", &saved.snapshot.id.to_string()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(empty.is_dir());
+    assert_eq!(fs::read(&doc).unwrap(), b"before");
 }
 
 #[test]
