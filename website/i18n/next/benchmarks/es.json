@@ -5,7 +5,7 @@
   "benchmarks.col.speed": "Velocidad (tokens por segundo)",
   "benchmarks.col.tasks": "Tareas de programación resueltas",
   "benchmarks.spark.four": "4 flujos",
-  "benchmarks.speed.note": "89.1 tok/s en 4 flujos simultáneos, KV paginada hasta 10 sesiones, retorno en reposo a 100K en 0.24 s y bifurcación óctuple 8 a 10K en 0.483 s (medido el 6 de diciembre de 2026). Decodificación en caliente de un flujo: 54.6 frente a 44.1 tok/s (2026-11-17).",
+  "benchmarks.speed.note": "89.1 tok/s en 4 flujos simultáneos, KV paginada hasta 10 sesiones, retorno en reposo a 100K en 0.24 s y bifurcación de 8 vías a 10K en 0.483 s (medido el 6 de diciembre de 2026). Decodificación en caliente de un flujo: 54.6 frente a 44.1 tok/s (2026-11-17).",
   "benchmarks.tasks.note": "SWE-bench Verified, 357 tareas en 4 bloques (2026-11-17; rango de 232 a 248). Compara configuraciones en este equipo, no es una clasificación pública.",
   "benchmarks.method": "Método",
   "benchmarks.row.linux_amd": "Linux en AMD Ryzen AI Max (Strix Halo)",

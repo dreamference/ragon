@@ -320,6 +320,8 @@ def test_product_picture_rules_and_live_controls(tmp_path: Path, check: str) -> 
     # Use the built bundles through file URLs so a test never needs a listening server.
     for path in ("/next/next.js", "/next/next.css"):
         page = page.replace(f'"{path}"', f'".{path}"')
+    # Chromium may request the favicon after load. The file fixture has no asset root.
+    page = page.replace('<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">', "")
     fixture = tmp_path / "live.html"
     fixture.write_text(page, encoding="utf-8")
     subprocess.run(

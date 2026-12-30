@@ -96,10 +96,10 @@
 <aside class="mock-side">
 <div class="mock-modes"><span class="active">Work</span><span>Ask</span></div>
 <ul class="mock-threads">
-<li class="active">సైన్అప్ ఈమెయిల్ ధృవీకరణను సరిచేయి</li>
+<li class="active">సైన్అప్ ఈమెయిల్ ధృవీకరణను సరిచేయండి</li>
 <li>Night Shift · 3 బ్రాంచీలు సిద్ధం</li>
-<li>రిపోజిటరీ ఆర్కిటెక్చర్‌ను వివరించు</li>
-<li>bwrap లో హోస్ట్ సాకెట్లను మూసివేయి</li>
+<li>రిపోజిటరీ ఆర్కిటెక్చర్‌ను వివరించండి</li>
+<li>bwrap లో హోస్ట్ సాకెట్లను మూసివేయండి</li>
 </ul>
 <div class="mock-node">DGX Spark · 0 egress</div>
 </aside>
@@ -139,14 +139,14 @@
 </article>
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
-<h3>ragon-serve ఇంజిన్, ScaleSearch డ్రాఫ్టర్ మరియు నోడ్ Forgejo</h3>
-<p><code>ragon-serve</code> DGX Spark పై 262K కాంటెక్స్ట్‌తో Qwen3.8-27B ని అందిస్తుంది, ప్రతి నోడ్‌కు ప్రైవేట్ Forgejo లభిస్తుంది మరియు Telegram Mini App నేరుగా మీ రిపోజిటరీలపై పనిచేస్తుంది.</p>
+<h3>ragon-serve ఇంజిన్, ScaleSearch డ్రాఫ్టర్ మరియు ప్రతి నోడ్‌పై Forgejo</h3>
+<p><code>ragon-serve</code> DGX Spark పై 262K టోకెన్ల మెమరీతో Qwen3.8-27B ని నడుపుతుంది. ప్రతి నోడ్‌కు సొంత ప్రైవేట్ Forgejo (git రిపోజిటరీలను ఉంచే చోటు) లభిస్తుంది, మరియు Telegram Mini App నేరుగా మీ రిపోజిటరీలపై పనిచేస్తుంది.</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>macOS, Linux మరియు Windows కోసం డెస్క్‌టాప్ యాప్ మరియు Night Shift best-of-N</h3>
-<p>Ask మరియు Work రివ్యూ పేన్, వర్క్‌ట్రీలు మరియు టెర్మినల్ ట్యాబ్‌లతో ఒకే విండోలో ఉంటాయి; <code>/night add --best-of N</code> పనిని N సార్లు నడిపి ఉత్తమ ప్రయత్నాన్ని ఉంచుతుంది.</p>
+<p>Ask and Work రివ్యూ పేన్, వర్క్‌ట్రీలు మరియు టెర్మినల్ ట్యాబ్‌లతో ఒకే విండోలో ఉంటాయి; <code>/night add --best-of N</code> పనిని N సార్లు నడిపి ఉత్తమ ప్రయత్నాన్ని ఉంచుతుంది.</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 </div>
@@ -220,7 +220,7 @@
 </div>
 <div class="pillar">
 <h3>🔎 వెబ్ సెర్చ్, ఫెచ్</h3>
-<p>మీ సొంత మెషీన్‌లోని ప్రైవేట్ SearXNG ద్వారా: సెర్చ్ ఖాతా లేదు, API కీ లేదు.</p>
+<p>సెర్చ్ మీ సొంత మెషీన్‌లోని ప్రైవేట్ SearXNG ద్వారా జరుగుతుంది, కాబట్టి సెర్చ్ ఖాతా కానీ కీ కానీ అవసరం లేదు. సమాధానాల కోసం ప్రశ్నలు మాత్రం వెబ్‌కు వెళ్తాయి.</p>
 </div>
 <div class="pillar">
 <h3>🌙 Night Shift</h3>
@@ -232,7 +232,7 @@
 <section id="surfaces">
 <div class="wrap">
 <h2>మీకు ఏమి లభిస్తుంది</h2>
-<p class="sub">Ragon డెస్క్‌టాప్ యాప్ Ask, Work లను ఒకే విండోలో ఉంచుతుంది. Work అనేది ఏజెంట్ సెషన్ల కోసం పూర్తి వర్క్‌బెంచ్: ఫైళ్లు, స్కిల్స్, కమాండ్లతో కంపోజర్, స్టేజ్ చేయడానికి, వెనక్కి తీసుకోవడానికి, కమిట్ చేయడానికి రివ్యూ పేన్, వర్క్‌ట్రీలు, టెర్మినల్ ట్యాబ్‌లు, థ్రెడ్ పక్కనే ఫైల్ ట్రీ, ఫైల్ ట్యాబ్‌లు. మీ ఇతర కంప్యూటర్లలో ఇది మీ DGX Spark కు క్లయింట్; లోకల్ నెట్‌వర్క్‌లో దాన్ని కనుగొంటుంది.</p>
+<p class="sub">డెస్క్‌టాప్ యాప్ Ragon ను వాడే రెండు మార్గాలను ఒకే విండోలో ఉంచుతుంది: Ask, ఇక్కడ మీరు ప్రశ్నలు అడుగుతారు; Work, ఇక్కడ సహాయకుడు మీ కోడ్‌ను ఎడిట్ చేస్తాడు. Work లో పనులను టైప్ చేసే పెట్టె (ఫైళ్లు, స్కిల్స్, కమాండ్లను జత చేయవచ్చు), మార్పులను ఉంచే లేదా వెనక్కి తీసుకునే ముందు పరిశీలించే పేన్, మీ కోడ్‌కు వేర్వేరు పని ప్రతులు (worktrees), టెర్మినల్ ట్యాబ్‌లు, సంభాషణ పక్కనే ఫైల్ ట్రీ ఉంటాయి. మీ ఇతర కంప్యూటర్లలో ఈ యాప్ మీ నెట్‌వర్క్‌లో తానే కనుగొనే మీ DGX Spark తో మాట్లాడుతుంది.</p>
 <div class="surface-rows">
 <div class="surface-row" id="surface-terminal">
 <div class="surf-copy">
@@ -254,7 +254,7 @@
 <span id="surface-web"></span>
 <div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
 <h3>🪟 డెస్క్‌టాప్ యాప్ <span class="tag">ప్రివ్యూ</span></h3>
-<p>Ask, Work ఒకే విండోలో, DGX Spark, Mac, Linux లేదా Windows లో: ఆమోదాలు, రివ్యూ పేన్, వర్క్‌ట్రీలు, అన్‌డూతో ఏజెంట్ సెషన్లు.</p>
+<p>Ask and Work ఒకే విండోలో, DGX Spark, Mac, Linux లేదా Windows లో: ఆమోదాలు, రివ్యూ పేన్, వర్క్‌ట్రీలు, అన్‌డూతో ఏజెంట్ సెషన్లు.</p>
 <p>వెబ్ సెర్చ్, ఇమేజ్ సెర్చ్, డిక్టేషన్‌తో ప్రశ్నలు, మీ ఏజెంట్ సెషన్లు, ఈ మెషీన్ నుండి లేదా మీ ఖాతాలో సైన్ ఇన్ చేసిన ఫోన్ నుండి, అదే లోకల్ మోడల్‌పై.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/apps/desktop/install/#install-and-run">డాక్స్ →</a></div>
 </div>
@@ -266,7 +266,7 @@
 </div>
 <div class="pillar">
 <h3>Linux</h3>
-<p>DGX Spark మీద <code>ragon_&lt;version&gt;_arm64.deb</code> యాప్‌ను, దాని లాంచర్ ఎంట్రీని, <code>ragon-app</code> కమాండ్‌ను, అవసరమైన శాండ్‌బాక్స్ ప్రొఫైల్‌తో సహా ఇన్‌స్టాల్ చేస్తుంది:</p>
+<p>DGX Spark మీద <code>ragon_&lt;version&gt;_arm64.deb</code> ఫైల్ యాప్‌ను, దాని మెనూ ఎంట్రీని, <code>ragon-app</code> కమాండ్‌ను, అవసరమైన శాండ్‌బాక్స్ ప్రొఫైల్‌తో సహా ఇన్‌స్టాల్ చేస్తుంది. (శాండ్‌బాక్స్ అనేది కమాండ్లను నడిపే మూసిన గది లాంటిది, కాబట్టి అవి మెషీన్‌లోని మిగతా భాగాలను తాకలేవు.)</p>
 <div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
 <p>తర్వాత అప్లికేషన్ మెనూ నుండి లేదా <code>ragon app</code> తో తెరవండి. <a href="/docs/apps/desktop/install/#install-and-run">మరింత</a>.</p>
 </div>
@@ -282,7 +282,7 @@
 <span id="surface-phone"></span>
 <div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
 <h3>JetBrains, VS Code మరియు మీ ఫోన్</h3>
-<p>stdio MCP (<code>ragon-admin mcp</code>) ద్వారా JetBrains లేదా VS Code ని కనెక్ట్ చేయండి, లేదా Signal (Note to Self), Telegram (Mini App రిపోజిటరీ వర్క్‌బెంచ్‌తో) మరియు Tailscale పై Matrix నుండి మీ DGX Spark కి సందేశం పంపండి. మీరు ఆన్ చేసే వరకు ప్రతి ఫోన్ బ్రిడ్జ్ ఆఫ్‌లోనే ఉంటుంది.</p>
+<p>మీరు stdio MCP (<code>ragon-admin mcp</code>) ద్వారా JetBrains లేదా VS Code ని కనెక్ట్ చేయవచ్చు. అలాగే Signal నుండి (మీకు మీరే, స్వీయ గమనికలో), Telegram నుండి (రిపోజిటరీలపై పనిచేసే Mini App తో) మరియు Tailscale పై Matrix నుండి మీ DGX Spark కి సందేశాలు పంపవచ్చు. మీరు ఆన్ చేసే వరకు ప్రతి ఫోన్ లింక్ ఆఫ్‌లోనే ఉంటుంది. Signal ఎండ్-టు-ఎండ్ ఎన్‌క్రిప్ట్ చేయబడి ఉంటుంది, Matrix మీ సొంత సర్వర్‌పై నడుస్తుంది. Telegram సందేశాలు Telegram సర్వర్ల గుండా ఎన్‌క్రిప్షన్ లేకుండా వెళ్తాయి, కాబట్టి ఆ విధంగా పంచుకోవడానికి అభ్యంతరం లేని వాటికే దాన్ని వాడండి.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">డాక్స్ →</a></div>
 </div>
 <div class="surf-media">
@@ -301,7 +301,7 @@
 <p class="sub">క్లౌడ్ కోడింగ్ ఏజెంట్లు మీ సోర్స్ కోడ్‌ను ఇతరుల సర్వర్లకు పంపుతాయి. Ragon దాన్ని ఎక్కడికీ పంపదు: మోడల్ మీ DGX Spark మీదే నడుస్తుంది, Ragon లో ఏదీ బయటికి సంప్రదించదు. వినియోగ విశ్లేషణలు, మెట్రిక్స్, సైన్-ఇన్, “అనామక” క్రాష్ రిపోర్టులు ఏవీ లేవు. అందువల్ల అప్‌లోడ్ చేయడానికి అనుమతి లేని కోడ్‌కు ఇది వాడదగినది: క్లయింట్ పని, నియంత్రిత డేటా, విడుదల కాని ఉత్పత్తులు.</p>
 <div class="proof">
 <div>
-<p>ఒక కమాండ్ నిజమైన Ragon సెషన్‌ను <code>strace</code> కింద నడిపి, అది చేసిన ప్రతి నెట్‌వర్క్ కనెక్షన్‌ను జాబితా చేస్తుంది:</p>
+<p>ఒక కమాండ్ నిజమైన Ragon సెషన్‌ను <code>strace</code> (ప్రోగ్రామ్ చేసే ప్రతి కాల్‌ను గమనించే సాధనం) కింద నడిపి, ఆ సెషన్ తెరిచిన ప్రతి నెట్‌వర్క్ కనెక్షన్‌ను జాబితా చేస్తుంది:</p>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin audit egress
 <span class="ok">✔ Egress audit: pass</span>
 Network destinations:
@@ -309,13 +309,13 @@ Network destinations:
    127.0.0.1:8767      1x  Gmail search service
 DNS queries: none
 Networked git commands: none</pre></div>
-<p>అంతా <code>127.0.0.1</code> లోనే ఉంది. ఒక్క DNS లుకప్ కూడా లేదు.</p>
+<p>అంతా <code>127.0.0.1</code> లోనే ఉంది, అంటే మెషీన్ తనతో తానే మాట్లాడుకోవడం. ఒక్క DNS లుకప్ కూడా జరగలేదు (DNS లుకప్ అంటే ఒక పేరుకు చిరునామా కోసం ఇంటర్నెట్‌ను అడగడం).</p>
 </div>
 <div>
 <h3>కచ్చితమైన హామీ కావాలా?</h3>
 <p><code>/airgapped on</code> అని టైప్ చేయండి; ఏజెంట్ నడిపే ప్రతి కమాండ్‌కు Linux కెర్నెల్ ఖాళీ నెట్‌వర్క్ నేమ్‌స్పేస్ ఇస్తుంది. ఇది మోడల్‌ను మర్యాదగా అడగడం కాదు: చేరుకోవడానికి నెట్‌వర్క్ అసలే ఉండదు. శాండ్‌బాక్స్‌ను దాటవేసే Full Access అదే సమయంలో తిరస్కరించబడుతుంది.</p>
 <h3>ఏమి బయటికి వెళ్లవచ్చు, ఎప్పుడు</h3>
-<p>మీరు లేదా ఏజెంట్ అడిగినదే: వెబ్ సెర్చ్ (మీ సొంత మెషీన్‌లోని ప్రైవేట్ SearXNG ద్వారా), పేజీ ఫెచ్, మీరు కనెక్ట్ చేసిన Google ఖాతాకు చదవడానికి మాత్రమే అభ్యర్థన, లేదా అప్‌డేట్ తనిఖీ. <code>/airgapped on</code> లో వీటిలో ఏదీ లేదు.</p>
+<p>మీరు లేదా సహాయకుడు అడిగినది మాత్రమే: వెబ్ సెర్చ్ (మీ సొంత మెషీన్‌లో నడిచే ప్రైవేట్ SearXNG ద్వారా; అయితే సెర్చ్ ప్రశ్న మాత్రం వెబ్‌కు వెళ్తుంది), వెబ్ పేజీ ఫెచ్, మీరు కనెక్ట్ చేసిన Google ఖాతాకు చదవడానికి మాత్రమే అభ్యర్థన, లేదా అప్‌డేట్ తనిఖీ. <code>/airgapped on</code> లో వీటిలో ఏదీ జరగదు.</p>
 </div>
 </div>
 </div>
@@ -340,10 +340,10 @@ Networked git commands: none</pre></div>
 </table>
 </div>
 <div class="pillar">
-<h3>✨ కాన్ఫిగర్ చేయాల్సింది ఏమీ లేదు</h3>
+<h3>✨ సెటప్ చేయాల్సింది చాలా తక్కువ</h3>
 <ul>
 <li><b>ట్యూనింగ్ లేదు:</b> మోడల్, కాంటెక్స్ట్, కెర్నెల్స్, స్పెక్యులేటివ్ డీకోడింగ్ DGX Spark కోసం ఎంచుకున్నవి.</li>
-<li><b>ఇది మీ మెషీన్‌ను ఫ్రీజ్ చేయదు:</b> లోడ్ సమయంలో హోస్ట్‌ను తనిఖీ చేసి, మెమరీ ఒత్తిడిని గమనిస్తుంది.</li>
+<li><b>ఇది మీ మెషీన్‌ను ఫ్రీజ్ చేయకూడదు:</b> మోడల్‌ను లోడ్ చేసే ముందు మెషీన్‌ను తనిఖీ చేసి, లోడ్ అయ్యే సమయంలో మెమరీని గమనిస్తుంది.</li>
 <li><b>మీ ఇతర మెషీన్లు దీన్ని కనుగొంటాయి</b>, లోకల్ నెట్‌వర్క్‌లో.</li>
 <li><b>అప్‌డేట్ ఒక్క కమాండ్:</b> <code>ragon update</code>.</li>
 </ul>
@@ -358,8 +358,8 @@ Networked git commands: none</pre></div>
 <tr><td>ఖాతా అవసరం</td><td>అవును</td><td class="yes">లేదు</td></tr>
 <tr><td>టోకెన్‌కు ఖర్చు</td><td>మీటర్ ప్రకారం</td><td class="yes">సున్నా</td></tr>
 <tr><td>రేట్ పరిమితులు</td><td>ఉన్నాయి</td><td class="yes">లేవు</td></tr>
-<tr><td>నెట్‌వర్క్ తీసేసినా పనిచేస్తుంది</td><td>లేదు</td><td class="yes">అవును</td></tr>
-<tr><td>ఏమి బయటికి వెళ్తుందో ధృవీకరించవచ్చు</td><td>లేదు</td><td class="yes"><code>ragon-admin audit egress</code></td></tr>
+<tr><td>నెట్‌వర్క్ కేబుల్ తీసేసినా పనిచేస్తుంది (మొదటి డౌన్‌లోడ్ తర్వాత)</td><td>లేదు</td><td class="yes">అవును</td></tr>
+<tr><td>ఏమి బయటికి వెళ్తుందో ధృవీకరించవచ్చు</td><td>మీ వైపు నుండి కాదు</td><td class="yes"><code>ragon-admin audit egress</code></td></tr>
 </table>
 </div>
 </div>
@@ -371,7 +371,7 @@ Networked git commands: none</pre></div>
 <details><summary>నాకు DGX Spark కావాలా?</summary>
 <p>DGX Spark మోడల్‌ను నడుపుతుంది. AMD Ryzen AI Max ఉన్న Linux (64 GB లేదా 128 GB) పై కూడా Ragon పూర్తి మద్దతుతో నడుస్తుంది; Apple silicon Mac (M5 Max, M5 Pro, 64 GB లేదా 128 GB), AMD Ryzen AI Max ఉన్న Windows 11 మద్దతు పొందుతాయి. ఏ Linux, macOS, Windows 11 కంప్యూటరైనా క్లయింట్ కాగలదు (Windows <a href="#install">PowerShell వరుస</a> వాడుతుంది).</p></details>
 <details><summary>ఇది నిజంగా ఉచితమేనా?</summary>
-<p>అవును. Ragon AGPL కింద ఓపెన్ సోర్స్, మోడల్ వెయిట్‌లు ఉచితం. మీకు అయ్యే నిర్వహణ ఖర్చు కరెంటు మాత్రమే.</p></details>
+<p>ప్రోగ్రామ్‌కు కానీ మోడల్‌కు కానీ ఏ ఖర్చూ లేదు. Ragon AGPL కింద ఓపెన్ సోర్స్, మోడల్ వెయిట్‌లు వాడుకోవడానికి ఉచితం. మీరు మెషీన్‌కు, అది వాడే కరెంటుకు మాత్రమే చెల్లిస్తారు.</p></details>
 <details><summary>మెషీన్ కాకుండా నాకు ఇంకా ఏమి కావాలి?</summary>
 <p>DGX Spark పై: DGX OS 7 లేదా Ubuntu 24.04, NVIDIA Container Toolkit తో Docker, Python 3, Git. AMD Ryzen AI Max Linux పై ఫర్మ్‌వేర్ GPU కార్వ్-అవుట్ ఉన్న Ubuntu 24.04 మరియు Docker; Apple silicon Mac పై macOS 27.2+; AMD Ryzen AI Max Windows 11 పై PowerShell. <code>ragon-admin host check</code> ఏమి తక్కువో చెబుతుంది.</p></details>
 <details><summary>ఏదైనా ఎప్పుడైనా ఇంటర్నెట్‌కు చేరుతుందా?</summary>

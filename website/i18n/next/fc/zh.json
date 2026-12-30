@@ -6,10 +6,10 @@
   "fc.cmd.copied": "已复制",
   "fc.col.machine": "芯片与内存",
   "fc.col.tier": "级别",
-  "fc.col.reading": "读取",
-  "fc.col.writing": "生成",
+  "fc.col.reading": "适配检查：读取",
+  "fc.col.writing": "适配检查：写入",
   "fc.col.conversations": "并发会话",
-  "fc.col.source": "实测日期",
+  "fc.col.source": "来源日期",
   "fc.tier.full": "完整节点",
   "fc.tier.entry": "入门节点",
   "fc.tier.client": "仅客户端",
@@ -41,5 +41,5 @@
   "fc.next_node": "使用 install.sh --role node 安装节点（Windows 上使用 install.ps1 -Role node）。",
   "fc.next_client": "使用 install.sh（Windows 上使用 install.ps1）安装客户端，并连接到局域网中的节点。",
   "fc.next_free_disk": "安装节点前，请先再腾出约 {disk_short_gb} GB 磁盘空间。",
-  "fc.cmd.install_note": "这些命令只检查你的机器,不会安装任何东西。要安装,请使用安装页面上的命令:"
+  "fc.cmd.install_note": "这些命令只检查你的机器，不会安装任何东西。要安装，请使用安装页面上的命令："
 }

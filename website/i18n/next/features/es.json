@@ -48,7 +48,7 @@
   "features.none": "ninguno",
   "features.branch_state": "Rama sin fusionar",
   "features.tests_pass": "Pruebas superadas",
-  "features.refusal": "El acceso web está desactivado en esta sesión (/airgapped on). Solo usted puede cambiarlo con /airgapped.",
+  "features.refusal": "El acceso web está desactivado en esta sesión (/airgapped on). Solo el usuario puede cambiarlo con /airgapped.",
   "features.heading": "De una prueba que falla a un cambio revisado en su repositorio.",
   "features.lead": "Pida a Ragon que rastree un error, ejecute las pruebas y muestre el diff. El modelo y su copia del repositorio se quedan en su equipo.",
   "features.unit": "tok/s",

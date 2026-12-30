@@ -52,8 +52,8 @@
 <a class="brand" href="#"><img alt="" height="34" src="/assets/favicon.svg" width="34"/>Ragon</a>
 <nav class="links">
 <a class="opt" href="#new">Masaüstü uygulaması</a>
-<a class="opt" href="#workflows">Önce bunları dene</a>
-<a class="opt" href="#surfaces">Ne elde edersin</a>
+<a class="opt" href="#workflows">Önce bunları deneyin</a>
+<a class="opt" href="#surfaces">Neler elde edersiniz</a>
 <a class="opt" href="#proof">Kanıt</a>
 <a class="opt" href="#faq">SSS</a>
 <a href="https://github.com/dreamference/ragon">GitHub</a>
@@ -139,14 +139,14 @@
 </article>
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
-<h3>ragon-serve motoru, ScaleSearch taslaklayıcı ve düğümde Forgejo</h3>
-<p><code>ragon-serve</code>, DGX Spark üzerinde 262K bağlamda Qwen3.8-27B sunar, her düğüme özel bir Forgejo kurar ve Telegram Mini App doğrudan depolarınızda çalışır.</p>
+<h3>ragon-serve motoru, ScaleSearch taslaklayıcı ve her düğümde Forgejo</h3>
+<p><code>ragon-serve</code>, DGX Spark üzerinde 262K token bellekle Qwen3.8-27B çalıştırır. Her düğüm kendi özel Forgejo'sunu (git depolarını tutacak bir yer) alır ve Telegram Mini App doğrudan depolarınızda çalışır.</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>macOS, Linux ve Windows'ta masaüstü uygulaması ve Night Shift best-of-N</h3>
-<p>Ask ve Work, inceleme bölmesi, çalışma ağaçları ve uçbirim sekmeleriyle tek bir pencereyi paylaşır; <code>/night add --best-of N</code> bir görevi N kez çalıştırıp en iyi denemeyi tutar.</p>
+<p>Ask and Work, inceleme bölmesi, çalışma ağaçları ve uçbirim sekmeleriyle tek bir pencereyi paylaşır; <code>/night add --best-of N</code> bir görevi N kez çalıştırıp en iyi denemeyi tutar.</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 </div>
@@ -164,19 +164,19 @@
 <div class="clients">
 <div class="client">
 <h3>Mac ve Linux istemcileri</h3>
-<p>Diğer bilgisayarların DGX Spark'un modelini yerel ağ üzerinden kullanır. Bir Mac'te ya da başka bir Linux makinesinde yukarıdaki aynı komut <code>ragon</code> istemcisini kurar; DGX Spark'u kendisi bulur.</p>
+<p>Diğer bilgisayarlarınız DGX Spark'ın modelini ev veya ofis ağınız üzerinden kullanır. Bir Mac'te ya da başka bir Linux makinesinde aynı komut, komutları yazdığınız kısım olan <code>ragon</code>'u kurar. DGX Spark'ı kendisi bulur.</p>
 </div>
 <div class="client">
 <h3>Windows istemcisi <span class="tag">önizleme</span></h3>
 <div class="cmd has-copy"><button class="copy" data-done="Kopyalandı" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex">Kopyala</button>
 <pre><span class="p">&gt; </span>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</pre></div>
-<p>PowerShell'de. Yönetici hakları olmadan kurulur, ardından Windows ajanın korumalı alanını kurmak için bir kez sorar. Henüz imzalı değil, bu yüzden Smart App Control kapalı olmalı. <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">Betiği oku</a>.</p>
+<p>PowerShell'de yazın. Yönetici hakları gerektirmez. Ardından Windows, yardımcının komutları çalıştırdığı yalıtılmış alanı kurmak için bir kez onay ister. Yükleyici henüz imzalı değil, bu yüzden Smart App Control kapalı olmalıdır. <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">Betiği okuyun</a>.</p>
 </div>
 </div>
 <details class="other"><summary>Diğer kurulum yolları</summary>
-<p>Sürüm sayfasında ayrıca Mac dmg dosyası (<code>Ragon-&lt;version&gt;-arm64-preview.dmg</code>, Intel için <code>x64</code>) ve Windows yükleyicisi (<code>Ragon-Setup-&lt;version&gt;-x64.exe</code>, ya da <code>arm64</code>) bulunur. Bunlar imzasız önizlemelerdir: tarayıcıyla indirilince ilk seferde engellenirler. Önce her birini sürümün imzalı <code>SHA256SUMS</code> dosyasıyla karşılaştır.</p>
+<p>Sürüm sayfasında ayrıca Mac disk kalıbı (<code>Ragon-&lt;version&gt;-arm64-preview.dmg</code>, Intel için <code>x64</code>) ve Windows yükleyicisi (<code>Ragon-Setup-&lt;version&gt;-x64.exe</code>, ya da <code>arm64</code>) bulunur. Bunlar imzasız önizlemelerdir; tarayıcıyla indirdiğinizde sisteminiz ilk seferde bunları durdurur. Açmadan önce sürümün imzalı <code>SHA256SUMS</code> dosyasıyla karşılaştırın.</p>
 <ul>
-<li>macOS 15 ve üstü: Ragon'i Uygulamalar'a sürükle ve bir kez aç, ardından Sistem Ayarları › Gizlilik ve Güvenlik › <b>Yine de Aç</b>. macOS 14 ve öncesinde uygulamaya Control tuşuyla tıkla › Aç.</li>
+<li>macOS 15 ve üstü: Ragon'u Uygulamalar'a sürükleyin ve bir kez açın. Ardından Sistem Ayarları › Gizlilik ve Güvenlik bölümüne gidip <b>Yine de Aç</b>'a basın. macOS 14 ve öncesinde uygulamaya Control tuşuyla tıklayıp Aç'ı seçin.</li>
 <li>Windows: SmartScreen › <b>Daha fazla bilgi</b> › <b>Yine de çalıştır</b>. Smart App Control kapalı olmalı.</li>
 </ul>
 </details>
@@ -193,13 +193,13 @@
 </section>
 <section id="workflows">
 <div class="wrap">
-<h2>Önce bunları dene</h2>
-<p class="sub">Ya da bu geceye iş kuyruğa al: <code>/night add &lt;task&gt;</code>. Ragon sen uyurken kuyruğu eritir, her görev kendi git dalında olur, dalları sabah kahvesinin yanında gözden geçirirsin.</p>
+<h2>Önce bunları deneyin</h2>
+<p class="sub">Ya da <code>/night add &lt;task&gt;</code> ile bu geceye iş bırakın. Ragon siz uyurken listeden geçer, her görevi kendi git dalında tamamlar, siz de sabah dalları gözden geçirirsiniz.</p>
 <div class="tabs-box">
 <div class="tab-bar" role="tablist">
-<button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="tab-onboard">Kod tabanını anla</button>
-<button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="tab-fix">Başarısız testleri düzelt</button>
-<button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="tab-night">Night Shift'e ekle</button>
+<button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="tab-onboard">Bir projeyi anlayın</button>
+<button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="tab-fix">Başarısız testleri düzeltin</button>
+<button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="tab-night">Night Shift için iş sıraya alın</button>
 </div>
 <div class="cmd tab-panel active" id="tab-onboard" role="tabpanel"><pre><span class="p">$ </span>ragon "explain this repository to me like I'm new on the team"
 <span class="c"># reads the code index (ragon-code outline, def, refs, callers) instead of grepping,</span>
@@ -216,29 +216,29 @@
 <div class="pillars">
 <div class="pillar">
 <h3>🧭 Bir kod dizini</h3>
-<p>Deponun genelinde tanımlar, çağıranlar ve etki; böylece ajan kodu grep'leyerek aramak yerine bulur.</p>
+<p>Projenizin genelinde neyin nerede tanımlandığının ve kimlerin kullandığının listesi; böylece yardımcı kodu tahmin ederek aramak yerine doğrudan bulur.</p>
 </div>
 <div class="pillar">
 <h3>🔎 Web araması ve getirme</h3>
-<p>Kendi makinendeki özel bir SearXNG üzerinden: arama hesabı yok, API anahtarı yok.</p>
+<p>Arama kendi makinenizdeki özel bir SearXNG üzerinden yapılır; bu yüzden arama hesabı ya da alınacak bir anahtar yoktur. Sorular yine de yanıtlanmak üzere web'e çıkar.</p>
 </div>
 <div class="pillar">
 <h3>🌙 Night Shift</h3>
-<p>Yatmadan önce <code>/night add &lt;task&gt;</code>; sabaha her görev kendi git dalında tamamlanmış olur. Sen olmadan hiçbir şey birleştirilmez ya da push edilmez.</p>
+<p>Yatmadan önce <code>/night add &lt;task&gt;</code> yazın; sabaha her görev kendi git dalında tamamlanmış olur. Siz yapmadıkça hiçbir şey birleştirilmez ya da push edilmez.</p>
 </div>
 </div>
 </div>
 </section>
 <section id="surfaces">
 <div class="wrap">
-<h2>Ne elde edersin</h2>
-<p class="sub">Ragon'un masaüstü uygulaması Ask ve Work'ü tek pencerede toplar. Work, ajan oturumları için eksiksiz bir tezgâhtır: dosyalı, beceri ve komutlu bir giriş alanı, hazırlamak, geri almak ve commit etmek için bir inceleme bölmesi, worktree'ler, terminal sekmeleri ve konuşmanın yanında bir dosya ağacı ile dosya sekmeleri. Diğer bilgisayarlarında, yerel ağda bulduğu DGX Spark'unun istemcisi olarak çalışır.</p>
+<h2>Neler elde edersiniz</h2>
+<p class="sub">Masaüstü uygulaması, Ragon'u kullanmanın her iki yolunu tek pencerede birleştirir: sorularınızı yazdığınız Ask ve yardımcının kodunuzu düzenlediği Work. Work'te görev yazma kutusu (dosya, beceri ve komut ekleyebilirsiniz), değişiklikleri saklamadan veya geri almadan önce gözden geçirme bölmesi, kodunuzun ayrı çalışma kopyaları (worktree'ler), terminal sekmeleri ve konuşmanın yanında bir dosya ağacı bulunur. Diğer bilgisayarlarınızda uygulama, ağınızda bulduğu DGX Spark'ınızla konuşur.</p>
 <div class="surface-rows">
 <div class="surface-row" id="surface-terminal">
 <div class="surf-copy">
 <div class="eyebrow"><code>ragon</code> · <code>ragon-code</code> · <code>ragon-docs</code></div>
 <h3>🖥️ <code>ragon</code>, terminal ajanı</h3>
-<p>Deponu okur, komut ve testleri çalıştırır, kodu düzenler ve riskli bir şeyden önce sorar.</p>
+<p>Projenizi okur, komut ve testleri çalıştırır, kodu düzenler ve riskli bir şeyden önce size sorar.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">Kurulum →</a></div>
 </div>
 <div class="surf-media">
@@ -246,7 +246,7 @@
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon
 <span class="p">&gt; </span>/airgapped on      <span class="c"># no network for any command it runs</span>
 <span class="p">&gt; </span>/worktree apply    <span class="c"># bring the changes back to your checkout</span></pre></div>
-<div class="feature single-feature"><h3>🧩 Mevcut becerilerin</h3><p>Claude Code, Gemini CLI, OpenClaw veya Hermes için zaten yazdığın beceriler değişmeden çalışır.</p></div>
+<div class="feature single-feature"><h3>🧩 Mevcut becerileriniz</h3><p>Claude Code, Gemini CLI, OpenClaw veya Hermes için yazdığınız beceriler burada olduğu gibi çalışır.</p></div>
 </div>
 </div>
 <div class="surface-row reverse" id="surface-desktop">
@@ -254,25 +254,25 @@
 <span id="surface-web"></span>
 <div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
 <h3>🪟 Masaüstü uygulaması <span class="tag">önizleme</span></h3>
-<p>Ask ve Work tek pencerede; DGX Spark'da, Mac'te, Linux'ta veya Windows'ta: onaylı ajan oturumları, bir inceleme bölmesi, worktree'ler ve geri alma.</p>
-<p>Web araması, görsel araması ve dikte ile sorular ve ajan oturumların; bu makineden ya da hesabınla oturum açılmış bir telefondan, aynı yerel model üzerinde.</p>
+<p>Ask and Work tek pencerede; DGX Spark'ta, Mac'te, Linux'ta veya Windows'ta. Yardımcının oturumları onayınızı ister; değişiklikleri inceleme bölmesi, ayrı çalışma kopyaları ve geri alma vardır.</p>
+<p>Web araması, görsel araması ve yazmak yerine konuşma ile sorular ve yardımcı oturumlarınız; bu makineden ya da hesabınıza giriş yapılmış bir telefondan. Hepsi makinenizdeki aynı modeli kullanır.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/apps/desktop/install/#install-and-run">Belgeler →</a></div>
 </div>
 <div class="surf-media">
 <div class="pillars os-cards">
 <div class="pillar">
 <h3>macOS <span class="tag">önizleme</span></h3>
-<p><a href="#install">Kurulum komutu</a> Ragon'i <code>ragon</code>'in yanında Uygulamalar klasörüne koyar ve diğer uygulamalar gibi açılır. Apple silicon ve Intel, macOS 12 veya üstü. <code>ragon update</code> onu da günceller.</p>
+<p><a href="#install">Kurulum komutu</a> Ragon'u <code>ragon</code>'un yanında Uygulamalar klasörüne koyar ve diğer uygulamalar gibi açarsınız. Apple silicon ve Intel üzerinde, macOS 12 veya üstüyle çalışır. <code>ragon update</code> onu günceller.</p>
 </div>
 <div class="pillar">
 <h3>Linux</h3>
-<p>DGX Spark'da <code>ragon_&lt;version&gt;_arm64.deb</code> uygulamayı, başlatıcı girdisini ve <code>ragon-app</code> komutunu, ihtiyaç duyduğu korumalı alan profiliyle birlikte kurar:</p>
+<p>DGX Spark'ta <code>ragon_&lt;version&gt;_arm64.deb</code> dosyası uygulamayı, menü girdisini ve <code>ragon-app</code> komutunu, ihtiyaç duyduğu korumalı alan profiliyle birlikte kurar. (Korumalı alan, komutların makinenin geri kalanına dokunamaması için çalıştırıldığı kapalı bir bölmedir.)</p>
 <div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
-<p>Sonra uygulama menüsünden ya da <code>ragon app</code> ile aç. <a href="/docs/apps/desktop/install/#install-and-run">Daha fazlası</a>.</p>
+<p>Sonra uygulama menüsünden ya da <code>ragon app</code> yazarak açın. <a href="/docs/apps/desktop/install/#install-and-run">Daha fazlası</a>.</p>
 </div>
 <div class="pillar">
 <h3>Windows 11 <span class="tag">önizleme</span></h3>
-<p><a href="#install">PowerShell satırı</a> uygulamayı da kurar; yalnızca senin için, yönetici hakları olmadan, Başlat menüsü girdisiyle; Ayarlar → Uygulamalar'dan kaldırılır; <code>ragon update</code> günceller. Smart App Control kapalı olmalı.</p>
+<p><a href="#install">PowerShell satırı</a> uygulamayı da kurar; yalnızca sizin için, yönetici hakları olmadan, Başlat menüsü girdisiyle. Ayarlar → Uygulamalar kaldırır ve <code>ragon update</code> günceller. Smart App Control kapalı olmalıdır.</p>
 </div>
 </div>
 </div>
@@ -282,14 +282,14 @@
 <span id="surface-phone"></span>
 <div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
 <h3>JetBrains, VS Code ve telefonunuz</h3>
-<p>JetBrains veya VS Code'u stdio MCP (<code>ragon-admin mcp</code>) üzerinden bağlayın ya da DGX Spark'unuza Signal (Kendime Not), Telegram (Mini App depo çalışma alanıyla) ve Tailscale üzerinden Matrix ile mesaj gönderin. Her telefon köprüsü siz açana kadar kapalı kalır.</p>
+<p>JetBrains veya VS Code'u stdio MCP (<code>ragon-admin mcp</code>) üzerinden bağlayabilirsiniz. Ayrıca DGX Spark'ınıza Signal'den (kendinize, Kendime Not içinde), Telegram'dan (depolar üzerinde çalışmak için Mini App ile) ve Tailscale üzerinden Matrix'ten mesaj gönderebilirsiniz. Her telefon bağlantısı siz açana kadar kapalıdır. Signal uçtan uca şifrelidir ve Matrix kendi sunucunuzda çalışır. Telegram mesajları Telegram sunucularından şifrelenmeden geçer; bu yüzden onu yalnızca bu şekilde paylaşmaktan çekinmeyeceğiniz şeyler için kullanın.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">Belgeler →</a></div>
 </div>
 <div class="surf-media">
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin mcp            <span class="c"># stdio MCP for JetBrains and VS Code</span>
 <span class="p">$ </span>ragon signal setup         <span class="c"># Note to Self only, off until linked</span>
 <span class="p">$ </span>ragon chat telegram setup  <span class="c"># topics and the Mini App</span></pre></div>
-<div class="feature single-feature"><h3>📬 Gmail, Drive, Calendar <span class="tag">önizleme</span></h3><p>Salt okunur, makinende kalan bir oturum açma üzerinden. <code>/airgapped on</code> iken tamamen kapalı.</p></div>
+<div class="feature single-feature"><h3>📬 Gmail, Drive, Calendar <span class="tag">önizleme</span></h3><p>Salt okunur, makinenizde kalan bir oturum açma üzerinden. <code>/airgapped on</code> ile tamamen kapatılır.</p></div>
 </div>
 </div>
 </div>
@@ -297,11 +297,11 @@
 </section>
 <section class="band-full" id="proof">
 <div class="wrap">
-<h2>Kodun masandan asla çıkmaz — ve bunu kanıtlayabilirsin</h2>
-<p class="sub">Bulut kodlama ajanları kaynak kodunu başkasının sunucularına gönderir. Ragon onu hiçbir yere göndermez: model DGX Spark'unda çalışır ve Ragon'deki hiçbir şey dışarıya veri göndermez. Kullanım analizi yok, metrik yok, oturum açma yok, “anonim” çökme raporu yok. Bu da onu yükleme iznin olmayan kodlar için kullanılabilir kılar: müşteri işleri, düzenlemeye tabi veriler, yayımlanmamış ürünler.</p>
+<h2>Kodunuz masanızda kalır ve bunu kendiniz kontrol edebilirsiniz</h2>
+<p class="sub">Bulut tabanlı bir kodlama yardımcısı kaynak kodunuzu başkasına ait bilgisayarlara gönderir. Ragon onu hiçbir yere göndermez. Model DGX Spark'ınızda çalışır ve Ragon'daki hiçbir şey dışarıya veri göndermez: kullanım sayımı yok, ölçüm yok, oturum açma yok, “anonim” çökme raporu bile yok. Bu sayede yükleme izniniz olmayan kodlarda — müşteri işleri, korunan veriler veya henüz yayımlanmamış ürünler gibi — kullanabilirsiniz.</p>
 <div class="proof">
 <div>
-<p>Tek bir komut gerçek bir Ragon oturumunu <code>strace</code> altında çalıştırır ve kurduğu her ağ bağlantısını listeler:</p>
+<p>Tek bir komut, gerçek bir Ragon oturumunu bir programın yaptığı her çağrıyı izleyen <code>strace</code> aracı altında çalıştırır ve oturumun açtığı her ağ bağlantısını listeler:</p>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin audit egress
 <span class="ok">✔ Egress audit: pass</span>
 Network destinations:
@@ -309,13 +309,13 @@ Network destinations:
    127.0.0.1:8767      1x  Gmail search service
 DNS queries: none
 Networked git commands: none</pre></div>
-<p>Her şey <code>127.0.0.1</code> üzerinde kaldı. Tek bir DNS sorgusu bile yok.</p>
+<p>Her şey, makinenin kendi kendisiyle konuşması anlamına gelen <code>127.0.0.1</code> üzerinde kaldı. Tek bir DNS sorgusu bile yapılmadı (DNS sorgusu, bir adın adresini internete sormaktır).</p>
 </div>
 <div>
 <h3>Kesin bir garanti mi gerekiyor?</h3>
-<p><code>/airgapped on</code> yaz; ajanın çalıştırdığı her komut Linux çekirdeğinden boş bir ağ ad alanı alır. Bu, modele kibarca yapılmış bir rica değildir: erişilecek bir ağ yoktur. Korumalı alanı aşacak Full Access ise aynı anda reddedilir.</p>
+<p><code>/airgapped on</code> yazın. Yardımcının çalıştırdığı her komut Linux çekirdeğinden boş bir ağ alır. Bu, modele kibarca yapılmış bir rica değildir; erişilecek bir ağ yoktur. Korumalı alanı aşacak Full Access ise aynı anda reddedilir.</p>
 <h3>Ne çıkabilir ve ne zaman</h3>
-<p>Yalnızca senin ya da ajanın istediği şey: bir web araması (kendi makinendeki özel bir SearXNG üzerinden), bir sayfa getirme, bağladığın bir Google hesabına salt okunur bir istek ya da bir güncelleme denetimi. <code>/airgapped on</code> iken bunların hiçbiri.</p>
+<p>Yalnızca sizin ya da yardımcının istediği şeyler: bir web araması (kendi makinenizde çalışan özel bir SearXNG üzerinden; yine de aramanın kendisi web'e çıkar), bir web sayfasını getirme, bağladığınız bir Google hesabına salt okunur bir istek ya da bir güncelleme denetimi. <code>/airgapped on</code> ile bunların hiçbiri gerçekleşmez.</p>
 </div>
 </div>
 </div>
@@ -326,10 +326,10 @@ Networked git commands: none</pre></div>
 <div class="pillars">
 <div class="pillar">
 <h3>🔒 Gizli</h3>
-<p>Model, kodun, istemlerin ve yanıtların bulundukları makinede kalır.</p>
+<p>Model, kodunuz, sorularınız ve yanıtları bulundukları makinede kalır.</p>
 <ul>
 <li>Bulut hesabı yok, izleme yok</li>
-<li>Yeniden çalıştırabileceğin çıkış denetimi</li>
+<li>Yeniden çalıştırabileceğiniz çıkış denetimi</li>
 <li><code>/airgapped on</code>, çekirdek tarafından uygulanır</li>
 </ul>
 </div>
@@ -340,11 +340,11 @@ Networked git commands: none</pre></div>
 </table>
 </div>
 <div class="pillar">
-<h3>✨ Yapılandıracak bir şey yok</h3>
+<h3>✨ Kurulumu çok az</h3>
 <ul>
 <li><b>Ayar yok:</b> model, bağlam, çekirdekler ve spekülatif kod çözme DGX Spark için seçilmiştir.</li>
-<li><b>Makineni dondurmaz:</b> ana makine denetlenir ve yükleme sırasında bellek baskısı izlenir.</li>
-<li><b>Diğer makinelerin onu bulur</b>, yerel ağda.</li>
+<li><b>Makinenizi dondurmamalıdır:</b> modeli yüklemeden önce makineyi denetler ve yüklenirken belleği izler.</li>
+<li><b>Diğer bilgisayarlarınız onu</b> ağınızda bulur.</li>
 <li><b>Güncellemeler tek komut:</b> <code>ragon update</code>.</li>
 </ul>
 </div>
@@ -354,12 +354,12 @@ Networked git commands: none</pre></div>
 <div class="tablewrap">
 <table>
 <tr><th></th><th>Bulut kodlama ajanları</th><th>Ragon</th></tr>
-<tr><td>Kodun nereye gider</td><td>Onların sunucularına</td><td class="yes">Hiçbir yere</td></tr>
+<tr><td>Kodunuz nereye gider</td><td>Onların sunucularına</td><td class="yes">Hiçbir yere</td></tr>
 <tr><td>Hesap gerekir</td><td>Evet</td><td class="yes">Hayır</td></tr>
 <tr><td>Token başına maliyet</td><td>Kullanıma göre</td><td class="yes">Sıfır</td></tr>
 <tr><td>Hız sınırları</td><td>Evet</td><td class="yes">Hayır</td></tr>
-<tr><td>Ağ fişi çekiliyken çalışır</td><td>Hayır</td><td class="yes">Evet</td></tr>
-<tr><td>Dışarı çıkanı doğrulayabilirsin</td><td>Hayır</td><td class="yes"><code>ragon-admin audit egress</code></td></tr>
+<tr><td>Ağ kablosu çekiliyken çalışır (ilk indirmeden sonra)</td><td>Hayır</td><td class="yes">Evet</td></tr>
+<tr><td>Dışarı ne çıktığını kendiniz kontrol edebilirsiniz</td><td>Sizin tarafınızdan değil</td><td class="yes"><code>ragon-admin audit egress</code></td></tr>
 </table>
 </div>
 </div>
@@ -371,23 +371,23 @@ Networked git commands: none</pre></div>
 <details><summary>DGX Spark'a ihtiyacım var mı?</summary>
 <p>DGX Spark modeli çalıştırır. Ragon modeli tam destekle AMD Ryzen AI Max'li Linux'ta (64 GB veya 128 GB) da çalıştırır; Apple silicon Mac'ler (M5 Max ve M5 Pro, 64 GB veya 128 GB) ile AMD Ryzen AI Max'li Windows 11 desteklenir. Herhangi bir Linux, macOS veya Windows 11 bilgisayar istemci olabilir (Windows <a href="#install">PowerShell satırını</a> kullanır).</p></details>
 <details><summary>Gerçekten ücretsiz mi?</summary>
-<p>Evet. Ragon AGPL altında açık kaynaklıdır ve modelin ağırlıkları ücretsizdir. Tek işletme maliyetin elektriktir.</p></details>
+<p>Program için de model için de hiçbir ücret yok. Ragon AGPL altında açık kaynaklıdır ve modelin ağırlıklarını kullanmak ücretsizdir. Yalnızca makineyi ve kullandığı elektriği ödersiniz.</p></details>
 <details><summary>Makineden başka neye ihtiyacım var?</summary>
 <p>DGX Spark'ta: DGX OS 7 veya Ubuntu 24.04, NVIDIA Container Toolkit'li Docker, Python 3 ve Git. AMD Ryzen AI Max'li Linux'ta ürün yazılımı GPU ayrımı yapılmış Ubuntu 24.04 ve Docker; Apple silicon Mac'te macOS 27.2+; AMD Ryzen AI Max'li Windows 11'de PowerShell. Eksikleri <code>ragon-admin host check</code> gösterir.</p></details>
 <details><summary>İnternete herhangi bir şey çıkıyor mu?</summary>
-<p>Yalnızca senin ya da ajanın istediği şey, örneğin kendi makinendeki SearXNG üzerinden bir web araması, ve ilk seferdeki indirmeler. <code>/airgapped on</code> ile aracının korumalı alanda çalışan komutlarının ağ erişimi olmaz, web araması ve sayfa getirme kapanır. Her şey kapanmaz: <a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">air gap'in neleri kapsamadığına bakın</a>.</p></details>
+<p>Yalnızca sizin ya da yardımcının istediği şeyler; örneğin kendi makinenizde çalışan bir SearXNG üzerinden web araması ve ilk kullanımdaki indirmeler. <code>/airgapped on</code> ile aracının korumalı alanda çalışan komutlarının ağ erişimi olmaz, web araması ve sayfa getirme kapanır. Her şey kapanmaz: <a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">air gap'in neleri kapsamadığına bakın</a>.</p></details>
 <details><summary>Hangi modeli çalıştırıyor?</summary>
 <p>Kendi motorumuz ragon-serve ve drafter adlı küçük yardımcıyla sunulan Qwen3.8-27B (DGX Spark'ta NVFP4; AMD Ryzen AI Max'te HIP, Apple silicon'da varsayılan Q4 projeksiyonları ve Neural Engine ile Metal; SGLang DGX Spark'ta yedek kalır). Sayfalı KV, gerçek çatallama ve yapılandırılmış çıktı yerleşiktir; --auto-prefix varsayılan olarak kapalıdır.</p></details>
 </div>
 </section>
 <section class="cta">
 <div class="wrap">
-<h2>Kodunu masanda tut</h2>
-<p class="sub centered">Kodun yazıldığı masada kalması gerektiğine inanıyorsan depoya yıldız ver: diğer DGX Spark sahipleri Ragon'i böyle bulur.</p>
+<h2>Kodunuzu masanızda tutun</h2>
+<p class="sub centered">Kodun yazıldığı masada kalması gerektiğini düşünüyorsanız GitHub'da depoya yıldız verin. Diğer DGX Spark sahipleri Ragon'u böyle bulur.</p>
 <div class="cmd has-copy cta-cmd"><button class="copy" data-done="Kopyalandı" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">Kopyala</button>
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="buttons">
-<a class="btn primary" href="https://github.com/dreamference/ragon">GitHub'da yıldızla</a>
+<a class="btn primary" href="https://github.com/dreamference/ragon">GitHub'da yıldızlayın</a>
 <a class="btn ghost" href="https://github.com/dreamference/ragon/releases/latest">Son sürüm</a>
 <a class="btn ghost" href="/docs/get-started/installation/">Belgeler</a>
 </div>
@@ -404,12 +404,12 @@ Networked git commands: none</pre></div>
 <p class="footer-trust"><a href="/en/privacy/">Ragon hiçbir şey göndermez</a></p>
 </div>
 <div class="footer-col">
-<h4>Ne elde edersin</h4>
+<h4>Neler elde edersiniz</h4>
 <ul>
 <li><a href="/docs/get-started/installation/">Kurulum</a></li>
 <li><a href="#new">Masaüstü uygulaması</a></li>
-<li><a href="#workflows">Önce bunları dene</a></li>
-<li><a href="#surfaces">Ne elde edersin</a></li>
+<li><a href="#workflows">Önce bunları deneyin</a></li>
+<li><a href="#surfaces">Neler elde edersiniz</a></li>
 <li><a href="#machines">DGX Spark, AMD Ryzen AI Max ve Apple silicon Mac üzerinde çalışır</a></li>
 </ul>
 </div>

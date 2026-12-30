@@ -92,7 +92,7 @@
 <p class="fit-intro">Dis commands only dey check your machine, dem no dey install anything. To install am, use di command for di install page: <a href="/docs/get-started/installation/">Install am</a></p>
 <div class="fit-scroll">
 <table class="fit-table" aria-label="E go fit run for my machine?">
-<thead><tr><th scope="col">Chip wit memory</th><th scope="col">Level wey e dey</th><th scope="col">How e dey read</th><th scope="col">How e dey write</th><th scope="col">Chats wey e fit hold</th><th scope="col">Date wey dem check am</th></tr></thead>
+<thead><tr><th scope="col">Chip wit memory</th><th scope="col">Level wey e dey</th><th scope="col">Check if e fit: reading</th><th scope="col">Check if e fit: writing</th><th scope="col">Chats at once</th><th scope="col">Date for di source</th></tr></thead>
 <tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Full node wey dey</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">10</span> <span class="fit-kind">dem check am</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">As Q4 projection dey on by default, short-answer writing dey reach 103.1 tok/s (dem measure am 6 December 2026). Picture input never dey yet.</p></th><td class="fit-tier">Full node wey dey</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">na estimate</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">Entry node wey dey</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">na estimate</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">E dey read and write 1.6 reach 2.0 times faster pass general local runner for di same machine; warm load na 5.63 s and 32K idle memory na 24.74 GiB (dem measure am 6 December 2026).</p></th><td class="fit-tier">Full node wey dey</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-na">dem never check am</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Full node wey dey</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">na estimate</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">Entry node wey dey</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">na estimate</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">na estimate</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">na estimate</span></td><td class="fit-source">2026-11-30</td></tr></tbody>
 </table>
 </div>
@@ -185,7 +185,7 @@
     <div class="demo-main">
       <div class="demo-bar">
         <div class="demo-segments" data-demo-control>
-          <button type="button" data-mode="work">Waka</button>
+          <button type="button" data-mode="work">Work</button>
           <button type="button" data-mode="ask">Aks</button>
         </div>
         <div class="demo-status" data-demo-control>
@@ -197,7 +197,7 @@
       <div class="demo-desk">
         <div class="demo-crumb" dir="ltr"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="17" cy="7" r="2"/><circle cx="6" cy="19" r="2"/><path d="M6 7v10m0-4c7 0 11 0 11-4"/></svg>parser-kit / main</div>
         <h2 class="demo-heading" data-heading tabindex="-1">Fix test wey dey fail</h2>
-        <div class="demo-tabs" data-work data-demo-control aria-label="Waka" role="group">
+        <div class="demo-tabs" data-work data-demo-control aria-label="Work" role="group">
           <button type="button" data-pane="conversation">Talk-talk</button>
           <button type="button" data-pane="terminal">Terminal window</button>
           <button type="button" data-pane="diff">Wetin change</button>
@@ -227,7 +227,7 @@ FAILED test_blank_line</pre>
           <small>Permission dem</small><p data-verdict></p>
         </div>
         <div class="demo-decision" data-decision hidden>
-          <strong>Make we apply di file changes wey dem suggest?</strong><span>Check di patch inside Diff or choose one action below.</span>
+          <strong>Make we apply di file changes wey dem suggest?</strong><span>Check di patch inside Wetin change or choose one action below.</span>
           <div><button type="button" data-choice="approve">Agree</button><button type="button" data-choice="reject">Reject am</button></div>
         </div>
         <div class="demo-paper" data-view="ask" hidden>
@@ -441,9 +441,9 @@ Route wey dem check (UDP connect, nothing comot): e no get</pre>
 </section>
 <section id="surfaces" class="surfaces">
 <div class="surface-intro">
-<h2>5 wayi wey you fit use Ragon</h2>
+<h2>5 ways wey you fit use Ragon</h2>
 <p>ragon dey read your code, run commands and tests, and make changes for your repository, e dey ask before anything risky. Di model dey run for your machine.</p>
-<fieldset class="surface-choices" aria-label="5 wayi wey you fit use Ragon">
+<fieldset class="surface-choices" aria-label="5 ways wey you fit use Ragon">
 <label><input type="radio" name="surface-view" value="terminal" checked><span>Agent for terminal</span></label>
 <label><input type="radio" name="surface-view" value="web"><span>Web interface</span></label>
 <label><input type="radio" name="surface-view" value="desktop"><span>App for desktop</span></label>
@@ -495,11 +495,11 @@ Route wey dem check (UDP connect, nothing comot): e no get</pre>
 </div>
 <div class="surface-row" data-side="left">
 <div class="demo-window live-window" data-product-view="desktop">
-<div class="demo-titlebar"><code dir="auto">Waka</code></div>
+<div class="demo-titlebar"><code dir="auto">Work</code></div>
 <div class="live-body">
 <button type="button" aria-expanded="true" aria-controls="surface-desktop" data-disclose>Wetin change</button>
-<div id="surface-desktop" class="live-detail"><pre dir="ltr">- tries = 0
-+ tries = 3</pre></div>
+<div id="surface-desktop" class="live-detail"><pre dir="ltr">- retry = 0
++ retry = 3</pre></div>
 </div>
 </div>
 <div class="surface-text"><h3>App for desktop</h3><p>Di same Ask and Work for im own window, with approval, diff and undo for agent session dem. Admin mode, document skill and file attachment inside Work.</p></div>
@@ -593,7 +593,7 @@ ragon</code></pre>
 </ul>
 </section>
 <section id="compare" class="compare">
-<header class="section-intro"><h2>Comparison with other coding agents</h2><p>Each cell wey talk about another product dey quote that product own public documentation, wey we read on 2026-12-01. If the page no settle one fact, the cell go talk am.</p></header>
+<header class="section-intro"><h2>How e compare with oda coding agents</h2><p>Each cell wey talk about another product dey quote that product own public documentation, wey we read on 2026-12-01. If the page no settle one fact, the cell go talk am.</p></header>
 <div class="compare-scroll">
 <table class="compare-table">
 <thead><tr><th scope="col"></th><th scope="col">Ragon</th><th scope="col">Claude Code</th><th scope="col">Codex</th></tr></thead>
@@ -713,7 +713,7 @@ ragon</code></pre>
 </div>
 <nav class="footer-cols" aria-label="Footer">
 <div class="footer-col">
-<h2>Wetin we dey sell</h2>
+<h2>Di product</h2>
 <ul>
 <li><a href="#features">Wetin e get</a></li>
 <li><a href="#surfaces">Where you fit use am</a></li>

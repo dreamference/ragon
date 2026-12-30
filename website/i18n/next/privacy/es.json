@@ -7,7 +7,7 @@
   "privacy.no_banner": "No se muestra ningún aviso de consentimiento en ninguna página.",
   "privacy.gpc": "Cuando el navegador envía Global Privacy Control o Do Not Track, no se establece ninguna cookie.",
   "privacy.optout": "Un control de exclusión en esta página se recuerda en el almacenamiento propio del sitio en su dispositivo hasta que lo borre. Se lee antes de establecer cualquier cookie.",
-  "privacy.consent_heading": "UE y Reino Unido",
+  "privacy.consent_heading": "Visitantes de la UE y del Reino Unido",
   "privacy.consent": "En la UE y en el Reino Unido, las normas piden el consentimiento antes de establecer estas cookies. El sitio no muestra un aviso de consentimiento en esta versión; el componente de consentimiento existe como fila opcional y está desactivado.",
   "privacy.entity_heading": "Responsable de este sitio web",
   "privacy.entity_label": "Responsable:",
@@ -19,5 +19,5 @@
   "privacy.set_reddit": "Publicidad de Reddit: las cookies _rdt_uuid y _rdt_cid, del píxel publicitario de Reddit (según la red, unos 90 días). Reddit recibe la dirección de la página y un identificador de visitante.",
   "privacy.set_google": "Publicidad de Google: las cookies _gcl_au, _gcl_aw y _gcl_dc, de la etiqueta de remarketing de Google (según la red, unos 90 días). Google recibe la dirección de la página y un identificador de visitante.",
   "privacy.status": "Estado actual: ninguna de estas cookies se establece todavía y este sitio web no carga nada de otros servidores. Esta página se actualiza el día en que se activen.",
-  "privacy.optout_heading": "Cómo darte de baja"
+  "privacy.optout_heading": "Cómo darse de baja"
 }

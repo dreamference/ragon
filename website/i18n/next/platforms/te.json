@@ -1,6 +1,6 @@
 {
   "platforms.heading": "మీ ప్లాట్‌ఫారమ్‌పై ఇన్‌స్టాల్ చేయండి",
-  "platforms.lead": "ఇన్‌స్టాల్ పేజీలో ప్రతి ప్లాట్‌ఫామ్‌కు కమాండ్, తదుపరి దశ, మొదటి కమాండ్ ఉంటాయి.",
+  "platforms.lead": "ఇన్‌స్టాల్ పేజీలో ప్రతి ప్లాట్‌ఫామ్‌కు ప్రత్యేక విభాగం ఉంటుంది; అందులో కమాండ్, తదుపరి దశ, మొదటి కమాండ్ ఉంటాయి.",
   "platforms.tile_node": "NVIDIA DGX Spark నోడ్",
   "platforms.tile_linux": "Linux క్లయింట్ · AMD నోడ్",
   "platforms.tile_mac": "Mac క్లయింట్ · Mac నోడ్",
@@ -12,7 +12,7 @@
   "platforms.type2": "AMD Ryzen AI Max పై Windows 11 (Strix Halo, 64 GB లేదా 128 GB)",
   "platforms.type3": "AMD Ryzen AI Max పై Linux (Strix Halo, 64 GB లేదా 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark మరియు అనుకూల మెషీన్‌లు",
-  "platforms.hardware_note": "ఈ మెషీన్‌లు DGX Spark డిజైన్‌ను పంచుకుంటాయి: అదే చిప్, 128 GB యూనిఫైడ్ మెమరీ.",
+  "platforms.hardware_note": "ఈ మెషీన్‌లు DGX Spark డిజైన్‌ను పంచుకుంటాయి: అదే చిప్, 128 GB ఏకీకృత మెమరీ.",
   "platforms.node0": "NVIDIA DGX Spark",
   "platforms.node1": "Acer Veriton GN100",
   "platforms.node2": "ASUS Ascent GX10",

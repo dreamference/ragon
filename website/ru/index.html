@@ -92,7 +92,7 @@
 <p class="fit-intro">Эти команды только проверяют ваш компьютер и ничего не устанавливают. Чтобы установить, используйте команду на странице установки: <a href="/docs/get-started/installation/">Установить</a></p>
 <div class="fit-scroll">
 <table class="fit-table" aria-label="Запустится ли на моей машине?">
-<thead><tr><th scope="col">Чип и память</th><th scope="col">Уровень</th><th scope="col">Чтение</th><th scope="col">Запись</th><th scope="col">Диалоги</th><th scope="col">Дата замера</th></tr></thead>
+<thead><tr><th scope="col">Чип и память</th><th scope="col">Уровень</th><th scope="col">Проверка: чтение</th><th scope="col">Проверка: запись</th><th scope="col">Диалогов сразу</th><th scope="col">Дата замера</th></tr></thead>
 <tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Полный узел</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">10</span> <span class="fit-kind">измерено</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">С включёнными по умолчанию проекциями Q4 короткая генерация достигает 103.1 tok/s (измерено 6 декабря 2026). Ввод изображений пока не поддерживается.</p></th><td class="fit-tier">Полный узел</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">оценка</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">Начальный узел</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">оценка</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">Читает и пишет в 1.6–2.0 раза быстрее типичного локального раннера на той же машине; тёплый старт 5.63 с, память в простое на 32K — 24.74 GiB (измерено 6 декабря 2026).</p></th><td class="fit-tier">Полный узел</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-na">ещё не измерено</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Полный узел</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">оценка</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">Начальный узел</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">оценка</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">оценка</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">оценка</span></td><td class="fit-source">2026-11-30</td></tr></tbody>
 </table>
 </div>
@@ -227,7 +227,7 @@ FAILED test_blank_line</pre>
           <small>Подтверждения</small><p data-verdict></p>
         </div>
         <div class="demo-decision" data-decision hidden>
-          <strong>Применить предложенные изменения?</strong><span>Просмотрите патч в Diff или выберите действие ниже.</span>
+          <strong>Применить предложенные изменения?</strong><span>Просмотрите патч во вкладке «Изменения» или выберите действие ниже.</span>
           <div><button type="button" data-choice="approve">Одобрить</button><button type="button" data-choice="reject">Отклонить</button></div>
         </div>
         <div class="demo-paper" data-view="ask" hidden>
@@ -300,7 +300,7 @@ FAILED test_blank_line</pre>
 <article class="feature-card" id="feature-2">
 <h3>По умолчанию телеметрия не покидает машину</h3>
 <p>Код остаётся на узле.</p>
-<p>Проверьте адреса сетевых подключений.</p>
+<p>Проверьте адреса сетевых подключений сами.</p>
 <a href="/docs/reference/privacy/">Документация: конфиденциальность</a>
 <div class="demo-window live-window" data-product-view="audit">
 <div class="demo-titlebar"><code dir="auto">ragon-admin audit egress</code></div>
@@ -393,7 +393,7 @@ FAILED test_blank_line</pre>
 </div>
 </section>
 <section id="desktop-app" class="desktop-app">
-<header class="section-intro"><h2>Ветки диалогов, параллельные диффы и коммиты в одном окне</h2><p>Держите проекты и обсуждения слева, комментируйте строки и индексируйте или откатывайте фрагменты и файлы справа и отправляйте коммиты прямо с того же экрана. <a href="/docs/apps/desktop/use/">Документация: настольное приложение</a></p></header>
+<header class="section-intro"><h2>Ветки диалогов, параллельные диффы и коммиты в одном окне</h2><p>Держите проекты и обсуждения слева, комментируйте строки и индексируйте или откатывайте фрагменты и файлы справа и делайте коммит или отправку с того же экрана. <a href="/docs/apps/desktop/use/">Документация: настольное приложение</a></p></header>
 <!-- A real picture of the packaged app: docs/assets/desktop/review.png in 64 colours. -->
 <img src="/assets/desktop/review.webp" alt="Окно приложения со списком сессий и диффом" width="1280" height="800" loading="lazy">
 </section>
@@ -477,7 +477,7 @@ FAILED test_blank_line</pre>
 </div>
 <div class="terminal-panel" role="tabpanel" id="terminal-panel-4" aria-labelledby="terminal-tab-4" hidden>
 <p><span class="terminal-prompt">$</span> <code>ragon-admin night pause</code></p>
-<p class="terminal-out">Удерживает модель на 1 час, чтобы вы могли работать; возобновление ночи отдаёт её обратно бенчмарку.</p>
+<p class="terminal-out">Удерживает модель на 1 час, чтобы вы могли работать; night resume возвращает её бенчмарку.</p>
 </div>
 </div>
 </div>
@@ -498,8 +498,8 @@ FAILED test_blank_line</pre>
 <div class="demo-titlebar"><code dir="auto">Работа</code></div>
 <div class="live-body">
 <button type="button" aria-expanded="true" aria-controls="surface-desktop" data-disclose>Изменения</button>
-<div id="surface-desktop" class="live-detail"><pre dir="ltr">- попытки = 0
-+ попытки = 3</pre></div>
+<div id="surface-desktop" class="live-detail"><pre dir="ltr">- retry = 0
++ retry = 3</pre></div>
 </div>
 </div>
 <div class="surface-text"><h3>Настольное приложение</h3><p>Те же Ask and Work в отдельном окне — с подтверждениями, просмотром diff и отменой в сессиях агента. Режим Admin, навыки работы с документами и вложения в Work.</p></div>
@@ -565,13 +565,13 @@ ragon</code></pre>
 <a class="platform-install" href="/docs/get-started/installation/#install-windows">Установить</a>
 </li>
 </ul>
-<div class="hardware-list"><h3>Четыре серверные платформы</h3><p>64 GB единой памяти запускают начальный узел; 128 GB — полный узел. В Linux и Windows машины с физическими 32 GB отклоняются при старте с понятным сообщением в GiB (используйте режим клиента). Mac с Apple M5 и 32 GB всё же можно установить вручную (install.sh --role node) для одного короткого разговора за раз; он запускается с предупреждением о нехватке памяти, если только macOS сообщает объём памяти и хотя бы один короткий сеанс помещается в доступную память. Узлы AMD и Apple silicon работают только с текстом и кодом и отклоняют изображения.</p><ul>
+<div class="hardware-list"><h3>Четыре серверные платформы</h3><p>64 GB единой памяти запускают начальный узел; 128 GB — полный узел. В Linux и Windows машины с физическими 32 GB отклоняются при старте с понятным сообщением в GiB (используйте режим клиента). Mac с Apple M5 и 32 GB всё же можно установить вручную (install.sh --role node) для одного короткого разговора за раз; он запускается с предупреждением о нехватке памяти, кроме случаев, когда macOS не сообщает объём памяти или в доступную память не помещается даже один короткий сеанс. Узлы AMD и Apple silicon работают только с текстом и кодом и отклоняют изображения.</p><ul>
 <li>NVIDIA DGX Spark (128 GB единой памяти, Linux, ввод текста и изображений)</li>
 <li>Mac с Apple silicon (M2 или новее с памятью от 48 GB; на M5 вручную от 32 GB; полная скорость на M5; M2, M3 и M4 не проверены; macOS 27.2+)</li>
 <li>Windows 11 на AMD Ryzen AI Max (Strix Halo, 64 GB или 128 GB)</li>
 <li>Linux на AMD Ryzen AI Max (Strix Halo, 64 GB или 128 GB, Ubuntu 24.04)</li>
 </ul></div>
-<div class="hardware-list"><h3>DGX Spark и совместимые машины</h3><p>Эти машины построены по схеме DGX Spark: тот же чип и 128 ГБ единой памяти.</p><ul>
+<div class="hardware-list"><h3>DGX Spark и совместимые машины</h3><p>Эти машины построены по схеме DGX Spark: тот же чип и 128 GB единой памяти.</p><ul>
 <li>NVIDIA DGX Spark</li>
 <li>Acer Veriton GN100</li>
 <li>ASUS Ascent GX10</li>
@@ -681,7 +681,7 @@ ragon</code></pre>
 <h3>Корпоративный</h3>
 <p class="companies-price">От 10 000 USD в месяц</p>
 <p>Оплата за год (от 120 000 USD в год). Кластеры большего размера и ваши условия, согласованные письменно.</p>
-<p>Один рабочий час для серьёзных проблем. Именованный инженер.</p>
+<p>Один рабочий час для серьёзных проблем. Закреплённый инженер.</p>
 <p class="companies-when">Доступно с релиза 0.9.13</p>
 </div>
 </div>
@@ -778,7 +778,7 @@ ragon</code></pre>
 </ul></div>
 </nav>
 </div>
-<p class="footer-trust"><a href="/en/privacy/">Ragon не отправляет аналитику и отчёты о сбоях, а телеметрию — по умолчанию</a></p>
+<p class="footer-trust"><a href="/en/privacy/">Ragon не отправляет аналитику и отчёты о сбоях, а по умолчанию не отправляет и телеметрию</a></p>
 <p class="footer-trademark">Открытый код под GNU AGPL-3.0-or-later. NVIDIA, DGX и DGX Spark — товарные знаки NVIDIA Corporation; прочие названия — товарные знаки их владельцев. Ragon и Dreamference с ними не связаны.</p>
 </footer>
 </body>

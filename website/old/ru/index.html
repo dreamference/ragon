@@ -140,13 +140,13 @@
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>Движок ragon-serve, драфтер ScaleSearch и Forgejo на каждом узле</h3>
-<p><code>ragon-serve</code> обслуживает Qwen3.8-27B на DGX Spark с контекстом 262K, каждый узел получает приватный Forgejo, а мини-приложение Telegram работает прямо с вашими репозиториями.</p>
+<p><code>ragon-serve</code> запускает Qwen3.8-27B на DGX Spark с памятью 262K токенов. Каждый узел получает собственный приватный Forgejo (хранилище для git-репозиториев), а мини-приложение Telegram работает прямо с вашими репозиториями.</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>Настольное приложение для macOS, Linux и Windows и Night Shift best-of-N</h3>
-<p>Ask и Work объединены в одном окне с панелью ревью, рабочими деревьями и вкладками терминала; <code>/night add --best-of N</code> запускает задачу N раз и оставляет лучшую попытку.</p>
+<p>Ask and Work объединены в одном окне с панелью ревью, рабочими деревьями и вкладками терминала; <code>/night add --best-of N</code> запускает задачу N раз и оставляет лучшую попытку.</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 </div>
@@ -220,7 +220,7 @@
 </div>
 <div class="pillar">
 <h3>🔎 Веб-поиск и загрузка страниц</h3>
-<p>Через приватный SearXNG на вашей машине: без аккаунта для поиска, без ключа API.</p>
+<p>Поиск идёт через приватный SearXNG на вашей машине, поэтому не нужны ни поисковый аккаунт, ни ключ. Сами запросы всё же уходят в интернет за ответами.</p>
 </div>
 <div class="pillar">
 <h3>🌙 Night Shift</h3>
@@ -232,7 +232,7 @@
 <section id="surfaces">
 <div class="wrap">
 <h2>Что вы получаете</h2>
-<p class="sub">Десктопное приложение Ragon объединяет Ask и Work в одном окне. Work — полноценный верстак для агентских сессий: поле ввода с файлами, навыками и командами, панель ревью, где можно добавлять в индекс, откатывать и коммитить, worktree, вкладки терминала, а также дерево файлов и вкладки файлов рядом с потоком. На ваших остальных компьютерах оно служит клиентом вашего DGX Spark, который находит в локальной сети.</p>
+<p class="sub">Десктопное приложение объединяет оба способа работы с Ragon в одном окне: Ask, где вы задаёте вопросы, и Work, где помощник правит ваш код. В Work есть поле для задач (можно прикреплять файлы, навыки и команды), панель просмотра изменений перед тем, как сохранить или отменить их, отдельные рабочие копии кода (worktrees), вкладки терминала и дерево файлов рядом с перепиской. На остальных ваших компьютерах приложение обращается к вашему DGX Spark, который само находит в сети.</p>
 <div class="surface-rows">
 <div class="surface-row" id="surface-terminal">
 <div class="surf-copy">
@@ -254,7 +254,7 @@
 <span id="surface-web"></span>
 <div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
 <h3>🪟 Десктопное приложение <span class="tag">превью</span></h3>
-<p>Ask и Work в одном окне: на DGX Spark, Mac, Linux или Windows. Агентские сессии с подтверждениями, панель ревью, worktree и отмена.</p>
+<p>Ask and Work в одном окне: на DGX Spark, Mac, Linux или Windows. Агентские сессии с подтверждениями, панель ревью, worktree и отмена.</p>
 <p>Вопросы с веб-поиском, поиском изображений и диктовкой, а также ваши агентские сессии: с этой машины или с телефона, где выполнен вход в ваш аккаунт, на той же локальной модели.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/apps/desktop/install/#install-and-run">Документация →</a></div>
 </div>
@@ -266,7 +266,7 @@
 </div>
 <div class="pillar">
 <h3>Linux</h3>
-<p>На DGX Spark пакет <code>ragon_&lt;version&gt;_arm64.deb</code> ставит приложение, его запись в меню и команду <code>ragon-app</code> вместе с нужным профилем песочницы:</p>
+<p>На DGX Spark файл <code>ragon_&lt;version&gt;_arm64.deb</code> ставит приложение, его запись в меню и команду <code>ragon-app</code> вместе с нужным профилем песочницы. (Песочница — это закрытое окружение для запуска команд, чтобы они не могли затронуть остальную систему.)</p>
 <div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
 <p>Затем откройте его из меню приложений или командой <code>ragon app</code>. <a href="/docs/apps/desktop/install/#install-and-run">Подробнее</a>.</p>
 </div>
@@ -282,7 +282,7 @@
 <span id="surface-phone"></span>
 <div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
 <h3>JetBrains, VS Code и ваш телефон</h3>
-<p>Подключите JetBrains или VS Code по stdio MCP (<code>ragon-admin mcp</code>) или пишите своему DGX Spark из Signal (Заметки для себя), Telegram (с рабочей средой репозиториев в Mini App) и Matrix через Tailscale. Каждый телефонный мост выключен, пока вы сами его не включите.</p>
+<p>Можно подключить JetBrains или VS Code по stdio MCP (<code>ragon-admin mcp</code>). Также можно отправлять сообщения своему DGX Spark из Signal (самому себе, в «Заметки для себя»), из Telegram (с Mini App для работы с репозиториями) и из Matrix через Tailscale. Каждая связь с телефоном выключена, пока вы сами её не включите. В Signal используется сквозное шифрование, а Matrix работает на вашем собственном сервере. Сообщения Telegram проходят через серверы Telegram незашифрованными, поэтому используйте его только для того, чем вы не против делиться таким образом.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">Документация →</a></div>
 </div>
 <div class="surf-media">
@@ -301,7 +301,7 @@
 <p class="sub">Облачные кодинг-агенты отправляют ваш исходный код на чужие серверы. Ragon не отправляет его никуда: модель работает на вашем DGX Spark, и ничто в Ragon не отправляет данные «домой». Ни аналитики использования, ни метрик, ни входа в аккаунт, ни «анонимных» отчётов о сбоях. Поэтому его можно использовать для кода, который нельзя выгружать: клиентских проектов, регулируемых данных, неизданных продуктов.</p>
 <div class="proof">
 <div>
-<p>Одна команда запускает настоящую сессию Ragon под <code>strace</code> и перечисляет все сетевые соединения, которые она открыла:</p>
+<p>Одна команда запускает настоящую сессию Ragon под <code>strace</code> — инструментом, отслеживающим каждый системный вызов программы, — и затем перечисляет все сетевые соединения, которые открыла сессия:</p>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin audit egress
 <span class="ok">✔ Egress audit: pass</span>
 Network destinations:
@@ -309,13 +309,13 @@ Network destinations:
    127.0.0.1:8767      1x  Gmail search service
 DNS queries: none
 Networked git commands: none</pre></div>
-<p>Всё осталось на <code>127.0.0.1</code>. Ни одного DNS-запроса.</p>
+<p>Всё осталось на <code>127.0.0.1</code> — это обращение машины к самой себе. Не было ни одного DNS-запроса (DNS-запрос — это обращение в интернет за адресом по имени).</p>
 </div>
 <div>
 <h3>Нужна жёсткая гарантия?</h3>
 <p>Введите <code>/airgapped on</code>, и каждая команда, которую запускает агент, получает от ядра Linux пустое сетевое пространство имён. Это не вежливая просьба к модели: просто нет сети, до которой можно достучаться. Full Access, который обошёл бы песочницу, при этом отклоняется.</p>
 <h3>Что может уйти и когда</h3>
-<p>Только то, что запрашиваете вы или агент: веб-поиск (через приватный SearXNG на вашей машине), загрузка страницы, запрос только на чтение к подключённому аккаунту Google или проверка обновлений. При <code>/airgapped on</code> — ничего из этого.</p>
+<p>Только то, что запрашиваете вы или помощник: веб-поиск (через приватный SearXNG на вашей машине, хотя сам поисковый запрос всё равно уходит в веб), загрузка веб-страницы, запрос только на чтение к подключённому аккаунту Google или проверка обновлений. При <code>/airgapped on</code> ничего из этого не происходит.</p>
 </div>
 </div>
 </div>
@@ -340,10 +340,10 @@ Networked git commands: none</pre></div>
 </table>
 </div>
 <div class="pillar">
-<h3>✨ Ничего не нужно настраивать</h3>
+<h3>✨ Минимум настройки</h3>
 <ul>
 <li><b>Без тюнинга:</b> модель, контекст, ядра и спекулятивное декодирование подобраны под DGX Spark.</li>
-<li><b>Машина не зависнет:</b> хост проверяется, а давление на память отслеживается во время загрузки.</li>
+<li><b>Не должен подвесить машину:</b> перед загрузкой модели проверяет машину и следит за памятью во время загрузки.</li>
 <li><b>Ваши остальные машины находят его</b> в локальной сети.</li>
 <li><b>Обновление — одна команда:</b> <code>ragon update</code>.</li>
 </ul>
@@ -358,8 +358,8 @@ Networked git commands: none</pre></div>
 <tr><td>Нужен аккаунт</td><td>Да</td><td class="yes">Нет</td></tr>
 <tr><td>Стоимость за токен</td><td>По счётчику</td><td class="yes">Ноль</td></tr>
 <tr><td>Лимиты запросов</td><td>Да</td><td class="yes">Нет</td></tr>
-<tr><td>Работает с отключённой сетью</td><td>Нет</td><td class="yes">Да</td></tr>
-<tr><td>Можно проверить, что уходит</td><td>Нет</td><td class="yes"><code>ragon-admin audit egress</code></td></tr>
+<tr><td>Работает с отключённым сетевым кабелем (после первой загрузки)</td><td>Нет</td><td class="yes">Да</td></tr>
+<tr><td>Можно проверить, что уходит</td><td>Не с вашей стороны</td><td class="yes"><code>ragon-admin audit egress</code></td></tr>
 </table>
 </div>
 </div>
@@ -371,7 +371,7 @@ Networked git commands: none</pre></div>
 <details><summary>Нужен ли мне DGX Spark?</summary>
 <p>Модель запускает DGX Spark. Ragon также запускает модель с полной поддержкой под Linux с AMD Ryzen AI Max (64 GB или 128 GB); Mac с Apple silicon (M5 Max и M5 Pro, 64 GB или 128 GB) и Windows 11 с AMD Ryzen AI Max поддерживаются. Любой ПК с Linux, macOS или Windows 11 подключается как клиент (Windows использует <a href="#install">строку PowerShell</a>).</p></details>
 <details><summary>Это правда бесплатно?</summary>
-<p>Да. Ragon — открытый исходный код под AGPL, а веса модели бесплатны. Единственные текущие расходы — электричество.</p></details>
+<p>Ничего ни за программу, ни за модель. Ragon — открытый исходный код под AGPL, а веса модели бесплатны для использования. Вы платите за саму машину и потребляемое ею электричество.</p></details>
 <details><summary>Что нужно, кроме самой машины?</summary>
 <p>На DGX Spark: DGX OS 7 или Ubuntu 24.04, Docker с NVIDIA Container Toolkit, Python 3 и Git. На Linux с AMD Ryzen AI Max — Ubuntu 24.04 с выделением GPU в прошивке и Docker; на Mac с Apple silicon — macOS 27.2 или новее; на Windows 11 с AMD Ryzen AI Max — PowerShell. <code>ragon-admin host check</code> покажет, чего не хватает.</p></details>
 <details><summary>Уходит ли что-нибудь в интернет?</summary>

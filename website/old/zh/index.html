@@ -77,7 +77,7 @@
 <a class="btn ghost" href="https://github.com/dreamference/ragon/releases/latest">最新版本</a>
 </div>
 <div class="surface-strip">
-<a href="#surface-terminal">🖥️ <code>ragon</code>,终端智能体</a>
+<a href="#surface-terminal">🖥️ <code>ragon</code>，终端里的助手</a>
 <a href="#surface-desktop">🪟 桌面应用 <span class="tag">预览</span></a>
 <a href="#surface-web">💬 浏览器里的 Ask</a>
 <a href="#surface-editor">🧩 JetBrains 与 VS Code (MCP)</a>
@@ -120,7 +120,7 @@
 </div>
 <div class="numbers">
 <div><b>0</b><span>回传连接，已由出站审计验证</span></div>
-<div><b>$0</b><span>按 token 计费，永远为零</span></div>
+<div><b>$0</b><span>每个 token，无论使用多久</span></div>
 </div>
 </div>
 </div>
@@ -140,13 +140,13 @@
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>ragon-serve 引擎、ScaleSearch 草稿模型与节点 Forgejo</h3>
-<p><code>ragon-serve</code> 在 DGX Spark 上以 262K 上下文服务 Qwen3.8-27B，每个节点配备私有 Forgejo，Telegram 小程序可直接操作你的代码仓库。</p>
+<p><code>ragon-serve</code> 在 DGX Spark 上以 262K token 内存运行 Qwen3.8-27B。每个节点都配有独立的私有 Forgejo（用于托管 git 仓库的地方），Telegram 小程序可直接操作你的代码仓库。</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>macOS、Linux 与 Windows 桌面应用，以及 Night Shift best-of-N</h3>
-<p>Ask 与 Work 共享同一窗口，内置审查面板、工作树与终端标签页；<code>/night add --best-of N</code> 会将任务运行 N 次并保留最佳尝试。</p>
+<p>Ask and Work 共享同一窗口，内置审查面板、工作树与终端标签页；<code>/night add --best-of N</code> 会将任务运行 N 次并保留最佳尝试。</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 </div>
@@ -174,10 +174,10 @@
 </div>
 </div>
 <details class="other"><summary>其他安装方式</summary>
-<p>发布页还提供 Mac 的 dmg（<code>Ragon-&lt;version&gt;-arm64-preview.dmg</code>,Intel 用 <code>x64</code>）和 Windows 安装程序（<code>Ragon-Setup-&lt;version&gt;-x64.exe</code>,或 <code>arm64</code>）。它们是未签名的预览版：用浏览器下载后，首次打开会被拦截。请先对照发布版已签名的 <code>SHA256SUMS</code> 逐一校验。</p>
+<p>发布页还提供 Mac 的磁盘映像（<code>Ragon-&lt;version&gt;-arm64-preview.dmg</code>，Intel 用 <code>x64</code>）和 Windows 安装程序（<code>Ragon-Setup-&lt;version&gt;-x64.exe</code>，或 <code>arm64</code>）。它们是未签名的预览版：用浏览器下载后，首次打开会被系统拦截。打开前请先对照发布版已签名的 <code>SHA256SUMS</code> 文件逐一校验。</p>
 <ul>
 <li>macOS 15 及更高版本：把 Ragon 拖到“应用程序”并打开一次，然后进入 系统设置 › 隐私与安全性 › <b>仍要打开</b>。在 macOS 14 及更早版本上，按住 Control 点按该应用 › 打开。</li>
-<li>Windows:SmartScreen › <b>更多信息</b> › <b>仍要运行</b>。必须关闭智能应用控制（Smart App Control）。</li>
+<li>Windows：SmartScreen › <b>更多信息</b> › <b>仍要运行</b>。必须关闭智能应用控制（Smart App Control）。</li>
 </ul>
 </details>
 </div>
@@ -194,7 +194,7 @@
 <section id="workflows">
 <div class="wrap">
 <h2>先试试这些</h2>
-<p class="sub">或者用 <code>/night add &lt;task&gt;</code> 把任务排进今晚的队列：Ragon 在你睡觉时逐个处理，每个任务在各自的 git 分支上完成，你喝着咖啡审阅这些分支就行。</p>
+<p class="sub">或者用 <code>/night add &lt;task&gt;</code> 把今晚的任务留下来。Ragon 会在你睡觉时逐项处理清单，每个任务都在各自的 git 分支上完成，早上你再来审阅这些分支。</p>
 <div class="tabs-box">
 <div class="tab-bar" role="tablist">
 <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="tab-onboard">快速理解代码库</button>
@@ -220,11 +220,11 @@
 </div>
 <div class="pillar">
 <h3>🔎 网页搜索与抓取</h3>
-<p>通过你自己机器上的私有 SearXNG：无需搜索账号，无需 API 密钥。</p>
+<p>搜索通过你自己机器上的私有 SearXNG 进行，因此无需搜索账号，也无需获取密钥。查询问题仍会发往互联网以获取答案。</p>
 </div>
 <div class="pillar">
 <h3>🌙 Night Shift</h3>
-<p>睡前输入 <code>/night add &lt;task&gt;</code>;早上每个任务都已在各自的 git 分支上完成。没有你的许可，什么都不会被合并或推送。</p>
+<p>睡前输入 <code>/night add &lt;task&gt;</code>。到了早上，每个任务都已在各自的 git 分支上完成。除非你亲自操作，否则什么都不会被合并或推送。</p>
 </div>
 </div>
 </div>
@@ -232,12 +232,12 @@
 <section id="surfaces">
 <div class="wrap">
 <h2>你能得到什么</h2>
-<p class="sub">Ragon 的桌面应用把 Ask 和 Work 放在同一个窗口里。Work 是一个完整的智能体会话工作台：带文件、技能和命令的输入框，可暂存、还原和提交的审阅面板，工作树，终端标签页，以及对话旁边的文件树和文件标签页。在你的其他电脑上，它是 DGX Spark 的客户端，会在本地网络中自动找到 DGX Spark。</p>
+<p class="sub">桌面应用把使用 Ragon 的两种方式放在同一个窗口里：Ask 用于提问，Work 用于让助手编辑代码。Work 提供输入任务的文本框（可附加文件、技能与命令）、在保留或撤销前审阅改动的面板、代码库的独立工作副本（工作树）、终端标签页，以及对话旁的文件树。在你的其他电脑上，该应用会连接你的 DGX Spark，并在网络中自动找到它。</p>
 <div class="surface-rows">
 <div class="surface-row" id="surface-terminal">
 <div class="surf-copy">
 <div class="eyebrow"><code>ragon</code> · <code>ragon-code</code> · <code>ragon-docs</code></div>
-<h3>🖥️ <code>ragon</code>,终端智能体</h3>
+<h3>🖥️ <code>ragon</code>，终端里的助手</h3>
 <p>阅读你的仓库，运行命令和测试，编辑代码，并在任何有风险的操作之前先询问你。</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">安装 →</a></div>
 </div>
@@ -254,7 +254,7 @@
 <span id="surface-web"></span>
 <div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
 <h3>🪟 桌面应用 <span class="tag">预览</span></h3>
-<p>Ask 和 Work 合在一个窗口里，可用于 DGX Spark、Mac、Linux 或 Windows：带审批的智能体会话、审阅面板、工作树和撤销。</p>
+<p>Ask and Work 合在一个窗口里，可用于 DGX Spark、Mac、Linux 或 Windows：带审批的智能体会话、审阅面板、工作树和撤销。</p>
 <p>带网页搜索、图片搜索和语音听写的问答，以及你的智能体会话，可在本机或已登录你账户的手机上使用，背后是同一个本地模型。</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/apps/desktop/install/#install-and-run">文档 →</a></div>
 </div>
@@ -262,11 +262,11 @@
 <div class="pillars os-cards">
 <div class="pillar">
 <h3>macOS <span class="tag">预览</span></h3>
-<p><a href="#install">安装命令</a>会把 Ragon 与 <code>ragon</code> 一起装进“应用程序”,像其他应用一样直接打开。支持 Apple 芯片和 Intel,macOS 12 或更高版本。<code>ragon update</code> 会更新它。</p>
+<p><a href="#install">安装命令</a>会把 Ragon 与 <code>ragon</code> 一起装进“应用程序”，像其他应用一样直接打开。支持 Apple silicon 和 Intel，macOS 12 或更高版本。<code>ragon update</code> 会更新它。</p>
 </div>
 <div class="pillar">
 <h3>Linux</h3>
-<p>在 DGX Spark 上，<code>ragon_&lt;version&gt;_arm64.deb</code> 会安装该应用、它的启动器条目和 <code>ragon-app</code> 命令，以及所需的沙箱配置文件：</p>
+<p>在 DGX Spark 上，<code>ragon_&lt;version&gt;_arm64.deb</code> 文件会安装该应用、它的菜单项和 <code>ragon-app</code> 命令，以及所需的沙箱配置文件。（沙箱是用于运行命令的封闭空间，使命令无法触及机器的其余部分。）</p>
 <div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
 <p>然后从应用程序菜单打开，或使用 <code>ragon app</code>。<a href="/docs/apps/desktop/install/#install-and-run">详情</a>。</p>
 </div>
@@ -282,7 +282,7 @@
 <span id="surface-phone"></span>
 <div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
 <h3>JetBrains、VS Code 与你的手机</h3>
-<p>通过 stdio MCP（<code>ragon-admin mcp</code>）连接 JetBrains 或 VS Code，或从 Signal（备忘录）、Telegram（含小程序仓库工作台）与 Tailscale 上的 Matrix 向 DGX Spark 发送消息。所有手机桥接默认关闭，直至你主动开启。</p>
+<p>你可以通过 stdio MCP（<code>ragon-admin mcp</code>）连接 JetBrains 或 VS Code，也可以从 Signal（发给自己的“备忘录”）、Telegram（带直接操作代码仓库的小程序）以及运行在 Tailscale 上的 Matrix 向你的 DGX Spark 发送消息。所有手机连接在你开启前均处于关闭状态。Signal 采用端到端加密，Matrix 运行在你自己的服务器上。Telegram 消息在经过 Telegram 服务器时未加密，因此请仅将其用于你不介意以这种方式传输的内容。</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">文档 →</a></div>
 </div>
 <div class="surf-media">
@@ -301,7 +301,7 @@
 <p class="sub">云端编程智能体会把你的源代码发送到别人的服务器。Ragon 哪儿也不发：模型运行在你的 DGX Spark 上，Ragon 里没有任何东西会回传数据。没有使用统计，没有指标，没有登录，也没有“匿名”崩溃报告。因此它可以用于你无权上传的代码：客户项目、受监管的数据、未发布的产品。</p>
 <div class="proof">
 <div>
-<p>一条命令就能在 <code>strace</code> 下运行一次真实的 Ragon 会话，并列出它建立的每一个网络连接：</p>
+<p>一条命令就能在 <code>strace</code>（一种监视程序每一次调用的工具）下运行一次真实的 Ragon 会话，随后列出该会话建立的每一个网络连接：</p>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin audit egress
 <span class="ok">✔ Egress audit: pass</span>
 Network destinations:
@@ -309,13 +309,13 @@ Network destinations:
    127.0.0.1:8767      1x  Gmail search service
 DNS queries: none
 Networked git commands: none</pre></div>
-<p>一切都留在 <code>127.0.0.1</code>。没有一次 DNS 查询。</p>
+<p>所有连接都留在 <code>127.0.0.1</code> 上，也就是机器与自身通信。没有发生过一次 DNS 查询（DNS 查询是指向互联网询问某个名称对应的地址）。</p>
 </div>
 <div>
 <h3>需要硬性保证？</h3>
-<p>输入 <code>/airgapped on</code>,智能体运行的每条命令都会由 Linux 内核分配一个空的网络命名空间。这不是对模型的客气请求：根本就没有网络可连。同时，会绕过沙箱的 Full Access 也会被拒绝。</p>
+<p>输入 <code>/airgapped on</code>，助手运行的每条命令都会由 Linux 内核分配一个空的网络命名空间。这不是对模型的客气请求：根本就没有网络可连。同时，会绕过沙箱的 Full Access 也会被拒绝。</p>
 <h3>哪些会外发，何时外发</h3>
-<p>只有你或智能体要求的：网页搜索（经由你自己机器上的私有 SearXNG）、抓取网页、对你已连接的 Google 账号的只读请求，或检查更新。在 <code>/airgapped on</code> 下，这些全都不会发生。</p>
+<p>只有你或助手请求的内容：网页搜索（经由运行在你自己机器上的私有 SearXNG，但搜索本身仍会发往互联网）、抓取网页、对你已连接的 Google 账号的只读请求，或检查更新。开启 <code>/airgapped on</code> 后，这些全都不会发生。</p>
 </div>
 </div>
 </div>
@@ -330,7 +330,7 @@ Networked git commands: none</pre></div>
 <ul>
 <li>无需云账户，无追踪</li>
 <li>可重复运行的出站审计</li>
-<li><code>/airgapped on</code>,由内核强制执行</li>
+<li><code>/airgapped on</code>，由内核强制执行</li>
 </ul>
 </div>
 <div class="pillar">
@@ -340,11 +340,11 @@ Networked git commands: none</pre></div>
 </table>
 </div>
 <div class="pillar">
-<h3>✨ 无需配置</h3>
+<h3>✨ 只需少量设置</h3>
 <ul>
 <li><b>无需调优：</b>模型、上下文、内核和推测解码都已针对 DGX Spark 选定。</li>
-<li><b>不会让你的机器卡死：</b>加载期间会检查主机并监控内存压力。</li>
-<li><b>你的其他机器能自动找到它</b>,就在本地网络上。</li>
+<li><b>不应让你的机器卡死：</b>它在加载模型前先检查机器，并在加载过程中监控内存。</li>
+<li><b>你的其他电脑能自动找到它</b>，就在你的网络上。</li>
 <li><b>更新只需一条命令：</b><code>ragon update</code>。</li>
 </ul>
 </div>
@@ -358,8 +358,8 @@ Networked git commands: none</pre></div>
 <tr><td>需要账号</td><td>是</td><td class="yes">否</td></tr>
 <tr><td>每个 token 的成本</td><td>按量计费</td><td class="yes">零</td></tr>
 <tr><td>速率限制</td><td>有</td><td class="yes">没有</td></tr>
-<tr><td>断网也能用</td><td>不能</td><td class="yes">能</td></tr>
-<tr><td>可自行验证外发了什么</td><td>不能</td><td class="yes"><code>ragon-admin audit egress</code></td></tr>
+<tr><td>拔掉网线也能用（首次下载之后）</td><td>不能</td><td class="yes">能</td></tr>
+<tr><td>可自行验证外发了什么</td><td>无法从你这一侧验证</td><td class="yes"><code>ragon-admin audit egress</code></td></tr>
 </table>
 </div>
 </div>
@@ -371,7 +371,7 @@ Networked git commands: none</pre></div>
 <details><summary>我必须有 DGX Spark 吗？</summary>
 <p>由 DGX Spark 运行模型。Ragon 还完整支持在搭载 AMD Ryzen AI Max 的 Linux（64 GB 或 128 GB）上运行模型；Apple silicon Mac（M5 Max 与 M5 Pro，64 GB 或 128 GB）和搭载 AMD Ryzen AI Max 的 Windows 11 获得支持。任何 Linux、macOS 或 Windows 11 电脑都可作为客户端连接（Windows 使用<a href="#install">PowerShell 命令</a>）。</p></details>
 <details><summary>真的免费吗？</summary>
-<p>是的。Ragon 以 AGPL 开源，模型权重也是免费的。你唯一的运行成本是电费。</p></details>
+<p>程序和模型本身都不收费。Ragon 以 AGPL 开源，模型权重也可免费使用。你需要支付的是机器本身及其耗电的费用。</p></details>
 <details><summary>除了这台机器，我还需要什么？</summary>
 <p>在 DGX Spark 上需要 DGX OS 7 或 Ubuntu 24.04、带 NVIDIA Container Toolkit 的 Docker、Python 3 与 Git。AMD Ryzen AI Max 的 Linux 需要配置好固件 GPU 划分的 Ubuntu 24.04 与 Docker；Apple silicon Mac 需要 macOS 27.2+；AMD Ryzen AI Max 的 Windows 11 需要 PowerShell。<code>ragon-admin host check</code> 会提示缺少项。</p></details>
 <details><summary>会有东西连到互联网吗？</summary>
