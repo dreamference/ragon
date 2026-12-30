@@ -18,7 +18,7 @@ To switch, see [Changing models](changing-models.md).
 |---|---|---|---|---|---|
 | **`qwen3.8-27b-nvfp4-dflash2`** (default) | Qwen3.8-27B, NVFP4, with DFlash2 speculative decoding, (the default server) | 27B | NVFP4 | 20 – 70 GB | yes (ragon-serve and SGLang) |
 | `qwen3.8-27b-dflash2-draft` | DFlash2 drafter for Qwen3.8-27B (not served on its own) | ~1B | NVFP4 | 1 – 2 GB | no |
-| `qwen3.8-27b-minima-nvfp4-dflash2` (candidate, under evaluation) | Qwen3.8-27B with every layer compressed, served by SGLang | 27B | NVFP4 | 19 – 70 GB | no |
+| `qwen3.8-27b-minima-nvfp4-dflash2` (candidate, under evaluation) | Qwen3.8-27B with NVFP4 linear layers, served by SGLang | 27B | NVFP4 | 19 – 70 GB | no |
 | `qwen3.8-flash-next-nvfp4-mtp` (trial candidate) | Qwen3.8-Flash-Next, a much larger model, served by vLLM | 180B | NVFP4 | 100 – 115 GB | yes |
 
 Candidates are still being tested; use the default. List them, with their download sources:
@@ -89,7 +89,7 @@ What this means in practice:
 - While serving, a request that arrives when the host is nearly out of memory is answered with HTTP
   503 and the reason, instead of risking the whole machine.
 
-`ragon-admin status` shows which server is running; `ragon-admin main-model inspect` also shows how many conversations it holds.
+`ragon-admin status` shows which server is running; `ragon-admin main-model inspect` also shows the session limit when ragon-serve is running.
 
 #### What is shared between conversations
 
@@ -100,7 +100,7 @@ Reuse changes only the speed, never the answer.
 It is limited to one repository of one owner. `ragon` marks each request with a scrambled code (a
 hash) of the two, in the `X-Ragon-Share-Scope` header, and the server reuses text only between
 requests with the same code. The server never sees the repository's name or path. Requests without
-the header share only with other requests without it (within the same account when accounts are on). Everything stays in the memory of your node.
+the header share only with other requests without it (within the same account for signed-in requests). Everything stays in the memory of your node.
 
 #### Going back to SGLang
 
@@ -127,7 +127,7 @@ SGLang keeps its own limits and settings, below.
 | What you see | What it means | What to do |
 |---|---|---|
 | `ragon-serve` exits with status `3` naming installed memory, host reserve and model GiB | The machine has 32 GiB and is not a Mac | Use the machine as a client connected to a 64 GB+ node ([Nodes](../nodes/overview.md)) |
-| `server start` says "Not enough memory to start ragon-serve" and prints a plan, the load peak and the missing amount | Even reduced to one conversation, the memory plan, host reserve and load peak do not fit in the memory free now | Free memory (close the desktop session, stop other large services), or `ragon-admin server start --engine sglang` |
+| `server start` says "Not enough memory to start ragon-serve" and prints a plan, the load peak and the missing amount | The memory plan, host reserve and load peak do not fit in the memory free now. With the default session count and a valid plan, Ragon tries fewer sessions first | Free memory (close the desktop session, stop other large services), or `ragon-admin server start --engine sglang` |
 | `server start` reports a failed NVFP4 or tool-call check and prints the way back | The engine started but its output failed a check | Run the printed `--engine sglang` command, and report it with `ragon-admin server logs` |
 | A request is answered with HTTP 503 and a `host_memory_low` reason | The machine is nearly out of memory; the server refuses new work to protect the host | Free memory and retry; the work already running continues |
 | A new conversation waits | All session slots are already running (or kept warm: three by default on a DGX Spark, ten on AMD Linux) | It starts when one finishes; recently used conversations are protected for 30 seconds |

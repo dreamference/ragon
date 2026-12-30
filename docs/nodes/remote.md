@@ -194,8 +194,8 @@ points at `ragon-admin remote status`. A node that never ran `ragon-admin remote
 Running and steering sessions on your primary from another computer is coming; see
 [Sessions on the primary](remote-sessions.md).
 
-**Voice in shared remote sessions** is off until you name a realtime provider that runs on the
-primary itself. It needs two settings on the primary. Turn on
+**Voice in shared remote sessions** uses the Linux primary's model gate and is off until you
+name a realtime provider that runs on that primary. It needs two settings on the primary. Turn on
 [the `remote_sessions` switch](remote-sessions.md#what-the-remote_sessions-switch-covers), and name the
 provider's port in your own configuration file, `~/.config/dreamference/config.toml`:
 

@@ -30,7 +30,7 @@ small memory limit. It samples the checks at fixed intervals and writes them to 
 ~/.local/share/dreamference/monitor/node/monitor.sqlite
 ```
 
-It opens no port, makes no internet connections, and never restarts the model server or powers off the machine (optional [service repair](#history-several-nodes-and-alerts) is off by default).
+It opens no port. It probes the model server locally and, with health pull enabled, asks paired nodes for their status over SSH. Optional [service repair](#history-several-nodes-and-alerts) is off by default and covers only the listed services.
 
 ## History, several nodes and alerts
 
