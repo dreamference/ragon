@@ -465,12 +465,16 @@ class AccountsAdmin:
             if not args.dry_run:
                 AccountsThreadMove.prepare_root(args.home, root, user_id)
             result = AccountsThreadMove.move(
-                args.home, root, plan["move"], backup, dry_run=args.dry_run
+                args.home,
+                root,
+                plan["move"],
+                backup,
+                dry_run=args.dry_run,
+                copied=lambda so_far: AccountsThreadMove.write_manifest(
+                    manifest, {**so_far, "plan": plan}
+                ),
             )
-            manifest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            text = json.dumps({**result, "plan": plan}, indent=1) + "\n"
-            manifest.write_text(text, encoding="utf-8")
-            manifest.chmod(0o600)
+            AccountsThreadMove.write_manifest(manifest, {**result, "plan": plan})
         before, after = result["before"], result["after"]
         summary = {
             "dry_run": args.dry_run,

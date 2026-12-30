@@ -12,7 +12,8 @@ Nothing is lost on the way: the tool copies first (rollout, Ask folder, shell sn
 database row keyed by the thread, its lines in `session_index.jsonl` and `history.jsonl`),
 compares the copies byte for byte and row for row, backs up what it changes in the owner's home,
 and only then removes the threads there. Any failure restores the owner's home from that backup
-and removes the partial copy. The manifest it writes holds the sha256 of every file under the
+and removes the partial copy. The manifest is written before the removal starts, so a move that is
+killed there can be undone from it. It holds the sha256 of every file under the
 owner's `ask/` and `sessions/` before and after, the moved items, and the uncertain list.
 """
 
@@ -26,7 +27,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Final
 
@@ -53,6 +54,10 @@ EDGES_TABLE: Final[str] = "thread_spawn_edges"
 MIGRATIONS_TABLE: Final[str] = "_sqlx_migrations"
 SESSION_META: Final[str] = "session_meta"
 ALREADY: Final[str] = "already"
+PARTLY: Final[str] = (
+    "an earlier move of it was stopped during the removal: undo that move with --restore and its"
+    " manifest, then run this again"
+)
 LINK: Final[str] = "-> "
 SESSIONS_MARK: Final[str] = "/sessions/"
 PARENT_SEGMENT: Final[str] = ".."
@@ -167,7 +172,14 @@ class AccountsThreadMove:
 
     @classmethod
     def move(
-        cls, home: Path, root: Path, threads: list[str], backup: Path, *, dry_run: bool = False
+        cls,
+        home: Path,
+        root: Path,
+        threads: list[str],
+        backup: Path,
+        *,
+        dry_run: bool = False,
+        copied: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Moves the planned threads, verifying each step; any failure restores the owner's home.
 
@@ -177,6 +189,8 @@ class AccountsThreadMove:
             threads: The ids `plan` put in `move`.
             backup: A new folder for the backup of what changes in the owner's home.
             dry_run: Only measure: what would be copied, nothing written.
+            copied: Called with the result so far (no `after` yet) when every copy is verified and
+                before anything is removed; what it keeps is enough for `restore`.
 
         Returns:
             dict[str, Any]: `before`/`after` manifests of both homes and the moved items.
@@ -204,15 +218,29 @@ class AccountsThreadMove:
             for thread, item in items.items():
                 cls._copy(home, root, thread, item)
             cls._verify_copies(root, items)
+            if copied is not None:
+                copied(result)
             cls._remove(home, items)
             after = {"home": cls.manifest(home), "root": cls.manifest(root)}
             cls._verify_after(before, after, items)
-        except Exception as error:
+        except BaseException as error:  # Ctrl-C too: the threads must not stay half moved
             cls._restore(home, root, backup, items)
+            if not isinstance(error, Exception):
+                raise
             message = f"the move did not verify ({error}); the owner's home was restored"
             raise AccountsError(message) from error
         result["after"] = after
         return result
+
+    @classmethod
+    def write_manifest(cls, path: Path, record: dict[str, Any]) -> None:
+        """Writes a move's manifest, 0600; it is on the disk when this returns.
+
+        Args:
+            path: The manifest.
+            record: What `move` returned or handed to `copied`.
+        """
+        cls._write_private(path, json.dumps(record, indent=1) + "\n")
 
     @classmethod
     def restore(cls, record: dict[str, Any]) -> dict[str, Any]:
@@ -294,8 +322,8 @@ class AccountsThreadMove:
     @classmethod
     def _refusal(cls, home: Path, root: Path, thread: str, facts: dict[str, Any]) -> str:
         """Why a named thread does not move (ALREADY when it moved before), or "" when it does."""
-        if thread not in facts["signal"] and cls._row(root, thread) and not cls._row(home, thread):
-            return ALREADY
+        if cls._row(root, thread) and not cls._row(home, thread):
+            return PARTLY if cls._leftovers(home, root, thread) else ALREADY
         link = home / "ask" / thread
         checks = (
             (lambda: thread in facts["keep"], "named by both bridges"),
@@ -317,6 +345,18 @@ class AccountsThreadMove:
             ),
         )
         return next((reason for failed, reason in checks if failed()), "")
+
+    @classmethod
+    def _leftovers(cls, home: Path, root: Path, thread: str) -> bool:
+        """Whether the home still holds anything of a thread whose row is only in the root."""
+        left = cls._items(home, thread)
+        folder = cls._folder(root, thread)  # its link in the home may be gone already
+        return bool(
+            left["files"]
+            or left["rows"]
+            or any(left["lines"].values())
+            or (folder and (home / "ask" / folder).exists())
+        )
 
     @classmethod
     def _uncertain(cls, facts: dict[str, Any], thread: str, reason: str) -> dict[str, str]:
@@ -597,6 +637,8 @@ class AccountsThreadMove:
         for path in [backup, *backup.rglob("*")]:
             if not path.is_symlink():
                 path.chmod(PRIVATE_DIR if path.is_dir() else PRIVATE_FILE)
+                if path.is_file():
+                    cls._sync(path)  # on the disk before the originals go
 
     @classmethod
     def _restore(
@@ -966,7 +1008,13 @@ class AccountsThreadMove:
         temporary = path.with_name(path.name + ".tmp")
         temporary.write_text(text, encoding="utf-8")
         temporary.chmod(PRIVATE_FILE)
+        cls._sync(temporary)
         temporary.replace(path)
+
+    @classmethod
+    def _sync(cls, path: Path) -> None:
+        with path.open("r+b") as stream:
+            os.fsync(stream.fileno())
 
     @classmethod
     def owned_by_root(cls, top: Path) -> frozenset[str]:

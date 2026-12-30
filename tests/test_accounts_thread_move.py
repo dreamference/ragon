@@ -382,7 +382,6 @@ def _admin(store: AccountsStore, args: list[str]) -> int:
     return AccountsAdmin.run(parser.parse_args(args), store)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6292: Ctrl-C leaves the thread half moved")
 def test_ctrl_c_during_the_removal_restores_the_owners_home(tmp_path, capsys):
     home = _home(tmp_path)
     store, move = _move_command(tmp_path, home)
@@ -432,7 +431,6 @@ AccountsAdmin.run(parser.parse_args(sys.argv[3:]), store)
 
 
 @pytest.mark.parametrize("unlinked", [0, 1])
-@pytest.mark.xfail(strict=True, reason="bug #6292: a killed move leaves no manifest to restore")
 def test_a_move_killed_during_the_removal_is_named_and_can_be_restored(tmp_path, capsys, unlinked):
     home = _home(tmp_path)
     store, move = _move_command(tmp_path, home)
