@@ -1144,6 +1144,72 @@ async fn next_frame(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn browser_work_open_large_saved_thread_keeps_connection() {
+    let scratch = scratch("ws-large-thread");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.dir, port, Vec::new());
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+
+    let cookie = sign_in(&server).await;
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+    // The test client stands in for a browser that can receive the large reply.
+    let browser_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default().max_frame_size(Some(32 * 1024 * 1024));
+    let (websocket, _) = tokio_tungstenite::client_async_with_config(upgrade, tcp, Some(browser_config)).await.unwrap();
+    let (sink, stream) = websocket.split();
+    let mut browser = Browser { sink, stream, next: 0 };
+    let started = browser.call(json!({ "type": "work/start" })).await;
+    assert_eq!(started["result"]["started"], false, "{started}");
+
+    let read = json!({ "id": 1, "method": "thread/read", "params": { "threadId": "saved", "includeTurns": true } });
+    let sent = browser.call(json!({ "type": "work/send", "message": read })).await;
+    assert!(sent.get("error").is_none(), "{sent}");
+    let (request, reply) = next_frame(&mut app_server).await;
+    assert_eq!(request, read);
+
+    // The stand-in sends each reply as a single text frame. This saved command output
+    // puts the frame over 16 MiB, near the size reported for the failing chat.
+    let output_bytes = 21_610_376;
+    reply.send(json!({ "id": 1, "result": { "thread": { "id": "saved", "turns": [{
+        "id": "saved-turn", "status": "completed", "items": [{
+            "type": "commandExecution", "id": "command", "aggregatedOutput": "x".repeat(output_bytes)
+        }]
+    }] } } })).unwrap();
+    let opened = loop {
+        let frame = browser.frame().await;
+        let channel = frame.pointer("/event/channel").and_then(Value::as_str);
+        assert_ne!(channel, Some("work://exit"), "app-server connection closed while opening the saved chat");
+        if channel == Some("work://message") && frame["event"]["payload"]["id"] == 1 {
+            break frame;
+        }
+    };
+    let thread = &opened["event"]["payload"]["result"]["thread"];
+    assert_eq!(thread["turns"][0]["id"], "saved-turn");
+    assert_eq!(thread["turns"][0]["items"][0]["aggregatedOutput"].as_str().map(str::len), Some(output_bytes));
+
+    let next = json!({ "id": 2, "method": "thread/turns/list", "params": { "threadId": "saved", "limit": 1 } });
+    let sent = browser.call(json!({ "type": "work/send", "message": next })).await;
+    assert!(sent.get("error").is_none(), "{sent}");
+    let (request, next_reply) = next_frame(&mut app_server).await;
+    assert_eq!(request, next);
+    assert!(reply.same_channel(&next_reply), "the follow-up should use the original app-server connection");
+    let page = json!({ "id": 2, "result": { "data": [{ "id": "saved-turn" }], "nextCursor": null } });
+    next_reply.send(page.clone()).unwrap();
+    assert_eq!(browser.message().await, page);
+
+    drop(browser);
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
 async fn a_tab_reaches_the_app_server_through_the_policy_and_ask_threads_get_their_prompt_and_folder() {
     let scratch = scratch("ws");
