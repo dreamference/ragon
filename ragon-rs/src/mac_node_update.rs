@@ -29,6 +29,7 @@ use crate::update::EXPORT_COMMAND;
 /// The install prefix `install.sh` uses (`RAGON_MAC_PREFIX` there too).
 pub const DEFAULT_PREFIX: &str = "/usr/local/lib/ragon";
 const ENGINE_PREFIX: &str = "engine-";
+const PENDING_UPDATE: &str = ".engine-update-pending";
 /// Who owns an installed node's files (`install.sh`'s `chown -R root:wheel`).
 const OWNER: &str = "root:wheel";
 
@@ -176,7 +177,7 @@ fn symlink(_target: &str, _link: &Path) -> std::io::Result<()> {
 }
 
 /// What a swap has moved so far: what [`undo`] puts back.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
 struct Moved {
     ragon: bool,
     /// The exporter that was there is now `.previous`.
@@ -188,6 +189,48 @@ struct Moved {
     old_engine: bool,
     /// The release's engine folder is in place.
     new_engine: bool,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct PendingUpdate {
+    previous: String,
+    target: String,
+    moved: Moved,
+}
+
+/// Completes a swap interrupted after placing the new files, before checking the daemon.
+pub fn resume_pending(node: &MacNode) -> anyhow::Result<()> {
+    let path = node.prefix.join(PENDING_UPDATE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context("could not read the interrupted Mac node update"),
+    };
+    let PendingUpdate { previous, target, moved } = serde_json::from_slice(&bytes)
+        .context("could not read the interrupted Mac node update")?;
+    let version_is_safe = |version: &str| !version.is_empty() && !version.contains(['/', '\\']);
+    if !version_is_safe(&target) || !version_is_safe(&previous)
+        || (node.version != target && node.version != previous)
+        || !node.engine_dir(&target).join(ENGINE_BIN).is_file()
+        || !node.previous_ragon().is_file()
+        || (moved.old_exporter && !node.previous_exporter().is_file())
+    {
+        bail!("the interrupted Mac node update no longer matches the files on disk; check the node before retrying");
+    }
+    let old = MacNode { version: previous, ..node.clone() };
+    let host = CommandHost { node, wait_s: crate::node_update::wait_seconds() };
+    if node.version != target {
+        point_link(&node.engine_link(), &format!("{ENGINE_PREFIX}{target}"))?;
+    }
+    match finish_swap(&old, &host, &target, moved)? {
+        Outcome::Updated => println!("✅ Finished the interrupted Mac node update to {target}"),
+        Outcome::RolledBack { reason, restarted } => bail!(
+            "the interrupted Mac node update was not healthy ({reason}); rolled back to {}{}",
+            old.version,
+            if restarted { ", running again" } else { ", but it did not start: run `ragon server status`" }
+        ),
+    }
+    Ok(())
 }
 
 /// Puts the old version back after a failed swap. Best effort and in order; returns what could not
@@ -307,6 +350,8 @@ pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Re
         std::fs::rename(node.staged_engine(new_version), node.engine_dir(new_version))
             .context("could not put the new engine folder in place")?;
         moved.new_engine = true;
+        let pending = PendingUpdate { previous: node.version.clone(), target: new_version.to_string(), moved };
+        crate::write_atomically(&node.prefix.join(PENDING_UPDATE), &serde_json::to_vec(&pending)?)?;
         point_link(&node.engine_link(), &format!("{ENGINE_PREFIX}{new_version}"))
     })();
     if let Err(e) = placed {
@@ -316,13 +361,28 @@ pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Re
         if !left.is_empty() {
             bail!("{e:#}; and the old version could not be put back ({}); the daemon was not started", left.join("; "));
         }
-        return Err(restart(format!("{e:#}")));
+        let error = restart(format!("{e:#}"));
+        clear_pending(node)?;
+        return Err(error);
     }
+    finish_swap(node, host, new_version, moved)
+}
+
+fn clear_pending(node: &MacNode) -> anyhow::Result<()> {
+    match std::fs::remove_file(node.prefix.join(PENDING_UPDATE)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context("could not clear the interrupted Mac node update"),
+    }
+}
+
+fn finish_swap(node: &MacNode, host: &dyn MacHost, new_version: &str, moved: Moved) -> anyhow::Result<Outcome> {
     let outcome = host
         .engine_installed(&node.engine_dir(new_version))
         .and_then(|()| host.start_healthy());
     match outcome {
         Ok(()) => {
+            clear_pending(node)?;
             prune(node, new_version);
             Ok(Outcome::Updated)
         }
@@ -338,6 +398,7 @@ pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Re
             }
             // The old engine's sidecar daemons are installed again from its own folder.
             let restarted = host.engine_installed(&node.engine_dir(&node.version)).is_ok() && host.start_healthy().is_ok();
+            clear_pending(node)?;
             Ok(Outcome::RolledBack { reason: format!("{error:#}"), restarted })
         }
     }

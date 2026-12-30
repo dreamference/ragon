@@ -237,6 +237,24 @@ const MODEL: [&str; 12] = [
 ];
 
 #[test]
+fn client_uninstall_preserves_mac_node_record() {
+    let node = node();
+    let home = node.root().join("client-home");
+    std::fs::create_dir(&home).unwrap();
+    let record = std::fs::read(node.mac.record_path()).unwrap();
+    let bin = node.mac.prefix.join("bin");
+    let ragon = std::fs::read(bin.join("ragon")).unwrap();
+    let options = crate::uninstall::Options { yes: true, ..Default::default() };
+
+    let status = crate::uninstall::run_at(Some(&home), &options, &bin, None);
+
+    assert_eq!(status, 1, "client uninstall accepted the Mac node prefix");
+    assert_eq!(std::fs::read(node.mac.record_path()).unwrap(), record);
+    assert_eq!(std::fs::read(bin.join("ragon")).unwrap(), ragon);
+    assert!(node.mac.record().unwrap().is_some());
+}
+
+#[test]
 fn a_whole_node_goes_and_the_model_and_the_other_accounts_stay() {
     let node = node();
     assert!(node.mac.plan(false).len() >= 10, "{:?}", node.mac.plan(false));
