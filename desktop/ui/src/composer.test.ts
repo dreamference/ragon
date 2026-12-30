@@ -21,7 +21,7 @@ import type { SkillMetadata } from "./protocol/v2/SkillMetadata";
 import type { Thread } from "./protocol/v2/Thread";
 import { initialState, reduce, type ThreadView } from "./store";
 import { goalTime } from "./GoalRow";
-import { forkThread, listQueue, sendMessage, steerQueued, takeBack } from "./turns";
+import { forkThread, interruptTurn, listQueue, sendMessage, steerQueued, takeBack } from "./turns";
 
 const text = (value: string) => ({ type: "text" as const, text: value, text_elements: [] });
 
@@ -164,6 +164,33 @@ describe("follow-ups against the scripted server", () => {
     state = reduce(state, { type: "notification", notification: started });
     state = reduce(state, { type: "queue", threadId: "t", items: await listQueue(server.client, "t") });
     expect(state.queues.t).toEqual([]);
+  });
+
+  it("bug #5659: Stop drops the waiting follow-ups before the next turn", async () => {
+    const queue = [
+      { id: "q1", input: [text("first follow-up")], clientUserMessageId: "first" },
+      { id: "q2", input: [text("second follow-up")], clientUserMessageId: "second" },
+    ];
+    const later = { id: "q3", input: [text("sent after Stop")], clientUserMessageId: "later" };
+    const other = { id: "q4", input: [text("another thread")], clientUserMessageId: "other" };
+    const started: string[] = [];
+    const server = new ScriptedServer({
+      "thread/queue/list": ({ threadId }) => ({ data: threadId === "t" ? [...queue] : [other] }),
+      "turn/interrupt": () => { queue.push(later); return {}; },
+      "thread/backgroundTerminals/clean": () => ({}),
+      "thread/queue/delete": ({ threadId, queuedSubmissionId }) => {
+        if (threadId !== "t") throw new Error("Stop touched another thread");
+        const index = queue.findIndex(({ id }) => id === queuedSubmissionId);
+        if (index >= 0) queue.splice(index, 1);
+        return {};
+      },
+      "turn/start": () => { started.push(...queue.map(({ id }) => id)); return {}; },
+    });
+
+    await interruptTurn(server.client, () => {}, "t", "turn-1");
+    await sendMessage(server.client, { threadId: "t", activeTurnId: null, input: [text("fresh turn")], followUp: "queue" });
+    expect(started).toEqual(["q3"]);
+    expect(await listQueue(server.client, "other")).toEqual([other]);
   });
 
   it("a queued message can be sent into the running turn now", async () => {

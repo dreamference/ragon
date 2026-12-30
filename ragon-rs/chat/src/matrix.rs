@@ -589,7 +589,7 @@ impl Syncer {
                         continue;
                     }
                     let Some(text) = tagged_text(content, &config.user_id).filter(|text| !text.is_empty()) else { continue };
-                    let _ = self.hub.send(if text == "/stop" { Inbound::GroupStop { chat, sender } } else { Inbound::Group { chat, sender, tagged: true, text } });
+                    let _ = self.hub.send(if crate::hub::is_group_stop(&text) { Inbound::GroupStop { chat, sender } } else { Inbound::Group { chat, sender, tagged: true, text } });
                 }
                 Some("m.reaction") => {
                     if let Some((approval, choice)) = self.reacted(content).await {

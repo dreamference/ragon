@@ -904,13 +904,21 @@ impl Daemon {
     /// A tag of someone who may only get answers (GR-9). It never reaches `group_turns` or the
     /// bridge's own link: neither the group's thread nor a named member's later turn holds it (GR-10).
     async fn on_stranger(&mut self, group: &str, sender: &str, text: &str) {
-        if self.answers_allowed(group) {
-            let next = self.strangers.message(group, sender, text, now_ms());
-            if let Some(kind) = self.strangers.refusal_line(group, sender, now_ms()) {
+        if !self.answers_allowed(group) {
+            return;
+        }
+        let now = now_ms();
+        if crate::group_turns::is_group_stop(text) {
+            if let Some(kind) = self.strangers.limit_refusal_line("refused-stop", group, sender, now) {
                 groups::log_refusal(&self.state_dir, kind, group, Some(sender), "answers-only");
             }
-            self.next_answer(group, next).await;
+            return;
         }
+        let next = self.strangers.message(group, sender, text, now);
+        if let Some(kind) = self.strangers.refusal_line(group, sender, now) {
+            groups::log_refusal(&self.state_dir, kind, group, Some(sender), "answers-only");
+        }
+        self.next_answer(group, next).await;
     }
 
     async fn next_answer(&mut self, group: &str, next: strangers::Next) {
@@ -1003,6 +1011,9 @@ impl Daemon {
                     }
                     let input = agent::turn_input(&text, &[]);
                     self.start_turn(Some(group), thread, input).await;
+                }
+                Do::Interrupt { thread, turn } => {
+                    self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other).await;
                 }
                 Do::Send { group, sender, parts } => {
                     for part in parts {
@@ -1686,6 +1697,26 @@ mod tests {
         let log = std::fs::read_to_string(state.join("group-admin.log")).unwrap_or_default();
         let field = |row: &Value, name: &str| row[name].as_str().unwrap_or_default().to_string();
         log.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|r| r["change"] == "refusal").map(|r| (field(&r, "kind"), field(&r, "user"))).collect()
+    }
+
+    #[tokio::test]
+    async fn group_stop_from_an_answers_only_sender_is_audited_and_rate_limited() {
+        let dir = std::env::temp_dir().join(format!("signal-refused-stop-{:032x}", rand::random::<u128>()));
+        let (mut daemon, mut from, mut tag) = tagged_by_a_stranger(&dir);
+        daemon.strangers_on = true;
+        tag.text = "/STOP private words".into();
+        for _ in 0..crate::strangers::USER_PER_HOUR + 2 {
+            from.timestamp += 1;
+            daemon.on_group(&from, &tag).await;
+        }
+        let rows = refusals(&daemon.state_dir);
+        let log = std::fs::read_to_string(daemon.state_dir.join("group-admin.log")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let refused = ("refused-stop".to_owned(), "stranger".to_owned());
+        assert_eq!(rows.iter().filter(|row| **row == refused).count(), crate::strangers::USER_PER_HOUR);
+        assert_eq!(rows.last().unwrap().0, "rate-limit");
+        assert!(!log.contains("private words"));
+        assert!(daemon.answering.is_empty());
     }
 
     #[tokio::test]

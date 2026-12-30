@@ -409,7 +409,7 @@ fn group_inbound(message: &Value, bot: &BotIdentity) -> Option<Inbound> {
     // In a group with topics every plain message answers the topic's first, a service message; the
     // bot may have made the topic, so that is no reply to the bot.
     let replied = message.pointer("/reply_to_message/from/id").and_then(Value::as_i64) == Some(bot.id) && message.pointer("/reply_to_message/forum_topic_created").is_none();
-    if text.split_whitespace().next().is_some_and(|word| word.eq_ignore_ascii_case("/stop")) {
+    if crate::hub::is_group_stop(&text) {
         return Some(Inbound::GroupStop { chat, sender: user.to_string() });
     }
     // `/ask@bot question`: with privacy mode on, Telegram promises a bot in a group only the commands

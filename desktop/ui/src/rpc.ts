@@ -120,12 +120,14 @@ export class RpcClient {
    * Stops the turn before closing unified exec sessions, which can outlive it. `refused` runs when the turn
    * itself was not stopped, not when only the closing failed.
    */
-  async interruptTurn(threadId: string, turnId: string, refused: () => void = () => {}): Promise<void> {
+  async interruptTurn(
+    threadId: string, turnId: string, refused: () => void = () => {}, afterInterrupt?: () => Promise<unknown>,
+  ): Promise<void> {
     await this.request("turn/interrupt", { threadId, turnId }).catch((error: unknown) => {
       refused();
       throw error;
     });
-    await this.request("thread/backgroundTerminals/clean", { threadId });
+    await Promise.all([this.request("thread/backgroundTerminals/clean", { threadId }), afterInterrupt?.()]);
   }
 
   private async send<M extends Method>(method: M, params: ParamsOf<M>, at: number): Promise<ResponseOf<M>> {

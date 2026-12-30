@@ -68,6 +68,44 @@ const ask = (params: object) => push({
 });
 const item = (changes: unknown[]) => ({ type: "fileChange", id: "i1", status: "inProgress", changes });
 
+it("bug #5658: Stop requested while starting interrupts once the turn id arrives", async () => {
+  await openChat();
+  const answer = vi.mocked(sshProject.transport.send).getMockImplementation()!;
+  vi.mocked(sshProject.transport.send).mockImplementation(async (message) => {
+    if ((message as Sent).method === "turn/start") sent.push(message as Sent);
+    else await answer(message);
+  });
+  await act(async () => {
+    const textarea = host.querySelector("textarea")!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Start a command");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await press("Send");
+  const started = sent.find(({ method }) => method === "turn/start");
+  expect(started).toBeDefined();
+  expect(button("Stop turn")).toBeDefined();
+  await press("Stop turn");
+  expect(sent.some(({ method }) => method === "turn/interrupt")).toBe(false);
+
+  const turn = { id: "u1" };
+  await push({ method: "turn/started", params: { threadId: "t1", turn } });
+  await push({ id: started!.id, result: { turn } });
+  expect(sent.filter(({ method }) => method === "turn/interrupt")).toEqual([
+    expect.objectContaining({ params: { threadId: "t1", turnId: "u1" } }),
+  ]);
+  expect(sent.filter(({ method }) => method === "thread/backgroundTerminals/clean")).toEqual([
+    expect.objectContaining({ params: { threadId: "t1" } }),
+  ]);
+});
+
+it("bug #5658: an SSH approval can stop its turn", async () => {
+  await openChat();
+  await ask({ availableDecisions: ["decline", "cancel"] });
+  expect(button("Stop turn")).toBeDefined();
+  await press("Stop turn");
+  expect(sent.at(-1)).toMatchObject({ id: 7, result: { decision: "cancel" } });
+});
+
 it("names every file a change approval covers, and approves it once", async () => {
   await openChat();
   await push({ method: "item/started", params: { threadId: "t1", turnId: "u1", startedAtMs: 0, item: item([

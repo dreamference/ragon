@@ -64,6 +64,8 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
   const [draft, setDraft] = useState("");
   const [turnPending, setTurnPending] = useState(false);
   const [turnId, setTurnId] = useState<string | null>(null);
+  const [stopRequested, setStopRequested] = useState(false);
+  const stopPending = useRef<{ threadId: string; sent: boolean } | null>(null);
   const [thread, setThread] = useState<Thread | null>(null);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [busy, setBusy] = useState(false);
@@ -83,6 +85,8 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
     setCursor(null);
     setTurnPending(false);
     setTurnId(null);
+    stopPending.current = null;
+    setStopRequested(false);
     setApprovals([]);
     asked.clear();
     told.current.clear();
@@ -92,6 +96,26 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
     streamed.current = "";
   };
   const failed = (reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason));
+  const finishStop = () => {
+    stopPending.current = null;
+    setStopRequested(false);
+  };
+  const interrupt = (threadId: string, id: string) => {
+    const pending = stopPending.current;
+    if (!pending || pending.threadId !== threadId || pending.sent) return;
+    pending.sent = true;
+    const generation = lifecycle.current;
+    void client.interruptTurn(threadId, id)
+      .catch((reason: unknown) => { if (lifecycle.current === generation) failed(reason); })
+      .finally(() => { if (stopPending.current === pending) finishStop(); });
+  };
+  const stop = () => {
+    if (!thread || stopPending.current) return;
+    stopPending.current = { threadId: thread.id, sent: false };
+    setStopRequested(true);
+    setError("");
+    if (turnId) interrupt(thread.id, turnId);
+  };
   const disconnect = () => {
     client.fail("The SSH project disconnected.");
     reset();
@@ -124,6 +148,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
     if (notice.method === "turn/started") {
       streamed.current = "";
       setTurnId(notice.params.turn.id);
+      interrupt(notice.params.threadId, notice.params.turn.id);
       setTurnPending(true);
     } else if (notice.method === "item/agentMessage/delta") {
       streamed.current += notice.params.delta;
@@ -136,6 +161,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
       if (text) setTranscript((entries) => [...entries, { label: "Ragon", text }]);
       streamed.current = "";
       setTurnId(null);
+      if (!stopPending.current?.sent) finishStop();
       setTurnPending(false);
       if (notice.params.turn.error) failed(notice.params.turn.error.message);
     } else if (notice.method === "serverRequest/resolved") {
@@ -192,16 +218,18 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
     setThread(answer.thread);
     setTranscript(history(answer.thread));
   });
-  const submit = () => thread && run(async (active) => {
+  const submit = () => thread && !stopPending.current && run(async (active) => {
     const text = draft.trim();
     if (!text) return;
     setTurnPending(true);
     setDraft("");
     setTranscript((entries) => [...entries, { label: "You", text }]);
     try {
-      await client.request("turn/start", { threadId: thread.id, input: [{ type: "text", text, text_elements: [] }] });
+      const { turn } = await client.request("turn/start", { threadId: thread.id, input: [{ type: "text", text, text_elements: [] }] });
+      if (active()) interrupt(thread.id, turn.id);
     } catch (reason) {
       if (active()) {
+        finishStop();
         setTurnPending(false);
         setDraft(text);
         setTranscript((entries) => entries.slice(0, -1));
@@ -250,7 +278,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                   const unclear = file && !item.files?.length ? unknownKindLines(told.current.get(approval.params.itemId)) : null;
                   const scope = file ? changeScope(approval.params.grantRoot, unclear ?? item.files ?? []) : [];
                   const scoped = approvalScope(approval.method, approval.params, item);
-                  const may = (decision: "accept" | "decline") => mayAnswer(approval.method, approval.params, item, { decision });
+                  const may = (decision: "accept" | "decline" | "cancel") => mayAnswer(approval.method, approval.params, item, { decision });
                   return (
                     <div key={approval.id} role="group" aria-label="Approval">
                       <strong>{file ? "Apply changes on the SSH host?" : "Run this command on the SSH host?"}</strong>
@@ -271,7 +299,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                       )}
                       <ScopeUnshown unshown={scoped.unshown} state={item.state} where="Answer it in Ragon on the SSH host." />
                       {scoped.unshown.length || item.state || may("accept") ? null : <p className="warn">This request cannot be approved from here. Answer it in Ragon on the SSH host.</p>}
-                      {(["accept", "decline"] as const).map((decision) => (
+                      {(["accept", "decline", "cancel"] as const).map((decision) => (
                         <button key={decision} disabled={busy || !may(decision) || (unclear !== null && decision === "accept")} onClick={() => void run(async (active) => {
                           // Its turn is over: nothing waits for this answer, and the card goes.
                           if (asked.seen(approval.id)) {
@@ -279,18 +307,16 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                             await client.respond(approval.id, { decision }, seen);
                           }
                           if (active()) setApprovals((entries) => entries.filter((entry) => entry.id !== approval.id));
-                        })}>{decision === "accept" ? "Approve once" : "Decline"}</button>
+                        })}>{decision === "accept" ? "Approve once" : decision === "decline" ? "Decline" : "Stop turn"}</button>
                       ))}
                     </div>
                   );
                 })}
                 <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
                   <label>Message<textarea rows={3} value={draft} onChange={(event) => setDraft(event.target.value)} /></label>
-                  <button type="submit" className="primary" disabled={busy || turnPending || !draft.trim()}>Send</button>
+                  <button type="submit" className="primary" disabled={busy || turnPending || stopRequested || !draft.trim()}>Send</button>
                   {turnPending ? <span role="status"> Ragon is working on {host}.</span> : null}
-                  {turnId ? <button type="button" disabled={busy} onClick={() => void run(async () => {
-                    await client.request("turn/interrupt", { threadId: thread.id, turnId });
-                  })}>Stop turn</button> : null}
+                  {turnPending ? <button type="button" disabled={stopRequested} onClick={stop}>Stop turn</button> : null}
                 </form>
               </>
             )}

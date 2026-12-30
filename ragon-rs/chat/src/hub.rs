@@ -269,6 +269,11 @@ fn place(key: String) -> (String, String) {
     (base_of(&key).to_string(), key)
 }
 
+/// Matches Stop after the adapter removes its native bot mention.
+pub(crate) fn is_group_stop(text: &str) -> bool {
+    text.split_whitespace().next().is_some_and(|word| word.eq_ignore_ascii_case("/stop"))
+}
+
 /// A chat key without its topic.
 pub fn base_of(chat: &str) -> &str {
     match topic_of(chat) {
@@ -402,6 +407,8 @@ struct Turn {
     limit_reason: Option<String>,
     /// The chat stopped it, so an end that reads as interrupted is its end.
     stopped: bool,
+    /// A group stop requested before this turn has an id.
+    stop_pending: bool,
     /// When to look again at how it ended, and how often after that (`Hub::look_at_end`).
     recheck: Option<(Instant, u8)>,
     /// The air gap came on while it ran: nothing more of it goes to its messenger, also when the
@@ -563,6 +570,7 @@ impl Turn {
             watch: Watch::new(now_ms()),
             limit_reason: None,
             stopped: false,
+            stop_pending: false,
             recheck: None,
             withheld: false,
             sealed: Arc::default(),
@@ -1710,8 +1718,8 @@ impl Hub {
                 }
                 match input {
                     WecomGroupInput::Text(text) => self.group_message(&chat, &chat, &sender, true, &text).await,
-                    WecomGroupInput::Stop if !self.airgapped => self.stop(&chat, &chat).await,
-                    WecomGroupInput::Stop | WecomGroupInput::Answer { .. } => {}
+                    WecomGroupInput::Stop => self.stop_group(&chat, &chat).await,
+                    WecomGroupInput::Answer { .. } => {}
                 }
             }
             Inbound::Text { chat, text } => self.on_text(chat, text).await,
@@ -1744,7 +1752,7 @@ impl Hub {
                 }
                 self.confirm_owner(&chat, &sender).await;
                 if self.group_role(&chat, &sender) == Role::Member {
-                    self.stop(&chat, &to).await;
+                    self.stop_group(&chat, &to).await;
                 } else {
                     self.refuse(&chat, &sender, "stop");
                 }
@@ -1811,6 +1819,14 @@ impl Hub {
             return;
         }
         self.confirm_owner(chat, sender).await;
+        if is_group_stop(text) {
+            if self.group_role(chat, sender) == Role::Member {
+                self.stop_group(chat, to).await;
+            } else {
+                self.refuse(chat, sender, "stop");
+            }
+            return;
+        }
         // A typed yes or no while the group's task asks (GR-7).
         if self.group_text_answer(chat, to, sender, text) {
             return;
@@ -2347,6 +2363,26 @@ impl Hub {
         self.notice(chat, "This chat is already paired.");
     }
 
+    async fn stop_group(&mut self, chat: &str, to: &str) {
+        if !self.config.messenger_groups || (crate::wecom::group_of(chat).is_some() && self.airgapped) {
+            return;
+        }
+        let Some(thread) = self.current(chat) else { return };
+        // A group has one thread. Topics are reply destinations, so its queue spans all of them.
+        self.group_queue.remove(&thread);
+        let Some(turn) = self.turns.get_mut(&thread).filter(|turn| turn.role != Some(Role::AnswersOnly)) else {
+            return;
+        };
+        if turn.stopped {
+            return;
+        }
+        if turn.id.is_none() {
+            turn.stop_pending = true;
+        } else {
+            self.stop(chat, to).await;
+        }
+    }
+
     async fn stop(&mut self, chat: &str, to: &str) {
         let Some(thread) = self.current(chat) else { return };
         let Some(turn) = self.turns.get(&thread).and_then(|t| t.id.clone()) else {
@@ -2835,6 +2871,10 @@ impl Hub {
             "turn/started" => {
                 if let (Some(turn), Some(id)) = (self.turns.get_mut(&thread), params.pointer("/turn/id").and_then(Value::as_str)) {
                     turn.id = Some(id.to_string());
+                    if std::mem::take(&mut turn.stop_pending) {
+                        let (chat, to) = (turn.chat.clone(), turn.to.clone());
+                        self.stop(&chat, &to).await;
+                    }
                 }
             }
             "item/agentMessage/delta" => {
@@ -4812,6 +4852,104 @@ mod tests {
         link
     }
 
+    /// A link that waits for the test to deliver turn/started, and records interrupts.
+    fn pending_group_stop_link() -> (AgentHandle, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+        let (link, mut commands) = AgentHandle::channel();
+        let (record, mut interrupts) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut threads = 0;
+            while let Some(command) = commands.recv().await {
+                match command {
+                    crate::agent::AgentCommand::Request { method, params, reply, .. } => {
+                        let result = match method.as_str() {
+                            "thread/start" => {
+                                threads += 1;
+                                json!({ "thread": { "id": format!("thread{threads}") } })
+                            }
+                            "turn/interrupt" => {
+                                record.send(params).unwrap();
+                                json!({})
+                            }
+                            _ => json!({}),
+                        };
+                        let _ = reply.send(Ok(result));
+                    }
+                    crate::agent::AgentCommand::Web { path, reply, .. } => {
+                        let thread = path.strip_prefix("/api/airgapped?thread=").unwrap_or_default();
+                        let _ = reply.send(Ok(json!({ "thread": thread, "level": "off" })));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        (link, interrupts)
+    }
+
+    #[tokio::test]
+    async fn group_stop_does_not_enqueue_a_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let group = "telegram:-100";
+        Groups::apply(dir.path(), &crate::groups::Change::Allow { chat: group, name: "Project room" }).unwrap();
+        Groups::apply(dir.path(), &crate::groups::Change::AddMember { chat: group, user: "42" }).unwrap();
+        let other = "wecom:~team";
+        Groups::apply(dir.path(), &crate::groups::Change::Allow { chat: other, name: "Other group" }).unwrap();
+        Groups::apply(dir.path(), &crate::groups::Change::AddMember { chat: other, user: "42" }).unwrap();
+        let (link, mut interrupts) = pending_group_stop_link();
+        let mut config = HubConfig::new(dir.path().to_path_buf());
+        config.messenger_groups = true;
+        let mut hub = Hub::new(config, link, Box::new(|| false));
+        let say = |topic: &str, sender: &str, text: &str| Inbound::Group {
+            chat: format!("{group}/{topic}"), sender: sender.into(), tagged: true, text: text.into(),
+        };
+
+        let wecom = |input| Inbound::WecomGroup {
+            chat: other.into(), request: WecomRequest { id: "request".into(), member: "42".into() }, input,
+        };
+        hub.on_inbound(say("1", "42", "first")).await;
+        hub.on_inbound(wecom(WecomGroupInput::Text("other turn".into()))).await;
+        hub.on_inbound(wecom(WecomGroupInput::Text("other follow-up".into()))).await;
+        assert!(hub.turns.get("thread1").is_some_and(|turn| turn.id.is_none()));
+        hub.on_inbound(say("1", "42", "queued here")).await;
+        hub.on_inbound(say("2", "42", "queued elsewhere")).await;
+        hub.on_inbound(say("1", "99", "/stop")).await;
+        assert_eq!(hub.group_queue["thread1"].len(), 2);
+
+        hub.on_inbound(say("3", "42", "/stop")).await;
+        assert!(interrupts.try_recv().is_err(), "wait for the turn id");
+        let started = json!({ "method": "turn/started", "params": { "threadId": "thread1", "turn": { "id": "turn" } } });
+        hub.on_event(started.clone()).await;
+        hub.on_event(started).await;
+        assert_eq!(interrupts.try_recv().ok(), Some(json!({ "threadId": "thread1", "turnId": "turn" })));
+        assert!(interrupts.try_recv().is_err());
+        assert!(hub.group_queue.get("thread1").is_none_or(|waiting| waiting.is_empty()));
+        assert_eq!(hub.group_queue["thread2"].len(), 1);
+    }
+
+    #[tokio::test]
+    async fn group_stop_wecom_waits_for_the_turn_id_and_drops_follow_ups() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = "wecom:~team";
+        Groups::apply(dir.path(), &crate::groups::Change::Allow { chat, name: "Team" }).unwrap();
+        Groups::apply(dir.path(), &crate::groups::Change::AddMember { chat, user: "42" }).unwrap();
+        let (link, mut interrupts) = pending_group_stop_link();
+        let mut config = HubConfig::new(dir.path().to_path_buf());
+        config.messenger_groups = true;
+        let mut hub = Hub::new(config, link, Box::new(|| false));
+        let inbound = |input| Inbound::WecomGroup {
+            chat: chat.into(), request: WecomRequest { id: "request".into(), member: "42".into() }, input,
+        };
+        hub.on_inbound(inbound(WecomGroupInput::Text("first".into()))).await;
+        hub.on_inbound(inbound(WecomGroupInput::Text("waiting".into()))).await;
+        assert!(hub.turns["thread1"].id.is_none());
+        assert_eq!(hub.group_queue["thread1"].len(), 1);
+
+        hub.on_inbound(inbound(WecomGroupInput::Stop)).await;
+        assert!(interrupts.try_recv().is_err(), "wait for the turn id");
+        hub.on_event(json!({ "method": "turn/started", "params": { "threadId": "thread1", "turn": { "id": "turn" } } })).await;
+        assert_eq!(interrupts.try_recv().ok(), Some(json!({ "threadId": "thread1", "turnId": "turn" })));
+        assert!(hub.group_queue.get("thread1").is_none_or(|waiting| waiting.is_empty()));
+    }
+
     /// Tracker #425: a one-shot answer to an unnamed group member leaves no subscription behind,
     /// whether it is answered, fails to start or is cut off; the group's own one stands.
     #[tokio::test]
@@ -4872,6 +5010,7 @@ mod tests {
             watch: Watch::new(0),
             limit_reason: None,
             stopped: false,
+            stop_pending: false,
             recheck: None,
             withheld: false,
             sealed: Arc::default(),

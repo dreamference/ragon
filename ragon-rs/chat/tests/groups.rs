@@ -540,6 +540,27 @@ async fn a_group_stop_does_nothing_with_the_messenger_groups_switch_off() {
 }
 
 #[tokio::test]
+async fn group_stop_wecom_does_nothing_with_the_messenger_groups_switch_off() {
+    use ragon_chat::hub::{WecomGroupInput, WecomRequest};
+
+    let mut rig = rig_tweaked("wecom-group-stop-switch", false, false, |config| config.messenger_groups = false);
+    let chat = "wecom:~team";
+    let member = "member";
+    assert!(Groups::apply(&rig.dir, &Change::Allow { chat, name: "Team" }).unwrap());
+    assert!(Groups::apply(&rig.dir, &Change::AddMember { chat, user: member }).unwrap());
+    let inbound = |input| Inbound::WecomGroup {
+        chat: chat.into(), request: WecomRequest { id: "request".into(), member: member.into() }, input,
+    };
+    rig.hub.on_inbound(inbound(WecomGroupInput::Text("long job".into()))).await;
+    assert_eq!(rig.texts("turn/start"), ["long job"]);
+
+    for input in [WecomGroupInput::Stop, WecomGroupInput::Text("/STOP".into())] {
+        rig.hub.on_inbound(inbound(input)).await;
+        assert!(rig.params("turn/interrupt").is_empty());
+    }
+}
+
+#[tokio::test]
 async fn only_a_current_wecom_member_can_stop_the_groups_turn_with_airgap_off() {
     use ragon_chat::hub::{WecomGroupInput, WecomRequest};
 

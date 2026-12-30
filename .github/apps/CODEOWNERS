@@ -2448,3 +2448,7 @@
 /runs/5836.sh @dreamference/web
 /runs/5838.sh @dreamference/agent
 /runs/5832.sh @dreamference/web
+
+/runs/5659.sh @dreamference/desktop
+/runs/5655.sh @dreamference/messengers
+/runs/5658.sh @dreamference/desktop
