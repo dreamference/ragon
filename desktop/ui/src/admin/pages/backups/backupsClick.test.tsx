@@ -130,7 +130,7 @@ describe("the Backups page buttons (tracker #3478)", () => {
       }
       const result = await answer(request);
       if (request.action !== "backup.status" || "stepUp" in result) return result;
-      const backups = [{ file: "attic-20261204-100000.ragonbackup", createdAt: "2026-12-04T10:00:00+00:00", verified: true, needsPassphrase: false }];
+      const backups = [{ file: "ragon-backup-20261204T100000Z.bak", createdAt: "2026-12-04T10:00:00+00:00", verified: true, needsPassphrase: false }];
       return { ...result, fields: { ...(result.fields as object), backups } } as Result;
     };
     transport.readJob = async id => read(id);
@@ -140,11 +140,12 @@ describe("the Backups page buttons (tracker #3478)", () => {
   const job = (state: string) => ({ id: "j1", state, summary: "" }) as Job;
   const show = async (transport: AdminTransport, who = session) => {
     await act(async () => { root.render(<BackupsPage node={nodes[1]} session={who} transport={transport} openJob={() => {}} />); });
-    await tick();
+    await settle();
+    // Faked from here on: the page's waits between two reads of the job are set after the click.
+    vi.useFakeTimers();
   };
 
   describe("the job a backup starts (tracker #6491)", () => {
-    beforeEach(() => { vi.useFakeTimers(); });
     afterEach(() => { vi.useRealTimers(); });
 
     it("a job whose state is unknown has not ended", async () => {
@@ -201,9 +202,9 @@ describe("the Backups page buttons (tracker #3478)", () => {
       transport.stepUp = async () => "proof";
       await show(transport, { ...session, accounts: false });
       const select = document.querySelector<HTMLSelectElement>('select[name="backup"]')!;
-      select.value = "attic-20261204-100000.ragonbackup";
+      select.value = "ragon-backup-20261204T100000Z.bak";
       await act(async () => { select.form!.requestSubmit(); });
-      const name = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+      const name = document.querySelector<HTMLInputElement>("dialog input")!;
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, nodes[1].name);
         name.dispatchEvent(new Event("input", { bubbles: true }));
