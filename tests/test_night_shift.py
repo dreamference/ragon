@@ -3232,9 +3232,7 @@ def test_a_lane_still_in_use_gets_no_task_while_the_idle_one_takes_them(
 
 
 @pytest.mark.xfail(strict=True, reason="bug #5464: lane probes can outlast the window")
-def test_slow_standby_probe_does_not_start_a_task_after_window_close(
-    setup, fake_host, monkeypatch
-):
+def test_slow_standby_probe_does_not_start_a_task_after_window_close(setup, fake_host, monkeypatch):
     task = queue(setup["night"], setup["repo"])
     clock = {"now": 1000.0}
     monkeypatch.setattr(night_shift_runner.time, "time", lambda: clock["now"])
