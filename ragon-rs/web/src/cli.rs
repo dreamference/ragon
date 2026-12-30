@@ -118,8 +118,8 @@ pub fn advertised_web(home: &Path) -> bool {
 /// no `ragon-admin`: there a user's own `ragon web` is sent to the node install, not to a step it
 /// cannot run, and then starts the page itself (no service of the node serves it); the
 /// installer (`install.ps1 -Role node`) writes the same file this reads.
-pub fn lan_refusal(windows: bool) -> &'static str {
-    if windows {
+pub fn lan_refusal(os: &str) -> &'static str {
+    if os == "windows" {
         "--lan serves the web UI to the network, which on Windows only an advertised node does: install the node (install.ps1 -Role node), then run `ragon web start --lan` (the node's service does not serve the web UI by itself), or set \"advertise\": true in .config\\dreamference\\node-advertise.json in your user folder."
     } else {
         "--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first."
@@ -1658,7 +1658,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     }
     let lan = args.iter().any(|arg| arg == "--lan");
     if lan && !advertised_web(&environment.home) {
-        eprintln!("{}", lan_refusal(cfg!(windows)));
+        eprintln!("{}", lan_refusal(std::env::consts::OS));
         return 1;
     }
     let port = match flag_value(args, "--port").map(str::parse::<u16>) {
@@ -2092,7 +2092,7 @@ fn start(args: &[String], environment: &Environment) -> i32 {
         }
     };
     if lan && !advertised_web(&environment.home) {
-        eprintln!("{}", lan_refusal(cfg!(windows)));
+        eprintln!("{}", lan_refusal(std::env::consts::OS));
         return 1;
     }
     let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
@@ -2493,14 +2493,23 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
 
     #[test]
     fn a_lan_refusal_names_a_step_the_machine_has() {
-        assert!(lan_refusal(false).contains("ragon-admin node enable"));
-        let windows = lan_refusal(true);
+        assert!(lan_refusal("linux").contains("ragon-admin node enable"));
+        let windows = lan_refusal("windows");
         assert!(!windows.contains("ragon-admin"), "{windows}");
         // The node's service serves no page: the person starts it (#3749).
         assert!(!windows.contains("at boot") && !windows.contains("its service serves"), "{windows}");
         assert!(windows.contains("-Role node") && windows.contains("`ragon web start --lan`"), "{windows}");
         assert!(!windows.contains("does not do yet"), "a Windows node serves the LAN now: {windows}");
         assert!(windows.contains("install.ps1 -Role node") && windows.contains("node-advertise.json"), "{windows}");
+    }
+
+    #[test]
+    #[ignore = "bug #5610: LAN refusal gives a Linux command on macOS"]
+    fn mac_lan_refusal_names_the_installed_service() {
+        let refusal = lan_refusal("macos");
+        assert!(refusal.contains("`ragon server status`"), "{refusal}");
+        assert!(refusal.contains("`ragon web start`"), "{refusal}");
+        assert!(!refusal.contains("ragon-admin"), "{refusal}");
     }
 
     #[test]
