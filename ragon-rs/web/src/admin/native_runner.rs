@@ -3920,6 +3920,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6231"]
+    fn audit_retention_prunes_expired_rows_and_preserves_rotated_search() {
+        use super::super::audit::{AuditFile, AuditSink};
+        use time::format_description::well_known::Rfc3339;
+        let home = tempfile::tempdir().unwrap();
+        let state = state_dir(home.path());
+        std::fs::create_dir_all(&state).unwrap();
+        let path = state.join("admin-audit.jsonl");
+        let rotated = path.with_extension("jsonl.20010101T000000");
+        let expired = b"{\"time\":\"2001-01-01T00:00:00Z\",\"action\":\"expired\"}\n";
+        std::fs::write(&rotated, expired).unwrap();
+        let now = time::OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+        let mut fixture = expired.to_vec();
+        fixture.extend_from_slice(json!({ "time": now, "action": "recent" }).to_string().as_bytes());
+        fixture.resize(10 * 1024 * 1024 + 128, b' ');
+        fixture.push(b'\n');
+        std::fs::write(&path, fixture).unwrap();
+
+        AuditFile::new(path.clone()).record(&json!({ "time": now, "action": "new" }));
+
+        assert!(!rotated.exists());
+        assert!(std::fs::metadata(&path).unwrap().len() < 1024);
+        for action in ["audit.search", "audit.export"] {
+            let reply = action_audit(home.path(), action, &json!({}));
+            let rows = reply["fields"]["items"].as_array().unwrap();
+            let found: Vec<_> = rows.iter().filter_map(|row| row["action"].as_str()).collect();
+            assert_eq!(found, ["recent", "new"]);
+        }
+    }
+
+    #[test]
     fn audit_reads_the_good_rows_around_a_cut_character() {
         let home = tempfile::tempdir().unwrap();
         let state = state_dir(home.path());
