@@ -588,9 +588,18 @@ export async function handOff(direction: "toLocal" | "toWorktree", worktree: str
   const branch = await branchOf(from);
   if (direction === "toLocal" && branch) {
     await git(from, ["switch", "--quiet", "--detach"]);
-    await git(to, ["switch", "--quiet", branch]);
+    try {
+      await git(to, ["switch", "--quiet", "--no-overwrite-ignore", branch]);
+    } catch (error) {
+      try {
+        await git(from, ["switch", "--quiet", "--no-overwrite-ignore", branch]);
+      } catch (rollbackError) {
+        throw new GitError(`${error}\nCould not reattach the worktree's branch: ${rollbackError}`);
+      }
+      throw error;
+    }
   } else if (fromHead !== toHead) {
-    await git(to, ["switch", "--quiet", "--detach", fromHead]);
+    await git(to, ["switch", "--quiet", "--no-overwrite-ignore", "--detach", fromHead]);
   }
   if (saved) {
     await applySnapshot(to, saved);
