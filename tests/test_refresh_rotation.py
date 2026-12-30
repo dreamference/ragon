@@ -400,7 +400,6 @@ def used_rows(store):
 
 
 @pytest.mark.parametrize("end", ["logout", "reuse", "admin"])
-@pytest.mark.xfail(strict=True, reason="bug #6198: the used tokens of an ended session stay")
 def test_an_ended_session_leaves_no_used_tokens_and_a_live_one_keeps_them(
     oauth, store, clock, lines, end
 ):
@@ -427,7 +426,6 @@ def test_an_ended_session_leaves_no_used_tokens_and_a_live_one_keeps_them(
     assert reused(lines) and live(store) == 0
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6198: the used tokens of an ended session stay")
 def test_used_tokens_an_earlier_release_left_are_removed_at_the_start(oauth, store):
     _, current = strict_session(oauth)
     (ended,) = used_rows(store)
