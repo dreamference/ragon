@@ -240,7 +240,7 @@ pub(super) fn atomic_write_json(path: &Path, value: &Value) -> std::io::Result<(
 }
 
 fn read_node_id(home: &Path) -> Option<String> {
-    let raw = std::fs::read_to_string(config_dir(home).join("node-id")).ok()?;
+    let raw = std::fs::read_to_string(crate::cli::admin_node_id_file(home)).ok()?;
     let trimmed = raw.trim();
     valid_node_id(trimmed).then(|| trimmed.to_string())
 }
@@ -623,6 +623,9 @@ fn native_unavailable(action: &str) -> Option<&'static str> {
         }
         "forge.status" | "forge.storage" | "forge.on" | "forge.off" => {
             Some("Admin cannot manage the Forge service on this node.")
+        }
+        "server.options" if cfg!(windows) => {
+            Some("Server start options are managed with the local server command on this node.")
         }
         "server.stop" | "server.remove" => {
             Some("Manage the model server with the local server command on this node.")
@@ -1196,7 +1199,10 @@ fn action_logs(home: &Path, inputs: &Value) -> Value {
         .and_then(Value::as_u64)
         .and_then(|p| u16::try_from(p).ok())
         .unwrap_or_else(|| model_port(home));
-    let log_file = state_dir(home).join(format!("vllm-{port}.log"));
+    let log_file = crate::cli::admin_windows_node_dir(home)
+        .and_then(|dir| crate::primary_only::state_folder_in(&dir).ok())
+        .map(|state| state.join(ragon_supervisor::cli::ENGINE_LOG))
+        .unwrap_or_else(|| state_dir(home).join(format!("vllm-{port}.log")));
     let lines: Vec<Value> = std::fs::read_to_string(log_file)
         .unwrap_or_default()
         .lines()

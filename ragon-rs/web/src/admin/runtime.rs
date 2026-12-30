@@ -92,8 +92,23 @@ fn process_home(is_windows: bool) -> Option<PathBuf> {
     }
 }
 
-/// The `ragon-admin` to run. One that the user named is that file or an error with its name: another
-/// installation never stands in for it.
+fn admin_program_in(dir: &Path, name: &str, windows: bool) -> Option<PathBuf> {
+    let candidate = dir.join(name);
+    if !candidate.is_file() {
+        return None;
+    }
+    // The Windows Advisor bundles a program of this name for its own CLI, with no Admin runner.
+    let advisor = |path: &Path| {
+        path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("ragon-admin.exe"))
+            && path.with_file_name("advisor-runtime").is_dir()
+    };
+    if windows && (advisor(&candidate) || candidate.canonicalize().is_ok_and(|path| advisor(&path))) {
+        return None;
+    }
+    Some(candidate)
+}
+
+/// The Admin runner to use. An explicit `RAGON_ADMIN_BIN` either resolves or returns an error.
 pub(super) fn resolve_admin_executable_for(
     home: &Path,
     launcher: &Path,
@@ -140,8 +155,7 @@ pub(super) fn resolve_admin_executable_for(
     }
     for dir in &dirs {
         for name in names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
+            if let Some(candidate) = admin_program_in(dir, name, is_windows) {
                 return Ok(candidate);
             }
         }
@@ -160,14 +174,20 @@ pub(super) fn resolve_admin_executable_for(
         // An entry that names no full folder is read in the working folder, which may be a project.
         for dir in path_dirs.into_iter().filter(|dir| ragon_safegit::programs::is_full(dir) || (is_windows && !cfg!(windows))) {
             for name in names {
-                let candidate = dir.join(name);
-                if candidate.is_file() {
+                if let Some(candidate) = admin_program_in(&dir, name, is_windows) {
                     return Ok(candidate);
                 }
             }
         }
     }
-    Ok(home.join(".local/bin").join(names[0]))
+    if is_windows && launcher.is_absolute() && launcher.is_file() {
+        return Ok(launcher.to_path_buf());
+    }
+    let missing = home.join(".local/bin").join(names[0]);
+    if is_windows && missing.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "No Admin runner was found"));
+    }
+    Ok(missing)
 }
 
 pub(crate) fn resolve_admin_executable(home: &Path, launcher: &Path) -> std::io::Result<PathBuf> {
@@ -190,8 +210,9 @@ pub fn install(server: &Server, home: &Path) {
     let home_buf = home.to_path_buf();
     let launcher = server.config.launch.ragon.clone();
     let resolver_home = home_buf.clone();
+    let resolver_launcher = launcher.clone();
     let resolver: super::warm_worker::ExecutableResolver =
-        Arc::new(move || resolve_admin_executable(&resolver_home, &launcher));
+        Arc::new(move || resolve_admin_executable(&resolver_home, &resolver_launcher));
     let read_worker = Arc::new(super::warm_worker::WarmReadWorker::with_resolver(
         home_buf.clone(),
         resolver.clone(),
@@ -199,6 +220,7 @@ pub fn install(server: &Server, home: &Path) {
     ));
     let runtime = Arc::new(LocalRuntime {
         home: home_buf,
+        launcher,
         resolver,
         catalogue: server.policy.admin_actions.clone(),
         member_reads: Arc::new(Semaphore::new(MEMBER_PLACES)),
@@ -213,6 +235,7 @@ pub fn install(server: &Server, home: &Path) {
         .jobs
         .set_backup_command(Arc::new(move || reader.command()));
     let emergency: Arc<dyn super::emergency::Emergency> = match runtime.executable() {
+        Ok(executable) if runtime.is_native_runner(&executable) => Arc::new(super::emergency::NoEmergency),
         Ok(executable) => Arc::new(super::emergency::AdminCommand { home: runtime.home.clone(), executable }),
         Err(error) => {
             eprintln!("Admin mode does not start ragon-admin: {error}");
@@ -229,6 +252,7 @@ pub fn install(server: &Server, home: &Path) {
 #[derive(Clone)]
 struct LocalRuntime {
     home: PathBuf,
+    launcher: PathBuf,
     resolver: super::warm_worker::ExecutableResolver,
     catalogue: AdminCatalogue,
     /// Places for reads of members. A page opens several at once, so changes have their own.
@@ -789,7 +813,7 @@ impl LocalRuntime {
     }
 
     fn local_node(&self) -> Option<NodeInfo> {
-        let id = std::fs::read_to_string(self.config().join("node-id")).ok()?;
+        let id = std::fs::read_to_string(crate::cli::admin_node_id_file(&self.home)).ok()?;
         let id = id.trim();
         if !crate::policy::admin_node_id(id) {
             return None;
@@ -827,9 +851,17 @@ impl LocalRuntime {
         (self.resolver)()
     }
 
+    fn is_native_runner(&self, executable: &Path) -> bool {
+        cfg!(windows) && executable == self.launcher
+    }
+
     async fn control(&self, payload: Value) -> Result<Value, ()> {
+        let executable = self.executable().map_err(|_| ())?;
+        if self.is_native_runner(&executable) {
+            return Err(());
+        }
         let mut child = self
-            .command()
+            .command_of(executable)
             .map_err(|_| ())?
             .args(["node", "admin-hop"])
             .spawn()
@@ -839,7 +871,7 @@ impl LocalRuntime {
         serde_json::from_str(output.lines().last().ok_or(())?).map_err(|_| ())
     }
 
-    /// `ragon-admin`, ready to start.
+    /// The local `admin-exec` runner, ready to start.
     fn command(&self) -> std::io::Result<Command> {
         self.command_of(self.executable()?)
     }
@@ -2612,7 +2644,6 @@ sys.exit(2)
     }
 
     #[tokio::test]
-    #[ignore = "bug #6527: Windows Admin does not start the native runner"]
     async fn windows_admin_mode_starts_the_native_runner() {
         let home = tempfile::tempdir().unwrap();
         let state = home.path().join(".local/state/dreamference");
@@ -2660,6 +2691,18 @@ exec "$HOME/runner-tests" --exact admin::runtime::tests::native_admin_worker_fix
         let mut input = std::io::stdin().lock();
         let mut output = std::fs::OpenOptions::new().write(true).open("/dev/fd/3").unwrap();
         assert_eq!(super::super::native_runner::run_read_worker_io(&home, &mut input, &mut output), 0);
+    }
+
+    #[test]
+    fn windows_admin_native_fallback_skips_the_advisor_program() {
+        let home = tempfile::tempdir().unwrap();
+        let launcher = home.path().join("ragon.exe");
+        std::fs::write(&launcher, "native fixture").unwrap();
+        std::fs::create_dir(home.path().join("advisor-runtime")).unwrap();
+        std::fs::write(home.path().join("ragon-admin.exe"), "Advisor fixture").unwrap();
+
+        let runner = resolve_admin_executable_for(home.path(), &launcher, None, None, true).unwrap();
+        assert_eq!(runner, launcher);
     }
 
     #[test]

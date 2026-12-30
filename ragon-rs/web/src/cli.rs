@@ -144,14 +144,30 @@ pub fn phone_admin_for(home: &Path, launcher: &Path, remote_peer: bool) -> Optio
 /// (`ragon-<id>.<domain>`, letters, digits, dots and hyphens) is taken. Err when the file is there
 /// and cannot be used.
 pub fn held_overlay_name(home: &Path) -> Result<Option<String>, String> {
-    let node_dir = if cfg!(windows) {
-        crate::node_sidecars::node_dir_from(std::env::var_os(crate::node_sidecars::NODE_DIR_VAR)).or_else(|| {
-            crate::node_sidecars::node_dir_from(std::env::var_os("ProgramData")).map(|dir| PathBuf::from(dir).join("Ragon"))
-        })
-    } else {
-        None
-    };
+    let node_dir = windows_node_dir();
     recorded_overlay_name(home, cfg!(windows), node_dir.as_deref())
+}
+
+fn windows_node_dir() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    crate::node_sidecars::node_dir_from(std::env::var_os(crate::node_sidecars::NODE_DIR_VAR)).or_else(|| {
+        crate::node_sidecars::node_dir_from(std::env::var_os("ProgramData")).map(|dir| dir.join("Ragon"))
+    })
+}
+
+pub(crate) fn admin_windows_node_dir(home: &Path) -> Option<PathBuf> {
+    windows_node_dir().filter(|dir| is_windows_node_web_home(home, dir))
+}
+
+fn is_windows_node_web_home(home: &Path, node_dir: &Path) -> bool {
+    home == node_dir.join("web")
+}
+
+pub(crate) fn admin_node_id_file(home: &Path) -> PathBuf {
+    let service = admin_windows_node_dir(home);
+    node_id_file(home, service.is_some(), service.as_deref())
 }
 
 /// [`overlay_name`] for a caller that has nothing to keep: None too when `remote.json` is there and
@@ -2485,6 +2501,13 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
         assert_eq!(overlay_name_in(&home, false, None), None, "another node's id");
         std::fs::write(home.join(".config/dreamference/node-id"), "00000000-0000-4000-8000-000000000000\n").unwrap();
         assert_eq!(overlay_name_in(&home, false, None).as_deref(), Some(name));
+    }
+
+    #[test]
+    fn windows_admin_uses_the_installed_node_identity_only_in_its_web_home() {
+        let node = Path::new("ProgramData/Ragon");
+        assert!(is_windows_node_web_home(&node.join("web"), node));
+        assert!(!is_windows_node_web_home(Path::new("home"), node));
     }
 
     #[test]
