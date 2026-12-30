@@ -2605,3 +2605,7 @@
 /runs/4913.py @dreamference/quality
 /runs/test-4913.py @dreamference/quality
 /runs/4913-fixture.bash @dreamference/quality
+/runs/4940.ps1 @dreamference/nodes
+/runs/4940.py @dreamference/nodes
+/runs/test-4940.py @dreamference/nodes
+/runs/4940.sh @dreamference/nodes
