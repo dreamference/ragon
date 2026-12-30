@@ -7,7 +7,7 @@
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
 param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [switch]$PublicServiceOnly, [int]$Regression,
-      [switch]$FreshSidecarsOnly)
+      [switch]$FreshSidecarsOnly, [switch]$LateSshOnly, [switch]$RunKnownFailures)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -890,6 +890,91 @@ function Test-InstallKind {
         Check "the answer is one plain word" ([IO.File]::ReadAllText($File)) "join`n"
     } finally { Remove-Item -Recurse -Force -LiteralPath (Split-Path -Parent (Split-Path -Parent $File)) -ErrorAction SilentlyContinue }
 }
+function Test-LateSshModelRollback {
+    $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-model-rollback-" + [Guid]::NewGuid().ToString("N"))
+    $Paths = Get-NodePaths (Join-Path $Temp "programs") (Join-Path $Temp "data")
+    New-Item -ItemType Directory -Path $Paths.Models -Force | Out-Null
+    try {
+        $Model = Join-Path $Paths.Models "model.bin"
+        $Backup = Join-Path $Paths.Models "old-model.bin"
+        [IO.File]::WriteAllText($Model, "kept model")
+        $EngineSource = (New-Item -ItemType Directory -Path (Join-Path $Temp "engine-source")).FullName
+        [IO.File]::WriteAllText((Join-Path $EngineSource "ragon-serve.exe"), "engine")
+        $Zip = Join-Path $Temp "engine.zip"
+        [IO.Compression.ZipFile]::CreateFromDirectory($EngineSource, $Zip)
+        $Archive = Join-Path $Temp "sidecars.zip"
+        Copy-Item -LiteralPath $Zip -Destination $Archive
+        $Expect = @{
+            Engine = (Get-FileHash $Zip).Hash.ToLowerInvariant()
+            SidecarZip = $Archive
+            Sidecars = (Get-FileHash $Archive).Hash.ToLowerInvariant()
+        }
+        $Sshd = Join-Path $Temp "sshd.fixture"
+        $Config = Join-Path $Temp "sshd_config"
+        [IO.File]::WriteAllText($Sshd, "fixture")
+        [IO.File]::WriteAllText($Config, "Port 22")
+        $Tools = @{ Ragon = "ragon"; Sc = "sc"; Icacls = "icacls"; Sshd = $Sshd }
+        $Reads = [Collections.Generic.Queue[string]]::new()
+        $Reads.Enqueue("Stopped")
+        $Reads.Enqueue("Running")
+        $Hooks = @{
+            UserExists = { $true }
+            JobService = { $null }
+            SshControl = @{
+                CanAsk = { $true }; Ask = { "yes" }; Tell = { }
+                Read = { @{ Status = $Reads.Dequeue(); Startup = "Manual" } }.GetNewClosure()
+            }
+        }
+
+        # Stand-ins for Windows ACLs, service commands and the external sidecar program.
+        function Test-NodePreflight { }
+        function New-NodeClosedDir { }
+        # The fixture builds the archive itself; the production path check is Windows-specific.
+        function Expand-NodeZip($ArchivePath, $Destination) {
+            [IO.Compression.ZipFile]::ExtractToDirectory($ArchivePath, $Destination)
+        }
+        function Uninstall-RagonNode($UninstallPaths, $UninstallTools, $UninstallHooks, $SshdConfig, $RemoveData) {
+            $Calls.Add("uninstall keep-data=$(-not $RemoveData)")
+        }
+        $Calls = [Collections.Generic.List[string]]::new()
+        function Invoke-NodeNative($Tool, $Arguments) {
+            $script:NodeNativeOutput = @()
+            if ($Tool -eq $Tools.Ragon) {
+                $Calls.Add(($Arguments[0..1] -join " "))
+                if ($Arguments[0] -eq "sidecars") {
+                    switch ($Arguments[1]) {
+                        "apply-models" {
+                            [IO.File]::Move($Model, $Backup)
+                            [IO.File]::WriteAllText($Model, "sidecar model")
+                        }
+                        "commit-models" { [IO.File]::Delete($Backup) }
+                        "rollback-models" {
+                            [IO.File]::Delete($Model)
+                            [IO.File]::Move($Backup, $Model)
+                        }
+                    }
+                }
+            }
+            return 0
+        }
+
+        Throws "reinstall reaches the late SSH check" {
+            Install-RagonNode $Paths "v0.9.13" @() $Zip $Tools $Hooks @() @() $Config 8000 5 $Expect @() @{} $true
+        } "changed while waiting for consent"
+        Check "replacement and health check ran before cleanup" (($Calls -join "|") -like "*sidecars apply-models*sidecars health*uninstall keep-data=True") $true
+        if ($script:Failures) { return }
+        $Restored = [IO.File]::ReadAllText($Model) -ceq "kept model" -and
+            -not $Calls.Contains("sidecars commit-models") -and $Calls.Contains("sidecars rollback-models")
+        if ($RunKnownFailures) {
+            Check "a late SSH failure puts the replaced models back" $Restored $true
+        } elseif ($Restored) {
+            Check "XPASS bug #5929: a late SSH failure puts the replaced models back" $Restored $false
+        } else {
+            Write-Host "XFAIL bug #5929: a late SSH failure puts the replaced models back"
+        }
+    } finally { Remove-Item -LiteralPath $Temp -Recurse -Force }
+}
+
 function Test-FreshSidecarJournal {
     $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-fresh-sidecars-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $Temp | Out-Null
@@ -1034,6 +1119,9 @@ if ($KindOnly) {
     Write-Host "All $Count install question checks passed."
     return
 }
+
+
+Test-LateSshModelRollback
 
 Test-SshConsent
 Test-PairingRequest
