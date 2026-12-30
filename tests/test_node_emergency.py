@@ -768,3 +768,35 @@ def test_promotion_number_advances_from_the_restored_backup(tmp_path):
     shutil.copyfile(source, restored)
     PrimaryWriter.promote(restored, "receiver", 2, "source")
     assert PrimaryWriter.promotion(restored) == ("receiver", 3)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6297: ten newer member backups hide the primary's")
+def test_promote_finds_the_primary_backup_behind_ten_member_backups(tmp_path, monkeypatch):
+    monkeypatch.setattr(AdminBackups, "run_systemctl", classmethod(lambda _cls, _args: 0))
+    passphrase = "correct horse battery"
+    roots = tmp_path / "shares"
+    (roots / "nas").mkdir(parents=True)
+    mounted = {str((roots / "nas").resolve())}
+
+    def node(home: Path, hour: int) -> AdminBackups:
+        return AdminBackups(
+            home,
+            is_mount=lambda p: str(p.resolve()) in mounted,
+            mount_source=lambda p: "cifs://nas/backups:/" if str(p.resolve()) in mounted else None,
+            clock=lambda: datetime(2026, 12, 4, hour, 0, tzinfo=UTC),
+        )
+
+    _backup_home(tmp_path / "primary", roots, accounts=True)
+    primary = node(tmp_path / "primary", 1)
+    primary.set_destination("nas", passphrase)
+    primary.run()
+    (primary_file,) = primary.backups()
+    _backup_home(tmp_path / "other-member", roots, accounts=False)
+    for hour in range(2, 12):
+        other = node(tmp_path / "other-member", hour)
+        other.set_destination("nas", passphrase)
+        other.run()
+    _backup_home(tmp_path / "member", roots, accounts=False)
+    member = node(tmp_path / "member", 12)
+    assert len(member.backups(destination="nas")) == 11
+    assert _restore_newest(passphrase, member) == primary_file
