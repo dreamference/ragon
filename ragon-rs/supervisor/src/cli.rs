@@ -777,6 +777,8 @@ fn supervise_engine(
             fleet.stop_all();
             crate::sidecar_run::write_status(&opts.state_dir, &fleet, Instant::now(), &mut fleet_lines);
             sup.stop();
+            // After the engine, whose last spans it still takes.
+            telemetry.finish();
             let _ = std::fs::remove_file(&stop_file);
             write_status(opts, &url, &sup.snapshot(Instant::now()), None, None);
             hooks.on_state("stopped", false);
@@ -790,7 +792,7 @@ fn supervise_engine(
             sup.resume();
             let _ = req.done.send(swapped);
         }
-        telemetry.tick(Instant::now(), &say);
+        let telemetry_wait = telemetry.tick(Instant::now(), &say);
         let port = hooks.engine_port();
         if port != engine_port {
             say(&match port {
@@ -805,7 +807,7 @@ fn supervise_engine(
             engine_port = port;
         }
         hooks.follow_ports(engine_port.is_some());
-        let mut wait = sup.tick(Instant::now()).min(PORTS_RECHECK);
+        let mut wait = sup.tick(Instant::now()).min(PORTS_RECHECK).min(telemetry_wait);
         for (start, id) in crate::sidecar_run::take_requests(&opts.state_dir) {
             let answer = if start { fleet.request_start(&id) } else { fleet.request_stop(&id) };
             if let crate::fleet::Answer::Refused(why) = answer {

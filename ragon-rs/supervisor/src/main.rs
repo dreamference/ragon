@@ -11,6 +11,9 @@ fn main() {
     if args.first().map(String::as_str) == Some("server") {
         args.remove(0);
     }
+    if args.first().is_some_and(|word| word == ragon_telemetry_store::COMMAND) {
+        std::process::exit(ragon_telemetry_store::main(std::env::args_os().skip(2)));
+    }
     if let Some((operation, rest)) = args.split_first()
         && (operation.starts_with("job-") || job_cli::GIT_SERVICES.contains(&operation.as_str()))
     {

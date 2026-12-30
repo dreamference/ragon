@@ -1767,11 +1767,11 @@ fn a_terminated_supervisor_stops_the_engine_and_exits_cleanly() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The local telemetry writer runs in the supervisor exactly while the switch is on: a producer's
+/// The local telemetry store runs under the supervisor exactly while the switch is on: a producer's
 /// record is stored, a clean stop takes the endpoints away, and off makes nothing.
 #[cfg(unix)]
 #[test]
-fn the_supervisor_runs_the_telemetry_writer_only_while_it_is_switched_on() {
+fn the_supervisor_runs_the_telemetry_store_only_while_it_is_switched_on() {
     use ragon_log::telemetry::{Operation, Producer, Record, Severity};
     for on in [true, false] {
         // Not state_dir: a macOS temporary folder (/var/folders/...) makes the sockets' paths longer
@@ -1792,7 +1792,10 @@ fn the_supervisor_runs_the_telemetry_writer_only_while_it_is_switched_on() {
         let mut sup = Supervisor::spawn(&mut command, &dir);
         wait_until(30, "healthy engine", || healthy_pid(&dir).is_some());
         let place = dir.join("dreamference/logs/telemetry");
-        assert_eq!(place.join("engine.sock").exists(), on);
+        if on {
+            wait_until(10, "the store's endpoint", || place.join("engine.sock").exists());
+        }
+        assert_eq!(place.exists(), on);
         // The stand-in runs without --telemetry, like the engines of the Mac and Windows nodes.
         let log = std::fs::read_to_string(dir.join("supervisor.log")).unwrap_or_default();
         let said = log.matches("telemetry: the engine runs without --telemetry").count();
