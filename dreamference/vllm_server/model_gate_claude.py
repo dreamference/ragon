@@ -655,10 +655,14 @@ class ModelGateClaude:
         if not any(message["role"] != ROLE_SYSTEM for message in out):
             raise ClaudeError(INVALID, "messages: the conversation has no content")
         last = out[-1]
-        if last["role"] == ROLE_ASSISTANT and last["content"] != last["content"].rstrip():
-            raise ClaudeError(
-                INVALID, "messages: final assistant content cannot end with trailing whitespace"
-            )
+        if last["role"] == ROLE_ASSISTANT:
+            content = last["content"]
+            if not isinstance(content, str):
+                raise ClaudeError(INVALID, "messages: final assistant content must be text")
+            if content != content.rstrip():
+                raise ClaudeError(
+                    INVALID, "messages: final assistant content cannot end with trailing whitespace"
+                )
         return out
 
     @classmethod

@@ -351,6 +351,19 @@ def test_the_openai_python_sdk(gate):
     assert MODEL in [model.id for model in client.models.list()]
 
 
+def test_openai_models_retrieve_returns_an_advertised_alias(gate):
+    openai = sdk("openai")
+    client = openai.OpenAI(
+        base_url=f"http://{gate.service.listen[0]}:{gate.port}/v1",
+        api_key=KEY,
+        max_retries=0,
+        timeout=20,
+    )
+    advertised = {model.id: model for model in client.models.list()}
+    assert "ragon-default" in advertised and MODEL != "ragon-default"
+    assert client.models.retrieve("ragon-default") == advertised["ragon-default"]
+
+
 def typescript(gate, script, *more):
     """What a script of `tests/vendor_sdks` read from the gate."""
     if NODE is None or not (TYPESCRIPT / "node_modules").is_dir():

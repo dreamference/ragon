@@ -394,6 +394,27 @@ def test_a_trailing_assistant_turn_is_asked_to_be_continued(gate):
     assert "trailing whitespace" in gate.refused(messages=turns)
 
 
+def test_non_text_assistant_prefill_returns_invalid_request(gate):
+    turns = [*ASK["messages"], {"role": "assistant", "content": "The answer is"}]
+    assert gate.ask(messages=turns)[0] == 200
+    before = len(gate.engine.generated)
+    image = {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}
+    found = {
+        "type": "search_result",
+        "source": "s",
+        "title": "t",
+        "content": [{"type": "image", "source": image}],
+    }
+    turns[-1]["content"] = [found]
+    status, _, answer = gate.ask(messages=turns)
+    assert (status, answer["type"], answer["error"]["type"]) == (
+        400,
+        "error",
+        "invalid_request_error",
+    )
+    assert len(gate.engine.generated) == before
+
+
 def test_a_started_answer_is_not_called_continued_on_an_older_ragon_serve(gate):
     # It reads no `continue_final_message`: its model sees one more user message.
     assert gate.engine.server.owner == "ragon-engine"

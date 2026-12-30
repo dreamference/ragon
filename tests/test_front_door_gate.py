@@ -1153,13 +1153,16 @@ class ChatEngine(Engine):
         asked = json.loads(body)
         head = {"id": "c", "object": "chat.completion", "created": 1, "model": self.model}
         text = {"role": "assistant", "content": f"I am {self.model}"}
+        stop = {"finish_reason": "stop"}
+        if asked.get("return_matched_stop") is True and "END" in asked.get("stop", []):
+            stop["matched_stop"] = "END"
         if not asked.get("stream"):
-            choice = {"index": 0, "message": text, "finish_reason": "stop"}
+            choice = {"index": 0, "message": text, **stop}
             call.reply(200, json.dumps({**head, "choices": [choice], "usage": COUNTS}).encode())
             return
         rows = [
             {"choices": [{"index": 0, "delta": text, "finish_reason": None}]},
-            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+            {"choices": [{"index": 0, "delta": {}, **stop}]},
         ]
         if (asked.get("stream_options") or {}).get("include_usage"):
             rows.append({"choices": [], "usage": COUNTS})
@@ -1232,6 +1235,17 @@ def answered_by(front, *headers, **fields):
     assert answer.startswith(b"HTTP/1.1 200 "), answer
     assert b"message_stop" in answer or not fields.get("stream"), answer
     return re.search(rb"I am (\w)", answer)[1].decode()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_routed_claude_message_reports_its_matched_stop(messages, stream):
+    front, *_ = messages
+    body, headers = ask(front, stop_sequences=["END"], stream=stream)
+    answer = front.post(body, *headers, path=MESSAGES)
+    assert answer.startswith(b"HTTP/1.1 200 "), answer
+    assert re.search(rb"I am [ab]", answer), answer
+    assert re.search(rb'"stop_reason":\s*"stop_sequence"', answer), answer
+    assert re.search(rb'"stop_sequence":\s*"END"', answer), answer
 
 
 NAMED = {

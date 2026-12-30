@@ -4239,10 +4239,12 @@ class ModelGateService:
         guarded = GateGuard.applies(method, path)
         compat = method == POST and path.split("?", 1)[0] in gate_compat.SANITIZED_PATHS
         route = path.split("?", 1)[0]
-        if method in READ_METHODS and route == gate_adapters.MODELS_PATH:
+        if method in READ_METHODS and (
+            route == gate_adapters.MODELS_PATH or route.startswith(gate_adapters.MODELS_PATH + "/")
+        ):
             target = head.split(b" ", 2)[1].decode("latin-1")
-            await self.respond_models(writer, (method, target), listing)
-            return None
+            if await self.respond_models(writer, (method, target), listing):
+                return None
         if method == POST and path in METERED_PATHS:
             KEY_METER.set(self.key_meter(path, None))  # until its body is read, if it is
         for_node = self.nodes is not None and self.nodes.takes(method, path, framing)
@@ -4325,13 +4327,27 @@ class ModelGateService:
         writer: asyncio.StreamWriter,
         request: tuple[str, str],
         listing: dict[str, object] | None,
-    ) -> None:
-        """Answers `/v1/models`: the engine's list, adapters applied, aliases added, in the asked shape."""
-        method, path = request
+    ) -> bool:
+        """Answer from the gate's model catalog, or leave unlisted detail paths to the engine."""
+        method, target = request
+        route = target.partition("?")[0]
+        detail = route != gate_adapters.MODELS_PATH
+        model = urllib.parse.unquote(route.removeprefix(gate_adapters.MODELS_PATH + "/"))
+        if (
+            detail
+            and model not in gate_compat.ALIASES
+            and (
+                listing is None
+                or not isinstance(self.adapters.check({"model": model}, listing), str)
+            )
+        ):
+            return False
         status, body = await self.adapters.engine_call("GET", gate_adapters.MODELS_PATH, None)
         if status != HTTP_OK_FLOOR:
+            if detail:
+                return False
             await self.respond_bad_gateway(writer, method)
-            return
+            return True
         if listing is not None:
             record = GateAdapters.models(body, listing)
         else:
@@ -4341,14 +4357,28 @@ class ModelGateService:
                 record = {}
         if not isinstance(record, dict):
             record = {}
+        catalog = GateCompat.models(record, route if detail else target)
+        if detail:
+            entry = next(
+                (
+                    row
+                    for row in catalog.get("data") or []
+                    if isinstance(row, dict) and row.get("id") == model
+                ),
+                None,
+            )
+            if entry is None:
+                return False
+            catalog = entry
         await self.respond(
             writer,
             HTTP_OK_FLOOR,
             "OK",
-            GateCompat.models(record, path),
+            catalog,
             self.model_identity_header(),
             head_only=method == METHOD_HEAD,
         )
+        return True
 
     async def model_is_served(self) -> bool:
         """Whether the engine lists at least one model now (the placement's model check)."""
