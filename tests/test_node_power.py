@@ -318,7 +318,6 @@ def test_the_command_line_flags_set_the_cut_the_wait_and_the_force(
         assert "house-1 answers again" in out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6286: an interrupted wait leaves the plug off")
 def test_an_interrupted_wait_still_switches_the_plug_on(monkeypatch):
     _, plug = _paired(monkeypatch, lambda name: False)
 
@@ -332,7 +331,6 @@ def test_an_interrupted_wait_still_switches_the_plug_on(monkeypatch):
 
 
 @pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="POSIX signals")
-@pytest.mark.xfail(strict=True, reason="bug #6286: a dropped session leaves the plug off")
 @pytest.mark.parametrize("name", ["SIGHUP", "SIGTERM"])
 def test_a_dropped_session_during_the_wait_still_switches_the_plug_on(tmp_path, name):
     # In a child: without the fix the signal ends the process.
@@ -357,7 +355,6 @@ NodePowerCycle._cut_and_restore("house-1", "p1", None, 60)
     assert log.read_text().split() == ["status", "off", "on"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6286: a node can be set to cut its own plug")
 def test_a_node_cannot_be_the_way_to_its_own_plug():
     refused = NodePowerSettings.set_node("house-1", "p1", "house-1")
     assert refused and "house-1" not in NodePowerSettings.load()["nodes"]

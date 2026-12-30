@@ -124,6 +124,8 @@ class NodePowerSettings:
         """
         if not NAME.fullmatch(plug) or (via is not None and not NAME.fullmatch(via)):
             return "a plug or node name may hold letters, digits, . _ - only"
+        if via == node:
+            return f"{node} cannot switch its own plug: once off it cannot switch it on again"
         if via is None and plug not in cls.load()["plugs"]:
             return f"no plug named {plug} here: `ragon-admin node power-config plug {plug} --host …` first"
         data = cls.load()

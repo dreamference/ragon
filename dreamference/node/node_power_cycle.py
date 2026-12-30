@@ -17,10 +17,14 @@ answer over the pairing again. The node's BIOS must be set to start on power res
 turns the machine's mains on and nothing boots: tested once by hand before it is relied on.
 """
 
+import contextlib
 import json
+import signal
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Iterator
 from typing import Any, Final
 
 from dreamference.node.node_pairing import NodePairing
@@ -41,6 +45,12 @@ POLL_SECONDS: Final[float] = 10.0
 # plug's own HTTP limits, so a neighbour that is merely slow to reach the plug is waited for).
 ANSWER_TIMEOUT_S: Final[float] = 30.0
 PLUG_TIMEOUT_S: Final[float] = 60.0
+
+
+def _say(line: str) -> None:
+    """Prints one line; a terminal that is gone must not stop the plug being switched on."""
+    with contextlib.suppress(OSError, ValueError):
+        print(line, flush=True)
 
 
 class NodePowerCycle:
@@ -156,6 +166,49 @@ class NodePowerCycle:
             + (f", drawing {watts:.0f} W" if watts is not None else "")
         )
         print(f"⚡ Cutting the power for {off_seconds} s...", flush=True)
+        with cls._signals_interrupt():
+            try:
+                if not cls._cut(node, plug, via):
+                    return False
+                time.sleep(off_seconds)
+                return cls._restore(node, plug, via)
+            except BaseException:
+                # Ctrl-C or a dropped session: the plug may be off, so `on` is still tried.
+                for number in cls._hangup_signals():
+                    signal.signal(number, signal.SIG_IGN)
+                cls._restore(node, plug, via)
+                raise
+
+    @classmethod
+    def _hangup_signals(cls) -> list[int]:
+        """The signals that would end this process without unwinding it, where this platform has them.
+
+        Empty outside the main thread, which alone may set a handler; one already ignored (`nohup`)
+        stays ignored.
+        """
+        if threading.current_thread() is not threading.main_thread():
+            return []
+        numbers = [getattr(signal, name, None) for name in ("SIGHUP", "SIGTERM")]
+        return [n for n in numbers if n is not None and signal.getsignal(n) != signal.SIG_IGN]
+
+    @classmethod
+    @contextlib.contextmanager
+    def _signals_interrupt(cls) -> Iterator[None]:
+        """Turns a hang-up or termination into `KeyboardInterrupt` while the block runs."""
+
+        def interrupt(number: int, frame: object) -> None:
+            raise KeyboardInterrupt
+
+        previous = {n: signal.signal(n, interrupt) for n in cls._hangup_signals()}
+        try:
+            yield
+        finally:
+            for number, handler in previous.items():
+                signal.signal(number, handler)
+
+    @classmethod
+    def _cut(cls, node: str, plug: str, via: str | None) -> bool:
+        """Sends `off`; False when the plug still reports itself on."""
         try:
             still_on = bool(cls._plug(node, plug, via, OFF).get("on"))
         except OSError as error:
@@ -169,17 +222,20 @@ class NodePowerCycle:
                     f"⚠️  The reply to 'off' was lost ({error}); making sure the plug is on again."
                 )
         if still_on:
-            print("❌ The plug still reports itself on; nothing more was done.")
-            return False
-        time.sleep(off_seconds)
+            _say("❌ The plug still reports itself on; nothing more was done.")
+        return not still_on
+
+    @classmethod
+    def _restore(cls, node: str, plug: str, via: str | None) -> bool:
+        """Sends `on`, up to RESTORE_TRIES times; True once the plug reports itself on."""
         for _ in range(RESTORE_TRIES):
             try:
                 if cls._plug(node, plug, via, ON).get("on"):
                     return True
             except OSError as error:
-                print(f"⚠️  The plug did not take 'on' yet ({error}); trying again...", flush=True)
+                _say(f"⚠️  The plug did not take 'on' yet ({error}); trying again...")
             time.sleep(MIN_OFF_SECONDS)
-        print(
+        _say(
             f"❌ THE PLUG IS OFF and would not switch on: `ragon-admin node power-cycle {node} --force` "
             "or the plug's own button."
         )

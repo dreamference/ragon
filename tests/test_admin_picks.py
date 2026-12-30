@@ -232,12 +232,15 @@ def test_the_first_plug_is_added_by_its_typed_host(monkeypatch, tmp_path):
 
 def test_a_plug_that_another_node_reaches_is_named(node):
     """Only the node in `via` has that plug saved; a plug of this node must still exist (#4272)."""
+    other = "33333333-3333-4333-8333-333333333333"
+    record = {"node": other, "name": "node-c", "address": "192.0.2.8", "old_way": False}
+    (NodePairing.nodes_dir() / f"{other}.json").write_text(json.dumps(record), encoding="utf-8")
     given = {"name": PEER, "plug": "cellar"}
     assert _send("node.power-config.node", given)["ok"] is False
     assert NodePowerSettings.load()["nodes"] == {}
-    answer = _send("node.power-config.node", {**given, "via": PEER})
+    answer = _send("node.power-config.node", {**given, "via": other})
     assert answer["ok"] is True, answer
-    assert NodePowerSettings.load()["nodes"] == {PEER: {"plug": "cellar", "via": PEER}}
+    assert NodePowerSettings.load()["nodes"] == {PEER: {"plug": "cellar", "via": other}}
 
 
 def _git(folder: Path, *arguments: str) -> str:
