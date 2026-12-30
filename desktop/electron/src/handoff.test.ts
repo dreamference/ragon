@@ -220,7 +220,7 @@ describe("a handoff the app was closed in", () => {
 });
 
 describe("cross-computer chat handoff", () => {
-  it.fails("failed_import_does_not_publish_partial_rollout (bug #5621)", async () => {
+  it("failed_import_does_not_publish_partial_rollout (bug #5621)", async () => {
     const { root, b, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA);
     const destination = appServer(root, "home-b", subB);

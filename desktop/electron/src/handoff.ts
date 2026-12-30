@@ -300,7 +300,14 @@ async function install(home: string, encoded: string, cwd: string): Promise<{ id
   const folder = path.join(home, "sessions", time.slice(0, 4), time.slice(5, 7), time.slice(8, 10));
   await fs.mkdir(folder, { recursive: true });
   const file = path.join(folder, "rollout-" + time + "-" + id + ".jsonl");
-  await fs.writeFile(file, JSON.stringify(meta) + text.slice(first), { mode: 0o600, flag: "wx" });
+  const staging = await fs.mkdtemp(path.join(folder, ".ragon-import-"));
+  const temporary = path.join(staging, "history");
+  try {
+    await fs.writeFile(temporary, JSON.stringify(meta) + text.slice(first), { mode: 0o600, flag: "wx" });
+    await fs.link(temporary, file);
+  } finally {
+    await fs.rm(staging, { recursive: true, force: true });
+  }
   return { id, file };
 }
 
