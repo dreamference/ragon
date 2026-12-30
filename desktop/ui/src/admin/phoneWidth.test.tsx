@@ -51,7 +51,7 @@ async function openAt(width: number) {
 }
 
 describe("Admin's narrow layout in Safari 15.4 (tracker #6397)", () => {
-  it.fails("offers the Areas button at phone width", async () => {
+  it("offers the Areas button at phone width", async () => {
     expect(await openAt(390)).toBe(true);
   });
 
@@ -59,7 +59,7 @@ describe("Admin's narrow layout in Safari 15.4 (tracker #6397)", () => {
     expect(await openAt(700)).toBe(false);
   });
 
-  it.fails("has no range media query in Admin's stylesheets", () => {
+  it("has no range media query in Admin's stylesheets", () => {
     for (const name of ["admin.css", "ask/ask.css"]) {
       const css = readFileSync(resolve(process.cwd(), "src/admin", name), "utf8");
       expect(css.match(/@media[^{]*[<>][^{]*/g), name).toBeNull();

@@ -60,7 +60,8 @@ const areaIcons: Record<Area, IconName> = {
   settings: "settings", energy: "activity", labs: "code", audit: "file", traces: "activity", developer: "terminal",
 };
 
-const phoneQuery = "(width < 700px)";
+// Not `width < 700px`: Safari 15.4 reads no range syntax. This is the same boundary, fractions included.
+const phoneQuery = "not all and (min-width: 700px)";
 function watchPhone(update: () => void) {
   const query = window.matchMedia(phoneQuery);
   query.addEventListener("change", update);

@@ -74,7 +74,7 @@ describe("Dashboard Open area buttons", () => {
   it("opens Nodes from a node's short card on a phone", async () => {
     // Only the screen width is stubbed: the short card is the phone's form of the table view.
     vi.spyOn(window, "matchMedia").mockImplementation(query => ({
-      matches: query === "(width < 700px)", media: query, onchange: null,
+      matches: query === "not all and (min-width: 700px)", media: query, onchange: null,
       addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
       dispatchEvent: () => false,
     }) as MediaQueryList);

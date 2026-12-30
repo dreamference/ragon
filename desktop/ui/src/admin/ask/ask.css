@@ -54,7 +54,7 @@
 /* Phone: the box is a full-screen sheet (the shared dialog), its body filling it. */
 .admin-dialog .ask-body { inline-size: 100%; padding: 0; }
 .admin-dialog .ask-form { flex: none; align-content: start; }
-@media (width < 700px) {
+@media not all and (min-width: 700px) {
   .admin-shell[data-ask-open] { grid-template-columns: 1fr; }
   .admin-shell main > .ask-open { float: none; display: block; margin: 0 0 .75rem; min-block-size: 44px; }
 }
