@@ -10,7 +10,6 @@ import pytest
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="requires a macOS launcher")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5594: Mac commands reject help or misreport availability")
 def test_mac_client_help_and_automations_guidance(tmp_path: Path) -> None:
     binary = os.environ.get("RAGON_BIN")
     if binary is None:

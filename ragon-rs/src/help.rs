@@ -15,6 +15,11 @@ use std::ffi::OsString;
 use clap::Command;
 use clap::Parser;
 
+/// Whether a launcher command was called with just its help flag.
+pub(crate) fn requested(args: &[String]) -> bool {
+    matches!(args, [flag] if matches!(flag.as_str(), "--help" | "-h"))
+}
+
 /// Parses `args` into `T` exactly as `T::parse_from` would, but with rebranded help text.
 pub fn parse<T: Parser>(args: Vec<OsString>) -> T {
     let mut command = rebrand_command(T::command());

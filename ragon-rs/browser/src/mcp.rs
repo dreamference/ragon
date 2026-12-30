@@ -467,8 +467,14 @@ pub(crate) fn dispatch_with_firefox<W: Write>(
     }
 }
 
+const USAGE: &str = "usage: ragon browser <serve|pair|status|clear>";
+
 /// `ragon browser …` from a shell. Returns the exit code.
 pub fn run_cli(args: &[String]) -> i32 {
+    if matches!(args, [flag] if matches!(flag.as_str(), "--help" | "-h")) {
+        println!("{USAGE}");
+        return 0;
+    }
     if let Some(line) = unavailable(args, crate::can_drive_browser()) {
         eprintln!("{line}");
         return 1;
@@ -498,7 +504,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         #[cfg(unix)]
         Some("turn-ended") if args.len() == 2 => turn::run_hook(&args[1]),
         _ => {
-            eprintln!("usage: ragon browser <serve|pair|status|clear>");
+            eprintln!("{USAGE}");
             2
         }
     }

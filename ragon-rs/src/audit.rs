@@ -240,6 +240,10 @@ pub fn render(session: &Session, model: (Option<IpAddr>, u16), status: Status, p
 
 /// Runs `ragon audit …` and returns the exit code.
 pub fn run_cli(args: &[String]) -> i32 {
+    if crate::help::requested(args) {
+        println!("{USAGE}");
+        return 0;
+    }
     let mut host = None;
     let mut keep = false;
     let mut words = args.iter().map(String::as_str);

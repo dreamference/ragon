@@ -280,8 +280,7 @@ mod tests {
 
     #[test]
     fn a_bad_call_exits_2_everywhere() {
-        // macOS: the usage (`--help` is not a command); elsewhere: the "macOS only" notice.
-        assert_eq!(super::run_cli(&["--help".to_string()]), 2);
+        assert_eq!(super::run_cli(&["unknown".to_string()]), 2);
     }
 
     #[test]
