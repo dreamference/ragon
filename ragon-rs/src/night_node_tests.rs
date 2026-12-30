@@ -895,3 +895,32 @@ fn a_node_of_a_primary_takes_no_new_task_and_answers_for_the_ones_it_holds() {
     assert_eq!(ask(&places, "night-submit", &held).0, 0);
     assert_eq!(ask(&places, "night-status", ID).1["status"], "queued");
 }
+
+#[test]
+#[ignore = "bug #6485"]
+fn prune_removes_the_task_logs() {
+    let (_root, places, base) = node("prune-logs");
+    assert_eq!(ask(&places, "night-submit", &encoded(&request(ID, &base, "t"))).0, 0);
+    import(&places);
+    night::update_task(&places.queue, ID, |task| {
+        night::set_status(task, "done", None);
+        Ok(())
+    })
+    .expect("update");
+    let logs = places.queue.join("logs");
+    std::fs::create_dir_all(&logs).unwrap_or_default();
+    // What an attempt writes (`night_run::attempt`), and names that only look like it.
+    let gone: Vec<String> =
+        ["-a1.jsonl", "-a1.last.txt", "-a1.test.log", "-a1.diff", "-a12.jsonl"].iter().map(|end| format!("{ID}{end}")).collect();
+    let kept = [format!("{ID}-another-a1.jsonl"), format!("{ID}d-a1.jsonl"), "judge.jsonl".to_string()];
+    for name in gone.iter().chain(&kept) {
+        std::fs::write(logs.join(name), "x").expect("log");
+    }
+    assert_eq!(prune(&places, Local::now() + chrono::TimeDelta::days(15)), [ID]);
+    for name in &gone {
+        assert!(!logs.join(name).exists(), "{name} stayed");
+    }
+    for name in &kept {
+        assert!(logs.join(name).exists(), "{name} went");
+    }
+}
