@@ -447,6 +447,80 @@ fn the_import_goes_to_the_users_store_only_and_is_read_back() {
     }
 }
 
+/// `certutil.exe -user` as Windows answers it: the store's listing gives each certificate's SHA-1
+/// only, under a label in the system's language; one thumbprint with a file name writes that
+/// certificate's DER there.
+struct Certutil {
+    label: &'static str,
+    stored: Vec<Vec<u8>>,
+    /// What an export writes in place of the stored certificate.
+    exports: Option<Vec<u8>>,
+    calls: Vec<Vec<String>>,
+}
+
+impl Certutil {
+    fn run(&mut self, argv: &[String]) -> attach::CommandResult {
+        use sha1::Digest as _;
+        self.calls.push(argv.to_vec());
+        assert!(argv[0].ends_with("certutil.exe") && argv[1] == "-user", "never the machine's store: {argv:?}");
+        let sha1 = |der: &[u8]| sha1::Sha1::digest(der).iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let words: Vec<&str> = argv[2..].iter().map(String::as_str).collect();
+        let text = |label: &str, der: &[u8]| {
+            format!("================ Certificate 0 ================\nSerial Number: 01\n{label}(sha1): {}\nNo key provider information\n", sha1(der))
+        };
+        match words[..] {
+            ["-store", "Root"] => Ok((true, self.stored.iter().map(|der| text(self.label, der)).collect())),
+            ["-store", "Root", print, file] => match self.stored.iter().find(|der| sha1(der).eq_ignore_ascii_case(print)) {
+                Some(der) => {
+                    std::fs::write(file, self.exports.as_ref().unwrap_or(der)).unwrap();
+                    Ok((true, text(self.label, der)))
+                }
+                None => Ok((false, "CertUtil: -store command FAILED: 0x80090011 (-2146893807 NTE_NOT_FOUND)\n".into())),
+            },
+            ["-f", "-addstore", "Root", file] => {
+                let pem = std::fs::read_to_string(file).unwrap();
+                self.stored.push(der(&pem));
+                Ok((true, String::new()))
+            }
+            _ => panic!("certutil has no such call: {argv:?}"),
+        }
+    }
+    fn imports(&self) -> usize {
+        self.calls.iter().filter(|call| call.iter().any(|word| word == "-addstore")).count()
+    }
+}
+
+fn der(pem: &str) -> Vec<u8> {
+    use base64::Engine as _;
+    let body: String = pem.lines().filter(|line| !line.starts_with("-----")).collect();
+    base64::engine::general_purpose::STANDARD.decode(body).unwrap()
+}
+
+/// Tracker #6146: certutil's listing has no SHA-256 line, so the import was never seen.
+#[test]
+#[ignore = "bug #6146"]
+fn the_windows_store_is_read_back_from_what_certutil_really_prints() {
+    let home = tempfile::tempdir().unwrap();
+    let pin = pinned(home.path());
+    for label in ["Cert Hash", "Zertifikathash", "Hash cert."] {
+        let mut tool = Certutil { label, stored: vec![der(&ca("another").cert.pem())], exports: None, calls: Vec::new() };
+        let mut ensure = || attach::ensure_user_store_trust("windows", home.path(), &pin, &mut |argv| tool.run(argv));
+        assert_eq!(ensure(), Ok(true), "{label}: imported and seen");
+        assert_eq!(ensure(), Ok(false), "{label}: already there");
+        assert_eq!(tool.imports(), 1, "{label}: the second run imports nothing");
+    }
+}
+
+/// The SHA-1 only finds the certificate; what the store holds is judged by its SHA-256.
+#[test]
+fn a_stored_certificate_with_another_sha256_is_not_the_pinned_one() {
+    let home = tempfile::tempdir().unwrap();
+    let pin = pinned(home.path());
+    let other = der(&ca("another").cert.pem());
+    let mut tool = Certutil { label: "Cert Hash", stored: vec![der(&pin.pem)], exports: Some(other), calls: Vec::new() };
+    assert_eq!(attach::ensure_user_store_trust("windows", home.path(), &pin, &mut |argv| tool.run(argv)), Err(Refusal::NotInUserStore));
+}
+
 #[test]
 fn an_import_that_leaves_nothing_is_an_error() {
     let home = tempfile::tempdir().unwrap();
