@@ -1194,3 +1194,37 @@ fn full_origin_history_withholds_the_next_page_without_forgetting_a_source() {
     assert_eq!(st.read_origins.len(), 64);
     assert!(st.read_origins.contains("https://source-0.example"));
 }
+
+#[test]
+#[ignore = "bug #6154"]
+fn a_blank_tab_is_no_carry_over_source() {
+    let rig = Rig::new(shop());
+    rig.go("browser_tabs", json!({"action": "new"}));
+    rig.go("browser_tabs", json!({"action": "list"}));
+    rig.go("browser_open", json!({"url": SHOP}));
+    let (r, prompts) = rig.call(
+        "thr-1",
+        "browser_click",
+        json!({"ref": "e1", "element": "Buy now"}),
+        |_| serde_json::from_str(ALLOW).unwrap(),
+    );
+    assert!(!is_error(&r), "{r}");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+}
+
+#[test]
+#[ignore = "bug #6154"]
+fn a_refused_query_navigation_adds_no_carry_over_source() {
+    let rig = Rig::new(shop());
+    rig.go("browser_open", json!({"url": SHOP}));
+    let denied = rig.go("browser_open", json!({"url": "https://bank.example/?q=1"}));
+    assert!(is_error(&denied), "{denied}");
+    let (r, prompts) = rig.call(
+        "thr-1",
+        "browser_click",
+        json!({"ref": "e1", "element": "Buy now"}),
+        |_| serde_json::from_str(ALLOW).unwrap(),
+    );
+    assert!(!is_error(&r), "{r}");
+    assert_eq!(prompts.len(), 1, "a question about the refused site: {prompts:?}");
+}
