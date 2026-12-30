@@ -22,7 +22,7 @@ diff --git a/codex-rs/apply-patch/src/file_update.rs b/codex-rs/apply-patch/src/
 --- a/codex-rs/apply-patch/src/file_update.rs
 +++ b/codex-rs/apply-patch/src/file_update.rs
 @@ -46,4 +46,28 @@ pub(crate) async fn derive_new_contents_from_chunks(
-
+ 
 +    let new_contents = ragon_same_file::preserve_patch_bom(
 +        &original_contents,
 +        || {

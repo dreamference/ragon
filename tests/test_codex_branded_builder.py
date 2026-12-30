@@ -708,7 +708,19 @@ def test_the_patches_stay_small():
     assert sizes.pop("0081-http-log-without-body.patch") <= 862
     # #3802: patch-specific allowance approved 2026-12-27T05:19Z.
     assert sizes.pop("0082-patch-approval-waiters.patch") <= 4_269
-    assert sum(sizes.values()) - sign_in_growth - log_growth < 133_294
+    # The join of 0.9.13's fixes; each new patch's allowance is its own size. #5678, #5689:
+    # `exec` reports a last message it could not write.
+    assert sizes.pop("0083-exec-last-message-write.patch") <= 3_348
+    # #5903: a late cursor reply does not overwrite the scrollback; the patch carries its test,
+    # because upstream keeps this file's tests inline.
+    assert sizes.pop("0084-inline-startup-cursor.patch") <= 3_618
+    # #5625: a patched file keeps its line endings.
+    assert sizes.pop("0085-preserve-patch-line-endings.patch") <= 480
+    # #5847: the state of a thread's own MCP servers.
+    assert sizes.pop("0086-thread-mcp-status.patch") <= 2_940
+    # Raised from 133,294, by what was needed, for growth in 0001 (1,047 bytes, #5854), 0002
+    # (1,651 bytes, #5716) and 0029 (221 bytes, #5894); 135,347 after.
+    assert sum(sizes.values()) - sign_in_growth - log_growth < 135_348
 
 
 def test_an_airgapped_windows_command_cannot_start_with_loopback_open():

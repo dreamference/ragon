@@ -19,11 +19,11 @@
 +        }
 +        return snapshot;
 +    }
-
+ 
 --- a/codex-rs/codex-mcp/src/runtime.rs
 +++ b/codex-rs/codex-mcp/src/runtime.rs
 @@ -709,2 +709,9 @@
-
+ 
 +    pub(crate) fn matching_connections(&self, config: &McpConfig, auth: Option<&CodexAuth>) -> Option<Arc<McpConnectionSet>> {
 +        let current = self.current.load();
 +        let published = current.config.as_ref()?;
@@ -35,7 +35,7 @@
 --- a/codex-rs/core/src/codex_thread.rs
 +++ b/codex-rs/core/src/codex_thread.rs
 @@ -916,2 +916,6 @@
-
+ 
 +    pub fn mcp_runtime(&self) -> &codex_mcp::McpRuntime {
 +        &self.session.services.mcp_runtime
 +    }
@@ -50,7 +50,7 @@
 --- a/codex-rs/codex-mcp/src/connection_manager.rs
 +++ b/codex-rs/codex-mcp/src/connection_manager.rs
 @@ -853,2 +853,17 @@
-
+ 
 +    /// Inventory may use running clients without triggering dormant ones.
 +    pub(crate) async fn connected_for_inventory(&self) -> Self {
 +        use codex_protocol::mcp::McpServerConnectionStatus::Connected;

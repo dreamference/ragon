@@ -2269,7 +2269,7 @@
 /runs/5810.sh @dreamference/desktop
 /desktop/ui/src/ExtensionsView.test.tsx @dreamference/desktop
 /codex-tests/patches/0030-tests-thread-mcp-status.patch @dreamference/agent
-/codex-patches/0083-thread-mcp-status.patch @dreamference/agent
+/codex-patches/0086-thread-mcp-status.patch @dreamference/agent
 /runs/5847.sh @dreamference/desktop
 /runs/5889.sh                                   @dreamference/models
 /runs/5891.sh                                   @dreamference/nodes
@@ -2281,8 +2281,7 @@
 /runs/5904.sh @dreamference/desktop
 /codex-tests/patches/0030-tests-compat-paste.patch @dreamference/agent
 /runs/5894.sh @dreamference/agent
-/codex-tests/patches/0031-tests-delayed-inline-cursor.patch @dreamference/agent
-/codex-patches/0083-inline-startup-cursor.patch @dreamference/agent
+/codex-patches/0084-inline-startup-cursor.patch @dreamference/agent
 /runs/5903.sh @dreamference/agent
 /runs/5682.sh @dreamference/nodes
 /tests/test_native_suite_tools.py @dreamference/quality
@@ -2307,7 +2306,7 @@
 /runs/5577.sh                                  @dreamference/agent
 /runs/5616.sh                                  @dreamference/agent
 /codex-tests/patches/0030-tests-preserve-patch-line-endings.patch @dreamference/agent
-/codex-patches/0083-preserve-patch-line-endings.patch @dreamference/agent
+/codex-patches/0085-preserve-patch-line-endings.patch @dreamference/agent
 /runs/5625.sh                                  @dreamference/agent
 
 /runs/5850.sh @dreamference/agent
