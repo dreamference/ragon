@@ -4867,8 +4867,9 @@ mod tests {
                         };
                         let _ = reply.send(Ok(result));
                     }
-                    crate::agent::AgentCommand::Web { reply, .. } => {
-                        let _ = reply.send(Ok(json!({ "level": "off" })));
+                    crate::agent::AgentCommand::Web { path, reply, .. } => {
+                        let thread = path.strip_prefix("/api/airgapped?thread=").unwrap_or_default();
+                        let _ = reply.send(Ok(json!({ "thread": thread, "level": "off" })));
                     }
                     _ => {}
                 }
