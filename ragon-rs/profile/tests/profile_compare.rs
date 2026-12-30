@@ -135,3 +135,32 @@ fn baseline_rejects_an_external_run_with_a_local_name_collision() {
     std::fs::remove_dir_all(root).unwrap();
     std::fs::remove_dir_all(other).unwrap();
 }
+
+#[test]
+#[ignore = "bug #6002"]
+fn compare_refuses_two_unknown_node_ids() {
+    let root = tmp("unknown-nodes");
+    fixture(&root, "a", 100.0, 1.0, 0.3, "clean");
+    fixture(&root, "b", 110.0, 1.0, 0.3, "clean");
+    let result_file = |name| root.join("runs").join(name).join("result.json");
+    for id in [json!("unknown"), json!(""), json!("  "), Value::Null] {
+        for name in ["a", "b"] {
+            let path = result_file(name);
+            let mut r: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            r["machine"]["node"] = id.clone();
+            std::fs::write(path, serde_json::to_vec(&r).unwrap()).unwrap();
+        }
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-profile"))
+            .args(["compare", "a", "b", "--out"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "node {id}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(String::from_utf8_lossy(&output.stderr).contains("node identity is missing"));
+    }
+}
