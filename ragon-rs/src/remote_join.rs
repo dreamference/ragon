@@ -2119,18 +2119,22 @@ async fn join_network_as(home: &Path, bundle: &Bundle, client: &reqwest::Client,
     if !service.is_empty() {
         run_steps("⚙️  NetBird's service is installed and started", &service)?;
     }
-    let netbird = client_now.path().to_string();
+    join_overlay(client_now.path(), home, bundle, peer_name)
+}
+
+/// `netbird up` with the one-time key, once the client and its service are in place.
+fn join_overlay(netbird: &str, home: &Path, bundle: &Bundle, peer_name: Option<&str>) -> Result<(), String> {
     if peer_name.is_some() {
         // The primary joins only after setup proves that a join is needed. A stale active
         // profile otherwise makes NetBird report "already connected" and ignore the key.
-        let _ = Command::new(&netbird).arg("down").status().map_err(|error| error.to_string())?;
+        let _ = Command::new(netbird).arg("down").status().map_err(|error| error.to_string())?;
     }
     let key_file = if peer_name.is_some() {
         write_primary_key(home, &bundle.setup_key)?
     } else {
         write_key_file(home, &bundle.setup_key)?
     };
-    let mut up = up_command(&netbird, bundle, &key_file);
+    let mut up = up_command(netbird, bundle, &key_file);
     if let Some(name) = peer_name {
         up.extend(["--hostname".to_owned(), name.to_owned()]);
     }
@@ -3555,6 +3559,61 @@ mod tests {
             let failed = run_steps("test", &[vec!["true".into()], vec!["false".into()], vec!["/nonexistent/never".into()]]).unwrap_err();
             assert!(failed.starts_with("`false` failed"), "{failed}");
         }
+    }
+
+    /// NetBird's client, which keeps the management server it is connected to in the file `to`: `up`
+    /// on a connected one says "Already connected", exits 0 and changes nothing.
+    #[cfg(unix)]
+    fn fake_netbird(root: &Path, connected_to: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(root.join("to"), connected_to).unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+cd '{}' || exit 1
+echo "$*" >> calls
+case "$1" in
+status) if [ -s to ]; then c=true; else c=false; fi
+    printf '{{"peers": {{"total": 1, "connected": 0}}, "management": {{"url": "%s", "connected": %s, "error": ""}}}}\n' "$(cat to)" "$c";;
+down) : > to;;
+up) if [ -s to ]; then echo "Already connected"; elif [ ! -e dead ]; then printf %s "$3" > to; fi;;
+esac
+"#,
+            root.display()
+        );
+        let path = root.join("netbird");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    }
+
+    /// A client's join from `netbird up` on, on a computer whose NetBird is connected to
+    /// `connected_to`: the outcome and the `node.json` it left.
+    #[cfg(unix)]
+    fn join_with(root: &Path, connected_to: &str) -> (Result<Vec<String>, String>, Option<String>) {
+        let netbird = fake_netbird(root, connected_to);
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let bundle = Bundle { ca: String::new(), ..parse_bundle(&bundle_text(), NODE_ID, false).unwrap() };
+        let node = Node { node: NODE_ID.into(), name: "gx10-1a2b".into(), ..Node::default() };
+        let network = async { join_overlay(&netbird, &home, &bundle, None) };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let outcome = runtime.block_on(enrol(&home, node, &bundle, network));
+        assert!(!home.join("remote-setup-key").exists(), "the one-time key is not left behind");
+        (outcome, std::fs::read_to_string(home.join(ragon_node_locator::NODE_FILE)).ok())
+    }
+
+    /// Tracker #6144: `netbird up` exits 0 on a client that is connected already.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6144"]
+    fn a_client_connected_to_another_network_is_not_enrolled() {
+        let root = tempfile::tempdir().unwrap();
+        let other = "https://vpn.example.net:443";
+        let (outcome, record) = join_with(root.path(), other);
+        let why = outcome.expect_err("this computer never joined the node's network");
+        assert!(why.contains(other), "{why}");
+        assert_eq!(record, None, "node.json names no overlay");
+        assert_eq!(std::fs::read_to_string(root.path().join("to")).unwrap(), other, "the other connection is left alone");
     }
 
     // -- the primary's CA in the system store (A11): a temporary root and a fake update command,
