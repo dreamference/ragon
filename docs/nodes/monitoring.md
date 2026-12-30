@@ -1,6 +1,6 @@
 # Node monitoring
 
-Your node checks its own health, so you see a problem (model server, memory, disk, GPU, services, certificates) before it stops your work. It only reports; it changes nothing, and the results stay on the node.
+Your node checks its own health, so you see a problem (model server, memory, disk, GPU, services, certificates) before it stops your work. By default it only reports; it changes nothing, and the results stay on the node.
 
 ```bash
 ragon-admin monitor status
@@ -30,7 +30,7 @@ small memory limit. It samples the checks at fixed intervals and writes them to 
 ~/.local/share/dreamference/monitor/node/monitor.sqlite
 ```
 
-It has no network access of its own and cannot restart or power off anything.
+It opens no port, makes no internet connections, and never restarts the model server or powers off the machine (optional [service repair](#history-several-nodes-and-alerts) is off by default).
 
 ## History, several nodes and alerts
 
