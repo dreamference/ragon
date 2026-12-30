@@ -87,7 +87,7 @@ function hunkPatches(diff: string): string[] {
 }
 
 describe("window-side git", () => {
-  it.fails("unstages a file before the first commit and keeps the file (#5920)", async () => {
+  it("unstages a file before the first commit and keeps the file (#5920)", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-unborn-"));
     try {
       run(root, "init", "-q");

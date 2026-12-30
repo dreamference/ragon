@@ -2826,7 +2826,8 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
 
     let base_git = chat_repos_root.join(&forge_repo.repo).join("base.git");
     if let Err(err) = sync_base_clone(&server, &base_git, &forge_repo).await {
-        return json_response(StatusCode::BAD_GATEWAY, json!({ "error": err }));
+        let status = if err == INITIAL_COMMIT_REQUIRED { StatusCode::CONFLICT } else { StatusCode::BAD_GATEWAY };
+        return json_response(status, json!({ "error": err }));
     }
 
     // Submodules are set up only in a worktree this request made: on a re-open `submodule update`
@@ -3285,6 +3286,8 @@ async fn sync_base_clone(server: &Server, base_git: &Path, forge_repo: &ForgeRep
     Ok(())
 }
 
+const INITIAL_COMMIT_REQUIRED: &str = "create an initial commit before opening this repository";
+
 /// Fetches `origin`'s heads into `refs/remotes/origin/*` in `base.git` and detaches `base.git`'s
 /// `HEAD` at `refs/remotes/origin/<default>`'s tip so no `phone/*` or `main` worktree branch is ever
 /// overwritten or locked by `base.git`.
@@ -3299,7 +3302,13 @@ async fn fetch_base_origin(server: &Server, base_git: &Path, default_branch: &st
     // `HEAD` is detached at the default branch's tip: git refuses a symbolic `HEAD` outside
     // `refs/heads/`, and a detached one locks no branch a worktree may want.
     let remote_default = format!("refs/remotes/origin/{default_branch}");
-    let tip = run_git_checked(server, Some(base_git), &["rev-parse", "--verify", &format!("{remote_default}^{{commit}}")], false).await?;
+    let tip = match run_git_checked(server, Some(base_git), &["rev-parse", "--verify", &format!("{remote_default}^{{commit}}")], false).await {
+        Ok(tip) => tip,
+        Err(err) => {
+            let heads = run_git_checked(server, Some(base_git), &["for-each-ref", "--count=1", "refs/remotes/origin/"], false).await?;
+            return Err(if heads.trim().is_empty() { INITIAL_COMMIT_REQUIRED.to_string() } else { err });
+        }
+    };
     run_git_checked(server, Some(base_git), &["update-ref", "--no-deref", "HEAD", tip.trim()], false).await?;
     Ok(())
 }
@@ -10353,7 +10362,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #5920: opening an empty forge repository reports a gateway failure"]
     async fn empty_forge_repository_requires_an_initial_commit() {
         let s = scratch("unborn");
         let bare = s.dir.join("empty.git");

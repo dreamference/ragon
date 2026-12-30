@@ -565,6 +565,8 @@ export function ReviewPane(props: ReviewPaneProps) {
 
   const stagedCount = status?.files.filter((file) => file.staged !== "." && file.staged !== "?").length ?? 0;
   const changedCount = status?.files.length ?? 0;
+  const hasHead = status?.root === root && Boolean(status?.head);
+  const firstCommit = "Make an initial commit first";
   const unmerged = status?.files.filter((file) => file.staged === "U" && file.unstaged === "U") ?? [];
   const canCommit = unmerged.length === 0 && Boolean(root) && message.trim() !== "" && (stagedCount > 0 || (includeUnstaged && changedCount > 0));
 
@@ -625,7 +627,10 @@ export function ReviewPane(props: ReviewPaneProps) {
       ) : null}
       <nav className="review-scopes" aria-label="Scope">
         {shownScopes.map((entry) => (
-          <button key={entry.id} className={scope === entry.id ? "selected" : ""} aria-pressed={scope === entry.id} onClick={() => setScope(entry.id)}>{entry.label}</button>
+          <button key={entry.id} className={scope === entry.id ? "selected" : ""} aria-pressed={scope === entry.id}
+            disabled={currentHost === "electron" && (entry.id === "commit" || entry.id === "branch") && !hasHead}
+            title={currentHost === "electron" && (entry.id === "commit" || entry.id === "branch") && !hasHead ? firstCommit : undefined}
+            onClick={() => setScope(entry.id)}>{entry.label}</button>
         ))}
       </nav>
       {scope === "commit" ? (
@@ -680,7 +685,7 @@ export function ReviewPane(props: ReviewPaneProps) {
             <p>{scope === "turn" ? emptyTurnMessage : root ? "No changes." : "There is no repository here to compare."}</p>
             <div className="review-empty-actions">
               {scope === "turn" || !root ? null : <button onClick={() => { setLinesTick((tick) => tick + 1); void load(); }}>Read again</button>}
-              {shownScopes.filter((entry) => entry.id !== scope && ((entry.id === "branch" && root) || entry.id === "turn")).map((entry) => <button key={entry.id} onClick={() => setScope(entry.id)}>{entry.id === "branch" ? "Show the branch" : "Show the last turn"}</button>)}
+              {shownScopes.filter((entry) => entry.id !== scope && ((entry.id === "branch" && root && (currentHost !== "electron" || hasHead)) || entry.id === "turn")).map((entry) => <button key={entry.id} onClick={() => setScope(entry.id)}>{entry.id === "branch" ? "Show the branch" : "Show the last turn"}</button>)}
             </div>
           </div>
         ) : null) : files.map(fileBlock)}
@@ -719,9 +724,9 @@ export function ReviewPane(props: ReviewPaneProps) {
           <div className="commit-actions">
             <label title="git push --force-with-lease"><input type="checkbox" checked={forcePush} onChange={(event) => setForcePush(event.target.checked)} /> Force</label>
             <span className="spacer" />
-            <button disabled={busy !== null || props.airgapOn || !status?.branch} title={props.airgapOn ? "Airgapped is on: a push would reach the network" : !status?.branch ? "Create a branch first" : "git push"}
+            <button disabled={busy !== null || props.airgapOn || !status?.branch || !hasHead} title={props.airgapOn ? "Airgapped is on: a push would reach the network" : !hasHead ? firstCommit : !status?.branch ? "Create a branch first" : "git push"}
               onClick={() => void step("push", () => bridge.git.push(root, forcePush, props.threadId))}>{busy === "push" ? "Pushing…" : "Push"}</button>
-            <button disabled={busy !== null || props.airgapOn || !status?.branch} title={props.airgapOn ? "Airgapped is on" : "Opens the forge's new pull request page in your browser"}
+            <button disabled={busy !== null || props.airgapOn || !status?.branch || !hasHead} title={props.airgapOn ? "Airgapped is on" : !hasHead ? firstCommit : "Opens the forge's new pull request page in your browser"}
               onClick={() => bridge.git.pullRequest(root, props.threadId).catch(notice)}>Pull request</button>
           </div>
           {editors.length > 0 ? (

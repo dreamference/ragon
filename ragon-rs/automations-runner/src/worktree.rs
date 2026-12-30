@@ -49,8 +49,29 @@ pub fn exists(project: &Path, dest: &Path, branch: &str) -> bool {
             .unwrap_or(true)
 }
 
+/// A commit at HEAD, or an unborn branch whose target ref has yet to be created.
+fn head(dir: &Path) -> Result<Option<String>, String> {
+    let head = git(dir, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    if head.status.success() {
+        return Ok(Some(text(&head)));
+    }
+    if head.status.code() == Some(1) {
+        let branch = git(dir, &["symbolic-ref", "--quiet", "HEAD"])?;
+        if branch.status.success()
+            && git(dir, &["show-ref", "--verify", "--quiet", text(&branch).trim()])?
+                .status.code() == Some(1)
+        {
+            return Ok(None);
+        }
+    }
+    Err("cannot resolve HEAD".to_string())
+}
+
 /// `git worktree add <dest> -b <branch> HEAD` in `project`.
 pub fn add(project: &Path, dest: &Path, branch: &str) -> Result<(), String> {
+    if matches!(head(project), Ok(None)) {
+        return Err("create an initial commit before running an automation in a worktree".to_string());
+    }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
@@ -112,9 +133,14 @@ pub fn prefix(dir: &Path) -> PathBuf {
 /// caller must not read that as "nothing changed".
 pub fn snapshot(dir: &Path) -> Option<String> {
     let status = git_long(dir, &["status", "--porcelain"]).ok().filter(|o| o.status.success())?;
-    let diff = git_long(dir, &["diff", "HEAD"]).ok().filter(|o| o.status.success())?;
-    let head = git_long(dir, &["rev-parse", "HEAD"]).ok().filter(|o| o.status.success())?;
-    Some(format!("{}\n--\n{}\n--\n{}", text(&status), text(&diff), text(&head)))
+    let head = head(dir).ok()?;
+    let diff_against = if head.is_some() { "HEAD" } else { "--cached" };
+    let diff = git_long(dir, &["diff", diff_against]).ok().filter(|o| o.status.success())?;
+    let Some(head) = head else {
+        let unstaged = git_long(dir, &["diff"]).ok().filter(|o| o.status.success())?;
+        return Some(format!("{}\n--\n{}\n--\n{}", text(&status), text(&diff), text(&unstaged)));
+    };
+    Some(format!("{}\n--\n{}\n--\n{head}", text(&status), text(&diff)))
 }
 
 #[cfg(test)]
@@ -122,7 +148,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "bug #5920: no baseline before the first commit"]
     fn unborn_repo_has_a_local_baseline() {
         let project = tempfile::tempdir().unwrap();
         let dir = project.path();
@@ -134,7 +159,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5920: worktree add gives a raw Git error before the first commit"]
     fn unborn_repo_cannot_create_an_automation_worktree() {
         let project = tempfile::tempdir().unwrap();
         let dir = project.path();

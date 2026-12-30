@@ -146,7 +146,7 @@ async function press(find: () => HTMLButtonElement | undefined) {
 }
 
 describe("Accept, Unstage and Unstage hunk in the desktop app", () => {
-  it.fails("keeps commit-dependent actions disabled before the first commit (#5920)", async () => {
+  it("keeps commit-dependent actions disabled before the first commit (#5920)", async () => {
     fakeMain([A_TXT], [A_TXT.path], null);
     await mount();
     await press(() => scope("Staged"));

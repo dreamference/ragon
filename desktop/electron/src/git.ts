@@ -563,7 +563,13 @@ export async function stage(root: string, files: unknown): Promise<void> {
   if (unmerged) throw new GitError("Review cannot stage files with an unresolved conflict. Resolve and stage them in Git.");
   await git(root, ["add", "--", ...list], undefined, undefined, LITERAL);
 }
-export const unstage = async (root: string, files: unknown) => void (await git(root, ["restore", "--staged", "--", ...paths(root, files)], undefined, undefined, LITERAL));
+export async function unstage(root: string, files: unknown): Promise<void> {
+  const list = paths(root, files);
+  const command = (await status(root)).head
+    ? ["restore", "--staged"]
+    : ["rm", "--cached", "--force", "-r", "--ignore-unmatch"];
+  await git(root, [...command, "--", ...list], undefined, undefined, LITERAL);
+}
 
 function checkReviewDiff(expected: unknown, current: string): void {
   if (typeof expected !== "string" || expected !== current) {
@@ -708,6 +714,7 @@ export async function commit(root: string, message: unknown, all: boolean): Prom
 export async function push(root: string, force: boolean): Promise<string> {
   const current = await status(root);
   if (!current.branch) throw new GitError("HEAD is detached: create a branch before pushing");
+  if (!current.head) throw new GitError("Make an initial commit first");
   const args = ["push", "--porcelain"];
   if (force) args.push("--force-with-lease");
   if (!current.upstream) args.push("--set-upstream", "origin", current.branch);
@@ -752,6 +759,7 @@ export async function originUrl(root: string): Promise<string | null> {
 export async function pullRequestUrl(root: string): Promise<string> {
   const current = await status(root);
   if (!current.branch) throw new GitError("HEAD is detached: create a branch first");
+  if (!current.head) throw new GitError("Make an initial commit first");
   let remote: string;
   try {
     remote = (await git(root, ["remote", "get-url", "origin"])).trim();
