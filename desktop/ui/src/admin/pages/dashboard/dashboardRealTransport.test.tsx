@@ -148,3 +148,10 @@ it("has no second form for the fleet run, and the command palette opens the Dash
   }
   expect(commandsFor(transport.catalogue(PRIMARY)).find(command => command.action === "fleet.run")!.area).toBe("dashboard");
 });
+
+it("says that memory is unavailable on a running node that could not measure it (tracker #6462)", async () => {
+  await show();
+  await until(() => expect([...host.querySelectorAll("dt")].some(item => item.textContent === "Memory")).toBe(true));
+  const memory = [...host.querySelectorAll("dt")].find(item => item.textContent === "Memory")!.nextElementSibling!;
+  expect(memory.textContent).toBe("Unavailable");
+});

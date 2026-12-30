@@ -1021,6 +1021,11 @@ fn disk_problem(free: u64, total: u64) -> Option<Value> {
 }
 
 fn host_memory_gb() -> (f64, f64) {
+    host_memory_reading().unwrap_or((0.0, 64.0))
+}
+
+/// `(used, installed)` in GB; None when this machine cannot be measured.
+fn host_memory_reading() -> Option<(f64, f64)> {
     #[cfg(target_os = "linux")]
     {
         if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
@@ -1038,16 +1043,16 @@ fn host_memory_gb() -> (f64, f64) {
             {
                 let total_gb = (t as f64) / 1_000_000.0;
                 let used_gb = (t.saturating_sub(a) as f64) / 1_000_000.0;
-                return ((used_gb * 10.0).round() / 10.0, (total_gb * 10.0).round() / 10.0);
+                return Some(((used_gb * 10.0).round() / 10.0, (total_gb * 10.0).round() / 10.0));
             }
         }
     }
     #[cfg(target_os = "macos")]
     if let Some((used, total)) = mac_memory_bytes() {
         let gb = |bytes: u64| (bytes as f64 / 100_000_000.0).round() / 10.0;
-        return (gb(used), gb(total));
+        return Some((gb(used), gb(total)));
     }
-    (0.0, 64.0)
+    None
 }
 
 /// `(used, installed)`, "used" as Activity Monitor counts it: app, wired and compressed memory.
@@ -1158,11 +1163,15 @@ fn action_dashboard_summary(home: &Path) -> Value {
 }
 
 fn dashboard_summary(home: &Path, chip: Option<&str>) -> Value {
+    dashboard_summary_of(home, chip, host_memory_reading())
+}
+
+fn dashboard_summary_of(home: &Path, chip: Option<&str>, memory: Option<(f64, f64)>) -> Value {
     let node_id = read_node_id(home).unwrap_or_default();
     let port = model_port(home);
     let server_up = model_port_online(port);
     let (free_bytes, total_bytes) = host_disk_bytes(home);
-    let (used_gb, total_gb) = host_memory_gb();
+    let (used_gb, total_gb) = memory.unwrap_or((0.0, 64.0));
     let level = node_airgap_level(home);
     let has_src = has_source_tree(home);
     let fleet_tags = read_fleet_tags(home).unwrap_or_default();
@@ -1198,9 +1207,13 @@ fn dashboard_summary(home: &Path, chip: Option<&str>) -> Value {
 }
 
 fn action_server_status(home: &Path) -> Value {
+    server_status_of(home, host_memory_reading())
+}
+
+fn server_status_of(home: &Path, memory: Option<(f64, f64)>) -> Value {
     let port = model_port(home);
     let online = model_port_online(port);
-    let (free_mem_gb, total_mem_gb) = host_memory_gb();
+    let (free_mem_gb, total_mem_gb) = memory.unwrap_or((0.0, 64.0));
     let avail_bytes = ((total_mem_gb - free_mem_gb).max(0.0) * 1_000_000_000.0) as u64;
     ok_answer(
         if online {
@@ -2977,6 +2990,17 @@ mod tests {
         let (used, total) = super::host_memory_gb();
         assert!((total - installed).abs() <= 0.1, "total {total} GB, installed {installed} GB");
         assert!(used > 1.0 && used <= total, "used {used} GB of {total} GB");
+    }
+
+    #[test]
+    fn a_machine_that_cannot_be_measured_reports_no_memory_figure() {
+        use serde_json::{Value, json};
+
+        let home = tempfile::tempdir().unwrap();
+        let card = super::dashboard_summary_of(home.path(), None, None);
+        assert_eq!(card["fields"]["memory"], json!({"usedGb": 0.0, "totalGb": 0.0}));
+        let server = super::server_status_of(home.path(), None);
+        assert_eq!(server["fields"]["mem_available_bytes"], Value::Null);
     }
 
     #[test]
