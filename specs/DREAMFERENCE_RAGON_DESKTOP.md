@@ -584,6 +584,10 @@ Four switches live under `[features]` in `<CODEX_HOME>/config.toml` (`$CODEX_HOM
 6. `desktop/electron/e2e/real-app-browser-mention.e2e.ts::retains_browser_tools_across_second_server_and_suppresses_on_windows` — verifies on packaged Linux and macOS that `@Browser` grants `browser_open` even after a second stdio `app-server` starts in the same home (#4235), and on packaged Windows that neither the first-run browser card nor `@Browser` appears (#2857 / #4582).
 7. `ragon-rs/src/lib.rs::browser_composer_default_follows_review_gate_and_platform_capability` (paired with `desktop/ui/src/ComposerView.test.tsx` and `desktop/electron/src/ask.test.ts`) — written for the post-ACCEPT flip of `browser_composer`: asserts absent `browser_composer` resolves to `true` on Linux/macOS, `false` on Windows, `false` at `/airgapped on` or `browser_composer = false`, and `false` on broken TOML.
 
+### Connected app sends in 0.9.13
+
+**0.9.13 (2026-12-30).** For connected apps, [Apps §15](DREAMFERENCE_RAGON_APPS.md#15-connect-once-for-every-session-0913-tracker-6398) supersedes §17.3’s blanket refusal for unattended launches and messenger bridges, and the send portion of §17.4 test 2. Replace the specified `desk_send_stays_refused_in_unattended_modes_with_desk_work_default_on` expectation with proof 4: both verbs succeed for verified owner runs, both require a confirmed card in private messenger views, and both refuse generic exec or never-approval without run authority. Keep the independent snapshot assertion.
+
 ## Sources
 
 - **The launch announcement**, [Introducing the Codex app](https://openai.com/index/introducing-the-codex-app/) (2 February 2026; updated 4 March 2026 for Windows). The page answered HTTP 403 to direct requests; it was read from the [Wayback Machine's copy](https://web.archive.org/web/2026/https://openai.com/index/introducing-the-codex-app/). Its videos could not be analysed; their captions are quoted in §2.

@@ -84,6 +84,8 @@ try {
     Assert-Equal $Errors.Count 0
     $Stubs = @{
         "Find-SshKeygen" = '{ return $Keygen }'
+        # Before PowerShell 7.4 the installer downloads with this one and not with the two above.
+        "Read-LegacyRelease" = '{ if ($Path) { Invoke-WebRequest -Uri $Uri.OriginalString -OutFile $Path } else { Invoke-RestMethod -Uri $Uri.OriginalString } }'
         "Test-NodeHost" = '{ $Calls.Add("host"); throw "host preparation reached" }'
         "Uninstall-RagonNode" = '{ $Calls.Add("uninstall"); return "fixture node" }'
         # The kept ragon.exe: it knows the way back, and has put everything back unless the case says no.
