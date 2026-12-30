@@ -57,6 +57,25 @@ function hunkPatches(diff: string): string[] {
 }
 
 describe("window-side git", () => {
+  // Expected failure, bug #6407.
+  it.fails("shows the changes a merge introduced relative to its first parent (#6407)", async () => {
+    const root = repo();
+    run(root, "reset", "--hard", "HEAD");
+    fs.rmSync(path.join(root, "new.txt"));
+    run(root, "checkout", "-qb", "incoming");
+    fs.writeFileSync(path.join(root, "feature.txt"), "incoming change\n");
+    run(root, "add", "feature.txt");
+    run(root, "commit", "-qm", "Incoming change");
+    run(root, "checkout", "-q", "main");
+    fs.writeFileSync(path.join(root, "local.txt"), "local change\n");
+    run(root, "add", "local.txt");
+    run(root, "commit", "-qm", "Local change");
+    run(root, "merge", "-q", "--no-ff", "incoming", "-m", "Merge incoming");
+    const { diff } = await git.diff(root, "commit");
+    expect(diff).toContain("+incoming change");
+    expect(diff).not.toContain("local.txt");
+  });
+
   it("stages the exact bytes of a mixed-encoding hunk (#4770)", async () => {
     const root = repo();
     const file = "mixed.txt";
