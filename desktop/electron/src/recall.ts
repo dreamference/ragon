@@ -42,22 +42,56 @@ export function skillText(dir: string): string {
   ].join("\n");
 }
 
-/** Whether keeping copies is on: the skill is in place. */
+const skillFile = (home: string) => path.join(skillDir(home), "SKILL.md");
+
+function hasLinkedSkillFolder(home: string): boolean {
+  return [path.join(home, "skills"), skillDir(home)].some(
+    (dir) => fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink(),
+  );
+}
+
+/** Whether keeping copies is on: the generated skill is in place. */
 export function recallOn(home: string): boolean {
-  return fs.existsSync(path.join(skillDir(home), "SKILL.md"));
+  const text = skillText(historyDir(home));
+  try {
+    if (hasLinkedSkillFolder(home)) return false;
+    const file = skillFile(home);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    return stat?.isFile() === true && stat.size === Buffer.byteLength(text) && fs.readFileSync(file, "utf8") === text;
+  } catch {
+    return false;
+  }
 }
 
 /** Turns it on: the copies' folder (private) and the skill. */
 export function enableRecall(home: string): void {
+  if (hasLinkedSkillFolder(home)) return;
   const dir = historyDir(home);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = skillFile(home);
+  if (fs.lstatSync(file, { throwIfNoEntry: false })) {
+    if (recallOn(home)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return;
+  }
   fs.mkdirSync(skillDir(home), { recursive: true });
-  fs.writeFileSync(path.join(skillDir(home), "SKILL.md"), skillText(dir), { mode: 0o600 });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    fs.writeFileSync(file, skillText(dir), { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
 }
 
-/** Turns it off: the skill and every copy deleted. */
+/** Turns it off: removes the generated skill and every copy. */
 export function disableRecall(home: string): void {
-  fs.rmSync(skillDir(home), { recursive: true, force: true });
+  if (recallOn(home)) {
+    fs.rmSync(skillFile(home), { force: true });
+    try {
+      fs.rmdirSync(skillDir(home));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT") throw error;
+    }
+  }
   fs.rmSync(historyDir(home), { recursive: true, force: true });
 }
 

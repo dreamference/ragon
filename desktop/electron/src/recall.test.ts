@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 describe("earlier questions", () => {
-  it.fails("bug #5945: disabling recall preserves a user-authored skill", () => {
+  it("disabling recall preserves a user-authored skill (#5945)", () => {
     const h = home();
     const folder = path.join(h, SKILL_DIR);
     const skill = path.join(folder, "SKILL.md");
@@ -33,7 +33,7 @@ describe("earlier questions", () => {
     expect(fs.readFileSync(helper, "utf8")).toBe("kept alongside the skill");
   });
 
-  it.fails("bug #5945: enabling recall preserves a user-authored skill", () => {
+  it("enabling recall preserves a user-authored skill (#5945)", () => {
     const h = home();
     const folder = path.join(h, SKILL_DIR);
     const skill = path.join(folder, "SKILL.md");
@@ -44,6 +44,20 @@ describe("earlier questions", () => {
 
     expect(fs.readFileSync(skill, "utf8")).toBe("# My earlier questions");
     expect(recallOn(h)).toBe(false);
+  });
+
+  it("removes the generated skill and retained copies, preserving adjacent files (#5945)", () => {
+    const h = home();
+    enableRecall(h);
+    writeRecall(h, "t1", 1, "# Question");
+    const helper = path.join(h, SKILL_DIR, "helper.txt");
+    fs.writeFileSync(helper, "mine");
+
+    disableRecall(h);
+
+    expect(fs.readFileSync(helper, "utf8")).toBe("mine");
+    expect(fs.existsSync(path.join(h, SKILL_DIR, "SKILL.md"))).toBe(false);
+    expect(fs.existsSync(path.join(h, HISTORY_DIR))).toBe(false);
   });
 
   it("keeps nothing while off, and refuses a write", () => {
