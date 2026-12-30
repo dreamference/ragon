@@ -1304,3 +1304,22 @@ def test_redacted_json_log_with_lone_surrogate_is_encodable(
     assert r"\ud800 café" in text
     assert '"api_key": "[secret]"' in text
     assert "fixture-value" not in text
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6027: incomplete certificate blocks remain")
+def test_diag_redacts_truncated_certificate_log(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: NODE_A))
+    home = Path.home()
+    logs = home / ".local" / "state" / "dreamference" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "server.log").write_text(
+        "service online\n-----BEGIN CERTIFICATE-----\nfixture-certificate-fragment\n",
+        encoding="utf-8",
+    )
+
+    names, text = _build_bundle_members(home)
+
+    assert "logs/state/logs/server.log" in names
+    assert "service online" in text
+    assert "BEGIN CERTIFICATE" not in text
+    assert "fixture-certificate-fragment" not in text
