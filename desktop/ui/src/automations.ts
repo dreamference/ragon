@@ -158,9 +158,17 @@ export function runStampMs(run: AutomationRun): number {
   return run.ended_at_ms ?? run.started_at_ms ?? run.scheduled_at_ms;
 }
 
+/** The scheduler stores wait notes as skipped receipts without a streak error. */
+export function isWaitingNote(run: AutomationRun): boolean {
+  return run.state === "skipped" && !run.error &&
+    (run.skip_reason?.startsWith("waiting: ") === true ||
+      run.skip_reason === "held back by a benchmark; it runs after the benchmark ends");
+}
+
 /** Whether a skipped run is the 3-consecutive-skips inbox alert (§4.5). */
 export function isConsecutiveSkipAlert(run: AutomationRun): boolean {
-  return run.state === "skipped" && !run.archived;
+  return run.state === "skipped" && !run.archived &&
+    /^skipped 3 times in a row(?:;|$)/.test(run.error ?? "");
 }
 
 /**
@@ -210,6 +218,7 @@ export function runSummaryLine(run: AutomationRun): string {
   const first = (text?: string | null) =>
     text?.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 0 && l !== "NO_FINDINGS") ?? null;
   if (run.state === "needs_approval") return first(run.error) ?? first(run.final_message) ?? "Waiting for your approval in Work";
+  if (isWaitingNote(run)) return first(run.skip_reason) ?? "Waiting";
   if (run.state === "skipped") {
     return first(run.error) ?? (first(run.skip_reason) ? `Skipped: ${first(run.skip_reason)}` : "Skipped");
   }

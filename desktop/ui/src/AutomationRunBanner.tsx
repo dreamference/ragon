@@ -9,6 +9,7 @@ import {
   applyFolder,
   canActOnWorktree,
   isNightAutomation,
+  isWaitingNote,
   type AutomationRun,
   type AutomationRunDiff,
   type AutomationView,
@@ -90,7 +91,7 @@ export function AutomationRunBanner(props: AutomationRunBannerProps) {
         <Icon name={isNight ? "moon" : "clock"} size={14} />
         <strong>{title}</strong>
         {isNight ? <span className="night-status night-badge">Night Shift</span> : null}
-        <span className={`night-status ${run.state}`}>{run.state}</span>
+        <span className={`night-status ${run.state}`}>{isWaitingNote(run) ? "waiting" : run.state}</span>
         {run.pinned ? <span className="night-status pinned-badge">Pinned</span> : null}
         {props.onDismiss ? (
           <button className="icon" aria-label="Dismiss run summary" onClick={props.onDismiss}>

@@ -138,7 +138,7 @@ describe("the runs", () => {
     }
   });
 
-  it.fails("shows a wait and a real three-skip alert separately (bug #6396)", async () => {
+  it("shows a wait and a real three-skip alert separately (bug #6396)", async () => {
     const waiting = sampleRun({
       run_id: "wait", automation_id: "capacity", state: "skipped", thread_id: null, findings: false,
       skip_reason: "waiting: the model server did not say how many sessions it has",

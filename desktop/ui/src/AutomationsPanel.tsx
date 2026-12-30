@@ -14,7 +14,7 @@ import {
   effectiveRunIn,
   filterInboxRuns,
   folderName,
-  isConsecutiveSkipAlert,
+  isConsecutiveSkipAlert, isWaitingNote,
   isNightAutomation,
   resolveAutomationPermissions,
   runSummaryLine,
@@ -173,7 +173,7 @@ function AutomationRuns(props: RunsProps) {
                       {isConsecutiveSkipAlert(run) ? <span className="night-status failed automation-tag">Skipped 3 times in a row</span> : null}
                     </td>
                     <td className="planned-note">{[(automation?.file?.cwds ?? []).map(folderName).join(", "), stampWords(run.ended_at_ms ?? run.scheduled_at_ms)].filter(Boolean).join(" · ")}</td>
-                    <td><span className={`night-status ${run.state}`}>{run.state.replace("_", " ")}</span></td>
+                    <td><span className={`night-status ${run.state}`}>{isWaitingNote(run) ? "waiting" : run.state.replace("_", " ")}</span></td>
                     <td className="shortcut-actions">
                       <button className="link-button" aria-expanded={open} onClick={() => setOpened(open ? null : run.run_id)}>{open ? "Hide" : "Details"}</button>
                       <button className="link-button" onClick={() => props.onMark([run], "read", !run.read)}>{run.read ? "Mark unread" : "Mark read"}</button>
