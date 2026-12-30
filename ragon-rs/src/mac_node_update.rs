@@ -601,6 +601,21 @@ where
     };
     let version = tag.trim_start_matches('v').to_string();
     let tarball = fetch_engine(tag, assets, download, all_sums).await?;
+    // Lock the prefix itself: all versions share the same staging files, and no lock file
+    // needs to be added to the install record. Keep the descriptor until staging and swap end.
+    #[cfg(unix)]
+    let _prefix_lock = {
+        let directory = std::fs::File::open(&node.prefix).context("could not open the node prefix")?;
+        match directory.try_lock() {
+            Ok(()) => directory,
+            Err(std::fs::TryLockError::WouldBlock) => bail!("another update is in progress on this node"),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error).context("could not lock the node prefix"),
+        }
+    };
+    let installed = node_at(&node.prefix).context("the node is no longer installed")?;
+    if installed.version != node.version {
+        bail!("the node changed version during the download; run the update again");
+    }
     let staged_engine = node.staged_engine(&version);
     let staged_ragon = node.staged_ragon();
     let staged_exporter = node.staged_exporter();
@@ -1055,7 +1070,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6024: concurrent updates share staging paths"]
     fn a_second_update_cannot_remove_the_first_ones_staged_files() {
         let (dir, node) = node("mac-concurrent-update");
         let log = dir.path().join("calls.log");
