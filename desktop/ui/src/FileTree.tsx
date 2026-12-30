@@ -99,16 +99,16 @@ export function FileTree(props: { root: string; client: RpcClient; listen: Liste
 
   const branch = (dir: string, depth: number): ReactNode => {
     const listing = listings[dir];
-    if (!listing || listing === "loading") return <div className="tree-note" style={{ paddingLeft: 12 + depth * 14 }}>…</div>;
-    if (!Array.isArray(listing)) return <div className="tree-note error" style={{ paddingLeft: 12 + depth * 14 }}>{folderError(listing.error)}</div>;
-    if (listing.length === 0) return <div className="tree-note" style={{ paddingLeft: 12 + depth * 14 }}>empty</div>;
+    if (!listing || listing === "loading") return <div className="tree-note" style={{ paddingInlineStart: 12 + depth * 14 }}>…</div>;
+    if (!Array.isArray(listing)) return <div className="tree-note error" style={{ paddingInlineStart: 12 + depth * 14 }}>{folderError(listing.error)}</div>;
+    if (listing.length === 0) return <div className="tree-note" style={{ paddingInlineStart: 12 + depth * 14 }}>empty</div>;
     return listing.map((entry) => {
       const full = joinPath(dir, entry.fileName);
       if (entry.isDirectory) {
         const expanded = open.has(full);
         return (
           <div key={full} role="treeitem" aria-expanded={expanded} aria-label={entry.fileName}>
-            <button className="tree-row folder" style={{ paddingLeft: 8 + depth * 14 }} onClick={() => toggle(full)} title={full}>
+            <button className="tree-row folder" style={{ paddingInlineStart: 8 + depth * 14 }} onClick={() => toggle(full)} title={full}>
               <Icon name={expanded ? "chevronDown" : "chevronRight"} size={12} /><Icon name="folder" size={14} /><span>{entry.fileName}</span>
             </button>
             {expanded ? <div role="group">{branch(full, depth + 1)}</div> : null}
@@ -117,7 +117,7 @@ export function FileTree(props: { root: string; client: RpcClient; listen: Liste
       }
       return (
         <div key={full} role="treeitem" aria-label={entry.fileName} aria-selected={props.selected === full}>
-          <button className={`tree-row file${props.selected === full ? " selected" : ""}`} style={{ paddingLeft: 22 + depth * 14 }} onClick={() => props.onOpen(full)} title={full} data-path={full}>
+          <button className={`tree-row file${props.selected === full ? " selected" : ""}`} style={{ paddingInlineStart: 22 + depth * 14 }} onClick={() => props.onOpen(full)} title={full} data-path={full}>
             <Icon name="file" size={14} /><span>{entry.fileName}</span>
           </button>
         </div>

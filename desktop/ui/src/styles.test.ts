@@ -264,7 +264,7 @@ describe("the look", () => {
     expect(rules).toMatch(/\.sidebar-body \{[^}]*gap: 1px;/);
     expect(rules).toMatch(/\.nav-row \{[^}]*min-height: 30px; padding: 0 8px;/);
     expect(rules).toMatch(/\.section-label, \.project h2 \{[^}]*font-size: 14px; font-weight: 500; line-height: 21px;/);
-    expect(rules).toMatch(/\.thread \{[^}]*padding: 5px 5px 5px 8px;[^}]*font-size: 14px; line-height: 20px;/);
+    expect(rules).toMatch(/\.thread \{[^}]*padding-block: 5px; padding-inline: 8px 5px;[^}]*font-size: 14px; line-height: 20px;/);
     expect(rules).toMatch(/\.thread-label \{ mask-image: linear-gradient\(/);
     expect(rules).toMatch(/\.row-actions \.icon \{ width: 20px; height: 20px;[^}]*border-radius: 50%;/);
     expect(rules).not.toMatch(/\.thread-row:hover \{/);

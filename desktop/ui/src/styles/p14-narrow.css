@@ -38,7 +38,8 @@
   .review-bar .tab button.icon, .review-bar .layout-switch button { min-height: 32px; }
   .file-view { flex: 1; min-height: 0; width: 100%; height: 100%; }
   .file-tools { padding-top: calc(4px + max(env(safe-area-inset-top), var(--tg-content-safe-top, 0px))); flex-wrap: wrap; }
-  .sidebar { position: fixed; z-index: 20; top: var(--title-row, 0px); bottom: 0; left: 0; width: min(85vw, 320px); transform: translateX(-100%); box-shadow: var(--shadow-focus); padding-top: calc(10px + max(env(safe-area-inset-top), var(--tg-content-safe-top, 0px))); padding-bottom: calc(12px + max(env(safe-area-inset-bottom), var(--tg-content-safe-bottom, 0px))); }
+  .sidebar { position: fixed; z-index: 20; top: var(--title-row, 0px); bottom: 0; inset-inline-start: 0; width: min(85vw, 320px); transform: translateX(var(--drawer-offset, -100%)); box-shadow: var(--shadow-focus); padding-top: calc(10px + max(env(safe-area-inset-top), var(--tg-content-safe-top, 0px))); padding-bottom: calc(12px + max(env(safe-area-inset-bottom), var(--tg-content-safe-bottom, 0px))); }
+  [dir="rtl"] .sidebar { --drawer-offset: 100%; }
   .drawer-open .sidebar { transform: none; }
   .drawer-open .backdrop { display: block; position: fixed; inset: 0; z-index: 10; background: var(--scrim); }
   .drawer-files { display: block; }

@@ -2260,3 +2260,10 @@
 /runs/5822.sh @dreamference/agent
 /runs/5824.sh @dreamference/agent
 /runs/5826.sh @dreamference/desktop
+/runs/5842.sh @dreamference/desktop
+/runs/5844.sh @dreamference/desktop
+/runs/5810.sh @dreamference/desktop
+/desktop/ui/src/ExtensionsView.test.tsx @dreamference/desktop
+/codex-tests/patches/0030-tests-thread-mcp-status.patch @dreamference/agent
+/codex-patches/0083-thread-mcp-status.patch @dreamference/agent
+/runs/5847.sh @dreamference/desktop

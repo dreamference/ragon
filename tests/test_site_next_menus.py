@@ -243,3 +243,17 @@ def test_phone_menu_does_not_scroll_sideways(chrome: Any, base: str, language: s
         assert page.js(widths) == [390, 390], "open"
     finally:
         page.close()
+
+
+def test_terminal_keys_follow_the_arabic_tab_strip(chrome: Any, base: str) -> None:
+    page = Page(chrome, base + "ar/", (1440, 900))
+    try:
+        assert page.js("getComputedStyle(document.querySelector('.terminal-tabs')).direction") == "rtl"
+        page.js("document.querySelector('#terminal-tab-2').focus()")
+        page.key("ArrowRight", "ArrowRight", 39)
+        assert page.js("document.activeElement.id") == "terminal-tab-1"
+        page.key("ArrowLeft", "ArrowLeft", 37)
+        assert page.js("document.activeElement.id") == "terminal-tab-2"
+        assert page.js("document.activeElement.getAttribute('aria-selected')") == "true"
+    finally:
+        page.close()

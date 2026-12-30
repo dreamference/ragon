@@ -117,6 +117,17 @@ describe("the plain Work view's Files pane", () => {
     expect(reads()).toEqual([root, subfolder]);
   });
 
+  it("bug #5810: indents nested Desk files at inline start", async () => {
+    host.dir = "rtl";
+    const subfolder = root + "/exports";
+    await mount(serverFor((path) => path === root ? [folder("exports")] : [file("report.txt")]));
+    await vi.waitFor(() => expect(host.querySelector(`.desk-files button[title='${subfolder}']`)).not.toBeNull());
+    await click(host.querySelector(`.desk-files button[title='${subfolder}']`));
+    const child = () => host.querySelector<HTMLElement>(`[data-path='${subfolder}/report.txt']`);
+    await vi.waitFor(() => expect(child()).not.toBeNull());
+    expect(child()!.style.paddingInlineStart).toBe("32px");
+  });
+
   it("shows in the preview the file chosen from its row, then the next one chosen (#3495)", async () => {
     const server = serverFor(() => [file("budget.csv"), file("notes.txt")], { "notes.txt": "Quarter totals\n", "budget.csv": "item,cost\n10,20\n" });
     const row = (name: string) => host.querySelector(`[data-path='${root}/${name}']`);

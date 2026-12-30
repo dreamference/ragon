@@ -291,7 +291,7 @@ export function DeskWorkspaceContent(props: Omit<DeskWorkspaceProps, "turns" | "
             <button
               type="button"
               className="tree-row folder"
-              style={{ paddingLeft: 8 + depth * 14 }}
+              style={{ paddingInlineStart: 8 + depth * 14 }}
               onClick={() => toggleSubfolder(entry.path)}
               title={entry.path}
             >
@@ -310,7 +310,7 @@ export function DeskWorkspaceContent(props: Omit<DeskWorkspaceProps, "turns" | "
           <button
             type="button"
             className={`tree-row file desk-file-row${selected ? " selected" : ""}`}
-            style={{ paddingLeft: 18 + depth * 14 }}
+            style={{ paddingInlineStart: 18 + depth * 14 }}
             disabled={removed}
             onClick={() => !removed && selectFile(entry.path)}
             title={entry.path}
