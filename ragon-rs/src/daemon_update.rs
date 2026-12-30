@@ -545,6 +545,7 @@ mod tests {
             "initialize" => json!({ "userAgent": "ragon-daemon-update/0.9.11 (Linux) x" }),
             "thread/loaded/list" if params["cursor"].is_null() => json!({ "data": ["a"], "nextCursor": "more" }),
             "thread/loaded/list" => json!({ "data": ["b"], "nextCursor": null }),
+            "thread/backgroundTerminals/list" => json!({ "data": [], "nextCursor": null }),
             _ => json!({ "thread": { "status": { "type": if params["threadId"] == "b" { second } else { "idle" } } } }),
         } })
     }
@@ -590,5 +591,30 @@ mod tests {
         })
         .await;
         assert!(matches!(unknown, Daemon::Silent(_)), "{unknown:?}");
+    }
+
+    /// #6352: a restart ends a chat's background processes, so an idle chat that has one is at work. The
+    /// method is experimental: a daemon refuses it to a client that did not say it takes such methods.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #6352"]
+    async fn an_idle_chat_with_a_background_process_is_at_work() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static EXPERIMENTAL: AtomicBool = AtomicBool::new(false);
+        let working = answering(home(&[]).await.path(), |method, params| match method {
+            "initialize" => {
+                EXPERIMENTAL.store(params["capabilities"]["experimentalApi"] == json!(true), Ordering::Relaxed);
+                two_pages("idle", method, params)
+            }
+            "thread/backgroundTerminals/list" if !EXPERIMENTAL.load(Ordering::Relaxed) => {
+                json!({ "error": { "code": -1, "message": "requires experimentalApi capability" } })
+            }
+            "thread/backgroundTerminals/list" if params["threadId"] == "b" => {
+                json!({ "result": { "data": [{ "processId": "1", "command": "serve" }], "nextCursor": null } })
+            }
+            _ => two_pages("idle", method, params),
+        })
+        .await;
+        assert_eq!(working, Daemon::Working { version: "0.9.11".into(), chats: 1 });
     }
 }
