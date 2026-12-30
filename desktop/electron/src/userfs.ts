@@ -23,6 +23,7 @@ export interface UserFsCalls {
   writeFile(place: string, text: string): Promise<void>;
   link(from: string, to: string): Promise<void>;
   rm(place: string): Promise<void>;
+  unlink(place: string): Promise<void>;
   rmdir(place: string): Promise<void>;
 }
 
@@ -41,6 +42,7 @@ const REAL: UserFsCalls = {
   writeFile: (place, text) => fsp.writeFile(place, text),
   link: (from, to) => fsp.link(from, to),
   rm: (place) => fsp.rm(place, { force: true }),
+  unlink: (place) => fsp.unlink(place),
   rmdir: (place) => fsp.rmdir(place),
 };
 
@@ -155,6 +157,11 @@ export function link(from: string, to: string): Promise<void> {
 /** Removes a file; none there is no error. */
 export function removeFile(place: string): Promise<void> {
   return bounded("remove", place, () => calls.rm(place));
+}
+
+/** Removes a link itself (a junction too), never what it points to. */
+export function removeLink(place: string): Promise<void> {
+  return bounded("unlink", place, () => calls.unlink(place));
 }
 
 /** Removes a folder that is empty. */

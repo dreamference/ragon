@@ -495,17 +495,17 @@ async function nestedWork(root: string, tree: string | null, removal: Removal): 
 /** Git for Windows can deregister a worktree while leaving its junctions and their parent directories. */
 async function removeJunctionRemnants(dir: string, links: Set<string>): Promise<void> {
   if (await userFs.present(dir) === false) return;
-  const stat = await fsp.lstat(dir);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new GitError(`The removed worktree's folder changed: ${dir}`);
+  const stat = await userFs.lstatOrNull(dir);
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) throw new GitError(`The removed worktree's folder changed: ${dir}`);
   for (const entry of await userFs.readdir(dir)) {
     const child = path.join(dir, entry.name);
     const kind = await entryKind(dir, entry);
-    if (kind === "link" && links.has(child)) await fsp.unlink(child);
+    if (kind === "link" && links.has(child)) await userFs.removeLink(child);
     else if (kind === "dir" && Array.from(links).some((link) => link.startsWith(child + path.sep))) {
       await removeJunctionRemnants(child, links);
     } else throw new GitError(`Git left an unexpected entry in the removed worktree: ${child}`);
   }
-  await fsp.rmdir(dir);
+  await userFs.removeEmptyFolder(dir);
 }
 
 async function removeChecked(sourceRoot: string, checkout: string, name: string | null): Promise<string | null> {
