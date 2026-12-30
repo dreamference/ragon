@@ -559,6 +559,9 @@ export function ReviewPane(props: ReviewPaneProps) {
           else void load();
         }}><Icon name="undo" size={14} /></button>
       </header>
+      {currentHost === "electron" && repos.length >= 20 ? (
+        <div className="notice">Review shows up to 20 repositories. Open a repository’s folder in Work to review it directly.</div>
+      ) : null}
       <nav className="review-scopes" aria-label="Scope">
         {shownScopes.map((entry) => (
           <button key={entry.id} className={scope === entry.id ? "selected" : ""} aria-pressed={scope === entry.id} onClick={() => setScope(entry.id)}>{entry.label}</button>

@@ -141,7 +141,7 @@ async function comment(line: string, text: string) {
 }
 
 describe("Review over real repository discovery", () => {
-  it.fails("explains the repository selector limit for a shared folder (#6138)", async () => {
+  it("explains the repository selector limit for a shared folder (#6138)", async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-many-repos-"));
     try {
       for (let index = 0; index < 40; index++) {
