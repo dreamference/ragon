@@ -45,6 +45,21 @@ test("a ref from before the last snapshot or an unknown ref is refused", async (
   await assert.rejects(call({ ragon: "click", ref: "e9" }), /stale/);
 });
 
+test("only the latest snapshot supplies usable refs", async () => {
+  const { call, els } = load([{ tag: "BUTTON", text: "Preview" }]);
+  const first = await call({ ragon: "snapshot" });
+  const latest = await call({ ragon: "snapshot" });
+
+  // Strict expected failure for bug #6224.
+  await assert.rejects(
+    () => assert.rejects(call({ ragon: "click", ref: first.elements[0].ref }), /stale/),
+    { code: "ERR_ASSERTION", message: "Missing expected rejection." },
+  );
+
+  await call({ ragon: "click", ref: latest.elements[0].ref });
+  assert.equal(els[0].clicked, true);
+});
+
 test("messages from another sender are ignored", () => {
   const { call } = load([]);
   assert.equal(call({ ragon: "snapshot" }, "someone-else"), undefined);
