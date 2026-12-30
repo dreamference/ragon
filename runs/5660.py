@@ -158,6 +158,23 @@ def by_key(client, folder):
         check(app.account() == "apiKey", "the next start is signed out")
 
 
+def refused_key(client, folder):
+    """a key that the primary does not know is refused, in words, and nothing is stored"""
+    gate = Gate(folder, "alpha")
+    with App(client, gate) as app:
+        check(app.account() is None, "the app did not start signed out")
+        before = client.store()
+        error = app.by_key(f"{gate.key}x")
+        check(gate.asked("GET /ragon/v1/users/me"), "the primary was not asked about the key")
+        check(error, "the key was accepted")
+        check("did not accept this key (401)" in error, f"the refusal does not say why: {error}")
+        check(app.account() is None, "the app is signed in")
+        check(before[0] is None and client.store() == before, "something is stored")
+        error = app.by_key(gate.key)
+        check(error is None, f"the right key failed afterwards: {error}")
+    check(client.credential().get("OPENAI_API_KEY") == gate.key, "the right key is not stored")
+
+
 def of_another(client, folder):
     """an answer that names another primary is refused, in words, and nothing is stored"""
     gate = Gate(folder, "alpha", claim="beta")
@@ -214,7 +231,7 @@ def run_case(ragon, evidence, case):
 
 def main():
     ragon, evidence = sys.argv[1:]
-    cases = [by_code, by_key, of_another, newer, after_sign_out]
+    cases = [by_code, by_key, refused_key, of_another, newer, after_sign_out]
     passed = [run_case(ragon, evidence, case) for case in cases]
     print(f"{sum(passed)} of {len(passed)} cases passed")
     return 0 if all(passed) else 1
