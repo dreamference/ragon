@@ -166,3 +166,34 @@ fn one_that_cannot_be_written_stops_no_update() {
     machine.resume().unwrap();
     assert_eq!(text(&version), format!("v{N1}\n"));
 }
+
+#[test]
+#[ignore = "bug #6308: undo forgets the saved VERSION even when the write fails"]
+fn a_failed_give_back_keeps_the_saved_version() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut machine, version) = installed(root.path(), OWN);
+    fs::write(&version, N).unwrap();
+    machine.set_up();
+    assert_eq!(machine.update(true, N1).unwrap(), Outcome::Done);
+    let backup = machine.layout.state.join("version-before");
+    assert_eq!(text(&backup), N);
+    let folder = version.parent().unwrap();
+    let mode = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+
+    mode(0o555);
+    let layout = machine.layout.clone();
+    let result = Engine {
+        layout: &layout,
+        host: &mut machine,
+        enabled: true,
+    }
+    .undo();
+    mode(0o755);
+
+    assert_eq!(text(&version), format!("v{N1}\n"));
+    assert!(backup.is_file(), "undo deleted the saved VERSION: {result:?}");
+    assert!(result.is_err(), "{result:?}");
+    machine.resume().unwrap();
+    assert_eq!(text(&version), N);
+    assert!(!backup.exists());
+}

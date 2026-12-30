@@ -136,11 +136,12 @@ mod tests {
     use std::process::{Command, Stdio};
 
     /// The helper as `put` starts it, told that `length` bytes come, and given `input`.
-    fn publish(file: &Path, length: usize, input: &[u8], path: &str) -> bool {
+    fn publish(file: &Path, length: usize, input: &[u8], path: &str, args: &[&str]) -> bool {
         let mut child = Command::new("/bin/sh")
             .args(["-c", PUT, "sh"])
             .arg(file)
             .arg(length.to_string())
+            .args(args)
             .env("PATH", path)
             .stdin(Stdio::piped())
             .stderr(Stdio::null())
@@ -157,11 +158,28 @@ mod tests {
         let file = folder.path().join("VERSION");
         std::fs::write(&file, "v1\n").unwrap();
         for part in [&b""[..], b"v"] {
-            assert!(!publish(&file, 3, part, "/usr/bin:/bin"), "{part:?}");
+            assert!(!publish(&file, 3, part, "/usr/bin:/bin", &[]), "{part:?}");
             assert_eq!(std::fs::read(&file).unwrap(), b"v1\n", "{part:?}");
             assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1, "{part:?}");
         }
-        assert!(publish(&file, 3, b"v2\n", "/usr/bin:/bin"));
+        assert!(publish(&file, 3, b"v2\n", "/usr/bin:/bin", &[]));
+        assert_eq!(std::fs::read(&file).unwrap(), b"v2\n");
+    }
+
+    #[test]
+    #[ignore = "bug #6308: a delegated writer cannot preserve the old owner"]
+    fn a_delegated_version_writer_can_keep_its_own_ownership() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("VERSION");
+        let chown = folder.path().join("chown");
+        std::fs::write(&file, "v1\n").unwrap();
+        std::fs::write(&chown, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&chown, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", folder.path().display());
+
+        assert!(!publish(&file, 3, b"v2\n", &path, &[]));
+        assert_eq!(std::fs::read(&file).unwrap(), b"v1\n");
+        assert!(publish(&file, 3, b"v2\n", &path, &["folder-owner"]));
         assert_eq!(std::fs::read(&file).unwrap(), b"v2\n");
     }
 
@@ -182,7 +200,7 @@ mod tests {
         std::fs::write(stubs.join("sync"), stub).unwrap();
         std::fs::set_permissions(stubs.join("sync"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = format!("{}:/usr/bin:/bin", stubs.display());
-        assert!(publish(&file, 3, b"v2\n", &path));
+        assert!(publish(&file, 3, b"v2\n", &path, &[]));
         let log = std::fs::read_to_string(&log).unwrap_or_default();
         let calls: Vec<&str> = log.lines().collect();
         assert_eq!(calls.len(), 2, "{calls:?}");
