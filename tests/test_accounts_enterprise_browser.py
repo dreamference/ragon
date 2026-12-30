@@ -42,7 +42,6 @@ from tests.test_accounts_page_browser import (
     NODE,
     PLAYWRIGHT_DIR,
     RAGON,
-    _free_port,
 )
 from tests.test_accounts_page_browser import pytestmark as browser_marks
 
@@ -69,12 +68,12 @@ class Secret(dict):
 class Stack:
     """The accounts service and `ragon web serve` in front of a Keycloak-configured node."""
 
-    def __init__(self, realm, tmp_path, monkeypatch):
+    def __init__(self, claim, realm, tmp_path, monkeypatch):
         assert GATE, (
             "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
         )
         self.tmp = tmp_path
-        self.port = _free_port()
+        self.port = claim()
         self.base = f"http://127.0.0.1:{self.port}"
         # The provider's client names the web address the browser comes back to.
         monkeypatch.setattr(provider, "CALLBACK", self.base + "/auth/enterprise/callback")
@@ -152,8 +151,8 @@ class Stack:
 
 
 @pytest.fixture
-def stack(keycloak, tmp_path, monkeypatch):  # noqa: F811
-    made = Stack(keycloak, tmp_path, monkeypatch)
+def stack(claim, keycloak, tmp_path, monkeypatch):  # noqa: F811
+    made = Stack(claim, keycloak, tmp_path, monkeypatch)
     yield made
     made.close()
 

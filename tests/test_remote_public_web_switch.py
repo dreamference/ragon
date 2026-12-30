@@ -292,9 +292,9 @@ def test_a_restart_keeps_an_installed_units_arguments(node: Node, tmp_path, monk
     assert calls[-1] == ["systemctl", "--user", "restart", WEB_UNIT]
 
 
-def test_answers_is_true_only_for_an_open_port() -> None:
-    with socket.create_server(("127.0.0.1", 0)) as server:
-        port = server.getsockname()[1]
+def test_answers_is_true_only_for_an_open_port(claim) -> None:
+    port = claim()
+    with socket.create_server(("127.0.0.1", port)):
         assert PublicWebService.answers(port)
     assert not PublicWebService.answers(port)
 

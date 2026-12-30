@@ -28,7 +28,6 @@ from tests.test_accounts_page_browser import (  # noqa: F401 - the gate and the 
     NODE,
     PLAYWRIGHT_DIR,
     RAGON,
-    _free_port,
     pytestmark,
 )
 
@@ -40,12 +39,12 @@ TLS_DIR = ".local/share/dreamference/tls"
 class Web:
     """`ragon web serve` in front of the node's accounts service; its output is kept."""
 
-    def __init__(self, folder, lan=False):
+    def __init__(self, claim, folder, lan=False):
         assert GATE, "RAGON_E2E_REQUIRE=1 but the binary, playwright or node is not usable"
         self.node = Primary(Path.home())
         self.home, self.output = folder / "web-home", folder / "web.log"
         self.home.mkdir()
-        port = self.port = _free_port()
+        port = self.port = claim()
         self.base = f"http://127.0.0.1:{port}"
         accounts = str(self.node.server.server_address[1])
         command = [RAGON, "web", "serve", "--port", str(port), "--accounts-port", accounts]
@@ -91,15 +90,15 @@ class Web:
 
 
 @pytest.fixture
-def web(tmp_path):
-    made = Web(tmp_path)
+def web(claim, tmp_path):
+    made = Web(claim, tmp_path)
     yield made
     made.close()
 
 
 @pytest.fixture
-def lan_web(tmp_path):
-    made = Web(tmp_path, lan=True)
+def lan_web(claim, tmp_path):
+    made = Web(claim, tmp_path, lan=True)
     yield made
     made.close()
 

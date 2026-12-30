@@ -31,8 +31,8 @@ from tests.test_service_port_conflicts import (
     accepting,
     assert_session_gone,
     certificate,
+    claimed_pair,
     fixed_port,
-    pair,
 )
 
 
@@ -167,7 +167,7 @@ def test_native_doors_unwind_together(held, request, built_example, tmp_path):
     node = request.getfixturevalue("nodes")[NODE]
     assert node.certify() == ""
     (node.folder / "paired").touch()
-    with pair(1) as (first, second):
+    with claimed_pair(1) as (first, second):
         model, link = first.getsockname()[1], second.getsockname()[1]
         holder, companion = (first, second) if held == "model" else (second, first)
         port, free = holder.getsockname()[1], companion.getsockname()[1]
@@ -270,7 +270,7 @@ def test_native_sidecar_conflict(service, tmp_path, built_example):
 def test_relay_unwinds_on_port_conflict(held, tmp_path, built_example):
     binary = executable("RAGON_KAKAO_RELAY_BINARY", built_example)
     certificate(tmp_path)
-    with pair(1) as (public, tunnel):
+    with claimed_pair(1) as (public, tunnel):
         first, second = public.getsockname()[1], tunnel.getsockname()[1]
         holder, companion = (public, tunnel) if held == "public" else (tunnel, public)
         occupied, free = holder.getsockname()[1], companion.getsockname()[1]
@@ -411,7 +411,7 @@ def configure_public_web(home, name):
 def test_public_web_port_conflict(held, tmp_path, built_example):
     binary = executable("RAGON_WEB_SIDECAR_EXAMPLE", built_example)
     configure_public_web(tmp_path, "page.example.test")
-    with pair(1) as (tls, http):
+    with claimed_pair(1) as (tls, http):
         first, second = tls.getsockname()[1], http.getsockname()[1]
         holder, companion = (tls, http) if held == "tls" else (http, tls)
         occupied, free = holder.getsockname()[1], companion.getsockname()[1]
@@ -448,15 +448,13 @@ def test_native_accounts_forwarder_port_conflict(tmp_path, built_example):
         advice(result([binary, "accounts-forward", f"{LOCAL}:{port}"], port, tmp_path), port)
 
 
-def test_web_startup_with_occupied_public_http(tmp_path, built_example):
+def test_web_startup_with_occupied_public_http(claim, tmp_path, built_example):
     """The CLI owns both the main listener and the optional public page."""
     binary = executable("RAGON_TEST_BIN", built_example)
     configure_public_web(tmp_path, "page.example.test")
     # public_wiring::start uses the enrolled tunnel's fixed HTTP port.
-    with fixed_port(3480), socket.socket() as local:
-        local.bind((LOCAL, 0))
-        front = local.getsockname()[1]
-        local.close()
+    with fixed_port(3480):
+        front = claim()
         output = result([binary, "web", "serve", "--port", str(front)], 3480, tmp_path, front)
         advice(output, 3480)
 
@@ -536,22 +534,13 @@ def netbird_config(tmp_path, ports):
     strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
 )
 @pytest.mark.parametrize("held", ["control", "health", "metrics"])
-def test_netbird_control_plane_conflict(held, tmp_path, built_example, monkeypatch):
+def test_netbird_control_plane_conflict(claim, held, tmp_path, built_example, monkeypatch):
     binary = executable("RAGON_NETBIRD_SERVER_BINARY", built_example)
     monkeypatch.setenv("NB_DISABLE_GEOLOCATION", "true")
     with ExitStack() as stack:
-        sockets = {}
-        ports = {}
-        for role in ("control", "health", "metrics"):
-            sock = stack.enter_context(socket.socket())
-            sock.bind((LOCAL, 0))
-            sock.listen()
-            sockets[role] = sock
-            ports[role] = sock.getsockname()[1]
+        ports = {role: claim() for role in ("control", "health", "metrics")}
+        stack.enter_context(socket.create_server((LOCAL, ports[held])))
         path = netbird_config(tmp_path, ports)
-        for role, sock in sockets.items():
-            if role != held:
-                sock.close()
         companion = ports["health" if held == "control" else "control"]
         output = result([binary, "--config", str(path)], ports[held], tmp_path, companion)
     for port in ports.values():

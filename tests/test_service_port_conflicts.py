@@ -20,6 +20,7 @@ from unittest.mock import patch
 import pytest
 
 from dreamference.config.ports import NODE_LINK_PORT_OFFSET
+from tests.port_claims import claim_port, mark_if_free
 
 if __name__ != "__main__":
     from tests.test_advisor_real import box  # noqa: F401 - shared setup fixture
@@ -163,6 +164,25 @@ def run_sidecar(service, port, front, root):
             raise SystemExit(siglip.main(["--model-dir", str(root), "--port", str(front), *extra]))
     else:
         raise ValueError(service)
+
+
+@contextmanager
+def claimed_pair(offset):
+    """Claim both numbers through handoff, even after a holder is closed."""
+    with ExitStack() as trials:
+        for _ in range(100):
+            first = trials.enter_context(claim_port(derived=offset == NODE_LINK_PORT_OFFSET))
+            if offset != NODE_LINK_PORT_OFFSET and not mark_if_free(
+                first + offset, trials, derived=False
+            ):
+                continue
+            with ExitStack() as sockets:
+                yield [
+                    sockets.enter_context(socket.create_server((LOCAL, port)))
+                    for port in (first, first + offset)
+                ]
+                return
+    pytest.fail("could not claim adjacent test ports")
 
 
 @contextmanager
@@ -368,7 +388,7 @@ def test_occupied_service_port(tmp_path, service):
 )
 def test_occupied_second_port(tmp_path, service):
     offset = NODE_LINK_PORT_OFFSET if service == "advisor-link" else 1
-    with pair(offset) as (first, holder):
+    with claimed_pair(offset) as (first, holder):
         front, occupied = first.getsockname()[1], holder.getsockname()[1]
         first.close()
         check_service(tmp_path, service, occupied, front)
@@ -456,7 +476,7 @@ def test_advisor_setup_with_occupied_cluster_link(box):
 
     one = box()
     certificate(Path.home())
-    with pair(NODE_LINK_PORT_OFFSET) as (first, link):
+    with claimed_pair(NODE_LINK_PORT_OFFSET) as (first, link):
         front = first.getsockname()[1]
         first.close()
         one.engine.port = front
