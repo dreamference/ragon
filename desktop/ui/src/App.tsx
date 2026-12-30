@@ -35,7 +35,7 @@ import { inGitInternals, parentOf, resolvedPath } from "./files";
 import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, macKeys, shortcutLabel } from "./keymap";
 import { renderMarkdown } from "./markdown";
 import { minimum as minimumTextContrast, ratio as textContrast } from "./admin/palette/contrast";
-import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, savePrefs, type Prefs, type WorktreeLink } from "./prefs";
+import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, readWebPrefs, savePrefs, type Prefs, type WebPrefsScope, type WorktreeLink } from "./prefs";
 import { offeredPlugins, pluginMentions, type OfferedPlugin } from "./plugins";
 import type { PluginMarketplaceEntry } from "./protocol/v2/PluginMarketplaceEntry";
 import { theme, useShownTheme } from "./theme";
@@ -457,6 +457,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (at.from !== null) at.field.setSelectionRange(at.from, at.to);
   }, [known]);
   const accountIsRef = useRef<(key: string | null) => void>(() => {});
+  const webPrefsScope = useRef<WebPrefsScope>(null);
+  const selectWebPrefs = useRef<(scope: WebPrefsScope) => void>(() => {});
+  const publicPage = HOST === "web" && document.documentElement.dataset.publicSession === "1";
+  const publicUser = publicPage ? document.documentElement.dataset.publicAccount : null;
   const readAccount = useCallback(async (refresh = false) => {
     const seq = ++accountRead.current;
     try {
@@ -477,6 +481,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         confirmedNow.current = owner === null ? null : { owner };
         accountIsRef.current(next === "refused" ? "" : owner);
         setWebAccount(next);
+        selectWebPrefs.current(publicPage ? publicUser ?? null : next === "refused" || !next
+          ? null : next.signedIn ? next.user : next.accounts === false && next.local ? undefined : null);
       }
       accountRetry.current.failed = 0;
       window.clearTimeout(accountRetry.current.timer);
@@ -489,6 +495,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (!isGate(accountView(accountNow.current))) accountNow.current = null;
       setAccount(accountNow.current);
       setWebAccount(null);
+      if (HOST === "web") selectWebPrefs.current(publicUser ?? null);
       // Read again soon, not only at the next ordinary reading (#4289).
       const wait = ACCOUNT_RETRIES[accountRetry.current.failed++];
       window.clearTimeout(accountRetry.current.timer);
@@ -496,17 +503,18 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     } finally {
       if (seq === accountRead.current) firstAccount.current.end();
     }
-  }, [putAway]);
+  }, [publicPage, publicUser, putAway]);
   const readAccountRef = useRef(readAccount);
   readAccountRef.current = readAccount;
   /** Reads the account after a sign-in or a sign-out, here or anywhere else: what is on its way waits for the answer. */
   const accountChanged = useCallback((refresh = false) => {
     // Until it is read again, who is signed in is not known.
     confirmedNow.current = null;
+    if (HOST === "web") selectWebPrefs.current(publicUser ?? null);
     keeping.changing();
     showKept(false);
     return readAccount(refresh);
-  }, [keeping, readAccount, showKept]);
+  }, [keeping, publicUser, readAccount, showKept]);
   const accountChangedRef = useRef(accountChanged);
   accountChangedRef.current = accountChanged;
   useEffect(() => {
@@ -575,8 +583,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [account, askedBinding]);
   const [companyEnded, setCompanyEnded] = useState<{ seq: number; success: boolean; loginId: string | null } | null>(null);
   const accountFace = accountView(account);
-  const publicPage = HOST === "web" && document.documentElement.dataset.publicSession === "1";
-  const publicUser = publicPage ? document.documentElement.dataset.publicAccount : null;
   const webProfile = publicUser
     ? { name: publicUser, line: null }
     : HOST === "web" && !publicPage && webAccount !== "refused" && webAccount?.signedIn && webAccount.user
@@ -983,6 +989,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [front, setFront] = useState<{ id: string; tick: number } | null>(null);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
+  selectWebPrefs.current = (scope) => {
+    if (scope === webPrefsScope.current) return;
+    webPrefsScope.current = scope;
+    const next = readWebPrefs(scope);
+    prefsRef.current = next;
+    setPrefs(next);
+  };
   // Listeners besides the store, for the window's own small jobs (a generated commit message).
   const listeners = useRef(new Set<(notification: ServerNotification) => void>());
   const listen: Listen = useCallback((listener) => {
@@ -1145,7 +1158,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         client.request("permissionProfile/list", {}),
         bridge.airgapped(null),
         launch,
-        loadPrefs(),
+        HOST === "web"
+          ? Promise.resolve(firstAccount.current.waiting).then(() => readWebPrefs(webPrefsScope.current))
+          : loadPrefs(),
       ]);
       dispatch({ type: "threads", list: list.data });
       setChatsRead(true);
@@ -1171,7 +1186,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       void loadProjects();
       setProfiles(permissions.data);
       setAirgap(level);
-      setPrefs(stored);
+      if (HOST !== "web") setPrefs(stored);
       // The worktree settings the codex-worktree crate reads too ([desktop] in config.toml).
       configured.then((config) => {
         setUserConfig(config);
@@ -4456,7 +4471,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const next = { ...before, ...values };
     prefsRef.current = next;
     setPrefs(next);
-    return savePrefs(before, values).then(() => true, (error) => {
+    return savePrefs(before, values, webPrefsScope.current).then(() => true, (error) => {
       if (!keepOnFailure && prefsRef.current === next) {
         prefsRef.current = before;
         setPrefs(before);

@@ -220,34 +220,47 @@ export function sanitize(stored: unknown): Prefs {
   return carryFolders(result as unknown as Prefs);
 }
 
-export async function loadPrefs(): Promise<Prefs> {
-  if (bridge.host() !== "web") {
-    try {
-      return sanitize(await bridge.readPrefs());
-    } catch {
-      return { ...UNREADABLE_PREFS };
-    }
-  }
+/** A confirmed username, undefined for an account-free browser, or null until confirmed. */
+export type WebPrefsScope = string | undefined | null;
+
+function webPrefsKey(scope: WebPrefsScope): string | null {
+  if (scope === null) return null;
+  return scope === undefined ? STORAGE_KEY : `${STORAGE_KEY}.account.${encodeURIComponent(scope)}`;
+}
+
+export function readWebPrefs(scope: WebPrefsScope): Prefs {
+  const key = webPrefsKey(scope);
+  if (key === null) return { ...DEFAULT_PREFS };
   try {
-    return sanitize(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}"));
+    return sanitize(JSON.parse(localStorage.getItem(key) ?? "{}"));
+  } catch {
+    return { ...UNREADABLE_PREFS };
+  }
+}
+
+export async function loadPrefs(scope?: WebPrefsScope): Promise<Prefs> {
+  if (bridge.host() === "web") return readWebPrefs(scope);
+  try {
+    return sanitize(await bridge.readPrefs());
   } catch {
     return { ...UNREADABLE_PREFS };
   }
 }
 
 /** Saves some preferences; resolves with all of them as stored. */
-export async function savePrefs(current: Prefs, values: Partial<Prefs>): Promise<Prefs> {
+export async function savePrefs(current: Prefs, values: Partial<Prefs>, scope?: WebPrefsScope): Promise<Prefs> {
   if (bridge.host() !== "web") return sanitize(await bridge.writePrefs(values as Record<string, unknown>, values.worktreeThreads ? current.worktreeThreads : undefined));
+  const key = webPrefsKey(scope);
   let base = current;
   try {
-    const stored = localStorage.getItem(STORAGE_KEY);
+    const stored = key === null ? null : localStorage.getItem(key);
     if (stored !== null) base = sanitize(JSON.parse(stored));
   } catch {
     // An unreadable store leaves the current page's preferences as the base.
   }
   const next = { ...base, ...values };
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    if (key !== null) localStorage.setItem(key, JSON.stringify(next));
   } catch {
     // A private window or blocked storage: the choice holds for this page only.
   }

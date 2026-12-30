@@ -3928,3 +3928,4 @@
 /tests/test_run_chromium_sandbox.py @dreamference/release
 /runs/5417.sh @dreamference/release
 /runs/5277.sh @dreamference/benchmarks
+/runs/5922.sh @dreamference/desktop

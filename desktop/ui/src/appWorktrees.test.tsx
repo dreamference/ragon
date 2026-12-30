@@ -4153,7 +4153,7 @@ describe("worktrees", { timeout: 1_200_000 }, () => {
       });
     }
 
-    it.fails("keeps browser Workspace preferences with the confirmed account (bug #5922)", async () => {
+    it("keeps browser Workspace preferences with the confirmed account (bug #5922)", async () => {
       inBrowser = true;
       let user = "first-account";
       vi.stubGlobal("fetch", async (url: unknown) => (String(url).endsWith("/users/me")
