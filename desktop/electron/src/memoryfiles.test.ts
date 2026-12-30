@@ -87,6 +87,50 @@ describe("the memory files", () => {
     }
   });
 
+  /** What a save sends to say which file it was edited from. */
+  const seen = (file: { text: string; version?: string }) => file.version ?? file.text;
+
+  it("#6356 sees a change between bytes that read back as the same text", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-memory-same-"));
+    const root = path.join(home, "memories");
+    const file = path.join(root, "MEMORY.md");
+    try {
+      fs.mkdirSync(root);
+      fs.writeFileSync(file, Buffer.from([0x61, 0xff, 0x62]));
+      const [shown] = await listMemoryFiles(home);
+      fs.writeFileSync(file, Buffer.from([0x61, 0xfe, 0x62]));
+      expect(await writeMemoryFile(home, "MEMORY.md", "edited", seen(shown))).toBe("changed");
+      expect(fs.readFileSync(file)).toEqual(Buffer.from([0x61, 0xfe, 0x62]));
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("#6356 answers that the file changed when it goes away while it is compared", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-memory-gone-"));
+    const root = path.join(home, "memories");
+    const file = path.join(root, "MEMORY.md");
+    try {
+      fs.mkdirSync(root);
+      fs.writeFileSync(file, "shown");
+      const [shown] = await listMemoryFiles(home);
+      const real = fs.lstatSync;
+      const spy = vi.spyOn(fs, "lstatSync").mockImplementation(((...args: Parameters<typeof real>) => {
+        const stat = real(...args);
+        fs.rmSync(file);
+        return stat;
+      }) as typeof real);
+      try {
+        await expect(writeMemoryFile(home, "MEMORY.md", "edited", seen(shown))).resolves.toBe("changed");
+      } finally {
+        spy.mockRestore();
+      }
+      expect(fs.readdirSync(root)).toEqual([]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("writes nothing else: not another name, not a path, not a file that is gone", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-memories-refuse-"));
     fs.mkdirSync(path.join(home, "memories"));

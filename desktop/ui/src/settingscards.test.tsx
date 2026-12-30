@@ -526,6 +526,32 @@ describe("every Settings group is the one card", () => {
     expect(memoryBox()?.value).toBe("typed");
   });
 
+  it.each([
+    ["went away", [], /not there any more.*still in the box.*copy it/],
+    ["grew past the cap", [{ ...remembered("huge"), cut: true }], /too large.*still in the box.*copy it/],
+  ])("#6356 says what can still be done when the memory file %s", async (_name, after, words) => {
+    vi.mocked(bridge.memoryFiles.list).mockResolvedValueOnce([remembered("shown")]).mockResolvedValue(after);
+    vi.mocked(bridge.memoryFiles.save).mockResolvedValue("changed");
+    const props = await show("personalization");
+    await leave(memoryBox()!, "typed");
+    await act(async () => memoryButton("Save").click());
+    const [told] = vi.mocked(props.notice).mock.lastCall as [Error];
+    expect(told.message).toMatch(words);
+    expect(memoryBox()!.value).toBe("typed");
+  });
+
+  it("#6356 nothing can be typed into a memory file while it is being saved", async () => {
+    vi.mocked(bridge.memoryFiles.list).mockResolvedValueOnce([remembered("shown")]).mockResolvedValue([remembered("typed")]);
+    let saved = (_result: null) => {};
+    vi.mocked(bridge.memoryFiles.save).mockImplementation(() => new Promise((resolve) => { saved = resolve; }));
+    await show("personalization");
+    await leave(memoryBox()!, "typed");
+    await act(async () => memoryButton("Save").click());
+    expect([memoryBox()!.readOnly, memoryButton("Save").disabled, memoryButton("Undo").disabled]).toEqual([true, true, true]);
+    await act(async () => saved(null));
+    expect(memoryBox()!.readOnly).toBe(false);
+  });
+
   it("#6356 a saved memory file drops the draft and shows what was saved", async () => {
     vi.mocked(bridge.memoryFiles.list).mockResolvedValueOnce([remembered("shown")]).mockResolvedValue([remembered("typed")]);
     vi.mocked(bridge.memoryFiles.save).mockResolvedValue(null);
