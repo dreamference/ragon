@@ -104,6 +104,12 @@ class AppServerSession(
     private fun deliver(message: Map<String, Any?>, generation: Int) {
         if (closed || child.currentGeneration != generation) return
         val id = message["id"]
+        val method = message["method"] as? String
+        if ((id is String || id is Number) && method != null &&
+            method != "item/commandExecution/requestApproval" && method != "item/fileChange/requestApproval"
+        ) {
+            write(mapOf("id" to id, "error" to mapOf("code" to -32601, "message" to "This JetBrains plugin cannot answer that request.")), generation)
+        }
         if (id != null && message["method"] == null) {
             // The answer (or the refusal) to one of this session's own requests completes it; any other answer is
             // the reply to a request the panel made, and goes back to the panel.

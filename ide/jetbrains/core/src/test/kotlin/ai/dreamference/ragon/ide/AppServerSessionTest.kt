@@ -8,7 +8,6 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -107,10 +106,7 @@ class AppServerSessionTest {
         awaitUntil("the approval reply") { messages.any { it["method"] == "stand-in/approval-answered" } }
         val answer = messages.singleOrNull { it["method"] == "stand-in/unsupported-answered" }
         val response = Json.asObject(answer?.get("params"))
-        // Expected failure, bug #6365: the child is still waiting for this answer.
-        assertFailsWith<AssertionError> {
-            assertEquals(-32601L, Json.asObject(response?.get("error"))?.get("code"))
-        }
+        assertEquals(-32601L, Json.asObject(response?.get("error"))?.get("code"))
         assertTrue(messages.any { it["method"] == "item/tool/requestUserInput" })
     }
 
