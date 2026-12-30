@@ -27,6 +27,11 @@ pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Opens `path` to write, made for its owner alone; what it holds stays.
+pub(crate) fn open_private(path: &Path) -> io::Result<fs::File> {
+    private(fs::OpenOptions::new().write(true).create(true).truncate(false)).open(path)
+}
+
 /// Replaces `path` with `text`: a reader sees the old file or the new one.
 pub(crate) fn replace(path: &Path, text: &str) -> io::Result<()> {
     let staging = path.with_extension("tmp");
@@ -39,7 +44,7 @@ pub(crate) fn replace(path: &Path, text: &str) -> io::Result<()> {
 
 /// Writes `line` at `length`, over whatever a write cut short left behind it, and returns the new length.
 pub(crate) fn append(path: &Path, length: u64, line: &str) -> io::Result<u64> {
-    let mut file = private(fs::OpenOptions::new().write(true).create(true).truncate(false)).open(path)?;
+    let mut file = open_private(path)?;
     if file.metadata()?.len() < length {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "the history is shorter than its index says"));
     }

@@ -213,7 +213,7 @@ fn a_sealed_coordinatr_keeps_its_view_waiting_and_its_notes_for_later() {
     store.add_notes("night", None, "a", vec![note("a", 10)], &at(20)).unwrap();
     // A second reader that saw the same start adds nothing twice.
     store.add_notes("night", None, "a", vec![note("a", 10)], &at(20)).unwrap();
-    assert_eq!(store.cursor("night").as_deref(), Some("a"));
+    assert_eq!(store.cursor("night").unwrap().as_deref(), Some("a"));
 
     let everything = |_: Option<&str>| true;
     let on = Context { now: 30, home_after: None, sealed: &everything };
@@ -296,6 +296,33 @@ fn an_erasure_removes_the_words_from_the_disk_or_changes_nothing() {
     drop(store);
     Store::open(dir.path()).unwrap();
     assert!(!everything().contains("quartz"));
+}
+
+/// Two web services of one home, one of them left running by an update: neither writes back what it read
+/// before the other wrote, so no number is given twice.
+#[test]
+fn two_services_on_one_home_give_every_session_its_own_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let stores = [Store::open(dir.path()).unwrap(), Store::open(dir.path()).unwrap()];
+    let given = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for (store, name) in stores.iter().zip(["telegram", "signal"]) {
+            let given = &given;
+            scope.spawn(move || {
+                for _ in 0..20 {
+                    let number = ok(store, name, "new", json!({}), &at(1))["session"].as_u64().unwrap();
+                    given.lock().unwrap().push(number);
+                }
+            });
+        }
+    });
+    let mut given = given.into_inner().unwrap();
+    given.sort_unstable();
+    assert_eq!(given, (1..=40).collect::<Vec<_>>());
+    let erase = stores[0].erase_begin(&view("matrix"), Some(7), "DELETE", &at(2)).unwrap();
+    assert_eq!(refused(&stores[1], "signal", "use", json!({ "n": 7 }), &at(3)), "not_found");
+    drop(erase);
+    assert_eq!(ok(&stores[1], "signal", "use", json!({ "n": 7 }), &at(2 + ragon_views::ERASE_MS))["session"], 7, "an erasure that stopped in the middle");
 }
 
 #[test]

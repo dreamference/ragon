@@ -1,18 +1,15 @@
 //! The commands of a view, and what each changes.
 
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::sync::MutexGuard;
-use std::sync::PoisonError;
 
 use serde_json::Value;
 use serde_json::json;
 
 use crate::APPROVAL_MS;
+use crate::ERASE_MS;
 use crate::HOME;
 use crate::HOME_NAME;
 use crate::files;
@@ -119,15 +116,10 @@ pub struct Erase {
     by: String,
 }
 
-struct State {
-    index: Index,
-    erasing: BTreeSet<u32>,
-}
-
-/// One account's conversations.
+/// One account's conversations. Nothing is kept in memory: another `ragon web` of the same home, one
+/// that an update left running, may have written since.
 pub struct Store {
     dir: PathBuf,
-    state: Mutex<State>,
 }
 
 impl Store {
@@ -135,27 +127,9 @@ impl Store {
     pub fn open(dir: &Path) -> io::Result<Store> {
         files::private_dir(dir)?;
         files::private_dir(&dir.join("history"))?;
-        let index = match std::fs::read_to_string(dir.join("index.json")) {
-            Ok(text) => serde_json::from_str::<Index>(&text).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Index {
-                version: VERSION,
-                next: 1,
-                sessions: BTreeMap::from([(HOME, Session { name: HOME_NAME.to_string(), ..Session::default() })]),
-                views: BTreeMap::new(),
-                approvals: Vec::new(),
-                next_turn: 1,
-                notes: Vec::new(),
-                next_note: 1,
-                next_event: 1,
-                cursors: BTreeMap::new(),
-            },
-            Err(error) => return Err(error),
-        };
-        if index.version != VERSION || !index.sessions.contains_key(&HOME) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "an index of another version"));
-        }
-        let store = Store { dir: dir.to_path_buf(), state: Mutex::new(State { index, erasing: BTreeSet::new() }) };
-        store.drop_erased()?;
+        let store = Store { dir: dir.to_path_buf() };
+        let _held = store.hold()?;
+        store.drop_erased(&store.load()?)?;
         Ok(store)
     }
 
@@ -189,19 +163,48 @@ impl Store {
         }
     }
 
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Held while a command reads and writes: this store's files are changed by one at a time, in this
+    /// process or another.
+    fn hold(&self) -> io::Result<std::fs::File> {
+        let file = files::open_private(&self.dir.join("lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    /// The index as it is on the disk; an empty Coordinatr when there is none yet.
+    fn load(&self) -> io::Result<Index> {
+        let damaged = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
+        let index = match std::fs::read_to_string(self.dir.join("index.json")) {
+            Ok(text) => serde_json::from_str::<Index>(&text).map_err(|error| damaged(error.to_string()))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Index {
+                version: VERSION,
+                next: 1,
+                sessions: BTreeMap::from([(HOME, Session { name: HOME_NAME.to_string(), ..Session::default() })]),
+                views: BTreeMap::new(),
+                approvals: Vec::new(),
+                next_turn: 1,
+                notes: Vec::new(),
+                next_note: 1,
+                next_event: 1,
+                cursors: BTreeMap::new(),
+            },
+            Err(error) => return Err(error),
+        };
+        if index.version != VERSION || !index.sessions.contains_key(&HOME) {
+            return Err(damaged("an index of another version".to_string()));
+        }
+        Ok(index)
     }
 
     /// Changes the index and saves it. A change that is refused, or cannot be saved, did not happen.
-    fn change<T>(&self, context: &Context, change: impl FnOnce(&mut Index, &BTreeSet<u32>) -> Result<T, Refusal>) -> Result<T, Refusal> {
-        let mut state = self.state();
-        let mut index = state.index.clone();
+    fn change<T>(&self, context: &Context, change: impl FnOnce(&mut Index) -> Result<T, Refusal>) -> Result<T, Refusal> {
+        let _held = self.hold()?;
+        let before = self.load()?;
+        let mut index = before.clone();
         expire(&mut index, context.now);
-        let answer = change(&mut index, &state.erasing)?;
-        if index != state.index {
+        let answer = change(&mut index)?;
+        if index != before {
             self.save(&index)?;
-            state.index = index;
         }
         Ok(answer)
     }
@@ -215,12 +218,11 @@ impl Store {
     }
 
     /// Removes the history files whose session is gone or empty: an erasure cut short left them.
-    fn drop_erased(&self) -> io::Result<()> {
-        let state = self.state();
+    fn drop_erased(&self, index: &Index) -> io::Result<()> {
         for entry in std::fs::read_dir(self.dir.join("history"))? {
             let path = entry?.path();
             let number = path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.parse::<u32>().ok());
-            if number.is_some_and(|number| state.index.sessions.get(&number).is_none_or(|session| session.bytes == 0)) {
+            if number.is_some_and(|number| index.sessions.get(&number).is_none_or(|session| session.bytes == 0)) {
                 files::remove(&path)?;
             }
         }
@@ -243,7 +245,7 @@ impl Store {
     }
 
     fn open_view(&self, view: &View, context: &Context) -> Result<Value, Refusal> {
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             let first = !index.views.contains_key(&view.key());
             let (selected, returned) = enter(index, view, context);
             let mut answer = json!({ "first": first, "session": selected, "returned": returned });
@@ -259,7 +261,7 @@ impl Store {
 
     /// Unpairing: the view goes with its topics, and every session stays.
     fn close(&self, view: &View, context: &Context) -> Result<Value, Refusal> {
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             match view.topic {
                 Some(_) => index.views.retain(|key, _| *key != view.key()),
                 None => index.views.retain(|_, state| state.base != view.base()),
@@ -274,7 +276,7 @@ impl Store {
         if words.trim().is_empty() && names.is_empty() {
             return Err(Refusal::Bad("text"));
         }
-        self.change(context, |index, erasing| {
+        self.change(context, |index| {
             let (selected, returned) = enter(index, view, context);
             let thread = selected.and_then(|number| index.sessions.get(&number)?.thread.clone());
             if view.leaves() && (context.sealed)(thread.as_deref()) {
@@ -290,10 +292,10 @@ impl Store {
                 None => create(index, context.now, &view.messenger),
             };
             state_of(index, view).selected = Some(number);
-            if erasing.contains(&number) {
+            let session = index.sessions.get(&number).ok_or(Refusal::NotFound)?;
+            if session.erased_at(context.now) {
                 return Err(Refusal::Busy);
             }
-            let session = index.sessions.get(&number).ok_or(Refusal::NotFound)?;
             if let Some(running) = &session.running {
                 return Ok(while_running(number, running, returned));
             }
@@ -323,7 +325,7 @@ impl Store {
         let key = args["turn"].as_u64().ok_or(Refusal::Bad("turn"))?;
         let thread = id(args, "thread")?;
         let turn = if args["turnId"].is_null() { None } else { Some(id(args, "turnId")?) };
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             let Some(number) = running_of(index, view, key) else { return Ok(json!({ "stopped": true })) };
             if index.sessions.iter().any(|(other, session)| *other != number && session.thread.as_deref() == Some(&thread)) {
                 return Err(Refusal::Bad("thread"));
@@ -342,7 +344,7 @@ impl Store {
         let key = args["turn"].as_u64().ok_or(Refusal::Bad("turn"))?;
         let words = args["text"].as_str().unwrap_or_default();
         let names = names(args)?;
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             let Some(number) = running_of(index, view, key) else { return Ok(json!({ "stopped": true })) };
             let first_file = index.sessions[&number].files.len() + 1;
             if !words.is_empty() || !names.is_empty() {
@@ -364,7 +366,7 @@ impl Store {
     /// Ends the turn of the session this view shows, whichever view asked for it. The caller interrupts
     /// it at the app-server by the ids it gets.
     fn stop(&self, view: &View, context: &Context) -> Result<Value, Refusal> {
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             let (selected, returned) = enter(index, view, context);
             let Some(number) = selected.filter(|number| visible(index, view, *number, context).is_ok()) else {
                 return Ok(json!({ "stopped": false, "returned": returned }));
@@ -384,13 +386,11 @@ impl Store {
         if view.topic.is_some() {
             return Err(Refusal::Topic);
         }
-        self.change(context, |index, erasing| {
+        self.change(context, |index| {
             enter(index, view, context);
             let number = which(index)?;
-            if erasing.contains(&number) {
-                return Err(Refusal::NotFound);
-            }
-            let messages = index.sessions.get(&number).ok_or(Refusal::NotFound)?.messages;
+            let session = index.sessions.get(&number).filter(|session| !session.erased_at(context.now)).ok_or(Refusal::NotFound)?;
+            let messages = session.messages;
             let state = state_of(index, view);
             state.selected = Some(number);
             state.read.entry(number).or_insert(messages);
@@ -403,7 +403,7 @@ impl Store {
     }
 
     fn threads(&self, view: &View, context: &Context) -> Result<Value, Refusal> {
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             let (_, returned) = enter(index, view, context);
             let mut listed: Vec<(&u32, &Session)> = index.sessions.iter().filter(|(number, _)| visible(index, view, **number, context).is_ok()).collect();
             listed.sort_by_key(|(number, session)| (std::cmp::Reverse(session.used), **number));
@@ -421,7 +421,7 @@ impl Store {
             Value::Null => HISTORY_DEFAULT,
             count => count.as_u64().filter(|count| *count > 0).ok_or(Refusal::Bad("n"))?.min(HISTORY_MOST),
         };
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             let (selected, returned) = enter(index, view, context);
             let Some(number) = selected else { return Ok(json!({ "session": null, "messages": [], "returned": returned })) };
             visible(index, view, number, context)?;
@@ -433,7 +433,7 @@ impl Store {
 
     fn find(&self, view: &View, args: &Value, context: &Context) -> Result<Value, Refusal> {
         let words = args["text"].as_str().map(str::trim).filter(|words| !words.is_empty()).ok_or(Refusal::Bad("text"))?.to_lowercase();
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             let (_, returned) = enter(index, view, context);
             let mut found = Vec::new();
             for number in index.sessions.keys() {
@@ -453,7 +453,7 @@ impl Store {
     /// Where a numbered file of this view's session is; the caller reads it.
     fn file(&self, view: &View, args: &Value, context: &Context) -> Result<Value, Refusal> {
         let wanted = number(args, "n")? as usize;
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             let (selected, _) = enter(index, view, context);
             let session = visible(index, view, selected.ok_or(Refusal::NotFound)?, context)?;
             let name = wanted.checked_sub(1).and_then(|at| session.files.get(at)).ok_or(Refusal::NotFound)?;
@@ -466,7 +466,7 @@ impl Store {
         if name.is_empty() {
             return Err(Refusal::Bad("text"));
         }
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             let (selected, _) = enter(index, view, context);
             let number = selected.ok_or(Refusal::NotFound)?;
             if number == HOME {
@@ -479,7 +479,7 @@ impl Store {
     }
 
     fn status(&self, view: &View, context: &Context) -> Result<Value, Refusal> {
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             let (selected, returned) = enter(index, view, context);
             let thread = selected.and_then(|number| index.sessions.get(&number)?.thread.as_deref());
             let mut answer = json!({ "airgapped": (context.sealed)(thread), "returned": returned });
@@ -504,7 +504,7 @@ impl Store {
         if choices.is_empty() {
             return Err(Refusal::Bad("choices"));
         }
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             let Some(session) = running_of(index, view, key) else { return Ok(json!({ "stopped": true })) };
             if index.approvals.iter().any(|approval| approval.id == id) {
                 return Err(Refusal::Bad("id"));
@@ -518,7 +518,7 @@ impl Store {
     fn answer(&self, view: &View, args: &Value, context: &Context) -> Result<Value, Refusal> {
         let id = id(args, "approval")?;
         let choice = args["choice"].as_str().ok_or(Refusal::Bad("choice"))?.to_string();
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             enter(index, view, context);
             let at = index.approvals.iter().position(|approval| approval.id == id).ok_or(Refusal::NotFound)?;
             visible(index, view, index.approvals[at].session, context)?;
@@ -537,7 +537,7 @@ impl Store {
     /// What became of an approval, for the bridge that holds the app-server's request.
     fn decision(&self, view: &View, args: &Value, context: &Context) -> Result<Value, Refusal> {
         let id = id(args, "approval")?;
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             let approval = index.approvals.iter().find(|approval| approval.id == id && approval.view == view.key()).ok_or(Refusal::NotFound)?;
             Ok(match &approval.answer {
                 Some((choice, by)) => json!({ "state": "answered", "choice": choice, "by": by }),
@@ -549,7 +549,7 @@ impl Store {
 
     /// What a view was not told yet. Nothing here counts as its person writing.
     fn notices(&self, view: &View, context: &Context) -> Result<Value, Refusal> {
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             let state = index.views.get(&view.key()).ok_or(Refusal::NotFound)?;
             let told = |number: u32| !index.sessions.contains_key(&number) || visible(index, view, number, context).is_ok();
             let events: Vec<&Value> = state.events.iter().filter(|event| event["session"].as_u64().is_none_or(|number| told(number as u32))).collect();
@@ -566,7 +566,7 @@ impl Store {
     /// What the view was given: the last note, and the events by their numbers.
     fn seen(&self, view: &View, args: &Value, context: &Context) -> Result<Value, Refusal> {
         let events: Vec<u64> = serde_json::from_value(args["events"].clone()).unwrap_or_default();
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             let newest = index.next_note - 1;
             let state = index.views.get_mut(&view.key()).ok_or(Refusal::NotFound)?;
             state.noted = state.noted.max(args["note"].as_u64().unwrap_or(0).min(newest));
@@ -578,14 +578,15 @@ impl Store {
     }
 
     /// How far `source` was read; None when it never was.
-    pub fn cursor(&self, source: &str) -> Option<String> {
-        self.state().index.cursors.get(source).cloned()
+    pub fn cursor(&self, source: &str) -> io::Result<Option<String>> {
+        let _held = self.hold()?;
+        Ok(self.load()?.cursors.get(source).cloned())
     }
 
     /// Records the results of `source` up to `cursor` in Coordinatr and for every private messenger.
     /// They start no turn and move no view. Does nothing when another caller read past `from` first.
     pub fn add_notes(&self, source: &str, from: Option<&str>, cursor: &str, notes: Vec<Note>, context: &Context) -> Result<(), Refusal> {
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             if index.cursors.get(source).map(String::as_str) != from {
                 return Ok(());
             }
@@ -604,37 +605,43 @@ impl Store {
         if number == Some(HOME) {
             return Err(Refusal::Permanent);
         }
-        self.change(context, |index, _| {
+        self.change(context, |index| {
             let (selected, _) = enter(index, view, context);
             if number.is_none() && selected != Some(HOME) {
                 return Err(Refusal::Bad("only from Coordinatr"));
             }
-            visible(index, view, number.unwrap_or(HOME), context).map(|_| ())
-        })?;
-        if confirmed != if number.is_none() { "FORGET" } else { "DELETE" } {
-            return Err(Refusal::Unconfirmed);
-        }
-        let number = number.unwrap_or(HOME);
-        let mut state = self.state();
-        let session = state.index.sessions.get(&number).ok_or(Refusal::NotFound)?;
-        if session.running.is_some() || state.erasing.contains(&number) {
-            return Err(Refusal::Busy);
-        }
-        let thread = session.thread.clone();
-        state.erasing.insert(number);
-        Ok(Erase { session: number, thread, by: view.key() })
+            let number = number.unwrap_or(HOME);
+            visible(index, view, number, context)?;
+            if confirmed != if number == HOME { "FORGET" } else { "DELETE" } {
+                return Err(Refusal::Unconfirmed);
+            }
+            let session = index.sessions.get_mut(&number).ok_or(Refusal::NotFound)?;
+            if session.running.is_some() || session.erased_at(context.now) {
+                return Err(Refusal::Busy);
+            }
+            session.erasing = Some(context.now);
+            Ok(Erase { session: number, thread: session.thread.clone(), by: view.key() })
+        })
     }
 
     /// Ends an erasure. `done` false, when the app-server kept the thread: everything stays.
     pub fn erase_end(&self, erase: Erase, done: bool, context: &Context) -> Result<Value, Refusal> {
         let number = erase.session;
-        let erased = if done { self.change(context, |index, _| erase_session(index, number, &erase.by, context.now)) } else { Ok(()) };
-        // The index forgot the words first, so a failure here leaves a file that nothing reads; the
-        // next start removes it.
-        let removed = if done && erased.is_ok() { files::remove(&self.history_file(number)) } else { Ok(()) };
-        self.state().erasing.remove(&number);
-        erased?;
-        removed?;
+        self.change(context, |index| {
+            if done {
+                return erase_session(index, number, &erase.by, context.now);
+            }
+            if let Some(session) = index.sessions.get_mut(&number) {
+                session.erasing = None;
+            }
+            Ok(())
+        })?;
+        if done {
+            // The index forgot the words first, so a failure here leaves a file that nothing reads; the
+            // next start removes it.
+            let _held = self.hold()?;
+            files::remove(&self.history_file(number))?;
+        }
         Ok(json!({ "erased": done, "session": number }))
     }
 }

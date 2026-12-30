@@ -153,9 +153,13 @@ fn view_of(body: &Value) -> Result<View, Response> {
     Ok(View { messenger, identity, topic })
 }
 
-/// The folder a thread works in; None when this server cannot tell.
-fn folder_of(server: &Server, thread: &str) -> Option<PathBuf> {
-    ask::folder_of(&server.ask_root(), thread).or_else(|| crate::chat_repos::repo_thread_cwd(&server.config.codex_home, thread).map(PathBuf::from))
+/// The folder a thread works in: an Ask folder, a checkout or the desk folder. None when this server
+/// knows none; an error when it may not be used, or the air gap is on in the desk folder.
+fn folder_of(server: &Server, thread: &str) -> Result<Option<PathBuf>, String> {
+    let (home, config) = (&server.config.codex_home, server.config.user_config.as_deref());
+    let settings = crate::chat_settings::ChatSettings::load_for(Some(home), config);
+    let desk = crate::desk_phone::checked_thread(home, thread, settings.desk_folder.as_deref().filter(|_| settings.desk_work), config)?;
+    Ok(desk.or_else(|| ask::folder_of(&server.ask_root(), thread)).or_else(|| crate::chat_repos::repo_thread_cwd(home, thread).map(PathBuf::from)))
 }
 
 /// Whether a thread's words must stay on this machine: the air gap is on for the user, the thread or
@@ -165,13 +169,10 @@ fn sealed(server: &Server, thread: Option<&str>) -> bool {
         return true;
     }
     let Some(thread) = thread else { return false };
-    let settings = crate::chat_settings::ChatSettings::load_for(Some(&server.config.codex_home), server.config.user_config.as_deref());
-    let desk = settings.desk_folder.as_deref().filter(|_| settings.desk_work);
-    let folder = match crate::desk_phone::checked_thread(&server.config.codex_home, thread, desk, server.config.user_config.as_deref()) {
-        Ok(desk) => desk.or_else(|| folder_of(server, thread)),
-        Err(_) => return true,
-    };
-    folder.is_none_or(|folder| crate::desk_phone::sealed(Some(thread), &folder) || crate::server::thread_airgapped_on(Some(thread), Some(&folder)))
+    match folder_of(server, thread) {
+        Ok(Some(folder)) => crate::desk_phone::sealed(Some(thread), &folder) || crate::server::thread_airgapped_on(Some(thread), Some(&folder)),
+        Ok(None) | Err(_) => true,
+    }
 }
 
 fn now() -> u64 {
@@ -219,7 +220,7 @@ async fn command(
                     if name == "notices" {
                         read_night(&server, &store, &context)?;
                     }
-                    if name == "bind" && args["thread"].as_str().is_none_or(|thread| folder_of(&server, thread).is_none()) {
+                    if name == "bind" && args["thread"].as_str().is_none_or(|thread| folder_of(&server, thread) == Ok(None)) {
                         return Err(Refusal::Bad("thread"));
                     }
                     store.command(&view, &name, &args, &context)
@@ -249,7 +250,7 @@ async fn send_file(server: Arc<Server>, found: &Value) -> Response {
 /// Night Shift's reports that nobody recorded yet, each with the time it was written. The first look
 /// only notes where they stand: an old report is no news.
 fn read_night(server: &Server, store: &Store, context: &Context) -> Result<(), Refusal> {
-    let from = store.cursor("night");
+    let from = store.cursor("night")?;
     let night = crate::server::night_dir(server);
     let (reports, latest) = crate::night_phone::reports_after(&night, from.as_deref().unwrap_or_default());
     // A folder that is empty, or cannot be read now, never takes the place back.

@@ -31,3 +31,6 @@ pub const HOME: u32 = 0;
 pub const HOME_NAME: &str = "Coordinatr";
 /// How long an approval waits for an answer before it is declined.
 pub const APPROVAL_MS: u64 = 10 * 60 * 1000;
+/// How long an erasure may take before the session is open again. Longer than the web service gives
+/// the app-server to delete the thread.
+pub const ERASE_MS: u64 = 60 * 1000;

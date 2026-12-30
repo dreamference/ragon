@@ -6,6 +6,8 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::ERASE_MS;
+
 /// The layout this build reads and writes. A file of another one is refused, never rewritten.
 pub(crate) const VERSION: u32 = 1;
 
@@ -40,6 +42,15 @@ pub(crate) struct Session {
     pub bytes: u64,
     pub running: Option<Running>,
     pub files: Vec<String>,
+    /// When its erasure began, while one is under way.
+    pub erasing: Option<u64>,
+}
+
+impl Session {
+    /// Whether an erasure is under way. One that stopped in the middle no longer counts after a while.
+    pub(crate) fn erased_at(&self, now: u64) -> bool {
+        self.erasing.is_some_and(|began| now.saturating_sub(began) < ERASE_MS)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
