@@ -1,29 +1,15 @@
 #!/usr/bin/env bash
-# est_minutes=3
-# needs=none
-# Run the trace-view tests on temporary stores and a fixed clock.
-set -u -o pipefail
-platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
-head=${RAGON_RUN_HEAD:-unknown}
-work=""
-finish() {
-    [ -z "$work" ] || rm -rf "$work"
-    echo "RUN-RESULT issue=5814 result=$1 platform=$platform head=$head needs=none"
-    [ "$1" = PASS ] && exit 0
-    exit 1
-}
-cd "$(dirname "$0")/.." || finish FAIL
-head="$(git rev-parse HEAD 2>/dev/null || echo "$head")"
-work="$(mktemp -d)" || finish FAIL
-tar --exclude=target -cf - ragon-rs/log ragon-rs/vectors | tar -xf - -C "$work" || finish FAIL
-
-manifest="$work/ragon-rs/log/Cargo.toml"
-for test in overview_filters_trace_rows_by_selected_period detail_keeps_a_root_stored_after_the_span_cap; do
-    log="$(cargo test --manifest-path "$manifest" --test telemetry_view "$test" -- --exact 2>&1)" || {
-        printf '%s\n' "$log"
-        finish FAIL
-    }
-    printf '%s\n' "$log"
-    [[ "$log" == *"test $test ... ok"* ]] || finish FAIL
-done
-finish PASS
+# est_minutes=4 needs=none platform=linux,spark,mac scope=shared kit=none tools=cargo
+# covers: the trace list and total follow the selected period; a root stored after the span cap stays in the detail.
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 5814 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+export CARGO_TARGET_DIR="$fixture/target" CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4 RUSTC_WRAPPER=
+copy_source ragon-rs/log ragon-rs/vectors || exit 1
+name=overview_filters_trace_rows_by_selected_period
+(cd "$fixture/source/ragon-rs/log" && cargo test --test telemetry_view "$name" -- --exact) 2>&1 | tee "$RUN_EVIDENCE/${name##*::}.log"
+expect_cargo_pass "$RUN_EVIDENCE/${name##*::}.log" "$name" || exit 1
+name=detail_keeps_a_root_stored_after_the_span_cap
+(cd "$fixture/source/ragon-rs/log" && cargo test --test telemetry_view "$name" -- --exact) 2>&1 | tee "$RUN_EVIDENCE/${name##*::}.log"
+expect_cargo_pass "$RUN_EVIDENCE/${name##*::}.log" "$name" || exit 1
+finish_run
