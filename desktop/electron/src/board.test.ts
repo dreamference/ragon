@@ -64,9 +64,9 @@ describe("the agent message board", () => {
 });
 
 function expectSchema(source: string, fixture: string): void {
-  const found = /const SCHEMA: &str = "\n([\s\S]*?)";/.exec(source);
+  const found = /const SCHEMA: &str = "\n([\s\S]*?)";/.exec(source.replaceAll("\r\n", "\n"));
   expect(found, "SCHEMA constant not found in local.rs").not.toBeNull();
-  expect((found as RegExpExecArray)[1]).toBe(fixture);
+  expect((found as RegExpExecArray)[1]).toBe(fixture.replaceAll("\r\n", "\n"));
 }
 
 // The SQL fixture is a copy of the extension's `SCHEMA` constant. Where the patched Codex source is
@@ -85,8 +85,7 @@ describe("the board's schema copy", () => {
     expectSchema(fs.readFileSync(file, "utf8"), SCHEMA);
   });
 
-  // bug #5704: a Windows checkout may use CRLF in either file.
-  it.fails("compares the schema copy with LF or CRLF in either file", () => {
+  it("compares the schema copy with LF or CRLF in either file", () => {
     const sql = SCHEMA.replaceAll("\r\n", "\n");
     const source = `const SCHEMA: &str = "\n${sql}";\n`;
     const crlfSource = source.replaceAll("\n", "\r\n");
