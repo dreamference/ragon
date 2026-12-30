@@ -84,6 +84,32 @@ def test_a_default_engine_that_cannot_start_is_replaced_by_sglang_with_one_warni
     assert "server_engine" in warnings[0]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6055: fallback cleans up before it owns the port")
+def test_failed_image_preflights_preserve_the_old_server(monkeypatch):
+    harness = _Harness(monkeypatch, "pull")
+    serving = {"engine": True, "gate": True}
+
+    def unavailable(manager, **kwargs):
+        harness.engines.append(kwargs["engine"])
+        raise RuntimeError("Docker image is missing locally and could not be obtained.")
+
+    def stop(manager, port=8000):
+        serving["engine"] = False
+
+    def remove(manager, port=8000):
+        serving["gate"] = False
+
+    monkeypatch.setattr(VLLMServerManager, "start_server", unavailable)
+    monkeypatch.setattr(VLLMServerManager, "stop_server", stop)
+    monkeypatch.setattr(VLLMServerManager, "remove_server", remove)
+
+    with pytest.raises(RuntimeError, match="image is missing locally"):
+        DreamferenceCLIController.run_cli(["server", "start"])
+
+    assert len(harness.engines) == 2 and harness.engines[1] == ENGINE_SGLANG
+    assert serving == {"engine": True, "gate": True}
+
+
 def test_an_engine_chosen_with_the_flag_gets_the_error_and_no_fallback(monkeypatch, capsys):
     harness = _Harness(monkeypatch, "pull")
     with pytest.raises(RuntimeError, match="could not be obtained"):
