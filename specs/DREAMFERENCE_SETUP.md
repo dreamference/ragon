@@ -106,6 +106,13 @@ ragon                                       # the terminal agent
 
 ### 3.2. Install from a release: `install.sh`
 
+The description below records the earlier release behavior. For 0.9.13,
+[the packaging spec](DREAMFERENCE_PACKAGING.md#11-install-channels-and-contents)
+defines the install channels and pinned Python. Its
+[installer rules](DREAMFERENCE_PACKAGING.md#12-install-update-and-remove)
+replace automatic node selection with a role question on eligible hardware
+and define the checked and unattended forms.
+
 No checkout and nothing compiled. `install.sh` (repository root; attached to every release) installs from a published release; on Windows, `install.ps1` installs the client (an unsigned preview, RAGON_WINDOWS_ARM):
 
 ```bash
