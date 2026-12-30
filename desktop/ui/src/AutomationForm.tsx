@@ -31,7 +31,8 @@ export interface AutomationFormProps {
   projects: string[];
   defaultProject: string | null;
   permissions: ResolvedAutomationPermissions;
-  timezone?: string;
+  /** Null when the owning scheduler does not supply its time zone. */
+  timezone?: string | null;
   nowMs?: number;
   onProjectFocus?: (cwd: string | null) => void;
   onCancel: () => void;
@@ -77,7 +78,9 @@ export function AutomationForm(props: AutomationFormProps) {
     props.onProjectFocus?.(cwds[0] ?? null);
   }, [cwds[0]]);
 
-  const tz = props.timezone ?? localTimezone();
+  const zoneKnown = props.timezone !== null;
+  // Validate the rule even when the owner cannot supply a zone for its preview.
+  const tz = props.timezone ?? (zoneKnown ? localTimezone() : "UTC");
   const baseNow = props.nowMs ?? Date.now();
   const createdMs = file?.created_at ?? baseNow;
 
@@ -314,7 +317,7 @@ export function AutomationForm(props: AutomationFormProps) {
         </label>
 
         <div className="automation-rrule-preview" aria-live="polite">
-          {schedulePreview.ok ? (
+          {schedulePreview.ok ? zoneKnown ? (
             <>
               <div className="planned-note">
                 <strong>Next {schedulePreview.occurrencesUtc.length} runs (UTC):</strong>{" "}
@@ -327,6 +330,8 @@ export function AutomationForm(props: AutomationFormProps) {
                 <p className="planned-note">Non-zero BYSECOND is truncated to :00 of that minute.</p>
               ) : null}
             </>
+          ) : (
+            <p className="planned-note">The scheduler’s time zone is unavailable.</p>
           ) : (
             <p className="automation-error" role="alert">Invalid RRULE: {schedulePreview.error}</p>
           )}

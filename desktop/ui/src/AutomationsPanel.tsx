@@ -290,6 +290,7 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
       {form && !(notRun && !form.editing) ? (
         <AutomationForm
           key={form.editing?.id ?? "new"} editing={form.editing} machine={machine} projects={props.projects} defaultProject={props.defaultProject}
+          timezone={notRun && !form.editing?.foreign ? undefined : null}
           permissions={permissions} onProjectFocus={showPermissions} notice={notice} onCancel={() => setForm(null)}
           onSaved={(saved) => {
             setForm(null);

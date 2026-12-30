@@ -99,7 +99,7 @@ describe("the automations", () => {
     expect(box.textContent).toContain("Task daily");
   });
 
-  it.fails("withholds the UTC preview when the scheduler zone is unknown (bug #6387)", async () => {
+  it("withholds the UTC preview when the scheduler zone is unknown (bug #6387)", async () => {
     const peer = sampleAutomation({ id: "peer", owner: "node-b", foreign: true });
     await show({ openCreate: true }, [], [peer]);
     const preview = () => box.querySelector(".automation-rrule-preview")?.textContent;
