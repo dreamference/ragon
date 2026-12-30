@@ -1,13 +1,12 @@
 diff --git a/codex-rs/exec/tests/suite/resume.rs b/codex-rs/exec/tests/suite/resume.rs
-index 1594b6d..2b70ddc 100644
+index 1594b6d..01823a5 100644
 --- a/codex-rs/exec/tests/suite/resume.rs
 +++ b/codex-rs/exec/tests/suite/resume.rs
-@@ -893,6 +893,33 @@ async fn exec_resume_accepts_images_after_subcommand() -> anyhow::Result<()> {
+@@ -893,6 +893,32 @@ async fn exec_resume_accepts_images_after_subcommand() -> anyhow::Result<()> {
      Ok(())
  }
  
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+#[ignore = "bug #5992"]
 +async fn explicit_missing_name_reports_error() -> anyhow::Result<()> {
 +    skip_if_no_network!(Ok(()));
 +
