@@ -23,5 +23,7 @@ cd "$RUN_REPO"
 if [[ -z ${RUN_PYTHON:-} ]]; then
     prepare_run_python
 fi
-run_pytest 1 tests/test_night_shift_migrate.py::test_foreground_scheduler_alone_preserves_legacy_timer
+run_pytest 2 \
+    tests/test_night_shift_migrate.py::test_foreground_scheduler_alone_preserves_legacy_timer \
+    tests/test_night_shift_migrate.py::test_an_enabled_service_with_a_live_lock_is_ready
 finish_run

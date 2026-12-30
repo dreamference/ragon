@@ -99,6 +99,22 @@ def _linux_host(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sys.platform", "linux")
 
 
+def _show_linux_lock(patch: pytest.MonkeyPatch, st: os.stat_result) -> None:
+    """Supply the Linux lock record on macOS while the stand-in holds its real flock."""
+    proc_locks = Path("/proc/locks")
+    if not hasattr(os, "major") or proc_locks.is_file():
+        return
+    key = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
+    read_text = Path.read_text
+
+    def read_lock_table(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path == proc_locks:
+            return f"1: FLOCK ADVISORY WRITE {os.getpid()} {key} 0 EOF\n"
+        return read_text(path, *args, **kwargs)
+
+    patch.setattr(Path, "read_text", read_lock_table)
+
+
 @contextmanager
 def _live_scheduler_standin(codex_home: Path, *, fresh: bool = True) -> Iterator[Path]:
     """Holds `.scheduler.lock` with a real OS flock and writes `scheduler.json`."""
@@ -111,9 +127,10 @@ def _live_scheduler_standin(codex_home: Path, *, fresh: bool = True) -> Iterator
         json.dumps({"last_tick_ms": tick, "next_due_ms": {}}),
         encoding="utf-8",
     )
-    with lock_path.open("w", encoding="utf-8") as handle:
+    with lock_path.open("w", encoding="utf-8") as handle, pytest.MonkeyPatch.context() as patch:
         FileLock.lock(handle, wait=False)
         try:
+            _show_linux_lock(patch, os.fstat(handle.fileno()))
             yield state_path
         finally:
             FileLock.unlock(handle)
@@ -657,11 +674,6 @@ def _update_migrate() -> int:
     return result.value.code
 
 
-@pytest.mark.xfail(
-    not Path("/proc/locks").is_file(),
-    strict=True,
-    reason="bug #5819: simulated Linux scheduler ownership needs a lock table on macOS",
-)
 def test_an_enabled_service_with_a_live_lock_is_ready(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
