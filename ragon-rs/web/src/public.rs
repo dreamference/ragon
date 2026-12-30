@@ -615,7 +615,7 @@ fn refuse() -> Response {
 }
 
 /// The single value of header `name`, None if absent, repeated or not text.
-fn single<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+pub(crate) fn single<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?;
     if values.next().is_some() {
@@ -679,11 +679,13 @@ async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> R
         }
         next.run(request).await
     };
+    let ui_policy = response.extensions_mut().remove::<crate::server::UiDocumentPolicy>();
     let headers = response.headers_mut();
     // A proxied policy can narrow the public policy. Only our known app and resume
     // policies already meet the public script and framing requirements on their own.
     let policies: Vec<_> = headers.get_all(header::CONTENT_SECURITY_POLICY).iter().cloned().collect();
-    let app_policy = policies.iter().any(|p| p == crate::server::CSP || p == crate::server::RESUME_CSP);
+    let app_policy = policies.iter().any(|p| p == crate::server::CSP || p == crate::server::RESUME_CSP
+        || ui_policy.as_ref().is_some_and(|ui| p == &ui.0));
     if !app_policy {
         headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
         for policy in policies {
