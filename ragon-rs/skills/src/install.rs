@@ -1388,4 +1388,14 @@ mod tests {
         std::os::windows::fs::symlink_file("/etc/passwd", source.join("leak")).unwrap();
         assert!(copy_local(&source, &root.join("out2")).is_err_and(|error| error.contains("points outside")));
     }
+
+    /// #6213: a name under the prefix of the link folders is refused before anything is installed.
+    #[test]
+    #[ignore = "bug #6213"]
+    fn validate_refuses_reserved_from_prefix() {
+        let dir = scratch("reserved-prefix");
+        std::fs::write(dir.join("SKILL.md"), "---\nname: from-example\ndescription: Read notes.\n---\n# x\n").unwrap();
+        let refused = validate(&dir).map(|staged| staged.name);
+        assert!(refused.as_ref().is_err_and(|error| error.contains("\"from-\"")), "{refused:?}");
+    }
 }
