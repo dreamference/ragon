@@ -968,6 +968,24 @@ def test_pairing_stops_when_ssh_keygen_cannot_make_the_key(monkeypatch, capsys):
     assert "ssh-keygen could not create" in capsys.readouterr().out
 
 
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6117: a pairing key without its .pub file is deleted",
+)
+def test_ensure_key_rebuilds_missing_pub_from_private_key():
+    made = NodePairing.ensure_key()
+    key = NodePairing.key_path()
+    public = Path(f"{key}.pub")
+    private = key.read_bytes()
+    public.unlink()
+    again = NodePairing.ensure_key()
+    assert key.read_bytes() == private, "the private key that every paired node trusts is gone"
+    assert again == made
+    assert public.read_text(encoding="utf-8").strip() == made
+
+
 def test_a_half_written_key_pair_is_replaced_and_a_failing_ssh_keygen_is_reported(monkeypatch):
     key = NodePairing.key_path()
     key.parent.mkdir(parents=True, exist_ok=True)

@@ -2183,6 +2183,22 @@ mod tests {
         std::fs::remove_dir_all(&state).unwrap();
     }
 
+    #[test]
+    #[ignore = "bug #6117"]
+    fn ensure_key_rebuilds_missing_pub_without_replacing_private_key() {
+        let d = dir("rebuild-pub");
+        let key = key_path(&d);
+        let made = ensure_key(&key).unwrap();
+        let private = std::fs::read(&key).unwrap();
+        let public = PathBuf::from(format!("{}.pub", key.display()));
+        std::fs::remove_file(&public).unwrap();
+        let again = ensure_key(&key);
+        assert!(std::fs::read(&key).unwrap() == private, "the private key that every paired node trusts is gone");
+        assert_eq!(again.as_deref(), Some(made.as_str()));
+        assert_eq!(std::fs::read_to_string(&public).unwrap().trim(), made);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// Runs the forced command a line carries, as sshd would, against a node called `node-b`.
     fn asked(text: &str, request: &str, keys: &Path) -> (Option<i32>, String) {
         let forced = text.lines().last().unwrap().split('"').nth(1).unwrap();
