@@ -4911,7 +4911,6 @@ def test_a_key_sent_again_to_an_account_that_gave_it_back_is_on_record(monkeypat
     assert KeyAccounts.may_have(NodePairing.stored(NODE)).keys() == {"owner", "guest"}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5790: a saved fleet entry blocks push enrollment")
 def test_push_replaces_an_imported_fleet_placeholder(push_recording):
     from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
 

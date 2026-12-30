@@ -52,6 +52,19 @@ fn allows_runtime_root(action: &str, root: &str) -> bool {
         )
 }
 
+/// Fleet files from older releases recorded the node's name before it had a paired account.
+fn imported_placeholder(record: &Value, id: &str) -> bool {
+    crate::policy::admin_node_id(id)
+        && record["node"] == id
+        && record["imported"] == true
+        && record["name"].as_str().is_some_and(|name| !name.is_empty())
+        && record.as_object().is_some_and(|fields| {
+            fields.keys().all(|key| {
+                matches!(key.as_str(), "node" | "name" | "address" | "imported" | "unconfirmed")
+            })
+        })
+}
+
 fn member_has_developer_source(action: &str, summary_result: &Value) -> bool {
     if summary_result.get("ok").and_then(Value::as_bool) != Some(true) {
         return false;
@@ -290,7 +303,9 @@ impl Fleet for LocalRuntime {
                 return None;
             }
             // Not a node of the fleet, and no reason to call the fleet incomplete.
-            if read_json(&path).is_some_and(|record| crate::policy::unpaired_record(&record)) {
+            if read_json(&path).is_some_and(|record| {
+                crate::policy::unpaired_record(&record) || imported_placeholder(&record, id)
+            }) {
                 continue;
             }
             nodes.push(self.member(id)?);
@@ -1994,7 +2009,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5790: an imported fleet placeholder makes the inventory incomplete"]
     fn imported_unpaired_placeholder_does_not_block_confirmed_fleet() {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join(".config/dreamference");
