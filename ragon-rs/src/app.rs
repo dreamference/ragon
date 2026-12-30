@@ -226,8 +226,8 @@ struct Desktop<'a> {
     /// The model server's host, when neither the environment nor `config.toml` names a node.
     host: &'a (dyn Fn() -> Option<String> + Sync),
     find_primary: PrimaryFinder,
-    /// The installed app; an app bundle counts only when the argument is true.
-    find_app: &'a (dyn Fn(bool) -> Option<PathBuf> + Sync),
+    /// The installed app, including a locally installed macOS bundle.
+    find_app: &'a (dyn Fn() -> Option<PathBuf> + Sync),
     /// Runs one tool of the macOS installation.
     run_tool: &'a (dyn Fn(&str, &[&OsStr]) -> anyhow::Result<()> + Sync),
     /// Runs the Windows installer.
@@ -364,9 +364,7 @@ pub async fn open(args: &[String]) -> i32 {
         issuer: crate::auth::signin_rpc::issuer(),
         host: &crate::configured_vllm_host,
         find_primary: Arc::new(|home, id| Box::pin(crate::remote_default::primary_gate(home, id))),
-        find_app: &|bundles| {
-            find_executable().or_else(|| if bundles { find_macos_app() } else { None })
-        },
+        find_app: &|| find_executable().or_else(find_macos_app),
         run_tool: &crate::update::run_tool,
         run_setup: &crate::update::install_app_from_setup,
         release_keys: &crate::release_signature::trusted_keys,
@@ -406,7 +404,7 @@ async fn open_on(args: &[String], desktop: &Desktop<'_>) -> i32 {
         }
     };
 
-    let existing = (desktop.find_app)(install_enabled);
+    let existing = (desktop.find_app)();
     let download = install_enabled
         .then(|| install_desktop(download_url.as_deref(), config.as_deref(), desktop, Origin::new(&window, session)));
     let executable = match app_executable(existing, download).await {
@@ -771,7 +769,7 @@ async fn install_desktop(
     let explicit_home = explicit.is_some().then_some(home);
     std::fs::create_dir_all(home)?;
     let _lock = crate::update::acquire_destination_lock(home)?;
-    if let Some(existing) = (desktop.find_app)(true) {
+    if let Some(existing) = (desktop.find_app)() {
         return Ok(existing);
     }
     // Again: another install may have held the lock for minutes.
@@ -818,7 +816,7 @@ async fn install_desktop(
         Ok(app.join(MAC_EXECUTABLE))
     } else {
         (desktop.run_setup)(&installer)?;
-        let executable = (desktop.find_app)(true)
+        let executable = (desktop.find_app)()
             .context("the installer finished but Ragon.exe could not be found")?;
         if let Some(folder) = executable.parent() {
             record_app(desktop.install_dir.as_deref(), folder, &installer);
@@ -1362,13 +1360,13 @@ mod tests {
 
         /// `ragon app` with these arguments: the exit code.
         async fn run(&self, args: &[String]) -> i32 {
-            self.run_with_app_lookup(args, &|_| Some(self.app()).filter(|app| is_executable(app))).await
+            self.run_with_app_lookup(args, &|| Some(self.app()).filter(|app| is_executable(app))).await
         }
 
         async fn run_with_app_lookup(
             &self,
             args: &[String],
-            find_app: &(dyn Fn(bool) -> Option<PathBuf> + Sync),
+            find_app: &(dyn Fn() -> Option<PathBuf> + Sync),
         ) -> i32 {
             let (found, searches) = (self.primary.clone(), self.searches.clone());
             let install = |installer: &Path, app: &Path| {
@@ -1892,14 +1890,11 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[should_panic(expected = "bug #5550: the installed bundle should open")]
     async fn opens_installed_macos_bundle_with_remote_sessions_off() {
         let machine = Machine::new("macos", "aarch64", false, "");
         put_app(&machine.app(), false);
         let project = machine.dir.path().join("test project").display().to_string();
-        let find_app = |bundles: bool| {
-            bundles.then(|| find_macos_app_in([machine.applications()])).flatten()
-        };
+        let find_app = || find_macos_app_in([machine.applications()]);
         let code = machine.run_with_app_lookup(&[project], &find_app).await;
         assert!(machine.installs().is_empty() && machine.searches().is_empty());
         assert_eq!(code, 0, "bug #5550: the installed bundle should open");
