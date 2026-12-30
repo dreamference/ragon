@@ -325,7 +325,16 @@ pub fn lan_names() -> Vec<String> {
         }
     }
     #[cfg(windows)]
-    names.extend(windows_lan_ipv4_names(windows_routed_ipv4, std::iter::empty));
+    names.extend(windows_lan_ipv4_names(
+        if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|interface| interface.is_oper_up())
+            .filter_map(|interface| match interface.ip() {
+                std::net::IpAddr::V4(ip) => Some(ip),
+                std::net::IpAddr::V6(_) => None,
+            }),
+    ));
     // The label the node advertises and its certificate covers, not the raw NetBIOS name.
     #[cfg(windows)]
     {
@@ -439,24 +448,10 @@ fn macos_host_candidates() -> Vec<String> {
     candidates
 }
 
-/// The address Windows routes LAN traffic from: a UDP socket "connected" to the mDNS group,
-/// which sends nothing.
-#[cfg(windows)]
-fn windows_routed_ipv4() -> Option<std::net::Ipv4Addr> {
-    let socket = std::net::UdpSocket::bind(("0.0.0.0", 0)).ok()?;
-    socket.connect((std::net::Ipv4Addr::new(224, 0, 0, 251), 5353)).ok()?;
-    match socket.local_addr().ok()?.ip() {
-        std::net::IpAddr::V4(ip) => Some(ip),
-        _ => None,
-    }
-}
-
+/// Every usable IPv4 address on the Windows machine, regardless of the multicast route.
 #[cfg(any(windows, test))]
-fn windows_lan_ipv4_names<Addresses: Iterator<Item = std::net::Ipv4Addr>>(
-    routed_ip: impl FnOnce() -> Option<std::net::Ipv4Addr>,
-    _interface_ips: impl FnOnce() -> Addresses,
-) -> impl Iterator<Item = String> {
-    routed_ip()
+fn windows_lan_ipv4_names(interfaces: impl IntoIterator<Item = std::net::Ipv4Addr>) -> impl Iterator<Item = String> {
+    interfaces
         .into_iter()
         .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
         .map(|ip| ip.to_string())
@@ -2119,17 +2114,12 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "bug #4632"]
     fn windows_lan_names_include_each_interface_when_multicast_uses_loopback() {
         use std::net::Ipv4Addr;
         let wired = Ipv4Addr::new(192, 0, 2, 4);
         let wireless = Ipv4Addr::new(198, 51, 100, 8);
         let interfaces = [Ipv4Addr::LOCALHOST, wired, wireless, Ipv4Addr::UNSPECIFIED];
-        let names: Vec<_> = windows_lan_ipv4_names(
-            || Some(Ipv4Addr::LOCALHOST),
-            || interfaces.into_iter(),
-        )
-        .collect();
+        let names: Vec<_> = windows_lan_ipv4_names(interfaces).collect();
         assert_eq!(names, [wired.to_string(), wireless.to_string()]);
     }
 
