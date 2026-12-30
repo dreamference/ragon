@@ -955,7 +955,6 @@ fn discard_is_refused_while_a_nested_repository_has_a_commit_only_a_tag_names() 
 }
 
 #[test]
-#[ignore = "bug #5390"]
 fn discard_is_refused_while_an_ignored_bare_repository_without_head_holds_a_commit() {
     let run = "run-damaged-bare";
     let folder = "build/damaged.git";

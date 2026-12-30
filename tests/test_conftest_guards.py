@@ -29,7 +29,6 @@ from conftest import (
 )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4798: the Windows simulation allows POSIX imports")
 @pytest.mark.skipif(sys.platform != "linux", reason="the Windows simulation runs on Linux")
 def test_windows_simulation_rejects_posix_import_during_collection(
     tmp_path: pathlib.Path,
@@ -58,12 +57,16 @@ def test_windows_simulation_rejects_posix_import_during_collection(
         "-q",
         str(probe),
     ]
-    baseline = subprocess.run(args, env=env, capture_output=True, text=True, timeout=60)
+    # Run away from the checkout root so -p conftest loads the tests plugin from PYTHONPATH.
+    baseline = subprocess.run(
+        args, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60
+    )
     assert baseline.returncode == pytest.ExitCode.OK, baseline.stdout + baseline.stderr
     assert "test_posix_import.py::test_collected" in baseline.stdout
 
     simulated = subprocess.run(
         args,
+        cwd=tmp_path,
         env={**env, "RAGON_TEST_SIMULATE_WINDOWS": "1"},
         capture_output=True,
         text=True,
