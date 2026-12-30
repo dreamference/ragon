@@ -104,6 +104,21 @@ impl Folder {
     }
 }
 
+/// Lets a test stand for a file system that cannot move without replacing.
+#[cfg(test)]
+pub(crate) mod refused {
+    thread_local! {
+        pub static RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    pub fn rename() -> std::io::Result<()> {
+        if RENAME.get() {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(unix)]
 mod system {
     use std::ffi::{CStr, CString};
@@ -278,6 +293,8 @@ mod system {
         /// Moves the entry `name` to `folder`, where nothing is called `to` yet. What the file system
         /// cannot do in one step without replacing is an error.
         pub fn rename(&self, name: &str, folder: &Folder, to: &str) -> Result<()> {
+            #[cfg(test)]
+            super::refused::rename()?;
             let (name, to) = (text(name)?, text(to)?);
             let (from, name, into, to) = (self.fd(), name.as_ptr(), folder.fd(), to.as_ptr());
             // SAFETY: both folders are open and both names end in a zero.
@@ -699,6 +716,8 @@ mod system {
 
         /// Moves the entry `name` to `folder`, where nothing is called `to` yet.
         pub fn rename(&self, name: &str, folder: &Folder, to: &str) -> Result<()> {
+            #[cfg(test)]
+            super::refused::rename()?;
             let entry = self.entry(name, DELETE | FILE_READ_ATTRIBUTES, ANY, FILE_OPEN, 0)?;
             folder.name_entry(&entry, RENAME, to)
         }

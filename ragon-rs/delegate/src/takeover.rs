@@ -530,6 +530,23 @@ mod tests {
     use std::process::{Command, Stdio};
 
     #[test]
+    #[ignore = "bug #6127: the preflight does not try the no-replace rename"]
+    fn possible_refuses_worktree_whose_filesystem_rejects_noreplace_rename() {
+        let dir = std::env::temp_dir().join(format!("ragon-possible-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).expect("folder");
+        let root = Folder::open(&dir).expect("root");
+        possible(&root, false).expect("a file system that can rename");
+        crate::folder::refused::RENAME.set(true);
+        let answer = possible(&root, false);
+        crate::folder::refused::RENAME.set(false);
+        assert!(answer.is_err(), "the refused rename went unnoticed");
+        assert_eq!(std::fs::read_dir(&dir).expect("list").count(), 0);
+        drop(root);
+        std::fs::remove_dir(&dir).expect("remove");
+    }
+
+    #[test]
     fn interrupted_publication() {
         const POINT: &str = "RAGON_TEST_PUBLICATION_POINT";
         const READY: &str = "publication paused";
