@@ -8,6 +8,7 @@ import gzip
 import io
 import json
 import os
+import queue
 import re
 import threading
 import types
@@ -353,6 +354,33 @@ def test_request_closing_lines_have_their_own_budget_and_a_summary():
     writer.process((EPOCH + 11, 2, "later", ()))
     assert len([ln for ln in sink.lines if "request done" in ln]) == 200
     assert any("requests summary count=100 errors=0 p50_ms=40 p95_ms=40" in ln for ln in sink.lines)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5815: incomplete log summaries")
+@pytest.mark.parametrize("event", ["completion", "rate", "queue"])
+def test_failed_completion_summary_and_drop_reason_fields(event, monkeypatch):
+    writer, sink = _writer("info")
+    if event == "completion":
+        for _ in range(200):
+            writer.process((EPOCH, 2, "request done", ()))
+        writer.process((EPOCH, 2, "request done", LogField.enum(("error",), finish="error")))
+        writer.process((EPOCH, 2, "request done", LogField.enum(("stop",), finish="stop")))
+        writer.process((EPOCH, 2, "request refused", ()))
+        expected = "requests summary count=3 errors=2"
+    elif event == "rate":
+        for index in range(51):
+            writer.process((EPOCH, 2, f"site {index}", ()))
+        expected = "log lines dropped count=1 reason=rate"
+    else:
+        writer.queue = queue.Queue(maxsize=1)
+        # Drive admission and flush synchronously, with one slot so the second emit overflows.
+        monkeypatch.setattr(writer, "_start", lambda: None)
+        writer.info("queued")
+        writer.info("overflow")
+        writer.flush()
+        expected = "log lines dropped count=1 reason=queue_full"
+    writer.tick(EPOCH + 1)
+    assert any(line.endswith(expected) for line in sink.lines), sink.lines[-3:]
 
 
 def test_debug_lines_are_dropped_below_their_level():
