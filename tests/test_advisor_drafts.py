@@ -130,7 +130,7 @@ def refused_as_in_status(pair: list[AdvisorBox]) -> None:
     """Both kinds of question get the text of `status` in place of an answer; no stage is started."""
     before = started(pair[0])
     for stream in (False, True):
-        status, kind, body = post(pair, stream)
+        status, kind, body = post_after_previous(pair, stream)
         assert (status, kind) == (503, "application/json"), body
         error = json.loads(body)["error"]
         assert "so the pair does not answer" in error and SWITCH in error
@@ -141,7 +141,7 @@ def refused_as_in_status(pair: list[AdvisorBox]) -> None:
 def finds_nobody(pair: list[AdvisorBox]) -> None:
     """A front without drafts that cannot learn of a difference: its stage starts, and nobody is there."""
     before = len(started(pair[0]))
-    whole, streamed = post(pair, False), post(pair, True)
+    whole, streamed = post_after_previous(pair, False), post_after_previous(pair, True)
     assert whole == (503, "application/json", json.dumps({"error": "the stage program exited 1"}))
     assert streamed == (200, "text/event-stream", "")  # no word of an answer, and no [DONE]
     assert len(started(pair[0])) == before + 2
@@ -352,7 +352,7 @@ def test_halves_that_come_to_differ_while_memory_is_given_back_start_no_stage(
     try:
         for stream in (False, True):
             why[0] = ""
-            status, kind, body = post(pair, stream)
+            status, kind, body = post_after_previous(pair, stream)
             assert (status, kind) == (503, "application/json")
             assert json.loads(body) == {"error": "they differ"}
     finally:
@@ -376,7 +376,7 @@ def test_halves_that_differ_do_not_answer_though_nobody_can_ask_for_the_record(
         return
     before = started(boxes[0])
     for stream in (False, True):
-        status, kind, body = post(boxes, stream)
+        status, kind, body = post_after_previous(boxes, stream)
         assert (status, kind) == (503, "application/json"), body
         error = json.loads(body)["error"]
         assert NODES[1] in error and "advisor status" in error
@@ -390,8 +390,8 @@ def test_equal_halves_answer_though_nobody_can_ask_for_the_record(boxes, drafts:
         switch(box, drafts)
         box.setup()
     without_records(boxes[0])
-    assert post(boxes, False)[0] == 200
-    status, kind, body = post(boxes, True)
+    assert post_after_previous(boxes, False)[0] == 200
+    status, kind, body = post_after_previous(boxes, True)
     assert (status, kind) == (200, "text/event-stream") and body.endswith("data: [DONE]\n\n")
 
 
@@ -413,7 +413,7 @@ def test_no_question_is_taken_before_the_drafts_are_known_to_fit(
             time.sleep(0.05)
         try:
             with pytest.raises(urllib.error.URLError, match="refused"):
-                post(boxes, True)
+                post_after_previous(boxes, True)
             assert len(started(boxes[0])) == 1
         finally:
             judges.touch()
@@ -539,7 +539,7 @@ def test_a_question_without_memory_says_so_with_drafts_and_ends_as_before_withou
         box.setup()
     boxes[0].traits["short" if drafts else "short_plain"] = True  # only after the setup
     boxes[0].write()
-    whole, streamed = post(boxes, False), post(boxes, True)
+    whole, streamed = post_after_previous(boxes, False), post_after_previous(boxes, True)
     assert whole[0] == 503
     answer = json.loads(whole[2])
     if not drafts:  # as before there were any
@@ -600,14 +600,15 @@ def test_an_answer_that_is_no_record_is_told_with_drafts_and_ends_as_before_with
             box.setup()
         says(boxes, record + "\n")
         if drafts:
-            for status, kind, body in (post(boxes, False), post_after_previous(boxes, True)):
+            for stream in (False, True):
+                status, kind, body = post_after_previous(boxes, stream)
                 assert (status, kind) == (503, "application/json"), body
                 assert json.loads(body)["error"]
         elif release is None:
             with pytest.raises(RemoteDisconnected):
-                post(boxes, False)
+                post_after_previous(boxes, False)
         else:
-            assert post(boxes, False) == of_release(release)
+            assert post_after_previous(boxes, False) == of_release(release)
         if not drafts:
             assert post_after_previous(boxes, True) == (200, "text/event-stream", "")
         boxes[0].write()
@@ -638,8 +639,8 @@ def test_with_drafts_a_whole_answer_takes_the_records_that_a_stream_takes(
             switch(box, drafts)
             box.setup()
         says(boxes, text)
-        assert post(boxes, True)[2].endswith("data: [DONE]\n\n") == answers
-        status, kind, body = post(boxes, False)
+        assert post_after_previous(boxes, True)[2].endswith("data: [DONE]\n\n") == answers
+        status, kind, body = post_after_previous(boxes, False)
         assert kind == "application/json"
         # Without drafts as in the release, which looks at the last line alone.
         assert status == (200 if answers or (text and not drafts) else 503), body
