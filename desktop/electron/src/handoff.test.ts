@@ -370,7 +370,9 @@ describe("cross-computer chat handoff", () => {
     const { root, a, b, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA);
     const destination = appServer(root, "home-b", subB);
-    run(b, "config", "core.autocrlf", "false");
+    const original = fs.readFileSync(path.join(subB, "code.txt"), "utf8");
+    expect(original).toMatch(/^original\r?\n$/);
+    const expected = original.replace("original", "incoming");
     run(a, "switch", "-qc", "topic");
     write(subA, "code.txt", "incoming\n");
     await send(source.home, source.request, source.id(), subA, file);
@@ -392,7 +394,7 @@ describe("cross-computer chat handoff", () => {
     await refused("rebase");
     run(b, "rebase", "--abort");
     await receive(destination.home, destination.request, subB, file);
-    expect(fs.readFileSync(path.join(subB, "code.txt"), "utf8")).toBe("incoming\n");
+    expect(fs.readFileSync(path.join(subB, "code.txt"), "utf8")).toBe(expected);
   });
 
   /** The file system cannot say whether `marker` is there: a disk error, or a folder it may not look into. */
