@@ -300,3 +300,22 @@ it("bug #5750: startup recall keeps copies beyond the first twenty pages", async
   await vi.waitFor(() => expect(app.of("recall/prune")).toHaveLength(1), { timeout: 4_000 });
   expect(app.of("recall/prune")[0].keep).toEqual(["older-ask"]);
 });
+
+it.fails("bug #5760: Stop all interrupts an active child without a locally loaded turn", async () => {
+  const child = { ...THREAD, id: "child", parentThreadId: THREAD.id, name: "Working child", status: { type: "active", activeFlags: [] } };
+  const finishing = { ...child, id: "finishing", name: "Finishing child" };
+  const app = await start({
+    answers: {
+      "thread/list": { data: [THREAD, child, finishing], nextCursor: null },
+      "thread/turns/list": ({ threadId }) => ({
+        data: [{ id: "child-turn", status: threadId === child.id ? "inProgress" : "completed", items: [], error: null }],
+        nextCursor: null,
+      }),
+    },
+  });
+  const button = Array.from(host.querySelectorAll("button")).find((item) => item.textContent === "Stop all");
+  expect(button).toBeDefined();
+  await act(async () => button!.click());
+  const interrupts = app.of("work/send").flatMap(({ message }) => message?.method === "turn/interrupt" ? [message.params] : []);
+  expect(interrupts).toEqual([{ threadId: child.id, turnId: "child-turn" }]);
+});
