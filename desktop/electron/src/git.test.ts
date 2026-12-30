@@ -220,6 +220,30 @@ describe("window-side git", () => {
     }
   });
 
+  it.fails("reports the staging left behind by a refused Include unstaged commit (#5963)", async () => {
+    const root = repo();
+    try {
+      const file = path.join(root, "a.txt");
+      const bothEdits = fs.readFileSync(file, "utf8");
+      fs.writeFileSync(file, bothEdits.replace("line 36 changed", "line 36"));
+      run(root, "add", "a.txt");
+      fs.writeFileSync(file, bothEdits);
+      const head = run(root, "rev-parse", "HEAD");
+      const hook = path.join(root, ".git", "hooks", "pre-commit");
+      run(root, "config", "core.hooksPath", ".git/hooks");
+      fs.writeFileSync(hook, '#!/bin/sh\necho "fixture pre-commit refused" >&2\nexit 1\n', { mode: 0o755 });
+      expect(run(root, "diff", "--cached")).not.toContain("+line 36 changed");
+
+      const failure = await git.commit(root, "Refused commit", true).catch((error: unknown) => error);
+      expect(run(root, "rev-parse", "HEAD")).toBe(head);
+      expect(run(root, "diff", "--cached")).toContain("+line 36 changed");
+      expect(failure).toMatchObject({ message: expect.stringContaining("fixture pre-commit refused") });
+      expect(failure).toMatchObject({ message: expect.stringContaining("Open Review → Staged") });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("commits what is staged, or everything, and shows the Commit and Branch scopes", async () => {
     const root = repo();
     run(root, "checkout", "-q", "-b", "feature");
