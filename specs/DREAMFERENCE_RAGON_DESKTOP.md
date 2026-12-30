@@ -586,7 +586,7 @@ Four switches live under `[features]` in `<CODEX_HOME>/config.toml` (`$CODEX_HOM
 
 ### Connected app sends in 0.9.13
 
-**0.9.13 (2026-12-30).** For connected apps, [Apps §15](DREAMFERENCE_RAGON_APPS.md#15-connect-once-for-every-session-0913-tracker-6398) supersedes §17.3’s blanket refusal for unattended launches and messenger bridges, and the send portion of §17.4 test 2. Replace the specified `desk_send_stays_refused_in_unattended_modes_with_desk_work_default_on` expectation with proof 4: both verbs succeed for verified owner runs, both require a confirmed card in private messenger views, and both refuse generic exec or never-approval without run authority. Keep the independent snapshot assertion.
+**0.9.13 (2026-12-30).** For connected apps, [Apps §15](DREAMFERENCE_RAGON_APPS.md#15-connect-once-for-every-session-0913-tracker-6398) supersedes §17.3’s blanket refusal for unattended launches and messenger bridges, and the send portion of §17.4 test 2. Replace the specified `desk_send_stays_refused_in_unattended_modes_with_desk_work_default_on` expectation with proof 4: both verbs succeed without a permission step for verified owner runs and appear in the run report and the owner's notification. Both verbs require a confirmed card in private messenger views. Both refuse generic exec or never-approval without run authority. Keep the independent snapshot assertion.
 
 ## Sources
 

@@ -1,6 +1,6 @@
 # Ragon on Telegram, the moonshot: Telegram's AI-bot platform for `ragon chat`
 
-For 0.9.13, [Views](./DREAMFERENCE_RAGON_CHAT.md#views) governs private chat sessions, topics, approvals and notice delivery. The main chat shows Coordinatr. Each topic binds to one shared session number. Closing the topic leaves the session in the shared list.
+For 0.9.13, [Views](./DREAMFERENCE_RAGON_CHAT.md#views) governs private chat sessions, topics, approvals and notice delivery. The main chat shows Coordinator. Each topic binds to one shared session number. Closing the topic leaves the session in the shared list.
 
 **Status:** Phase 1 (§3.1–§3.3, D9) built on stand-ins (§14), the owner having approved it that day; the Mini App (§3.6, D6) built on stand-ins (§15), under the owner's order of that day to build every feature here that adds nothing to what Telegram already sees; Phase 2 (voice, files back, Night Shift; §3.4, §3.5, §3.7) built (§16); Phase 0's checklist automated against a real test bot via TDLib in `scripts/messenger_live/run.sh` (`docs/dev/messengers.md`); rich messages stay off by default (`[chat] telegram_rich`). The Telegram features in §1 were read from Telegram's own pages (sources in §13); each row gives the Bot API version and date. Anything not confirmed by a primary source is marked **unverified**.
 
