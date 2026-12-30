@@ -799,6 +799,59 @@ fn discard_is_refused_while_the_index_has_an_unresolved_conflict() {
     assert!(!git_cmd(&repo, &["branch", "--list", "automation/fix-answer/run-staged-4"]).is_empty());
 }
 
+/// A finished run in a detached worktree of a project that names the submodule `sub`.
+fn run_with_submodule(run: &str) -> (Rig, TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let (rig, work, repo, wt) = managed_rig(run);
+    let upstream = work.path().join("upstream");
+    std::fs::create_dir_all(&upstream).unwrap();
+    init_repo(&upstream);
+    std::fs::write(upstream.join("sub.rs"), "one\n").unwrap();
+    git_cmd(&upstream, &["add", "-A"]);
+    git_cmd(&upstream, &["commit", "-q", "-m", "sub"]);
+    git_cmd(&repo, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream.to_str().unwrap(), "sub"]);
+    std::fs::write(repo.join(".gitignore"), "build/\n").unwrap();
+    git_cmd(&repo, &["add", "-A"]);
+    git_cmd(&repo, &["commit", "-q", "-m", "submodule"]);
+    git_cmd(&repo, &["worktree", "add", "-q", "--detach", wt.to_str().unwrap(), "HEAD"]);
+    let mut rec = finished(run, "fix-answer", NOW, true);
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    rig.store.save_run(&rec).unwrap();
+    (rig, work, repo, wt)
+}
+
+/// Discard answers 409 with the folder's name, and changes nothing.
+fn assert_discard_refused(rig: &Rig, run: &str, repo: &std::path::Path, wt: &std::path::Path, folder: &str) {
+    let out = call(rig, "POST", &format!("/api/automations/runs/{run}/discard"), &[], Value::Null);
+    assert!(wt.exists(), "the worktree is gone: {:?}", out.body);
+    assert_eq!(out.status, 409, "{:?}", out.body);
+    let said = out.body["error"].as_str().unwrap();
+    assert!(said.starts_with(&format!("not discarded: {folder} ")), "{said}");
+    assert!(git_cmd(repo, &["for-each-ref", "refs/ragon/snapshots"]).is_empty(), "no snapshot of a refused discard");
+    let kept = rig.store.find_run(run).unwrap().worktree;
+    assert_eq!(kept.as_deref(), wt.to_str(), "the run keeps its worktree");
+}
+
+#[test]
+#[ignore = "bug #5390"]
+fn discard_is_refused_while_an_ignored_bare_repository_without_head_holds_a_commit() {
+    let run = "run-damaged-bare";
+    let folder = "build/damaged.git";
+    let (rig, work, repo, wt) = run_with_submodule(run);
+    let bare = wt.join(folder);
+    let upstream = work.path().join("upstream");
+    git_cmd(&wt, &["clone", "-q", "--bare", "--no-hardlinks", upstream.to_str().unwrap(), folder]);
+    let commit = git_cmd(&bare, &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "recoverable"]);
+    git_cmd(&bare, &["branch", "recoverable", &commit]);
+    assert_eq!(git_cmd(&wt, &["check-ignore", folder]), folder);
+    std::fs::remove_file(bare.join("HEAD")).unwrap();
+
+    assert_discard_refused(&rig, run, &repo, &wt, folder);
+    assert_eq!(
+        std::fs::read_to_string(bare.join("refs/heads/recoverable")).unwrap().trim(),
+        commit,
+    );
+}
+
 #[test]
 fn discard_keeps_a_branch_tip_that_differs_from_the_worktree_head() {
     let (rig, _work, repo, wt) = managed_rig("run-4");
