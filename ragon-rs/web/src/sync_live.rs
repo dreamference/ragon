@@ -1303,6 +1303,47 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5637: expired messages still occupy the offline queue"]
+    fn expired_waiting_messages_do_not_fill_queue_after_restart() {
+        let dir = scratch("expired-after-restart");
+        let live = Live::new(dir.clone());
+        let phone = device("ph", auth::Scope::Control, false);
+        for _ in 0..QUEUE_PER_THREAD {
+            live.command(&phone, send_ask(Some(T), Some("old")), "lap").unwrap();
+        }
+        {
+            let mut inner = live.lock();
+            for command in &mut inner.commands {
+                command.at = now_secs() - QUEUE_FOR.as_secs() - 1;
+            }
+            live.save_queue(&inner);
+        }
+
+        assert!(live.follow(T, 0).queued.is_empty(), "a follower does not need a host post to stop seeing old messages");
+        assert!(live.command(&phone, send_ask(Some(T), Some("new")), "lap").is_ok());
+        drop(live);
+
+        let live = Live::new(dir.clone());
+        let queued = live.follow(T, 0).queued;
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].text.as_deref(), Some("new"));
+
+        // An older hub can leave an already expired entry on disk when it shuts down.
+        {
+            let mut inner = live.lock();
+            inner.commands[0].at = now_secs() - QUEUE_FOR.as_secs() - 1;
+            live.save_queue(&inner);
+        }
+        drop(live);
+        let live = Live::new(dir);
+        assert!(live.follow(T, 0).queued.is_empty());
+        let saved: Vec<Command> = serde_json::from_str(&std::fs::read_to_string(&live.queue_file).unwrap()).unwrap();
+        assert!(saved.is_empty(), "expired entries are removed from the persisted queue");
+        let laptop = device("lap", auth::Scope::Control, true);
+        assert!(live.host_post(&laptop, post(vec![], &[]), &owners, &title).is_empty());
+    }
+
+    #[test]
     fn what_a_host_posts_about_a_thread_is_kept_by_what_it_is() {
         let live = Live::new(scratch("ingest"));
         let laptop = device("lap", auth::Scope::Control, true);
