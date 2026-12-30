@@ -50,9 +50,10 @@ export interface NodeCardData {
   paired: boolean;
   model: string | null;
   serverUp: boolean;
-  sessions: number;
+  sessions: number | null;
+  sessionCapacity: number | null;
   memory: { usedGb: number; totalGb: number };
-  gpu: { name: string | null; inUse: boolean; untested?: boolean };
+  gpu: { name: string | null; inUse: boolean | null; untested?: boolean };
   temperatureC: number | null;
   watts: number | null;
   version: string;
@@ -125,6 +126,7 @@ export function placeholderCard(node: NodeInfo, primaryId: string): NodeCardData
     model: null,
     serverUp: false,
     sessions: 0,
+    sessionCapacity: null,
     memory: { usedGb: 0, totalGb: 0 },
     gpu: { name: null, inUse: false },
     temperatureC: null,
@@ -245,9 +247,10 @@ export function parseSummaryAnswer(
       paired,
       model: typeof raw.model === "string" && raw.model ? raw.model : null,
       serverUp: raw.serverUp === true,
-      sessions: Math.trunc(nonNeg(raw.sessions)),
+      sessions: raw.sessions === null ? null : Math.trunc(nonNeg(raw.sessions)),
+      sessionCapacity: finite(raw.sessionCapacity),
       memory: { usedGb: Math.round(nonNeg(mem.usedGb) * 10) / 10, totalGb: Math.round(nonNeg(mem.totalGb) * 10) / 10 },
-      gpu: { name: typeof gpu.name === "string" && gpu.name ? gpu.name : null, inUse: gpu.inUse === true, untested: gpu.untested === true },
+      gpu: { name: typeof gpu.name === "string" && gpu.name ? gpu.name : null, inUse: gpu.inUse === null ? null : gpu.inUse === true, untested: gpu.untested === true },
       temperatureC: finite(raw.temperatureC),
       watts: finite(raw.watts),
       version: raw.version,

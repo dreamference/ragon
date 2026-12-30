@@ -190,6 +190,7 @@ LOW_DISK_SHARE: Final[float] = 0.1
 LOW_MEMORY_SHARE: Final[float] = 0.08
 KEEP_HISTORY_SECONDS: Final[int] = 30 * 86400
 MINUTE_SECONDS: Final[int] = 60
+ENGINE_COUNTERS_MAX_AGE: Final[int] = 30  # Two 15-second node-monitor probe intervals.
 CHART_BUCKETS: Final[int] = 24
 HISTORY_BUCKETS: Final[int] = 120
 MONITOR_DB_REL: Final[str] = ".local/share/dreamference/monitor/node/monitor.sqlite"
@@ -2508,8 +2509,8 @@ class AdminRunner:
     @classmethod
     def _read_samples_table(cls, conn: sqlite3.Connection) -> dict[str, Any]:
         rows = conn.execute(
-            "SELECT item, state, detail, vals FROM ("
-            "SELECT item, state, detail, vals, "
+            "SELECT item, state, detail, vals, ts FROM ("
+            "SELECT item, state, detail, vals, ts, "
             "ROW_NUMBER() OVER (PARTITION BY item ORDER BY ts DESC, rowid DESC) AS position "
             "FROM samples WHERE ts >= ?) WHERE position = 1",
             (int(time.time()) - RAW_SAMPLE_SECONDS,),
@@ -2519,8 +2520,9 @@ class AdminRunner:
                 "state": str(state),
                 "detail": str(detail),
                 "vals": cls._parse_json_dict(raw_vals),
+                "ts": int(ts),
             }
-            for item, state, detail, raw_vals in rows
+            for item, state, detail, raw_vals, ts in rows
         }
 
     @staticmethod
@@ -2706,7 +2708,7 @@ class AdminRunner:
         return {"usedGb": mem.used_gb, "totalGb": mem.total_gb, "availableGb": mem.available_gb}
 
     @classmethod
-    def _dashboard_gpu(cls, in_use: bool) -> dict[str, Any]:
+    def _dashboard_gpu(cls, in_use: bool | None) -> dict[str, Any]:
         from dreamference.hardware.hardware_manager import HardwareManager
 
         gpu_name = "NVIDIA GB10" if HardwareManager.gb10_on_pci() else None
@@ -2789,6 +2791,9 @@ class AdminRunner:
         snap = cls._monitor_snapshot()
         items: dict[str, Any] = snap["items"]
         latest: dict[str, Any] | None = snap["latest"]
+        now = int(time.time())
+        if latest is not None and not 0 <= now - latest["ts"] <= MINUTE_SECONDS:
+            latest = None
 
         up = items.get("liveness", {}).get("state") != STATE_DOWN
         health = items.get("engine_health", {}).get("state")
@@ -2802,15 +2807,14 @@ class AdminRunner:
         server_up = health in (STATE_OK, "degraded") or (
             health is None and models.get("state") == STATE_OK
         )
-        counters = items.get("engine_counters", {}).get("vals", {})
-        raw_sessions = latest.get("sessions") if latest is not None else None
-        if raw_sessions is None:
-            raw_sessions = counters.get("sessions", counters.get("sessions_resident"))
-        sessions = (
-            max(0, round(float(raw_sessions))) if isinstance(raw_sessions, int | float) else 0
-        )
+        probe = items.get("engine_counters", {})
+        fresh = 0 <= now - probe.get("ts", 0) <= ENGINE_COUNTERS_MAX_AGE
+        counters = probe.get("vals", {}) if fresh else {}
         running = counters.get("num_running_reqs")
-        gpu_in_use = sessions > 0 or (isinstance(running, int | float) and running > 0)
+        capacity = counters.get("sessions")
+        sessions = max(0, round(running)) if isinstance(running, int | float) else None
+        session_capacity = max(0, round(capacity)) if isinstance(capacity, int | float) else None
+        gpu_in_use = sessions > 0 if sessions is not None else None
         memory = cls._dashboard_memory(latest)
         raw_temp = latest.get("temp_c") if latest is not None else None
         temperature_c = (
@@ -2844,6 +2848,7 @@ class AdminRunner:
             "model": model,
             "serverUp": server_up,
             "sessions": sessions,
+            "sessionCapacity": session_capacity,
             "memory": memory,
             "gpu": cls._dashboard_gpu(gpu_in_use),
             "temperatureC": temperature_c,

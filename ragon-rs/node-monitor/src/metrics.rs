@@ -138,7 +138,7 @@ impl Collector {
         }
         let values = server::parse_metrics(&r.body);
         let get = |k: &str| values.get(k).and_then(Value::as_f64);
-        s.sessions = get("sessions").or_else(|| get("num_running_reqs"));
+        s.sessions = get("num_running_reqs");
         let tokens = get("generation_tokens_total");
         s.tokens_per_sec = match (self.last_tokens, tokens) {
             // A counter that went down is an engine restart: no rate for this minute.
@@ -385,7 +385,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5803"]
     fn a_sample_uses_running_requests_even_with_configured_session_slots() {
         let config = Config::default();
         for (body, expected) in [
@@ -409,7 +408,7 @@ mod tests {
         );
         let mut c = Collector::default();
         let first = c.sample(1000, &host, &config);
-        assert_eq!(first.sessions, Some(3.0));
+        assert_eq!(first.sessions, Some(2.0));
         assert_eq!(first.tokens_per_sec, None, "no rate from one reading");
         assert_eq!(first.mem_total_bytes, Some(1000 * 1024));
         assert_eq!(first.mem_used_bytes, Some(750 * 1024));

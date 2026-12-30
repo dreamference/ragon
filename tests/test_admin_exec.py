@@ -844,7 +844,10 @@ def test_dashboard_summary_metrics_and_tags_from_local_state(monkeypatch):
                     "ready",
                     json.dumps({"ids": ["qwen3.8-27b-nvfp4-dflash2"]}),
                 ),
-                (now - 5, "engine_counters", "ok", 0, "ready", '{"sessions":3}'),
+                (
+                    now - 5, "engine_counters", "ok", 0, "ready",
+                    '{"sessions":8,"num_running_reqs":3}',
+                ),
                 (now - 5, "gpu_errors", "ok", 0, "no errors", "{}"),
                 (now - 120, "disk:/test", "degraded", 2, "sample disk full", "{}"),
                 (now - 49 * 3600, "disk:/expired", "down", 3, "expired", "{}"),
@@ -855,7 +858,7 @@ def test_dashboard_summary_metrics_and_tags_from_local_state(monkeypatch):
             "INSERT INTO metrics VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (now - 600, 2.0, 41.5, 80 * 10**9, 128 * 10**9, 52.0, 400 * 10**9, 10**12, 74.0),
-                (now - 60, None, 44.0, 86 * 10**9, 128 * 10**9, 55.0, 401 * 10**9, 10**12, 79.0),
+                (now - 30, None, 44.0, 86 * 10**9, 128 * 10**9, 55.0, 401 * 10**9, 10**12, 79.0),
             ],
         )
 
@@ -4357,7 +4360,6 @@ def test_forge_status_shows_only_a_working_pull_mirror_as_a_mirror(monkeypatch):
     ]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5803")
 def test_dashboard_uses_idle_activity_and_expires_live_metrics() -> None:
     db_path = AdminRunner._monitor_db_path()
     db_path.parent.mkdir(parents=True)
