@@ -73,7 +73,7 @@ def _run_install(
     return done, setup
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux only")
+@pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
 @pytest.mark.parametrize("machine", ["aarch64", "x86_64"])
 def test_the_install_step_finds_the_jdk_of_the_runner_image(tmp_path: Path, machine: str) -> None:
     """The image names its JDK 17 JAVA_HOME_17_X64 on arm64 too (tracker #4141)."""
@@ -86,7 +86,7 @@ def test_the_install_step_finds_the_jdk_of_the_runner_image(tmp_path: Path, mach
     assert setup.read_text() == f"{jdk} code setup\n"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux only")
+@pytest.mark.skipif(sys.platform != "linux", reason="the step runs on Linux only")
 def test_the_install_step_stops_without_a_jdk(tmp_path: Path) -> None:
     done, setup = _run_install(tmp_path, "aarch64", {})
     assert done.returncode != 0
@@ -94,7 +94,7 @@ def test_the_install_step_stops_without_a_jdk(tmp_path: Path) -> None:
     assert not setup.exists()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux only")
+@pytest.mark.skipif(sys.platform == "win32", reason="the bash pipe fixture requires a Unix shell")
 def test_the_stand_in_for_sudo_reads_what_is_piped_to_it(tmp_path: Path) -> None:
     """The step pipes into sudo under pipefail; a stand-in that is gone before the text comes ends it with 141."""
     late = "set -euo pipefail\n{ sleep 0.3; echo text; } | sudo tee /etc/x >/dev/null"
