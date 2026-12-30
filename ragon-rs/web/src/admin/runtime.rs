@@ -321,7 +321,7 @@ impl Fleet for LocalRuntime {
 
     fn tagged_nodes(&self, tag: &str, _fallback: &Path) -> Option<Vec<String>> {
         super::ask_actions::read_tagged_nodes(
-            &self.home.join(".local/state/dreamference/admin-fleet-tags.json"),
+            &super::ask_actions::fleet_tags_path(&self.home),
             tag,
         )
     }
@@ -351,7 +351,7 @@ impl Fleet for LocalRuntime {
             std::fs::read_to_string(self.config().join("nodes").join(format!("{}.json", node.id))).ok()?
         };
         let tags = super::ask_actions::node_tags_in(
-            &self.home.join(".local/state/dreamference/admin-fleet-tags.json"),
+            &super::ask_actions::fleet_tags_path(&self.home),
             &node.id,
         )?;
         Some(crate::auth::sha256_hex(&json!([node.id, node.name, member_raw, tags]).to_string()))

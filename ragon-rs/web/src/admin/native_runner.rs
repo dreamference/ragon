@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 
 use crate::policy::{AdminCatalogue, AdminLists, POLICY_JSON, Policy};
 use super::job_runner::{self, Ending, Files};
-use super::{job_process, telemetry_export};
+use super::{ask_actions, job_process, telemetry_export};
 
 const MAX_REQUEST_BYTES: usize = 1_048_576;
 const READ_WORKER_GREETING: &str = "{\"ready\":true,\"mode\":\"read-only\"}\n";
@@ -964,10 +964,12 @@ fn host_memory_gb() -> (f64, f64) {
     (0.0, 64.0)
 }
 
-fn read_fleet_tags(home: &Path) -> Map<String, Value> {
-    read_json_file(&state_dir(home).join("fleet-tags.json"))
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
+fn read_fleet_tags(home: &Path) -> Option<BTreeMap<String, Vec<String>>> {
+    let legacy = state_dir(home).join("fleet-tags.json");
+    let mut tags = ask_actions::read_tags(&legacy)?;
+    // The canonical writer's edits take precedence for nodes it has already recorded.
+    tags.extend(ask_actions::read_tags(&ask_actions::fleet_tags_path(home))?);
+    Some(tags)
 }
 
 fn list_backup_files(home: &Path) -> Vec<String> {
@@ -1103,11 +1105,8 @@ fn dashboard_summary(home: &Path, chip: Option<&str>) -> Value {
     let (used_gb, total_gb) = host_memory_gb();
     let level = node_airgap_level(home);
     let has_src = has_source_tree(home);
-    let fleet_tags = read_fleet_tags(home);
-    let node_tags = fleet_tags
-        .get(&node_id)
-        .cloned()
-        .unwrap_or_else(|| json!([]));
+    let fleet_tags = read_fleet_tags(home).unwrap_or_default();
+    let node_tags = fleet_tags.get(&node_id).cloned().unwrap_or_default();
     ok_answer(
         "0 problem(s)",
         json!({
@@ -1609,31 +1608,44 @@ fn action_fleet_tag(home: &Path, action: &str, inputs: &Value) -> Value {
     let Some(tag) = inputs.get("tag").and_then(Value::as_str) else {
         return refused("Missing tag.", "inputs");
     };
-    let path = state_dir(home).join("fleet-tags.json");
-    let mut map = read_fleet_tags(home);
-    let mut list: Vec<String> = map
-        .get(node)
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    if action == "fleet.tag.set" {
-        if !list.iter().any(|t| t == tag) {
-            list.push(tag.to_string());
-            list.sort();
-        }
+    match update_fleet_tags(home, node, tag, action == "fleet.tag.set") {
+        Ok(tags) => ok_answer("Fleet tags updated.", json!({ "node": node, "tags": tags, "changed": true })),
+        Err(_) => refused("Could not update fleet tags.", "config_unwritable"),
+    }
+}
+
+fn update_fleet_tags(home: &Path, node: &str, tag: &str, add: bool) -> std::io::Result<Vec<String>> {
+    let path = ask_actions::fleet_tags_path(home);
+    std::fs::create_dir_all(state_dir(home))?;
+    // Use the canonical writer's lock across the read, merge, and atomic replacement.
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let lock = options.open(path.with_extension("lock"))?;
+    lock.lock()?;
+    let mut map = read_fleet_tags(home)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "Unreadable fleet tags"))?;
+    let tags = map.entry(node.to_string()).or_default();
+    if add {
+        tags.push(tag.to_string());
+        tags.sort();
+        tags.dedup();
     } else {
-        list.retain(|t| t != tag);
+        tags.retain(|entry| entry != tag);
     }
-    map.insert(node.to_string(), json!(list));
-    if atomic_write_json(&path, &Value::Object(map)).is_err() {
-        return refused("Could not update fleet tags.", "config_unwritable");
+    let updated = tags.clone();
+    atomic_write_json(&path, &json!(map))?;
+    // Once copied, retire the old store so later canonical deletions stay deleted.
+    match std::fs::remove_file(state_dir(home).join("fleet-tags.json")) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
-    ok_answer("Fleet tags updated.", json!({ "node": node, "tags": list, "changed": true }))
+    Ok(updated)
 }
 
 fn action_model_list(home: &Path) -> Value {
@@ -3162,7 +3174,6 @@ mod tests {
     use job_process::tests::Running;
 
     #[test]
-    #[ignore = "bug #5579: native fleet actions use a different file"]
     fn native_fleet_tags_share_the_admin_state_file() {
         let home = tempfile::tempdir().unwrap();
         let state = state_dir(home.path());
