@@ -1253,6 +1253,24 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #2150"]
+    fn a_send_with_a_stale_desk_switch_explains_how_to_restage_it() {
+        let (mut stub, _) = sender("send-stale-desk-switch");
+        // The launcher offers the tool after Desk Work is enabled. The running
+        // Google service can still have the old switch in its mounted config.
+        stub.answer = Ok((404, json!({"error": "desk work is off"}).to_string()));
+
+        let result = call(App::Gmail, &stub, "gmail_send_file", &mail("letter.pdf"));
+
+        assert_eq!(result["isError"], true);
+        assert!(
+            text(&result).contains("ragon-admin google start"),
+            "{}",
+            text(&result)
+        );
+    }
+
+    #[test]
     fn a_send_refuses_files_outside_the_folder_before_any_byte_leaves() {
         let (stub, folder) = sender("send-escape");
         let outside = work_folder("send-outside");
