@@ -118,6 +118,7 @@ function Get-NodePaths([string]$ProgramFiles, [string]$ProgramData, [string]$Lin
         Engine = (Join-Path $Root "current\engine"); Record = (Join-Path $Root "node-install")
         State = $State; NodeState = (Join-Path $State "node"); Models = (Join-Path $State "models")
         Advert = (Join-Path $State "advert"); Jobs = (Join-Path $State "jobs"); NodeId = (Join-Path $State "node-id")
+        RetainedNodeId = (Join-Path $State "node-id.retained")
         Rescue = (Join-Path $ProgramFiles "Ragon-Generations\ragon-rescue.exe")
         UpdateRecord = (Join-Path $ProgramData "Ragon-Update\record.json")
         MemoryRecord = (Join-Path $ProgramFiles "Ragon-Node-Settings\memory.json")
@@ -931,13 +932,16 @@ function Remove-NodeTree([string]$Path) {
     }
 }
 
-# The node id: kept when the file is there, a new GUID otherwise (the file marks the machine as a node).
+# The active node-id marks the machine as a node. Reuse the id retained by an uninstall.
 function Get-NodeId($Paths) {
     if (Test-Path $Paths.NodeId) {
         $Id = (Get-Content -Path $Paths.NodeId -TotalCount 1).Trim()
         if ($Id) { return $Id }
     }
-    $Id = [Guid]::NewGuid().ToString()
+    $Id = if (Test-Path -LiteralPath $Paths.RetainedNodeId) {
+        (Get-Content -LiteralPath $Paths.RetainedNodeId -TotalCount 1).Trim()
+    }
+    if (-not $Id) { $Id = [Guid]::NewGuid().ToString() }
     [IO.File]::WriteAllText($Paths.NodeId, $Id + "`n")
     return $Id
 }
@@ -990,7 +994,7 @@ function Save-NodeRecord($Paths, [string]$Tag, [string[]]$Created, [int]$Port, [
     if ($Choice) { $Lines += "choice=$Choice" }
     if ($SshConsent) { $Lines += "ssh-consent=yes" }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Paths.Record) | Out-Null
-    Set-Content -Path $Paths.Record -Encoding ASCII -Value $Lines
+    [IO.File]::WriteAllLines($Paths.Record, [string[]]$Lines)
 }
 
 # The release's sidecar archive (bar W13), copied where users cannot write and checked again there,
@@ -1621,7 +1625,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     $Choice = ""
     $UsedConsent = $false
     if (Test-Path $Paths.Record) {
-        $RecordLines = Get-Content -LiteralPath $Paths.Record
+        $RecordLines = Get-Content -LiteralPath $Paths.Record -Encoding UTF8
         $UsedConsent = $RecordLines -contains "ssh-consent=yes"
         $ChoiceLine = $RecordLines | Where-Object { $_ -like "choice=*" } | Select-Object -First 1
         if ($ChoiceLine) { $Choice = $ChoiceLine.Substring(7) }
@@ -1710,12 +1714,40 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Remove-NodeLinks $Paths.State
         foreach ($Dir in @($Paths.Jobs, $Paths.State)) { if (Test-Path -LiteralPath $Dir) { Close-NodeDir $Dir $Tools } }
         Remove-NodeLinks $Paths.State
+        if (Test-Path -LiteralPath $Paths.NodeId) {
+            Move-Item -Force -LiteralPath $Paths.NodeId -Destination $Paths.RetainedNodeId
+        }
         Invoke-NodeNative $Tools.Icacls @($Paths.State, "/setowner", "*S-1-5-32-544", "/T", "/Q") | Out-Null
     }
     if ($Created -like "*user:$NodeJobAccount*") { & $Hooks.RemoveUser $NodeJobAccount; $Removed += "user" }
     if ($RemoveData -and (Test-Path $Paths.State)) { Remove-NodeTree $Paths.State; $Removed += "data" }
     elseif (Test-Path $Paths.NodeState) { Remove-NodeTree $Paths.NodeState }
     return $Removed
+}
+
+
+function Replace-ClientBinary([string]$Staging, [string]$Destination) {
+    # A running .exe cannot be overwritten, but it can be renamed.
+    $Aside = $null
+    if (Test-Path -LiteralPath $Destination) {
+        $Aside = "$Destination.old"
+        $Copy = 1
+        while (Test-Path -LiteralPath $Aside) {
+            try { Remove-Item -Force -LiteralPath $Aside -ErrorAction Stop } catch { $Copy += 1; $Aside = "$Destination.$Copy.old" }
+        }
+        Move-Item -Force -LiteralPath $Destination -Destination $Aside -ErrorAction Stop
+    }
+    try {
+        Move-Item -Force -LiteralPath $Staging -Destination $Destination -ErrorAction Stop
+    } catch {
+        if ($Aside) {
+            $PublishError = $_.Exception.Message
+            try { [IO.File]::Move($Aside, $Destination) } catch {
+                throw "Could not publish ${Destination}: $PublishError. Could not restore the old launcher ($($_.Exception.Message)); it is kept at $Aside."
+            }
+        }
+        throw
+    }
 }
 
 
@@ -2465,18 +2497,7 @@ try {
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     foreach ($Name in $Ready) {
-        $Destination = Join-Path $InstallDir "$Name.exe"
-        # A running .exe cannot be overwritten, but it can be renamed: move it aside, as
-        # `ragon update` does; ragon deletes the leftovers at its next start.
-        if (Test-Path $Destination) {
-            $Aside = "$Destination.old"
-            $Copy = 1
-            while (Test-Path $Aside) {
-                try { Remove-Item -Force $Aside } catch { $Copy += 1; $Aside = "$Destination.$Copy.old" }
-            }
-            Move-Item -Force -Path $Destination -Destination $Aside
-        }
-        Move-Item -Force -Path (Join-Path $Work "$Name.exe") -Destination $Destination
+        Replace-ClientBinary (Join-Path $Work "$Name.exe") (Join-Path $InstallDir "$Name.exe")
     }
 
     $PluginMirrorInstalled = $null
