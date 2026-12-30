@@ -1943,6 +1943,39 @@ mod tests {
         }
     }
 
+    /// #5834: a UTF-16 export that an older ragon-docs recorded as binary is looked at again once,
+    /// whether that version recorded its extractors or not.
+    #[test]
+    fn a_text_file_an_older_version_took_for_binary_is_sniffed_again_once() {
+        for recorded in [Some(r#"{"csv":"1","text":"1"}"#), Some("{}"), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut conn = store::open_rw(&dir.path().join("db/c.db")).unwrap();
+            let export = candidate(dir.path(), "export.txt", b"\xff\xfeh\0i\0\n\0");
+            let table = candidate(dir.path(), "table.csv", b"\xfe\xff\0a\0,\0b\0\n");
+            let blob = candidate(dir.path(), "blob.txt", b"\x7fELF\0\0\0");
+            let files = [export.clone(), table.clone(), blob.clone()];
+            for file in &files {
+                upsert(&conn, file, None, "skipped: binary content (NUL byte)", None).unwrap();
+            }
+            if let Some(recorded) = recorded {
+                store::set_meta(&conn, "extractors", recorded).unwrap();
+            }
+            let versions = crate::extract::extractor_versions();
+            store::mark_stale_extractors(&conn, &versions).unwrap();
+            let s = scan(&mut conn, &files).unwrap();
+            let mut read: Vec<_> = s.jobs.iter().map(|job| job.path.clone()).collect();
+            read.sort();
+            assert_eq!(read, [export.abs, table.abs], "{recorded:?}");
+            assert_eq!(s.skipped, 1, "{recorded:?}: a binary file stays skipped");
+            for job in &s.jobs {
+                store::set_status(&conn, job.id, "ok").unwrap();
+            }
+            store::mark_stale_extractors(&conn, &versions).unwrap();
+            let s = scan(&mut conn, &files).unwrap();
+            assert_eq!((s.unchanged, s.jobs.len()), (3, 0), "{recorded:?}: only once");
+        }
+    }
+
     #[test]
     fn the_scan_finds_new_changed_removed_duplicate_and_lying_files() {
         let dir = tempfile::tempdir().unwrap();
