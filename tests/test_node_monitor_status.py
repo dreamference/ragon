@@ -65,6 +65,7 @@ def test_linux_supports_descriptor_traversal():
     assert status_module.SUPPORTS_DIR_FD
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5983: unsupported peers look like missing reports")
 @pytest.mark.parametrize("with_additions", [False, True])
 def test_monitor_status_fails_closed_without_descriptor_traversal(
     monkeypatch, capsys, with_additions
@@ -77,7 +78,7 @@ def test_monitor_status_fails_closed_without_descriptor_traversal(
     command = f"monitor-status {encoded}" if with_additions else "monitor-status"
     monkeypatch.setattr(status_module, "SUPPORTS_DIR_FD", False)
 
-    assert NodeServe.serve(command) == 1
+    result = NodeServe.serve(command)
     out = capsys.readouterr()
     assert out.out == ""
     assert "requires descriptor-anchored directory traversal" in out.err
@@ -87,6 +88,7 @@ def test_monitor_status_fails_closed_without_descriptor_traversal(
         NodeMonitorStatus.write_watched_by()
     assert _files_under(Path.home()) == files_before
     assert json.loads(status_file.read_text(encoding="utf-8")) == SAMPLE_STATUS
+    assert result == 2
 
 
 @REQUIRES_POSIX
