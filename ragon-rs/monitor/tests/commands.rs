@@ -233,6 +233,36 @@ fn enable_installs_and_starts_the_timer_and_disable_removes_it() {
 }
 
 #[test]
+#[ignore = "bug #6012: disable reports success when systemctl fails"]
+fn disable_reports_a_timer_that_could_not_be_stopped() {
+    let home = Home::new("disable-failed");
+    let timer = home.write(".config/systemd/user/ragon-monitor.timer", "");
+    home.script("bin/systemctl", "exit 1");
+
+    let disabled = home.run(&["disable"]);
+
+    assert_eq!(disabled.status.code(), Some(1), "{}", out(&disabled));
+    assert!(err(&disabled).contains("ragon-monitor.timer"), "{}", err(&disabled));
+    assert!(timer.is_file(), "the running timer lost its unit");
+
+    std::fs::remove_file(&timer).unwrap();
+    let disabled = home.run(&["disable"]);
+    assert_eq!(disabled.status.code(), Some(0), "{}", err(&disabled));
+
+    let service = home.0.join(".config/systemd/user/ragon-monitor.service");
+    std::fs::create_dir(&service).unwrap();
+    let disabled = home.run(&["disable"]);
+    assert_eq!(disabled.status.code(), Some(1), "{}", out(&disabled));
+    assert!(err(&disabled).contains("could not remove ragon-monitor.service"), "{}", err(&disabled));
+
+    std::fs::remove_dir(&service).unwrap();
+    home.write(".config/systemd/user/ragon-monitor.service", "");
+    let disabled = home.run(&["disable"]);
+    assert_eq!(disabled.status.code(), Some(1), "{}", out(&disabled));
+    assert!(err(&disabled).contains("daemon-reload failed"), "{}", err(&disabled));
+}
+
+#[test]
 fn doctor_names_the_paths_the_versions_and_the_lines_it_could_not_read() {
     let home = Home::new("doctor");
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
