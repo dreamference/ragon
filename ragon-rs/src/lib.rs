@@ -741,8 +741,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "admin-exec"
     {
-        std::process::exit(ragon_web_server::admin::native_runner::run_cli(
+        std::process::exit(ragon_web_server::admin::native_runner::run_cli_with_version(
             &user_args[index + 1..],
+            update::shown_version(env!("CARGO_PKG_VERSION")),
         ));
     }
     // `server` is the Windows or Mac node's model server under its supervisor

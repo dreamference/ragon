@@ -23,6 +23,8 @@ use crate::policy::{AdminCatalogue, AdminLists, POLICY_JSON, Policy};
 use super::job_runner::{self, Ending, Files};
 use super::{ask_actions, job_process, telemetry_export};
 
+static NODE_VERSION: OnceLock<&'static str> = OnceLock::new();
+
 const MAX_REQUEST_BYTES: usize = 1_048_576;
 const READ_WORKER_GREETING: &str = "{\"ready\":true,\"mode\":\"read-only\"}\n";
 const BAD_REQUEST_MSG: &str = "The request is not one JSON object with an action.";
@@ -308,6 +310,12 @@ fn is_developer_action(action: &str) -> bool {
 
 fn has_source_tree(home: &Path) -> bool {
     home.join("codex").is_dir() || home.join("desktop").is_dir()
+}
+
+/// Start the native runner with the version displayed by the launcher.
+pub fn run_cli_with_version(args: &[String], node_version: &'static str) -> i32 {
+    NODE_VERSION.get_or_init(|| node_version);
+    run_cli(args)
 }
 
 /// CLI entry point for `ragon admin-exec [--read-worker | --job <id>]`.
@@ -1142,7 +1150,9 @@ fn dashboard_summary(home: &Path, chip: Option<&str>) -> Value {
         json!({
             "nodeId": node_id,
             "up": true,
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": NODE_VERSION.get().copied()
+                .or_else(|| option_env!("RAGON_VERSION").filter(|version| !version.is_empty()))
+                .unwrap_or(env!("CARGO_PKG_VERSION")),
             "platform": platform_code(),
             "hasSource": has_src,
             "sources": { "codex": has_src, "desktop": has_src },
@@ -2959,7 +2969,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6444: the native dashboard shows the web crate version"]
     fn native_dashboard_reports_the_release_version() {
         let Some(version) = option_env!("RAGON_VERSION").filter(|version| !version.is_empty()) else {
             return;
