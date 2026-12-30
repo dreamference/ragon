@@ -20,3 +20,5 @@
 4867 tests/test_service_port_conflicts.py::test_occupied_second_port
 4867 tests/test_service_port_conflicts.py::test_occupied_service_port
 4446 ragon-rs/image-search/src/config.rs::unnamed_image_search_does_not_take_a_port_from_either_of_two_services
+4798 tests/test_conftest_guards.py::test_windows_simulation_rejects_posix_import_during_collection
+5390 ragon-rs/automations-sched/tests/api.rs::discard_is_refused_while_an_ignored_bare_repository_without_head_holds_a_commit

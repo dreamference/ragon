@@ -5,6 +5,7 @@ import os
 import pathlib
 import socket
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -26,6 +27,51 @@ from conftest import (
     register_overlay_fixture,
     write_python_standin,
 )
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4798: the Windows simulation allows POSIX imports")
+@pytest.mark.skipif(sys.platform != "linux", reason="the Windows simulation runs on Linux")
+def test_windows_simulation_rejects_posix_import_during_collection(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The simulation surfaces a collection error that a native Windows run would see."""
+    probe = tmp_path / "test_posix_import.py"
+    probe.write_text(
+        "import pwd\n\ndef test_collected():\n    assert pwd.__name__ == 'pwd'\n",
+        encoding="utf-8",
+    )
+    tests_dir = pathlib.Path(__file__).resolve().parent
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(map(str, (tests_dir, tests_dir.parent))),
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        "PYTEST_ADDOPTS": "",
+    }
+    env.pop("RAGON_TEST_SIMULATE_WINDOWS", None)
+    args = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-p",
+        "conftest",
+        "--collect-only",
+        "-q",
+        str(probe),
+    ]
+    baseline = subprocess.run(args, env=env, capture_output=True, text=True, timeout=60)
+    assert baseline.returncode == pytest.ExitCode.OK, baseline.stdout + baseline.stderr
+    assert "test_posix_import.py::test_collected" in baseline.stdout
+
+    simulated = subprocess.run(
+        args,
+        env={**env, "RAGON_TEST_SIMULATE_WINDOWS": "1"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    output = simulated.stdout + simulated.stderr
+    assert simulated.returncode == pytest.ExitCode.INTERRUPTED, output
+    assert "ModuleNotFoundError: No module named 'pwd'" in output
 
 
 def _make_fake_checkout_ragon(directory: pathlib.Path) -> pathlib.Path:
