@@ -209,7 +209,15 @@ fn write_config_entries(config: &Path, plan: &Plan) -> Result<(), String> {
         Err(_) => config_entries::without_managed(&existing),
     };
     if text != existing {
-        write_atomically(config, text.as_bytes()).map_err(|error| format!("could not write {}: {error}", config.display()))?;
+        // Through a link (a dotfiles folder keeps its link); a link that leads nowhere is an error.
+        let target = match std::fs::canonicalize(config) {
+            Ok(target) => Ok(target),
+            Err(error) if config.is_symlink() => Err(error),
+            Err(_) => Ok(config.to_path_buf()),
+        };
+        target
+            .and_then(|target| write_atomically(&target, text.as_bytes()))
+            .map_err(|error| format!("could not write {}: {error}", config.display()))?;
     }
     updated.map(|_| ())
 }
@@ -396,7 +404,18 @@ pub fn remove(machine: &Machine, name: &str) -> Result<Vec<String>, String> {
 pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> io::Result<()> {
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let staging = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    std::fs::write(&staging, contents)?;
+    let permissions = std::fs::metadata(path).map(|meta| meta.permissions()).ok();
+    std::fs::File::create(&staging)
+        .and_then(|mut file| {
+            // The mode first, so the contents are never readable by more than the file was.
+            if let Some(permissions) = permissions {
+                file.set_permissions(permissions)?;
+            }
+            io::Write::write_all(&mut file, contents)
+        })
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&staging);
+        })?;
     std::fs::rename(&staging, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&staging);
     })
@@ -749,7 +768,6 @@ mod tests {
     /// #6204: the start's skill entries are written through a linked `config.toml`.
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6204"]
     fn a_start_keeps_a_linked_config_toml() {
         let fixture = Fixture::new("linked-config");
         fixture.skill(".ragon/skills/deploy", "deploy", "disable-model-invocation: true\n");

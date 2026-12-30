@@ -2645,7 +2645,7 @@ pub fn configure_codex_home(
     };
     let updated = updated_config_for(&base_existing, &catalog_path, host, accounts)?;
     if updated != existing {
-        write_atomically(&config_path, updated.as_bytes())?;
+        write_through(&config_path, updated.as_bytes())?;
     }
     if lift_due {
         let _ = std::fs::write(&lifted_marker, b"1\n");
@@ -2717,7 +2717,14 @@ pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> anyhow::Result<(
 /// [`write_atomically`] does, but through a link (a dotfiles folder keeps its link) and with the
 /// file's mode kept: that file can hold a token, and a new file would take the umask's mode.
 pub(crate) fn write_through(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let target = match std::fs::canonicalize(path) {
+        Ok(target) => target,
+        // Writing over a link that leads nowhere would replace the link with a file.
+        Err(err) if path.is_symlink() => {
+            return Err(err).with_context(|| format!("{} is a link that cannot be followed", path.display()));
+        }
+        Err(_) => path.to_path_buf(),
+    };
     let permissions = std::fs::metadata(&target).ok().map(|meta| meta.permissions());
     let name = target
         .file_name()
@@ -5231,7 +5238,6 @@ args = ["apps", "serve", "gmail"]
     /// #6204: a `config.toml` the user links from elsewhere stays a link, and its target gets the entries.
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6204"]
     fn configure_codex_home_preserves_config_symlink() {
         let dir = std::env::temp_dir().join(format!("ragon-linked-config-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

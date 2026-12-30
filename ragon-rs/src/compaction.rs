@@ -401,7 +401,7 @@ pub fn register_session_hook(config_path: &Path, hook: &SessionHook, argument: &
     let command = hook_command_for(&exe, hook, argument);
     let updated = with_session_hook(&existing, config_path, &command, hook, enabled && !has_hooks_json)?;
     if updated != existing {
-        crate::write_atomically(config_path, updated.as_bytes())?;
+        crate::write_through(config_path, updated.as_bytes())?;
     }
     Ok(())
 }
@@ -1748,7 +1748,6 @@ mod tests {
     /// #6204: registering a session hook writes through a linked `config.toml`.
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6204"]
     fn a_session_hook_registration_keeps_a_linked_config() {
         let dir = std::env::temp_dir().join(format!("ragon-hook-link-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

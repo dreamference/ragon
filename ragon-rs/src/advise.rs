@@ -553,7 +553,7 @@ pub fn register(codex_home: &Path, interactive: bool) {
             .map_err(|error| anyhow::anyhow!("could not read {}: {error}", config.display()))?;
         let updated = with_advisor_hooks(&existing, &config, &exe, &hooks, !has_hooks_json, cfg!(windows))?;
         if updated != existing {
-            crate::write_atomically(&config, updated.as_bytes())?;
+            crate::write_through(&config, updated.as_bytes())?;
         }
         Ok(())
     };
@@ -1351,7 +1351,6 @@ mod tests {
     /// target holds hooks of an earlier session, so this start has something to write on any machine.
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6204"]
     fn an_advisor_registration_keeps_a_linked_config() {
         let dir = std::env::temp_dir().join(format!("ragon-advise-link-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
