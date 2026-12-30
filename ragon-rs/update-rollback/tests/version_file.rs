@@ -168,7 +168,6 @@ fn one_that_cannot_be_written_stops_no_update() {
 }
 
 #[test]
-#[ignore = "bug #6308: undo forgets the saved VERSION even when the write fails"]
 fn a_failed_give_back_keeps_the_saved_version() {
     let root = tempfile::tempdir().unwrap();
     let (mut machine, version) = installed(root.path(), OWN);

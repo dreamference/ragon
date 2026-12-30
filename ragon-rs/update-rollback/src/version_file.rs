@@ -3,7 +3,7 @@
 //! those are closed, so it is written here, whenever another version was put in charge (tracker #2454).
 //!
 //! It names the version for people and tools; no start asks it. So whatever goes wrong here is said, and the
-//! update, the rollback or the undo goes on.
+//! update or rollback goes on. A failed undo write keeps the saved text for the next recovery.
 
 use crate::{Layout, Result, files, os};
 use std::io::Write as _;
@@ -21,10 +21,21 @@ const BEFORE: &str = "version-before";
 const NAME_LIMIT: u64 = 1 << 10;
 const RECORD_LIMIT: u64 = 1 << 22;
 /// Puts the input in place as `$1`, whole or not at all, through a new file whose name nothing has: the folder
-/// may be shared. The file's mode and owner stay. Like `PUT` in src/install_record.rs of the launcher, and:
+/// may be shared. The mode stays, and only the delegated writer can keep its own owner. Like `PUT` in src/install_record.rs of the launcher, and:
 /// `$2` is the number of bytes that come, so a sender that ended early changes nothing; the new file is on the
 /// disk before it takes the name, and the folder after.
-const PUT: &str = r#"new="$(mktemp "$1.XXXXXX")" || exit 1; cat > "$new" && [ "$(wc -c < "$new")" -eq "${2:--1}" ] && if [ -f "$1" ] && [ ! -L "$1" ]; then set -- "$1" $(stat -c "%u:%g %a" "$1" 2>/dev/null || stat -f "%u:%g %Lp" "$1") && chown "$2" "$new" && chmod "$3" "$new"; else chmod 0644 "$new"; fi && { sync "$new" 2>/dev/null || sync; } && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }; sync "${1%/*}" 2>/dev/null || sync"#;
+const PUT: &str = r#"keep_writer=${3:-}
+new="$(mktemp "$1.XXXXXX")" || exit 1
+cat > "$new" && [ "$(wc -c < "$new")" -eq "${2:--1}" ] &&
+if [ -f "$1" ] && [ ! -L "$1" ]; then
+    set -- "$1" $(stat -c "%u:%g %a" "$1" 2>/dev/null || stat -f "%u:%g %Lp" "$1") &&
+    { chown "$2" "$new" || [ "$keep_writer" = folder-owner ]; } &&
+    chmod "$3" "$new"
+else
+    chmod 0644 "$new"
+fi && { sync "$new" 2>/dev/null || sync; } &&
+mv -f "$new" "$1" || { rm -f "$new"; exit 1; }
+sync "${1%/*}" 2>/dev/null || sync"#;
 
 /// The installed version is `version` now. The first change keeps what the file held.
 pub(crate) fn name(layout: &Layout, version: &str) {
@@ -50,10 +61,12 @@ pub(crate) fn give_back(layout: &Layout) -> Result<()> {
     if files::is_gone(&before) {
         return Ok(());
     }
-    if let Some((file, now)) = ours(layout) {
-        let was = std::fs::read_to_string(&before).map_err(|error| files::at(&before, error));
-        let given = was.and_then(|was| if was == now { Ok(()) } else { put(&file, &was) });
-        say(&file, given);
+    let Some((file, now)) = ours(layout) else {
+        return Ok(());
+    };
+    let was = std::fs::read_to_string(&before).map_err(|error| files::at(&before, error))?;
+    if was != now {
+        put(&file, &was).map_err(|error| files::at(&file, error))?;
     }
     files::forget(&before)
 }
@@ -101,7 +114,7 @@ fn put(file: &Path, text: &str) -> Result<()> {
         if owner.uid() == 0 {
             os::only_administrators_write(folder)?;
         } else {
-            shell.uid(owner.uid()).gid(owner.gid());
+            shell.arg("folder-owner").uid(owner.uid()).gid(owner.gid());
         }
     }
     shell
@@ -167,7 +180,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6308: a delegated writer cannot preserve the old owner"]
     fn a_delegated_version_writer_can_keep_its_own_ownership() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("VERSION");
