@@ -2651,6 +2651,9 @@ function Test-SandboxSetUp([string]$CodexDir) {
 # while the prompt is open.
 $RaisedStep = @'
 $ErrorActionPreference = "Continue"
+# Ragon's programs write UTF-8; Windows PowerShell reads them in the console's code page. Without a console
+# the page cannot be set, and the step goes on.
+try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }
 # Modules, programs and temporary files: from the system and this step's own folder, never the user's.
 $env:PSModulePath = Join-Path $PSHOME "Modules"
 $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine")
@@ -2875,7 +2878,7 @@ if ($NoSandbox) {
         foreach ($Line in $Lines) {
             if ($Line -eq "sandbox-setup-exit=0") { break }
             if ($Line -match "^The sandbox accounts' new passwords were given to " -or
-                $Line -match "^\u26A0\uFE0F?\s+Could not give the sandbox accounts' new passwords to ") {
+                $Line -match "Could not give the sandbox accounts' new passwords to ") {
                 Say $Line
             }
         }

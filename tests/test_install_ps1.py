@@ -354,7 +354,6 @@ $Lines = @(Get-Content -LiteralPath $Log -Encoding UTF8)
     assert "after setup" not in result.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6216: the warning is lost in the console's code page")
 def test_the_sandbox_warning_survives_the_code_page_of_the_administrator_step(
     tmp_path: Path,
 ) -> None:
