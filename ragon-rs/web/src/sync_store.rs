@@ -1356,6 +1356,18 @@ mod tests {
     }
 
     #[test]
+    fn a_withdrawn_thread_is_not_asked_for_again_from_the_start() {
+        let home = scratch("withdrawn-offset");
+        let store = Store::open(&home).unwrap();
+        let laptop = agent("lap1");
+        store.append(ID, &laptop, &Upload::first(FILE), b"{}\n").unwrap();
+        store.withdraw(ID, &laptop).unwrap();
+        // A mismatch would have the agent send it all again, which ends the withdrawal.
+        let later = Upload { offset: 3, ..Upload::default() };
+        assert!(matches!(store.append(ID, &laptop, &later, b"{}\n"), Err(Refusal::BadRequest(_))));
+    }
+
+    #[test]
     fn a_withdrawn_thread_leaves_the_hub_and_only_its_owner_may_withdraw_it() {
         let home = scratch("withdraw");
         let store = Store::open(&home).unwrap();
