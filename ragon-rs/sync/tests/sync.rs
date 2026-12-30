@@ -728,6 +728,126 @@ async fn restored_device_rollout_reports_stable_divergence() {
     assert_eq!(store.record(THREAD).unwrap().hash, sync_store::prefix_hash(hub_copy.as_bytes()));
 }
 
+/// A hub, and a device whose agent holds `THREAD` as a conflict: its older folder came back, or its
+/// state was lost (`lost`), while the hub kept a history this device's file does not continue.
+async fn held_conflict(tag: &str, lost: bool) -> (Scratch, Hub, PathBuf, Agent) {
+    let scratch = scratch(tag);
+    let hub = hub(&scratch.dir, true).await;
+    let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+    let hub_client = client(&hub, &laptop);
+    let path = rollout_path(&laptop, THREAD);
+    let state_path = laptop.join("sync/agent.json");
+    let base = format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "start"));
+    write(&path, &base);
+    let mut before = agent(&laptop, &ragon, Settings::default());
+    before.cycle(&hub_client).await;
+    let snapshot = std::fs::read(&state_path).unwrap();
+    append(&path, &said("AgentMessage", "the hub's history"));
+    before.cycle(&hub_client).await;
+    drop(before);
+    if lost {
+        std::fs::remove_file(&state_path).unwrap();
+    } else {
+        std::fs::write(&state_path, snapshot).unwrap();
+    }
+    write(&path, &format!("{base}{}", said("AgentMessage", "another history, longer than the hub's own")));
+    let mut held = agent(&laptop, &ragon, Settings::default());
+    let report = held.cycle(&hub_client).await;
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(shown_conflicts(&mut held, &laptop), 1, "held after the first cycle");
+    (scratch, hub, laptop, held)
+}
+
+/// How many conflicts `ragon sync status` shows.
+fn shown_conflicts(agent: &mut Agent, codex_home: &Path) -> usize {
+    agent.write_status("hub", None, &Default::default(), 0);
+    let status: Value = serde_json::from_slice(&std::fs::read(ragon_sync::agent::status_path(codex_home)).unwrap()).unwrap();
+    status["conflicts"].as_array().unwrap().len()
+}
+
+#[tokio::test]
+#[ignore = "bug #5798: an excluded folder's held conversation stays on the hub"]
+async fn excluding_the_folder_of_a_held_conversation_takes_it_off_the_hub() {
+    for lost in [false, true] {
+        let (_scratch, hub, laptop, mut agent) = held_conflict("held-exclude", lost).await;
+        agent.settings.exclude.push(PathBuf::from("/w"));
+        let report = agent.cycle(&client(&hub, &laptop)).await;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(hub.server.sync_store().unwrap().record(THREAD).is_none(), "withdrawn, state lost: {lost}");
+        assert!(rollout_path(&laptop, THREAD).is_file(), "kept here");
+        assert_eq!(shown_conflicts(&mut agent, &laptop), 0);
+    }
+}
+
+#[tokio::test]
+#[ignore = "bug #5798: deleting a held conversation leaves the hub's copy"]
+async fn deleting_a_held_conversation_here_deletes_it_on_the_hub() {
+    for lost in [false, true] {
+        let (_scratch, hub, laptop, mut agent) = held_conflict("held-delete", lost).await;
+        let hub_client = client(&hub, &laptop);
+        std::fs::remove_file(rollout_path(&laptop, THREAD)).unwrap();
+        agent.cycle(&hub_client).await;
+        let report = agent.cycle(&hub_client).await;
+        assert_eq!(report.deleted_on_hub, [THREAD], "state lost: {lost}");
+        assert!(hub.server.sync_store().unwrap().record(THREAD).is_none());
+        assert_eq!(shown_conflicts(&mut agent, &laptop), 0);
+    }
+}
+
+#[tokio::test]
+#[ignore = "bug #5798: other devices' decisions about a held conversation are ignored"]
+async fn a_held_conversation_is_archived_and_deleted_from_another_device() {
+    let (scratch, hub, laptop, mut agent) = held_conflict("held-remote", false).await;
+    let hub_client = client(&hub, &laptop);
+    let browser = phone(&hub, auth::Scope::Control);
+    let archive = reqwest::Client::new()
+        .post(format!("{}/api/sync/threads/{THREAD}/meta", hub.base))
+        .header("Cookie", &browser)
+        .header("Origin", &hub.base)
+        .json(&serde_json::json!({ "archived": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(archive.status().as_u16(), 200);
+    agent.cycle(&hub_client).await;
+    assert_eq!(calls(&scratch.dir.join("laptop-bin")), [format!("archive {THREAD}")]);
+    assert_eq!(shown_conflicts(&mut agent, &laptop), 1, "archived, and still in conflict");
+    assert_eq!(post(&hub, &format!("/api/sync/threads/{THREAD}/delete"), &browser).await, 200);
+    agent.cycle(&hub_client).await;
+    assert_eq!(calls(&scratch.dir.join("laptop-bin")).last(), Some(&format!("delete --force {THREAD}")));
+    assert_eq!(shown_conflicts(&mut agent, &laptop), 0);
+}
+
+#[tokio::test]
+#[ignore = "bug #5798: the conflict is shown for ever after `ragon fork`"]
+async fn a_fork_of_a_held_conversation_ends_the_shown_conflict_and_keeps_both_histories() {
+    let (_scratch, hub, laptop, mut agent) = held_conflict("held-fork", false).await;
+    let hub_client = client(&hub, &laptop);
+    let store = hub.server.sync_store().unwrap();
+    let kept = store.record(THREAD).unwrap().hash;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    let fork = |at: u128| {
+        let time = format!("{at:012x}");
+        let id = format!("{}-{}-7942-99ae-c3151dc10003", &time[..8], &time[8..]);
+        let meta = format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"forked_from_id\":\"{THREAD}\",\"cwd\":\"/w\",\"source\":\"cli\"}}}}\n");
+        write(&rollout_path(&laptop, &id), &format!("{meta}{}", said("AgentMessage", "the local history")));
+        id
+    };
+    // A fork from before the conflict does not hold what this device wrote since.
+    fork(now - 86_400_000);
+    agent.cycle(&hub_client).await;
+    assert_eq!(shown_conflicts(&mut agent, &laptop), 1);
+    let id = fork(now + 1_000);
+    let report = agent.cycle(&hub_client).await;
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(store.record(&id).is_some(), "the local history syncs as its own conversation");
+    assert_eq!(shown_conflicts(&mut agent, &laptop), 0);
+    append(&rollout_path(&laptop, THREAD), &said("UserMessage", "typed into the old one"));
+    agent.cycle(&hub_client).await;
+    assert_eq!(store.record(THREAD).unwrap().hash, kept, "the hub keeps the original history");
+    assert_eq!(shown_conflicts(&mut agent, &laptop), 0);
+}
+
 #[tokio::test]
 async fn a_hub_copy_that_is_not_this_devices_file_is_not_continued() {
     let scratch = scratch("differs");
