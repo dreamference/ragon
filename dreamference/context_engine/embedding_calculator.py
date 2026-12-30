@@ -84,7 +84,7 @@ class EmbeddingCalculator:
                 cls._model.max_seq_length = MAX_SEQUENCE_TOKENS
             except Exception as error:  # noqa: BLE001 - any load failure means keyword-only search
                 cls._unavailable = True
-                sys.stdout.write(
+                sys.stderr.write(
                     f"⚠️  Embedding model {EMBEDDING_MODEL} is unavailable ({type(error).__name__}); "
                     "searching by keyword only.\n"
                 )

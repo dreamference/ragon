@@ -85,7 +85,6 @@ def test_missing_sentence_transformers_returns_none_and_empty(
     assert ec.SentenceTransformer is None and capsys.readouterr().out == ""
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6228: warning on stdout")
 def test_load_failure_warns_once_and_does_not_retry(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
