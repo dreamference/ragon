@@ -10,7 +10,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="checks the native Darwin test selection")
-@pytest.mark.xfail(strict=True, reason="bug #5680: the native suite runs Linux helper tests")
 @pytest.mark.parametrize(
     ("target", "reason"),
     [

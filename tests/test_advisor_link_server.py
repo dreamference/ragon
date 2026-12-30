@@ -8,6 +8,7 @@ import contextlib
 import http.client
 import json
 import select
+import shutil
 import socket
 import ssl
 import threading
@@ -63,6 +64,8 @@ class Generator:
 
 @pytest.fixture
 def certified(nodes):  # noqa: F811 - the fixture above
+    if shutil.which("flock", path="/usr/sbin:/usr/bin:/sbin:/bin") is None:
+        pytest.skip("the cluster root helper requires flock")
     for node_id in (NODE, OTHER):
         assert nodes[node_id].certify() == ""
     NodeCertificate.ensure_primary()
