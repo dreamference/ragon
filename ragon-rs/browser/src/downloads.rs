@@ -626,6 +626,20 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6034: an unfinished download is visible under its final name"]
+    fn an_unfinished_sink_leaves_nothing_under_the_final_name() {
+        let home = super::canonical_tempdir();
+        let final_path = home.path().join("Downloads/Ragon/report.txt");
+        let mut interrupted = DownloadSink::create(home.path(), "report.txt").unwrap();
+        interrupted.write(b"partial").unwrap();
+        assert!(!final_path.exists(), "an unfinished download has its final name");
+
+        let saved = save_download(home.path(), "report.txt", b"complete").unwrap();
+        assert_eq!(saved, final_path);
+        assert_eq!(std::fs::read(saved).unwrap(), b"complete");
+    }
+
+    #[test]
     fn a_sink_streams_chunks_and_discard_removes_the_partial_file() {
         let dir = super::canonical_tempdir();
         let home = dir.path().join("h");
