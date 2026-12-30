@@ -39,16 +39,16 @@ No cloud account. Your own nodes do ask you to sign in: one node, the primary, k
 
 Only what you or the agent asks for, such as a web search. [Privacy & security](../reference/privacy.md#what-reaches-the-network-and-when) lists every case. With `/airgapped on`, the agent's sandboxed commands have no network, and web search and page fetch are off. It does not turn off everything: [see what the air gap does not cover](../reference/privacy.md#air-gapped-sessions).
 
+!!! warning
+    A search query is written by the model and can contain fragments of your context. Use `/airgapped on` when nothing may leave the machine through built-in web tools on Linux or on Windows with the elevated sandbox set up. On a Mac, [set the air gap at launch](#does-airgapped-on-work-on-a-mac).
+
 ### Can the page be opened from the internet?
 
 It is off unless switched on. If it is on, anyone with the address and a password reaches the sign-in page, the node's chat and work threads, the admin pages and Full Access. Read [The page on the internet](../nodes/public-page.md) first.
 
-### Does `/airgapped on` work on a Mac?
+### How do I turn on the air gap on a Mac? {#does-airgapped-on-work-on-a-mac}
 
-Yes, enforced by macOS's own sandbox, with one difference: there the level is set when `ragon` starts (`ragon airgapped default on`, then restart), not switched inside a running session.
-
-!!! warning
-    A search query is written by the model and can contain fragments of your context. Use `/airgapped on` when nothing may leave the machine.
+Run `ragon airgapped default on` in your shell and restart Ragon. The macOS sandbox sets network access at launch. Enter `/airgapped` in the session to check the level.
 
 ## Night Shift and messengers
 
