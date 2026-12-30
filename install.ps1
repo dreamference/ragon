@@ -1227,13 +1227,13 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             $Since = [int][Math]::Ceiling(((Get-Date) - $Started).TotalSeconds) + 1
             $Healthy = (Invoke-NodeNative $Tools.Ragon @("sidecars", "health", "--state-dir", $Paths.NodeState, "--ragon", $Tools.Ragon, "--bin", $Paths.Bin, "--since-s", "$Since")) -eq 0
         }
+        # Finish SSH setup while the replaced models are still available for rollback.
+        if ($SshPrior) {
+            Invoke-NodeSshConsent $SshPrior $SshdConfig $Tools.Sshd $Paths.SshConsent $Hooks.SshControl $CreatedJobUser
+        }
         if ($Healthy -and $ModelsPending) {
             Invoke-NodeTool $Tools.Ragon @("sidecars", "commit-models", "--models", $Paths.Models) | Out-Null
             $ModelsPending = $false
-        }
-        # The last step: every failure above leaves SSH as it was, and one in here is undone below.
-        if ($SshPrior) {
-            Invoke-NodeSshConsent $SshPrior $SshdConfig $Tools.Sshd $Paths.SshConsent $Hooks.SshControl $CreatedJobUser
         }
         if ($ModelsPending) {
             # A fresh install can need engine weights before its first healthy start. Keep the

@@ -7,7 +7,7 @@
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
 param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [switch]$PublicServiceOnly, [int]$Regression,
-      [switch]$FreshSidecarsOnly, [switch]$LateSshOnly, [switch]$RunKnownFailures)
+      [switch]$FreshSidecarsOnly, [switch]$LateSshOnly)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -965,13 +965,7 @@ function Test-LateSshModelRollback {
         if ($script:Failures) { return }
         $Restored = [IO.File]::ReadAllText($Model) -ceq "kept model" -and
             -not $Calls.Contains("sidecars commit-models") -and $Calls.Contains("sidecars rollback-models")
-        if ($RunKnownFailures) {
-            Check "a late SSH failure puts the replaced models back" $Restored $true
-        } elseif ($Restored) {
-            Check "XPASS bug #5929: a late SSH failure puts the replaced models back" $Restored $false
-        } else {
-            Write-Host "XFAIL bug #5929: a late SSH failure puts the replaced models back"
-        }
+        Check "a late SSH failure puts the replaced models back" $Restored $true
     } finally { Remove-Item -LiteralPath $Temp -Recurse -Force }
 }
 
