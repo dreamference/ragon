@@ -979,6 +979,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #5821: stream emits an assistant event past the turn cap"]
+    fn stream_max_turns_suppresses_over_limit_assistant_event() {
+        let now = Instant::now();
+        for (event_type, item_type) in [
+            ("item.started", "command_execution"),
+            ("item.completed", "command_execution"),
+            ("item.completed", "agent_message"),
+        ] {
+            let mut translator = Translator::new(Format::StreamJson, "model", "/work", 1, Some(1));
+            let (started, step) = translator.on_event(&json!({"type": "item.started", "item": {
+                "id": "first", "type": "command_execution", "command": "list"
+            }}), now);
+            assert_eq!(step, Step::Continue);
+            assert_eq!(started[0]["type"], "assistant");
+            let (finished, step) = translator.on_event(&json!({"type": "item.completed", "item": {
+                "id": "first", "type": "command_execution", "command": "list", "exit_code": 0
+            }}), now);
+            assert_eq!(step, Step::Continue);
+            assert_eq!(finished[0]["type"], "user");
+            let (extra, step) = translator.on_event(&json!({"type": event_type, "item": {
+                "id": "extra", "type": item_type, "command": "list", "text": "over the cap"
+            }}), now);
+            assert_eq!(step, Step::Stop);
+            assert!(extra.is_empty(), "{event_type} {item_type}: {extra:?}");
+            let result = translator.result(Duration::ZERO, None);
+            assert_eq!(result["subtype"], "error_max_turns");
+            assert_eq!(result["num_turns"], 1);
+        }
+    }
+
+    #[test]
     fn max_turns_stops_the_run_and_failures_are_results_too() {
         let mut t = Translator::new(Format::Json, "qwen", "/w", 1, Some(1));
         let now = Instant::now();
