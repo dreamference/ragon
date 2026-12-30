@@ -496,17 +496,30 @@ impl Live {
             .collect();
         // A thread no host holds is resumed by the desktop app when it is open, not by an agent
         // attached to another server, where the owner would not see it.
-        let desktop_elsewhere = Self::online_hosts(&inner, &caller.device, now).any(|(id, host)| *id != host_id && host.kind == "desktop");
-        let this_is_agent = inner.hosts.get(&host_id).is_some_and(|host| host.kind != "desktop");
+        let mut desktop_elsewhere = false;
+        let mut desktop_projects = BTreeSet::new();
+        for (_, host) in Self::online_hosts(&inner, &caller.device, now).filter(|(id, host)| *id != host_id && host.kind == "desktop") {
+            desktop_elsewhere = true;
+            desktop_projects.extend(host.projects.iter().cloned());
+        }
+        let this_host = &inner.hosts[&host_id];
+        let this_is_agent = this_host.kind != "desktop";
+        let projects = this_host.projects.clone();
         let mut out = Vec::new();
         let mut requeue = false;
         for command in inner.commands.iter_mut() {
             let mine = command.device == caller.device
                 && (command.state == "queued" || command.state == "waiting")
-                && match &command.thread {
-                    Some(thread) if holding.contains(thread) => true,
-                    Some(thread) if held_elsewhere.contains(thread) => false,
-                    _ => !(this_is_agent && desktop_elsewhere),
+                && if command.kind == "start" {
+                    command.cwd.as_ref().is_some_and(|cwd| {
+                        projects.contains(cwd) && !(this_is_agent && desktop_projects.contains(cwd))
+                    })
+                } else {
+                    match &command.thread {
+                        Some(thread) if holding.contains(thread) => true,
+                        Some(thread) if held_elsewhere.contains(thread) => false,
+                        _ => !(this_is_agent && desktop_elsewhere),
+                    }
                 };
             if mine {
                 requeue |= command.state == "waiting";
@@ -1205,7 +1218,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5646: a start can be delivered to a host without its project"]
     fn start_routes_to_the_host_offering_its_project() {
         let live = Live::new(scratch("start-project"));
         let laptop = device("lap", auth::Scope::Control, true);
@@ -1231,12 +1243,16 @@ mod tests {
             ..Ask::default()
         }, "lap").unwrap().id;
         let agent_command = start(agent_project);
-        let shared_command = start(shared_project);
+        let shared_command = start(shared_project.clone());
 
-        let desktop_commands = live.host_post(&laptop, desktop, &owners, &title);
+        let desktop_commands = live.host_post(&laptop, desktop.clone(), &owners, &title);
         assert_eq!(desktop_commands.iter().map(|command| command.id).collect::<Vec<_>>(), [shared_command]);
-        let agent_commands = live.host_post(&laptop, agent, &owners, &title);
+        let agent_commands = live.host_post(&laptop, agent.clone(), &owners, &title);
         assert_eq!(agent_commands.iter().map(|command| command.id).collect::<Vec<_>>(), [agent_command]);
+
+        let shared_command = start(shared_project);
+        assert!(live.host_post(&laptop, agent, &owners, &title).is_empty());
+        assert_eq!(live.host_post(&laptop, desktop, &owners, &title)[0].id, shared_command);
     }
 
     #[test]
