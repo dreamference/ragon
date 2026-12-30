@@ -88,6 +88,7 @@ pub mod sync_store;
 pub mod telegram_app;
 pub mod tls;
 pub mod usage;
+pub mod views;
 pub mod web_login;
 
 pub use cli::Environment;

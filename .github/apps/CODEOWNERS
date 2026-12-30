@@ -4035,3 +4035,10 @@
 /runs/7216.sh @dreamference/nodes
 /runs/7272.sh @dreamference/desktop
 /runs/7137.sh @dreamference/messengers
+
+# One conversation on every messenger: the account's store behind ragon web (#6410)
+/ragon-rs/views/ @dreamference/web
+/ragon-rs/web/src/views.rs @dreamference/web
+/ragon-rs/web/tests/views.rs @dreamference/web
+/ragon-rs/vectors/messenger-views.json @dreamference/web
+/runs/6410.sh @dreamference/web

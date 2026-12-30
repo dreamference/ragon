@@ -266,6 +266,8 @@ pub struct Server {
     cloud_notices_file: std::sync::OnceLock<PathBuf>,
     /// The browsers that asked for the phone page's notifications (phone_push.rs).
     pub push: crate::phone_push::Push,
+    /// The accounts' conversations on their messengers (views.rs).
+    pub(crate) views: crate::views::Stores,
 }
 
 /// Why this node has nothing to sign a call to its own primary with.
@@ -372,6 +374,7 @@ impl Server {
             primary: Default::default(),
             cloud_notices_file: std::sync::OnceLock::new(),
             push: Default::default(),
+            views: Default::default(),
             config,
         }))
     }
@@ -1198,6 +1201,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .merge(crate::admin::emergency::routes())
         .merge(crate::sync_hub::routes())
         .merge(crate::chat_repos::routes())
+        .merge(crate::views::routes())
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(server.clone(), guard))
         .layer(axum::middleware::from_fn_with_state(server.clone(), crate::primary_only::before_routes))
@@ -1482,6 +1486,7 @@ pub(crate) const SESSION_CHANGED: &str = "The session changed while it was hande
 pub fn bridge_only_path(path: &str) -> bool {
     matches!(path, "/api/airgapped" | "/api/chat/settings" | crate::primary_only::NODE_ROLE | "/api/sync/notices" | BRIDGE_CONVERSATION | BRIDGE_REPO_PATHS_CURRENT | BRIDGE_REPO_PATHS_STATE | BRIDGE_REPO_PATHS_PUSH | BRIDGE_REPO_PATHS_MERGE)
         || path.starts_with("/api/night/")
+        || path.starts_with(crate::views::PATH)
 }
 
 /// The checkout calls behind the chat's `/push` and `/merge` (hub.rs `repo_confirm`,
@@ -2543,7 +2548,7 @@ fn desk_thread_folder(server: &Server, thread: &str) -> Option<PathBuf> {
 
 /// One file of an Ask thread's folder (`?thread=<id>&name=<relative name>`), never at a user-level
 /// `/airgapped on`: sent back, it would leave the machine (ask_files.rs).
-async fn ask_file(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>) -> Response {
+pub(crate) async fn ask_file(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>) -> Response {
     if user_airgap_level().level == ragon_airgapped::Level::On {
         return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
     }
@@ -2580,7 +2585,7 @@ async fn ask_file(State(server): State<Arc<Server>>, Query(query): Query<HashMap
     }
 }
 
-fn night_dir(server: &Server) -> PathBuf {
+pub(crate) fn night_dir(server: &Server) -> PathBuf {
     server.config.codex_home.join("night")
 }
 

@@ -13533,6 +13533,7 @@ dependencies = [
  "ragon-supervisor",
  "ragon-telemetry-store",
  "ragon-update-rollback",
+ "ragon-views",
  "rand 0.9.3",
  "rcgen",
  "regex",
@@ -13550,6 +13551,15 @@ dependencies = [
  "tower",
  "unicode-segmentation",
  "x509-parser 0.18.1",
+]
+
+[[package]]
+name = "ragon-views"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

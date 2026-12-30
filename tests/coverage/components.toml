@@ -359,6 +359,12 @@ teams = ["release"]
 package = "ragon-update-rollback"
 paths = ["ragon-rs/update-rollback/src/"]
 
+[rust."rust:ragon-views"]
+class = "S"
+teams = ["web"]
+package = "ragon-views"
+paths = ["ragon-rs/views/src/"]
+
 [rust."rust:ragon-web-server"]
 class = "S"
 teams = ["web"]

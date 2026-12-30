@@ -47,6 +47,8 @@ ragon-remote-node = { path = "../remote-node" }
 # Windows also the node's name as its advertisement gives it (the DNS host name, not the 15-character
 # NetBIOS COMPUTERNAME), so the certificate and the Host check cover the name the LAN resolves.
 ragon-supervisor = { path = "../supervisor" }
+# The account's conversations, one for every messenger (views.rs); the bridges never use it themselves.
+ragon-views = { path = "../views" }
 # Host-side git with the program-running config keys turned off (chat_repos.rs).
 ragon-safegit = { path = "../safegit" }
 # The pairing QR code (src/qr.rs), drawn here: no dependencies of its own, no service asked.

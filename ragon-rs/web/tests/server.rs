@@ -1711,6 +1711,7 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
     ("POST", "/api/phone/push", "/api/phone/push"),
     ("DELETE", "/api/phone/push", "/api/phone/push"),
     ("POST", "/api/bridge/conversation", "/api/bridge/conversation"),
+    ("POST", "/api/views/{command}", "/api/views/say"),
     ("POST", "/api/telegram/check", "/api/telegram/check"),
     ("POST", "/api/telegram/launch-pair", "/api/telegram/launch-pair"),
     ("POST", "/api/telegram/pending-pairs/approve", "/api/telegram/pending-pairs/approve"),
@@ -1752,13 +1753,13 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
 fn routes_that_change_in_the_source() -> std::collections::BTreeSet<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = std::collections::BTreeSet::new();
-    for (file, table) in [("server.rs", "pub fn router("), ("admin/mod.rs", "pub fn routes("), ("admin/emergency.rs", "pub fn routes("), ("sync_hub.rs", "pub fn routes("), ("chat_repos.rs", "pub fn routes("), ("enterprise.rs", "pub fn routes("), ("invite.rs", "pub fn routes(")] {
+    for (file, table) in [("server.rs", "pub fn router("), ("admin/mod.rs", "pub fn routes("), ("admin/emergency.rs", "pub fn routes("), ("sync_hub.rs", "pub fn routes("), ("chat_repos.rs", "pub fn routes("), ("enterprise.rs", "pub fn routes("), ("invite.rs", "pub fn routes("), ("views.rs", "pub fn routes(")] {
         let source = std::fs::read_to_string(src.join(file)).unwrap().replace("\r\n", "\n");
         let start = source.find(table).unwrap_or_else(|| panic!("{file}: no {table}"));
         let body = &source[start..start + source[start..].find("\n}\n").unwrap()];
         if file == "server.rs" {
             let merged: Vec<&str> = body.match_indices(".merge(").map(|(at, _)| &body[at..at + body[at..].find('\n').unwrap()]).collect();
-            assert_eq!(merged, [".merge(crate::enterprise::routes())", ".merge(crate::invite::routes())", ".merge(crate::admin::routes())", ".merge(crate::admin::emergency::routes())", ".merge(crate::sync_hub::routes())", ".merge(crate::chat_repos::routes())"], "a new table must be read here too");
+            assert_eq!(merged, [".merge(crate::enterprise::routes())", ".merge(crate::invite::routes())", ".merge(crate::admin::routes())", ".merge(crate::admin::emergency::routes())", ".merge(crate::sync_hub::routes())", ".merge(crate::chat_repos::routes())", ".merge(crate::views::routes())"], "a new table must be read here too");
             assert!(!body.contains(".nest("), "a nested router must be read here too");
         }
         let mut rest = body;
