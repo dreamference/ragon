@@ -12,6 +12,6 @@ fi
 export RAGON_STAND_IN_BIN
 prepare_run_python pexpect pyte || exit 1
 cd "$RUN_REPO"
-run_pytest 6 -o addopts= tests/test_ragon_session_with_stand_in.py \
-    -k 'test_plain_interactive_start_has_no_cli_override_warning or test_reopening_a_saved_session_reports_only_user_cli_overrides or test_remote_sessions_reports_only_user_cli_overrides_in_compat_mode'
+run_pytest 7 -o addopts= tests/test_ragon_session_with_stand_in.py \
+    -k 'test_plain_interactive_start_has_no_cli_override_warning or test_reopening_a_saved_session_reports_only_user_cli_overrides or test_remote_sessions_reports_only_user_cli_overrides_in_compat_mode or test_remote_sessions_does_not_blame_cli_overrides_when_the_daemon_environment_differs'
 finish_run
