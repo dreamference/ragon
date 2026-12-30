@@ -11,5 +11,5 @@ export const usageText = localized({
   none: "No usage in this period.", badPeriod: "Pick a start date that is not after the end date.",
   failed: "The usage report could not be loaded.",
   devices: "Signed-in devices", sessions: "Running sessions", tokens: "Tokens", keys: "API keys",
-  key: "Name", total: "Total",
+  key: "Name", total: "Total", ungrouped: "Ungrouped",
 });

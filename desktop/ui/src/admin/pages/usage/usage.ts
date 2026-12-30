@@ -1,4 +1,5 @@
 import type { AdminTransport } from "../../transport";
+import { usageText as t } from "./text";
 
 export const groupings = ["user", "group", "day"] as const;
 export type Grouping = (typeof groupings)[number];
@@ -54,9 +55,11 @@ export function csvCell(value: string): string {
   const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
-export function toCsv(rows: UsageRow[], headers: Record<"key" | (typeof countColumns)[number], string>): string {
+export const usageRowLabel = (key: string, by?: Grouping): string => by === "group" && key === "" ? t.ungrouped : key;
+
+export function toCsv(rows: UsageRow[], headers: Record<"key" | (typeof countColumns)[number], string>, by?: Grouping): string {
   const head = [headers.key, ...countColumns.map(c => headers[c])].map(csvCell).join(",");
-  const lines = rows.map(r => [csvCell(r.key), ...countColumns.map(c => String(r[c]))].join(","));
+  const lines = rows.map(r => [csvCell(usageRowLabel(r.key, by)), ...countColumns.map(c => String(r[c]))].join(","));
   return [head, ...lines].join("\r\n") + "\r\n";
 }
 export const totals = (rows: UsageRow[]): UsageRow =>

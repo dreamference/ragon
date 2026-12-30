@@ -119,8 +119,7 @@ describe("the Usage page", () => {
       "Group,Signed-in devices,Running sessions,Tokens,API keys\r\nlab,3,4,1234,2\r\n"]]);
   });
 
-  // Expected failure for bug #6443: the ungrouped row has an empty name.
-  it.fails("labels ungrouped usage in the report and the CSV", async () => {
+  it("labels ungrouped usage in the report and the CSV", async () => {
     groupRows = [row("", 0, 0, 14, 0), row("lab", 3, 4, 1234, 2)];
     await group("Group");
     await press("show");
