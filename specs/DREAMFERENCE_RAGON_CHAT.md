@@ -576,7 +576,7 @@ The agent writes Markdown, and the **bridge** reads the answer as a short list o
 | `attachment` | a file path the turn made | file with caption, sent only after yes (§16.7) | the file after yes | the path and "I can send it if you say yes" |
 | `image` | an image path, or a search result | photo with caption (Telegram, Matrix, Discord); inline on web | attachment with the caption as its message | the caption and the source URL |
 
-A queued phone turn shows its queue position in its one “Still working” message (#5776).
+A queued phone turn shows its queue position in its one “Still working” message, 20 s after its question; KakaoTalk's callback says so itself, without the position. The time in the queue does not count toward a final turn's 90 s, except in KakaoTalk's window (#5776).
 
 Degrade rules: (1) a block a channel cannot show moves one column to the right, never dropped; (2) a table is a `code` block of aligned columns when it fits the limit, an `attachment` (`table.md`) when it does not; (3) a diff is a `code` block, an `attachment` over the limit; (4) splitting never cuts inside a block's markup (a fence is closed and reopened, a link is kept whole); (5) when the platform rejects a send, the same block is sent once more as `plain`; (6) text a bridge cannot parse is escaped, never passed as markup, and a title with `<`, `&` or `_` shows the same text on every channel (§17.4).
 
