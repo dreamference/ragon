@@ -7,11 +7,10 @@ import os
 import platform
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import tarfile
-import time
+import threading
 import urllib.request
 from pathlib import Path
 
@@ -883,16 +882,20 @@ def _admin_case(tmp_path: Path, case: str, report: dict | str | None, ended: int
     return done.returncode, done.stdout
 
 
-def _node_info(gate: subprocess.Popen, port: int) -> dict | None:
-    """What the gate says of its node, or None when it ended or said nothing for 30 s."""
-    deadline = time.monotonic() + 30
-    while gate.poll() is None and time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/ragon/v1/info", timeout=5) as r:
-                return json.load(r)
-        except OSError:
-            time.sleep(0.1)
-    return None
+def _gate_address(gate: subprocess.Popen[str]) -> str:
+    """Wait for the gate to report the address it bound."""
+    assert gate.stdout is not None
+    log = []
+    watchdog = threading.Timer(30, gate.kill)
+    watchdog.start()
+    try:
+        for line in gate.stdout:
+            log.append(line)
+            if match := re.search(r" model gate: on (127\.0\.0\.1:[0-9]+) in front of ", line):
+                return match[1]
+    finally:
+        watchdog.cancel()
+    pytest.fail("The gate did not announce its address:\n" + "".join(log)[-2000:])
 
 
 @linux_only
@@ -911,22 +914,20 @@ def test_the_disposable_primary_of_an_admin_case_starts(tmp_path: Path, kind: st
     )
     assert made.returncode == 0, made.stderr
     state = tmp_path / ".local" / "state" / "dreamference" / "model-gate"
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
     # As the machine script starts it: isolated, so only what was copied beside the service is there.
     command = [sys.executable, "-I", "-S", str(state / "model_gate_service.py")]
-    command += ["--listen", f"127.0.0.1:{port}", "--upstream", "127.0.0.1:9", "--state", str(state)]
-    log = tmp_path / "gate.log"
-    with log.open("w") as out:
-        gate = subprocess.Popen(command, env=env, stdout=out, stderr=subprocess.STDOUT)
-    try:
-        info = _node_info(gate, port)
-        assert info is not None, log.read_text()[-2000:]
-        assert info["accounts"] is (kind == "accounts")
-    finally:
-        gate.kill()
-        gate.wait()
+    command += ["--listen", "127.0.0.1:0", "--upstream", "127.0.0.1:9", "--state", str(state)]
+    with subprocess.Popen(
+        command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    ) as gate:
+        try:
+            address = _gate_address(gate)
+            with urllib.request.urlopen(f"http://{address}/ragon/v1/info", timeout=30) as reply:
+                info = json.load(reply)
+            assert info is not None
+            assert info["accounts"] is (kind == "accounts")
+        finally:
+            gate.kill()
 
 
 @linux_only

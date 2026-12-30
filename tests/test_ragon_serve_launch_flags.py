@@ -10,7 +10,7 @@ from dreamference.hardware.gpu_platform import (
     PLATFORM_GB10,
     PLATFORM_STRIX_HALO_LINUX,
 )
-from dreamference.hardware.hardware_manager import HardwareManager
+from dreamference.hardware.hardware_manager import HardwareManager, HardwareTelemetry
 from dreamference.hardware.model_matrix_registry import (
     DEFAULT_MODEL_ALIAS,
     ENGINE_RAGON,
@@ -141,7 +141,22 @@ def test_a_recipes_own_grammar_variable_beats_the_dgx_sparks_default(monkeypatch
     assert said == [f"RAGON_STRUCTURED={want}"]
 
 
-def test_the_compatibility_note_and_the_help_name_the_default_and_both_ways_back(capsys):
+def test_the_compatibility_note_and_the_help_name_the_default_and_both_ways_back(
+    monkeypatch, capsys
+):
+    # A DGX Spark's memory: a machine too small for the model gets a refusal in place of the note.
+    spark = HardwareTelemetry(
+        is_gb10=True,
+        gpu_name="NVIDIA GB10",
+        driver_version="0",
+        arch="aarch64",
+        total_unified_memory_gb=128.0,
+        available_memory_gb=110.0,
+        used_memory_gb=18.0,
+        vram_gb=0.0,
+    )
+    monkeypatch.setenv(PLATFORM_ENV, PLATFORM_GB10)
+    monkeypatch.setattr(HardwareManager, "detect_gb10_hardware", classmethod(lambda cls: spark))
     note = HardwareManager.check_model_compatibility(DEFAULT_MODEL_ALIAS)[1]
     with pytest.raises(SystemExit):
         DreamferenceCLIController.build_parser().parse_args(["server", "start", "--help"])

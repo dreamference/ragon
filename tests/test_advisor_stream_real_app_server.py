@@ -345,6 +345,22 @@ class ByHand:
             got += os.read(self.read, count - len(got))
         return got
 
+    def wait_for_full_pipe(self) -> None:
+        """Wait for the partial write to fill the terminal without reading any of it."""
+        import array
+        import fcntl
+        import termios
+
+        unread = array.array("i", [0])
+        deadline = time.monotonic() + WAIT_S
+        while True:
+            fcntl.ioctl(self.read, termios.FIONREAD, unread)
+            if unread[0] == self.size:
+                return
+            assert self.process.poll() is None, "the command ended before filling its terminal"
+            assert time.monotonic() < deadline, "the command did not fill its terminal"
+            time.sleep(0.01)
+
     def fill(self) -> None:
         """Leaves no room in the pipe after the first words, then lets the pair send more words."""
         assert self.take(5) == b"first"
@@ -448,8 +464,10 @@ def test_no_text_is_started_after_a_skip(base: Path, stuck: str, waits: bool) ->
             asked.pair.release.set()  # type: ignore[attr-defined]
             assert asked.pair.sent.wait(WAIT_S)  # type: ignore[attr-defined]
             before = more.encode()[: asked.size]
+            asked.wait_for_full_pipe()
         asked.pair.finish.set()  # type: ignore[attr-defined]
-        time.sleep(0.2)
+        if stuck == "whole":
+            time.sleep(0.2)
         asked.skip_taken()
         assert asked.take(asked.size) == before
         assert asked.end() == (1, "ragon advise: no advice: skipped by the user\n")

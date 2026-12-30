@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LoginAccountResponse } from "../../ui/src/protocol/v2/LoginAccountResponse";
 import { CompanyLogin } from "./company-login";
@@ -39,6 +39,10 @@ function setup(ragon: string | null = null, home: string | null = null) {
   }, () => home, (message) => void delivered.push(message));
   return { delivered, calls, opened, signIn, adminSignIn, clear, ipc };
 }
+
+// The build of the Mac app names its own launcher in RAGON_BIN; "no ragon here" is the test's to say.
+beforeEach(() => void vi.stubEnv("RAGON_BIN", undefined));
+afterEach(() => void vi.unstubAllEnvs());
 
 describe("the account router", () => {
   it("starts a company sign-in: the server's device-code login, the page opened, the code handed back", async () => {

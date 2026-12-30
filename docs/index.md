@@ -44,6 +44,7 @@ Your own AI coding agent. On your desk. Ragon turns a supported machine into a p
 
     Ask, Work and Admin in a browser (`ragon web`): questions with web search, image search and dictation, and
     agent sessions on your projects, all answered by the same local model.
+    Browser sign-in needs an accounts service. With a [Mac node](nodes/mac.md#mac-node-limitations), use the primary's web UI if the Mac is paired.
 
 -   <samp class="card-sample">ragon-app<br>Ask  ·  Work  ·  Admin</samp>
 
@@ -90,7 +91,7 @@ New to Ragon? The [Quick start](get-started/quickstart.md) picks a path with you
 
 - **Confidential, and you can prove it.** Inference runs on your own node, nothing in Ragon phones
   home, and `ragon-admin audit egress` traces a real session and lists every connection it made.
-  `/airgapped on` takes the network away from every command the agent runs. See
+  The [air gap](nodes/air-gap.md) blocks network access for commands in the agent's sandbox. See
   [Privacy & security](reference/privacy.md) for exactly what can leave the machine, and when.
 - **Fast, with no rate limits.** The default model, Qwen3.8-27B with speculative decoding, runs with up to a
   262K-token context (196,608 per session in the default setup). Run several agents at once: there is no quota, no fee per token and no bill. See [Models](models/overview.md); measured results are on the [Benchmarks](reference/benchmarks.md) page.

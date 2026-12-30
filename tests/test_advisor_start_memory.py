@@ -157,21 +157,15 @@ def program(tmp_path: Path, kernel: Kernel) -> Path:
 
 
 @pytest.fixture
-def engine(tmp_path: Path, program: Path):
+def engine(tmp_path: Path, program: Path, claim):
     root = tmp_path / "advisor"
     (root / "model").mkdir(parents=True)
     (root / "link.key").write_text("k")
     (root / "link.peers").write_text("p")
     made = ProcessAdvisorEngine(root, lambda: "127.0.0.1", binary=str(program))
-    made.port, made.link_port = _free_port(), _free_port()
+    made.port, made.link_port = claim(), claim()
     yield made
     made.unload()
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _normal_model(size: int = 4 * MIB) -> list[Path]:

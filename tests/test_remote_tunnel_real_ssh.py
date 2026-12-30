@@ -189,7 +189,11 @@ def test_the_rendered_unit_opens_a_real_reverse_forward_against_a_loopback_sshd(
         daemon = subprocess.Popen([SSHD, "-D", "-e", "-f", str(config)], stderr=subprocess.PIPE)
         tunnel = None
         try:
-            time.sleep(1)
+            start_deadline = time.monotonic() + 30
+            while _free(sshd_port):
+                assert daemon.poll() is None, daemon.stderr.read()
+                assert time.monotonic() < start_deadline, "sshd did not listen"
+                time.sleep(0.05)
             tunnel = subprocess.Popen(argv, stderr=subprocess.PIPE, text=True)
             deadline = time.time() + 20
             # A bound port only says sshd took the forward; the forward is there once it carries. The

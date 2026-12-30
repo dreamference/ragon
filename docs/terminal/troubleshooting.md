@@ -22,7 +22,7 @@ Run `ragon login` to sign in to your primary node again. If you do not have an a
 
 ## A command is refused or cannot reach the network
 
-Enter `/permissions` in the session to see its permission mode. **Read only** asks before it changes a file, and **Workspace** asks before it writes outside the project folder. See [Permissions and sandbox](permissions.md).
+Enter `/status` in the session to see its permission mode. **Read only** asks before it changes a file, and **Workspace** asks before it writes outside the project folder. See [Permissions and sandbox](permissions.md).
 
 If searches, downloads or package installs fail, enter `/airgapped` to see whether the air gap is on. While it is on, the agent's commands have no network.
 

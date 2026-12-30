@@ -54,9 +54,16 @@ def test_ports_that_did_not_fit_are_given_back_at_once(monkeypatch: pytest.Monke
         while len(tries) < 4:
             neighbour = taken.enter_context(socket.socket())
             neighbour.bind(("127.0.0.1", 0))
-            with contextlib.suppress(OSError), socket.socket() as free:
-                free.bind(("127.0.0.1", neighbour.getsockname()[1] - 1))
-                tries.append(free.getsockname()[1])
+            candidate = socket.socket()
+            candidate.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                candidate.bind(("127.0.0.1", neighbour.getsockname()[1] - 1))
+            except OSError:
+                candidate.close()
+            else:
+                # The candidate stays ours until held_ports tries it with SO_REUSEADDR.
+                taken.enter_context(candidate)
+                tries.append(candidate.getsockname()[1])
         drawn = iter(tries)
 
         class Drawn(socket.socket):
