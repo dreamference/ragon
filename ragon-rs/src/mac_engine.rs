@@ -434,6 +434,16 @@ mod tests {
         assert!(with_ane(&typed, added, Some("off")).unwrap_err().contains("RAGON_METAL_ANE=off"));
     }
 
+    #[test]
+    #[ignore = "bug #6022: an IPv6 probe gets an IPv4 listener"]
+    fn an_ipv6_probe_gets_an_ipv6_listener() {
+        let args = s(&["run", "--state-dir", "/n", "--host", "::1"]);
+        let out = with_engine(&args, || Some(128), None, None, |_| false, present(&NODE)).unwrap();
+        let opts = ragon_supervisor::cli::parse(&out).unwrap();
+        assert_eq!(opts.host, "::1");
+        assert_eq!(value(&opts.engine, "--host"), Some("::"));
+    }
+
     /// #1946: what is to be typed under sudo has none of the login's engine in it.
     #[test]
     fn a_command_it_names_repeats_what_was_typed_and_not_the_engine_added_here() {
