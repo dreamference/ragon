@@ -60,6 +60,41 @@ describe("earlier questions", () => {
     expect(fs.existsSync(path.join(h, HISTORY_DIR))).toBe(false);
   });
 
+  // Windows makes links only for an administrator or in developer mode.
+  it.skipIf(process.platform === "win32").each(["skills", SKILL_DIR])("works through a linked %s folder, and leaves the link (#5945)", (linked) => {
+    const h = home();
+    const target = path.join(home(), "kept-elsewhere");
+    fs.mkdirSync(target);
+    fs.mkdirSync(path.dirname(path.join(h, linked)), { recursive: true });
+    fs.symlinkSync(target, path.join(h, linked));
+
+    enableRecall(h);
+    expect(recallOn(h)).toBe(true);
+    writeRecall(h, "t1", 1, "# Question");
+    writeRecall(h, "t2", 1, "# Question");
+    expect(pruneRecall(h, ["t2"])).toBe(1);
+
+    disableRecall(h);
+    expect(recallOn(h)).toBe(false);
+    expect(fs.existsSync(path.join(h, SKILL_DIR, "SKILL.md"))).toBe(false);
+    expect(fs.existsSync(path.join(h, HISTORY_DIR))).toBe(false);
+    expect(fs.lstatSync(path.join(h, linked)).isSymbolicLink()).toBe(true);
+    expect(fs.statSync(target).isDirectory()).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("leaves a user's own skill behind a linked folder alone (#5945)", () => {
+    const h = home();
+    const target = home();
+    fs.writeFileSync(path.join(target, "SKILL.md"), "# My earlier questions");
+    fs.mkdirSync(path.join(h, "skills"));
+    fs.symlinkSync(target, path.join(h, SKILL_DIR));
+
+    enableRecall(h);
+    expect(recallOn(h)).toBe(false);
+    disableRecall(h);
+    expect(fs.readFileSync(path.join(target, "SKILL.md"), "utf8")).toBe("# My earlier questions");
+  });
+
   it("keeps nothing while off, and refuses a write", () => {
     const h = home();
     expect(recallOn(h)).toBe(false);
