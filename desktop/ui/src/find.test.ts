@@ -25,6 +25,14 @@ describe("occurrences", () => {
 });
 
 describe("findRanges", () => {
+  it.fails("bug #5754: bounds matches within a single output text node", () => {
+    const root = document.body.appendChild(document.createElement("pre"));
+    root.textContent = "x".repeat(10_000);
+    const ranges = findRanges(root, "x");
+    expect(ranges).toHaveLength(2_000);
+    expect(ranges.at(-1)?.startOffset).toBe(1_999);
+  });
+
   it("returns an empty array for empty or whitespace-only queries", () => {
     const root = document.body.appendChild(document.createElement("div"));
     root.textContent = "some   spaced   text";

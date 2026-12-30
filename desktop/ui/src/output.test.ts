@@ -96,6 +96,22 @@ describe("findMatches (G8)", () => {
 });
 
 describe("OutputView (G8)", () => {
+  it.fails("bug #5754: limits highlights in the full-screen output and reports the limit", () => {
+    const output = "x".repeat(10_000);
+    const thread = makeThread("thread-1", makeCommandItem("cmd-1", "test", output));
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(OutputView, {
+      threads: { "thread-1": thread },
+      threadId: "thread-1",
+      itemId: "cmd-1",
+      onClose: () => {},
+      initialQuery: "x",
+    }));
+    expect(host.querySelectorAll("mark")).toHaveLength(2_000);
+    expect(host.querySelector(".output-view-count")?.textContent).toBe("1 of 2000 (limit reached)");
+    expect(host.querySelector("pre")?.textContent).toBe(output);
+  });
+
   it("reads the command item live from the store by threadId and itemId as deltas stream in", () => {
     const item = makeCommandItem("cmd-1", "pytest -q", "collecting ...");
     const thread = makeThread("thread-1", item);
