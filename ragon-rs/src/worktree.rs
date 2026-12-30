@@ -123,7 +123,28 @@ pub fn write_mode(codex_home: &Path, mode: Mode) -> Result<PathBuf, String> {
     }
     document["desktop"][KEY] = toml_edit::value(mode.value());
     std::fs::create_dir_all(codex_home).map_err(|err| format!("could not create {}: {err}", codex_home.display()))?;
-    std::fs::write(&path, document.to_string()).map_err(|err| format!("could not write {}: {err}", path.display()))?;
+    let save = || -> std::io::Result<()> {
+        use std::io::Write;
+
+        // Follow an existing config symlink as before, but stage beside its
+        // destination so the final replacement stays on the same filesystem.
+        let destination = if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_symlink()) {
+            path.canonicalize()?
+        } else {
+            path.clone()
+        };
+        let mut staging = tempfile::NamedTempFile::new_in(destination.parent().unwrap_or(codex_home))?;
+        match std::fs::metadata(&destination) {
+            Ok(meta) => staging.as_file().set_permissions(meta.permissions())?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        staging.write_all(document.to_string().as_bytes())?;
+        staging.as_file().sync_all()?;
+        staging.persist(destination)?;
+        Ok(())
+    };
+    save().map_err(|err| format!("could not write {}: {err}", path.display()))?;
     Ok(path)
 }
 
@@ -862,7 +883,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #5607"]
     fn failed_mode_write_preserves_config() {
         use std::os::unix::process::CommandExt;
 
