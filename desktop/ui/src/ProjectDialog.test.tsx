@@ -229,15 +229,18 @@ describe("ProjectDialog", () => {
     });
 
     it("does not send the text when the sign-in is refused, or another key is kept, while the folder is made", async () => {
-      folders.create.mockImplementationOnce(async () => { node.status = 401; node.me = {}; return "/srv/ragon-projects/ann/delta"; });
+      const folder = "/projects/review-fixture";
+      folders.create.mockImplementationOnce(async () => { node.status = 401; node.me = {}; return folder; });
       await save();
       expect(request).not.toHaveBeenCalled();
+      expect(folders.remove.mock.calls).toEqual([[folder]]);
       act(() => root.unmount());
       root = createRoot(host);
       token = "sk-ragon-1";
-      folders.create.mockImplementationOnce(async () => { token = "sk-ragon-2"; return "/srv/ragon-projects/ann/delta"; });
+      folders.create.mockImplementationOnce(async () => { token = "sk-ragon-2"; return folder; });
       await save();
       expect(request).not.toHaveBeenCalled();
+      expect(folders.remove.mock.calls).toEqual([[folder], [folder]]);
     });
   });
 
