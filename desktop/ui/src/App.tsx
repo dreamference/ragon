@@ -1957,7 +1957,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         if (checkout === spare || permanent.includes(checkout)) kept.add(entry.owner);
         desktopEntries.push(entry);
       }
-      const victims = cleanupVictims(desktopEntries.filter((entry) => !entry.incomplete).map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0, permanent: entry.permanent })), settings.keep, kept, permanent, spare);
+      const victims = cleanupVictims(desktopEntries.map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0, permanent: entry.permanent })), settings.keep, kept, permanent, spare);
       for (const checkout of victims) {
         const owner = listed.find((entry) => entry.root === checkout)?.owner ?? null;
         const source = listed.find((entry) => entry.root === checkout)?.sourceRoot ?? sourceCwd;

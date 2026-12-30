@@ -544,7 +544,7 @@ function WorktreeList({ folders, root }: { folders: string[]; root: string | nul
   if (!list) return null;
   return (
     <SettingCard title={t("yourWorktrees")} action={<button className="icon" aria-label={t("refresh")} title={t("refresh")} onClick={load}><Icon name="refresh" size={16} /></button>}>
-      {list.length ? list.map((entry) => <SettingRow key={entry.root} title={entry.branch ?? line("worktreeAt", { commit: entry.headSha.slice(0, 8) })} note={line("worktreeFrom", { project: entry.sourceRoot.split(/[\\/]/).filter(Boolean).pop() ?? t("aProject") })} />)
+      {list.length ? list.map((entry) => <SettingRow key={entry.root} title={entry.branch ?? line("worktreeAt", { commit: entry.headSha.slice(0, 8) })} note={line("worktreeFrom", { project: entry.sourceRoot.split(/[\\/]/).filter(Boolean).pop() ?? t("aProject") }) + (entry.incomplete ? ` · ${t("worktreeUnfinished")}` : "")} />)
         : <p className="empty small">{t("noWorktrees")}</p>}
     </SettingCard>
   );

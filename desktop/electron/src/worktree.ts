@@ -181,6 +181,8 @@ export interface CreateOptions {
   worktreeRoot: string;
   /** Kept until the user removes it themselves: marked as such on disk before anyone hears of it. */
   permanent?: boolean;
+  /** A snapshot whose work goes in on top; the checkout is listed as incomplete until it is in. */
+  snapshot?: string;
 }
 
 export interface Created extends ManagedWorktree {
@@ -217,6 +219,7 @@ export async function create(options: CreateOptions): Promise<Created> {
       if (changes) await applySnapshot(root, changes);
     }
     included = await copyInto(sourceRoot, root, await includedIgnoredFiles(sourceRoot));
+    if (options.snapshot) await applySnapshot(root, options.snapshot);
     if (options.permanent) await userFs.writeText(await permanentFile(root), JSON.stringify({ version: 1 }));
   } catch (error) {
     await removeChecked(sourceRoot, root, null).catch(() => {});
@@ -279,6 +282,7 @@ export async function bindThread(checkout: string, threadId: string): Promise<vo
 }
 
 export interface Listed extends ManagedWorktree {
+  /** Its creation was interrupted or still runs: files may be missing. */
   incomplete: boolean;
   owner: string | null;
   /** When the checkout last changed, for the cleanup's "keep the most recent". */
@@ -574,9 +578,7 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
 /** A new managed worktree with a snapshot's work in it: what Restore does for a thread whose worktree was removed. */
 export async function restore(sourceCwd: string, snapshotSha: string, worktreeRoot: string): Promise<Created> {
   if (!/^[0-9a-f]{7,64}$/.test(snapshotSha)) throw new GitError("not a snapshot");
-  const created = await create({ sourceCwd, base: `${snapshotSha}^`, withChanges: false, worktreeRoot });
-  await applySnapshot(created.root, snapshotSha);
-  return created;
+  return create({ sourceCwd, base: `${snapshotSha}^`, withChanges: false, worktreeRoot, snapshot: snapshotSha });
 }
 
 /** Turns a worktree's detached HEAD into a branch ("Create branch here"). */
