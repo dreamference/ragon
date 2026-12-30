@@ -51,6 +51,38 @@ def test_all_checks_pass_and_one_report_is_written(tmp_path: Path) -> None:
     assert "Adapter eval" in (tmp_path / "eval" / "report.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6031: a stopped holdout still recommends an adapter")
+@pytest.mark.parametrize(
+    ("stopped_arm", "stopped_before_first_task"),
+    [
+        pytest.param("base", True, id="base-before-first"),
+        pytest.param("base", False, id="base-after-last"),
+        pytest.param("adapter", False, id="adapter-after-last"),
+    ],
+)
+def test_stopped_holdout_cannot_recommend_adapter(
+    tmp_path: Path, stopped_arm: str, stopped_before_first_task: bool
+) -> None:
+    tasks = ["a", "b", "c"]
+
+    def holdout(host: str, arm: str) -> dict[str, Any]:
+        if arm == stopped_arm and stopped_before_first_task:
+            return {"resolved": [], "attempted": [], "stopped": True}
+        result: dict[str, Any] = {"resolved": ["a"] if arm == "base" else tasks, "attempted": tasks}
+        if arm == stopped_arm:
+            result["stopped"] = True
+        return result
+
+    report = _stage(tmp_path, holdout_runner=holdout).execute()
+
+    assert (report["E1"]["status"] == "ran", report["E1"]["gain"], report["make_default"]) == (
+        False,
+        False,
+        False,
+    ), f"a stopped holdout cannot recommend the adapter: {report['E1']}"
+    assert report["E4"]["passed"] and report["E5"]["passed"]
+
+
 def test_speed_warns_above_five_percent_and_refuses_nothing(tmp_path: Path) -> None:
     report = _stage(tmp_path).execute()
     assert report["E3"]["loss_pct"]["adapter"] == 2.0
