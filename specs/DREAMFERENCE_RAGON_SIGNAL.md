@@ -1,5 +1,7 @@
 # Ragon over Signal: `ragon signal`
 
+For 0.9.13, shared sessions, commands, approvals and delivery follow [Views](./DREAMFERENCE_RAGON_CHAT.md#views) in the chat spec.
+
 **Status:** implemented, off by default. §18 specifies several accounts on one node; the owner decided to build it, and it is built on branch `signal/multi-account` (§18.8) and merged into `main`, not yet run live. The bridge is built and tested (§16) end to end against a scripted signal-cli and a stand-in `ragon web`, and merged into `main` with the other messengers (§17): `ragon signal …` is a launcher subcommand, the `ragon-signal` daemon binary ships in the release, and signal-cli and its Java runtime are fetched pinned by setup. It was first run against a real Signal account, in linked mode, with the published release (§17.2), and it is not labelled a preview (the owner's decision). The user asked for this ("can I chat with ragon using signal? … write a spec for this").
 **Names:** post-rename (`ragon`, `ragon-admin`, `~/.ragon`, `ragon web` on port 3100).
 **Builds on:**
@@ -36,10 +38,10 @@
 9. **Text first.** Phase 1:
    - carries text both ways;
    - takes images and files *in* through `/api/upload`;
-   - relays approvals as yes/no questions.
+   - ~~relays approvals as yes/no questions~~ (2026-12-30, replaced by 0.1 / Views) relays approvals with the choices of §8.
 
    Voice notes (through the speech sidecar), files *out* and Work threads on repositories are Phase 2.
-10. **Where it runs:** gx10-1a2b, the node with `ragon web` and the model (the user's decision). Approvals are answered from the phone with YES or NO, as designed (§8).
+10. **Where it runs:** gx10-1a2b, the node with `ragon web` and the model (the user's decision). ~~Approvals are answered from the phone with YES or NO, as designed (§8).~~ (2026-12-30, replaced by 0.1 / Views)
 
 ---
 
@@ -69,7 +71,7 @@ With a dedicated number, the same exchange happens in a conversation with that c
 - **Each message from the owner is one turn.** While a turn runs, a dedicated-number bridge keeps the typing indicator alive until the answer's first words show; Note to Self has none, so a linked bridge answers at once with a status line, "Working on it…", which says what the agent is doing as it changes (§19.8).
 - **The answer arrives as a new message** (§19.8, default `delivery = "messages"`): the whole answer, once, with at most one progress message after 20 s of silence, and nothing edited. Option `delivery = "edit"`: the answer streams in, one message edited as the answer grows, then replaced by the whole answer; parts past the first arrive as messages of their own. A long turn gets a progress note after a minute, then at most one every five minutes, unless the status line or the streaming answer already shows it.
 - **A message sent while a turn runs is queued.** The bridge says so ("Queued; I'll take it next. /stop to interrupt.") and starts it when the turn ends. At most five are queued.
-- **The thread is the conversation.** Everything since the last `/new` is one Ask thread with its own scratch folder, so "and what about the second one?" works.
+- ~~**The thread is the conversation.** Everything since the last `/new` is one Ask thread with its own scratch folder, so "and what about the second one?" works.~~ (2026-12-30, replaced by 0.1 / Views)
 
 ---
 
@@ -281,7 +283,7 @@ A message that is exactly one of these is a command. Anything else is a question
 | `/new` | Starts a new Ask thread for the next message; the last one stays in the history (app, browser) |
 | `/stop` | Interrupts the running turn (`turn/interrupt`) and empties the queue |
 | `/status` | What is running and for how long, the queue, the model server's state, the air-gap level, the bridge's and signal-cli's versions |
-| `/threads` | The last eight threads started from Signal, numbered, with their first line |
+| `/threads` | ~~The last eight threads started from Signal, numbered, with their first line~~ (2026-12-30, replaced by 0.1 / Views) |
 | `/use N` | Continues thread N from `/threads` (`thread/resume`; an Ask thread keeps its folder, ASK §16) |
 | `/night add <task>` / `/night status` | Queues a task for Night Shift tonight with this thread's last exchange, or shows the queue (§19.7, `ragon-rs/signal/src/command.rs`) |
 | ~~`/cavemode [level]`~~ | **Removed**. Was: how terse this thread's answers are: the level in force, or `off`, `lite`, `full`, `ultra` for this thread; `/cavemode default <level|built-in>` for new threads, on every surface. Through `ragon web`'s `/api/cavemode` (also removed) |
@@ -328,7 +330,7 @@ When the owner's identity key changes (a new phone, a reinstall, or someone else
 | `signal-cli/` | signal-cli's own data: account, keys, its SQLite store |
 | `bridge.json` | Mode, account, the owner's ACI and fingerprint, `ragon web`'s port, the disappearing timer |
 | `device-cookie` (0600) | The `ragon web` device credential |
-| `conversation.json` | The current thread id, the last eight Signal threads, the queue, the last 1,000 handled timestamps, the ignored-message counter |
+| `conversation.json` | ~~The current thread id, the last eight Signal threads, the queue, the last 1,000 handled timestamps, the ignored-message counter~~ (2026-12-30, replaced by 0.1 / Views) |
 | `pin` (0600) | The registration-lock PIN |
 
 `/run/ragon-signal/status.json` (0644, the unit's `RuntimeDirectory`) is the one file meant for the user: running, mode, whether the owner is paired, whether `ragon web` is connected, the air gap, the last owner message's time, the strangers counted, the identity refusals, the last error and the versions. It holds no message text and no account id. `ragon-signal status` reads it.
@@ -350,13 +352,13 @@ The bridge holds one WebSocket to `ragon web` (`/ws`) with the bridge envelope t
 - **The answer:** the text of `item/agentMessage/delta` for that thread, until `turn/completed`. Several agent messages in one turn are kept as paragraphs.
 - **Interrupt:** `turn/interrupt {threadId, turnId}`.
 
-**Approvals:**
-- **Which requests:** `item/commandExecution/requestApproval` and `item/fileChange/requestApproval` from the app-server.
-- **How they reach the owner:** one Signal message, "⚠️ Ragon wants to run: `<command>` in `<folder>`. Reply YES or NO."
-- **Answers:** YES answers `{decision: "accept"}` and NO answers `{decision: "decline"}`, both through `ragon web` (the policy only lets a pending request be answered).
+**Approvals:** for 0.9.13, in the paired private view (Note to Self, or the owner’s chat with a dedicated number), offer all the app’s approval choices under [Views](./DREAMFERENCE_RAGON_CHAT.md#views). In a group only GR-7 group-task requests may be answered, under the sender’s group role.
+- ~~**Which requests:** `item/commandExecution/requestApproval` and `item/fileChange/requestApproval` from the app-server.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**How they reach the owner:** one Signal message, "⚠️ Ragon wants to run: `<command>` in `<folder>`. Reply YES or NO."~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**Answers:** YES answers `{decision: "accept"}` and NO answers `{decision: "decline"}`, both through `ragon web` (the policy only lets a pending request be answered).~~ (2026-12-30, replaced by 0.1 / Views)
 - **Timeout:** no reply in ten minutes is `decline`, and the owner is told.
-- **What is never offered:** "accept for session" and execpolicy amendments. A rule that outlives one question should be set at a keyboard.
-- **Permission requests** (`item/permissions/requestApproval`) are always declined from Signal, with a note to use the app.
+- ~~**What is never offered:** "accept for session" and execpolicy amendments. A rule that outlives one question should be set at a keyboard.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**Permission requests** (`item/permissions/requestApproval`) are always declined from Signal, with a note to use the app.~~ (2026-12-30, replaced by 0.1 / Views)
 
 **Attachments in:**
 - **What the bridge does:** each attachment the owner sends is read from signal-cli's attachment folder (inside the bridge's state), sent to `/api/upload?thread=<id>&kind=image|file&name=…` and deleted from the state.
@@ -422,7 +424,7 @@ Signal shows plain text with style ranges: bold, italic, strikethrough, monospac
 - **When the level drops back to `off`:** it says once "Ragon was air-gapped for <duration>; nothing was sent or answered in that time.", adding " N message(s) from then were not read; send again what you need." when any arrived.
 - **Session-level air gap (met):** a thread at `on` is not used by the bridge. `GET /api/airgapped?thread=<id>` gives one thread's level, the strictest of its own (`$CODEX_HOME/airgapped/<id>`, written by `/airgapped on` in the app), its folder's `dreamference.toml` and the user's, through the same resolver; the answer names the thread. An answer that does not name it (an older `ragon web` gives only the user's level), or no answer, counts as `on`: the bridge fails closed.
   - **`/use N`** asks first and refuses a thread at `on` ("Not switched: “<title>” is air-gapped (/airgapped on in Ragon), so it isn't used from the phone."), or one whose level did not come ("… did not say whether that thread is air-gapped. Try again in a moment.").
-  - **Every message relayed to a thread** (resume, a turn, a steer, an upload, a file sent back, a file search) asks the thread's level first. At `on` nothing is sent, a running turn is interrupted, the queue is dropped, the thread is left and the next message starts a new one; with no answer nothing is sent and the thread is kept. The five-second poll also asks the level of the thread whose turn is running, and stops it at `on`.
+  - **Every message relayed to a thread** (resume, a turn, a steer, an upload, a file sent back, a file search) asks the thread's level first. At `on` nothing is sent, a running turn is interrupted, the queue is dropped, Coordinatr waits after a one-line notice. Any other thread is left and the next message starts a new one; with no answer nothing is sent and the thread is kept. The five-second poll also asks the level of the thread whose turn is running, and stops it at `on`.
 
 **Why the check runs in the bridge:** air-gap `on` promises that nothing of the session leaves the machine. Signal is a way out, so the bridge must ask the same question the sandbox helper asks.
 
@@ -477,7 +479,7 @@ All without Signal, without a network, without `ragon web` running, and without 
   - a changed fingerprint is dropped and counted once;
   - a stale or duplicate timestamp is handled as specified;
   - the pairing code binds the first sender only, and only within its window.
-- **Commands (§5.2):** every command, and YES/NO only while an approval is pending.
+- **Commands (§5.2):** every command, and ~~YES/NO~~ (2026-12-30, replaced by 0.1 / Views) an approval reply only while an approval is pending.
 - **Formatter (§9):**
   - each Markdown form;
   - ranges in UTF-16 units, emoji and CJK included;
@@ -509,7 +511,7 @@ All without Signal, without a network, without `ragon web` running, and without 
 ## 15. The user's answers
 
 1. **Number:** no new number. The bridge is linked to the owner's own account and talks in Note to Self (§4.2).
-2. **Approvals:** YES or NO from the phone, as designed (§8).
+2. **Approvals:** ~~YES or NO from the phone, as designed (§8).~~ (2026-12-30, replaced by 0.1 / Views) From the phone, as in §8.
 3. **Machine:** gx10-1a2b.
 4. **Disappearing messages:** one week, the default. In Note to Self that timer also covers the owner's own notes, so setup asks first (§4.2).
 
@@ -868,33 +870,35 @@ On one morning the owner's Note to Self thread gave useless answers. What the ro
 
 ### 19.2 A new thread after a long silence (branch `chat/fresh-thread`)
 
-- **The rule:** a question that arrives when the conversation has not moved for `[chat] new_thread_after_hours` (default 4; 0 switches it off) starts a new thread, and the bridge says so in one line: "New thread (the last message was 16h00m ago); /use 2 to go back." `/threads`, `/use N` and `/new` are unchanged; `/use` counts as the conversation moving, so a thread taken back is not left again by the next question.
-- **What counts as moving:** the owner's question and the end of an answer (`Bridge::last_activity_ms`, saved in `conversation.json` as `lastActivityMs`). A conversation saved before this was kept has no time, and its next question starts a new thread.
-- **Where the setting comes from:** the `[chat]` table of the user's own configuration (`~/.config/dreamference/config.toml`, never a repository's), which the bridge's system account cannot read: `ragon web` serves it at `/api/chat/settings` (`ragon-rs/web/src/chat_settings.rs`), and the bridge asks at start and every minute.
+- ~~**The rule:** a question that arrives when the conversation has not moved for `[chat] new_thread_after_hours` (default 4; 0 switches it off) starts a new thread, and the bridge says so in one line: "New thread (the last message was 16h00m ago); /use 2 to go back." `/threads`, `/use N` and `/new` are unchanged; `/use` counts as the conversation moving, so a thread taken back is not left again by the next question.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**What counts as moving:** the owner's question and the end of an answer (`Bridge::last_activity_ms`, saved in `conversation.json` as `lastActivityMs`). A conversation saved before this was kept has no time, and its next question starts a new thread.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**Where the setting comes from:** the `[chat]` table of the user's own configuration (`~/.config/dreamference/config.toml`, never a repository's), which the bridge's system account cannot read: `ragon web` serves it at `/api/chat/settings` (`ragon-rs/web/src/chat_settings.rs`), and the bridge asks at start and every minute.~~ (2026-12-30, replaced by 0.1 / Views)
 
 ### 19.3 An answer's bounds, and the phone prompt (branch `chat/bounds`)
 
 - **The fifteen minutes were a model call, not a command.** The rollout shows the Python command ending at once; then SGLang decoded from 38,000 to 121,000 tokens of context (acceptance 0.95, a repetition loop inside a tool call's argument, which its `qwen3_coder` parser buffers, so nothing streamed) until Codex's stream idle timeout (900 s) ended it. A per-command timeout would not have seen it; only the bridge's clock does.
-- **The bounds** (`limits.rs`, the same file from `Verdict` on in both bridges; `tests/test_chat_limits.py` holds them equal), from `[chat]` in the user's config through `/api/chat/settings`:
+- ~~**The bounds** (`limits.rs`, the same file from `Verdict` on in both bridges; `tests/test_chat_limits.py` holds them equal), from `[chat]` in the user's config through `/api/chat/settings`:~~ (2026-12-30, replaced by 0.1 / Views)
 
-| Key | Default | What happens past it |
+| ~~Key~~ (2026-12-30, replaced by 0.1 / Views) | ~~Default~~ (2026-12-30, replaced by 0.1 / Views) | ~~What happens past it~~ (2026-12-30, replaced by 0.1 / Views) |
 |---|---|---|
-| `answer_seconds` | 180 | the agent is told, by `turn/steer`, to stop and answer with what it has |
-| `tool_calls` | 25 | the same (every item that is not a message, reasoning or a plan counts) |
-| `command_seconds` | 60 | the same, for one command still running |
+| ~~`answer_seconds`~~ (2026-12-30, replaced by 0.1 / Views) | ~~180~~ (2026-12-30, replaced by 0.1 / Views) | ~~the agent is told, by `turn/steer`, to stop and answer with what it has~~ (2026-12-30, replaced by 0.1 / Views) |
+| ~~`tool_calls`~~ (2026-12-30, replaced by 0.1 / Views) | ~~25~~ (2026-12-30, replaced by 0.1 / Views) | ~~the same (every item that is not a message, reasoning or a plan counts)~~ (2026-12-30, replaced by 0.1 / Views) |
+| ~~`command_seconds`~~ (2026-12-30, replaced by 0.1 / Views) | ~~60~~ (2026-12-30, replaced by 0.1 / Views) | ~~the same, for one command still running~~ (2026-12-30, replaced by 0.1 / Views) |
 
-  Thirty seconds after that "answer now", a turn still running is interrupted (`turn/interrupt`), the owner is told in one line ("This is taking too long (…), so I asked for an answer with what was found so far."), and a **final turn** asks for the answer from what was found, without tools. The final turn has 90 seconds; past them it is interrupted and the owner gets what it wrote and "No answer came in time, so I stopped it. Ask again, maybe more narrowly." `/stop` still stops everything, with no final turn. 0 switches a bound off.
-- **The phone prompt, `chat`:** the bridges open threads with `thread/start {prompt: "chat"}`, `ask` plus `ragon-rs/prompts/chat.md`: answer within minutes, `ragon-search` and `ragon-fetch` first, never a search engine's result page with curl, never sleep-and-retry, `timeout` on a command that could hang, no clarifying question (the most likely reading, typos included, said in one short line, then the whole answer; "it" with nothing to point at is what the user last named, never an earlier topic), a question only before something destructive or costly, through the approval flow, no mention of an attachment the message does not carry, and what `[Screenshot text: …]` and `[Attached and saved in this thread's folder: …]` are. `ragon web`'s policy names it (`namedPrompts`, `scratchPrompts`, a conformance case); a `ragon web` that refuses it gets `ask`.
-- **How a phone thread is recognised:** its scratch folder is `ask/chat-<hex>` instead of `ask/q-<hex>` (`ask::folder_prefix`), so the model gate's extension gives a phone's thread its own output-token cap from the folder alone; nothing extra reaches the model. The desktop app counts both as Ask threads.
+  ~~Thirty seconds after that "answer now", a turn still running is interrupted (`turn/interrupt`), the owner is told in one line ("This is taking too long (…), so I asked for an answer with what was found so far."), and a **final turn** asks for the answer from what was found, without tools. The final turn has 90 seconds; past them it is interrupted and the owner gets what it wrote and "No answer came in time, so I stopped it. Ask again, maybe more narrowly." `/stop` still stops everything, with no final turn. 0 switches a bound off.~~ (2026-12-30, replaced by 0.1 / Views)
+
+  Retiring these bounds on Signal too is proposed ([Views](./DREAMFERENCE_RAGON_CHAT.md#views)); the owner's answer is awaited, 2026-12-30.
+- ~~**The phone prompt, `chat`:** the bridges open threads with `thread/start {prompt: "chat"}`, `ask` plus `ragon-rs/prompts/chat.md`: answer within minutes, `ragon-search` and `ragon-fetch` first, never a search engine's result page with curl, never sleep-and-retry, `timeout` on a command that could hang, no clarifying question (the most likely reading, typos included, said in one short line, then the whole answer; "it" with nothing to point at is what the user last named, never an earlier topic), a question only before something destructive or costly, through the approval flow, no mention of an attachment the message does not carry, and what `[Screenshot text: …]` and `[Attached and saved in this thread's folder: …]` are. `ragon web`'s policy names it (`namedPrompts`, `scratchPrompts`, a conformance case); a `ragon web` that refuses it gets `ask`.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**How a phone thread is recognised:** its scratch folder is `ask/chat-<hex>` instead of `ask/q-<hex>` (`ask::folder_prefix`), so the model gate's extension gives a phone's thread its own output-token cap from the folder alone; nothing extra reaches the model. The desktop app counts both as Ask threads.~~ (2026-12-30, replaced by 0.1 / Views)
 - **Cave mode (§19, item 6; removed).** On one morning ultra applied to phone threads by design (it was the user-level default). Its "answer every question first" did not make the wrong answer: the empty message did, and the model answered the thread's last question. The cave texts are not changed (they are the benchmark's, byte for byte); the phone prompt said instead to ask back about anything referred to but not visible, and says to take the most likely reading and never answer about an earlier topic in its place. Since the cave-mode study of the same day (branch `cave/default-study`) the phone started at `lite` and `/cavemode` worked from the phone until cave mode and `/cavemode` were removed across the launcher, `ragon web` and the bridges (`ragon-rs/signal/src/command.rs`, `tests/test_removed_cave_settings.py`).
 
 ### 19.4 Quick follow-ups join the answer in hand (branch `chat/merge-quick`)
 
-Once a second message sent while the first was answered became a separate turn of its own, answered after sixteen minutes. Now (`Bridge::merge`) a follow-up joins the question in hand:
-- while its thread opens or its attachments upload, its text (and attachments, while opening) is added to the question;
-- while the answer runs, it is steered in with `turn/steer` (`Action::AddToTurn`), at once, or as soon as the turn's id is known; a steer the server refuses (the turn was ending) comes back as `SteerFailed` and is asked next.
+~~Once a second message sent while the first was answered became a separate turn of its own, answered after sixteen minutes. Now (`Bridge::merge`) a follow-up joins the question in hand:~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~while its thread opens or its attachments upload, its text (and attachments, while opening) is added to the question;~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~while the answer runs, it is steered in with `turn/steer` (`Action::AddToTurn`), at once, or as soon as the turn's id is known; a steer the server refuses (the turn was ending) comes back as `SteerFailed` and is asked next.~~ (2026-12-30, replaced by 0.1 / Views)
 
-It waits as the next question instead when it cannot join: an attachment after the question has gone, an approval waiting for YES or NO, a stop under way, or the final turn after a time-out (§19.3). Everything that waited is then asked as **one** question, texts joined by blank lines. `/stop` stops the answer and empties the queue, as before; the queue still holds at most five.
+~~It waits as the next question instead when it cannot join: an attachment after the question has gone, an approval waiting for YES or NO, a stop under way, or the final turn after a time-out (§19.3). Everything that waited is then asked as **one** question, texts joined by blank lines. `/stop` stops the answer and empties the queue, as before; the queue still holds at most five.~~ (2026-12-30, replaced by 0.1 / Views)
 
 ### 19.5 Voice notes (branch `chat/voice`; owner's approval, MOONSHOT §3.4)
 
@@ -908,7 +912,7 @@ After an answer, the bridge asks `ragon web` for the files the agent changed in 
 
 - **`/night add <task>`:** the task, followed by the thread's last question and answer as context ("Context, from the phone conversation this was asked in:"), goes to a repository the owner confirms: `ragon web`'s `/api/night/repos` names the candidates (`[chat] night_repos` in the user's config, and every repository a task was ever queued in, each an existing checkout). One: "Queue this for Night Shift tonight, in app? … Reply YES or NO." Several: a numbered list, answered by the number. Nothing is queued before that answer; then `ragon web` runs `ragon night add` in the repository (`/api/night/add`, refused for any other path) and the bridge relays its lines. None: the bridge says how to set one up.
 - **`/night status`:** the queue (`/api/night/status`: tasks not finished, and those finished in the last 36 hours).
-- **The morning report:** every five minutes the bridge asks `/api/night/reports?after=<the last sent>` and sends each new report (cut at 3,500 characters) into the conversation; the last one sent is kept in `conversation.json` (`nightSeen`), and the first look after a fresh start only notes the newest, so nothing old is repeated. Signal gets reports unless `[chat] night_report_to` leaves it out (the default is `["signal", "matrix"]`); none at `/airgapped on`.
+- **The morning report:** every five minutes the bridge asks `/api/night/reports?after=<the last sent>` and sends each new report (cut at 3,500 characters) into the conversation; the last one sent is kept in `conversation.json` (`nightSeen`), and the first look after a fresh start only notes the newest, so nothing old is repeated. ~~Signal gets reports unless `[chat] night_report_to` leaves it out (the default is `["signal", "matrix"]`)~~ (2026-12-30, replaced by 0.1 / Views); none at `/airgapped on`.
 
 
 ### 19.8 Speed and feedback (branch `signal/latency`,; streaming is the owner's decision of the same day)
@@ -926,7 +930,7 @@ What changed:
 - **Default: every update is a new message; nothing is edited** (`delivery = "messages"` in `bridge.json`, the owner's decision of 2026-11-18: edits made the chat flicker). A turn answers with the whole answer as one message (parts past the first, and `answer.md`, as messages of their own, as before). Typing is shown as before in dedicated mode (Note to Self has none). No status line opens and no `send` carries `editTimestamp`. A turn that has shown none of its answer after 20 s gets exactly one progress message, "Still working (20s): …" (`MESSAGES_PROGRESS_MS`), and no other; none comes once the answer has begun. An error or a stop is a message of its own. `ragon signal delivery` shows the mode, `ragon signal delivery edit|messages [--name NAME]` sets it in the bridge's `bridge.json` (through the bridge's account, as `trust` does) and restarts the bridge; a `bridge.json` without the key means `messages`.
 - **Option: `delivery = "edit"` — the answer streams in, in one message** (`bridge::StatusLine`, carried out in `serve.rs`). Dedicated mode: typing from the moment a question is taken (before, only once its thread was open) until the answer's first words, which open a message; linked mode: a status line, "🐦 Working on it…", sent at once, saying what the agent does as it changes ("searching the web", "reading a page", or the command; at most three such changes, each at least 4 s apart), then the answer as it is written. The message is edited at most every 3 s and at most eight times, and the whole answer is the last edit, so a message has at most ten versions, as Signal allows; parts past the first, and `answer.md`, come as messages of their own. While the answer streams, no progress note is sent. An edit signal-cli refuses ends the edits for that answer, and the whole answer then comes as a message of its own (`send` with `editTimestamp`; signal-cli 0.14.9 edits Note to Self). Privacy is unchanged: edits are end-to-end encrypted messages like any other, and only the final version shows.
 - **Two timing lines per question in the journal** (`timing.rs`), ids and durations only, never text: at receipt, from Signal's own timestamps (the phone's, `serverReceivedTimestamp`, `serverDeliveredTimestamp`), phone to server, held at the server, server to the bridge; after the answer is acknowledged by signal-cli, from the bridge's receipt: first shown, turn started, first output, turn ended, answer acked, the time the send took, and end to end from the phone's timestamp (two clocks, so off by their difference).
-- **A phone's thread runs without `image_search`**: `promptThreadConfig` in `ragon-rs/web/policy.json` gives a `chat` thread `mcp_servers.ragon_images.enabled = false` when it is started and when it is resumed (an existing thread is known by its folder, `chat-<hex>`); both `ragon web` and the desktop app apply it, and the conformance cases hold it. The `command = "true"` beside it only keeps the entry a valid server on a node without image search. Switching Code Mode off per thread does not work (the catalog's `tool_mode`, not `features.code_mode`, gives `exec`), so the phone prompt says instead to run commands, `ragon-search` and `ragon-fetch` included, with `exec_command`, never through `exec`.
+- ~~**A phone's thread runs without `image_search`**: `promptThreadConfig` in `ragon-rs/web/policy.json` gives a `chat` thread `mcp_servers.ragon_images.enabled = false` when it is started and when it is resumed (an existing thread is known by its folder, `chat-<hex>`); both `ragon web` and the desktop app apply it, and the conformance cases hold it. The `command = "true"` beside it only keeps the entry a valid server on a node without image search. Switching Code Mode off per thread does not work (the catalog's `tool_mode`, not `features.code_mode`, gives `exec`), so the phone prompt says instead to run commands, `ragon-search` and `ragon-fetch` included, with `exec_command`, never through `exec`.~~ (2026-12-30, replaced by 0.1 / Views)
 - **The phone prompt searches only when the answer needs it**: "always first" became current facts, what should be checked and what the user asks to look up; a greeting, a question about the conversation, arithmetic, rewording and what the model knows well are answered at once, and one `ragon-search --read` is usually enough. "The phone shows text, not pictures: never search for images."
 
 Measured with the same question through `ragon exec` and the `chat` prompt in a scratch Ask folder against the node's model server (agent time, user item to answer): before, 19.4–36.8 s (mean 28.8 s over 4), every run through Code Mode's `exec`, two of them with 3–5 tool calls; after, 18.3–33.1 s (mean 23.6 s over 5), every run one `exec_command` (`ragon-search`). "What are you doing?" takes about 2 s either way with a warm cache (the 8.2 s was a cold prefix). What remains is the model writing 300–600 output tokens. With streaming, the first words show seconds after the search returns instead of at the end.

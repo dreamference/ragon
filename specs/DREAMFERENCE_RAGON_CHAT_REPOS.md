@@ -1,5 +1,7 @@
 # Ragon Chat Repos: Work mode on a forge repository from a phone
 
+For 0.9.13, shared sessions, commands, approvals and delivery follow [Views](./DREAMFERENCE_RAGON_CHAT.md#views) in the chat spec.
+
 **Status:** proposed and decided by the owner (§0.1). The same day the owner ordered the Mini App's missing pieces built (§10), together with the `ragon web` repository service they need (§4). Phase 1 (G1–G14) and Phase 3's Full Access, worktree pruning and `allow_main` forge branch protection were built and merged (`ragon-rs/web/src/chat_repos.rs`, `repo_limits.rs`, `telegram_app.rs`, `ragon-rs/src/chat.rs`, `ragon-rs/chat/src/repo_notice.rs`, `desktop/ui/`, `dreamference/forge/forge_phone.py`). Phase 0's live measurements, Phase 2 (Signal and Matrix text commands) and G11 (Discord's front) remain (§13).
 
 **Spec owner:** the owner. **Names:** post-rename (`ragon`, `ragon-admin`, `~/.ragon`). Machines use the repository's placeholders: `gx10-1a2b` is the main node, `node-b` another node, and `<front>` is `ragon web`'s HTTPS front on the owner's tailnet. Real names and addresses are never written here.
@@ -27,10 +29,10 @@
 1. **A phone chat can switch between forge repositories and work in the chosen one in full Work mode,** as in the desktop app's Work view. The agent edits a checkout of the repository, and approvals are answered on the phone. `/repo off` goes back to Ask.
 2. **Every forge repository is reachable, private ones included,** the pre-rewrite archive among them. Nothing outside the forge is reachable: no GitHub URL, no folder path, no other host.
 3. **Phone edits land in a checkout of their own, on their own branch.** Each thread gets a worktree under `~/.ragon/chat-repos/<org>/<repo>/<thread>` on the node, on the branch `phone/<thread>`, cloned from the forge of record. The owner's own working tree is never touched. `/merge` brings the branch in when the owner is happy. Working on `main` directly is an opt-in per repository, never the default (§3.3).
-4. **On Telegram and Discord, repo work is private by design, not by consent.**
-   - **Where the work happens:** Work mode, diffs, code, file contents and any approval that shows code happen only inside `ragon web`'s own page. On Telegram that's the Mini App, which the phone loads straight from the node over the tailnet (MOONSHOT §15). On Discord it's the link button that opens `<front>` (DISCORD §3.11).
-   - **What the bot sends:** only fixed-template notices, such as "Turn finished in ragon: 3 files changed", with a button that opens the page. It never sends code, file text, file names, commands or the model's words. A typed test proves this (§12.2).
-   - **No consent line:** because no code reaches Telegram's or Discord's servers, private repositories need none.
+4. ~~**On Telegram and Discord, repo work is private by design, not by consent.**~~ (2026-12-30, replaced by 0.1 / Views)
+   - ~~**Where the work happens:** Work mode, diffs, code, file contents and any approval that shows code happen only inside `ragon web`'s own page. On Telegram that's the Mini App, which the phone loads straight from the node over the tailnet (MOONSHOT §15). On Discord it's the link button that opens `<front>` (DISCORD §3.11).~~ (2026-12-30, replaced by 0.1 / Views)
+   - ~~**What the bot sends:** only fixed-template notices, such as "Turn finished in ragon: 3 files changed", with a button that opens the page. It never sends code, file text, file names, commands or the model's words. A typed test proves this (§12.2).~~ (2026-12-30, replaced by 0.1 / Views)
+   - ~~**No consent line:** because no code reaches Telegram's or Discord's servers, private repositories need none.~~ (2026-12-30, replaced by 0.1 / Views)
 5. **On Signal and Matrix, code can be shown inline.**
    - **Signal** is end-to-end encrypted. Matrix stays on the owner's own machines (CHAT §5.4).
    - **Text commands** carry the whole flow on both, including diffs, approvals with commands, and the agent's answers.
@@ -54,7 +56,7 @@
 | R1 | What may a chat do in a repository? | **Full Work mode**, as the desktop app's Work: edits in a checkout, approvals on the phone |
 | R2 | Which repositories? | **Every forge repository, private ones included** (the pre-rewrite archive too) |
 | R3 | Where phone edits land | **A separate checkout, on `phone/<thread>`**, so the owner's desk work is never clobbered; `/merge` brings them in; working on `main` is not the default |
-| R4 | Private repositories on Telegram and Discord | **Reachable, and private by design:** repo work runs in the Mini App (Telegram) or the `ragon web` link (Discord), which load from the node; bot messages carry titles and short status only. No consent line |
+| R4 | Private repositories on Telegram and Discord | ~~**Reachable, and private by design:** repo work runs in the Mini App (Telegram) or the `ragon web` link (Discord), which load from the node; bot messages carry titles and short status only. No consent line~~ (2026-12-30, replaced by 0.1 / Views) |
 | R5 | Signal and Matrix | **Code inline**, as specified (§5.2) |
 | R6 | The Mini App's gaps | **Build them** (§10), in the order given there |
 
@@ -76,38 +78,40 @@
 
 ## 2. Commands (the same names on every bridge)
 
+For 0.9.13, use the [Views command table](./DREAMFERENCE_RAGON_CHAT.md#commands-on-every-messenger) for shared commands, including `/repo` on Telegram and Discord.
+
 | Command | What it does | Signal, Matrix | Telegram, Discord bot |
 |---|---|---|---|
-| `/repo` | Lists forge repositories, private ones marked 🔒, archived ones marked read-only, the chat's recent ones first | Numbered list; `/repo 2` or `/repo <name>` picks one | A button that opens the page's Repos view |
-| `/repo <name>` | Switches to that repository: it resumes the chat's last thread there, or starts one in a new checkout | Inline | Opens the page on that repository |
-| `/repo off` | Back to Ask (the last Ask thread, or a new one by the gap rule). The checkout and its changes stay, and one line counts the uncommitted files | Inline | Inline (no content) |
-| `/new` | In a repository: a new Work thread in a new checkout, on its own branch from the default branch's tip | Inline | Opens the page |
-| `/branch` | The branch, its base, and commits ahead and behind. `/branch main` asks to work on `main`, when allowed (§3.3) | Inline | Opens the page |
-| `/status` | Today's `/status`, plus the repository, branch, uncommitted and unpushed counts, the access mode and the budget left | Inline | Inline, counts only |
-| `/diff` | Summary: files changed with lines added and removed, against the branch's base. `/diff <path>` shows one file's diff, cut at the bridge's limit | Inline | Opens the page's review pane |
-| `/commit [message]` | Commits everything in the checkout (§4.4); with no message, the thread's name | Inline, with confirmation | Opens the page |
-| `/push` | Pushes the branch to the forge, after the anonymity check (§4.5) | Inline, with confirmation | Confirmation with counts only ("Push 2 commits of ragon to the forge?") |
-| `/update` | Merges the default branch into the phone branch. On a conflict it stops and names the files (§4.6) | Inline | Opens the page |
-| `/merge` | Merges `phone/<thread>` into the default branch on the forge through a pull request (§4.6) | Inline, with confirmation | Confirmation with counts only |
-| `/pr` | Opens or shows the forge pull request for the branch, with a link through `ragon web`'s `/forge/` | Inline | Button to the page |
-| `/access [read\|workspace\|full]` | The thread's sandbox. `full` only as in §6.3 | Inline | Opens the page |
+| `/repo` | Lists forge repositories, private ones marked 🔒, archived ones marked read-only, the chat's recent ones first | Numbered list; `/repo 2` or `/repo <name>` picks one | ~~A button that opens the page's Repos view~~ (2026-12-30, replaced by 0.1 / Views) As on Signal and Matrix. |
+| `/repo <name>` | Switches to that repository: resume the account’s shared Work session or start it in a new checkout. ~~Resume the chat’s last thread there.~~ (2026-12-30, replaced by 0.1 / Views) | Inline | ~~Opens the page on that repository~~ (2026-12-30, replaced by 0.1 / Views) As on Signal and Matrix. |
+| `/repo off` | Back to Ask (the last Ask thread ~~or a new one by the gap rule~~ (2026-12-30, replaced by 0.1 / Views)). If no Ask thread was selected, return to Coordinatr. The checkout and its changes stay, and one line counts the uncommitted files | Inline | ~~Inline (no content)~~ (2026-12-30, replaced by 0.1 / Views) As on Signal and Matrix. |
+| `/new` | ~~In a repository: a new Work thread in a new checkout, on its own branch from the default branch's tip~~ (2026-12-30, replaced by 0.1 / Views) Create a new session on this view. The repository keeps its Work session. | Inline | ~~Opens the page~~ (2026-12-30, replaced by 0.1 / Views) As on Signal and Matrix. |
+| `/branch` | The branch, its base, and commits ahead and behind. `/branch main` asks to work on `main`, when allowed (§3.3) | Inline | ~~Opens the page~~ (2026-12-30, replaced by 0.1 / Views) As on Signal and Matrix. |
+| `/status` | Today's `/status`, plus the repository, branch, uncommitted and unpushed counts, the access mode and the budget left | Inline | ~~Inline, counts only~~ (2026-12-30, replaced by 0.1 / Views) As on Signal and Matrix. |
+| `/diff` | Summary: files changed with lines added and removed, against the branch's base. `/diff <path>` shows one file's diff, cut at the bridge's limit | Inline | ~~Opens the page's review pane~~ (2026-12-30, replaced by 0.1 / Views) As on Signal and Matrix. |
+| `/commit [message]` | Commits everything in the checkout (§4.4); with no message, the thread's name | Inline, with confirmation | ~~Opens the page~~ (2026-12-30, replaced by 0.1 / Views) As on Signal and Matrix. |
+| `/push` | Pushes the branch to the forge, after the anonymity check (§4.5) | Inline, with confirmation | ~~Confirmation with counts only ("Push 2 commits of ragon to the forge?")~~ (2026-12-30, replaced by 0.1 / Views) As on Signal and Matrix. |
+| `/update` | Merges the default branch into the phone branch. On a conflict it stops and names the files (§4.6) | Inline | ~~Opens the page~~ (2026-12-30, replaced by 0.1 / Views) As on Signal and Matrix. |
+| `/merge` | Merges `phone/<thread>` into the default branch on the forge through a pull request (§4.6) | Inline, with confirmation | ~~Confirmation with counts only~~ (2026-12-30, replaced by 0.1 / Views) As on Signal and Matrix. |
+| `/pr` | Opens or shows the forge pull request for the branch, with a link through `ragon web`'s `/forge/` | Inline | ~~Button to the page~~ (2026-12-30, replaced by 0.1 / Views) As on Signal and Matrix. |
+| `/access [read\|workspace\|full]` | The thread's sandbox. `full` only as in §6.3 | Inline | ~~Opens the page~~ (2026-12-30, replaced by 0.1 / Views) Inline for read and workspace. Only the page can grant Full Access (§6.3). |
 | `/budget` | The chat's model budget today (§7.2) | Inline | Inline |
-| `/night add <task>` | Queues a Night Shift task in the current repository (§11.2) | Inline, as SIGNAL §19.7 | Confirmation, repository name only |
+| `/night add <task>` | Queues a Night Shift task in the current repository (§11.2) | Inline, as SIGNAL §19.7 | ~~Confirmation, repository name only~~ (2026-12-30, replaced by 0.1 / Views) As on Signal and Matrix. |
 | `/stop` | Stops the running turn of the chat's current thread, Ask or Work | Inline | Inline, and the page's Stop |
 
 - **Parsing is shared.** It lives in the hub (`ragon-rs/chat`), which serves Matrix, Telegram and Discord, and in the Signal bridge.
 - **The routes behind each command are one set,** `ragon web`'s (§4.7).
-- **A message typed in the Telegram or Discord chat while a repository is current** is never sent to a Work thread. The bot answers "Repo work happens in the app" with the Open button, because an answer there could carry code. Ask works there as before.
+- ~~**A message typed in the Telegram or Discord chat while a repository is current** is never sent to a Work thread. The bot answers "Repo work happens in the app" with the Open button, because an answer there could carry code. Ask works there as before.~~ (2026-12-30, replaced by 0.1 / Views)
 
 ### 2.1 Each bridge's own affordances
 
 - **Telegram:**
-  - **Buttons:** the Mini App's `web_app` button on each notice, and inline buttons for counts-only confirmations. `callback_data` is limited to 64 bytes, so a button never carries a repository name. Buttons use nonces (`r:<nonce>`), as approvals do (`a:<nonce>:<choice>`, MOONSHOT §14).
+  - **Buttons:** the Mini App's `web_app` button on each notice, and inline buttons for ~~counts-only~~ (2026-12-30, replaced by 0.1 / Views) confirmations. `callback_data` is limited to 64 bytes, so a button never carries a repository name. Buttons use nonces (`r:<nonce>`), as approvals do (`a:<nonce>:<choice>`, MOONSHOT §14).
   - **Topics per repository:** when the bot has topics, each repository gets one topic, named after the repository. Its notices go there, and its Open button opens that repository.
 - **Discord:**
-  - **Commands:** slash commands with `contexts: [BOT_DM]`. `/repo` answers with a link button, never a select menu of names. A select would be possible, but it's capped at 25 options and gains nothing over the page.
+  - **Commands:** slash commands with `contexts: [BOT_DM]`. ~~`/repo` answers with a link button, never a select menu of names. A select would be possible, but it's capped at 25 options and gains nothing over the page.~~ (2026-12-30, replaced by 0.1 / Views)
   - **Acknowledgement:** every interaction is acknowledged within 3 s (DISCORD §3.4).
-- **Signal:** text commands only, YES/NO for confirmations and approvals (SIGNAL §8), and numbers for picking from a list.
+- **Signal:** text commands only, YES/NO for confirmations ~~and approvals~~ (2026-12-30, replaced by 0.1 / Views) (SIGNAL §8), and numbers for picking from a list.
 - **Matrix:** text commands, with ✅/❌ or yes/no for confirmations and approvals (CHAT §1), and numbers for lists.
 
 ### 2.2 The status line: the current repository, always visible
@@ -288,27 +292,27 @@ The repository service is one more module, `ragon-rs/web/src/chat_repos.rs`. Its
 
 ### 5.3 What Telegram and Discord receive
 
-The bot receives only `RepoNotice` values (§12.2), each built from a fixed template:
+~~The bot receives only `RepoNotice` values (§12.2), each built from a fixed template:~~ (2026-12-30, replaced by 0.1 / Views)
 
-| Notice | Text (all of it) |
+| ~~Notice~~ (2026-12-30, replaced by 0.1 / Views) | ~~Text (all of it)~~ (2026-12-30, replaced by 0.1 / Views) |
 |---|---|
-| Switched | `Working in <repo> on <branch>.` |
-| Turn finished | `Turn finished in <repo>: <n> files changed.` |
-| Turn stopped or failed | `Turn stopped in <repo>.` / `Turn failed in <repo>; open the app.` |
-| Approval waiting | `Approval waiting in <repo>.` (and `It will be declined in 10 minutes.` 9 minutes in) |
-| Pushed / merged | `Pushed <n> commits of <repo>.` / `Merged <branch> into <default> in <repo>.` |
-| Refused | `<action> refused in <repo>; open the app.` |
-| Budget | `<repo>: 80% of today's model budget used.` |
-| Busy | The benchmark line of SIGNAL §17.3, which names the run, never the repository's content |
+| ~~Switched~~ (2026-12-30, replaced by 0.1 / Views) | ~~`Working in <repo> on <branch>.`~~ (2026-12-30, replaced by 0.1 / Views) |
+| ~~Turn finished~~ (2026-12-30, replaced by 0.1 / Views) | ~~`Turn finished in <repo>: <n> files changed.`~~ (2026-12-30, replaced by 0.1 / Views) |
+| ~~Turn stopped or failed~~ (2026-12-30, replaced by 0.1 / Views) | ~~`Turn stopped in <repo>.` / `Turn failed in <repo>; open the app.`~~ (2026-12-30, replaced by 0.1 / Views) |
+| ~~Approval waiting~~ (2026-12-30, replaced by 0.1 / Views) | ~~`Approval waiting in <repo>.` (and `It will be declined in 10 minutes.` 9 minutes in)~~ (2026-12-30, replaced by 0.1 / Views) |
+| ~~Pushed / merged~~ (2026-12-30, replaced by 0.1 / Views) | ~~`Pushed <n> commits of <repo>.` / `Merged <branch> into <default> in <repo>.`~~ (2026-12-30, replaced by 0.1 / Views) |
+| ~~Refused~~ (2026-12-30, replaced by 0.1 / Views) | ~~`<action> refused in <repo>; open the app.`~~ (2026-12-30, replaced by 0.1 / Views) |
+| ~~Budget~~ (2026-12-30, replaced by 0.1 / Views) | ~~`<repo>: 80% of today's model budget used.`~~ (2026-12-30, replaced by 0.1 / Views) |
+| ~~Busy~~ (2026-12-30, replaced by 0.1 / Views) | ~~The benchmark line of SIGNAL §17.3, which names the run, never the repository's content~~ (2026-12-30, replaced by 0.1 / Views) |
 
-- **What a notice can contain:** `<repo>` and `<branch>` are forge names, `<n>` is a count, and `<action>` is one of a fixed set of words.
-- **What it never contains:**
-  - the thread's name (taken from the owner's first message, which was typed in the page and never went through Telegram);
-  - file names, paths or commit messages;
-  - commands;
-  - the model's words.
+- ~~**What a notice can contain:** `<repo>` and `<branch>` are forge names, `<n>` is a count, and `<action>` is one of a fixed set of words.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**What it never contains:**~~ (2026-12-30, replaced by 0.1 / Views)
+  - ~~the thread's name (taken from the owner's first message, which was typed in the page and never went through Telegram);~~ (2026-12-30, replaced by 0.1 / Views)
+  - ~~file names, paths or commit messages;~~ (2026-12-30, replaced by 0.1 / Views)
+  - ~~commands;~~ (2026-12-30, replaced by 0.1 / Views)
+  - ~~the model's words.~~ (2026-12-30, replaced by 0.1 / Views)
 - **Every notice carries an Open button.** On Telegram that's a `web_app` button to `<front>?open=thread:<id>`; on Discord, a link button to the same address.
-- **Approvals are answered in the page.** The 10-minute decline of CHAT §3 still applies.
+- **~~Approvals are answered in the page.~~ (2026-12-30, replaced by 0.1 / Views)** The 10-minute decline of [Views](./DREAMFERENCE_RAGON_CHAT.md#views) applies.
 
 ### 5.4 Archived and read-only repositories
 
@@ -326,10 +330,10 @@ Phone Work threads start in **workspace-write** with **on-request** approvals, t
 Every turn on a repository thread carries an explicit sandbox, written by the policy in both enforcers whatever the page sent: the user's own `[sandbox_workspace_write]` from `$CODEX_HOME/config.toml` (its writable roots, and the network on, as the launcher writes it, unless the thread's air gap is `on`), `readOnly` with the same network in a read-only checkout, and `dangerFullAccess` only under §6.3. A turn's sandbox holds for the turns after it, so writing it on every turn is what keeps a thread from keeping a wider one.
 
 Approvals, on every bridge:
-- **Commands and file changes:** relayed as today, Approve means once, with nonces. `acceptForSession` and policy amendments are never offered from a phone.
+- ~~**Commands and file changes:** relayed as today, Approve means once, with nonces. `acceptForSession` and policy amendments are never offered from a phone.~~ (2026-12-30, replaced by 0.1 / Views)
 - **`item/permissions/requestApproval`** (more network or file access) is relayed with `scope: "turn"`, on every bridge for Work threads. This changes SIGNAL §8, which declines it, and the change applies to `chat-work` threads only.
-- **On Telegram and Discord** every approval is answered in the page, since it shows a command or a patch. The bot sends the "Approval waiting" notice.
-- **A secret question** (`isSecret`) is still refused from a messenger. In the page it's answered like any field, since the page loads straight from the node.
+- ~~**On Telegram and Discord** every approval is answered in the page, since it shows a command or a patch. The bot sends the "Approval waiting" notice.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**A secret question** (`isSecret`) is still refused from a messenger. In the page it's answered like any field, since the page loads straight from the node.~~ (2026-12-30, replaced by 0.1 / Views)
 
 ### 6.2 The air gap
 
@@ -414,14 +418,14 @@ The Ask bounds of CHAT §16.3 (180 s, 25 tool calls) would cut an edit in half, 
 
 - **Reachable on every bridge (R2, R4).**
 - **Signal and Matrix show their code inline** (R5). Signal keeps it in the owner's end-to-end encrypted history, including Note to Self on every linked device. Matrix keeps it on the node's homeserver.
-- **Telegram and Discord never see it,** by construction (§5.3, §12.2).
-- **What those two servers do learn** is listed here once:
+- ~~**Telegram and Discord never see it,** by construction (§5.3, §12.2).~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**What those two servers do learn** is listed here once:~~ (2026-12-30, replaced by 0.1 / Views)
   - repository and branch names (one is `archive-pre-rewrite`);
   - counts, and the times of turns and approvals;
   - that the Mini App or link was opened.
 - **Not mirrored out:** a private repository's `phone/*` branches stay on the forge (FORGEJO §5.3). Its checkout on a mirror node is §3.2's second copy.
 - **`/repo` marks private repositories with 🔒** on every surface. The page shows the mark in the Work header.
-- **A per-bridge switch:** `[chat_repos] bridges` (default `["signal", "matrix", "telegram", "discord"]`) can leave a bridge out of repo work. Repo commands there then answer that repo work is off for that messenger. There is no consent prompt, because nothing a consent prompt would warn about leaves the page.
+- **A per-bridge switch:** `[chat_repos] bridges` (default `["signal", "matrix", "telegram", "discord"]`) can leave a bridge out of repo work. Repo commands there then answer that repo work is off for that messenger. There is no consent prompt, ~~because nothing a consent prompt would warn about leaves the page~~ (2026-12-30, replaced by 0.1 / Views).
 
 ## 10. The Mini App and the `ragon web` page: what's missing for full Work mode
 
@@ -515,14 +519,14 @@ All tests use a scratch `HOME`, a forge stand-in, local bare repositories, and s
 - **Nights:** a turn failing with the gate's benchmark 503 is reported with SIGNAL §17.3's line, and `/push` still works.
 - **G2:** launch pairing is refused for an unpaired Telegram user, a stale or forged launch, or a host other than the front, and isn't approved without the bot's Approve. An approved device can be revoked.
 
-### 12.2 No file content reaches Telegram or Discord (`cargo test -p ragon-chat`)
+### ~~12.2 No file content reaches Telegram or Discord (`cargo test -p ragon-chat`)~~ (2026-12-30, replaced by 0.1 / Views)
 
-- **By type:** the Telegram and Discord adapters take repository events only as `RepoNotice`. Its fields are a forge name, a branch name, counts, and an enum of actions. The type has no free-text field, so no code path can put a string from a file, a diff, a command or the model into it.
-- **By test**, `repo_turns_send_no_content_to_telegram_or_discord`:
-  - **Setup:** a scripted agent runs a full repository turn (a command, a file change, an approval, a streamed answer, a commit, a push, a refused push, a merge) in a stand-in checkout. Distinct sentinel strings sit in a file's contents, the file's name, its diff, the command, the command's output, the model's answer, the commit message, the thread's name and a denylisted line.
-  - **Checked:** every request body the Telegram stand-in and the Discord stand-in receive, including `callback_data`, button labels, topic names, drafts and rich blocks.
-  - **The assertion:** no sentinel appears anywhere. The same turn through the Signal and Matrix stand-ins does show the answer and the diff, which proves the sentinels were really produced.
-- **A typed message in a repository's topic,** Telegram or Discord, is never forwarded to a Work thread.
+- ~~**By type:** the Telegram and Discord adapters take repository events only as `RepoNotice`. Its fields are a forge name, a branch name, counts, and an enum of actions. The type has no free-text field, so no code path can put a string from a file, a diff, a command or the model into it.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**By test**, `repo_turns_send_no_content_to_telegram_or_discord`:~~ (2026-12-30, replaced by 0.1 / Views)
+  - ~~**Setup:** a scripted agent runs a full repository turn (a command, a file change, an approval, a streamed answer, a commit, a push, a refused push, a merge) in a stand-in checkout. Distinct sentinel strings sit in a file's contents, the file's name, its diff, the command, the command's output, the model's answer, the commit message, the thread's name and a denylisted line.~~ (2026-12-30, replaced by 0.1 / Views)
+  - ~~**Checked:** every request body the Telegram stand-in and the Discord stand-in receive, including `callback_data`, button labels, topic names, drafts and rich blocks.~~ (2026-12-30, replaced by 0.1 / Views)
+  - ~~**The assertion:** no sentinel appears anywhere. The same turn through the Signal and Matrix stand-ins does show the answer and the diff, which proves the sentinels were really produced.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**A typed message in a repository's topic,** Telegram or Discord, is never forwarded to a Work thread.~~ (2026-12-30, replaced by 0.1 / Views)
 
 ### 12.3 Bridges
 
@@ -587,5 +591,5 @@ Until then the feature is off, and the tests run on stand-ins.
 | Q2 | Full Access for phone threads | **Decided:** off until the node allows it, with a typed confirmation (§6.3) |
 | Q3 | The forge token (and the owner password file) are readable by the agent's commands at `off` | **Decided:** accept for now, as CHAT §6 does; move the token to a system account in a later phase |
 | Q4 | Bounds and budget numbers | **Decided:** 30 min and 200 tool calls per turn, 10 min per command, 3M tokens per chat per day |
-| Q5 | `/push` and `/merge` from the Telegram and Discord bots, with counts-only confirmations | **Decided:** `/push` and `/merge` allowed from the bots, to the forge only (§2) |
+| Q5 | `/push` and `/merge` from the Telegram and Discord bots, ~~with counts-only confirmations~~ (2026-12-30, replaced by 0.1 / Views) | **Decided:** `/push` and `/merge` allowed from the bots, to the forge only (§2) |
 | Q6 | G2's launch pairing trusts Telegram plus tailnet reach as its two factors | **Decided:** build it so; Telegram launch data plus tailnet reach are both required |
