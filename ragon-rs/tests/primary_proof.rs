@@ -28,6 +28,8 @@ use tokio::sync::Notify;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 const FILE: AuthCredentialsStoreMode = AuthCredentialsStoreMode::File;
+/// The name on the VPN that every fixture certificate has too.
+const OVERLAY: &str = "ragon-fixture-0001.netbird.selfhosted";
 
 // --- authorities and stand-ins ---
 
@@ -63,7 +65,7 @@ impl Ca {
     }
 
     fn leaf(&self, primary: Option<&str>) -> Arc<CertifiedKey> {
-        let mut names = vec!["localhost".to_string(), "127.0.0.1".to_string(), "fixture.local".to_string()];
+        let mut names = vec!["localhost".to_string(), "127.0.0.1".to_string(), "fixture.local".to_string(), OVERLAY.to_string()];
         names.extend(primary.map(|id| format!("{id}.node.ragon.internal")));
         let mut params = CertificateParams::new(names).unwrap();
         if primary.is_some() {
@@ -829,6 +831,59 @@ async fn an_authority_the_computer_trusts_does_not_stand_in_for_the_primary() {
     gate.with(|face| face.tls = Some(ca.server(None)));
     let stream = TcpStream::connect(gate.addr).await.unwrap();
     assert!(tls.connect(name, stream).await.is_ok(), "a WebSocket does not reach the primary");
+}
+
+/// Whether Codex's pool of clients, which the MCP servers' requests use too, gets an answer from `url`.
+async fn pool_reaches(url: &str) -> bool {
+    use codex_http_client::{ClientRouteClass, HttpClientFactory, OutboundProxyPolicy, RouteAwareClientPool};
+    let pool = RouteAwareClientPool::new(HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault), ClientRouteClass::Other);
+    pool.get(url).send().await.is_ok_and(|answer| answer.status().is_success())
+}
+
+/// Whether a WebSocket of Codex's would be opened to `name` at `to`.
+async fn socket_trusts(name: &str, to: &Standin) -> bool {
+    let tls = TlsConnector::from(codex_http_client::build_rustls_client_config_with_custom_ca().unwrap());
+    let stream = TcpStream::connect(to.addr).await.unwrap();
+    tls.connect(rustls::pki_types::ServerName::try_from(name.to_string()).unwrap(), stream).await.is_ok()
+}
+
+/// A session over the VPN holds the node to its pin, before and after the sign-in, and leaves every
+/// other server to the authorities this computer trusts.
+#[test]
+#[ignore = "bug #6013"]
+async fn route_aware_pool_preserves_system_trust_for_non_overlay_host() {
+    let (home, pin, public) = (home(), Ca::new("node"), Ca::new("a public authority"));
+    let (roots, pinned) = (home.join("computer.pem"), home.join("pin.pem"));
+    std::fs::write(&roots, public.cert.pem()).unwrap();
+    std::fs::write(&pinned, pin.cert.pem()).unwrap();
+    set("SSL_CERT_FILE", &roots);
+    set("CODEX_CA_CERTIFICATE", &pinned);
+    let (node, other) = (Standin::primary("alpha", &pin).await, Standin::primary("other", &public).await);
+    let bind = |to: &Standin| {
+        ragon_launcher::proxy::bind_overlay(Some(ragon_launcher::proxy::OverlayBinding {
+            node_id: "alpha".into(),
+            name: OVERLAY.into(),
+            addresses: vec![to.addr],
+            ca_pem: pin.cert.pem().into_bytes(),
+            ca_path: pinned.clone(),
+        }));
+    };
+    let at = |to: &Standin| format!("https://{OVERLAY}:{}", to.addr.port());
+    for signed_in in [false, true] {
+        bind(&node);
+        if signed_in {
+            SignIn::account("alpha", &pin).store(&home);
+            auth::start(&at(&node), &home, false).await.unwrap();
+        }
+        assert!(pool_reaches(&at(&node)).await && socket_trusts(OVERLAY, &node).await, "the node, signed in: {signed_in}");
+        assert!(pool_reaches(&other.https()).await, "another server, signed in: {signed_in}");
+        assert!(socket_trusts("localhost", &other).await, "another server's WebSocket, signed in: {signed_in}");
+        // An authority that this computer trusts does not stand in for the node's pin.
+        bind(&other);
+        other.forget();
+        assert!(!pool_reaches(&at(&other)).await && !socket_trusts(OVERLAY, &other).await, "signed in: {signed_in}");
+        assert!(other.seen.lock().unwrap().is_empty(), "a request went to another machine under the node's name");
+    }
 }
 
 /// The address given to Codex is the proven one: who holds the port later without TLS gets nothing.
