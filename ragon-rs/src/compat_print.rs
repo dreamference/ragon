@@ -24,6 +24,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::BufRead;
+use std::io::Read;
 use std::io::Write;
 use std::time::Duration;
 use std::time::Instant;
@@ -326,6 +327,12 @@ pub fn prompt_with_input(prompt: Option<&str>, piped: Option<&str>) -> Option<St
         (None, Some(input)) => Some(input.to_string()),
         (None, None) => None,
     }
+}
+
+fn read_piped_input(mut input: impl Read) -> String {
+    let mut text = String::new();
+    input.read_to_string(&mut text).ok();
+    text
 }
 
 /// A fresh random id in the UUID form the documented messages carry.
@@ -707,7 +714,6 @@ pub async fn run(user_args: &[String]) -> i32 {
 
 async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
     use std::io::IsTerminal;
-    use std::io::Read;
     let request = match parse(user_args) {
         Ok(request) => request,
         Err(message) => {
@@ -718,9 +724,7 @@ async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
     let piped = if std::io::stdin().is_terminal() {
         None
     } else {
-        let mut text = String::new();
-        std::io::stdin().read_to_string(&mut text).ok();
-        Some(text)
+        Some(read_piped_input(std::io::stdin()))
     };
     let Some(prompt) = prompt_with_input(request.prompt.as_deref(), piped.as_deref()) else {
         eprintln!("print mode needs a prompt: ragon --compat claude -p \"…\", or pipe it in.");
@@ -982,6 +986,17 @@ mod tests {
         let structured = t.last_text().and_then(|text| serde_json::from_str::<Value>(text).ok());
         let result = t.result(Duration::from_millis(10), structured);
         assert_eq!(result["structured_output"]["done"], true);
+    }
+
+    #[test]
+    #[ignore = "bug #5825: invalid UTF-8 discards the pipe"]
+    fn invalid_utf8_stdin_is_not_silently_discarded() {
+        let piped = read_piped_input(&b"before\n\xff\nafter\n"[..]);
+        assert_eq!(
+            prompt_with_input(Some("question"), Some(&piped)).as_deref(),
+            Some("question\n\nbefore\n\u{fffd}\nafter"),
+        );
+        assert_eq!(prompt_with_input(None, Some(&piped)).as_deref(), Some("before\n\u{fffd}\nafter"));
     }
 
     #[test]
