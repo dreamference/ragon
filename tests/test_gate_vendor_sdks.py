@@ -351,7 +351,6 @@ def test_the_openai_python_sdk(gate):
     assert MODEL in [model.id for model in client.models.list()]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5889: detail bypasses the advertised aliases")
 def test_openai_models_retrieve_returns_an_advertised_alias(gate):
     openai = sdk("openai")
     client = openai.OpenAI(
