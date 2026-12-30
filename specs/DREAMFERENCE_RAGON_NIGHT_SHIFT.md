@@ -45,7 +45,7 @@ You queue coding tasks during the day with `/night add …`, from inside a `rago
 | `/night add --best-of N <task>` | As above, attempted `N` times and one attempt chosen (§11.9); the task's own `best_of`, which outranks `[night] best_of`. `N` is a whole number from 1 (`--best-of 1` pins one attempt where the table asks for more). Refused together with `--on <node>`, since a node works a task sent to it once. Options come in any order before the task; `ragon night add` takes the same. |
 | `/night` or `/night list` | Lists this repository's queue: id, status, age, first line of the task. The last line is the next window. |
 | `/night show <id>` | The full task, its status history, and for finished tasks the branch, diff stat, test result and stall notes. |
-| `/night drop <id>` | Cancels a queued or interrupted task. A running task is marked `cancel-requested` and stopped at its next check (§5.3). A unique suffix of the id is enough (`/night drop a3f`). |
+| `/night drop <id>` | Cancels a queued or interrupted task. A running task is marked `cancel-requested`. The runner checks for the request during child waits at least every 5 seconds, then stops the task’s processes and removes its worktrees and branches (§5.3). A unique suffix of the id is enough (`/night drop a3f`). |
 | `/night apply <id>` | Applies `base..night/<id>` to the checkout as uncommitted changes, all or nothing (§11.10); also `ragon night apply <id>`. |
 | `/night report` | The latest morning report (§5.6) for this repository. |
 
@@ -138,7 +138,7 @@ It has no network code and no knowledge of vLLM. Its unit tests run with the oth
 | `stalled` | Still no action after the nudges (§5.3). |
 | `failed` | An error prevented the run. |
 | `interrupted` | Cut off by the end of the window; kept for the next night. |
-| `cancel-requested` | Dropped while running; the runner stops it at its next step and writes `cancelled`. A runner status never overwrites it. |
+| `cancel-requested` | Dropped while running; the runner stops the task’s processes and writes `cancelled` (§5.3, step 7). Other runner statuses cannot take precedence. |
 | `cancelled` | Dropped. |
 
 **Ordering:** tasks run first in, first out within a repository. Across repositories they round-robin, so one long list cannot starve another.
@@ -192,7 +192,12 @@ The runner takes `runner.lock` and then checks, in order, stopping with a reason
 6. **Commit.**
    - **With changes:** they are committed on `night/<id>` as `night: <first line of task>`, using the repository's configured git identity and no tool attribution line. The worktree is then removed and the branch kept.
    - **With no changes:** the task is `no-change` and the branch is deleted.
-7. **Cancellation.** Before each step the runner rereads the task record, so `cancel-requested` takes effect at the next step.
+7. **Cancellation (#5653).** Before each step the runner rereads the task record, and while a child of the task runs (`ragon exec`, a nudge, the test command, an attempt, the judge) it rereads it at least every 5 seconds. On `cancel-requested`:
+   - it stops only that task’s process tree using the runner’s existing containment: SIGTERM, then SIGKILL after 30 s on Unix, or termination of the task’s Job Object on native Windows;
+   - it removes the task's worktrees and deletes every branch it made for the task (`night/<id>` and the attempts' branches), as for `no-change`;
+   - it writes `cancelled`, with no branch in the result.
+
+   Cancellation outranks the window's end and the time limit: a dropped task never becomes `interrupted` or `timed-out`. The final record transition rereads the record under the task's lock; if it reads `cancel-requested` after a branch was promoted to `night/<id>`, that branch is deleted before `cancelled` is written, so the record and the repository's refs agree.
 
 ### 5.4. Test command detection
 
