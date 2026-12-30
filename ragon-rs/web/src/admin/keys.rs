@@ -365,6 +365,22 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6203"]
+    fn corrupt_store_file_is_not_overwritten_on_mint() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("admin-keys.json");
+        for contents in [b"[{".as_slice(), b"{}", b"\xc3"] {
+            std::fs::write(&path, contents).unwrap();
+            let store = KeyStore::new(Arc::new(Clock::default()), Some(path.clone()));
+            let catalogue = &Policy::embedded().admin_actions;
+            let result = store.mint(catalogue, "principal", "operator", "sample", "digest", &set(&["status"]), "1d");
+            assert!(matches!(result, Err(MintError::Write(_))));
+            assert_eq!(std::fs::read(&path).unwrap(), contents);
+            assert!(store.list_all().is_empty());
+        }
+    }
+
+    #[test]
     fn persisted_scope_never_upgrades_a_legacy_or_invalid_record() {
         let (store, _) = store();
         let catalogue = &Policy::embedded().admin_actions;
