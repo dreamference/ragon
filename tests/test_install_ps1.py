@@ -15,8 +15,10 @@ import hashlib
 import json
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -660,3 +662,47 @@ def test_the_uninstall_knows_every_service_of_the_node() -> None:
     known = set(re.findall(r'"\$NodeServiceName(-[a-z]+)"', names.group(1)))
     assert made == known, f"unknown to the uninstall: {sorted(made - known)}"
     assert '"RagonAdvisor"' in names.group(1)
+
+
+def test_a_release_asset_that_stops_arriving_times_out(tmp_path: Path) -> None:
+    pwsh = shutil.which("pwsh")
+    if pwsh is None:
+        pytest.skip("PowerShell 7 is required to exercise the installer's asset download")
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        release = threading.Event()
+
+        def stall() -> None:
+            connection, _ = server.accept()
+            with connection:
+                connection.recv(4096)
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
+                release.wait(150)
+
+        threading.Thread(target=stall, daemon=True).start()
+        text = script()
+        legacy = ps_function("Read-LegacyRelease") + "\n}\n" if "function Read-LegacyRelease(" in text else ""
+        harness = tmp_path / "stalled-asset.ps1"
+        harness.write_text(
+            "param([string]$Url, [string]$Work)\n"
+            '$ErrorActionPreference = "Stop"\n'
+            '$Source = ""; $Token = ""; $Api = "https://api.invalid"\n'
+            '$Assets = @{ "asset" = $Url }\n'
+            '$DownloadHeaders = @{ "Accept" = "application/octet-stream"; "User-Agent" = "ragon-install" }\n'
+            + legacy
+            + ps_function("Get-Asset")
+            + '\n}\nGet-Asset "asset" -Quiet\n',
+            encoding="utf-8",
+        )
+        try:
+            result = subprocess.run(
+                [pwsh, "-NoProfile", "-NonInteractive", "-File", str(harness),
+                 f"http://127.0.0.1:{server.getsockname()[1]}/asset", str(tmp_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=100,
+            )
+        finally:
+            release.set()
+    assert result.returncode != 0, result.stdout
