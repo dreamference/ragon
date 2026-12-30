@@ -22,6 +22,6 @@ Ask for a picture, for example “Show me pictures of a petrel in flight.” Whe
 
 Select the microphone in the composer, speak, then select it again. Read the transcript before sending. The node transcribes the audio locally. On a phone or another computer, open the Web UI over HTTPS and allow microphone access when the browser asks.
 
-In the desktop app, choose **Incognito** before sending a question you want discarded when you leave it. Save any file you need before leaving the question.
+In the desktop app, choose **Temporary chat** in the **+** menu before sending a question you want discarded when you leave it. Save any file you need before leaving the question.
 
 Checked answers and a dedicated Ask view for phones are planned. Use the existing [Web UI](web.md) or a [phone messenger](messengers/overview.md) on a phone.

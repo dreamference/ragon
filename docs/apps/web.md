@@ -29,7 +29,7 @@ With several nodes, the primary serves the web UI and stores the project folders
 
 ## Sign-in and settings
 
-- Use **Account** to manage your sign-in and devices. Use **Sign out** in the account menu when you finish on a shared browser.
+- Open `/account` to manage your sessions, API keys, messenger bindings and password. Choose **Log out** in the profile menu (or **Sign out** on `/account`) when you finish on a shared browser.
 - An account with the administrator role can open [Admin](admin.md) from the top bar and may be asked for its password again before a sensitive action.
 - In **Settings › Appearance**, choose **System**, **Light** or **Dark**. The browser remembers its own choice.
 - If an image search or microphone control is unavailable, see [Ask](ask.md).
