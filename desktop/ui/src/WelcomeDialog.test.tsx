@@ -71,7 +71,7 @@ describe("WelcomeDialog", () => {
     }, null, onChoose);
   });
 
-  it.fails("welcome controls follow DesktopLanguage (bug #5876)", async () => {
+  it("welcome controls follow DesktopLanguage (bug #5876)", async () => {
     await inWelcome(async (host) => {
       const firstChoice = host.querySelector<HTMLButtonElement>('[role="radio"]')!;
       await act(async () => firstChoice.click());
