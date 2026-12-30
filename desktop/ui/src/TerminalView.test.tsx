@@ -1,13 +1,15 @@
 // TerminalView: rendered host, xterm wiring, key handler, hub callbacks and cleanup.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { TerminalHub } from "./terminal";
+import { TerminalHub } from "./terminal";
+import { ScriptedServer } from "./scripted-server";
 
 const h = vi.hoisted(() => ({
   effects: [] as Array<() => unknown>,
   host: { offsetWidth: 10 } as { offsetWidth: number },
   term: null as null | Record<string, ReturnType<typeof vi.fn> | unknown>,
   fit: vi.fn(),
+  size: { rows: 24, cols: 80 },
   keyHandler: null as null | ((e: Record<string, unknown>) => boolean),
   onData: null as null | ((d: string) => void),
   onResize: null as null | ((s: { rows: number; cols: number }) => void),
@@ -18,10 +20,12 @@ vi.mock("react", () => ({
   useRef: (initial: unknown) => ({ current: initial === null ? h.host : initial }),
 }));
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit = h.fit; } }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit = h.fit; proposeDimensions = () => h.size; } }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     options: Record<string, unknown> = {};
+    rows = h.size.rows;
+    cols = h.size.cols;
     loadAddon = vi.fn();
     open = vi.fn();
     write = vi.fn();
@@ -105,6 +109,26 @@ describe("TerminalView", () => {
     expect(h.keyHandler?.({ type: "keydown", key: "bottomPanel" })).toBe(false);
     expect(h.keyHandler?.({ type: "keydown", key: "a" })).toBe(true);
     expect(h.keyHandler?.({ type: "keyup", key: "clearTerminal" })).toBe(true);
+  });
+
+  it.fails("terminal_start_synchronizes_initial_fit_and_term (bug #5904)", () => {
+    const server = new ScriptedServer({ "command/exec": () => new Promise(() => {}) });
+    const hub = new TerminalHub(server.client);
+    const session = hub.start(
+      { threadId: null, cwd: "/w", profile: ":workspace", shell: null, size: { rows: 24, cols: 100 } },
+      () => {},
+    );
+    TerminalView({ hub, processId: session.processId, visible: true, focus: 1 });
+    h.effects[0]?.();
+    h.effects[1]?.();
+    expect(server.sent).toEqual([{
+      method: "command/exec",
+      params: expect.objectContaining({
+        size: h.size,
+        env: { TERM: "xterm-256color" },
+        permissionProfile: ":workspace",
+      }),
+    }]);
   });
 
   it("fits and focuses when it becomes visible", () => {
