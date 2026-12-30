@@ -17,6 +17,7 @@ from test_model_gate import stop_gate
 
 from dreamference.accounts import AccountsService, AccountsStore
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
 TIMEOUT_S = 60
 USER = "t-alice"
@@ -32,7 +33,7 @@ GREEN = "test green"
 class Node:
     """The gate with an accounts service, one user's key, and a script for the engine."""
 
-    def __init__(self, folder, steps, settings):
+    def __init__(self, folder, steps, settings, *, tls=False):
         self.steps = steps
         self.asked = []  # the tools called so far
         self.results = []  # what the client sent back for them
@@ -41,6 +42,10 @@ class Node:
         self.engine.server.responses = self.respond
         state = folder / "gate"
         state.mkdir()
+        tls_dir = ModelGateTls.ensure(state / "tls", ["localhost"]) if tls else None
+        self.fingerprint = (
+            ModelGateTls.fingerprint((tls_dir / "ca.pem").read_bytes()) if tls_dir else None
+        )
         (state / "node.json").write_text(json.dumps(settings))
         (state / "auth.json").write_text(json.dumps({"enforce": True}))
         store = AccountsStore(folder / "a" / "accounts.db", primary_name="b", audit_sink=[].append)
@@ -54,10 +59,14 @@ class Node:
             ("127.0.0.1", 0),
             ("127.0.0.1", self.engine.port),
             str(state),
+            tls_dir=str(tls_dir) if tls_dir else None,
             accounts=("127.0.0.1", self.accounts.server_address[1]),
         )
         port = self.loop.run_until_complete(self.service.start())
-        self.url = f"http://127.0.0.1:{port}/v1"
+        self.address = f"{self.service.listen[0]}:{port}"
+        scheme = "https" if tls else "http"
+        self.origin = f"{scheme}://{self.address}"
+        self.url = f"{self.origin}/v1"
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
         self.thread.start()
 

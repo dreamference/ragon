@@ -54,9 +54,8 @@ SETTLE_S = 1
 class ClaudeNode(Node):
     """The front with the Messages API on, and an engine that follows one script a prompt."""
 
-    def __init__(self, folder, script, on=True):
-        super().__init__(folder, [], {**SETTINGS, "claude_api": on})
-        self.address = self.url.removeprefix("http://").removesuffix("/v1")
+    def __init__(self, folder, script, on=True, *, tls=False):
+        super().__init__(folder, [], {**SETTINGS, "claude_api": on}, tls=tls)
         self.script = script  # prompt -> (the calls to make, what to say then)
         self.answers = {prompt: [] for prompt in script}  # what the client sent back for them
         self.prompts = []  # every request with tools, as (the prompt it is about, its messages)
@@ -89,7 +88,7 @@ class ClaudeNode(Node):
     def settings(self):
         """The least a session needs, set by hand; `ragon claude` sets the whole block of §9.1."""
         return {
-            "ANTHROPIC_BASE_URL": f"http://{self.address}",
+            "ANTHROPIC_BASE_URL": self.origin,
             "ANTHROPIC_AUTH_TOKEN": self.key,
             "ANTHROPIC_MODEL": MODEL,
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": MODEL,
@@ -120,8 +119,8 @@ class Place:
         self.trace = self.folder / "trace"
         self.nodes = []
 
-    def node(self, script, on=True):
-        self.nodes.append(ClaudeNode(self.folder, script, on))
+    def node(self, script, on=True, *, tls=False):
+        self.nodes.append(ClaudeNode(self.folder, script, on, tls=tls))
         return self.nodes[-1]
 
     def fix(self):
@@ -246,12 +245,21 @@ class Ragon:
         (programs / "claude").symlink_to(place.claude)
         self.env = {
             "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}",
-            "DREAMFERENCE_VLLM_HOST": f"http://{node.address}",
+            "DREAMFERENCE_VLLM_HOST": node.origin,
             # Of the user's own shell: neither may reach the session.
             "ANTHROPIC_API_KEY": "not-the-nodes",
             "CLAUDE_CODE_USE_BEDROCK": "1",
         }
-        login = [self.program, "login", "--username", USER, "--password-stdin"]
+        assert node.fingerprint is not None
+        login = [
+            self.program,
+            "login",
+            "--username",
+            USER,
+            "--password-stdin",
+            "--fingerprint",
+            node.fingerprint,
+        ]
         done = subprocess.run(
             login,
             input=PASSWORD + "\n",
@@ -280,7 +288,7 @@ def ragon(place, monkeypatch):
         pytest.skip("no built ragon")
 
     def start(switch=True):
-        return Ragon(place, place.node({TASK: (place.fix(), DONE)}), switch)
+        return Ragon(place, place.node({TASK: (place.fix(), DONE)}, tls=True), switch)
 
     return start
 
@@ -519,7 +527,7 @@ def test_claude_env_is_unchanged_without_such_a_setting(place, ragon, shell):
     settings = place.home / ".claude/settings.json"
     settings.parent.mkdir()
     env = {
-        "ANTHROPIC_BASE_URL": f"http://{here.node.address}/",
+        "ANTHROPIC_BASE_URL": f"{here.node.origin}/",
         "ANTHROPIC_AUTH_TOKEN": node_key,
         "CLAUDE_CODE_USE_BEDROCK": "",
     }
