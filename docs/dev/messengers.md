@@ -76,3 +76,14 @@ Two runs on both messengers (11:36–11:47 UTC and 11:58–12:09 UTC, the instal
 ## Automation results on a paired bridge (AU-2)
 
 The bridges poll `GET /api/automations/reports?after=<cursor>` and go on from each report's `cursor`, then the answer's `latest`; a bridge that looks for the first time starts at `bootstrap_latest`, so it sends nothing old. An automation is reported there only when its sidecar sets `bridge = true`; the switch is off by default and is per automation. The existing `notify` policy (`findings`, `always`, `never`) still chooses which runs count. A report carries the automation's title, the project, the run's state, the number of changed files and whether it has findings, plus the `ragon://automations/<run>` link: no run message, error text or file contents. The desktop app's own notifications ask with `desktop=1` and keep their text. At `/airgapped on` nothing is sent, and a result finished then is not sent later either.
+
+## One conversation on every messenger (Views, #6314; not in use yet)
+
+The account's conversations live behind `ragon web`: the crate `ragon-rs/views` keeps them and `ragon-rs/web/src/views.rs` serves them as `POST /api/views/<command>`. No bridge calls it yet. The bridges keep their own threads until #6411 and #6413, and #6412 moves what 0.9.12 wrote, so nothing here reads or changes `threads.json` or a Signal conversation.
+
+- **Off** unless `[features] messenger_views = true` stands in the user's configuration. `[chat] home_after_hours` (4; 0: never) is after how long a silence a messenger goes back to Coordinatr.
+- **Files**: `~/.ragon/chat/views/<account>/index.json` and `history/<number>.jsonl`, 0600. An index that cannot be read is an error and stays as it is.
+- **Who may call**: with accounts on, the live binding key of the very chat the request names; with accounts off, the bridges of this user. Only private chats.
+- **A turn**: `say` answers `start` with a turn number, and the bridge runs it over `/ws` as before. `bind` stores the app-server's ids and `finish` the answer. A message that comes while a turn runs answers `busy` (`while_running` in `store.rs`): the queue between messengers waits for the owner's answer.
+- **The air gap** is asked for each session at each command. A session at `on`, or one whose level cannot be read, is not there for any messenger but Matrix.
+- **A new adapter** is held to `ragon-rs/vectors/messenger-views.json`, the sequence that the store's tests and the web service's tests run.
