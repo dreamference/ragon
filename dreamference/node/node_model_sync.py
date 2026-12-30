@@ -13,6 +13,7 @@ has are kept. It writes into a staging folder and moves files into place only on
 checked out, so an interrupted copy leaves nothing half-written in the cache.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -26,6 +27,7 @@ from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import IO, Any, Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.link_or_copy import link_or_copy
 
 SYNC_PROTOCOL: Final[bytes] = b"RAGON-MODEL-SYNC 2"
@@ -58,6 +60,10 @@ def _say(text: str) -> None:
 def _warn(text: str) -> None:
     """Writes one line to standard error, where the node's side of the copy reports."""
     sys.stderr.write(text + "\n")
+
+
+# The folder `receive` stages into, named for its process.
+STAGING_NAME: Final[re.Pattern] = re.compile(r"\.ragon-sync-[0-9]+")
 
 
 class NodeModelSync:
@@ -448,15 +454,19 @@ class NodeModelSync:
             return 2
         hub = cls.hub()
         hub.mkdir(parents=True, exist_ok=True)
+        cls._sweep_staging(hub)
         free = shutil.disk_usage(hub).free
         if free < size + DISK_MARGIN:
             _warn(
-                f"❌ This node has {free / GIB:.0f} GiB free; the copy needs {(size + DISK_MARGIN) / GIB:.0f} "
-                f"with the margin."
+                f"❌ This node has {free / GIB:.0f} GiB free; the copy needs "
+                f"{(size + DISK_MARGIN) / GIB:.0f} with the margin."
             )
             return 2
         allowed = {cls.folder_name(repo) for repo in cls.repos(model_key)}
         staging = hub / f".ragon-sync-{os.getpid()}"
+        # Locked before the folder is made and until this receive ends, so no sweep takes it;
+        # the system drops the lock when the process dies.
+        held = cls._lock_staging(hub / f"{staging.name}.lock")
         shutil.rmtree(staging, ignore_errors=True)
         staging.mkdir()
         try:
@@ -468,8 +478,41 @@ class NodeModelSync:
             added, kept = cls._merge(staging, hub)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+            held.close()
+            with contextlib.suppress(OSError):
+                (hub / f"{staging.name}.lock").unlink()
         _say(json.dumps({"model": model_key, "added": added, "already_here": kept}))
         return 0
+
+    @classmethod
+    def _sweep_staging(cls, hub: Path) -> None:
+        """Removes the staging folders no running receive holds: a kill or power loss left them."""
+        for staging in hub.glob(".ragon-sync-*"):
+            if not STAGING_NAME.fullmatch(staging.name) or staging.is_symlink():
+                continue
+            if not staging.is_dir():
+                continue
+            lock = hub / f"{staging.name}.lock"
+            with lock.open("a") as handle:
+                try:
+                    FileLock.lock(handle, wait=False)
+                except BlockingIOError:
+                    continue
+                shutil.rmtree(staging, ignore_errors=True)
+                # Unlinked while held: `_lock_staging` sees that and takes a new file.
+                with contextlib.suppress(OSError):
+                    lock.unlink()
+
+    @classmethod
+    def _lock_staging(cls, path: Path) -> IO[str]:
+        """Opens and locks a staging folder's lock file, again if a sweep removed it meanwhile."""
+        while True:
+            held = path.open("a")
+            FileLock.lock(held)
+            with contextlib.suppress(FileNotFoundError):
+                if os.fstat(held.fileno()).st_ino == path.stat().st_ino:
+                    return held
+            held.close()
 
     @classmethod
     def _unpack(cls, stream: IO[bytes], staging: Path, allowed: set, size: int) -> str | None:

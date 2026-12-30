@@ -5278,7 +5278,6 @@ def test_received_file_count_uses_final_extracted_names(tmp_path, monkeypatch, l
     assert (target / "model").read_bytes() == b"x"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6283: a killed receive leaves its staging folder")
 def test_receive_removes_the_staging_folder_of_a_dead_process(tmp_path, monkeypatch):
     from dreamference.config.file_lock import FileLock
 
