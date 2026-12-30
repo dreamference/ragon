@@ -15,8 +15,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// bug #5649
-it.fails("Scheduled keeps Automations usable in the browser without Night Shift", async () => {
+it("Scheduled keeps Automations usable in the browser without Night Shift", async () => {
   window.ragonWindowType = "web";
   const send = vi.fn(async ({ type }: { type: string }) => {
     throw new Error(`the Ragon UI does not send ${type}`);
