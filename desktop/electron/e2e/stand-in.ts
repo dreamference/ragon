@@ -268,6 +268,10 @@ if (process.argv[2] === "night" && process.argv[3] === "apply") { console.log("A
 if (process.argv[2] === "night") { console.log(process.argv[3] === "add" ? "Queued 20151017-0930 on branch night/20151017-0930, from 1a2b3c4d5e." : "Dropped " + process.argv[4] + "."); process.exit(0); }
 // RAGON_STAND_IN_EMPTY=1: someone with no threads yet, as at the first start (DESKTOP §16 B6).
 const threads = process.env.RAGON_STAND_IN_EMPTY === "1" ? [] : ${JSON.stringify(threads(home, askRoot))};
+if (process.env.RAGON_STAND_IN_LONG_AGENT_LIST === "1") {
+  const agent = threads.find((entry) => entry.id === "s2");
+  for (let n = 1; n <= 40; n++) threads.push({ ...agent, id: "extra-agent-" + n, agentNickname: "Agent " + n });
+}
 if (process.env.RAGON_STAND_IN_CHAT === "1") threads.splice(0, threads.length, ...${JSON.stringify(longChat(home))});
 let failTurnOnce = process.env.RAGON_STAND_IN_CHAT === "1";
 if (process.env.RAGON_STAND_IN_IDLE === "1") threads.splice(0, threads.length, ...${JSON.stringify(idleThreads(home, askRoot))});
