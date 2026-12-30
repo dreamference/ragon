@@ -137,6 +137,62 @@ Hiding a subcommand only removes it from `--help`, so each hidden CLI subcommand
 | Workspace `members` and `[workspace.dependencies]` | Not needed: the launcher is a path dependency inside the workspace root. |
 | The identity in `models-manager/models.json` (~390 KB, because each template is one JSON line) | `rebrand()` in the launcher renames the prompt when it writes the model catalog. |
 
+### 3.1 Patch-count ratchet and migration into `ragon-rs` hooks
+
+**Tracker:** `#5567` (architecture round of 2026-12-29, answer 21).
+
+**What exists today:**
+- `CodexBrandedBuilder.patches()` (`dreamference/runner/codex_branded_builder.py:335-347`) returns every `*.patch` file in `CODEX_PATCH_DIR` (`codex-patches/`, `:44`), sorted by numeric prefix. At `0.9.13` development head there are **76** `.patch` files (`0001`–`0082`; numbers `0003`–`0006`, `0017` and `0080` are absent) totaling **233,978 bytes**, alongside three non-patch build inputs (`Cargo.lock`, `app-server-exports-experimental.json.zst`, `app-server-exports-stable.json.zst`, `:52-59`).
+- `test_the_patches_stay_small` (`tests/test_codex_branded_builder.py:492-712`) enforces **byte** ceilings only: 25 per-patch byte allowances (`0050`–`0082`), explicit growth bounds on `0042` and `0049`, and `< 133,294` bytes across the remaining 51 files. No check records the **number of `.patch` files**, so a small patch that fits inside existing byte headroom passes, and follow-up changes on crates that already called `ragon-rs/` added second and third patch files instead of extending the hook in `ragon-rs/`.
+
+**What is built:**
+1. **Downward-only file-count ratchet (`MAX_CODEX_PATCH_COUNT`).** `tests/test_codex_branded_builder.py` defines `MAX_CODEX_PATCH_COUNT: Final[int] = 76` (or the lower count if a removal lands in the same commit) and `PATCH_COUNT_APPROVALS: Final[tuple[tuple[int, str, str], ...]] = ()` (`(approved_max, tracker_issue, iso_date)`).
+   - Every run checks `len(CodexBrandedBuilder.patches()) == MAX_CODEX_PATCH_COUNT`:
+     - If `count > MAX_CODEX_PATCH_COUNT`, the test fails unless `MAX_CODEX_PATCH_COUNT` matches the latest entry in `PATCH_COUNT_APPROVALS` recording an explicit approval.
+     - If `count < MAX_CODEX_PATCH_COUNT`, the test fails with an instruction to lower `MAX_CODEX_PATCH_COUNT` in the same commit, so deleting one patch never leaves silent headroom for an unapproved new patch (the same downward ratchet pattern as `tests/test_code_quality.py:1-20`).
+   - Every entry in `codex-patches/` must be either a `00NN-<slug>.patch` file returned by `patches()` or one of the three allowlisted non-patch artifacts (`Cargo.lock` and the two `.json.zst` protocol exports). Any `.diff`, unnumbered patch, or unexpected file fails the check.
+   - Byte caps in `test_the_patches_stay_small` stay in force: shrinking the file count by moving logic from one `.patch` file into another `.patch` file is rejected when it crosses a per-patch or aggregate byte cap; logic moves into `ragon-rs/`.
+2. **Ordered migration of replaceable patches into `ragon-rs/` hooks.** Patches move out of `codex-patches/` in the order below, lowest-risk first, lowering `MAX_CODEX_PATCH_COUNT` at each step:
+
+| Order | Patch(es) removed or consolidated | Bytes today | Hook seam in `ragon-rs/` (no new Codex crate dependency) |
+| --- | --- | --- | --- |
+| 1 | `0027-compaction-same-tools.patch` (−1 file) | 647 B | `0027` re-patches the exact line (`core/src/client.rs:946`) introduced by `0020-flat-mcp-tools.patch` (`ragon_tools::for_server` → `ragon_tools::for_request`). Call `ragon_tools::for_request` directly in `0020` and delete `0027`. |
+| 2 | `0072-cli-tests-without-the-launcher.patch` (−1 file) | 1,037 B | Test-only bypass (`RAGON_UPSTREAM_TESTS=1` in `cli/build.rs` and `rmcp-client`). Move into `CodexTestRunner` (`dreamference/runner/codex_test_runner.py`, §7) environment and `codex-tests/patches/` so no test bypass ships in `ragon`. |
+| 3 | `0051-direct-remote-sessions.patch` (−1 file) | 1,929 B | Check `exec-server` direct transport against `[features] remote_sessions` in `$CODEX_HOME/config.toml` inside `ragon-rs/src/lib.rs` (`prepare_args`, patch `0002`) before Codex parses, and keep `features.remote_sessions` in `ragon-rs/home_settings.rs` (`0068`). |
+| 4 | `0069-feature-switch-values.patch` (−1 file) | 1,674 B | When the launcher edits `$CODEX_HOME/config.toml` with `toml_edit` (§4 step 9), drop or coerce damaged non-boolean values on launcher-owned `[features]` keys (`ragon-rs/home_settings.rs`) before Codex loads `Config`. |
+| 5 | `0008-ragon-update.patch` (−1 file) | 956 B | Rewrite `update`'s clap description in `ragon-rs/src/help.rs:27`, intercept `ragon update` in `ragon-rs/src/lib.rs` (`prepare_args`, rejecting `--remote`) to call `ragon_launcher::update::run()`, and fold the one-line exit `reconnect_hint` into `0002`'s `cli_main` hook. |
+| 6 | `0009-remove-feedback.patch`, `0010-hide-voice.patch`, `0012-hide-auto-review.patch` (−2 files), then `0018-night-slash-command.patch`, `0025-node-slash-command.patch`, `0028-adapter-slash-command.patch`, `0039-ragon-account-commands.patch` (−3 files) | 14,697 B | One table-driven TUI slash-command hook (`ragon_launcher::slash`: visibility predicate, command metadata and dispatch) in `tui/src/slash_command.rs` and `tui/src/chatwidget/slash_dispatch.rs`, replacing seven per-command patches. |
+| 7 | `0026-drop-old-outputs.patch` into `0021-observation-masking.patch` (−1 file) | 982 B | Single `ragon-masking` history/compaction hook seam on `ContextManager` (`ragon-rs/masking`). |
+| 8 | `0061-hooks-in-bracket-folders.patch` and `0032-compat-guard-fails-closed.patch` into `0060-hooks-without-shell.patch` (−2 files) | 1,495 B | Single `RagonHookPolicy` callback struct in `codex-rs/hooks` registered by `ragon-rs/` (direct spawn, bracket-path command rewrite, fail-closed `compat guard`). |
+| 9 | `0034-doctor-windows.patch` into `0016-doctor-offline.patch` (−1 file) | 1,180 B | Route Ragon's offline and Windows `ragon doctor` check overrides through one `ragon_launcher::doctor::check_override(id, ...)` hook in `ragon-rs/`. |
+| 10 | `0062-advisor-stream.patch` and `0067-advisor-skip-key.patch` into `0029-compat-hooks.patch` (−2 files) | 2,254 B | Route `Alt+S` skip and running-hook status preview through one TUI key/hook callback into `ragon_launcher`. |
+| 11 | `0023`, `0024`, `0031`, `0058`, `0071`, `0075` into `0019-airgapped.patch`'s per-crate sandbox seam (−5 files) | 24,322 B | Move inline helpers (`die_with_bubblewrap`, managed-proxy clearing, read-only network check) into `ragon-rs/airgapped` and `ragon-rs/windows_loopback.rs`, leaving one thin policy hook per sandbox crate. |
+| 12 | `0065`, `0066`, `0070`, `0077` (−3 files; also upstream candidates) | 18,060 B | Move inline `apply-patch` delta/same-file recovery into `ragon-rs/whole-write` and `ragon-rs/same-file` behind one `apply-patch` hook and one `exec-server` filesystem hook; retire completely once upstream adopts the fixes. |
+
+- **What stays a patch:** the two entry hooks (`0002`, `0014`), hard privacy and log-redaction blocks inside Codex crates where config or env could otherwise re-enable them (`0013` analytics disabled, `0015` Statsig OTEL / remote plugin sync / announcement fetch disabled, `0037` and `0081` prompt bodies omitted from logs), auth/protocol/transport hooks (`0007`, `0038`, `0040`–`0047`, `0049`, `0052`–`0057`, `0059`, `0064`, `0074`, `0079`, `0082`), and minimal crate/OS hooks (`0001`/`0030`, `0020`, `0022`, `0033`, `0035`, `0036`, `0043`, `0048`, `0050`, `0063`, `0068`, `0073`, `0076`, `0078`) until upstreamed or superseded on a Codex release bump (§6).
+
+**What a user sees:**
+- End-user `ragon` CLI, TUI and app-server behaviour is unchanged across every migration step.
+- Developers and CI see an immediate pytest failure naming the current count, `MAX_CODEX_PATCH_COUNT`, and the added or unratcheted patch file whenever `codex-patches/` grows without a recorded approval or shrinks without lowering `MAX_CODEX_PATCH_COUNT`.
+
+**Defaults, limits and failure behaviour:**
+- **Default ceiling:** `MAX_CODEX_PATCH_COUNT = 76`, strictly non-increasing (`0` unapproved raises permitted).
+- **Failure modes:**
+  - *Unapproved patch added or non-`.patch` file placed in `codex-patches/`:* `tests/test_codex_branded_builder.py` fails in offline pytest before any Rust build runs.
+  - *Patch deleted without lowering `MAX_CODEX_PATCH_COUNT`:* pytest fails and prints the exact constant value to set, closing the free-slot loophole.
+  - *Hook migration alters runtime or sandbox behaviour:* `ragon-admin codex build` (§2), `ragon-admin audit egress` (§2 step 10) or `ragon-admin codex test` (§7) fails and blocks landing.
+
+**Owner question (written with the default):**
+- **Q-P1.** Should the patch-count check enforce strict equality (`len(patches) == MAX_CODEX_PATCH_COUNT`, requiring every removal to tighten the constant in the same commit) or `<=`? *Default:* strict equality (`==`), matching `tests/test_code_quality.py` so a removed patch never leaves an unapproved slot open.
+
+**Tests to write first:**
+1. **PC-1 (`tests/test_codex_branded_builder.py::test_the_patch_count_may_only_fall`):** asserts `len(CodexBrandedBuilder.patches()) == MAX_CODEX_PATCH_COUNT` on the real repository tree.
+2. **PC-2 (`tests/test_codex_branded_builder.py::test_codex_patches_rejects_unexpected_files`):** against a temporary copy of `codex-patches/`, verifies that adding `0083-extra.patch`, `notes.diff`, or an unnumbered `.patch` fails the check, while the three allowlisted non-patch artifacts pass.
+3. **PC-3 (`tests/test_codex_branded_builder.py::test_patch_count_ratchet_requires_approval_to_rise_and_tightens_on_drop`):** verifies `count > baseline` fails without a matching `(count, issue, date)` entry in `PATCH_COUNT_APPROVALS`, passes when that entry is present, and fails when `count < baseline` until `MAX_CODEX_PATCH_COUNT` is lowered.
+4. **PC-4 (`tests/test_codex_branded_builder.py::test_merging_patches_still_enforces_byte_caps`):** verifies `test_the_patches_stay_small` rejects stuffing extra diff bytes into an existing patch past its byte cap when consolidating files.
+5. **PC-5 (per-step hook parity unit tests in `ragon-rs/` and `tests/`):** before each row of the migration table removes a patch, a dedicated test proves identical behaviour through the `ragon-rs/` hook (for row 1: compaction request keeps turn tools; row 3: `ragon exec-server` direct transport refused without `features.remote_sessions = true`; row 4: damaged launcher `[features]` value does not break config load; row 5: `ragon update` runs `update::run()`, rejects `--remote`, and rebrands `--help`).
+6. **PC-6 (build, egress and Codex suite gate):** `ragon-admin codex build`, `ragon-admin audit egress` and the touched crate's `ragon-admin codex test -E 'package(...)'` pass after each removal.
+
 ---
 
 ## 4. The launcher (`ragon-rs/`, crate `ragon-launcher`)
@@ -347,3 +403,196 @@ Run them in the **export** directory, never in `codex/`: `cargo test --release -
 - **1 skills test, order of the run.** The bubblewrap sandbox leaves empty `/tmp/.git`, `/tmp/.agents` and `/tmp/.codex` mount points on the host, and `host_roots` then sees a project root above its temporary tree. It is skipped (`env-tmp-markers`).
 
 The second full run, with 0005, 0006 and the snapshots in place: 21,414 tests run, 21,413 passed, 234 skipped. The one failure was that `host_roots` test (the markers appeared about 3 minutes into the run). It has been skipped since, and the launcher's own 67 passed.
+
+---
+
+## 8. User-facing environment aliases, home precedence and `DREAMFERENCE_` migration
+
+**Tracker:** `#5081` (with `#5083` merged in; owner rulings of 2026-12-27).
+
+One shared environment-resolution rule per language handles both parts of the 0.9.13 naming package:
+- **Rust:** dependency-free leaf crate `ragon-rs/env`, copied into the Codex export by `CodexBrandedBuilder` and linked by `ragon-launcher`, `ragon-airgapped`, `ragon-node-locator` (and its byte-identical copy `ragon-web-rs/src/node_locator.rs`), `ragon-code-rs`, `ragon-docs-rs`, `ragon-web-rs`, `ragon-signal`, `ragon-chat`, `ragon-delegate` and the supervisor crates.
+- **Python:** `dreamference/config/setting_env.py` (`SettingEnv` classmethod namespace).
+- **TypeScript:** `desktop/electron/src/setting-env.ts` (and a matching copy in `ide/vscode/src/setting-env.ts`, which packages independently).
+- **Installers:** small helpers in `install.sh` and `install.ps1` with the same precedence and notice lines.
+
+### 8.1 User-facing `RAGON_` aliases and `RAGON_HOME` precedence
+
+**What exists today:**
+- **Home folder (`CODEX_HOME`):** Every program reads `CODEX_HOME` directly and defaults to `~/.ragon`, ignoring `RAGON_HOME`:
+  - Launcher entry: `ragon-rs/src/home.rs:87-120` (`set_codex_home()`, run first in `main()` via patch `0014`) reads `std::env::var_os("CODEX_HOME")` (`:88`), leaves an explicit `CODEX_HOME` untouched (`resolve()`, `:176-182`), and otherwise creates `~/.ragon` (carrying over the `~/.codex` allow-list on first run) and sets `CODEX_HOME` (`:118`).
+  - Standalone Rust crates keep separate `CODEX_HOME` readers: `ragon-rs/airgapped/src/lib.rs:549-554`, `ragon-rs/node-locator/src/lib.rs:529-534`, `ragon-web-rs/src/node_locator.rs:529-534`, `ragon-code-rs/src/paths.rs:752-758`, `ragon-docs-rs/src/config.rs:32-38`, `ragon-rs/signal/src/cli.rs:699` (83 product reader lines in total, plus 9 child pass/strip lists such as `ragon-rs/src/lib.rs:1516`, `ragon-rs/src/code_index.rs:56` and `ragon-rs/src/docs_index.rs:44`).
+  - Python and Night Shift: `CodexInstaller.home_dir()` (`dreamference/runner/codex_installer.py:43-53`), `NightShiftQueue` (`dreamference/night_shift/night_shift_queue.py:44-46`), `NightShiftRunner` (`dreamference/night_shift/night_shift_runner.py:870`) and 20 other modules read `os.environ.get("CODEX_HOME")`.
+  - Desktop and VS Code extension: `codexHome()` in `desktop/electron/src/bridge.ts:143,170-174` (plus `real-ragon.ts:184,199,214`, `night.ts:219`, `desk-undo.ts:89`, `ssh-project.ts:41`) and `defaultSocketPath()` in `ide/vscode/src/ipc.ts:203`.
+  - `.env` loader: `codex-rs/arg0/src/lib.rs:302-327` (`load_dotenv()`) runs after `use_ragon_home()` and filters out only `ILLEGAL_ENV_VAR_PREFIX = "CODEX_"`, so an unguarded `RAGON_*` variable in `$CODEX_HOME/.env` would enter `std::env` after `use_ragon_home()` returns.
+  - Supersedes the `[AUTH §5.7](./DREAMFERENCE_AUTH.md)` table row (`:250-251`) that wrote "`CODEX_HOME` is never honoured" and named `RAGON_BASE_URL`: today's code honours `CODEX_HOME` and reads neither `RAGON_HOME` nor `RAGON_BASE_URL`. Under the 2026-12-27 ruling, `RAGON_HOME` is added above `CODEX_HOME` and every `CODEX_*` name keeps working.
+- **Other user-facing `CODEX_` settings:** Upstream Codex (and patches `0040`, `0045`, `0049`, `0074`) reads 11 ordinary user `CODEX_*` settings and 14 developer/debug overrides. Of the user settings, only `RAGON_API_KEY` exists today (`ragon-rs/src/lib.rs:1473`, `desktop/electron/src/cloud-tasks.ts:138`).
+
+**What is built:**
+1. **Added `RAGON_` aliases (not a removal; `CODEX_` compatibility stays).** Nine new `RAGON_` names join `RAGON_API_KEY`; all ten resolve by `non-empty RAGON_<X> → non-empty CODEX_<X> → default`:
+
+| `RAGON_` name | `CODEX_` compatibility name | Default when unset or empty | Scope |
+| --- | --- | --- | --- |
+| `RAGON_HOME` | `CODEX_HOME` | `~/.ragon` | Terminal agent and standalone CLI/daemon tools (see client rule below) |
+| `RAGON_SQLITE_HOME` | `CODEX_SQLITE_HOME` | `sqlite_home` in `config.toml`, else resolved home folder | All programs |
+| `RAGON_CA_CERTIFICATE` | `CODEX_CA_CERTIFICATE` | Unset (falls back to `SSL_CERT_FILE`) | All programs |
+| `RAGON_API_KEY` *(existing)* | `CODEX_API_KEY` | Unset | All programs |
+| `RAGON_EXEC_SERVER_URL` | `CODEX_EXEC_SERVER_URL` | Unset (local execution) | Launcher → Codex |
+| `RAGON_OSS_BASE_URL` | `CODEX_OSS_BASE_URL` | `http://localhost:<port>/v1` | Launcher → Codex |
+| `RAGON_OSS_PORT` | `CODEX_OSS_PORT` | Provider's default port | Launcher → Codex |
+| `RAGON_TUI_ROUNDED` | `CODEX_TUI_ROUNDED` | Unset (`"1"` enables) | Launcher → Codex |
+| `RAGON_TUI_DISABLE_KEYBOARD_ENHANCEMENT` | `CODEX_TUI_DISABLE_KEYBOARD_ENHANCEMENT` | Unset (auto) | Launcher → Codex |
+| `RAGON_STARTING_DIFF` | `CODEX_STARTING_DIFF` | Unset | Launcher → Codex |
+
+   - **No new `RAGON_` name** is added for `CODEX_ACCESS_TOKEN` (upstream cloud token, unused by Ragon), the 14 developer/debug overrides (`CODEX_CLOUD_TASKS_BASE_URL`, `CODEX_APP_SERVER_LOGIN_ISSUER`, `CODEX_REFRESH_TOKEN_URL_OVERRIDE`, `CODEX_REVOKE_TOKEN_URL_OVERRIDE`, `CODEX_TUI_RECORD_SESSION`, `CODEX_ROLLOUT_TRACE_ROOT`, etc.), internal process-to-process variables (`CODEX_SANDBOX_NETWORK_DISABLED`, `CODEX_SESSION_ID`, `CODEX_THREAD_ID`), or the 21 standard third-party variables (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `HF_TOKEN`, `HF_HOME`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, `SSL_CERT_FILE`, `NO_COLOR`, `EDITOR`, `VISUAL`, `RUST_LOG`, `LOG_FORMAT`, `XDG_*`, `CUDA_VISIBLE_DEVICES`). The 32 existing `RAGON_*` variables (`RAGON_NODE`, `RAGON_LOG`, `RAGON_INSTALL_DIR`, `RAGON_RELEASE_REPO`, etc.) keep their names and meanings.
+2. **Entry-point normalization (no new Codex patch, safe child setters, `.env` filter).**
+   - At each standalone program's single-threaded entry (`use_ragon_home()` in `ragon`, plus `ragon-admin`, `ragon-code`, `ragon-docs`, `ragon-search`, `ragon-fetch`, `ragon-delegate`, `ragon-signal`, `ragon chat`, Night Shift runner/timers, `install.sh`, `install.ps1`), the shared resolver runs **once**:
+     1. Resolves every pair in the table above, writes the winning value into `CODEX_<X>` in the process environment (`CODEX_HOME` is always populated), and **removes `RAGON_<X>`** from the process environment. Upstream Codex crates read `CODEX_<X>` unchanged (**zero new Codex patches**, obeying §3.1), and internal Ragon code that sets `CODEX_HOME=<child-dir>` for a child process (80 product setter lines across 61 files) is never silently overridden by an inherited `RAGON_HOME`.
+     2. Snapshots the resolved Ragon settings before `arg0::load_dotenv()` (`codex-rs/arg0/src/lib.rs:307-327`) reads `$CODEX_HOME/.env`. Any `RAGON_*` or `DREAMFERENCE_*` setting key present in `$CODEX_HOME/.env` is ignored by Ragon's snapshot, triggers a one-line stderr warning, and is stripped from child `Command` environments, matching upstream's `CODEX_` `.env` refusal without patching `codex-rs/arg0`.
+3. **`RAGON_HOME`, the single-primary rule (`#5076`), and client boundaries.**
+   - Each home folder holds **one** sign-in (`auth.json`) and **one** remembered node (`node.json`) for **one** primary, obeying every single-primary rule ([AUTH](./DREAMFERENCE_AUTH.md)). From 0.9.13, setting `RAGON_HOME` is the documented way to keep a second, separate Ragon setup with the **terminal agent** (`ragon` and standalone CLI commands).
+   - First-run migration from `~/.codex` (`ragon-rs/src/home.rs:97-111`) runs **only** when creating the default `~/.ragon` folder (neither `RAGON_HOME` nor `CODEX_HOME` was set); an explicit `RAGON_HOME` starts clean and is created mode `0700` on Unix. The Windows old-home hint in `ragon-rs/src/home.rs:146` names `RAGON_HOME`. `ragon-docs` (`ragon-docs-rs/src/config.rs:68`) continues to treat any non-default home folder as an explicit/scratch home and does not auto-index personal collections into it.
+   - Per the owner's ruling, the **desktop app** (`desktop/electron`) and **editor extensions** (`ide/vscode`, JetBrains) stay on the default folder (`~/.ragon`): they apply the shared resolver for non-home settings (`RAGON_CA_CERTIFICATE`, `RAGON_SQLITE_HOME`, `RAGON_API_KEY`, `RAGON_CONFIG_PATH`), do not read `RAGON_HOME`, and clear any inherited `RAGON_HOME` before spawning `ragon app-server` (see Q-E1 below for `CODEX_HOME` harness compatibility).
+4. **Air-gap invariant (`ragon-rs/airgapped`).**
+   - `ragon-airgapped` resolves the home folder through `ragon-rs/env` (`RAGON_HOME` → `CODEX_HOME` → `~/.ragon`) for session state (`<home>/airgapped/<id>`), while always reading `~/.config/dreamference/config.toml` (plus `old_home_dir()`, `ragon-rs/airgapped/src/lib.rs:562-599`), `./dreamference.toml` (or `RAGON_CONFIG_PATH`), and `RAGON_AIRGAPPED`. Because the strictest level (`on` over `off`) across all sources always wins ([RAGON_AIRGAPPED §4](./DREAMFERENCE_RAGON_AIRGAPPED.md)), a second `RAGON_HOME` is never a way round `/airgapped on`.
+
+**What a user sees:**
+- When both `RAGON_<X>` and `CODEX_<X>` are set to **different** non-empty values, the program prints one line once at start on `stderr` (and via `notice::say` in interactive `ragon`, never on `stdout` where `--json`, MCP stdio or `app-server` JSON-RPC runs):
+  `ragon: using RAGON_<X>, ignoring CODEX_<X>`
+  Because entry normalization unsets `RAGON_<X>`, child processes spawned during that run do not repeat the line. When both variables have the **same** value, nothing is printed.
+- One new reference page, `docs/reference/environment.md` (linked in `mkdocs.yml`), lists every user-facing setting with its `RAGON_` name, accepted `CODEX_` compatibility name, deprecated `DREAMFERENCE_` name (0.9.13 only, §8.2), config-file key and default. All other user-facing docs show `RAGON_` names only.
+
+**Defaults, limits and failure behaviour:**
+- **Defaults:** listed in the table above (`~/.ragon` for home). Empty strings (`RAGON_HOME=""`) count as unset.
+- **Failure modes:**
+  - *`RAGON_HOME` points to an existing regular file or an unwritable parent directory:* the program exits non-zero at startup naming `RAGON_HOME` and the path, never falling back silently to `~/.ragon` or `~/.codex` (which would mix sessions or credentials across setups).
+  - *Unreadable air-gap config in either `~/.config/dreamference/config.toml` or the resolved home:* `ragon-airgapped` fails closed to `/airgapped on`.
+  - *Deep `RAGON_HOME` path exceeding Unix `sun_path` socket byte limits (104/108 bytes):* existing canonicalized fallback to `$TMPDIR/codex-ipc/ipc-<uid>.sock` applies unchanged.
+
+**Owner question (written with the default):**
+- **Q-E1.** Issue `#5081` states both that the desktop app's main process applies the shared rule and that the desktop app and editor extension stay on the default folder; today both honour `CODEX_HOME` (`desktop/electron/src/bridge.ts:171`, `ide/vscode/src/ipc.ts:203`, used by E2E and QA harnesses). *Default:* desktop and the VS Code extension use the shared resolver for non-home variables, ignore `RAGON_HOME` (and strip it from their `ragon app-server` child environment so a shell export never moves the desktop app off `~/.ragon`), and continue to honour `CODEX_HOME` for existing test harnesses.
+
+**Tests to write first (`#5081`):**
+1. **ENV-1 (`ragon-rs/env` + `tests/test_setting_env.py` + `desktop/electron` vitest — precedence and blank matrix):** for every pair `(RAGON_X, CODEX_X)`, verifies `RAGON_X` alone, `CODEX_X` alone, neither (default), empty `RAGON_X=""` with `CODEX_X` set (`CODEX_X` wins), both set and equal (no notice), and both set and different (`RAGON_X` wins + exact one-line notice `using RAGON_<X>, ignoring CODEX_<X>` on stderr, zero bytes on stdout).
+2. **ENV-2 (entry normalization & child-setter safety):** verifies that when a parent process starts with `RAGON_HOME=/tmp/a`, entry normalization sets `CODEX_HOME=/tmp/a` and removes `RAGON_HOME`, so an internal child spawned with `CODEX_HOME=/tmp/b` resolves `/tmp/b` (not `/tmp/a`) and prints no duplicate notice.
+3. **ENV-3 (`$RAGON_HOME/.env` injection refusal):** places `RAGON_HOME=/tmp/other`, `RAGON_CA_CERTIFICATE=/tmp/evil.pem` and `RAGON_AIRGAPPED=off` inside `$RAGON_HOME/.env` and verifies `ragon` and its spawned child commands ignore them, warn on stderr, and keep the caller's environment.
+4. **ENV-4 (standalone programs parity):** runs `ragon`, `ragon-admin`, `ragon-code`, `ragon-docs`, `ragon-search`, `ragon-fetch`, `ragon-signal` and Night Shift queue/runner with `RAGON_HOME` and `CODEX_HOME` both set to different paths, asserting all resolve the `RAGON_HOME` path and `ragon-web-rs/src/node_locator.rs` stays byte-identical to `ragon-rs/node-locator/src/lib.rs`.
+5. **ENV-5 (clean explicit `RAGON_HOME` & single-primary isolation):** with a populated `~/.codex` and `~/.ragon`, starting `ragon` with `RAGON_HOME=/tmp/second` creates `/tmp/second` (`0700` on Unix) without copying `~/.codex` or `~/.ragon/auth.json`, and fails fast (non-zero, no fallback to `~/.ragon`) when `RAGON_HOME` points at a regular file.
+6. **ENV-6 (desktop and VS Code stay on default folder):** starting desktop (`codexHome()`) or VS Code (`defaultSocketPath()`) with `RAGON_HOME=/tmp/second` in the environment resolves `~/.ragon` and strips `RAGON_HOME` from the spawned `ragon app-server` environment, while `RAGON_CA_CERTIFICATE` still resolves through `setting-env.ts`.
+7. **ENV-7 (air-gap cannot be bypassed by `RAGON_HOME`):** with `airgapped = "on"` in `~/.config/dreamference/config.toml` (or `./dreamference.toml`, or `RAGON_AIRGAPPED=on`) and `RAGON_HOME=/tmp/fresh` holding `airgapped = "off"`, `ragon airgapped --json` and Python/desktop callers still report `level: "on"`.
+8. **ENV-8 (AST/source guard against direct reads):** repository scan over `dreamference/`, `ragon-rs/`, `ragon-code-rs/`, `ragon-docs-rs/`, `ragon-web-rs/`, `desktop/electron/src/` and `ide/vscode/src/` (`codex/` excluded) that fails if any user-facing `CODEX_*` or `RAGON_*` aliased variable is read via raw `os.environ` / `os.getenv` / `std::env::var*` / `process.env` outside the shared resolver modules.
+9. **ENV-9 (docs check):** verifies `docs/reference/environment.md` lists all 10 aliased pairs, the existing `RAGON_*` settings, the `DREAMFERENCE_*` migration table and the out-of-scope `dreamference` items, and fails if any other user-facing page under `docs/` (outside `docs/dev/`, `docs/releases/` and `docs/reference/environment.md`) instructs users to set `CODEX_*` or `DREAMFERENCE_*`.
+
+### 8.2 `DREAMFERENCE_` environment migration
+
+**What exists today:**
+- Product code reads **88** runtime `DREAMFERENCE_*` environment variables directly across Python, Rust, TypeScript, shell, PowerShell and four files in `ragon-engine`:
+  - **50 `DREAMFERENCE_RAGON_<X>` variables**, such as `DREAMFERENCE_RAGON_AIRGAPPED` (`ragon-rs/airgapped/src/lib.rs:34`, `dreamference/config/dreamference_config.py:379`), `DREAMFERENCE_RAGON_READ_ONLY_NETWORK` (`ragon-rs/airgapped/src/lib.rs:51,1645`), `DREAMFERENCE_RAGON_PROMPT` (`dreamference/config/dreamference_config.py:407`, `ragon-rs/src/prompt.rs:357`), `DREAMFERENCE_RAGON_DOCS*` (`ragon-docs-rs/src/config.rs:77,318-413`), `DREAMFERENCE_RAGON_EXEC_TOOL` (`ragon-rs/src/exec_tool.rs:40`), `DREAMFERENCE_RAGON_APPLY_PATCH` (`ragon-rs/src/lib.rs:2411`), `DREAMFERENCE_RAGON_TURN_END_COMPACTION` (`ragon-rs/src/compaction.rs:218`), `DREAMFERENCE_RAGON_DROP_OLD_OUTPUTS` (`ragon-rs/src/compaction.rs:270`), `DREAMFERENCE_RAGON_PAGING` and `DREAMFERENCE_RAGON_FAIR_PAIRING` (`dreamference/vllm_server/ragon_serve_launch_builder.py:49-50`).
+  - **38 `DREAMFERENCE_<X>` variables**, such as `DREAMFERENCE_VLLM_HOST` (`dreamference/config/dreamference_config.py:71,186`, `ragon-rs/src/node.rs:1138`, plus primary job environments in `specs/DREAMFERENCE_RAGON_SERVICE.md` §6.2), `DREAMFERENCE_CONFIG_PATH` (`dreamference/config/config_path_resolver.py:39,100`, `ragon-rs/airgapped/src/lib.rs:592`, `desktop/electron/src/main.ts:899`), `DREAMFERENCE_MODEL` (`:202`), `DREAMFERENCE_AGENT` / `DREAMFERENCE_RUNNER` (`:264-266`, `dreamference/config/removed_runners.py:28`, `ragon-rs/src/removed_runners.rs:13`), `DREAMFERENCE_SERVER_ENGINE` (`:339`), `DREAMFERENCE_SEARXNG_URL` (`ragon-web-rs/src/search.rs:268`), `DREAMFERENCE_ACCOUNTS_ENABLED` (`dreamference/node/node_settings.py:561`), `DREAMFERENCE_FORGE` (`dreamference/forge/forge_settings.py:201`) and `DREAMFERENCE_SCCACHE` (`dreamference/runner/codex_branded_builder.py:1321`).
+  - **8 orphaned `(a-)` names** set or scrubbed in scripts/tests with no product reader (`DREAMFERENCE_AIRGAPPED`, `DREAMFERENCE_BROWSER_APPROVAL`, `DREAMFERENCE_BROWSER_MODE`, `DREAMFERENCE_GB10_OVERRIDE`, `DREAMFERENCE_RAGON_CAVE_MODE`, `DREAMFERENCE_RAGON_CODE_INDEX`, `DREAMFERENCE_RAGON_JOB`, `DREAMFERENCE_RAGON_NODE`), and **145 non-variable `(b)` identifiers** (`specs/DREAMFERENCE_*.md` filenames, Python constants, test names) that share the prefix in source text.
+  - **Active name collision:** `ragon-rs/chat/src/sidecar.rs:169,218` reads `RAGON_AIRGAPPED` as a supervisor `1|0` boolean, whereas `DREAMFERENCE_RAGON_AIRGAPPED` (`ragon-rs/airgapped/src/lib.rs:34`) takes `off|on`.
+
+**What is built:**
+1. **Uniform rename rule across all 88 runtime variables (read through §8.1's shared resolver):**
+   - `DREAMFERENCE_RAGON_<REST>` → **`RAGON_<REST>`** (never `RAGON_RAGON_<REST>`): e.g., `DREAMFERENCE_RAGON_AIRGAPPED` → `RAGON_AIRGAPPED`, `DREAMFERENCE_RAGON_PROMPT` → `RAGON_PROMPT`, `DREAMFERENCE_RAGON_DOCS` → `RAGON_DOCS`, `DREAMFERENCE_RAGON_DROP_OLD_OUTPUTS` → `RAGON_DROP_OLD_OUTPUTS`.
+   - `DREAMFERENCE_<REST>` (without `RAGON_`) → **`RAGON_<REST>`**: e.g., `DREAMFERENCE_VLLM_HOST` → `RAGON_VLLM_HOST`, `DREAMFERENCE_CONFIG_PATH` → `RAGON_CONFIG_PATH`, `DREAMFERENCE_MODEL` → `RAGON_MODEL`, `DREAMFERENCE_AGENT` → `RAGON_AGENT`, `DREAMFERENCE_RUNNER` → `RAGON_RUNNER`, `DREAMFERENCE_SEARXNG_URL` → `RAGON_SEARXNG_URL`, `DREAMFERENCE_HF_TOKEN` → `RAGON_HF_TOKEN`.
+   - Non-variable `(b)` identifiers (`specs/DREAMFERENCE_*.md`, Python module constants such as `LOCAL_DREAMFERENCE_CONFIG_PATH`, test names) are untouched; migration goes reader-by-reader and setter-by-setter, never by blind global search-and-replace.
+2. **Collision resolutions (settled before moving readers):**
+
+| Collision | Resolution |
+| --- | --- |
+| `DREAMFERENCE_RAGON_AIRGAPPED` (`off\|on`) vs sidecar `RAGON_AIRGAPPED` (`1\|0`, `ragon-rs/chat/src/sidecar.rs:169,218`) | Rename the internal supervisor→sidecar boolean **first** to `RAGON_SUPERVISOR_AIRGAPPED` (`1\|0`); `RAGON_AIRGAPPED` is exclusively the `off\|on` air-gap setting everywhere. |
+| `DREAMFERENCE_SEARXNG_URL` vs image-search container `RAGON_SEARXNG_URL` | Same meaning; unified on `RAGON_SEARXNG_URL` (container launch continues passing its explicit URL). |
+| `DREAMFERENCE_RAGON_NODE` / `DREAMFERENCE_RAGON_JOB` vs existing `RAGON_NODE` / `RAGON_JOB` | Existing `RAGON_NODE` and `RAGON_JOB` win; drop the unread `DREAMFERENCE_RAGON_*` duplicates from scrub/eval lists. |
+| `DREAMFERENCE_RAGON_FAIR_PAIRING` vs `ragon-engine`'s `RAGON_FAIR_PAIRING` (`0\|1`) | Unified on `RAGON_FAIR_PAIRING`; explicit engine launch flags continue to override an inherited environment variable. |
+| Orphaned `(a-)` names (`DREAMFERENCE_AIRGAPPED`, `DREAMFERENCE_GB10_OVERRIDE`, `DREAMFERENCE_RAGON_CODE_INDEX`) | Dropped (`DREAMFERENCE_RAGON_CAVE_MODE` remains only in the negative test proving the removed cave-mode variable is ignored). |
+
+3. **Precedence and one-release deprecation window (`0.9.13` → `0.9.14`):**
+   - **4-tier config precedence** (`DreamferenceConfig`, `ConfigPathResolver`):
+     `1. explicit constructor kwarg / CLI flag` → `2. RAGON_<X> environment variable (falling back to DREAMFERENCE_<OLD> in 0.9.13 only)` → `3. dreamference.toml (project local, then ~/.config/dreamference/config.toml, with NETWORK_KEYS user-only)` → `4. module DEFAULT_* constant`.
+   - **In 0.9.13:**
+     - Readers accept `RAGON_<X>` first, then the old `DREAMFERENCE_*` name with a one-line notice on `stderr`, and entry normalization removes the legacy `DREAMFERENCE_*` variable after copying its value into `RAGON_<X>` so children do not warn twice.
+     - **Every producer and setter of ours moves to `RAGON_<X>` in the same change:** systemd units and timers, `specs/DREAMFERENCE_RAGON_SERVICE.md` §6.2 primary job environments (`RAGON_VLLM_HOST`), `install.sh` and `install.ps1`, `desktop/electron`, Night Shift, egress audits, SWE-bench harness, `CodexTestRunner`, node jobs, container launch builders, pass-through and scrub lists (`apps.rs`, `code_index.rs`, `docs_index.rs`, `images.rs`, `lib.rs`, telemetry export), CI workflows, `ragon-engine` (its four `CONFIG_PATH`/`VLLM_HOST` files via its branch queue), `removed_runners.py` / `removed_runners.rs` (`SAVED_MESSAGE`), `AGENTS.md`, specs and user docs.
+     - *Cross-version harness exception:* scripts that deliberately execute a pre-0.9.13 binary for A/B comparison (`scripts/swe_bench_ab.sh`) may export both `RAGON_<X>` and `DREAMFERENCE_<OLD>` to that old binary only, recorded on an explicit test allowlist.
+   - **In 0.9.14:** the `DREAMFERENCE_*` fallback and notice are deleted from the three shared resolvers; `DREAMFERENCE_*` variables are no longer read anywhere.
+4. **Explicitly out of scope (unchanged, stated on `docs/reference/environment.md`):**
+   - The Python package name `dreamference`;
+   - Configuration, state and cache directories (`~/.config/dreamference`, `~/.local/state/dreamference`, `~/.cache/dreamference`, `dreamference.toml`, `.dreamference/`);
+   - Container and image names;
+   - The company name (`Dreamference`) and spec filenames (`specs/DREAMFERENCE_*.md`).
+
+**What a user sees:**
+- Setting `RAGON_<X>` works quietly everywhere.
+- Setting an old `DREAMFERENCE_<OLD>` variable in 0.9.13 (when `RAGON_<X>` is unset) still works and prints once per variable on `stderr`:
+  `ragon: DREAMFERENCE_<OLD> is deprecated and will be removed in 0.9.14; use RAGON_<X> instead.`
+- Setting **both** `RAGON_<X>` and `DREAMFERENCE_<OLD>` to different values uses `RAGON_<X>` and prints once on `stderr`:
+  `ragon: using RAGON_<X>, ignoring deprecated DREAMFERENCE_<OLD> (removed in 0.9.14).`
+
+**Defaults, limits and failure behaviour:**
+- Every variable keeps its existing default and value parser (`off|on`, `0|1`, URL, integer, path).
+- **Failure modes:**
+  - *Invalid value under either `RAGON_AIRGAPPED` or legacy `DREAMFERENCE_RAGON_AIRGAPPED` (e.g. `"1"` from an unmigrated sidecar caller):* `ragon-airgapped` continues to treat any unrecognized non-empty value as fail-closed (`Level::On` / parse refusal, `ragon-rs/airgapped/src/lib.rs:1008-1039`), which is why renaming the sidecar's internal `1|0` variable to `RAGON_SUPERVISOR_AIRGAPPED` lands as step 1 before any reader moves.
+  - *Stale user systemd timer or shell profile still exporting `DREAMFERENCE_VLLM_HOST` after upgrading to 0.9.13:* keeps working throughout 0.9.13 and logs the deprecation line so it is caught before 0.9.14; `ragon-admin` / service setup rewrites Ragon-managed units to `RAGON_VLLM_HOST` on update.
+
+**Tests to write first (`#5083`):**
+1. **ENV-10 (sidecar air-gap collision test, `ragon-rs/chat` + `ragon-rs/airgapped`):** verifies `RAGON_SUPERVISOR_AIRGAPPED=1` pauses the messenger sidecar without tripping `ragon-airgapped`'s `RAGON_AIRGAPPED=off|on` parser, and `RAGON_AIRGAPPED=on` seals both the agent sandbox and the sidecar.
+2. **ENV-11 (88-variable migration & notice matrix across Rust, Python, TypeScript):** verifies `RAGON_<X>` alone (no warning), legacy `DREAMFERENCE_<OLD>` alone in 0.9.13 (value honoured + deprecation warning on stderr only), both set and equal (value honoured + deprecation warning), and both set and different (`RAGON_<X>` wins + ignoring-deprecated warning), including `DREAMFERENCE_RAGON_<X>` collapsing to `RAGON_<X>` (never `RAGON_RAGON_<X>`).
+3. **ENV-12 (4-tier config precedence test, `tests/test_dreamference_config.py`):** verifies `kwarg > RAGON_<X> > DREAMFERENCE_<OLD> (0.9.13) > dreamference.toml > DEFAULT_*` across `DreamferenceConfig` and `ConfigPathResolver` (`RAGON_CONFIG_PATH`).
+4. **ENV-13 (guard test — zero direct `DREAMFERENCE_` reads outside shared resolvers):** AST/pattern scan across all tracked product files failing if any `DREAMFERENCE_*` environment read exists outside `ragon-rs/env`, `dreamference/config/setting_env.py`, `desktop/electron/src/setting-env.ts`, `ide/vscode/src/setting-env.ts` and the installer helpers.
+5. **ENV-14 (guard test — zero `DREAMFERENCE_` setters left in our files):** scans all tracked units, timers, installers, Python/Rust/TS modules, container builders, CI workflows, scripts and user docs (excluding historical `docs/releases/`, negative migration tests, `specs/DREAMFERENCE_*.md` filenames, and the explicit pre-0.9.13 A/B binary allowlist in `scripts/swe_bench_ab.sh`), failing if any file still sets or recommends a `DREAMFERENCE_*` variable.
+6. **ENV-15 (unattended egress audit with `RAGON_VLLM_HOST`):** verifies Night Shift, `CodexTestRunner`, SWE-bench and `ragon-admin audit egress` export `RAGON_VLLM_HOST` and emit zero multicast DNS queries during an egress audit.
+7. **ENV-16 (out-of-scope preservation):** verifies `~/.config/dreamference/config.toml`, `~/.cache/dreamference`, `dreamference.toml` and `import dreamference` remain unchanged after the environment migration.
+
+---
+
+## 9. Supported client boundaries after bundled runner removal
+
+**Tracker:** `#5069` (owner ruling of 2026-12-27; CLI removal mechanics in [AGENTS §3](./DREAMFERENCE_AGENTS.md#3-removed-runners); search-intent pages with `#4997`).
+
+**What exists today:**
+- **Code and CLI docs (landed on 0.9.13):** The bundled Cline, Continue and OpenHands runner and installer modules under `dreamference/runner/` are deleted. `RemovedRunners` (`dreamference/config/removed_runners.py:15-109`) and its native counterpart (`ragon-rs/src/removed_runners.rs:6-38`, called at `ragon-rs/src/lib.rs:1160` and `dreamference/cli/dreamference_cli_controller.py:2326,2346,4033,6173`) refuse `--agent cline|continue|openhands` with exit code `2`, emit a single notice on `stderr` (or in `admin-exec`'s JSON `summary`) when a saved `agent_runner` or `RAGON_AGENT` / `RAGON_RUNNER` (legacy `DREAMFERENCE_AGENT` / `DREAMFERENCE_RUNNER` in 0.9.13) still names one, run `ragon` instead, and leave `~/.continue`, `~/.openhands`, `.clinerules` and third-party containers/extensions untouched (`tests/test_removed_runners.py:1-333`, `runs/5069.sh`, [AGENTS §3](./DREAMFERENCE_AGENTS.md#3-removed-runners)).
+- **Website, compatibility pages and release notes (remaining `#5069` scope):**
+  - `website/index.html` and the 19 translated locale trees under `website/<lang>/` and `website/i18n/` currently describe only `ragon`, Ask/Work (`ragon web`, `ragon-app`) and the VS Code / JetBrains extensions (`website/index.html:544`), while `#4997` plans search-intent compatibility pages naming Claude Code, Codex, Cline, Continue and OpenHands.
+  - `specs/DREAMFERENCE_RAGON_CLAUDE_API.md` (`:26,324,336,380,424`) and `tests/test_gate_client_smokes.py:3,40-104` still define gate smokes driving Cline, Continue and OpenHands against a node's gate.
+  - `docs/releases/` holds release notes up to `0.9.11.1`; no `0.9.13` release note is staged yet.
+
+**What is built:**
+1. **Product client boundary.** Every code path, docs page, website locale and `#4997` compatibility page distinguishes three tiers without blurring them:
+
+| Tier | Clients | Shipped, launched or configured by Ragon? | How it connects | Support and release-gate rule |
+| --- | --- | --- | --- | --- |
+| **First-party Ragon clients** | `ragon` (TUI/`exec`), `ragon web`, `ragon-app` (Electron), Ragon VS Code and JetBrains extensions, messenger bridges | **Yes** — built, signed, updated, sandboxed and egress-audited by Ragon | Primary door / local node (`app-server` and `/v1`) | Full product support; holds release gates |
+| **First-party compatibility wrapper** | Claude Code via `ragon claude` / `ragon compat` ([RAGON_CLAUDE](./DREAMFERENCE_RAGON_CLAUDE.md), [RAGON_CLAUDE_API](./DREAMFERENCE_RAGON_CLAUDE_API.md)) | **Adapter only** — user installs Claude Code; Ragon points it at the primary's Anthropic-compatible `/v1/messages` | Primary door (`/v1/messages`) | Conformance-tested per [RAGON_CLAUDE_API](./DREAMFERENCE_RAGON_CLAUDE_API.md) |
+| **External OpenAI-endpoint tools (by hand)** | Upstream Codex CLI, **Cline**, **Continue**, **OpenHands**, OpenAI/Anthropic SDK scripts, other third-party tools | **No** — no `ragon-admin` runner, no `--agent` flag, no installer, no config edits, no Ragon sandbox around the tool | User points the tool's base URL at the node/primary (`/v1`) with an `sk-ragon-…` API key by hand | Endpoint contract only (`/v1/models`, `/v1/chat/completions`, `/v1/responses`); Ragon never fixes or gates on bugs inside the third-party client (see Q-R1) |
+
+2. **Website and compatibility-page wording rule (with `#4997`).**
+   - Across `docs/`, `website/` (all 20 locales) and any `#4997` compatibility or comparison page:
+     - **Forbidden claims:** calling Cline, Continue or OpenHands a "Ragon runner", "bundled agent", "built-in integration", or showing `ragon-admin --agent cline|continue|openhands`, `ragon-admin init --agent …`, or `agent_runner = "cline"|"continue"|"openhands"` as a working setup.
+     - **Required framing wherever those tools are mentioned:** state plainly that Ragon's model server exposes a standard OpenAI-compatible `/v1` endpoint (and Anthropic-compatible `/v1/messages` on the door), so users who install Cline, Continue, OpenHands or another tool themselves can point it at their Ragon primary/node URL and API key by hand, while their tool's own process, network access and settings remain governed by that tool, not by Ragon's sandbox or `/airgapped` guarantee.
+3. **0.9.13 release note and publication hold.**
+   - Prepare one plain sentence in the 0.9.13 release-note source (`specs/DREAMFERENCE_RELEASE_0.9.13.md`, rendered into `docs/releases/0.9.13/` only when 0.9.13 is cut):
+     `Removed the bundled Cline, Continue and OpenHands runners; Ragon runs its own agent, and external tools can still be pointed at the OpenAI-compatible model server endpoint by hand.`
+   - **Publication hold:** nothing announcing the removal is published to the live website or public docs before 0.9.13 ships (`0.9.12` ships the three runners untouched; open runner bugs `#4824`, `#4825` and `#4831` are not fixed in `0.9.12` and close as obsolete with `0.9.13`).
+   - When §8.2 lands, `SAVED_MESSAGE` in `dreamference/config/removed_runners.py:23-29` and `ragon-rs/src/removed_runners.rs:9` updates its remediation hint from `DREAMFERENCE_AGENT and DREAMFERENCE_RUNNER` to `RAGON_AGENT and RAGON_RUNNER` (while still detecting the legacy names during 0.9.13).
+
+**What a user sees:**
+- Documentation and compatibility pages show one plain manual recipe for external OpenAI-compatible tools (base URL + `sk-ragon-…` API key + served model id from `/v1/models`) and make clear that Ragon's air-gap and sandbox guarantees apply to Ragon's own agent and clients, not to an unbundled third-party program.
+- Users upgrading to 0.9.13 see the one-line release note and, if an old config still sets `agent_runner = "cline"|"continue"|"openhands"`, the existing one-line `RemovedRunners` notice ([AGENTS §3](./DREAMFERENCE_AGENTS.md#3-removed-runners)).
+
+**Defaults, limits and failure behaviour:**
+- **Default agent:** `codex` (`ragon`), unconditionally.
+- **Failure modes:**
+  - *A `#4997` SEO draft or translated locale page re-introduces `--agent cline|continue|openhands` or calls them bundled/supported runners:* caught offline by the site/docs wording test below before deploy.
+  - *0.9.13 removal text leaks onto a pre-0.9.13 public page while `VERSION` is `< 0.9.13`:* caught by the release-gate version check.
+  - *An external tool pointed at `/v1` sends unsupported OpenAI request fields:* handled by the gate's existing parameter-stripping compatibility layer ([AUTH §5.9](./DREAMFERENCE_AUTH.md), `DROPPED_PARAMS` in `model_gate_compat.py`) rather than returning HTTP 400.
+
+**Owner question (written with the default):**
+- **Q-R1.** Issue `#5069` notes that external-client smoke checks remain pending the owner's decision (`tests/test_gate_client_smokes.py:104`, [RAGON_CLAUDE_API](./DREAMFERENCE_RAGON_CLAUDE_API.md) §10.5 CL-59). Once Cline, Continue and OpenHands are removed from Ragon in 0.9.13, should `tests/test_gate_client_smokes.py` still run those three third-party CLIs at release time? *Default:* keep `tests/test_gate_client_smokes.py`'s Cline, Continue and OpenHands cases only as **non-blocking manual-endpoint compatibility checks** whenever `#4997` compatibility pages claim manual endpoint use with them (verifying `/v1` answers a basic tool/chat request), and remove them from release-blocking gate `RG-11` so an upstream breakage in a third-party CLI never holds a Ragon release; upstream Codex CLI and official OpenAI/Anthropic SDK conformance remain release-blocking.
+
+**Tests to write first (`#5069` remaining scope):**
+1. **RUN-1 (`tests/test_removed_runners.py` / `tests/test_docs_removed_runners.py` — no bundled-runner claims in docs or website):** scans every page under `docs/` (outside `docs/dev/` and `docs/releases/`) and every HTML/JSON locale file under `website/` (`website/index.html`, `website/<lang>/index.html`, `website/i18n/**`), asserting none contains `--agent cline`, `--agent continue`, `--agent openhands`, `agent_runner = "cline"|"continue"|"openhands"`, or describes Cline, Continue or OpenHands as bundled with or launched by Ragon.
+2. **RUN-2 (`tests/test_docs_removed_runners.py` — manual endpoint & air-gap boundary on compatibility pages):** for any `docs/` or `website/` page (including `#4997` pages) that mentions `Cline`, `Continue` (as a tool) or `OpenHands`, asserts the page names the manual `/v1` OpenAI-compatible endpoint connection and contains no `ragon-admin` launch command for that tool.
+3. **RUN-3 (`tests/test_docs_removed_runners.py` — 0.9.13 release-note line & pre-release hold):** asserts the staged 0.9.13 release-note source contains the plain removal sentence naming Cline, Continue and OpenHands and manual model-endpoint use, and asserts that while package version `< 0.9.13` no published `website/` page announces the 0.9.13 removal prematurely.
+4. **RUN-4 (`tests/test_removed_runners.py` — `SAVED_MESSAGE` Python/Rust byte-parity across `#5083`):** verifies `dreamference/config/removed_runners.py` and `ragon-rs/src/removed_runners.rs` keep identical `REMOVED_RUNNERS` and `SAVED_MESSAGE` text after updating the unset hint to `RAGON_AGENT` and `RAGON_RUNNER`, and that both `RAGON_AGENT=cline` and deprecated `DREAMFERENCE_AGENT=cline` emit the notice once in 0.9.13 without touching `~/.continue`, `~/.openhands` or `.clinerules`.
+5. **RUN-5 (`tests/test_docs_removed_runners.py` — manual OpenAI endpoint sentence in user docs):** asserts the user docs state in plain words that the model server is an ordinary OpenAI-compatible endpoint at which external tools can be pointed by hand.
+6. **RUN-6 (`runs/5069.sh`):** end-to-end run script verifying `--agent` refusal (exit 2), saved-config / env notice (exit 0, once on stderr), third-party config files untouched, and the docs/website scan passing (`RUN-RESULT issue=5069 result=PASS`).
