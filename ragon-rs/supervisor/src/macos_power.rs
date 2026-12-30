@@ -50,7 +50,7 @@ pub fn read_saved(folder: &Folder, writer: u32) -> std::io::Result<Option<Vec<(S
 }
 
 /// Puts back the settings [`write_saved`] wrote in the folder (`saved` names the file there) through
-/// `pmset`, and takes the file away, whether that worked or not: the uninstall goes on. A setting that
+/// `pmset`. The saved file stays if a restore fails, so a later uninstall can retry. A setting that
 /// is no longer the node's in `now` (what `pmset -g custom` says) was changed since and stays. What
 /// to print of it.
 ///
@@ -95,8 +95,10 @@ pub fn restore_saved(
         Ok(None) => Ok(None),
         Err(e) => Err(not(format!("cannot read {}: {e}", saved.display()))),
     };
-    // The name goes, whatever is at it: a link itself, not what it leads to.
-    let _ = folder.remove(SAVED_FILE);
+    if said.is_ok() {
+        // Remove the entry itself, including when it was an unexpected link.
+        let _ = folder.remove(SAVED_FILE);
+    }
     said
 }
 
@@ -490,8 +492,8 @@ displaysleep         10\n";
         std::fs::remove_dir_all(&state).unwrap();
     }
 
-    /// #1947: what cannot be restored is said, with what to run by hand, and the file goes; a socket
-    /// at the name is no file, for the install too.
+    /// #1947: what cannot be restored is said, with what to run by hand; a socket at the name
+    /// is no file, for the install too.
     #[cfg(unix)]
     #[test]
     fn a_restore_that_fails_is_said_and_a_socket_is_no_file() {
@@ -500,7 +502,8 @@ displaysleep         10\n";
         std::fs::write(&saved, "sleep 10\n").unwrap();
         let why = restore_saved(&folder, &saved, me, || Ok(NODE.into()), |_| Err("pmset says no".into())).unwrap_err();
         assert!(why.contains("pmset says no") && why.contains("pmset -c sleep 10"), "{why}");
-        assert!(!saved.exists());
+        assert!(saved.exists());
+        folder.remove(SAVED_FILE).unwrap();
         let _socket = std::os::unix::net::UnixListener::bind(&saved).unwrap();
         assert_eq!(read_saved(&folder, me).map_err(|e| e.to_string()), Ok(None));
         std::fs::remove_dir_all(&state).unwrap();
@@ -508,7 +511,6 @@ displaysleep         10\n";
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #6284: failed restore removes the saved settings"]
     fn a_failed_restore_keeps_the_saved_values() {
         let (state, folder, me) = a_state_folder("retry-restore");
         let saved = state.join(SAVED_FILE);

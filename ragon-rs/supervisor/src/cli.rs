@@ -1965,7 +1965,10 @@ mod mac {
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => println!("power settings not restored: {}: {e}", opts.state_dir.display()),
+            Err(e) => {
+                eprintln!("server uninstall: power settings not restored: {}: {e}", opts.state_dir.display());
+                restored = false;
+            }
         }
         // The pairing stays in the state folder; its service says it again when it is installed again.
         common_folder::uninstalled(Path::new(launchd::NODE_HOME), &opts.state_dir)
