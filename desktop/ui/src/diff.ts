@@ -167,8 +167,9 @@ export function editPatch(file: FileDiff, index: number, edited: string): string
   const after = edited.replace(/\r\n/g, "\n").replace(/\n$/, "");
   if (after === before) return null;
   const oldLines = newSide(hunk);
-  // A CRLF file keeps its line endings: the text box gives the edited lines without them.
-  const eol = oldLines.length && oldLines.every((line) => line.endsWith("\r")) ? "\r" : "";
+  // An all-deletion hunk has no current lines, so use the removed lines to infer CRLF.
+  const endingLines = oldLines.length ? oldLines : hunk.lines.map((line) => line.text);
+  const eol = endingLines.length && endingLines.every((line) => line.endsWith("\r")) ? "\r" : "";
   const newLines = after === "" ? [] : after.split("\n").map((line) => line + eol);
   // The lines the edit kept at either end are the patch's context, as git expects; what is left between
   // them is replaced. An edit of a hunk's first or last line leaves no context there, which git takes
