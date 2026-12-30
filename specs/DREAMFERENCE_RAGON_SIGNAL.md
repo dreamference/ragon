@@ -868,8 +868,8 @@ On one morning the owner's Note to Self thread gave useless answers. What the ro
 
 ### 19.2 A new thread after a long silence (branch `chat/fresh-thread`)
 
-- **The rule:** a question that arrives when the conversation has not moved for `[chat] new_thread_after_hours` (default 4; 0 switches it off) starts a new thread, and the bridge says so in one line: "New thread (the last message was 16h00m ago); /use 2 to go back." `/threads`, `/use N` and `/new` are unchanged; `/use` counts as the conversation moving, so a thread taken back is not left again by the next question.
-- **What counts as moving:** the owner's question and the end of an answer (`Bridge::last_activity_ms`, saved in `conversation.json` as `lastActivityMs`). A conversation saved before this was kept has no time, and its next question starts a new thread.
+- **The rule:** by default (`[chat] new_thread_after_hours = 0`), a question after any silence continues the current thread. Use `/new` to start fresh. The agent compacts context as needed within the same thread. An explicitly saved value still applies. With a positive value, a question after that many hours of inactivity starts a new thread, and the bridge says so in one line: "New thread (the last message was 16h00m ago); /use 2 to go back." `/threads`, `/use N` and `/new` are unchanged; `/use` counts as the conversation moving, so a thread taken back is not left again by the next question.
+- **What counts as moving:** the owner's question and the end of an answer (`Bridge::last_activity_ms`, saved in `conversation.json` as `lastActivityMs`). When the timer is enabled, a conversation saved without an activity time starts a new thread on the next question.
 - **Where the setting comes from:** the `[chat]` table of the user's own configuration (`~/.config/dreamference/config.toml`, never a repository's), which the bridge's system account cannot read: `ragon web` serves it at `/api/chat/settings` (`ragon-rs/web/src/chat_settings.rs`), and the bridge asks at start and every minute.
 
 ### 19.3 An answer's bounds, and the phone prompt (branch `chat/bounds`)

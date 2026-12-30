@@ -180,7 +180,7 @@ Nothing here is new; it is the hub as it is (CHAT §3, §16; SIGNAL §19; MOONSH
 - threads open with `prompt: "chat"` in `ask/chat-<hex>`, so the model gate gives them the phone surface's cap (4,096 tokens per response, `docs/dev/loop-guard.md`) and the loop detector;
 - the bounds of `limits.rs` (`answer_seconds` 180, `tool_calls` 25, `command_seconds` 60), "answer now", the interrupt 30 s later and the final turn without tools;
 - quick follow-ups steered into the running turn or merged into one question;
-- the gap rule (`new_thread_after_hours`, default 4);
+- the gap rule (`new_thread_after_hours`, default 0, off);
 - `/threads` and `/use`, since a DM has no threads (§1.1); Signal works the same way;
 - the partial answer kept on `/stop`, the Stop button and a time-out, sent as a message ending "(stopped)" or "(cut off: …)";
 - approvals with random nonces (§3.6).

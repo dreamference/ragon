@@ -268,7 +268,7 @@ ragon-admin matrix start | stop | status | add-user <name> | push on|off | remov
 | `night_report_to` | ["signal", "matrix"] | which messengers get Night Shift's morning report; Telegram only when named (§16.8) |
 | `sync_notices_to` | ["signal", "matrix"] | which messengers pass on sync's notices ([RAGON_SYNC §18.3](./DREAMFERENCE_RAGON_SYNC.md)); Telegram only when named (`chat_settings.rs`) |
 | `telegram_mini_app_url` | *(unset)* | plain `https://` URL of `ragon web` on the user's network, offered as Telegram's Mini App menu button and `/app` ([TELEGRAM_MOONSHOT §15](./DREAMFERENCE_RAGON_TELEGRAM_MOONSHOT.md), `telegram_app.rs`) |
-| `new_thread_after_hours` | 4 | a message after this long a silence starts a new thread; 0: never (§16.2; Signal reads it too, through `ragon web`) |
+| `new_thread_after_hours` | 0 | a message after this long a silence starts a new thread; 0: never (§16.2; Signal reads it too, through `ragon web`) |
 
 ## 11. Phase 0, measured before relying on it
 
@@ -432,7 +432,7 @@ The owner's Signal thread (specs/DREAMFERENCE_RAGON_SIGNAL.md §19) showed what 
 
 ### 16.2 A new thread after a long silence (branch `chat/fresh-thread`)
 
-A message after `new_thread_after_hours` (default 4) without the conversation moving (the user's last message or the last answer, `last` per chat in `threads.json`) starts a new thread, with one line: "New thread (the last message was … ago); /use 2 to go back." Never while a turn runs or messages wait for one; `/use` counts as moving. The `[chat]` settings are read again every minute (`ragon_web_server::chat_settings`, shared with `ragon web`'s `/api/chat/settings`, which the Signal bridge asks).
+By default (`new_thread_after_hours = 0`), a message after any silence continues the current thread. Use `/new` to start fresh. The agent compacts context as needed within the same thread. An explicitly saved value still applies. With a positive value, a message after that many hours without the conversation moving (the user's last message or the last answer, `last` per chat in `threads.json`) starts a new thread, with one line: "New thread (the last message was … ago); /use 2 to go back." Never while a turn runs or messages wait for one; `/use` counts as moving. The `[chat]` settings are read again every minute (`ragon_web_server::chat_settings`, shared with `ragon web`'s `/api/chat/settings`, which the Signal bridge asks).
 
 ### 16.3 An answer's bounds, the phone prompt, and the answer the phone gets (branch `chat/bounds`)
 
