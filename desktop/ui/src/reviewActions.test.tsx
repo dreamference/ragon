@@ -225,3 +225,18 @@ describe("Push and the Force box", { timeout: 60_000 }, () => {
   });
 });
 
+
+it.fails("#5880 offers only file actions for an omitted large-file preview", async () => {
+  const dir = scratch(repo());
+  const file = "large.txt";
+  const original = "a real line\n".repeat(100_000);
+  fs.writeFileSync(path.join(dir, file), original);
+  await show(dir);
+  const card = host.querySelector(".review-file")!;
+  expect(card.textContent).toContain("larger than 1 MB");
+  expect(buttons("Stage hunk", card)).toHaveLength(0);
+  expect(buttons("Edit", card)).toHaveLength(0);
+  expect(buttons("Revert hunk", card)).toHaveLength(0);
+  await press(buttons("Accept", card)[0]);
+  expect(await realGit.git(dir, ["show", `:${file}`])).toBe(original);
+});
