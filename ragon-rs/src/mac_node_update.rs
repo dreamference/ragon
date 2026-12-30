@@ -143,6 +143,10 @@ pub trait MacHost {
     /// Loads and starts the daemon from the tree now in place and returns once it is healthy; an
     /// error when it is not within the limit.
     fn start_healthy(&self) -> anyhow::Result<()>;
+    /// Starts the candidate version and verifies that it can also complete a request.
+    fn start_verified(&self) -> anyhow::Result<()> {
+        self.start_healthy()
+    }
     /// The new engine folder is in place and the daemon stopped: installs what the engine carries
     /// for the machine (the sidecar daemons). An error is handled as an unhealthy start.
     fn engine_installed(&self, _engine: &Path) -> anyhow::Result<()> {
@@ -379,7 +383,7 @@ fn clear_pending(node: &MacNode) -> anyhow::Result<()> {
 fn finish_swap(node: &MacNode, host: &dyn MacHost, new_version: &str, moved: Moved) -> anyhow::Result<Outcome> {
     let outcome = host
         .engine_installed(&node.engine_dir(new_version))
-        .and_then(|()| host.start_healthy());
+        .and_then(|()| host.start_verified());
     match outcome {
         Ok(()) => {
             clear_pending(node)?;
@@ -433,6 +437,17 @@ impl CommandHost<'_> {
             .output()
             .with_context(|| format!("could not run {}", self.node.ragon().display()))
     }
+
+    fn start_status(&self) -> anyhow::Result<String> {
+        let wait = self.wait_s.to_string();
+        let _ = self.server(&["start", "--wait", wait.as_str()])?;
+        let output = self.server(&["status"])?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            bail!("the node daemon is not healthy after {} s: {}", self.wait_s, String::from_utf8_lossy(&output.stdout).replace('\n', " ").trim())
+        }
+    }
 }
 
 impl MacHost for CommandHost<'_> {
@@ -450,14 +465,21 @@ impl MacHost for CommandHost<'_> {
     }
 
     fn start_healthy(&self) -> anyhow::Result<()> {
-        let wait = self.wait_s.to_string();
-        let _ = self.server(&["start", "--wait", wait.as_str()])?;
-        let output = self.server(&["status"])?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            bail!("the node daemon is not healthy after {} s: {}", self.wait_s, String::from_utf8_lossy(&output.stdout).replace('\n', " ").trim())
-        }
+        self.start_status().map(|_| ())
+    }
+
+    fn start_verified(&self) -> anyhow::Result<()> {
+        use ragon_supervisor::canary;
+        let status = self.start_status()?;
+        let address: std::net::SocketAddr = status.lines()
+            .find_map(|line| line.strip_prefix("url: http://"))
+            .and_then(|url| url.strip_suffix("/v1/models"))
+            .and_then(|address| address.parse().ok())
+            .filter(|address: &std::net::SocketAddr| address.ip().is_loopback())
+            .context("server status did not report a loopback model endpoint for the canary")?;
+        canary::run(&address.ip().to_string(), address.port(), std::time::Duration::from_secs(canary::TIMEOUT_S))
+            .map(|_| ())
+            .map_err(|why| anyhow::anyhow!("the node completion canary failed: {why}"))
     }
 
     /// `install.sh`'s own step: releases carrying packed sidecars install their daemons from the
@@ -1066,7 +1088,9 @@ mod tests {
             let bytes = bytes.clone();
             async move { anyhow::Ok(bytes) }
         };
-        futures::executor::block_on(update(node, "v0.9.11", &assets, &download, sums.as_bytes(), &binaries))
+        serve_canary(node, true, || {
+            futures::executor::block_on(update(node, "v0.9.11", &assets, &download, sums.as_bytes(), &binaries))
+        }).0
     }
 
     #[test]
@@ -1185,17 +1209,15 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6028: model listing alone passes update health"]
     fn an_engine_that_cannot_complete_is_rolled_back() {
         let (dir, node) = node("mac-canary");
         let log = dir.path().join("calls.log");
         put_script(&node.ragon(), script(&log, 0, "old"));
         put_script(&node.staged_ragon(), script(&log, 0, "new"));
-        let requests = serve_canary(&node, false, || {
+        let (outcome, requests) = serve_canary(&node, false, || {
             let host = CommandHost { node: &node, wait_s: 1 };
             swap(&node, &host, "0.9.11").unwrap()
         });
-        let (outcome, requests) = requests;
         assert!(matches!(outcome, Outcome::RolledBack { reason, restarted: true }
             if reason.contains("/v1/responses answered 503")));
         assert_eq!(requests, ["GET /v1/models HTTP/1.1", "POST /v1/responses HTTP/1.1"]);
