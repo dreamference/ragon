@@ -433,7 +433,11 @@ ARI_REFUSAL = (
 
 
 def _refusing_lego(monkeypatch, dns_name, first=ARI_REFUSAL, second=None):
-    """A lego that refuses the order while the hint is sent, and (by default) accepts it without."""
+    """A lego that refuses the order while the hint is sent, and (by default) accepts it without.
+
+    Like lego with more than `--renew-days` left, a second try that is not forced exits 0 and
+    places no order.
+    """
     _obtain_ready(monkeypatch)
     certificate = RemotePublicCertificate.files(dns_name)[0]
     certificate.parent.mkdir(parents=True, exist_ok=True)
@@ -448,6 +452,10 @@ def _refusing_lego(monkeypatch, dns_name, first=ARI_REFUSAL, second=None):
     def fake(cls, argv, env=None, timeout=0):
         calls.append(argv)
         error = second if "--ari-disable" in argv else first
+        if not error and "--renew-force" in argv:
+            Path(argv[argv.index("--path") + 1], "certificates").mkdir(parents=True, exist_ok=True)
+            name = argv[argv.index("--domains") + 1]
+            RemotePublicCertificate.files(name)[0].write_text("new crt", encoding="utf-8")
         return _done(argv, err=error, code=1) if error else _done(argv)
 
     monkeypatch.setattr(RemotePublicCertificate, "_run", classmethod(fake))
@@ -470,7 +478,10 @@ def test_a_refused_renewal_hint_is_tried_once_more_without_it(
             assert RemoteRelayCertificate.obtain(dns_name) is True
     assert ["--ari-disable" in argv for argv in calls] == [False, True]
     assert all(argv[argv.index("--account-id") + 1] == account for argv in calls)
-    assert [argv for argv in calls[1] if argv != "--ari-disable"] == calls[0]
+    added = ("--ari-disable", "--renew-force")
+    assert [argv for argv in calls[1] if argv not in added] == calls[0]
+    assert "--renew-force" in calls[1] and "--renew-force" not in calls[0]
+    assert RemotePublicCertificate.files(dns_name)[0].read_text(encoding="utf-8") == "new crt"
     assert "without the hint" in caplog.text
 
 
@@ -497,10 +508,26 @@ def test_a_second_try_that_fails_says_why_and_how_long_is_left(monkeypatch, capl
     assert "the CA is down" in caplog.text and "27 days left" in caplog.text
 
 
+def test_a_second_try_that_leaves_the_old_certificate_is_not_a_success(monkeypatch, caplog):
+    _refusing_lego(monkeypatch, BOX)
+    refusing = RemotePublicCertificate._run
+
+    def no_order(cls, argv, env=None, timeout=0):
+        if "--ari-disable" in argv:
+            return _done(argv)
+        return refusing(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(RemotePublicCertificate, "_run", classmethod(no_order))
+    with caplog.at_level("ERROR"):
+        assert RemotePublicCertificate.obtain(BOX) is False
+    assert "27 days left" in caplog.text
+
+
 def test_a_normal_renewal_keeps_the_hint(monkeypatch):
     calls = _refusing_lego(monkeypatch, BOX, first=None)
     assert RemotePublicCertificate.obtain(BOX) is True
-    assert len(calls) == 1 and "--ari-disable" not in calls[0]
+    assert len(calls) == 1
+    assert "--ari-disable" not in calls[0] and "--renew-force" not in calls[0]
 
 
 def test_the_notice_of_a_failed_renewal_names_the_days_left(monkeypatch):
