@@ -557,11 +557,14 @@ async function checkUnstaged(root: string, list: string[], expectedDiff: unknown
     else tracked.push(file);
   }
 
-  // Re-read only the selected untracked files, then take one final tracked diff before any write.
-  for (const file of gone) {
-    const patch = await untrackedPatch(root, file);
-    if (!patch || shown.get(patch.slice(0, patch.indexOf("\n"))) !== patch) throw changed();
+  async function checkUntracked(files: string[]) {
+    for (const file of files) {
+      const patch = await untrackedPatch(root, file);
+      if (!patch || shown.get(patch.slice(0, patch.indexOf("\n"))) !== patch) throw changed();
+    }
   }
+
+  await checkUntracked(gone);
   if (tracked.length) {
     const bytes = await git(root, ["diff", ...UNSTAGED_DIFF_FLAGS, "--", ...tracked], undefined, undefined, LITERAL, "latin1");
     const current = reviewPatches(patchText(Buffer.from(bytes, "latin1")));
@@ -570,6 +573,9 @@ async function checkUnstaged(root: string, list: string[], expectedDiff: unknown
       if (shown.get(header) !== patch) throw changed();
     }
   }
+  // Earlier files could have changed during the other reads. Recheck the selected
+  // untracked entries before either write; the last read already counts for a lone clean.
+  await checkUntracked(tracked.length ? gone : gone.slice(0, -1));
   return { tracked, gone };
 }
 
