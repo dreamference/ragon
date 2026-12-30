@@ -865,6 +865,63 @@ def test_a_reload_that_was_not_seen_is_due_until_the_control_plane_shows_the_lea
     assert RemotePublicCertificate.due(BOX) is False, "seen: nothing is left to do"
 
 
+def _installed_before_the_marker(monkeypatch, *, running=True, presented=b"new-leaf"):
+    """An older version's failed reload: lego's pair is on disk already, and no marker is."""
+    crt, key = RemotePublicCertificate.files(BOX)
+    crt.parent.mkdir(parents=True)
+    crt.write_text(ssl.DER_cert_to_PEM_cert(b"new-leaf"), encoding="utf-8")
+    key.write_text("key", encoding="utf-8")
+    RemoteSettings.write_private("server/tls.crt", crt.read_text(encoding="utf-8"))
+    RemoteSettings.write_private("server/tls.key", "key")
+    monkeypatch.setattr(RemoteControlPlane, "running", classmethod(lambda cls: running))
+    monkeypatch.setattr(
+        RemotePublicCertificate, "_served_der", classmethod(lambda cls, h, p, n: presented)
+    )
+
+
+@pytest.mark.parametrize("presented", [b"old-leaf", None])
+def test_a_live_leaf_that_is_not_the_one_on_disk_is_due_without_a_marker(monkeypatch, presented):
+    _installed_before_the_marker(monkeypatch, presented=presented)
+    assert RemotePublicCertificate.due(BOX) is True
+
+
+@pytest.mark.parametrize("state", [{}, {"running": False, "presented": None}])
+def test_a_pair_that_is_presented_or_waits_for_the_next_start_is_not_due(monkeypatch, state):
+    _installed_before_the_marker(monkeypatch, **state)
+    assert RemotePublicCertificate.due(BOX) is False
+
+
+@pytest.mark.parametrize("key", ["an older key", None])
+def test_a_served_key_that_is_not_legos_is_due_beside_the_right_certificate(monkeypatch, key):
+    _installed_before_the_marker(monkeypatch)
+    RemoteSettings.path("server/tls.key").unlink()
+    if key is not None:
+        RemoteSettings.write_private("server/tls.key", key)
+    assert RemotePublicCertificate.due(BOX) is True
+
+
+def test_the_daily_renewal_reloads_what_an_older_version_left_unloaded(monkeypatch, capsys):
+    """The command's own path: it must not say that nothing is due."""
+    from dreamference.remote import RemoteAccess
+
+    _installed_before_the_marker(monkeypatch, presented=b"old-leaf")
+    restarts = []
+
+    def restart(cls):
+        restarts.append(True)
+        monkeypatch.setattr(
+            RemotePublicCertificate, "_served_der", classmethod(lambda cls, h, p, n: b"new-leaf")
+        )
+        return True
+
+    monkeypatch.setattr(RemoteControlPlane, "restart", classmethod(restart))
+    monkeypatch.setattr(RemotePublicCertificate, "obtain", classmethod(lambda cls, name: True))
+    assert RemoteAccess._renew_control_plane(BOX) is True and restarts == [True]
+    assert "Not due" not in capsys.readouterr().out
+    assert RemoteAccess._renew_control_plane(BOX) is True and restarts == [True]
+    assert "Not due" in capsys.readouterr().out
+
+
 # -- the renewal timer
 
 

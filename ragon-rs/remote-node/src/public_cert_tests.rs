@@ -611,6 +611,35 @@ fn renewal_serves_only_a_new_certificate() {
     assert_eq!(plane.restarts, 1, "no restart when nothing changed");
 }
 
+/// Tracker #6205: a reload that failed under an older version left no marker, and files that match.
+#[test]
+fn a_live_certificate_that_is_not_the_one_on_disk_is_reloaded_without_a_marker() {
+    let scratch = Scratch::new();
+    let token_path = scratch.token();
+    let (pem, old) = (leaf_pem(&scratch, "control-plane"), leaf_pem(&scratch, "old"));
+    let der = |pem: &[u8]| pem_der(pem, "CERTIFICATE").unwrap();
+    let data = zip_with("lego.exe", b"MZ");
+    let pin = pin_for(&data, true);
+    let mut fetch = FakeFetch { data, asked: Vec::new() };
+    let mut run = FakeLego { dirs: scratch.dirs.clone(), seen: Vec::new(), certificate: pem.clone(), fail_run: false };
+    let mut renew = |plane: &mut FakePlane| {
+        let mut cloudflare = Recorded::new(&[(200, r#"{"result":[{"id":"zone1"}]}"#), (200, Box::leak(wanted_caa_list().into_boxed_str()))]);
+        let seams = Seams { fetch: &mut fetch, run: &mut run, cloudflare: &mut cloudflare };
+        renew_control_plane(&scratch.dirs, "remote.example.org", &pin, &token_path, Vec::new(), seams, plane).unwrap()
+    };
+    let mut stopped = FakePlane { running: false, restarts: 0, fail_restarts: 0, served: VecDeque::new() };
+    assert_eq!(renew(&mut stopped), Renewal::Renewed);
+    assert!(!due(&scratch.dirs, "remote.example.org"), "both files match and there is no marker");
+    assert!(matches!(renew(&mut stopped), Renewal::NotDue(_)), "one that is stopped reads the files when it starts");
+
+    let mut plane = FakePlane { running: true, restarts: 0, fail_restarts: 0, served: [Some(der(&old)), Some(der(&pem))].into_iter().collect() };
+    assert_eq!(renew(&mut plane), Renewal::Renewed);
+    assert_eq!(plane.restarts, 1);
+    plane.served.push_back(Some(der(&pem)));
+    assert!(matches!(renew(&mut plane), Renewal::NotDue(_)));
+    assert_eq!(plane.restarts, 1, "no restart once it presents the certificate");
+}
+
 #[test]
 fn a_failed_reload_stays_due_until_the_live_certificate_matches() {
     let scratch = Scratch::new();
