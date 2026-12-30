@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=10 needs=none platform=linux scope=shared kit=none
+# est_minutes=10 needs=none platform=linux scope=shared kit=none tools=git,cargo
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 export RUN_REPO=${RUN_REPO:-$root}

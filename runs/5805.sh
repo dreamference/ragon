@@ -1,28 +1,12 @@
 #!/usr/bin/env bash
-# est_minutes=5
-# needs=none
-# Drive the exporter generation against a disposable collector that refuses its first metrics POST.
-set -u -o pipefail
-platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
-head=${RAGON_RUN_HEAD:-unknown}
-work=""
-finish() {
-    [ -z "$work" ] || rm -rf "$work"
-    echo "RUN-RESULT issue=5805 result=$1 platform=$platform head=$head needs=none"
-    [ "$1" = PASS ] && exit 0
-    exit 1
-}
-cd "$(dirname "$0")/.." || finish FAIL
-head="$(git rev-parse HEAD 2>/dev/null || echo "$head")"
-work="$(mktemp -d)" || finish FAIL
-tar --exclude=target -cf - ragon-rs/{log,airgapped,telemetry-export,vectors} | tar -xf - -C "$work" || finish FAIL
-
-test=recovered_collector_receives_pending_cumulative_snapshot
-manifest="$work/ragon-rs/telemetry-export/Cargo.toml"
-log="$(cargo test --manifest-path "$manifest" --test generation "$test" -- --exact 2>&1)" || {
-    printf '%s\n' "$log"
-    finish FAIL
-}
-printf '%s\n' "$log"
-[[ "$log" == *"test $test ... ok"* ]] || finish FAIL
-finish PASS
+# est_minutes=6 needs=none platform=linux,spark,mac scope=shared kit=none tools=cargo
+# covers: a refused metrics POST is carried to the next delivery of the same generation.
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 5805 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+export CARGO_TARGET_DIR="$fixture/target" CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4 RUSTC_WRAPPER=
+copy_source ragon-rs/log ragon-rs/airgapped ragon-rs/telemetry-export ragon-rs/vectors || exit 1
+name=recovered_collector_receives_pending_cumulative_snapshot
+(cd "$fixture/source/ragon-rs/telemetry-export" && cargo test --test generation "$name" -- --exact) 2>&1 | tee "$RUN_EVIDENCE/${name##*::}.log"
+expect_cargo_pass "$RUN_EVIDENCE/${name##*::}.log" "$name" || exit 1
+finish_run
