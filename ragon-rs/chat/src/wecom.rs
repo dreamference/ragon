@@ -323,7 +323,7 @@ impl Callback {
     }
 
     fn frame(self: &Arc<Self>, stream_id: &str, text: &str, finish: bool) -> Frame {
-        Frame { body: respond_frame(&self.request.id, stream_id, text, finish), recipient: Some(self.clone()), conversation: false }
+        Frame { body: respond_frame(&self.request.id, stream_id, text, finish), recipient: Some(self.clone()), conversation: false, shows: Shows::default() }
     }
 
     /// A [`Callback::frame`] that carries a part of the conversation.
@@ -338,6 +338,20 @@ pub struct Frame {
     recipient: Option<Arc<Callback>>,
     /// Part of a conversation: never written to the socket while the air gap is on.
     conversation: bool,
+    shows: Shows,
+}
+
+/// The approval a frame shows. A frame dropped before it was written to the socket (queued while the
+/// connection was down, no longer allowed, a failed send) tells the hub that nobody saw it.
+#[derive(Default)]
+struct Shows(Option<(crate::hub::Unshown, String, String)>);
+
+impl Drop for Shows {
+    fn drop(&mut self) {
+        if let Some((unshown, chat, approval)) = self.0.take() {
+            unshown.tell(&chat, &approval);
+        }
+    }
 }
 
 impl Frame {
@@ -380,9 +394,9 @@ impl Replier {
         true
     }
 
-    /// Sends in the slot that [`Replier::slot`] waited for.
-    async fn send_in_slot(&self, frame: Frame) {
-        let _ = self.frames.send(frame).await;
+    /// Sends in the slot that [`Replier::slot`] waited for; false when the link has ended.
+    async fn send_in_slot(&self, frame: Frame) -> bool {
+        self.frames.send(frame).await.is_ok()
     }
 
     /// A frame that is only worth sending now (a draft): dropped when the chat has no slot.
@@ -396,7 +410,7 @@ impl Replier {
     /// A one-frame line of the bridge's own (a refusal): never waits for a slot, and is dropped
     /// when the chat has none, so a flood of refused messages cannot hold the handler or the budget.
     fn say_if_free(&self, chat: &str, req_id: &str, text: &str) {
-        self.send_if_free(chat, Frame { body: respond_frame(req_id, &request_id("s"), text, true), recipient: None, conversation: false });
+        self.send_if_free(chat, Frame { body: respond_frame(req_id, &request_id("s"), text, true), recipient: None, conversation: false, shows: Shows::default() });
     }
 }
 
@@ -548,7 +562,7 @@ impl Link {
                     }
                 }
                 out = self.frames.recv() => match out {
-                    Some(frame) => {
+                    Some(mut frame) => {
                         let Some(config) = self.current_config() else { break Ended::Stop };
                         if frame.recipient.as_ref().is_some_and(|recipient| !recipient.allowed(&self.dir, Some(&config))) { continue; }
                         // The gap may have come on while the frame waited in the queue.
@@ -556,6 +570,7 @@ impl Link {
                         if socket.send(Message::text(frame.body.to_string())).await.is_err() {
                             break Ended::Again { subscribed: true };
                         }
+                        frame.shows.0 = None;
                     }
                     None => break Ended::Stop,
                 },
@@ -1062,13 +1077,14 @@ impl Renderer {
     ///
     /// The air gap is read right before every part, so also after a wait for a slot. Once it is on,
     /// this part and the later ones are withheld for good and `line` says so, once per chat; false then.
-    async fn send(&mut self, chat: &str, text: &str, to: ReplyTo, line: &str) -> bool {
+    async fn send(&mut self, chat: &str, text: &str, to: ReplyTo, line: &str, approval: Option<&str>) -> bool {
         let Some(request) = self.request(chat, to) else { return true };
         let mut turn = if to == ReplyTo::Final { self.turns.remove(chat) } else { None };
+        let mut queued = true;
         for part in crate::render::split(text, MESSAGE_LIMIT) {
             if !self.authorized(chat, &request) { return true; }
             let opened = turn.take().map(|t| t.stream_id);
-            if !self.replier.slot(chat).await { continue; }
+            if !self.replier.slot(chat).await { queued = false; continue; }
             if (self.airgapped)() {
                 // The turn's open stream is finished either way, so that it does not show as working.
                 let line = if self.gap_told.insert(chat.to_string()) { line } else { "…" };
@@ -1077,9 +1093,11 @@ impl Renderer {
                 }
                 return false;
             }
-            self.replier.send_in_slot(request.conversation(&opened.unwrap_or_else(|| request_id("s")), &part, true)).await;
+            let mut frame = request.conversation(&opened.unwrap_or_else(|| request_id("s")), &part, true);
+            frame.shows = Shows(approval.map(|id| (self.unshown.clone(), chat.to_string(), id.to_string())));
+            queued &= self.replier.send_in_slot(frame).await;
         }
-        true
+        queued
     }
 
     /// Sends one of the bridge's own lines about the air gap, which is what a paused chat gets.
@@ -1112,14 +1130,14 @@ impl Renderer {
             }
             Outbound::Draft { text, .. } => self.draft(&chat, &text).await,
             Outbound::Message { markdown, .. } => {
-                self.send(&chat, &markdown, ReplyTo::Final, &withheld).await;
+                self.send(&chat, &markdown, ReplyTo::Final, &withheld, None).await;
             }
             Outbound::Notice { text, .. } => {
-                self.send(&chat, &text, ReplyTo::Callback, &pause).await;
+                self.send(&chat, &text, ReplyTo::Callback, &pause, None).await;
             }
             // Repository work happens in the app; nothing about a repository goes to Tencent.
             Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => {
-                self.send(&chat, "Repo work happens in the app.", ReplyTo::Callback, &pause).await;
+                self.send(&chat, "Repo work happens in the app.", ReplyTo::Callback, &pause, None).await;
             }
             // The hub offers node pairing only to NODE_PAIR_KINDS.
             Outbound::NodePairApproval { .. } => {}
@@ -1130,7 +1148,7 @@ impl Renderer {
                 let lang = self.lang(&text);
                 let body = crate::wechat_ilink::approval_body(&text, &options, &code, lang);
                 // A request the chat did not see whole cannot be answered from it.
-                if !self.send(&chat, &body, ReplyTo::Turn, &withheld).await {
+                if !self.send(&chat, &body, ReplyTo::Turn, &withheld, Some(&id)).await {
                     if let Some(list) = lock(&self.shared).approvals.get_mut(&chat) {
                         list.retain(|open| open.nonce != id);
                     }
@@ -1142,12 +1160,12 @@ impl Renderer {
                     list.retain(|open| open.nonce != id);
                 }
                 if self.request(&chat, ReplyTo::Turn).is_some() {
-                    self.send(&chat, &outcome, ReplyTo::Callback, &pause).await;
+                    self.send(&chat, &outcome, ReplyTo::Callback, &pause, None).await;
                 }
             }
             Outbound::ThreadNamed { .. } => {}
             Outbound::File { .. } => {
-                self.send(&chat, &render(&Line::TextOnly, self.lang("")), ReplyTo::Turn, &withheld).await;
+                self.send(&chat, &render(&Line::TextOnly, self.lang("")), ReplyTo::Turn, &withheld, None).await;
             }
             Outbound::TurnEnded { .. } => {
                 if let Some(route) = self.requests.get_mut(&chat) {
