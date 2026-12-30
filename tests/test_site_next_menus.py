@@ -245,7 +245,6 @@ def test_phone_menu_does_not_scroll_sideways(chrome: Any, base: str, language: s
         page.close()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5810: terminal arrow keys ignore RTL")
 def test_terminal_keys_follow_the_arabic_tab_strip(chrome: Any, base: str) -> None:
     page = Page(chrome, base + "ar/", (1440, 900))
     try:

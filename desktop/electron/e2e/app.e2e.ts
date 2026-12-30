@@ -432,7 +432,6 @@ test("the quit key ends the app's process (#3077)", async () => {
 
 
 test("bug #5810: rtl_sidebar_titles_drawer_and_tree_use_logical_start", async () => {
-  test.fail();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-app-rtl-"));
   const app = await launch({
     args: [main, "--work"],

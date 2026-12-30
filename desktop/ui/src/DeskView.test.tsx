@@ -117,7 +117,7 @@ describe("the plain Work view's Files pane", () => {
     expect(reads()).toEqual([root, subfolder]);
   });
 
-  it.fails("bug #5810: indents nested Desk files at inline start", async () => {
+  it("bug #5810: indents nested Desk files at inline start", async () => {
     host.dir = "rtl";
     const subfolder = root + "/exports";
     await mount(serverFor((path) => path === root ? [folder("exports")] : [file("report.txt")]));

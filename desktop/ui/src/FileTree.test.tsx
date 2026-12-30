@@ -89,7 +89,7 @@ describe("FileTree", () => {
     expect(request).toHaveBeenCalledWith("fs/unwatch", expect.objectContaining({ watchId: expect.any(String) }));
   });
 
-  it.fails("bug #5810: indents nested project files at inline start", async () => {
+  it("bug #5810: indents nested project files at inline start", async () => {
     host.dir = "rtl";
     await mount();
     await click(host.querySelector("[title='/work/demo/src']"));

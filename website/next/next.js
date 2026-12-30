@@ -239,10 +239,11 @@
     if (!tab) return;
     const tabs = [...tab.parentElement.querySelectorAll('[role="tab"]')];
     const index = tabs.indexOf(tab);
+    const step = getComputedStyle(tab.parentElement).direction === "rtl" ? -1 : 1;
     let next;
     switch (event.key) {
-      case "ArrowRight": next = (index + 1) % tabs.length; break;
-      case "ArrowLeft": next = (index + tabs.length - 1) % tabs.length; break;
+      case "ArrowRight": next = (index + tabs.length + step) % tabs.length; break;
+      case "ArrowLeft": next = (index + tabs.length - step) % tabs.length; break;
       case "Home": next = 0; break;
       case "End": next = tabs.length - 1; break;
       default: return;
