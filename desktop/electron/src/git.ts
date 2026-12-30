@@ -424,9 +424,9 @@ export async function baseBranch(root: string): Promise<string | null> {
   return null;
 }
 
-/** A new file too large (or too odd) to show, as a one-line stand-in diff. */
+/** Metadata for a new file whose contents cannot be shown in Review. */
 function notShown(file: string, why: string): string {
-  return `diff --git a/${file} b/${file}\nnew file mode 100644\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1 @@\n+(not shown: ${why})\n`;
+  return `diff --git a/${file} b/${file}\nnew file mode 100644\nPreview omitted: ${why}\n`;
 }
 
 /** `git diff --no-index` exits 1 on a difference; this keeps its output and skips files Git cannot read. */
