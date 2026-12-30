@@ -259,6 +259,9 @@ fn lone(
     }
     let s = stream_request(&srv.addr, model, prompt, max_tokens, srv.timeout)?;
     let after = srv.settled(&before, 1.0)?;
+    if after.get(m::RUNNING) + after.get(m::QUEUED) > 0.0 {
+        return Ok(Err("production busy after the requests".into()));
+    }
     let spec1 = srv.spec();
     let lines = srv.lines_since(off);
     let t0 = s.submit;
@@ -673,6 +676,9 @@ fn fan(
         );
     }
     let after = srv.settled(&before, n as f64)?;
+    if after.get(m::RUNNING) + after.get(m::QUEUED) > 0.0 {
+        return Ok(Err("production busy after the requests".into()));
+    }
     let counters = before.has(m::E2E_COUNT);
     if counters && after.delta(&before, m::E2E_COUNT) != n as f64 {
         return Ok(Err(format!(

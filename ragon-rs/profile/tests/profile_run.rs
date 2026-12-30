@@ -570,7 +570,6 @@ fn incomplete_profile_stream_cannot_count_as_success() {
 }
 
 #[test]
-#[ignore = "bug #6007"]
 fn foreign_request_still_running_discards_a_repetition() {
     for shape in [Shape::OneStream, Shape::FourStreams] {
         let dir = tmp(shape.name());
