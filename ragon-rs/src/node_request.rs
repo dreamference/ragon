@@ -463,7 +463,7 @@ mod tests {
         let record = |peer: &str, name: &str| format!(r#"{{"node_peer":{peer},"overlay_name":"{name}"}}"#);
         assert_eq!(read(&record("true", &format!("{own}.")), "node-b").unwrap(), Some(own.clone()));
         assert_eq!(read(&record("false", &own), "node-b").unwrap(), None);
-        assert_eq!(read(&record(""yes"", &own), "node-b").unwrap(), None);
+        assert_eq!(read(&record(r#""yes""#, &own), "node-b").unwrap(), None);
         assert_eq!(read(&record("true", &own), "node-c").unwrap(), None);
         for n in include_str!("../remote-node/tests/fixtures/extension-numbers.txt").lines() {
             let text = format!(r#"{{"node_peer":true,"overlay_name":"{own}","future":{n}}}"#);
