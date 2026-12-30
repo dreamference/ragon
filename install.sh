@@ -617,7 +617,7 @@ MAC_MODE=standard
 refuse_mac() { MAC_REFUSALS="$MAC_REFUSALS$1
 "; say "  ❌ $1"; }
 mac_node_checks() {
-    local value major gb cap filevault batt iface wifi_dev chip too_old=0 full_speed=0
+    local value major gb cap filevault batt iface wifi_dev chip full_speed=0
     say "🔎 Checking this Mac (nothing is changed) ..."
 
     chip="$(probe sysctl -n machdep.cpu.brand_string)"
@@ -628,7 +628,6 @@ mac_node_checks() {
             "Apple M"[0-9]*)
                 value="${chip#Apple M}"; value="${value%%[!0-9]*}"
                 if [ "$value" -lt "$MAC_MIN_CHIP" ]; then
-                    too_old=1
                     refuse_mac "$chip: a Mac node needs an Apple M2 or later chip; this Mac can use Ragon as a client of a node"
                 elif [ "$value" -ge "$MAC_FULL_SPEED_CHIP" ]; then full_speed=1; say "  ✅ $chip (full speed)"
                 else MAC_SLOWER=1; say "  ✅ $chip"; fi ;;
@@ -664,7 +663,7 @@ mac_node_checks() {
         refuse_mac "memory: $gb GB is not enough for this chip: older Apple silicon needs at least $MAC_SLOWER_MIN_GB GB for the full context ($MAC_SUPPORT_NOTE)"
     elif [ "$full_speed" = 1 ] && [ "$gb" -lt "$MAC_SMALL_BELOW_GB" ]; then
         say "  ⚠️  memory: $gb GB. $MAC_SMALL_WARNING"
-    elif [ "$gb" -eq "$MAC_TIGHT_GB" ] && [ "$too_old" = 0 ]; then
+    elif [ "$gb" -eq "$MAC_TIGHT_GB" ] && { [ "$full_speed" = 1 ] || [ "$MAC_SLOWER" = 1 ]; }; then
         say "  ⚠️  memory: $gb GB. $MAC_TIGHT_WARNING"
     else
         say "  ✅ memory: $gb GB"

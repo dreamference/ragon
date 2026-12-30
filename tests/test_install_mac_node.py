@@ -576,7 +576,6 @@ def test_a_48_gb_mac_is_admitted_with_the_fit_checks_warning(tmp_path, release_s
     assert "the model fits, but there is little room for a long conversation" in guide
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5651: refused chips still get the 48 GB fit warning")
 @pytest.mark.parametrize(
     ("chip", "arm", "reason"),
     [
