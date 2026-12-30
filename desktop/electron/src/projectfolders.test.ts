@@ -17,7 +17,7 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 describe("a project's own folder in the desktop app", () => {
-  it.fails("failed_upload_leaves_no_partial_file (bug #5623)", async () => {
+  it("failed_upload_leaves_no_partial_file (bug #5623)", async () => {
     const folder = await createFolder(home, "local", "My project");
     const bytes = Buffer.from("complete upload");
     const writeFile = fsPromises.writeFile.bind(fsPromises);
