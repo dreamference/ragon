@@ -241,13 +241,12 @@ def test_the_step_lets_bubblewrap_and_nothing_else_make_a_user_namespace(
     assert f"{RULE}=0" not in log, "the step turns the rule off for the whole runner"
     assert done.returncode == 0, log + done.stderr
     # The profile is loaded and tried out before what the step is there for.
-    order = [
-        "sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap",
-        "bwrap --ro-bind",
-        f"sysctl -n {RULE}",
-        does,
-    ]
-    assert [log.index(words) for words in order] == sorted(log.index(words) for words in order)
+    assert (
+        log.index(f"sudo apparmor_parser -r {tmp_path}/apparmor.d/ragon-bwrap")
+        < log.rindex("bwrap --ro-bind")
+        < log.index(f"sysctl -n {RULE}")
+        < log.index(does)
+    )
 
 
 @linux_only
@@ -333,7 +332,6 @@ def test_a_program_the_image_has_a_profile_for_gets_no_second_one(
 
 
 @linux_only
-@pytest.mark.xfail(strict=True, reason="bug #4472: step writes a duplicate bwrap profile")
 @pytest.mark.parametrize(("workflow", "job", "name", "does"), [*STEPS, CODE_INDEX])
 def test_the_step_reuses_the_images_bubblewrap_profile(
     tmp_path: Path, workflow: str, job: str, name: str, does: str
