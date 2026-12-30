@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
-# est_minutes=2
-# needs=none
-set -u
-cd "$(dirname "$0")/.." || exit 1
-head=$(git rev-parse HEAD)
-platform=$(uname -s | tr '[:upper:]' '[:lower:]')
-result=FAIL
-status=1
-if "${PYTHON:-.venv/bin/python}" -c 'import pexpect, pyte' &&
-    [[ -n "${RAGON_STAND_IN_BIN:-}" && -x "$RAGON_STAND_IN_BIN" ]] &&
-    "${PYTHON:-.venv/bin/python}" -m pytest -q -o addopts= \
-        tests/test_ragon_session_with_stand_in.py::test_plain_interactive_start_has_no_cli_override_warning; then
-    result=PASS
-    status=0
+# est_minutes=6 needs=none platform=linux,spark,mac scope=shared tools=python3.11
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 5596 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+require_kit || exit 1
+if [[ $RUN_PLATFORM == mac ]]; then
+    RAGON_STAND_IN_BIN=$(mac_app) || exit 1
+else
+    RAGON_STAND_IN_BIN=$(linux_launcher) || exit 1
 fi
-printf 'RUN-RESULT issue=5596 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
-exit "$status"
+export RAGON_STAND_IN_BIN
+prepare_run_python pexpect pyte || exit 1
+cd "$RUN_REPO"
+run_pytest 6 -o addopts= tests/test_ragon_session_with_stand_in.py \
+    -k 'test_plain_interactive_start_has_no_cli_override_warning or test_reopening_a_saved_session_reports_only_user_cli_overrides or test_remote_sessions_reports_only_user_cli_overrides_in_compat_mode'
+finish_run
