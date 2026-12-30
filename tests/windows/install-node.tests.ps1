@@ -6,7 +6,7 @@
 # service manager, icacls and ragon are fake .cmd files that append their arguments to a log; the
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
-param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly)
+param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly, [int]$Regression, [switch]$RunKnownFailures)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -840,6 +840,43 @@ function Test-InstallKind {
         Check "the answer is one plain word" ([IO.File]::ReadAllText($File)) "join`n"
     } finally { Remove-Item -Recurse -Force -LiteralPath (Split-Path -Parent (Split-Path -Parent $File)) -ErrorAction SilentlyContinue }
 }
+function Test-KeepDataUninstall {
+    $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-keep-data-" + [Guid]::NewGuid().ToString("N"))
+    try {
+        $Paths = Get-NodePaths (Join-Path $Temp "pf") (Join-Path $Temp "pd")
+        New-Item -ItemType Directory -Force -Path $Paths.Bin, $Paths.Models, $Paths.NodeState | Out-Null
+        [IO.File]::WriteAllText((Join-Path $Paths.Bin "ragon.exe"), "launcher")
+        $Weight = Join-Path $Paths.Models "weights.bin"
+        [IO.File]::WriteAllText($Weight, "weights")
+        $Id = Get-NodeId $Paths
+        $Hooks = @{
+            Processes = { }; WebTask = { }; Sid = { }; Me = { "fixture" }; WebState = { $Temp }
+            JobService = { }; RemoveFirewall = { }; Busy = { }
+        }
+        # The service manager and ACL tools are Windows-only. All file operations are real.
+        function Invoke-NodeNative { return 0 }
+        Uninstall-RagonNode $Paths @{ Ragon = "fixture"; Icacls = "fixture" } $Hooks "" $false | Out-Null
+        Check "uninstall keeps the model weights" ([IO.File]::ReadAllText($Weight)) "weights"
+        Check "uninstall clears the service state" (Test-Path -LiteralPath $Paths.NodeState) $false
+        $Active = (Test-Path -LiteralPath $Paths.NodeId) -and [bool]([IO.File]::ReadAllText($Paths.NodeId).Trim())
+        if ($RunKnownFailures) {
+            Check "kept data does not mark the machine as an active node" $Active $false
+        } else {
+            Check "strict xfail bug #5609: kept data still marks the machine as an active node" $Active $true
+        }
+        Check "reinstall restores the same node identity" (Get-NodeId $Paths) $Id
+    } finally {
+        Remove-Item -Recurse -Force -LiteralPath $Temp
+    }
+}
+
+if (-not $Regression -or $Regression -eq 5609) { Test-KeepDataUninstall }
+if ($Regression) {
+    if ($Failures -or -not $Count) { throw "$Failures of $Count regression checks failed" }
+    Write-Host "All $Count regression checks passed."
+    return
+}
+
 Test-NodeProcesses
 Test-InstallKind
 if ($KindOnly) {
