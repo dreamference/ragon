@@ -497,6 +497,13 @@ describe.runIf(windows)("a start on Windows itself", () => {
       expect(await startInstead([process.execPath, "-e", "process.exit(5)"], [], 30_000)).toBe(5);
     } finally {
       process.kill(pid);
+      await until(() => {
+        try { process.kill(pid, 0); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+          throw error;
+        }
+        return false;
+      });
     }
   }, 90_000);
 
