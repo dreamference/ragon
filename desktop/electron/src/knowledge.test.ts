@@ -34,7 +34,7 @@ describe("a project's knowledge files", () => {
     expect((await removeKnowledge(home, "p-1", "style.md")).map((file) => file.name)).toEqual(["style (2).md"]);
   });
 
-  it.fails("copy nothing when one of the chosen files is refused (#5947)", async () => {
+  it("copy nothing when one of the chosen files is refused (#5947)", async () => {
     const home = folder();
     const source = folder();
     fs.writeFileSync(path.join(source, "small.txt"), "x");

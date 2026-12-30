@@ -61,10 +61,13 @@ export async function addKnowledge(codexHome: string, projectId: string, sources
   const folder = knowledgeFolder(codexHome, projectId);
   await userFs.mkdir(folder);
   const taken = new Set((await listKnowledge(codexHome, projectId)).map((file) => file.name));
+  // Every one is checked before any is copied: what is refused leaves nothing behind that no search has.
   for (const source of sources) {
     const stats = await userFs.lstatOrNull(source);
     if (!stats?.isFile()) throw new Error(`${source} is not a file`);
     if (stats.size > KNOWLEDGE_FILE_LIMIT) throw new Error(`${path.basename(source)} is larger than ${KNOWLEDGE_FILE_LIMIT / (1024 * 1024)} MB`);
+  }
+  for (const source of sources) {
     const extension = path.extname(source);
     const stem = path.basename(source, extension).replace(/^\.+/, "") || "file";
     let name = `${stem}${extension}`;
