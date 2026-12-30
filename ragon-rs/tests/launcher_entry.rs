@@ -28,18 +28,21 @@ const ARG: &str = "<<<arg>>>";
 fn ragon_child() {
     let Ok(words) = std::env::var(WORDS) else { return };
     let words: Vec<String> = serde_json::from_str(&words).unwrap();
-    let command = clap::Command::new("ragon")
+    let mut command = clap::Command::new("ragon")
         .subcommand(clap::Command::new("exec").arg(clap::Arg::new("prompt")))
         .subcommand(clap::Command::new("resume"))
         .subcommand(clap::Command::new("cloud").alias("cloud-tasks"))
         .subcommand(clap::Command::new("apply").alias("a").arg(clap::Arg::new("task").required(true)))
-        .arg(clap::Arg::new("color").long("color").value_parser(["always", "never", "auto"]))
+        .arg(clap::Arg::new("approval_policy").long("ask-for-approval").value_parser(["untrusted", "on-request", "never"]))
         .arg(clap::Arg::new("model").short('m').long("model"))
-        .arg(clap::Arg::new("oss").long("oss").action(clap::ArgAction::SetTrue).conflicts_with("remote"))
-        .arg(clap::Arg::new("remote").long("remote"))
+        .arg(clap::Arg::new("auto_review").long("auto-review").action(clap::ArgAction::SetTrue).conflicts_with("approval_policy"))
         .arg(clap::Arg::new("config").short('c').long("config").action(clap::ArgAction::Append).global(true))
         .arg(clap::Arg::new("prompt"));
-    let args = std::iter::once("ragon".to_string()).chain(words).map(OsString::from).collect();
+    command.build();
+    let args: Vec<OsString> = std::iter::once("ragon".to_string()).chain(words).map(OsString::from).collect();
+    if let Some(value) = ragon_launcher::compat::flag_value(&args) {
+        set_env(ragon_launcher::compat::ENV, value);
+    }
     print!("{BEGIN}");
     std::io::stdout().flush().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -233,9 +236,9 @@ fn invalid_options_skip_model_discovery() {
     let (host, requests) = model_server();
     set_env("DREAMFERENCE_VLLM_HOST", host);
     for (words, diagnostic) in [
-        (&["--color", "bogus"][..], "invalid value"),
+        (&["--ask-for-approval", "bogus"][..], "invalid value"),
         (&["-m"][..], "a value is required"),
-        (&["--oss", "--remote", "http://127.0.0.1:1"][..], "cannot be used with"),
+        (&["--auto-review", "--ask-for-approval", "on-request"][..], "cannot be used with"),
     ] {
         let run = ragon(&project, words);
         assert_eq!(requests.swap(0, Ordering::Relaxed), 0, "{words:?}: {}{}", run.out, run.err);
