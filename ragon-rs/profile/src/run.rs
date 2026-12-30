@@ -129,6 +129,7 @@ fn stream_request(
     };
     let body = request_body(model, prompt, max_tokens);
     out.submit = Instant::now();
+    let mut done = false;
     http::post_stream(
         addr,
         "/v1/chat/completions",
@@ -136,6 +137,9 @@ fn stream_request(
         timeout,
         &mut |data, at| {
             if data == "[DONE]" {
+                done = true;
+            }
+            if done {
                 return;
             }
             let Ok(v) = serde_json::from_str::<Value>(data) else {
@@ -157,6 +161,9 @@ fn stream_request(
             }
         },
     )?;
+    if !done {
+        return Err("the stream ended before [DONE]".into());
+    }
     if out.chunks.is_empty() {
         return Err("the stream carried no text".into());
     }

@@ -194,18 +194,29 @@ fn read_body(
                 .map_err(|e| format!("read failed: {e}"))?
                 == 0
             {
-                return Ok(());
+                return Err("unexpected EOF reading HTTP chunk size".into());
             }
             let n = chunk_size(&size)?;
             if n == 0 {
-                return Ok(());
+                loop {
+                    let mut trailer = String::new();
+                    match r.read_line(&mut trailer).map_err(|e| format!("read failed: {e}"))? {
+                        0 => return Err("unexpected EOF reading HTTP chunk trailer".into()),
+                        _ if trailer == "\r\n" => return Ok(()),
+                        _ => {}
+                    }
+                }
             }
             let mut buf = vec![0u8; n];
             r.read_exact(&mut buf)
                 .map_err(|e| format!("read failed: {e}"))?;
             on_bytes(&buf);
             let mut crlf = [0u8; 2];
-            r.read_exact(&mut crlf).ok();
+            r.read_exact(&mut crlf)
+                .map_err(|e| format!("read failed: {e}"))?;
+            if crlf != *b"\r\n" {
+                return Err("invalid HTTP chunk delimiter".into());
+            }
         }
     }
     let mut left = len.unwrap_or(usize::MAX);
@@ -216,6 +227,9 @@ fn read_body(
             .read(&mut buf[..want])
             .map_err(|e| format!("read failed: {e}"))?;
         if n == 0 {
+            if len.is_some() {
+                return Err("unexpected EOF before HTTP Content-Length".into());
+            }
             break;
         }
         on_bytes(&buf[..n]);

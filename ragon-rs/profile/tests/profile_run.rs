@@ -530,7 +530,6 @@ fn a_stalled_gpu_probe_does_not_hold_completion_or_the_lock() {
 }
 
 #[test]
-#[ignore = "bug #6005"]
 fn incomplete_profile_stream_cannot_count_as_success() {
     let text = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
     let done = "data: [DONE]\n\n";
