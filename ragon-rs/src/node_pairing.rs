@@ -318,10 +318,19 @@ fn keys_lock(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(lock)
 }
 
+/// A missing key list is empty; a list we cannot read must be left alone.
+fn read_key_list(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!("could not read {}: {error}", path.display())),
+    }
+}
+
 /// The node half of `authorize`: puts the restricted line for `public_key` into `path`.
 pub fn authorize(path: &Path, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<(), String> {
     let _lock = keys_lock(path).map_err(|e| e.to_string())?;
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let existing = read_key_list(path)?;
     let text = with_authorised(&existing, public_key, serve_command_for)?;
     write_private(path, &text).map_err(|e| e.to_string())
 }
@@ -329,11 +338,7 @@ pub fn authorize(path: &Path, public_key: &str, serve_command_for: &dyn Fn(&str)
 /// Authorises a primary's key for its first proof only: which node this is ([`with_probe`]).
 pub fn stage(path: &Path, public_key: &str) -> Result<(), String> {
     let _lock = keys_lock(path).map_err(|e| e.to_string())?;
-    // A file that is there but cannot be read holds somebody's keys: it is not written over.
-    let existing = match std::fs::read_to_string(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.to_string()),
-        read => read.unwrap_or_default(),
-    };
+    let existing = read_key_list(path)?;
     match with_probe(&existing, public_key, &serve_command)? {
         Some(text) => write_private(path, &text).map_err(|e| e.to_string()),
         None => Ok(()),
