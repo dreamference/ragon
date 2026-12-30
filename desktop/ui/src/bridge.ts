@@ -464,7 +464,7 @@ export const worktrees = {
   restore: (sourceCwd: string, snapshot: string, root: string | null) => send<ManagedWorktree>({ type: "worktree/restore", sourceCwd, snapshot, root }),
   branch: (checkout: string, name: string) => send<string>({ type: "worktree/branch", checkout, name }),
   handOff: (direction: "toLocal" | "toWorktree", worktree: string, local: string, root: string | null, thread: string) =>
-    send<{ snapshot: string | null }>({ type: "worktree/handoff", direction, worktree, local, root, thread }),
+    send<{ snapshot: string | null; localDetachedAt?: string }>({ type: "worktree/handoff", direction, worktree, local, root, thread }),
   branches: (root: string) => send<{ current: string | null; branches: string[] }>({ type: "git/branches", root }),
 };
 

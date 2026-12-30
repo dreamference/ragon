@@ -532,7 +532,7 @@ async function branchOf(checkout: string): Promise<string | null> {
  * it (git checks a branch out in one place only); a detached worktree's commit is checked out
  * detached in the local checkout when it differs from the local HEAD.
  */
-export async function handOff(direction: "toLocal" | "toWorktree", worktree: string, local: string, worktreeRoot: string, threadId: string): Promise<{ snapshot: string | null }> {
+export async function handOff(direction: "toLocal" | "toWorktree", worktree: string, local: string, worktreeRoot: string, threadId: string): Promise<{ snapshot: string | null; localDetachedAt?: string }> {
   if (typeof local !== "string" || !path.isAbsolute(local)) throw new GitError("the local checkout is named by its absolute path");
   const sourceRoot = await checkManaged(local, worktree, worktreeRoot);
   if (!(await userFs.samePath(await top(local), sourceRoot))) throw new GitError("the local checkout is not the worktree's source");
@@ -558,5 +558,7 @@ export async function handOff(direction: "toLocal" | "toWorktree", worktree: str
     await git(from, ["reset", "--hard", "--quiet"]);
     await git(from, ["clean", "-fdq"]);
   }
-  return { snapshot: saved };
+  return direction === "toLocal" && !branch && fromHead !== toHead
+    ? { snapshot: saved, localDetachedAt: fromHead }
+    : { snapshot: saved };
 }

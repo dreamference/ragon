@@ -254,7 +254,7 @@ const deleted = async (threadId: string) => {
 const longAgo = (folder: string, year: number) => fs.utimesSync(folder, new Date(Date.UTC(year, 0, 1)), new Date(Date.UTC(year, 0, 1)));
 
 describe("worktrees", { timeout: 120_000 }, () => {
-  it.fails("identifies the detached local checkout after moving back to an older commit (#5973)", async () => {
+  it("identifies the detached local checkout after moving back to an older commit (#5973)", async () => {
     await open(4);
     const checkout = await chat("Worktree", "prepare a change", repo);
     const older = run(checkout, "rev-parse", "HEAD").trim();
