@@ -584,4 +584,27 @@ class ApprovalsTest {
             assertEquals("/work/p/g.txt", file.fsPath)
         }
     }
+
+    /** A disk that ignores case, as macOS and Windows do by default: either name finds the file, and its real path has the stored one. */
+    private class CaseBlindDisk(private val files: Map<String, String>) : FileSystemReader {
+        private fun stored(path: String) = files.keys.firstOrNull { it.equals(path, ignoreCase = true) }
+        override fun readText(path: String): String? = stored(path)?.let(files::get)
+        override fun realpath(path: String): String = stored(path) ?: path
+        override fun isSymlink(path: String) = false
+    }
+
+    @Test fun undoOfACaseOnlyRenameIsNotRefused() {
+        val c = ApprovalCoordinator(Host(), Buffers(), { listOf("/work/p") }, CaseBlindDisk(mapOf("/work/p/README.md" to "a\nB\n")))
+        c.handleServerMessage(mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "th", "cwd" to "/work/p"))))
+        c.handleServerMessage(mapOf("method" to "item/completed", "params" to mapOf("threadId" to "th", "turnId" to "t1", "item" to mapOf(
+            "type" to "fileChange", "id" to "m1", "status" to "completed", "changes" to listOf(mapOf("path" to "readme.md", "kind" to mapOf("type" to "update", "move_path" to "README.md"), "diff" to diff))))))
+        val plan = c.planUndo("th", "t1")
+        assertFailsWith<AssertionError> {   // bug #6067
+            assertEquals(emptyList<UndoSkipped>(), plan.skipped)
+            val step = plan.steps.single()
+            assertEquals("/work/p/README.md", step.currentPath)
+            assertEquals("/work/p/readme.md", step.beforePath)
+            assertEquals("a\nb\n", step.before)
+        }
+    }
 }
