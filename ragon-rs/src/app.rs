@@ -683,8 +683,11 @@ fn find_macos_app() -> Option<PathBuf> {
         return None;
     }
     let user = home_dir().map(|dir| dir.join("Applications"));
-    user.into_iter()
-        .chain([PathBuf::from("/Applications")])
+    find_macos_app_in(user.into_iter().chain([PathBuf::from("/Applications")]))
+}
+
+fn find_macos_app_in(applications: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    applications.into_iter()
         .map(|dir| dir.join(MAC_APP).join(MAC_EXECUTABLE))
         .find(|app| is_executable(app))
 }
@@ -1359,6 +1362,14 @@ mod tests {
 
         /// `ragon app` with these arguments: the exit code.
         async fn run(&self, args: &[String]) -> i32 {
+            self.run_with_app_lookup(args, &|_| Some(self.app()).filter(|app| is_executable(app))).await
+        }
+
+        async fn run_with_app_lookup(
+            &self,
+            args: &[String],
+            find_app: &(dyn Fn(bool) -> Option<PathBuf> + Sync),
+        ) -> i32 {
             let (found, searches) = (self.primary.clone(), self.searches.clone());
             let install = |installer: &Path, app: &Path| {
                 self.installs
@@ -1381,7 +1392,7 @@ mod tests {
                     let found = found.clone();
                     Box::pin(async move { Ok(found) })
                 }),
-                find_app: &|_| Some(self.app()).filter(|app| is_executable(app)),
+                find_app,
                 run_tool: &|tool, args| {
                     if tool == "hdiutil" && args[0] == "attach" {
                         *dmg.lock().unwrap() = args[1].into();
@@ -1877,6 +1888,22 @@ mod tests {
             assert!(asked.lock().unwrap().is_empty());
             machine.assert_project_opened().await;
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[should_panic(expected = "bug #5550: the installed bundle should open")]
+    async fn opens_installed_macos_bundle_with_remote_sessions_off() {
+        let machine = Machine::new("macos", "aarch64", false, "");
+        put_app(&machine.app(), false);
+        let project = machine.dir.path().join("test project").display().to_string();
+        let find_app = |bundles: bool| {
+            bundles.then(|| find_macos_app_in([machine.applications()])).flatten()
+        };
+        let code = machine.run_with_app_lookup(&[project], &find_app).await;
+        assert!(machine.installs().is_empty() && machine.searches().is_empty());
+        assert_eq!(code, 0, "bug #5550: the installed bundle should open");
+        machine.assert_project_opened().await;
     }
 
     #[test]
