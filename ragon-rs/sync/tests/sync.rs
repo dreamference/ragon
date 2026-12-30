@@ -766,7 +766,6 @@ fn shown_conflicts(agent: &mut Agent, codex_home: &Path) -> usize {
 }
 
 #[tokio::test]
-#[ignore = "bug #5798: an excluded folder's held conversation stays on the hub"]
 async fn excluding_the_folder_of_a_held_conversation_takes_it_off_the_hub() {
     for lost in [false, true] {
         let (_scratch, hub, laptop, mut agent) = held_conflict("held-exclude", lost).await;
@@ -780,7 +779,6 @@ async fn excluding_the_folder_of_a_held_conversation_takes_it_off_the_hub() {
 }
 
 #[tokio::test]
-#[ignore = "bug #5798: deleting a held conversation leaves the hub's copy"]
 async fn deleting_a_held_conversation_here_deletes_it_on_the_hub() {
     for lost in [false, true] {
         let (_scratch, hub, laptop, mut agent) = held_conflict("held-delete", lost).await;
@@ -795,7 +793,6 @@ async fn deleting_a_held_conversation_here_deletes_it_on_the_hub() {
 }
 
 #[tokio::test]
-#[ignore = "bug #5798: other devices' decisions about a held conversation are ignored"]
 async fn a_held_conversation_is_archived_and_deleted_from_another_device() {
     let (scratch, hub, laptop, mut agent) = held_conflict("held-remote", false).await;
     let hub_client = client(&hub, &laptop);
@@ -819,7 +816,6 @@ async fn a_held_conversation_is_archived_and_deleted_from_another_device() {
 }
 
 #[tokio::test]
-#[ignore = "bug #5798: the conflict is shown for ever after `ragon fork`"]
 async fn a_fork_of_a_held_conversation_ends_the_shown_conflict_and_keeps_both_histories() {
     let (_scratch, hub, laptop, mut agent) = held_conflict("held-fork", false).await;
     let hub_client = client(&hub, &laptop);
@@ -863,7 +859,7 @@ async fn a_hub_copy_that_is_not_this_devices_file_is_not_continued() {
     let mut fresh = agent(&laptop, &ragon, Settings::default());
     let report = fresh.cycle(&client(&hub, &laptop)).await;
     assert!(report.errors.is_empty(), "{:?}", report.errors);
-    assert!(fresh.state.conflicts.contains(THREAD));
+    assert!(fresh.state.conflicts.contains_key(THREAD));
     fresh.cycle(&client(&hub, &laptop)).await;
     assert_eq!(hub.server.sync_store().unwrap().record(THREAD).unwrap().length as usize, first.len());
 }

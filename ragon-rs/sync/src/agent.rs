@@ -88,6 +88,15 @@ pub struct ThreadState {
     pub missing: u32,
 }
 
+/// A conversation whose hub copy is not continued by this device's file: it is not uploaded.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conflict {
+    /// When it was found, in Unix milliseconds.
+    pub since_ms: u64,
+    /// `ragon fork` continued the local history since: nothing is left to do, so it is not shown.
+    pub forked: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     pub cursor: u64,
@@ -96,8 +105,8 @@ pub struct State {
     /// Threads deleted on the hub: never published again from here.
     pub deleted: BTreeSet<String>,
     /// Same-device divergences held until the user continues in a separate conversation.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub conflicts: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub conflicts: BTreeMap<String, Conflict>,
     pub clock: String,
 }
 
@@ -110,6 +119,16 @@ pub struct Report {
     pub deleted_on_hub: Vec<String>,
     pub applied: Vec<String>,
     pub errors: Vec<String>,
+}
+
+/// When a thread was made, in Unix milliseconds: its id is a UUIDv7, which begins with that.
+fn made_ms(thread: &str) -> u64 {
+    let digits: String = thread.chars().filter(char::is_ascii_hexdigit).take(12).collect();
+    u64::from_str_radix(&digits, 16).unwrap_or(0)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 pub struct Agent {
@@ -167,6 +186,7 @@ impl Agent {
     pub async fn cycle(&mut self, hub: &HubClient) -> Report {
         let mut report = Report::default();
         let locals = scan::scan(&self.codex_home);
+        self.notice_forks(&locals);
         self.publish(hub, &locals, &mut report).await;
         self.publish_meta(hub, &locals, &mut report).await;
         self.notice_deletions(hub, &locals, &mut report).await;
@@ -177,6 +197,20 @@ impl Agent {
             report.errors.push(format!("could not keep the agent's state: {err}"));
         }
         report
+    }
+
+    /// A conflict whose local history the user continued with `ragon fork` since it was found is settled.
+    fn notice_forks(&mut self, locals: &[Local]) {
+        let Some(first) = self.state.conflicts.values().filter(|conflict| !conflict.forked).map(|conflict| conflict.since_ms).min() else { return };
+        for local in locals.iter().filter(|local| made_ms(&local.thread) >= first) {
+            let Some(meta) = scan::session_meta(local) else { continue };
+            let Some(origin) = meta.get("forked_from_id").and_then(Value::as_str) else { continue };
+            if let Some(conflict) = self.state.conflicts.get_mut(origin)
+                && made_ms(&local.thread) >= conflict.since_ms
+            {
+                conflict.forked = true;
+            }
+        }
     }
 
     /// Whether a rollout stays on this device, and why.
@@ -195,9 +229,6 @@ impl Agent {
 
     async fn publish(&mut self, hub: &HubClient, locals: &[Local], report: &mut Report) {
         for local in locals {
-            if self.state.conflicts.contains(&local.thread) {
-                continue;
-            }
             let entry = self.state.rollouts.entry(local.rollout.clone()).or_insert_with(|| {
                 let meta = scan::session_meta(local).unwrap_or_default();
                 RolloutState {
@@ -220,7 +251,9 @@ impl Agent {
             }
             let state = entry.clone();
             let held = self.hold_reason(&state);
-            let excluded_now = held.as_deref().is_some_and(|why| why.contains("exclude")) && state.held.is_none() && state.offset > 0;
+            // In a conflict the hub holds a copy, also when the state that knew of it was lost.
+            let conflict = self.state.conflicts.contains_key(&local.thread);
+            let excluded_now = held.as_deref().is_some_and(|why| why.contains("exclude")) && state.held.is_none() && (state.offset > 0 || conflict);
             if let Some(entry) = self.state.rollouts.get_mut(&local.rollout) {
                 entry.held = held.clone();
             }
@@ -233,6 +266,7 @@ impl Agent {
                                 (0, sync_store::prefix_hash(b""), Chain::new().saved().0, 0, (0, 0));
                         }
                         self.state.threads.remove(&state.thread);
+                        self.state.conflicts.remove(&state.thread);
                     }
                     Err(err) => {
                         // Not held yet, so the next cycle withdraws it again.
@@ -244,7 +278,7 @@ impl Agent {
                 }
                 continue;
             }
-            if held.is_some() || state.source.is_empty() || state.stamp == local.stamp {
+            if held.is_some() || conflict || state.source.is_empty() || state.stamp == local.stamp {
                 continue;
             }
             match self.upload(hub, local, report).await {
@@ -311,7 +345,9 @@ impl Agent {
                         recovered.push(&buffer[..count]);
                     }
                     if recovered.len() != length || recovered.digest() != hash {
-                        self.state.conflicts.insert(state.thread);
+                        // Known as published, so that its deletion and its archive state still go both ways.
+                        self.state.threads.entry(state.thread.clone()).or_default().hub_thread = state.hub_thread;
+                        self.state.conflicts.insert(state.thread, Conflict { since_ms: now_ms(), forked: false });
                         return Ok(());
                     }
                     (state.chain, state.chain_len) = recovered.saved();
@@ -355,9 +391,6 @@ impl Agent {
         let names = scan::names(&self.codex_home);
         let threads: Vec<String> = self.state.threads.keys().cloned().collect();
         for thread in threads {
-            if self.state.conflicts.contains(&thread) {
-                continue;
-            }
             let mine: Vec<&Local> = locals.iter().filter(|local| local.thread == thread).collect();
             let Some(newest) = mine.iter().max_by(|a, b| a.file.cmp(&b.file)) else { continue };
             let Some(state) = self.state.threads.get(&thread).cloned() else { continue };
@@ -394,9 +427,6 @@ impl Agent {
         let present: BTreeSet<&str> = locals.iter().map(|local| local.thread.as_str()).collect();
         let threads: Vec<String> = self.state.threads.keys().cloned().collect();
         for thread in threads {
-            if self.state.conflicts.contains(&thread) {
-                continue;
-            }
             if present.contains(thread.as_str()) {
                 if let Some(state) = self.state.threads.get_mut(&thread) {
                     state.missing = 0;
@@ -422,6 +452,7 @@ impl Agent {
 
     fn forget_thread(&mut self, thread: &str) {
         self.state.threads.remove(thread);
+        self.state.conflicts.remove(thread);
         self.state.rollouts.retain(|_, rollout| rollout.thread != thread);
     }
 
@@ -441,9 +472,6 @@ impl Agent {
                 continue;
             }
             let Some(thread) = self.local_thread(hub_thread) else { continue };
-            if self.state.conflicts.contains(&thread) {
-                continue;
-            }
             match self.codex(&["delete", "--force", &thread]).await {
                 Ok(()) => report.applied.push(format!("deleted {thread}")),
                 Err(err) => report.errors.push(format!("could not delete {thread} here: {err}")),
@@ -462,9 +490,6 @@ impl Agent {
             }
             let Some(hub_thread) = record.get("thread").and_then(Value::as_str) else { continue };
             let Some(thread) = self.local_thread(hub_thread) else { continue };
-            if self.state.conflicts.contains(&thread) {
-                continue;
-            }
             let Some(reading) = record.get("archived_hlc").and_then(Value::as_str).and_then(Hlc::parse) else { continue };
             let archived = record.get("archived").and_then(Value::as_bool).unwrap_or(false);
             let Some(state) = self.state.threads.get(&thread).cloned() else { continue };
@@ -520,7 +545,7 @@ impl Agent {
     pub fn pending(&self, locals: &[Local]) -> usize {
         locals
             .iter()
-            .filter(|local| !self.state.conflicts.contains(&local.thread))
+            .filter(|local| !self.state.conflicts.contains_key(&local.thread))
             .filter(|local| self.state.rollouts.get(&local.rollout).is_none_or(|state| state.held.is_none() && state.stamp != local.stamp))
             .count()
     }
@@ -528,7 +553,7 @@ impl Agent {
     /// What `ragon sync status` reads: written when it changes, and at least every 30 seconds so
     /// its time says the agent is alive.
     pub fn write_status(&mut self, hub: &str, hub_node: Option<&str>, report: &Report, pending: usize) {
-        let conflicts: Vec<_> = self.state.conflicts.iter().map(|thread| {
+        let conflicts: Vec<_> = self.state.conflicts.iter().filter(|(_, conflict)| !conflict.forked).map(|(thread, _)| {
             format!("Sync conflict for {thread}: the hub's copy differs from this device's file. Run `ragon fork {thread}` to continue the local history separately.")
         }).collect();
         let body = json!({
