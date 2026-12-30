@@ -121,3 +121,26 @@ def test_run_session_debug_and_oserror_handling(
     assert str(tmp_path / "logs_2.sqlite") in out
     assert "ragon-admin logs mcp" in out
     assert "Failed to run ragon: exec failed on node-a" in out
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6166: a stale code or docs index is reported as built")
+@pytest.mark.parametrize("stale", ["ragon-code", "ragon-docs"])
+def test_stale_code_index_is_not_reported_built(monkeypatch, capsys, stale):
+    """`ragon-admin run` must build again while either index is missing or out of date."""
+    from dreamference.runner import codex_branded_builder as builder_module
+
+    built = []
+
+    def current(cls, crate_dir, stamp_name, bin_names):
+        return stale not in bin_names
+
+    monkeypatch.setattr(builder_module.sys, "platform", "linux")
+    monkeypatch.setattr(builder_module.CodexBrandedBuilder, "is_current", classmethod(lambda cls: True))
+    monkeypatch.setattr(builder_module.CodexBrandedBuilder, "crate_is_current", classmethod(current))
+    monkeypatch.setattr(
+        builder_module.CodexBrandedBuilder,
+        "build",
+        classmethod(lambda cls, force=False: built.append(True) or True),
+    )
+    assert CodexInstaller.install_if_missing() is True
+    assert built == [True], capsys.readouterr().out
