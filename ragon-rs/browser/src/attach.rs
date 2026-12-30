@@ -12,7 +12,7 @@
 use crate::devtools::DevToolsPipe;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::read_tools::BrowserRuntime;
-use crate::websocket::WebSocket;
+use crate::websocket::{UpgradeUnavailable, WebSocket};
 #[cfg(unix)]
 use rustix::fs::{Mode, OFlags, fstat, openat};
 #[cfg(unix)]
@@ -558,7 +558,13 @@ fn connect(endpoint: &Endpoint, consent: Duration) -> Result<(DevToolsPipe, Stri
     let stream = WebSocket::dial(endpoint.port, consent.min(LOOPBACK_DIAL_TIMEOUT))
         .map_err(AttachError::Unreachable)?;
     let socket = WebSocket::upgrade(stream, endpoint.port, &endpoint.path, deadline)
-        .map_err(classify)?;
+        .map_err(|error| {
+            if error.get_ref().is_some_and(|cause| cause.is::<UpgradeUnavailable>()) {
+                AttachError::Unreachable(error)
+            } else {
+                classify(error)
+            }
+        })?;
     let mut pipe = DevToolsPipe::from_socket(socket);
     let id = pipe
         .send("Browser.getVersion", json!({}), None, deadline)
@@ -1090,14 +1096,15 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6249: a stale HTTP endpoint prevents trying the next browser"]
     fn a_reused_endpoint_returning_404_tries_the_next_browser() {
         let (http, stale) = server::listen();
         let reply = thread::spawn(move || {
             use std::io::Write as _;
             let (mut stream, _) = http.accept().unwrap();
             server::read_request(&mut stream);
-            stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").unwrap();
+            stream
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
         });
         let (port, browser) = mock_browser(Duration::ZERO, true);
         let (first, second) = (browser_dir(stale), browser_dir(port));

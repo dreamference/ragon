@@ -142,6 +142,18 @@ pub struct WebSocket {
     max_message: usize,
 }
 
+/// A well-formed HTTP reply from a listener that does not offer this WebSocket.
+#[derive(Debug)]
+pub(crate) struct UpgradeUnavailable;
+
+impl std::fmt::Display for UpgradeUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WebSocket upgrade was refused")
+    }
+}
+
+impl std::error::Error for UpgradeUnavailable {}
+
 impl WebSocket {
     /// Connects to `127.0.0.1:<port>` and performs the opening handshake for `path`, all under
     /// `deadline`. A browser waiting for a person's consent keeps the handshake pending, so the
@@ -206,6 +218,15 @@ impl WebSocket {
         if !(status.starts_with("HTTP/1.1 101")
             && status[12..].chars().next().is_none_or(char::is_whitespace))
         {
+            let mut fields = status.split_ascii_whitespace();
+            if matches!(fields.next(), Some("HTTP/1.0" | "HTTP/1.1"))
+                && let Some(code) = fields.next().filter(|code| code.len() == 3)
+                && let Ok(code) = code.parse::<u16>()
+                && matches!(code, 200..=599)
+                && !matches!(code, 401 | 403)
+            {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, UpgradeUnavailable));
+            }
             return Err(invalid("WebSocket upgrade was refused"));
         }
         let (mut upgrade, mut connection, mut accept) = (false, false, None);
