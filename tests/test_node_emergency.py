@@ -324,16 +324,8 @@ def _backup_home(home: Path, roots: Path, *, accounts: bool) -> None:
     "passphrase",
     [
         pytest.param("correct horse battery", id="short"),
-        pytest.param(
-            "p" * 300,
-            id="long",
-            marks=pytest.mark.xfail(strict=True, reason="bug #5794: passphrase is truncated"),
-        ),
-        pytest.param(
-            "𐀀" * 1024,
-            id="unicode-limit",
-            marks=pytest.mark.xfail(strict=True, reason="bug #5794: request is truncated"),
-        ),
+        pytest.param("p" * 300, id="long"),
+        pytest.param("𐀀" * 1024, id="unicode-limit"),
     ],
 )
 def test_promote_restores_the_primary_backup_from_a_share_onto_a_secondary_with_none_of_its_own(
@@ -455,6 +447,13 @@ def test_the_page_body_is_json_on_standard_input(tmp_path):
     )
     assert emergency.answer("restart", json.dumps({"code": " 12345678 \n"}))["ok"] is True
     assert emergency.answer("status", "")["ok"] is True
+    assert emergency.answer("restart", " " * (16 * 1024 + 1))["error"] == MESSAGES["large_input"]
+    assert (
+        emergency.answer("promote", json.dumps({"code": "12345678", "passphrase": "p" * 1025}))[
+            "error"
+        ]
+        == MESSAGES["large_passphrase"]
+    )
 
 
 def test_primary_url_reader_matches_the_web_server():

@@ -57,7 +57,8 @@ pub const PAGE_HTML: &str = include_str!("../../static/emergency.html");
 pub const PAGE_JS: &str = include_str!("../../static/emergency.js");
 
 /// A body holds a code and a passphrase, nothing more.
-const BODY_CAP: usize = 4096;
+// One escaped JSON surrogate pair can use twelve bytes per passphrase character.
+const BODY_CAP: usize = 16 * 1024;
 /// Restart starts the server in the background and answers at once; promote restores a backup.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
 const CHANGE_TIMEOUT: Duration = Duration::from_secs(180);
@@ -276,6 +277,19 @@ async fn change(server: Arc<Server>, request: Request, verb: &'static str) -> Re
             json!({ "ok": false, "error": "The request could not be read." }),
         );
     };
+    if body["passphrase"]
+        .as_str()
+        .is_some_and(|passphrase| passphrase.chars().count() > crate::policy::ADMIN_SECRET_MAX)
+    {
+        return answer(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "ok": false,
+                "error": format!("The backup passphrase may contain at most {} characters.",
+                                 crate::policy::ADMIN_SECRET_MAX),
+            }),
+        );
+    }
     let backend = server.admin.parts().emergency;
     match backend.call(verb, body).await {
         Some(value) => {
