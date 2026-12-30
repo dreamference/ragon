@@ -568,6 +568,7 @@ class Engine(BaseHTTPRequestHandler):
     load_seconds: ClassVar[float] = 0.0
     load_status: ClassVar[int] = 200
     unload_status: ClassVar[int] = 200
+    models: ClassVar[bytes | None] = None
 
     def log_message(self, *args):
         pass
@@ -586,7 +587,7 @@ class Engine(BaseHTTPRequestHandler):
         Engine.seen.append(("GET", self.path, self.headers.get("Authorization")))
         data = [{"id": BASE, "root": BASE, "max_model_len": 262144}]
         data += [{"id": name, "parent": BASE} for name in Engine.loaded]
-        self.answer(json.dumps({"data": data}).encode())
+        self.answer(json.dumps({"data": data}).encode() if Engine.models is None else Engine.models)
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
@@ -622,6 +623,7 @@ def gate(tmp_path, monkeypatch):
     monkeypatch.setattr(ModelGateAuth, "lookup", accept)
     Engine.seen, Engine.loaded, Engine.load_seconds = [], [], 0.0
     Engine.load_status = Engine.unload_status = 200
+    Engine.models = None
     engine = ThreadingHTTPServer(("127.0.0.1", 0), Engine)
     threading.Thread(target=engine.serve_forever, daemon=True).start()
     state = tmp_path / "gate"
@@ -1333,3 +1335,34 @@ def test_a_loaded_adapter_does_not_wait_behind_another_adapters_load(gate):
         assert "cpp" not in Engine.loaded, "the loaded adapter waited for the other's load"
         loading.result(timeout=20)
     assert Engine.loaded == ["rust", "cpp"]
+
+
+@pytest.mark.parametrize("remembered", [True, False], ids=["remembered", "first-use"])
+@pytest.mark.parametrize(
+    "answer",
+    [b"broken", b"{}", b'{"data":null}', b'{"data":42}', b'{"data":["rust"]}', b'{"data":[{}]}'],
+    ids=["no-json", "no-data", "data-null", "data-a-number", "card-a-string", "card-without-id"],
+)
+def test_an_unusable_list_of_models_is_a_503_and_nothing_is_sent(gate, answer, remembered):
+    if remembered:
+        call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
+    held = list(Engine.loaded)
+    Engine.models, Engine.seen = answer, []
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
+    assert refused.value.code == 503
+    assert json.load(refused.value)["error"]["code"] == "adapter_unavailable"
+    assert {entry[0] for entry in Engine.seen} == {"GET"} and Engine.loaded == held
+    # The engine says it again: the next request is served.
+    Engine.models = None
+    assert b"rust" in call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
+
+
+def test_an_engine_with_an_empty_list_is_given_the_adapter(gate):
+    Engine.models = b'{"data":[]}'
+    assert b"rust" in call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"})
+    assert [entry[1] for entry in Engine.seen] == [
+        "/v1/models",
+        "/load_lora_adapter",
+        "/v1/responses",
+    ]

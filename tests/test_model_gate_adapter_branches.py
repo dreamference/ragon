@@ -100,6 +100,43 @@ def test_an_adapter_is_not_sent_to_an_engine_that_does_not_say_what_it_holds(ada
     assert refusal[1]["error"]["code"] == "adapter_unavailable"
 
 
+UNUSABLE = {
+    "no-json": b"broken",
+    "nested-too-deep": b"[" * 200_000,
+    "a-list": b"[]",
+    "no-data": b'{"object": "list"}',
+    "data-null": b'{"data": null}',
+    "data-a-number": b'{"data": 42}',
+    "data-an-object": b'{"data": {"id": "fix"}}',
+    "card-a-string": b'{"data": ["fix"]}',
+    "card-without-an-id": b'{"data": [{"parent": "org/base"}]}',
+    "card-with-a-number-for-an-id": b'{"data": [{"id": 7, "parent": "org/base"}]}',
+    "card-with-an-empty-id": b'{"data": [{"id": "", "parent": "org/base"}]}',
+    "card-with-a-number-for-a-parent": b'{"data": [{"id": "fix", "parent": 7}]}',
+    "one-good-card-and-one-bad": b'{"data": [{"id": "fix", "parent": "org/base"}, {}]}',
+}
+
+
+@pytest.mark.parametrize("separator", [":", "+"])
+@pytest.mark.parametrize("body", UNUSABLE.values(), ids=UNUSABLE)
+def test_an_answer_that_is_no_list_of_models_does_not_say_what_the_engine_holds(body, separator):
+    assert ModelGateAdapters.engine_adapters(body, separator) is None
+
+
+def test_a_ragon_serve_card_that_names_no_adapter_after_the_plus_is_unusable():
+    body = b'{"data": [{"id": "org/base"}, {"id": "org/base+"}]}'
+
+    assert ModelGateAdapters.engine_adapters(body, "+") is None
+
+
+@pytest.mark.parametrize("separator", [":", "+"])
+@pytest.mark.parametrize(
+    "body", [b'{"data": []}', b'{"data": [{"id": "org/base", "parent": null}]}']
+)
+def test_a_list_without_adapters_is_an_engine_that_holds_none(body, separator):
+    assert ModelGateAdapters.engine_adapters(body, separator) == []
+
+
 # -- the engine's answer -------------------------------------------------------------------------------
 
 
@@ -153,7 +190,9 @@ def test_a_load_the_engine_answers_with_success_false_is_a_refusal_not_the_base(
     calls = []
 
     async def engine_call(method, path, payload):
-        calls.append(path)
+        calls.append((method, path))
+        if method == "GET":
+            return 200, b'{"data": [{"id": "org/base"}]}'
         return 200, b'{"success": false, "message": "rank too large"}'
 
     adapters.engine_call = engine_call
@@ -165,6 +204,7 @@ def test_a_load_the_engine_answers_with_success_false_is_a_refusal_not_the_base(
     assert refusal is not None and refusal[0] == 503
     assert refusal[1]["error"]["code"] == "adapter_unavailable"
     assert "rank too large" in refusal[1]["error"]["message"]
+    assert calls == [("GET", "/v1/models"), ("POST", "/load_lora_adapter")]
     assert "fix" not in adapters.loaded
 
 

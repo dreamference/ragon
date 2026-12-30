@@ -243,7 +243,8 @@ class ModelGateAdapters:
             listing: `listing()`'s answer.
 
         Returns:
-            list[str] | None: Their names, or None when the engine did not answer.
+            list[str] | None: Their names, or None when the engine did not answer or its answer is
+            no list of models.
         """
         status, body = await self.engine_call("GET", MODELS_PATH, None)
         return self.engine_adapters(body, self.separator(listing)) if status == HTTP_OK else None
@@ -321,29 +322,39 @@ class ModelGateAdapters:
     # -- /v1/models ----------------------------------------------------------------------------
 
     @classmethod
-    def engine_adapters(cls, body: bytes, separator: str = ENGINE_SEPARATOR) -> list[str]:
+    def engine_adapters(cls, body: bytes, separator: str = ENGINE_SEPARATOR) -> list[str] | None:
         """The adapter names the engine's own `/v1/models` lists.
+
+        An answer that cannot be read says nothing about what the engine holds: it is never taken
+        for an engine without adapters.
 
         Args:
             body: Its JSON body.
             separator: The engine's: ragon-serve lists `<base>+<name>`, SGLang the bare name.
 
         Returns:
-            list[str]: Names of the entries that have a parent.
+            list[str] | None: Names of the entries that are adapters; None when the body is no JSON,
+            has no `data` list, or an entry has no usable id or parent.
         """
         try:
-            data = json.loads(body).get("data")
-        except (ValueError, AttributeError):
-            return []
+            record = json.loads(body)
+        except (ValueError, RecursionError):
+            return None
+        data = record.get("data") if isinstance(record, dict) else None
+        if not isinstance(data, list):
+            return None
         names = []
-        for entry in data or []:
-            if not isinstance(entry, dict):
-                continue
-            ident = str(entry.get("id"))
+        for entry in data:
+            ident = entry.get("id") if isinstance(entry, dict) else None
+            if not isinstance(ident, str) or not isinstance(entry.get("parent"), str | None):
+                return None
             if separator == ADAPTER_SEPARATOR and separator in ident:
-                names.append(ident.partition(separator)[2])
-            elif entry.get("parent"):
-                names.append(ident)
+                ident = ident.partition(separator)[2]
+            elif ident and not entry.get("parent"):
+                continue
+            if not ident:
+                return None
+            names.append(ident)
         return names
 
     @classmethod
