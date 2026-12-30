@@ -4,7 +4,7 @@ set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 5623 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 
-copy_source desktop
+copy_source desktop ragon-rs/vectors/project-folder-names.json
 cd "$fixture/source/desktop/electron"
 install_js
 npm test -- "src/projectfolders.test.ts" -t "failed_upload_leaves_no_partial_file" \
