@@ -1884,3 +1884,21 @@ async fn a_stopped_bridge_says_so_to_a_message() {
     let sent = stand.sent_texts();
     assert!(sent.len() == 1 && sent[0].contains("has stopped") && sent[0].contains("ragon pair wechat"), "{sent:?}");
 }
+
+#[tokio::test]
+#[ignore = "bug #6041"]
+async fn a_number_with_the_shown_code_picks_that_choice() {
+    let mut rig = rig("pick-code", false, false).await;
+    open_question(&mut rig, &["Red", "Blue"], 70).await;
+    let text = rig.stand.sent_texts().into_iter().find(|t| t.contains("Which one?")).unwrap();
+    let code: String = text.split("(code ").nth(1).unwrap().chars().take(4).collect();
+    // A number outside the list answers nothing and never becomes a task.
+    rig.poll(batch("q1", vec![msg(2, USER, &format!("7 {code}"), "ctx-2")])).await;
+    settle().await;
+    assert!(rig.responses.lock().unwrap().is_empty(), "there is no seventh choice");
+    assert_eq!(rig.turn_starts().len(), 1, "a reply naming an open code never reaches the model");
+    rig.poll(batch("q2", vec![msg(3, USER, &format!("2 {code}"), "ctx-3")])).await;
+    until("answered", || !rig.responses.lock().unwrap().is_empty()).await;
+    assert_eq!(rig.responses.lock().unwrap()[0].1, json!({ "answers": { "q1": { "answers": ["Blue"] } } }));
+    assert_eq!(rig.turn_starts().len(), 1);
+}
