@@ -201,7 +201,6 @@
   "admin.dashboard.dashboardText.gpu": "GPU",
   "admin.dashboard.dashboardText.gpuValue": "{name} · زیرِ استعمال",
   "admin.dashboard.dashboardText.gpuValue.2": "{name} · خالی",
-  "admin.dashboard.dashboardText.untestedChip": "{gpu} · غیر آزمودہ چپ",
   "admin.dashboard.dashboardText.temperature": "درجہ حرارت",
   "admin.dashboard.dashboardText.temperatureValue": "{temp} °C",
   "admin.dashboard.dashboardText.version": "ورژن",

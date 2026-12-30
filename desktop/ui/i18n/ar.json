@@ -201,7 +201,6 @@
   "admin.dashboard.dashboardText.gpu": "وحدة المعالجة الرسومية",
   "admin.dashboard.dashboardText.gpuValue": "{name} · قيد الاستخدام",
   "admin.dashboard.dashboardText.gpuValue.2": "{name} · متاحة",
-  "admin.dashboard.dashboardText.untestedChip": "{gpu} · شريحة غير مختبَرة",
   "admin.dashboard.dashboardText.temperature": "الحرارة",
   "admin.dashboard.dashboardText.temperatureValue": "{temp} °C",
   "admin.dashboard.dashboardText.version": "الإصدار",

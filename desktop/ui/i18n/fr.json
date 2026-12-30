@@ -201,7 +201,6 @@
   "admin.dashboard.dashboardText.gpu": "GPU",
   "admin.dashboard.dashboardText.gpuValue": "{name} · en cours d'utilisation",
   "admin.dashboard.dashboardText.gpuValue.2": "{name} · libre",
-  "admin.dashboard.dashboardText.untestedChip": "{gpu} · puce non testée",
   "admin.dashboard.dashboardText.temperature": "Température",
   "admin.dashboard.dashboardText.temperatureValue": "{temp} °C",
   "admin.dashboard.dashboardText.version": "Version",

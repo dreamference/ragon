@@ -201,7 +201,6 @@
   "admin.dashboard.dashboardText.gpu": "GPU",
   "admin.dashboard.dashboardText.gpuValue": "{name} · inatumika",
   "admin.dashboard.dashboardText.gpuValue.2": "{name} · wazi",
-  "admin.dashboard.dashboardText.untestedChip": "{gpu} · chipu ambayo haijajaribiwa",
   "admin.dashboard.dashboardText.temperature": "Joto",
   "admin.dashboard.dashboardText.temperatureValue": "{temp} °C",
   "admin.dashboard.dashboardText.version": "Toleo",

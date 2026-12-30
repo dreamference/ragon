@@ -201,7 +201,6 @@
   "admin.dashboard.dashboardText.gpu": "GPU",
   "admin.dashboard.dashboardText.gpuValue": "{name} · ఉపయోగంలో",
   "admin.dashboard.dashboardText.gpuValue.2": "{name} · ఖాళీ",
-  "admin.dashboard.dashboardText.untestedChip": "{gpu} · పరీక్షించని చిప్",
   "admin.dashboard.dashboardText.temperature": "ఉష్ణోగ్రత",
   "admin.dashboard.dashboardText.temperatureValue": "{temp} °C",
   "admin.dashboard.dashboardText.version": "వెర్షన్",
