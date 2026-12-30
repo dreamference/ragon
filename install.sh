@@ -146,6 +146,7 @@ HOST_SETUP=1
 HOST_SETUP_YES=0
 MODEL=1
 APP=1
+APP_PROBE_FAILED=0
 DRY_RUN=0
 UNDO_REMOTE_LOGIN=0
 ACCEPT_UNTESTED_CHIP=0
@@ -2245,9 +2246,16 @@ if [ "$os" = "unknown-linux-gnu" ]; then
                 if app_version="$("$APP_PATH/Ragon" --version --no-sandbox 2>>"$WORK/app.log" < /dev/null)"; then
                     say "   ragon-app --version: $(printf '%s' "$app_version" | head -n 1)"
                 else
-                    missing="$(ldd "$APP_PATH/Ragon" 2>/dev/null | awk '/not found/ {printf "%s ", $1}')"
+                    APP_PROBE_FAILED=1
+                    missing="$(ldd "$APP_PATH/Ragon" 2>/dev/null | awk '/not found/ {printf "%s ", $1}' || true)"
                     say "⚠️  The app did not answer \`ragon-app --version\`${missing:+; libraries missing: $missing(install the packages that provide them)}."
-                    step failed "desktop app: it does not start here${missing:+ (missing $missing)}; see $WORK/app.log"
+                    if (umask 077; mkdir -p "$LOG_DIR" && cat "$WORK/app.log" >> "$LOG"); then
+                        app_diagnostic="Log: $LOG"
+                    else
+                        cat "$WORK/app.log" >&2
+                        app_diagnostic="See the diagnostic above"
+                    fi
+                    step failed "desktop app: it does not start here${missing:+ (missing $missing)}. $app_diagnostic"
                 fi
                 if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
                     say "   This session has no screen: the app is in place and opens from a desktop session. --no-app leaves it out."
@@ -2970,6 +2978,9 @@ if [ "$ROLE" = "node" ]; then
         say "🎉 Done. \`ragon\` is the terminal agent."
     fi
     if [ "$FAILED" = 0 ] && [ "$NEW_MACHINE" = 1 ] && [ "$INSTALL_KIND" = first ] && [ "$MAC_NODE" = 0 ]; then say "   $GROW_NOTE"; fi
+elif [ "$APP_PROBE_FAILED" = 1 ]; then
+    say "❌ The Desktop startup check failed. $app_diagnostic"
+    FAILED=1
 else
     say "🎉 Done. \`ragon\` needs a Ragon node to talk to: start one on a GB10 or an AMD Strix Halo (or on a Mac: run this installer there with --role node), or name one with \`ragon login --primary <address>\`; then run \`ragon\`."
 fi
