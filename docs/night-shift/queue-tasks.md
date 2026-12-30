@@ -23,7 +23,7 @@ From a shell, write `ragon night add …`, `ragon night list` and so on. Queuein
 | `--best-of N` | How many attempts this task gets (3 unless you change it) |
 | `--on <primary>` | From a client: send the task to your primary, which works it once. Other [nodes](../nodes/connect.md) only compute the model and refuse it |
 
-Without `--test`, the model compares the attempts and picks one.
+Without `--test`, Night Shift uses `[night] test` from `dreamference.toml` or detects `pytest`, `cargo test` or `npm test`; when none is found, the model compares the attempts and picks one.
 
 ## Repeat a task
 
@@ -46,8 +46,8 @@ autofill = true
 autofill_max = 5   # 1 to 5 tasks a night
 ```
 
-Each night then starts by queueing small tasks from failing tests in your latest CI run on `main` and
-unchecked items in the repository's `specs/` folder. See what it would queue first:
+Each night then starts by queueing small tasks from failing tests in your latest CI run on `main`,
+QA findings, and unchecked items or `TODO:` lines in the repository's `specs/` folder. See what it would queue first:
 
 ```bash
 ragon-admin night autofill --dry-run
