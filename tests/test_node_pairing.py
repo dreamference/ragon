@@ -4911,6 +4911,17 @@ def test_a_key_sent_again_to_an_account_that_gave_it_back_is_on_record(monkeypat
     assert KeyAccounts.may_have(NodePairing.stored(NODE)).keys() == {"owner", "guest"}
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5790: a saved fleet entry blocks push enrollment")
+def test_push_replaces_an_imported_fleet_placeholder(push_recording):
+    from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
+
+    AdminClusterIndexActions._apply_nodes([{"node": NODE, "name": "Imported secondary"}])
+    assert NodePairing.stored(NODE)["imported"] is True
+    assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert NodePairing.is_member(NODE)
+    assert NodePairing.stored(NODE).get("imported") is None
+
+
 def test_a_push_leaves_the_unconfirmed_record_of_another_account(push_recording, capsys):
     """#1756: that record is all that is known here of the key which the other account may have."""
     other = {"node": NODE, "name": "n", "user": "someone-else", "unconfirmed": True}

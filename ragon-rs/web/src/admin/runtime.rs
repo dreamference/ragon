@@ -1993,6 +1993,36 @@ mod tests {
         assert!(fleet.complete_nodes().is_none());
     }
 
+    #[test]
+    #[ignore = "bug #5790: an imported fleet placeholder makes the inventory incomplete"]
+    fn imported_unpaired_placeholder_does_not_block_confirmed_fleet() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".config/dreamference");
+        let records = config.join("nodes");
+        std::fs::create_dir_all(&records).unwrap();
+        let local = "11111111-1111-4111-8111-111111111111";
+        let peer = "22222222-2222-4222-8222-222222222222";
+        let imported = "33333333-3333-4333-8333-333333333333";
+        std::fs::write(config.join("node-id"), local).unwrap();
+        std::fs::write(config.join("node-advertise.json"), r#"{"auth":"primary"}"#).unwrap();
+        let record = |id| records.join(format!("{id}.json"));
+        std::fs::write(record(peer), json!({"node": peer, "name": "Peer", "user": "sample"}).to_string()).unwrap();
+        std::fs::write(record(imported), json!({"node": imported, "name": "Imported", "imported": true}).to_string()).unwrap();
+        let server = Server::new(Config::for_test(home.path(), home.path().join("ragon"), 3100)).unwrap();
+        install(&server, home.path());
+        let fleet = server.admin.parts().fleet.clone();
+        let ids = || {
+            let mut ids: Vec<_> = fleet.complete_nodes().unwrap().into_iter().map(|node| node.id).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(), [local, peer]);
+        std::fs::write(record(imported), json!({"node": imported, "name": "Imported", "user": "sample"}).to_string()).unwrap();
+        assert_eq!(ids(), [local, peer, imported]);
+        std::fs::write(record(imported), json!({"node": imported, "name": "Imported", "imported": true, "user": 3}).to_string()).unwrap();
+        assert!(fleet.complete_nodes().is_none());
+    }
+
     #[tokio::test]
     async fn startup_dispatches_only_the_local_node_through_admin_exec() {
         let home =

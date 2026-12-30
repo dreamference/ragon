@@ -63,3 +63,5 @@
 5462 tests/test_ask_evals.py::test_inline_marker_does_not_hide_unfetched_forbidden_bare_url
 5463 tests/test_night_shift.py::test_replica_idle_interval_starts_at_first_zero_request_sample
 5464 tests/test_night_shift.py::test_slow_standby_probe_does_not_start_a_task_after_window_close
+5790 ragon-rs/web/src/admin/runtime.rs::imported_unpaired_placeholder_does_not_block_confirmed_fleet
+5790 tests/test_node_pairing.py::test_push_replaces_an_imported_fleet_placeholder
