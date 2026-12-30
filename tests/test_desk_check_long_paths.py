@@ -126,7 +126,7 @@ def test_an_existing_pdf_at_a_long_ordinary_path_is_opened(
     desk_check, tmp_path, monkeypatch, capsys, request
 ):
     file = _long_directory(tmp_path) / "packet.pdf"
-    file.write_bytes(b"%PDF-1.4")
+    (Path(PREFIX + str(file)) if os.name == "nt" else file).write_bytes(b"%PDF-1.4")
     request.getfixturevalue("windows_paths")
     opened = []
 
