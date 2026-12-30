@@ -8334,6 +8334,80 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "bug #5923"]
+    async fn checkout_warning_clears_after_other_turn_finishes() {
+        let s = scratch("live-checkout-warnings");
+        let bare = make_bare_repo(&s.dir, "org/widget");
+        let repos_json = json!([
+            {
+                "full_name": "org/widget",
+                "default_branch": "main",
+                "updated_at": "2015-10-20T10:00:00Z",
+                "private": false,
+                "archived": false,
+                "mirror": false,
+                "permissions": { "pull": true, "push": true, "admin": true },
+                "clone_url": format!("file://{}", bare.display()),
+                "html_url": "https://forge.example.invalid/forge/org/widget",
+            }
+        ]);
+        let (forge_url, _forge_handle) = start_fake_forge(repos_json).await;
+        let (server, _probe) = test_server(&s.dir, Some(forge_url), true);
+        let cookie = owner_cookie(&server).await;
+
+        // Open checkout 1 for signal:chat1
+        let (_, open1, _) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/open",
+            json!({ "repo": "org/widget", "bridge": "signal", "chat": "chat1" }),
+        )
+        .await;
+        let thread1 = open1["thread"].as_str().unwrap().to_string();
+
+        // Open checkout 2 for signal:chat2 (same repo org/widget, different checkout)
+        let (_, open2, _) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/open",
+            json!({ "repo": "org/widget", "bridge": "signal", "chat": "chat2" }),
+        )
+        .await;
+        let thread2 = open2["thread"].as_str().unwrap().to_string();
+
+        let params2 = json!({ "threadId": thread2 });
+        server.observe_busy(2, "turn/started", Some(&params2));
+        let rec = load_index(&server.config.codex_home).into_iter().find(|r| r.thread == thread1).unwrap();
+        let watch = crate::repo_limits::RepoWatch::new(0, crate::repo_limits::RepoLimits::default());
+        assert!(server.chat_repos.register_turn_watch(
+            &server.config.codex_home, &rec, "turn-one", &thread1, 1, watch,
+        ));
+        let state_uri = format!("/api/repos/state?thread={thread1}");
+        let (status, state, _) = get_json(&server, &cookie, &state_uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state["warnings"].as_array().unwrap().len(), 1, "{state}");
+
+        server.observe_busy(2, "turn/completed", Some(&params2));
+        let (_, state, _) = get_json(&server, &cookie, &state_uri).await;
+        assert_eq!(state["warnings"], json!([]), "{state}");
+
+        let desk = s.dir.join("seed-work").join("org_widget");
+        git_sync(&desk, &[
+            "remote", "add", "forge", "https://FORGE.example.invalid/forge/org/widget.git/",
+        ]);
+        server.chat_repos.record_thread_place("desk-thread", desk);
+        let desk_params = json!({ "threadId": "desk-thread" });
+        server.observe_busy(3, "turn/started", Some(&desk_params));
+        let (_, state, _) = get_json(&server, &cookie, &state_uri).await;
+        assert!(state["warnings"].as_array().unwrap().iter().any(|w| {
+            w.as_str().is_some_and(|w| w.contains("another checkout") && w.contains("branch main"))
+        }), "{state}");
+        server.observe_busy(3, "turn/completed", Some(&desk_params));
+        let (_, state, _) = get_json(&server, &cookie, &state_uri).await;
+        assert_eq!(state["warnings"], json!([]), "{state}");
+    }
+
+    #[tokio::test]
     async fn concurrency_warnings_for_same_checkout_and_other_checkout_block_nothing() {
         let s = scratch("concurrency-warnings");
         let bare = make_bare_repo(&s.dir, "org/widget");
