@@ -611,6 +611,44 @@ def test_a_command_stops_at_the_earlier_of_its_timeout_and_the_deadline(setup, m
     assert run._run_capped(["true"], setup["repo"], setup["night"] / "out.log", 0) == "timeout"
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5797: a wall step exhausts the task budget")
+@pytest.mark.parametrize("cutoff", ["elapsed", "window", "stop"])
+def test_task_elapsed_timeout_survives_wall_clock_step(setup, monkeypatch, cutoff):
+    from dreamference.night_shift import night_shift_task_run
+
+    wall = 1_000.0
+    elapsed = 100.0
+    polls = 0
+    monkeypatch.setattr(night_shift_task_run, "time", SimpleNamespace(
+        time=lambda: wall, monotonic=lambda: elapsed,
+    ))
+    run = capped(setup, monkeypatch, deadline=wall + 600)
+    run.window_end = wall + 3_600
+
+    class Process:
+        def wait(self, timeout=None):
+            nonlocal wall, elapsed, polls
+            polls += 1
+            if polls == 1:
+                wall += 660
+                elapsed += 1
+            elif polls == 2:
+                if cutoff == "elapsed":
+                    elapsed += 600
+                elif cutoff == "window":
+                    wall = run.window_end
+                else:
+                    run.stop_event.set()
+            else:
+                return 0
+            raise subprocess.TimeoutExpired("fake wait", timeout)
+
+    monkeypatch.setattr(night_shift_task_run.subprocess, "Popen", lambda *args, **kwargs: Process())
+    assert run._run_capped(["true"], setup["repo"], setup["night"] / "out.log", 600) == "timeout"
+    assert polls == 2
+    assert len(run.stopped) == 1
+
+
 def test_a_command_never_waits_for_a_git_password_and_knows_it_is_the_night_run(setup):
     from dreamference.night_shift.night_shift_host import NIGHT_RUN_ENV
 
@@ -2143,6 +2181,24 @@ def test_replica_idle_interval_starts_at_first_zero_request_sample(monkeypatch):
     assert window.observe(idle) is not None
     assert window.observe(idle) is not None, "only 30 seconds of observed idleness"
     assert window.observe(idle) is None
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5797: metrics grace follows the wall clock")
+def test_idle_metrics_grace_survives_wall_clock_step(monkeypatch):
+    from dreamference.night_shift import night_shift_idle_window
+
+    wall = 1_000.0
+    elapsed = 100.0
+    monkeypatch.setattr(night_shift_idle_window, "time", SimpleNamespace(
+        time=lambda: wall, monotonic=lambda: elapsed,
+    ))
+    window = NightShiftIdleWindow(60)
+    assert window.observe(None) == 2.0
+    wall += 660
+    elapsed += 1
+    assert window.observe(None) == 4.0
+    elapsed += 120
+    assert window.observe(None) == "the model server's /metrics does not answer"
 
 
 def test_a_window_that_closes_while_waiting_reports_it(fake_host):
