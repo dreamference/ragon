@@ -254,6 +254,48 @@ mod tests {
     const REVIEWER: &str = "---\nname: code-reviewer\ndescription: Reviews code for quality\ntools: Read, Glob, Grep\nmodel: sonnet\n---\nYou are a code reviewer.\n";
 
     #[test]
+    #[ignore = "bug #5994"]
+    fn two_prepared_sessions_keep_their_own_role_files() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repo = fixture.path().join("repo");
+        let roles = repo.join(".claude/agents");
+        let home = fixture.path().join("home");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&roles).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("config.toml"),
+            format!("[projects.{}]\ntrust_level = \"trusted\"\n", toml_string(&repo.display().to_string())),
+        )
+        .unwrap();
+        assert!(ragon_skills::catalog::is_trusted(&home, &repo));
+
+        let write_reviewer = |body: &str| {
+            std::fs::write(
+                roles.join("review.md"),
+                format!("---\nname: fixture-reviewer\ndescription: Reviews\n---\n{body}\n"),
+            )
+            .unwrap();
+        };
+        let prepare_reviewer = || {
+            let (args, count, notes) = prepare(vec!["ragon".into()], &home, &repo);
+            assert!(count > 0, "{notes:?}");
+            let setting: toml::Table = args[2].to_str().unwrap().parse().unwrap();
+            PathBuf::from(setting["agents"]["fixture-reviewer"]["config_file"].as_str().unwrap())
+        };
+
+        write_reviewer("First session instructions");
+        let first = prepare_reviewer();
+        let original = std::fs::read_to_string(&first).unwrap();
+        assert!(original.contains("First session instructions"));
+
+        write_reviewer("Second session instructions");
+        let second = prepare_reviewer();
+        assert!(std::fs::read_to_string(second).unwrap().contains("Second session instructions"));
+        assert_eq!(std::fs::read_to_string(first).unwrap(), original);
+    }
+
+    #[test]
     fn an_agent_file_becomes_a_role() {
         let agent = parse(REVIEWER, Path::new("/r/.claude/agents/code-reviewer.md")).unwrap();
         assert_eq!(agent.name, "code-reviewer");
