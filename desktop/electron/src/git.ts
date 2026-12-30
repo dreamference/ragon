@@ -509,7 +509,12 @@ export async function log(root: string, count = 30): Promise<Commit[]> {
 /** A file the page names is that file: `[ab].txt` or `c*.txt` is not a pattern that also takes `b.txt` or `cd.txt`. */
 const LITERAL = { GIT_LITERAL_PATHSPECS: "1" };
 
-export const stage = async (root: string, files: unknown) => void (await git(root, ["add", "--", ...paths(root, files)], undefined, undefined, LITERAL));
+export async function stage(root: string, files: unknown): Promise<void> {
+  const list = paths(root, files);
+  const unmerged = await git(root, ["ls-files", "--unmerged", "--", ...list], undefined, undefined, LITERAL);
+  if (unmerged) throw new GitError("Review cannot stage files with an unresolved conflict. Resolve and stage them in Git.");
+  await git(root, ["add", "--", ...list], undefined, undefined, LITERAL);
+}
 export const unstage = async (root: string, files: unknown) => void (await git(root, ["restore", "--staged", "--", ...paths(root, files)], undefined, undefined, LITERAL));
 
 /** Throws away a file's unstaged changes; an untracked file is deleted (the page asks first). */

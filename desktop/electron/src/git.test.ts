@@ -197,7 +197,7 @@ describe("window-side git", () => {
     expect(fs.existsSync(path.join(root, "b.txt"))).toBe(true);
   });
 
-  it.fails("keeps the unmerged index entries when Review accepts a file (#5959)", async () => {
+  it("keeps the unmerged index entries when Review accepts a file (#5959)", async () => {
     const root = repo();
     try {
       run(root, "reset", "--hard", "HEAD");

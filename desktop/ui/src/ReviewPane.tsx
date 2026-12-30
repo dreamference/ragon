@@ -273,9 +273,13 @@ export function ReviewPane(props: ReviewPaneProps) {
 
   const confirmRevert = (what: string) => window.confirm(`Throw away ${what}? This cannot be undone from here.`);
 
+  const conflicts = new Set(ready ? status?.files.filter((file) => file.staged === "U").map((file) => file.path) : []);
+  const wholeFilePaths = files.map((file) => file.path).filter((file) => !conflicts.has(file));
+
   const fileActions = (file: FileDiff) => {
     if (currentHost !== "electron" || !root || scope === "turn" || scope === "commit" || scope === "branch" || scope === "uncommitted") return null;
     if (scope === "unstaged") {
+      if (conflicts.has(file.path)) return <span>Unresolved conflict</span>;
       return (
         <>
           <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, [file.path]))} title="Accept this file's changes: keep them and stage them for the commit">Accept</button>
@@ -288,6 +292,7 @@ export function ReviewPane(props: ReviewPaneProps) {
 
   const hunkActions = (file: FileDiff, index: number) => {
     if (currentHost !== "electron" || !root || (scope !== "unstaged" && scope !== "staged")) return null;
+    if (conflicts.has(file.path)) return null;
     const patch = hunkPatch(file, index);
     if (scope === "unstaged") {
       return (
@@ -573,14 +578,17 @@ export function ReviewPane(props: ReviewPaneProps) {
         ) : !windowGit ? null : root ? "…" : gitMissing ? "Git is unavailable on this machine." : !props.cwd ? "Name the project folder to see its changes." : "This folder is not in a git repository."}
       </div>
       {gitMissing && scope !== "turn" ? <div className="notice">{gitMissing}</div> : error ? <div className="notice">{error}</div> : null}
-      {currentHost === "electron" && files.length > 0 && root && ready && (scope === "unstaged" || scope === "staged") ? (
+      {conflicts.size > 0 && (scope === "unstaged" || scope === "staged") ? (
+        <div className="notice">Unresolved conflicts in {Array.from(conflicts).join(", ")}. Resolve them and mark them resolved in Git.</div>
+      ) : null}
+      {currentHost === "electron" && wholeFilePaths.length > 0 && root && ready && (scope === "unstaged" || scope === "staged") ? (
         <div className="review-all">
           {scope === "unstaged" ? (
             <>
-              <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, files.map((file) => file.path)))} title="Accept every changed file">Accept all</button>
-              <button className="link-button danger" onClick={() => confirmRevert("every unstaged change") && void step("revert", () => bridge.git.discard(root, files.map((file) => file.path)))} title="Undo every unstaged change">Undo all</button>
+              <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, wholeFilePaths))} title={conflicts.size > 0 ? "Accept changed files without conflicts" : "Accept every changed file"}>Accept all</button>
+              <button className="link-button danger" onClick={() => confirmRevert(conflicts.size > 0 ? "every unstaged change without conflicts" : "every unstaged change") && void step("revert", () => bridge.git.discard(root, wholeFilePaths))} title="Undo every unstaged change">Undo all</button>
             </>
-          ) : <button className="link-button" onClick={() => void step("unstage", () => bridge.git.unstage(root, files.map((file) => file.path)))}>Unstage all</button>}
+          ) : <button className="link-button" onClick={() => void step("unstage", () => bridge.git.unstage(root, wholeFilePaths))}>Unstage all</button>}
         </div>
       ) : null}
       {currentHost === "electron" && scope === "turn" && props.onRevertTurn && files.length > 0 ? (
