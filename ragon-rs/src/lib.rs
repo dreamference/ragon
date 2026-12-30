@@ -4619,6 +4619,35 @@ args = ["apps", "serve", "gmail"]
         assert!(error.to_string().contains("HTTP 503 Service Unavailable"));
     }
 
+    #[test]
+    #[ignore = "bug #5632: readiness timeout names an unsupported status command"]
+    async fn model_timeout_names_supported_status_command() {
+        const CHILD: &str = "RAGON_TEST_MODEL_TIMEOUT_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let base = stand_in(&[("/v1/models", "503 Service Unavailable", "{}")]);
+            let error = wait_for_model_within(&base, Duration::ZERO, Duration::ZERO, &|| false)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("HTTP 503 Service Unavailable"));
+            return;
+        }
+
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::model_timeout_names_supported_status_command", "--include-ignored", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let advice = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{advice}");
+        assert!(advice.contains("was not ready after"), "{advice}");
+        let expected = if cfg!(any(windows, target_os = "macos")) {
+            "`ragon server status`"
+        } else {
+            "`ragon-admin status`"
+        };
+        assert!(advice.contains(expected), "{advice}");
+    }
+
     // Exercise the production resolver and HTTPS clients in a separate process: the
     // pinned CA, startup environment and ten-second DNS stub are private to the test.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
