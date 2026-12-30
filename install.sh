@@ -660,7 +660,7 @@ mac_node_checks() {
         refuse_mac "memory: the size is unknown (sysctl hw.memsize gave no number)"
     elif [ "$MAC_SLOWER" = 1 ] && [ "$gb" -lt "$MAC_SLOWER_MIN_GB" ]; then
         refuse_mac "memory: $gb GB is not enough for this chip: older Apple silicon needs at least $MAC_SLOWER_MIN_GB GB for the full context ($MAC_SUPPORT_NOTE)"
-    elif [ "$gb" -lt "$MAC_SMALL_BELOW_GB" ]; then
+    elif [ "$full_speed" = 1 ] && [ "$gb" -lt "$MAC_SMALL_BELOW_GB" ]; then
         say "  ⚠️  memory: $gb GB. $MAC_SMALL_WARNING"
     elif [ "$gb" -eq "$MAC_TIGHT_GB" ] && [ "$too_old" = 0 ]; then
         say "  ⚠️  memory: $gb GB. $MAC_TIGHT_WARNING"
