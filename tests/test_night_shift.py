@@ -598,6 +598,23 @@ def capped(setup, monkeypatch, deadline, waits=5, scope=False):
     return run
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6079: scopes have no independent lifetime")
+def test_the_task_scope_enforces_the_earlier_command_limit(setup, monkeypatch):
+    import dreamference.night_shift.night_shift_task_run as task_run_module
+
+    commands = []
+    run = capped(setup, monkeypatch, time.time() + 60, waits=0, scope=True)
+
+    def capture(argv, **kwargs):
+        commands.append(argv)
+        raise RuntimeError("fixture does not start systemd")
+
+    monkeypatch.setattr(task_run_module.subprocess, "Popen", capture)
+    with pytest.raises(RuntimeError, match="fixture does not start systemd"):
+        run._run_capped(["true"], setup["repo"], setup["night"] / "out.log", 3)
+    assert "RuntimeMaxSec=3s" in commands[0]
+
+
 def test_the_scope_a_command_runs_in_is_known_while_it_runs_and_forgotten_after(setup, monkeypatch):
     run = capped(setup, monkeypatch, time.time() + 60, waits=0, scope=True)
     assert run._run_capped(["true"], setup["repo"], setup["night"] / "out.log", None) == 0
@@ -2575,6 +2592,56 @@ def test_the_window_closing_stops_the_running_task_and_leaves_the_rest_queued(
     assert runs[0].deadline == deadline and runs[0].window_end == 1012.0
     assert runs[0].stopped
     assert "The window closed with 2 task(s) not started; they stay queued." in notes
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6079: an interrupted runner leaves its child active")
+def test_runner_interrupt_stops_its_active_task(setup, fake_host, monkeypatch):
+    import threading
+
+    from dreamference.night_shift.night_shift_best_of_n import NightShiftBestOfN
+
+    started = threading.Event()
+    spawned = []
+    runs = []
+    real_popen = subprocess.Popen
+    real_task_run = NightShiftBestOfN.task_run
+
+    def track_process(argv, *args, **kwargs):
+        process = real_popen(argv, *args, **kwargs)
+        if argv[:2] == [setup["ragon"], "exec"]:
+            spawned.append(process)
+            started.set()
+        return process
+
+    def track_run(*args, **kwargs):
+        run = real_task_run(*args, **kwargs)
+        runs.append(run)
+        return run
+
+    def interrupt(_seconds):
+        assert started.wait(5), "the fixture model process did not start"
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "Popen", track_process)
+    monkeypatch.setattr(NightShiftBestOfN, "task_run", staticmethod(track_run))
+    monkeypatch.setattr(NightShiftRunner, "sleep", staticmethod(interrupt))
+    monkeypatch.setenv("FAKE_RAGON_MODE", "hang")
+    record = queue(setup["night"], setup["repo"])
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            NightShiftRunner.schedule(
+                setup["night"], [record], NightShiftSettings({}), setup["ragon"],
+                "http://x", far_end(), 1, [],
+            )
+        assert spawned and spawned[0].poll() is not None
+        assert NightShiftQueue.read(setup["night"], record["id"])["status"] == "interrupted"
+    finally:
+        for run in runs:
+            run.stop_event.set()
+        for process in spawned:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
 
 
 def test_a_whole_night_runs_three_tasks_and_writes_the_report(setup, fake_host, monkeypatch):
