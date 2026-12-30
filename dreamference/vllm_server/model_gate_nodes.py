@@ -430,21 +430,24 @@ class ModelGateNodes:
             meter,
         )
 
-    def asked_by_gate(self, wire: bytes, caller: tuple[str | None, str]) -> Any:  # noqa: ANN401
+    def asked_by_gate(
+        self, wire: bytes, caller: tuple[str | None, str], headers: list[tuple[bytes, bytes]]
+    ) -> Any:  # noqa: ANN401 - a DoorRequest from the optional nodes module
         """A request the gate made itself, in the FrontDoor's terms; None when no node may answer it.
 
         Args:
             wire: The request as the own engine would get it.
             caller: The account's subject and the client's address.
+            headers: The original client headers, for the placement class only.
         """
         head, _, body = wire.partition(b"\r\n\r\n")
-        head += b"\r\n\r\n"
-        method, path, _ = self.gate.parse_head(head)
-        return (
-            self.asked(path, head, body, caller)
-            if self.takes(method, path, ("", len(body)))
-            else None
-        )
+        method, path, _ = self.gate.parse_head(head + b"\r\n\r\n")
+        if not self.takes(method, path, ("", len(body))):
+            return None
+        name = self.module("door_request").CLASS_HEADER.encode("ascii")
+        if (value := dict(headers).get(name)) is not None:
+            head += b"\r\n" + name + b": " + value
+        return self.asked(path, head + b"\r\n\r\n", body, caller)
 
     @contextlib.asynccontextmanager
     async def opened(

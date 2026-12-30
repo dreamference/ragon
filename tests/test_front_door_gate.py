@@ -1302,7 +1302,6 @@ def test_a_messages_session_keeps_its_node_and_one_without_a_name_has_none(messa
     assert "RAWNAME" not in seen and front.key not in seen
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5780: Messages drops the class")
 def test_messages_preserves_background_placement_class(chatting):
     front, paired, _ = chatting
     listed(front, paired)
