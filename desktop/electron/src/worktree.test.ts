@@ -650,6 +650,61 @@ describe("managed worktrees", () => {
     }
   });
 
+  describe.each(["toLocal", "toWorktree"] as const)("Hand off staged work (#5978) %s", (direction) => {
+    async function setup() {
+      const { source, root } = repo();
+      const tracked = "history file.txt";
+      fs.writeFileSync(path.join(source, tracked), "baseline");
+      run(source, "add", "--", tracked);
+      run(source, "commit", "-qm", "add history");
+      const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      await worktree.createBranch(created.root, "topic");
+      const [from, to] = direction === "toLocal" ? [created.root, source] : [source, created.root];
+      run(from, "commit", "--allow-empty", "-qm", "advance source");
+      const transfer = () => worktree.handOff(direction, created.root, source, root, "thread");
+      return { from, to, tracked, transfer };
+    }
+
+    function state(checkout: string) {
+      const gitDir = run(checkout, "rev-parse", "--absolute-git-dir");
+      const files = run(checkout, "ls-files", "-z", "--cached", "--others").split("\0").filter(Boolean);
+      return {
+        refs: run(checkout, "show-ref"),
+        head: fs.readFileSync(path.join(gitDir, "HEAD")),
+        index: fs.readFileSync(path.join(gitDir, "index")),
+        files: files.map((name) => {
+          const file = path.join(checkout, name);
+          return [name, fs.existsSync(file) ? fs.readFileSync(file) : null];
+        }),
+      };
+    }
+
+    it.each(["restored on disk", "deleted on disk", "new then deleted on disk"])("refuses a staged file %s", async (change) => {
+      const { from, to, tracked, transfer } = await setup();
+      const name = change.startsWith("new") ? "new file.txt" : tracked;
+      const file = path.join(from, name);
+      fs.writeFileSync(file, "only staged");
+      run(from, "add", "--", name);
+      if (change === "restored on disk") run(from, "restore", "--source=HEAD", "--worktree", "--", name);
+      else fs.unlinkSync(file);
+      fs.writeFileSync(path.join(from, "src", "main.py"), "another edit");
+      const before = [state(from), state(to)];
+      const result = transfer();
+      await expect(result).rejects.toThrow(name);
+      await expect(result).rejects.toThrow(/commit.*staged/i);
+      expect([state(from), state(to)]).toEqual(before);
+    });
+
+    it.each(["unstaged", "staged"])("transfers a matching working file (%s)", async (kind) => {
+      const { from, to, tracked, transfer } = await setup();
+      fs.writeFileSync(path.join(from, tracked), "transfer me");
+      if (kind === "staged") run(from, "add", "--", tracked);
+      expect((await transfer()).snapshot).toBeTruthy();
+      expect(fs.readFileSync(path.join(to, tracked), "utf8")).toBe("transfer me");
+      expect(run(from, "status", "--porcelain")).toBe("");
+    });
+  });
+
   it("hand a thread's work to the local checkout and back, with its branch", async () => {
     const { source, root } = repo();
     const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
