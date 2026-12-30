@@ -1,0 +1,39 @@
+diff --git a/codex-rs/core/src/session/tests.rs b/codex-rs/core/src/session/tests.rs
+--- a/codex-rs/core/src/session/tests.rs
++++ b/codex-rs/core/src/session/tests.rs
+@@ -2780,4 +2780,34 @@
+ 
+-#[tokio::test]
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "bug #6152"]
++async fn unreadable_local_image_emits_user_warning() {
++    let (session, turn_context, rx) = make_session_and_context_with_rx().await;
++    let fixture = tempfile::tempdir().unwrap();
++    let path = fixture.path().join("broken.png");
++    std::fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
++    session
++        .record_user_prompt_and_emit_turn_item(
++            &turn_context,
++            turn_context.model_info(),
++            &[UserInput::LocalImage { path, detail: None }],
++            None,
++            UserInputMetadata::default(),
++            PersistContext::Standard,
++        )
++        .await;
++
++    let warnings: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
++        .filter_map(|event| match event.msg {
++            EventMsg::Warning(warning) => Some(warning.message),
++            _ => None,
++        })
++        .collect();
++    assert_eq!(
++        warnings,
++        ["Could not read attached image \"broken.png\". The answer will not use it."],
++    );
++}
++
++#[tokio::test]
+ async fn prepares_resumed_history_before_installing_it() {
+     let (session, _turn_context) = make_session_and_context().await;

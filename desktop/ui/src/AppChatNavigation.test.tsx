@@ -448,6 +448,16 @@ describe("copy (#3622)", () => {
     await vi.waitFor(() => expect(copied).toEqual([PATH]));
   }, 20_000);
 
+  it.fails("#6152 shows the unreadable attachment warning in Ask", async () => {
+    await start();
+    await open("t1");
+    const message = 'Could not read attached image "broken.png". The answer will not use it.';
+    await act(async () => window.dispatchEvent(new MessageEvent("message", {
+      data: { channel: "work://message", payload: { method: "warning", params: { threadId: "t1", message } } },
+    })));
+    expect(host.querySelector(".toast.notice")?.textContent).toBe(message);
+  });
+
   it("#6453 explains why an Ask answer cannot open a file outside the question folder", async () => {
     const server = await start();
     const text = "See `/outside/report.pdf`.";
