@@ -19,8 +19,10 @@
 //! this user's and no one else can write to it: a cache another user could fill would let them
 //! choose the results.
 
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -173,11 +175,15 @@ impl Cache {
     pub fn put(&self, key: &str, payload: &Value, now: SystemTime) {
         let entry = json!({"key": key, "saved_ms": unix_millis(now) as u64, "payload": payload});
         let path = self.entry(key);
-        let temporary = path.with_extension(format!("tmp{}", std::process::id()));
-        if std::fs::write(&temporary, entry.to_string()).is_ok()
-            && std::fs::rename(&temporary, &path).is_err()
-        {
-            let _ = std::fs::remove_file(&temporary);
+        static NEXT_TEMPORARY: AtomicUsize = AtomicUsize::new(0);
+        let attempt = NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed);
+        let temporary = path.with_extension(format!("tmp{}-{attempt}", std::process::id()));
+        if let Ok(mut file) = std::fs::File::create_new(&temporary) {
+            let written = file.write_all(entry.to_string().as_bytes());
+            drop(file);
+            if written.is_err() || std::fs::rename(&temporary, &path).is_err() {
+                let _ = std::fs::remove_file(&temporary);
+            }
         }
         self.prune(now);
     }
@@ -251,7 +257,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #5853: partial cache writes leave a temporary entry"]
     fn failed_cache_write_removes_staging() {
         const CHILD_DIR: &str = "RAGON_TEST_CACHE_WRITE_DIR";
         let now = SystemTime::now();
