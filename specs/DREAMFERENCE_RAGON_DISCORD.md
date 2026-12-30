@@ -194,7 +194,7 @@ Nothing here is new; it is the hub as it is (CHAT §3, §16; SIGNAL §19; MOONSH
 - **No masked links from model text.** A Markdown link becomes `text (<https://…>)`: the real address is shown, and the angle brackets keep Discord from building a preview. Only `http`, `https` and `mailto` become links. A disguised "Approve" link cannot be made, because buttons are made only by the bridge (MOONSHOT §3.2's rule).
 - **No previews at all:** every bot message is sent with `SUPPRESS_EMBEDS`, the equivalent of Telegram's `link_preview_options.is_disabled`. Whether Discord's servers still fetch a URL in a message that suppresses embeds is **not documented**; the brackets and the flag together are the most the bridge can do, and Phase 0 item 6 looks at what the client shows.
 - **Splitting** at 1,900 characters (the limit is 2,000), on a paragraph, then a line, then a word, a code block closed and reopened, as for Telegram.
-- **Approvals.** A request becomes a message with its text (cut to 1,000 characters) and buttons: the first option Success (green), "Decline" Danger (red). `custom_id` is `a:<nonce>:<choice>`, the 16-hex-digit nonce Telegram's adapter already uses; a press naming a nonce the hub never issued is ignored, one it closed gets "That request is no longer open." The press is acknowledged with `UPDATE_MESSAGE`, which replaces the buttons with one disabled button showing the outcome ("Approved", "Declined", "Declined (timed out)", "Answered elsewhere"). Only the paired user's press counts. Secret questions are refused as on every bridge.
+- **Approvals.** A request becomes a message with its text (cut to 1,000 characters) and buttons for all app choices under [Views](./DREAMFERENCE_RAGON_CHAT.md#views). `custom_id` is `a:<nonce>:<choice>`, the 16-hex-digit nonce Telegram's adapter already uses; a press naming a nonce the hub never issued is ignored, one it closed gets "That request is no longer open." The press is acknowledged with `UPDATE_MESSAGE`, which replaces the buttons with one disabled button showing the outcome ("Approved", "Declined", "Declined (timed out)", "Answered elsewhere"). Only the paired user's press counts. Secret questions are allowed under [Views](./DREAMFERENCE_RAGON_CHAT.md#views).
 
 ### 3.7 While the answer is written (D1)
 
@@ -234,7 +234,7 @@ Exactly Telegram's (CHAT §3): at `/airgapped on` the adapter relays nothing and
 - **What Discord sees:** the address in a message of the bot's (the tailnet name, already public in certificate transparency logs, CHAT §5.3), and, possibly, that the button was pressed (Discord's client analytics: not documented, so assumed). Nothing typed into the page and none of its answers.
 - **No Discord launch check.** The Mini App checks Telegram's signed `initData` on top of the device credential (MOONSHOT §15). A link carries nothing signed, and none is needed: the device credential is what lets a page in, everywhere.
 - **Not built:** an Activity (§1.2), and loosening `ragon web`'s `frame-ancestors 'none'` for Discord's origins.
-- **Repo work:** on Discord it happens only behind this link; the bot sends fixed-template notices with no file content (specs/DREAMFERENCE_RAGON_CHAT_REPOS.md §5.3, G11).
+- ~~**Repo work:** on Discord it happens only behind this link; the bot sends fixed-template notices with no file content (specs/DREAMFERENCE_RAGON_CHAT_REPOS.md §5.3, G11).~~ (2026-12-30, replaced by 0.1 / Views)
 
 ### 3.12 Later, if wanted: a one-person private server for threads (D2, Phase 3)
 

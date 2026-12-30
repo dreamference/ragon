@@ -352,13 +352,13 @@ The bridge holds one WebSocket to `ragon web` (`/ws`) with the bridge envelope t
 - **The answer:** the text of `item/agentMessage/delta` for that thread, until `turn/completed`. Several agent messages in one turn are kept as paragraphs.
 - **Interrupt:** `turn/interrupt {threadId, turnId}`.
 
-**Approvals:**
-- **Which requests:** `item/commandExecution/requestApproval` and `item/fileChange/requestApproval` from the app-server.
-- **How they reach the owner:** one Signal message, "⚠️ Ragon wants to run: `<command>` in `<folder>`. Reply YES or NO."
-- **Answers:** YES answers `{decision: "accept"}` and NO answers `{decision: "decline"}`, both through `ragon web` (the policy only lets a pending request be answered).
+**Approvals:** for 0.9.13, offer all the app’s approval choices under [Views](./DREAMFERENCE_RAGON_CHAT.md#views).
+- ~~**Which requests:** `item/commandExecution/requestApproval` and `item/fileChange/requestApproval` from the app-server.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**How they reach the owner:** one Signal message, "⚠️ Ragon wants to run: `<command>` in `<folder>`. Reply YES or NO."~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**Answers:** YES answers `{decision: "accept"}` and NO answers `{decision: "decline"}`, both through `ragon web` (the policy only lets a pending request be answered).~~ (2026-12-30, replaced by 0.1 / Views)
 - **Timeout:** no reply in ten minutes is `decline`, and the owner is told.
-- **What is never offered:** "accept for session" and execpolicy amendments. A rule that outlives one question should be set at a keyboard.
-- **Permission requests** (`item/permissions/requestApproval`) are always declined from Signal, with a note to use the app.
+- ~~**What is never offered:** "accept for session" and execpolicy amendments. A rule that outlives one question should be set at a keyboard.~~ (2026-12-30, replaced by 0.1 / Views)
+- ~~**Permission requests** (`item/permissions/requestApproval`) are always declined from Signal, with a note to use the app.~~ (2026-12-30, replaced by 0.1 / Views)
 
 **Attachments in:**
 - **What the bridge does:** each attachment the owner sends is read from signal-cli's attachment folder (inside the bridge's state), sent to `/api/upload?thread=<id>&kind=image|file&name=…` and deleted from the state.
@@ -424,7 +424,7 @@ Signal shows plain text with style ranges: bold, italic, strikethrough, monospac
 - **When the level drops back to `off`:** it says once "Ragon was air-gapped for <duration>; nothing was sent or answered in that time.", adding " N message(s) from then were not read; send again what you need." when any arrived.
 - **Session-level air gap (met):** a thread at `on` is not used by the bridge. `GET /api/airgapped?thread=<id>` gives one thread's level, the strictest of its own (`$CODEX_HOME/airgapped/<id>`, written by `/airgapped on` in the app), its folder's `dreamference.toml` and the user's, through the same resolver; the answer names the thread. An answer that does not name it (an older `ragon web` gives only the user's level), or no answer, counts as `on`: the bridge fails closed.
   - **`/use N`** asks first and refuses a thread at `on` ("Not switched: “<title>” is air-gapped (/airgapped on in Ragon), so it isn't used from the phone."), or one whose level did not come ("… did not say whether that thread is air-gapped. Try again in a moment.").
-  - **Every message relayed to a thread** (resume, a turn, a steer, an upload, a file sent back, a file search) asks the thread's level first. At `on` nothing is sent, a running turn is interrupted, the queue is dropped, ~~the thread is left and the next message starts a new one~~ (2026-12-30, replaced by 0.1 / Views for Home); with no answer nothing is sent and the thread is kept. The five-second poll also asks the level of the thread whose turn is running, and stops it at `on`.
+  - **Every message relayed to a thread** (resume, a turn, a steer, an upload, a file sent back, a file search) asks the thread's level first. At `on` nothing is sent, a running turn is interrupted, the queue is dropped, ~~the thread is left and the next message starts a new one~~ (2026-12-30, replaced for Coordinatr (the home session) by 0.1 / Views); with no answer nothing is sent and the thread is kept. The five-second poll also asks the level of the thread whose turn is running, and stops it at `on`.
 
 **Why the check runs in the bridge:** air-gap `on` promises that nothing of the session leaves the machine. Signal is a way out, so the bridge must ask the same question the sandbox helper asks.
 
