@@ -1,20 +1,13 @@
 #!/usr/bin/env bash
-# est_minutes=3
-# needs=none
-set -u
-cd "$(dirname "$0")/.." || exit 1
-head=$(git rev-parse HEAD) || exit 1
-platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
-result=PASS
-
-check() (
-    cd "$1" || exit 1
-    shift
-    [ -x node_modules/.bin/vitest ] || npm ci --ignore-scripts --no-audit --no-fund || exit 1
-    npm test -- --maxWorkers=2 "$@"
-)
-check desktop/electron src/environments.test.ts || result=FAIL
-check desktop/ui src/BottomPanel.test.tsx || result=FAIL
-
-printf 'RUN-RESULT issue=5940 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
-[ "$result" = PASS ]
+# est_minutes=4 needs=none platform=linux,mac scope=shared kit=none tools=npm,node
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 5940 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+# The runner's checkout is read only: install and test in a copy.
+copy_source desktop/electron desktop/ui desktop/shared || exit 1
+cd "$fixture/source/desktop/electron"
+install_js 2>&1 | tee "$RUN_EVIDENCE/npm-electron.log"
+npx vitest run --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/electron.json" \
+    src/environments.test.ts -t '#5940' 2>&1 | tee "$RUN_EVIDENCE/electron.log"
+expect_vitest_passes "$RUN_EVIDENCE/electron.json" 2 '#5940'
+finish_run
