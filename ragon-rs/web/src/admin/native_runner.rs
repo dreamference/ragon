@@ -2938,6 +2938,17 @@ mod cancel_tests;
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "bug #6462"]
+    fn a_mac_reports_its_own_memory_and_what_is_in_use() {
+        let asked = std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output().unwrap();
+        let installed: f64 = String::from_utf8_lossy(&asked.stdout).trim().parse::<f64>().unwrap() / 1e9;
+        let (used, total) = super::host_memory_gb();
+        assert!((total - installed).abs() <= 0.1, "total {total} GB, installed {installed} GB");
+        assert!(used > 1.0 && used <= total, "used {used} GB of {total} GB");
+    }
+
     #[test]
     fn native_alerts_lists_the_active_disk_cleanup() {
         use serde_json::json;
