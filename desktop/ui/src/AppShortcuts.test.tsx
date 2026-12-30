@@ -12,6 +12,7 @@ vi.hoisted(() => {
   window.ragonWindowType = "electron";
 });
 import { App } from "./App";
+import { desktopMessages } from "./i18n/desktopMessages";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -184,6 +185,28 @@ it("restores an archived chat from the second page (bug #5751)", async () => {
     expect.objectContaining({ method: "thread/unarchive", params: { threadId: oldest.id } }),
   );
   expect(oldRow!.isConnected).toBe(false);
+});
+
+it.fails("uses the new language when opening a project after a live switch (bug #5771)", async () => {
+  localStorage.setItem("ragon.language", "en");
+  await start({ answers: { "config/read": { config: { features: { desktop_languages: true } } } } });
+  await press(",", { ctrlKey: true });
+  const appearance = [...host.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
+    .find((button) => button.textContent === "Appearance");
+  expect(appearance).toBeDefined();
+  await act(async () => appearance!.click());
+  const language = [...host.querySelectorAll<HTMLSelectElement>(".settings-view select")]
+    .find((select) => [...select.options].some((option) => option.value === "de"));
+  expect(language?.value).toBe("en");
+  await act(async () => {
+    language!.value = "de";
+    language!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await vi.waitFor(() => expect(host.querySelector(".work")?.getAttribute("lang")).toBe("de"));
+  await act(async () => element<HTMLButtonElement>(".settings-home").click());
+  const newProject = element<HTMLButtonElement>(`button[aria-label="${desktopMessages.de.addProject}"]`);
+  await act(async () => newProject.click());
+  expect(element(".project-dialog h2").textContent).toBe("Neues Projekt");
 });
 
 describe("the window's keys", () => {
