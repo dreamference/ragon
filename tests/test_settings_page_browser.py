@@ -14,7 +14,6 @@ import json
 import os
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -48,12 +47,6 @@ pytestmark = [
         not GATE and not REQUIRED, reason="needs RAGON_E2E_RAGON, RAGON_E2E_PLAYWRIGHT_DIR and node"
     ),
 ]
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 # The launcher puts `-c memories.*=true` on the app-server for every key `config.toml` does not set
@@ -121,7 +114,7 @@ def _stop(web: subprocess.Popen) -> None:
 
 
 @pytest.mark.parametrize("seed", [pytest.param(SEEDED, id="config-holds-the-keys"), FRESH])
-def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed):
+def test_settings_switches_reach_config_toml_and_survive_a_reload(claim, tmp_path, seed):
     assert GATE, (
         "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
     )
@@ -133,7 +126,7 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed
         (codex_home / "config.toml").write_text(seed)
     # The app-server waits for a model server's /v1/models before it serves the UI; an isolated home
     # on a runner has none, so a loopback stand-in answers it (as the Windows egress audit does).
-    model_port = _free_port()
+    model_port = claim()
     model = subprocess.Popen(
         [sys.executable, str(STUB_MODEL), str(model_port)],
         stdout=subprocess.DEVNULL,
@@ -149,7 +142,7 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed
         CODEX_HOME=str(codex_home),
         DREAMFERENCE_VLLM_HOST=f"http://127.0.0.1:{model_port}",
     )
-    port = _free_port()
+    port = claim()
     _wait_http(f"http://127.0.0.1:{model_port}/v1/models", 30)
     web = subprocess.Popen(
         [RAGON, "web", "serve", "--port", str(port), "--accounts-port", accounts_port],
