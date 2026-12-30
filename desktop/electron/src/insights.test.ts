@@ -37,7 +37,7 @@ describe("the profile's statistics", () => {
     expect(insights(path.join(home, "none")).sessions).toBe(0);
   });
 
-  it.fails("#6350 reports an existing personal file that cannot be read", () => {
+  it("#6350 reports an existing personal file that cannot be read", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-personal-unreadable-"));
     const file = path.join(home, "AGENTS.md");
     try {

@@ -44,7 +44,7 @@ it("keeps local chats available and refuses every remote operation with the swit
   expect(await local()).toEqual({ result: { status: "local" } });
 });
 
-it.fails("#6350 preserves a paired devices file that cannot be parsed", async () => {
+it("#6350 preserves a paired devices file that cannot be parsed", async () => {
   const dir = home();
   const file = path.join(dir, "desktop-paired-devices.json");
   const damaged = "{not JSON";

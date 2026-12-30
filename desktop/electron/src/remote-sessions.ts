@@ -24,11 +24,14 @@ type Credentials = { url: string; ca: string; node: string; token: string; scope
 type Device = { id: string; name: string };
 type HostInfo = { connected: boolean; server_id: string; name: string };
 
-function read<T>(file: string, decode: (text: string) => T): T | null {
+function readPairings(file: string): Record<string, unknown> {
   try {
-    return decode(fs.readFileSync(file, "utf8"));
-  } catch {
-    return null;
+    const stored: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) throw new Error("Expected a devices object");
+    return stored as Record<string, unknown>;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error("The paired devices file could not be read", { cause: error });
   }
 }
 
@@ -186,9 +189,11 @@ export class RemoteSessions {
     for (const connection of this.connections.values()) connection.close();
   }
 
-  private paired(home: string, scope: string): Record<string, string> {
-    const stored = read(path.join(home, "desktop-paired-devices.json"), JSON.parse);
-    return Object.fromEntries(Object.entries(stored?.[scope] ?? {}).filter(
+  private paired(stored: Record<string, unknown>, scope: string): Record<string, string> {
+    const devices = stored[scope];
+    if (devices === undefined) return {};
+    if (!devices || typeof devices !== "object" || Array.isArray(devices)) throw new Error("The paired devices file could not be read");
+    return Object.fromEntries(Object.entries(devices).filter(
       (entry): entry is [string, string] => HOST.test(entry[0]) && typeof entry[1] === "string" && CLIENT_TOKEN.test(entry[1]),
     ));
   }
@@ -225,10 +230,12 @@ export class RemoteSessions {
       throw new Error("Remote session settings changed");
     }
 
+    const pairings = path.join(home, "desktop-paired-devices.json");
     switch (message.action) {
       case "claim": {
         const code = typeof message.code === "string" ? message.code.replace(/[\s-]/g, "") : "";
         if (!PAIRING_CODE.test(code)) throw new Error("Enter the code shown on the other computer");
+        this.paired(readPairings(pairings), auth.scope);
         const result = await this.gate<{ server_id: string; client_token?: string }>(auth, "/ragon/v1/control/pair/claim", {
           manual_pairing_code: code, display_name: "Ragon desktop", device_type: "desktop",
         });
@@ -237,14 +244,14 @@ export class RemoteSessions {
         if (typeof result.client_token !== "string" || !CLIENT_TOKEN.test(result.client_token)) {
           throw new Error("That code is not from a computer running the desktop app");
         }
-        const file = path.join(home, "desktop-paired-devices.json");
-        const stored = read(file, JSON.parse) ?? {};
-        const temp = `${file}.${randomUUID()}.tmp`;
+        const stored = readPairings(pairings);
+        const paired = this.paired(stored, auth.scope);
+        const temp = `${pairings}.${randomUUID()}.tmp`;
         try {
           fs.writeFileSync(temp, JSON.stringify({
-            ...stored, [auth.scope]: { ...this.paired(home, auth.scope), [result.server_id]: result.client_token },
+            ...stored, [auth.scope]: { ...paired, [result.server_id]: result.client_token },
           }), { mode: 0o600, flag: "wx" });
-          fs.renameSync(temp, file);
+          fs.renameSync(temp, pairings);
         } catch {
           fs.rmSync(temp, { force: true });
           throw new Error("The pairing could not be saved");
@@ -253,13 +260,13 @@ export class RemoteSessions {
       }
       case "devices": {
         const { hosts } = await this.gate<{ hosts: HostInfo[] }>(auth, "/ragon/v1/control/hosts");
-        const paired = this.paired(home, auth.scope);
+        const paired = this.paired(readPairings(pairings), auth.scope);
         return hosts.filter((host) => host.connected === true && Object.hasOwn(paired, host.server_id)).map(
           (host): Device => ({ id: host.server_id, name: typeof host.name === "string" && host.name ? host.name : host.server_id }),
         );
       }
       case "open": {
-        const paired = this.paired(home, auth.scope);
+        const paired = this.paired(readPairings(pairings), auth.scope);
         if (typeof message.device !== "string" || !Object.hasOwn(paired, message.device)) throw new Error("Pair this device first");
         this.close(window);
         const attempt = Symbol();
