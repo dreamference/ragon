@@ -1831,3 +1831,17 @@ async fn a_revoked_binder_pairs_again_with_the_bare_code() {
     assert_ne!(Bindings::load(&dir).get("wechat", USER).map(|b| b.key.clone()).as_deref(), Some("sk-ragon-old"));
     assert!(paired(&dir));
 }
+
+/// A stopped bridge says that it stopped, not that the chat was never paired.
+#[tokio::test]
+#[ignore = "bug #6191"]
+async fn a_stopped_bridge_says_so_to_a_message() {
+    let (stand, dir, mut poller) = unpaired_poller("stopped-hint").await;
+    std::fs::write(dir.join("primary.json"), json!({ "gate": "http://127.0.0.1:9", "node_id": "first-node" }).to_string()).unwrap();
+    let record = json!({ "primary_id": "second-node", "primary_name": "Second", "authority_sha256": "ab".repeat(32), "kind": null });
+    std::fs::write(dir.parent().unwrap().join("primary.json"), record.to_string()).unwrap();
+    stand.queue_updates(batch("c1", vec![msg(1, USER, "hello", "ctx-1")]));
+    poller.step().await;
+    let sent = stand.sent_texts();
+    assert!(sent.len() == 1 && sent[0].contains("has stopped") && sent[0].contains("ragon pair wechat"), "{sent:?}");
+}

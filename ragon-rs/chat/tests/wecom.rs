@@ -1603,3 +1603,17 @@ async fn a_revoked_member_pairs_again_with_the_bare_code() {
     let key = ragon_chat::bindings::Bindings::load(&rig.dir).get("wecom", STRANGER).map(|b| b.key.clone());
     assert_eq!(key.as_deref(), Some("sk-ragon-bound"));
 }
+
+/// A stopped bridge says that it stopped, not that the member was never paired.
+#[tokio::test]
+#[ignore = "bug #6191"]
+async fn a_stopped_bridge_says_so_to_a_message() {
+    let rig = rig_with_primary("stopped-hint", "http://127.0.0.1:9").await;
+    std::fs::write(rig.dir.join("primary.json"), json!({ "gate": "http://127.0.0.1:9", "node_id": "first-node" }).to_string()).unwrap();
+    let record = json!({ "primary_id": "second-node", "primary_name": "Second", "authority_sha256": "ab".repeat(32), "kind": null });
+    std::fs::write(rig.dir.parent().unwrap().join("primary.json"), record.to_string()).unwrap();
+    rig.deliver(callback("req-1", "m1", STRANGER, None, "hello"));
+    until("the line", || !rig.stand.texts().is_empty()).await;
+    let sent = rig.stand.texts();
+    assert!(sent[0].contains("has stopped") && sent[0].contains("ragon pair wecom"), "{sent:?}");
+}
