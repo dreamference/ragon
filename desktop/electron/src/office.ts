@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 /** The files a preview converts. */
 export const OFFICE_EXTENSIONS: ReadonlySet<string> = new Set(["docx", "doc", "xlsx", "xls", "pptx", "ppt", "odt", "ods", "odp", "rtf"]);
@@ -62,7 +63,7 @@ export function conversionCommand(bwrap: string, soffice: string, file: string, 
       "--bind", scratch, scratch, "--ro-bind", file, file, "--ro-bind", soffice, soffice,
       "--unshare-net", "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--new-session",
       "--setenv", "TMPDIR", tmp, "--setenv", "HOME", scratch,
-      soffice, `-env:UserInstallation=file://${profile}`, "--headless", "--norestore", "--nolockcheck",
+      soffice, `-env:UserInstallation=${pathToFileURL(profile).href}`, "--headless", "--norestore", "--nolockcheck",
       "--convert-to", "pdf", "--outdir", path.join(scratch, "out"), file,
     ],
   };

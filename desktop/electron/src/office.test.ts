@@ -26,7 +26,7 @@ describe("office previews", () => {
     expect(args.slice(-6)).toEqual(["--nolockcheck", "--convert-to", "pdf", "--outdir", "/tmp/s/out", "/d/a.docx"]);
   });
 
-  it.fails("bug #5844: office_preview_preserves_the_profile_path_in_its_file_url", () => {
+  it("bug #5844: office_preview_preserves_the_profile_path_in_its_file_url", () => {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "office #% space-"));
     const profile = path.join(scratch, "profile");
     const file = path.join(scratch, "report.docx");
