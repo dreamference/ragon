@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use base64::Engine;
 use codex_login::{AuthCredentialsStoreMode, AuthKeyringBackendKind, AuthManager};
 use ragon_launcher::auth::commands::{self, Io};
-use ragon_launcher::auth::{self, pin};
+use ragon_launcher::auth::{self, pin, slash};
 use serde_json::{Value, json};
 
 fn tempdir(name: &str) -> PathBuf {
@@ -79,11 +79,17 @@ fn stub() -> &'static Stub {
                     continue;
                 }
                 let mut length = 0usize;
+                let mut bearer = String::new();
                 loop {
                     let mut line = String::new();
                     reader.read_line(&mut line).unwrap();
                     if line.trim().is_empty() {
                         break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("authorization")
+                    {
+                        bearer = value.trim().trim_start_matches("Bearer ").to_string();
                     }
                     if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                         length = v.trim().parse().unwrap_or(0);
@@ -98,6 +104,16 @@ fn stub() -> &'static Stub {
                 let (status, answer) = match (method.as_str(), path.as_str(), grant.as_str()) {
                     ("GET", "/ragon/v1/info", _) => (200, json!({"node_id": "p1", "node_name": "box", "primary_id": "p1", "primary_name": "box", "accounts": true, "follows": null})),
                     ("POST", "/oauth/token", "password") => (200, token_set(body["username"].as_str().unwrap_or_default(), 0)),
+                    // The gate ended this person's session.
+                    ("POST", "/oauth/token", "refresh_token") if body["refresh_token"] == "rt-ended" => (400, json!({"error": "invalid_grant"})),
+                    ("GET", "/ragon/v1/users/me/sessions", _) => {
+                        log.lock().unwrap().push(json!({"asked": path}));
+                        if bearer.starts_with("sk-ragon-") || payload(&bearer)["generation"] == 0 {
+                            (401, json!({"error": {"message": "expired"}}))
+                        } else {
+                            (200, json!([{"id": "s1", "machine": "laptop"}]))
+                        }
+                    }
                     ("POST", "/oauth/token", "refresh_token") => {
                         let user = body["refresh_token"].as_str().unwrap_or_default().strip_prefix("rt-").unwrap_or_default().to_string();
                         (200, token_set(&user, 1))
@@ -177,4 +193,52 @@ async fn codex_refreshes_an_expired_password_sign_in() {
     recovery.next().await.expect("the recovery reloads");
     recovery.next().await.expect("then refreshes at the gate");
     assert_eq!(refreshes("ann"), 2);
+}
+
+/// Signs `user` in with an access token that has run out, and starts the terminal's session.
+async fn started(user: &str) -> PathBuf {
+    let home = tempdir(user);
+    sign_in(user, &home).await;
+    // SAFETY: each test runs in a process of its own.
+    unsafe { std::env::set_var("CODEX_HOME", &home) };
+    assert!(auth::start(&stub().gate, &home, false).await.unwrap(), "the primary has accounts");
+    home
+}
+
+/// How often the gate was asked for the sessions.
+fn asked() -> usize {
+    stub().seen.lock().unwrap().iter().filter(|r| r["asked"] == "/ragon/v1/users/me/sessions").count()
+}
+
+#[test]
+#[ignore = "bug #6182"]
+async fn a_slash_command_renews_an_expired_sign_in_and_asks_again() {
+    let home = started("ann").await;
+    assert_eq!(slash::command("sessions", ""), ["id=s1  machine=laptop"]);
+    assert_eq!((refreshes("ann"), asked()), (1, 2));
+    assert_eq!(payload(stored(&home)["tokens"]["access_token"].as_str().unwrap())["generation"], 1, "the new token is kept");
+    // The next command uses it.
+    assert_eq!(slash::command("sessions", ""), ["id=s1  machine=laptop"]);
+    assert_eq!((refreshes("ann"), asked()), (1, 3));
+}
+
+#[test]
+#[ignore = "bug #6182"]
+async fn a_slash_command_says_that_the_session_ended_when_it_cannot_be_renewed() {
+    let home = started("ended").await;
+    let before = stored(&home);
+    assert_eq!(slash::command("sessions", ""), ["Not signed in, or the session ended. Run ragon login."]);
+    assert_eq!((refreshes("ended"), asked()), (1, 1), "one try, and no second request");
+    assert_eq!(stored(&home), before);
+}
+
+#[test]
+async fn a_slash_command_with_a_key_of_its_own_renews_nothing() {
+    let home = started("ann").await;
+    let before = stored(&home);
+    // SAFETY: each test runs in a process of its own.
+    unsafe { std::env::set_var("RAGON_API_KEY", "sk-ragon-revoked") };
+    assert_eq!(slash::command("sessions", ""), ["Not signed in, or the session ended. Run ragon login."]);
+    assert_eq!((refreshes("ann"), asked()), (0, 1));
+    assert_eq!(stored(&home), before);
 }
