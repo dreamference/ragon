@@ -426,6 +426,28 @@ pub fn format_time_hm(ts_secs: u64, utc_offset_seconds: Option<i64>) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "bug #6334: Windows uses UTC instead of node local time"]
+    fn windows_budget_uses_node_local_time() {
+        let now = 1_781_527_496u64;
+        let script = format!(
+            "$at = [DateTimeOffset]::FromUnixTimeSeconds({now}).ToLocalTime();             $next = [TimeZoneInfo]::ConvertTimeToUtc($at.Date.AddDays(1), [TimeZoneInfo]::Local);             ([DateTimeOffset]$next).ToUnixTimeSeconds(); $at.ToString('HH:mm')"
+        );
+        let answer = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output().unwrap();
+        assert!(answer.status.success());
+        let output = String::from_utf8(answer.stdout).unwrap();
+        let mut lines = output.lines();
+        let next: u64 = lines.next().unwrap().trim().parse().unwrap();
+        let at = lines.next().unwrap().trim();
+        assert_ne!(next, next_midnight_with_offset(now, 0), "the Windows run needs a non-UTC node timezone");
+        assert_eq!(next_local_midnight(now), next);
+        assert_eq!(format_time_hm(now, None), at);
+        assert_eq!(format_time_hm(next, None), "00:00");
+    }
+
     #[test]
     fn limits_from_settings_and_zero_means_unlimited() {
         let defaults = RepoLimits::default();
