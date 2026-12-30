@@ -2216,6 +2216,31 @@ mod tests {
         assert_eq!(names, [wired.to_string(), wireless.to_string()]);
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "bug #6238: the Windows listener omits the node's IPv6 addresses"]
+    fn windows_lan_ipv6_names_include_only_eligible_local_addresses() {
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+$up = (Get-NetAdapter -IncludeHidden | Where-Object Status -eq Up).ifIndex
+Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore ActiveStore |
+    Where-Object { $up -contains $_.InterfaceIndex } |
+    Select-Object -ExpandProperty IPAddress
+"#;
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let mut expected: Vec<_> = String::from_utf8(output.stdout).unwrap().lines()
+            .filter_map(|line| line.trim().split('%').next()?.parse().ok().and_then(lan_ipv6))
+            .collect();
+        expected.sort();
+        expected.dedup();
+        assert!(!expected.is_empty(), "the Windows run needs an active LAN IPv6 interface");
+        assert_eq!(lan_ipv6_names(), expected);
+    }
+
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ragon-web-cli-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
