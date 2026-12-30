@@ -9197,6 +9197,63 @@ mod tests {
         assert_eq!(git_stdout(&base_git, &["branch", "--list", "phone/*"]).trim(), "");
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "bug #5457"]
+    async fn an_index_save_error_removes_the_unpublished_checkout() {
+        use std::io::Write;
+        use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+
+        let s = scratch("index-save-error");
+        let (server, cookie, _) = node_with_a_checkout(&s).await;
+        let index = index_path(&server.config.codex_home);
+        let good = std::fs::read(&index).unwrap();
+        let guard = server.chat_repos.index_lock.lock().await;
+        let mut open = Box::pin(post_json(
+            &server,
+            &cookie,
+            "/api/repos/open",
+            json!({ "repo": "org/second", "bridge": "signal", "chat": "c2" }),
+        ));
+        tokio::select! {
+            result = &mut open => panic!("open finished before attempting to save: {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(10), async {
+                while second_worktrees(&server).is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }) => result.expect("open did not create its new worktree"),
+        }
+
+        // The last index read gets the old bytes. Before it sees EOF, the pipe's path
+        // becomes a directory, so the real atomic rename cannot publish the new index.
+        let saved = index.with_extension("before-save");
+        std::fs::rename(&index, &saved).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&index).status().unwrap().success());
+        let target = index.clone();
+        let bytes = good.clone();
+        let writer = std::thread::spawn(move || {
+            let mut pipe = std::fs::OpenOptions::new().write(true).open(&target).unwrap();
+            std::fs::remove_file(&target).unwrap();
+            std::fs::create_dir(&target).unwrap();
+            pipe.write_all(&bytes).unwrap();
+        });
+        drop(guard);
+        let (status, response, body) = open.await;
+        // If a regression returns before reading the index, release and join the fixture too.
+        let _fallback_reader = index.symlink_metadata().ok().filter(|m| m.file_type().is_fifo()).map(|_| {
+            std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&index).unwrap()
+        });
+        writer.join().unwrap();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(response["error"], std::io::Error::from_raw_os_error(libc::EISDIR).to_string());
+        assert_eq!(std::fs::read(&saved).unwrap(), good);
+
+        let base_git = root_dir(&server.config.codex_home).join("org/second/base.git");
+        let branches = git_stdout(&base_git, &["branch", "--list", "phone/*"]);
+        let worktrees = second_worktrees(&server);
+        assert!(worktrees.is_empty() && branches.is_empty(), "failed open left worktrees {worktrees:?} and branches {branches:?}");
+    }
+
     #[tokio::test]
     async fn an_index_damaged_during_a_switch_to_main_is_kept() {
         let s = scratch("index-damaged-main");
