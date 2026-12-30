@@ -496,6 +496,46 @@ describe("every Settings group is the one card", () => {
     await leave(field("Pull request instructions"), "");
     expect(onChange.mock.calls.at(-1)).toEqual([{ pullRequestPrompt: null }]);
   });
+
+  const before = vi.mocked(bridge.memoryFiles.list).getMockImplementation()!;
+  afterEach(() => { vi.mocked(bridge.memoryFiles.list).mockReset().mockImplementation(before); vi.mocked(bridge.memoryFiles.save).mockReset(); });
+  const remembered = (text: string) => ({ name: "MEMORY.md", about: "the index", text, modified: 1, cut: false });
+  const memoryBox = () => main().querySelector<HTMLTextAreaElement>('textarea[aria-label="MEMORY.md"]');
+  const memoryButton = (name: string) => [...main().querySelectorAll<HTMLButtonElement>(".memory-file button")].find((button) => button.textContent === name)!;
+
+  it("#6356 a memory file that changed keeps what was typed, and Undo shows the new text", async () => {
+    vi.mocked(bridge.memoryFiles.list).mockResolvedValueOnce([remembered("shown")]).mockResolvedValue([remembered("newest")]);
+    vi.mocked(bridge.memoryFiles.save).mockResolvedValue("changed");
+    const props = await show("personalization");
+    await leave(memoryBox()!, "typed");
+    await act(async () => memoryButton("Save").click());
+    expect(bridge.memoryFiles.save).toHaveBeenLastCalledWith("MEMORY.md", "typed", "shown");
+    expect(memoryBox()!.value).toBe("typed");
+    const [told] = vi.mocked(props.notice).mock.lastCall as [Error];
+    expect(told.message).toMatch(/not saved.*still in the box.*Undo shows the new text/);
+    await act(async () => memoryButton("Undo").click());
+    expect(memoryBox()!.value).toBe("newest");
+  });
+
+  it("#6356 a memory file that went away during the save keeps what was typed", async () => {
+    vi.mocked(bridge.memoryFiles.list).mockResolvedValueOnce([remembered("shown")]).mockResolvedValue([]);
+    vi.mocked(bridge.memoryFiles.save).mockResolvedValue("changed");
+    await show("personalization");
+    await leave(memoryBox()!, "typed");
+    await act(async () => memoryButton("Save").click());
+    expect(memoryBox()?.value).toBe("typed");
+  });
+
+  it("#6356 a saved memory file drops the draft and shows what was saved", async () => {
+    vi.mocked(bridge.memoryFiles.list).mockResolvedValueOnce([remembered("shown")]).mockResolvedValue([remembered("typed")]);
+    vi.mocked(bridge.memoryFiles.save).mockResolvedValue(null);
+    const props = await show("personalization");
+    await leave(memoryBox()!, "typed");
+    await act(async () => memoryButton("Save").click());
+    expect(memoryBox()!.value).toBe("typed");
+    expect(memoryButton("Undo").disabled).toBe(true);
+    expect(props.notice).not.toHaveBeenCalled();
+  });
 });
 
 describe("the Settings navigation, the profile and the pet", () => {

@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
+import { listMemoryFiles, MEMORY_FILE_CAP, writeMemoryFile } from "./memoryfiles";
 
 describe("the memory files", () => {
   it("lists the summary and the index when they exist, and saves an edit of one", async () => {
@@ -47,6 +47,42 @@ describe("the memory files", () => {
       expect(fs.readdirSync(root)).toEqual(["MEMORY.md"]);
     } finally {
       holdRename.mockRestore();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("#6356 saves a file that is not all UTF-8, and still sees a change to it", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-memory-bytes-"));
+    const root = path.join(home, "memories");
+    const file = path.join(root, "MEMORY.md");
+    try {
+      fs.mkdirSync(root);
+      fs.writeFileSync(file, Buffer.from([0x61, 0xff, 0x62]));
+      const [shown] = await listMemoryFiles(home);
+      expect(shown.text).toBe("a\ufffdb");
+      fs.appendFileSync(file, "c");
+      expect(await writeMemoryFile(home, "MEMORY.md", "edited", shown.text)).toBe("changed");
+      expect(fs.readFileSync(file)).toEqual(Buffer.from([0x61, 0xff, 0x62, 0x63]));
+      const [again] = await listMemoryFiles(home);
+      expect(await writeMemoryFile(home, "MEMORY.md", "edited", again.text)).toBeNull();
+      expect(fs.readFileSync(file, "utf8")).toBe("edited");
+      expect(fs.readdirSync(root)).toEqual(["MEMORY.md"]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("#6356 refuses a save over a file that has grown past the cap", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-memory-grown-"));
+    const root = path.join(home, "memories");
+    const file = path.join(root, "MEMORY.md");
+    try {
+      fs.mkdirSync(root);
+      const shown = "x".repeat(MEMORY_FILE_CAP);
+      fs.writeFileSync(file, `${shown}y`);
+      expect(await writeMemoryFile(home, "MEMORY.md", "edited", shown)).toBe("changed");
+      expect(fs.statSync(file).size).toBe(MEMORY_FILE_CAP + 1);
+    } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
