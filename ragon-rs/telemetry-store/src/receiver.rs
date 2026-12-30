@@ -38,7 +38,7 @@ const EXPIRE_EVERY: Duration = Duration::from_secs(3600);
 const RETRY: Duration = Duration::from_secs(1);
 /// How much one connection may still say at a stop. What a peer sent beyond that is neither stored nor
 /// counted.
-const LAST_BYTES: usize = 64 * 1024;
+pub(crate) const LAST_BYTES: usize = 64 * 1024;
 /// What waits for whoever reads the standard output: as much as one batch, so that with the batch that is
 /// being stored it is two.
 const TOLD_MAX_BYTES: usize = 60 * 1024;
@@ -325,13 +325,21 @@ impl Intake {
             }
         }
         // Who came before the stop and was not looked at yet has sent its records in good faith.
-        for _ in 0..CONNECTIONS_MAX {
-            let Some(peer) = at_once(endpoint.accept()).await else {
-                break;
-            };
-            let _ = self.admit(peer, endpoint.component, &mut connections);
+        #[cfg(not(windows))]
+        {
+            for _ in 0..CONNECTIONS_MAX {
+                let Some(peer) = at_once(endpoint.accept()).await else {
+                    break;
+                };
+                let _ = self.admit(peer, endpoint.component, &mut connections);
+            }
+            drop(endpoint);
         }
-        drop(endpoint);
+        #[cfg(windows)]
+        {
+            let component = endpoint.component;
+            let _ = self.admit(endpoint.last().await, component, &mut connections);
+        }
         while let Some(ended) = connections.join_next().await {
             pass_panic(ended);
         }
@@ -361,6 +369,23 @@ impl Intake {
         let (mut held, mut last) = (0, 0);
         while last < LAST_BYTES {
             let stopping = *self.stopping.borrow();
+            #[cfg(windows)]
+            if stopping {
+                let mut tail = buffer[..held].to_vec();
+                let result = conn.drain(&mut tail).await;
+                let length = tail.len();
+                let partial = self.take(component, &mut tail, length);
+                if let Err(e) = result {
+                    self.count(if e.kind() == io::ErrorKind::PermissionDenied {
+                        reason::NOT_AUTHORIZED
+                    } else {
+                        reason::UNAVAILABLE
+                    });
+                } else if partial.is_some_and(|n| n != 0) {
+                    self.count(reason::INVALID);
+                }
+                return;
+            }
             let room = if stopping {
                 LAST_BYTES - last
             } else {
@@ -399,12 +424,7 @@ impl Intake {
 
     /// Takes the whole frames of the first `held` bytes, moves the rest to the front and says how much
     /// that is. `None` when a length cannot be one of ours, after which no boundary can be trusted.
-    fn take(
-        &self,
-        component: &str,
-        buffer: &mut [u8; RECORD_MAX_BYTES],
-        held: usize,
-    ) -> Option<usize> {
+    fn take(&self, component: &str, buffer: &mut [u8], held: usize) -> Option<usize> {
         let mut from = 0;
         while let Some(length) = buffer[from..held].first_chunk::<4>() {
             let end = from + 4 + u32::from_be_bytes(*length) as usize;
