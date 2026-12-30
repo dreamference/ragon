@@ -226,16 +226,22 @@ pub fn recorded_overlay_name(home: &Path, windows: bool, node_dir: Option<&Path>
 /// that `held` gives. When `held` is an error, the certificate keeps the overlay name it has: none is
 /// made anew without it.
 pub fn certificate_names(label: &str, held: Result<Option<String>, String>, tls_dir: &Path) -> Vec<String> {
-    let overlay = held.unwrap_or_else(|_| {
-        let kept = |name: &String| name.contains('.') && !name.ends_with(".local");
-        crate::node_tls::certified_names(tls_dir).into_iter().find(kept)
-    });
+    let overlay = held.unwrap_or_else(|_| kept_overlay_name(tls_dir));
     crate::node_tls::names(label, overlay.as_deref())
 }
 
+/// The overlay name in the certificate that is in `tls_dir` now.
+fn kept_overlay_name(tls_dir: &Path) -> Option<String> {
+    let kept = |name: &String| name.contains('.') && !name.ends_with(".local");
+    crate::node_tls::certified_names(tls_dir).into_iter().find(kept)
+}
+
 /// The names a `--lan` server answers to: the machine's addresses and names, and its overlay name.
+/// While `remote.json` cannot be used, that is the name the certificate keeps.
 fn served_names(home: &Path) -> Vec<String> {
-    lan_names().into_iter().chain(overlay_name(home)).collect()
+    let overlay = overlay_name(home)
+        .or_else(|| held_overlay_name(home).err().and_then(|_| kept_overlay_name(&home.join(crate::tls::TLS_DIR))));
+    lan_names().into_iter().chain(overlay).collect()
 }
 
 /// Where this node's id is: `<node dir>\node-id` on Windows, `~/.config/dreamference/node-id` elsewhere.
@@ -3693,7 +3699,6 @@ for line in sys.stdin:
 
     #[cfg(not(windows))]
     #[test]
-    #[ignore = "bug #6304: the served names drop the overlay name the certificate keeps"]
     fn a_damaged_record_leaves_the_certificates_overlay_name_served() {
         let home = scratch("served-unusable");
         let file = home.join(".config/dreamference/remote/remote.json");
