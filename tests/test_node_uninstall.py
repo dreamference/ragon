@@ -177,7 +177,7 @@ def node_home(tmp_path, release_server, node_assets):
     )
     assert install.returncode == 0, install.stdout + install.stderr
     assert (tmp_path / "admin.log").read_text(encoding="utf-8").splitlines() == INSTALL_CALLS
-    assert {path.name for path in (home / INSTALL / "bin").iterdir()} == set(RELEASE_BINARIES)
+    assert {path.name for path in (home / INSTALL / "bin").iterdir()} == {*RELEASE_BINARIES, ".install.lock"}
     assert (home / INSTALL / MIRROR).read_bytes() == node_assets[MIRROR]
     assert (home / ".config/dreamference/node-id").read_text(encoding="utf-8").strip() == NODE_ID
     assert not (home / ".config/dreamference/node-advertise.json").exists()
@@ -302,6 +302,35 @@ def test_node_uninstall_rejects_disabled_switch(node_home, setting):
     assert (node_home.parent / "admin.log").read_text(
         encoding="utf-8"
     ).splitlines() == INSTALL_CALLS
+
+
+@pytest.mark.parametrize(
+    "unfinished",
+    [
+        pytest.param(True, marks=pytest.mark.xfail(strict=True, reason="bug #5747: no node ID")),
+        False,
+    ],
+)
+def test_partial_node_install_can_be_removed_before_node_id(node_home, unfinished):
+    """A first install that linked Admin can be resumed without losing the client."""
+    (node_home / ".config/dreamference/config.toml").write_text(
+        "[features]\nnode_uninstall = true\n"
+    )
+    (node_home / ".config/dreamference/node-id").unlink()
+    if unfinished:
+        (node_home / VENV / "first-install-unfinished").touch()
+    before = home_tree(node_home)
+
+    result = uninstall(node_home)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert home_tree(node_home) == before
+    if unfinished:
+        assert "Run the node installer again" in result.stderr
+        assert "removes the client" not in result.stderr
+    else:
+        assert "this machine is not a Ragon node" in result.stderr
+        assert "removes the client" in result.stderr
 
 
 def test_node_uninstall_removes_node_and_keeps_user_data(node_home):
