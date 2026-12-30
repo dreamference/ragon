@@ -183,8 +183,11 @@ fn remove_link(link: &Path) -> std::io::Result<()> {
 fn plain(path: &Path) -> String {
     let text = path.display().to_string();
     match text.strip_prefix(r"\\?\") {
-        Some(rest) if cfg!(windows) && !rest.starts_with("UNC") => rest.to_string(),
-        _ => text,
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => rest.to_string(),
+        },
+        None => text,
     }
 }
 
@@ -683,7 +686,6 @@ mod verbatim_path_tests {
 
     /// #6247: the prefix goes from a drive path and from a share's.
     #[test]
-    #[ignore = "bug #6247"]
     fn a_verbatim_path_is_given_to_programs_plain() {
         assert_eq!(plain(Path::new(r"\\?\UNC\server\share\x")), r"\\server\share\x");
         assert_eq!(plain(Path::new(r"\\?\C:\repo")), r"C:\repo");

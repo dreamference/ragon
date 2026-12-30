@@ -288,11 +288,15 @@ fn canonical(path: &Path) -> PathBuf {
 
 /// A canonical path in the form other programs take. Windows canonicalizes to `\\?\C:\…`, which
 /// `git worktree add` cannot create ("could not create leading directories of '//?/C:/…'"), so
-/// every worktree session failed there; a drive path loses the prefix (a UNC one keeps it).
+/// every worktree session failed there; a drive path loses the prefix, and a share's
+/// `\\?\UNC\server\…` becomes `\\server\…`.
 fn plain(path: PathBuf) -> PathBuf {
     match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
-        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
-        _ => path,
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => PathBuf::from(format!(r"\\{share}")),
+            None => PathBuf::from(rest),
+        },
+        None => path,
     }
 }
 
@@ -1072,7 +1076,7 @@ mod tests {
     #[test]
     fn canonical_paths_lose_windows_verbatim_prefix_for_git() {
         assert_eq!(plain(PathBuf::from(r"\\?\C:\Users\a\repo")), PathBuf::from(r"C:\Users\a\repo"));
-        assert_eq!(plain(PathBuf::from(r"\\?\UNC\server\share")), PathBuf::from(r"\\?\UNC\server\share"));
+        assert_eq!(plain(PathBuf::from(r"\\?\UNC\server\share")), PathBuf::from(r"\\server\share"));
         assert_eq!(plain(PathBuf::from("/home/a/repo")), PathBuf::from("/home/a/repo"));
     }
 
@@ -2713,7 +2717,6 @@ mod tests {
 
     /// #6247: a folder on a share canonicalizes to `\\?\UNC\…`, which `git worktree add` cannot use.
     #[test]
-    #[ignore = "bug #6247"]
     fn a_share_path_loses_the_verbatim_unc_prefix() {
         assert_eq!(plain(PathBuf::from(r"\\?\UNC\server\share\x")), PathBuf::from(r"\\server\share\x"));
     }
