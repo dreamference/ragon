@@ -27,6 +27,7 @@ from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import IO, Any, Final
 
+from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.file_lock import FileLock
 from dreamference.link_or_copy import link_or_copy
 
@@ -64,7 +65,7 @@ def _warn(text: str) -> None:
 
 # The folder `receive` stages into, named for its process.
 STAGING_NAME: Final[re.Pattern] = re.compile(r"\.ragon-sync-[0-9]+")
-STAGING_GUARD: Final[str] = ".ragon-sync.lock"
+STAGING_GUARD: Final[str] = "model-receive.lock"
 
 
 class NodeModelSync:
@@ -475,7 +476,7 @@ class NodeModelSync:
             added, kept = cls._merge(staging, hub)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
-            with cls._staging_guard(hub):
+            with cls._staging_guard():
                 held.close()
                 with contextlib.suppress(OSError):
                     (hub / f"{staging.name}.lock").unlink()
@@ -484,12 +485,15 @@ class NodeModelSync:
 
     @classmethod
     @contextlib.contextmanager
-    def _staging_guard(cls, hub: Path) -> Iterator[None]:
+    def _staging_guard(cls) -> Iterator[None]:
         """The one lock under which staging folders and their lock files are made and removed.
 
         Its file is never removed, so every process locks the same one.
         """
-        with (hub / STAGING_GUARD).open("a") as guard:
+        # Beside the settings, not in the cache: a receive leaves nothing of its own there.
+        path = ConfigPathResolver.user_path().parent / STAGING_GUARD
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as guard:
             FileLock.lock(guard)
             yield
 
@@ -499,7 +503,7 @@ class NodeModelSync:
 
         The system drops the lock when the process dies, which is how a sweep knows.
         """
-        with cls._staging_guard(staging.parent):
+        with cls._staging_guard():
             held = staging.with_name(f"{staging.name}.lock").open("a")
             FileLock.lock(held)
             shutil.rmtree(staging, ignore_errors=True)
@@ -509,7 +513,7 @@ class NodeModelSync:
     @classmethod
     def _sweep_staging(cls, hub: Path) -> None:
         """Removes the staging folders no running receive holds: a kill or power loss left them."""
-        with cls._staging_guard(hub):
+        with cls._staging_guard():
             for staging in hub.glob(".ragon-sync-*"):
                 if not STAGING_NAME.fullmatch(staging.name) or staging.is_symlink():
                     continue
