@@ -503,6 +503,8 @@ Built: the minimal image search and voice of §6 and §7 (the user's decision).
 ### 19.2 Image search and voice, minimal
 
 **Image search (§6).**
+
+On a Mac node the installed native `ragon-image-search mcp` uses the image-search secret readable through a role group by the account that installed the node. The same local-session, feature-switch and air-gap checks apply.
 - `ragon-admin images start [--no-siglip]|stop|status` (`ImageSearchSidecar`): the existing service on `dreamference-sidecars`, its store and secret in `~/.config/dreamference/image-search`, the vision re-rank pointed at the served model's id from `/v1/models`. SigLIP is best-effort and skipped with `--no-siglip` or when it does not start. A container found on another network is replaced. The spec named only `images mcp`; `start|stop|status` are added, as the Google service has them.
 - `ragon-admin images mcp` (`chat/image_search_mcp.py`) serves `image_search(queries, count)` over stdio. It runs before the sandbox check, which could print. `initialize` and `tools/list` touch nothing. A call refuses at a configured `on` (`DreamferenceConfig.resolve_airgapped_level`) or when the parent session sealed itself at `on`, reading `ragon-airgapped`'s seal folder as `ragon-apps`' `sealed_by` does: a second reader of that format, a drift risk like the byte-identical Rust copies.
 - The launcher declares it (`ragon-rs/src/images.rs`, `-c mcp_servers.ragon_images.…`) on a node with a local model server, the configured air gap not `on`, the secret file present, `~/.local/bin/ragon-admin` linked, and `DREAMFERENCE_RAGON_IMAGES` not off. Nothing is probed over the network at start.

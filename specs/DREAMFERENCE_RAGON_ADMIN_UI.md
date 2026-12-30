@@ -522,12 +522,14 @@ These are `ragon` launcher commands, not `ragon-admin` ones. The runner starts t
 |---|---|---|---|---|---|---|---|
 | `update.check` | — | installed version, newest release, signed or not | read | — | — | yes | 1 |
 | `update.run` | — | `ragon update` on the target node: new version, binaries replaced, "restart needed" list | risky, `cuts` on the primary | yes | — | yes | 1 |
-| `update.restart` | `which` [server, web, bridges] | units restarted on the new binaries | risky, `cuts` for web | yes | — | — | 1 |
+| `update.restart` | `which` [server, web, bridges] | gate container replaced for server, selected units restarted for web and bridges | risky, `cuts` for web | yes | — | — | 1 |
 | `update.roll` | `nodes` (list of `pick:node.list`, default every node) | the rolling update of answer 13: one node at a time, each checked before the next, the primary last, stopped on the first failure; per node: old and new version, check result | risky, `cuts` on the primary | yes | — | yes | 1 |
 | `update.rollback` | `nodes` (list of `pick:node.list`, default the nodes the last roll changed) | each node back on the release it ran before, in reverse order | risky, `cuts` on the primary; with a named kept version danger, for no API key | yes, not with a named kept version | — | yes (none when the old release is kept on the node) | 1 |
 | `update.full` | — | the manual step `ragon-admin node provision <name>` (or `--all`) for the full update, Python package and system parts included | — | — | manual (§6.4) | yes | 1 |
 
 `ragon update` replaces binaries only, and installs any signed release, older ones included (`ragon-rs/src/update.rs`), which is what roll back uses; each node keeps the release it replaced so that roll back needs no download. The full update of a node, Python package included, is a `node provision` re-run, which needs the target's root password today. The Updates page therefore offers the rolling binary update and its roll back from one button each, and the full update as one manual step (§16.2; open question 9 on what roll back covers). The new-release banner of answer 51 sits on every Admin page (RQ-51.1). An air-gapped node shows "Updates come on the offline bundle" (§9).
+
+**Restarting the model server** (#5740). On Linux, both `update.restart` for `server` and `services.restart` for `model-server` replace only the existing gate container. The engine keeps running with its model loaded. If there is no gate container, the action changes nothing and points to `ragon-admin server start`.
 
 ### 7.8 Host (wave 2)
 
@@ -706,7 +708,7 @@ These areas have no `ragon-admin` command today. Each row of §15 that builds an
 | `labs.list`, `labs.set` | `switch` (from the list), `on bool` | each switch, what it does and how to go back (RQ-58.1) | read, change | — | — | — | 2 |
 | `energy.show` | `node pick:node.list`, `period duration` | watts and temperature over time, energy per day (RQ-62.1) | read | — | — | — | 2 |
 | `quiet-hours.set` | `node pick:node.list`, `from text`, `to text` | the background quiet hours (RQ-62.2) | change | — | — | — | 2 |
-| `services.restart` | `node pick:node.list`, `service pick:node.services` | restarted (RQ-30.1) | risky | — | — | — | 2 |
+| `services.restart` | `node pick:node.list`, `service pick:node.services` | gate container replaced for model-server, selected unit restarted otherwise (RQ-30.1) | risky | — | — | — | 2 |
 | `diag.bundle` | `node pick:node.list` | one file with logs and versions, secrets removed, saved on the admin's machine (RQ-22.2) | read | yes | — | — | 2 |
 | `fleet.export` | `passphrase secret`, `accounts bool` | one encrypted file, saved on the admin's machine (RQ-54.1) | risky, danger when `accounts: true` | — | — | — | 2 |
 | `fleet.import` | `file upload:json:16MB`, `passphrase secret` | the setup rebuilt on this primary (RQ-54.2) | danger | yes | — | — | 2 |

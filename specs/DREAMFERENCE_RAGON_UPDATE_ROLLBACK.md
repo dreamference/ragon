@@ -31,7 +31,7 @@ writes, and names the manager's command.
 
 | Install | Kept by an update today | Way back today |
 |---|---|---|
-| Linux, Admin update | copies of `ragon` and its sibling programs, suffix `.rollback` (`dreamference/admin/update_power_actions.py`) | Admin action `update.rollback` copies them back, and so does the accounts service's next start, or the next update, after an update that was cut off (RQ-30.2 of the Admin mode spec). It does not restart or check a service, and does not cover the Python environment or the engine |
+| Linux, Admin update | copies of `ragon`, its sibling programs and the existing `VERSION` file, suffix `.rollback` (`dreamference/admin/update_power_actions.py`) | Admin action `update.rollback` copies them back, and so does the accounts service's next start, or the next update, after an update that was cut off (RQ-30.2 of the Admin mode spec). It restores programs and the stashed `VERSION` file only. It leaves services running and reports that they still need a restart when they run the newer release |
 | Linux, `ragon update` | nothing | none |
 | Mac node | `bin/ragon.previous` and the previous `engine-<version>` folder (`ragon-rs/src/mac_node_update.rs`) | automatic when the new version is not healthy; no command afterwards |
 | Windows node | the `previous` tree (`ragon-rs/src/node_update.rs`) | automatic when the new version is not healthy; no command afterwards |
@@ -86,7 +86,7 @@ A client-only install uses a subfolder per user id in both places.
 
 | Node state | Button and backups | Result for an authorized old nodes-only request (including omitted `nodes`) |
 |---|---|---|
-| Off, never adopted | Keep the existing Linux Admin action and stash. Existing `.rollback` files and their record remain usable by the legacy action under its existing checks. | Existing binary restore result, including `unavailable` if no backup exists. |
+| Off, never adopted | Keep the existing Linux Admin action and stash. Existing `.rollback` files and their record remain usable by the legacy action under its existing checks. | Programs and the stashed `VERSION` file restored, with any outstanding service restart reported. Returns `unavailable` if no backup exists. |
 | On, adopted | Show the generation rollback button only when a previous generation is kept. Stop writing the legacy stash at adoption. Leave existing backups on disk as inert files, with no restore or promotion to a generation slot. | 428 `confirmation_required`; no legacy restore. |
 | Off, previously adopted | Hide the button. Keep existing legacy backups inert; do not create new ones. | 409 `rollback_disabled`; no legacy restore, even with confirmation. |
 
