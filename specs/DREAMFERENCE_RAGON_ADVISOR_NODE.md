@@ -69,8 +69,8 @@ P1 to P6 were questions Q101 to Q106 of the 0.9.11 owner questions. The owner's 
 
 | Date | Ruling | Where it binds |
 |---|---|---|
-| 2026-12-27 / 2026-12-28 | **Owner's law — benchmarks decide:** the advisor is judged by its effect on the **benchmarks** (SWE-bench Verified and the Ask set, advisor on, same build and box class, before against after), never by whether answers are identical token for token. A speed-up or parallel reduction that leaves the benchmarks unaffected within normal run-to-run spread passes; one that lowers them does not ship, however close its intermediate tensors look. Token-equality checks (such as the 120-answer split gate when weights and arithmetic are unchanged) verify stage plumbing and act as quick pre-screens only; they gate nothing by themselves on answer-changing optimizations. Applied to 0.9.13 advisor speed and mode work (#248/#75, #5117) by the 2026-12-28 ruling, and standing law for all advisor changes from 0.9.14 on. | §13, §20 |
-| 2026-12-21 / 2026-12-29 / 2026-12-30 | **Three Macs (3 × 64 GB) and two Windows AMD PCs (2 × 128 GB) ship as experimental in 0.9.13:** off by default, turned on and off by one explicit command whose output says `"experimental"`, no speed claim on the site, release never waits if the three-part floor is missed. Three-Mac stages run under the unprivileged service account without any root relay (`specs/DREAMFERENCE_RAGON_SERVICE.md` §13.1–§13.6, #5437). | §14, §15, §16, §17 |
+| 2026-12-27 / 2026-12-28 | **Owner's law — benchmarks decide:** the advisor is judged by its effect on the **benchmarks** (SWE-bench Verified and the Ask set, advisor on, same build and box class, before against after), never by whether answers are identical token for token. A speed-up or parallel reduction that leaves the benchmarks unaffected within normal run-to-run spread passes; one that lowers them does not ship, however close its intermediate tensors look. Token-equality checks (such as the 120-answer split gate when weights and arithmetic are unchanged) verify stage plumbing and act as quick pre-screens only; they gate nothing by themselves on answer-changing optimizations. Applied to the 0.9.13 comparisons and previews in §13, §15, §17 and §20 by the 2026-12-28 ruling, and standing law for all advisor changes from 0.9.14 on. | §13, §15, §17, §20 |
+| 2026-12-21 / 2026-12-29 / 2026-12-30 | **Three Macs (a Studio and two 64 GB minis) and two Windows AMD PCs (2 × 128 GB) ship as experimental in 0.9.13:** off by default, turned on and off by one explicit command whose output says `"experimental"`, no speed claim on the site, release never waits if the three-part floor is missed. Three-Mac stages run under the unprivileged service account without any root relay (`specs/DREAMFERENCE_RAGON_SERVICE.md` §13.1–§13.6, #5437). | §14, §15, §16, §17 |
 | 2026-12-22 | **Compact Windows weight pack stays opt-in until proven:** storing converted Windows weights in a compact mixed pack becomes the default only after `scripts/advisor_quality/RULE.md` (#209) says PASS for the pinned pack and program. | §17, §18 |
 | 2026-12-28 | **Advisor host memory reclaim order:** try resizing/reclaiming the headless display carveout on DGX Spark first before kernel page-size or outside-the-kernel (`mem=`) changes; never install third-party OS images; any lower host-safety reserve needs explicit owner approval and one-command undo (#5124). | §19 |
 | 2026-12-28 / 2026-12-29 / 2026-12-30 | **Two-box parallel Spark advisor over direct-cable RDMA:** build the RDMA engine link now (`specs/DREAMFERENCE_RAGON_SERVICE.md` §13.8, #5453) and add automatic two-box parallel mode on cabled DGX Sparks (#5117), keeping sequential mode for uncabled/slow links, forced-sequential config and other platforms. Follower nodes accept only their primary, with one exception: the data link between advisor stages paired and keyed by the primary. | §20 |
@@ -426,19 +426,19 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
   - `[features] advisor_effort_rule`: short single lookups at `low`, everything else at `high` (`ragon-rs/advise/src/gate.rs:7-21`). Off: every question at `high`.
   - `[features] advisor_stream`: words as they come; a skip stops both boxes.
 - **The accepted Spark kit** has 63 files and the seal `aabe025764728b456737e1dcb06942426d099ce94955097ce7a5dccbf4c997a8`. Its `RULE.md` holds the verdict rule and its `score.py` applies it. It is not in the repository and it is **not** `scripts/advisor_quality/`: that is the kit of #209 (§18).
-- **The night of 2026-12-27 with that kit:** short context OPEN with 136 hard pairs, effort rule OPEN with 64 easy pairs, stop with streaming on PASS, stop with streaming off VOID. The kit holds 160 hard and 80 easy questions, too few to close either comparison.
+- **The night of 2026-12-27 with that kit:** short context OPEN with 136 hard pairs, effort rule OPEN with 64 easy pairs, stop with streaming on PASS, stop with streaming off VOID. The kit holds 160 hard and 80 easy questions, too few for NO LOSS in either comparison.
 
 ### 13.2 What is built
 
 1. **The first kit stays as it is.** It enters the repository unchanged, under `scripts/advisor_spark/first/` (*default*), with its seal checked by a test. Programs and weights that are too large to commit are named by their hash.
 2. **An extension kit with a seal of its own,** `scripts/advisor_spark/more/`: at least 64 new hard and 136 new easy questions, none of them in the first kit. Its rule file is the first kit's, with one addition: which pairs of the first night count. The first kit's scorer leaves out every line of another kit, so this has to be written and reviewed by another model family before the pair is booked.
    - *Default:* a pair of the first night counts when its record passes the first kit's own checks and names the same checkpoint, pair program, answer limit and arm settings as the extension. Each record is checked against the seal of **its own** kit; the questions of the two kits differ by design.
-3. **One booking, on a Spark pair,** for the missing pairs of both comparisons. The kit's rule file alone decides the two verdicts; the engine lead reads them. Easy questions with short context are reported and not judged, as the rule says.
+3. **One booking, on a Spark pair,** for the missing pairs of both comparisons. The sealed rule decides on complete, eligible pairs: hard for short context and easy for the effort rule. Easy short-context results are reported separately. Let `b` count pairs where only the baseline is right and `c` pairs where only the candidate is right. The one-sided exact McNemar p-value gives LOSS at p ≤ 0.05, even below 200 pairs. NO LOSS requires p > 0.05, at least 200 pairs, and net loss `(b − c) / pairs` at most 3%. Every other result is OPEN, including a non-significant net loss above 3% at 200 pairs. The scorer reports how many more pairs are needed for OPEN. The engine lead reads both verdicts.
 4. **One report on #248,** made by the scorer: both verdicts; for #74 the time to the first word and the total time of both arms; for #75 the right answers and the median wait of both settings; answers cut at the limit, by arm; for #73 the streaming table, the PASS and the VOID, with a link to it.
 
 ### 13.3 The defaults
 
-- Both switches stay off until two things exist: the kit's verdict without a loss, **and** the benchmarks of §0.4 before and after the change, on the same build and boxes, not lower beyond the normal spread. Nothing else moves a default (owner, 2026-12-28). The result and the decision go on #75.
+- Both switches stay off until two things exist: the kit's NO LOSS verdict, **and** the benchmarks of §0.4 before and after the change, on the same build and boxes, not lower beyond the normal spread. Nothing else moves a default (owner, 2026-12-28). Put the result and decision on #75. Include the two quality scores (right answers by arm) and the two median waits (prefill plus decode by arm), or link directly from #75 to the #248 receipt containing all four numbers.
 - A user who sets a switch keeps that choice, whatever the default becomes.
 
 ### 13.4 What happens when a part fails
@@ -446,7 +446,7 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
 | Failure | Behaviour |
 |---|---|
 | A question is in both kits, or a file differs from its seal | the kit refuses before the booking |
-| The night ends early | what is whole is scored; the verdict stays OPEN |
+| The night ends early | the sealed rule scores only the complete eligible pairs and can still give LOSS |
 | Checkpoint, program, limit or arm settings differ between the two nights | the scorer does not count the first night's pairs and names the difference |
 | A stop without the readings that the rule asks for | VOID in the report, never left out |
 
@@ -455,8 +455,8 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
 `tests/test_advisor_spark_kits.py`, unless another file is named.
 
 - **ADV13.1.** The first kit matches its seal; the extension has the counts of §13.2 and shares no question id and no normalized question text with the first. One changed byte, one repeated question: refused.
-- **ADV13.2.** Two receipts, each valid under its own seal, are pooled. Refused with the difference named: another checkpoint, another program, another limit, other arm settings, a record whose prompt hash is not in its own kit. With 199 pairs the verdict is OPEN; with 200, one fixture without a loss and one with a loss give the rule's two verdicts.
-- **ADV13.3.** The report made from fixed rows has every field of §13.2 point 4. An answer cut at the limit counts as the rule says, also when a verdict stands before the cut; moving an easy short-context row into the judged set turns the test red.
+- **ADV13.2.** Two receipts, each valid under its own seal, are pooled. Refused with the difference named: another checkpoint, another program, another limit, other arm settings, a record whose prompt hash is not in its own kit. Run the sealed verdict cases with the remaining pairs tied: 199 pairs with `b=0, c=0` give OPEN and with `b=10, c=0` give LOSS. At 200 pairs use `b=10, c=4` for NO LOSS at exactly 3%, `b=10, c=0` for LOSS, and `b=16, c=9` for OPEN above 3% without significance. A cut-night fixture with the 199-pair LOSS still reports LOSS.
+- **ADV13.3.** The report made from fixed rows has every field of §13.2 point 4. The receipt has both #75 scores and both median waits. The #75 result fixture either gives all four values or links directly to that receipt. An answer cut at the limit counts as the rule says, also when a verdict stands before the cut; moving an easy short-context row into the judged set turns the test red.
 - **ADV13.4.** Stop telemetry of both boxes, once with and once without the busy readings, gives PASS and VOID in the report. A report without the VOID row is red.
 - **ADV13.5.** `ragon-rs/advise/tests/hooks.rs`: with the rule off every question is sent at `high`; with it on, short single lookups at `low` and all others at `high`, read from the request that the stub server received.
 - **ADV13.6.** Same file: a hook that starts with no settings file, and one with a file that names neither switch, send the full packet at `high`. The test reads the request, not the fields of `Env`.
@@ -505,14 +505,14 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
 - **ADV14.2.** Same file: `on` then `off` through the command line gives the first bytes and the first mode back, with comments and sibling keys in the file; `on` prints "experimental" and the `off` command.
 - **ADV14.3.** Same file: each row of §14.4 and the case of another file in force: exit 1, and the bytes of every settings file are the same. A missing file is made by `on`.
 - **ADV14.4.** `tests/test_feature_switch_file.py`: two processes turn two different switches of one file at the same moment, and both are on afterwards. A fault put in before the replacement leaves the old bytes and no copy after the next command.
-- **ADV14.5.** The off state, on the installed package. A home holds the record of a set-up chain and the switch is off. After a session start, `ragon advise --status` and the node's start: no advisor hook in `config.toml` or `hooks.json` of `$CODEX_HOME`; no listener on 7611 or 8730, or on the ports that SERVICE step E10 puts in their place; each request of `ragon-rs/vectors/advisor/node-requests.json` refused; no launchd job and no new file. In a second home without any record, the output and exit code of `ragon-admin advisor status`, `ragon-admin node status` and `ragon advise --status` equal the texts recorded in the repository. **Control:** with the switch on, the first home registers the hook; so a broken guard turns the test red.
+- **ADV14.5.** The off state, on the installed package. A home holds the record of a set-up chain and the switch is off. After a session start, `ragon advise --status` and the node's start: no advisor hook in `config.toml` or `hooks.json` of `$CODEX_HOME`; no advisor-only listener on 7611 or 8730 and no advisor dispatch registered for the requests in `ragon-rs/vectors/advisor/node-requests.json`. Inspect the node's actual dispatch registration so a registered handler that refuses every request fails the test. From SERVICE E10 on, inspect advisor dispatch on the shared door and verify that the door continues to serve ordinary node traffic; no launchd job and no new file. In a second home without any record, the output and exit code of `ragon-admin advisor status`, `ragon-admin node status` and `ragon advise --status` equal the texts recorded in the repository. **Control:** start the same installed build and fixture with the switch on. The same registration checks find both the hook and advisor dispatch.
 - **ADV14.6.** The docs page says "experimental", names `on` and `off` and has no speed. `runs/5371.sh` is run against stand-ins and has to end with 1 and `result=FAIL` when the stage program is not the installed and pinned one, when the stage's manifest is not the pinned one, when no answer comes, and when `remove` leaves a job, key, listener or file (SERVICE E3).
 
 ---
 
-## 15. Three-Mac advisor preview hardware, 48-layer Flash-Next split, memory admission and 120-answer gate (#92)
+## 15. Three-Mac advisor preview hardware, 48-layer Flash-Next split, memory admission and 120-answer pre-screen (#92)
 
-**Goal:** the installed advisor answers on three 64 GB Macs with the real weights. **Switch:** `advisor_mac_chain` (§14), off; the off state is tested by ADV14.1 and ADV14.5.
+**Goal:** the installed advisor answers on a Mac Studio and two 64 GB Mac minis with the real weights. **Switch:** `advisor_mac_chain` (§14), off; the off state is tested by ADV14.1 and ADV14.5.
 
 ### 15.1 What exists today
 
@@ -522,7 +522,7 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
 
 ### 15.2 What is built
 
-1. **Hardware (owner, 2026-12-21):** three 64 GB M5 Pro minis; the fourth stays a plain node. Two Thunderbolt cables in a chain, once they are there. This is the cabling, not the choice of the way: setup and every start measure all ways and take the fastest that passes (SERVICE S13.30 to S13.35), so Ethernet serves too. Answers and control go back 2, 1, 0; no connection joins the first and the last Mac.
+1. **Proof fleet (owner, 2026-12-28):** one Mac Studio and two 64 GB M5 Pro minis over two Thunderbolt cables in a chain. Setup measures the available ways and fixes the fastest passing way to each neighbour. At each start it remeasures the fixed way and measures alternatives only when that way fails or falls below its floor (300 Mbit/s or half its setup speed). A fallback is for that run (SERVICE S13.30 to S13.35). Answers and control go back 2, 1, 0; no connection joins the first and the last Mac.
 2. **Placement:**
 
 | Stage | Holds |
@@ -533,12 +533,12 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
 
 3. **Admission:** one session, at most 65,536 tokens of context, pieces of at most 512 tokens, no drafts. A stage starts only when its planned peak fits the device's reported working set, the wired limit and the available memory less 16 GiB. It reads `kern.memorystatus_level` before and during the load and while it answers. A pressure reading or no reading: exit 75 (`tests/data/mac_stage_options.json`).
 4. **The package** carries `ragon-mac-stage`, signed, with its hash in the release file.
-5. **The proof of the split.** Weights and arithmetic are the same on one Mac and on three, so the gate of `scripts/advisor_answer_gate.py` applies as it is. It runs after the installed setup; the engine lead reads it. Speed and memory peaks are reported, without a floor. This proves the split, not the quality of the answers.
+5. **The split pre-screen.** After installed setup, compare the 120 answers with the single-Mac reference using `scripts/advisor_answer_gate.py`. *Default:* flag more than 5% of answers with any changed token for diagnosis. The proof script derives the flag from the complete comparison's mismatch count and records the comparator's output separately from benchmark verdicts. Answer sameness is a quick pre-screen with no acceptance gate. The advisor-on SWE-bench Verified and Ask benchmarks in §0.4 decide. Report speed and peak memory without a speed floor.
 
 ### 15.3 The pin and the reference
 
 - **The pin is the revision in `MAC_CHAIN`.** The feasibility note read the shapes of another revision, `6c01ac378d22`. Its memory plan (39, 37 and 37 GiB, table windows of 2 GiB) is a design estimate and no proven fit of the pin.
-- A reference counts only when the shard hashes in its `.record.json` are those of the pinned revision. One that does not match is made again on one Mac with 128 GB; a 64 GB Mac cannot hold the three stages.
+- Record the reference on one 128 GB Mac with `scripts/advisor_stage_answers.py --program <pinned-stage-binary> --ckpt <stage-0> <stage-1> <stage-2> --prompts <pinned-prompts> --out <reference>`. The fixture identity is the `MAC_CHAIN` pack revision and all three shard digests in `.record.json`, plus the exact engine revision and stage binary SHA-256 from the installed candidate's release receipt. Keep both receipts with the fixture. Regenerate the single-Mac reference when the pack, program or prompt set changes.
 
 ### 15.4 What happens when a part fails
 
@@ -552,18 +552,17 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
 
 - **ADV15.1.** `tests/test_advisor_pair.py`: from the pinned file list, each stage gets exactly the shards that hold its tensors, `generation_config.json` goes to all three, and a list of another revision is refused by its digest.
 - **ADV15.2.** Engine, with stand-in device readings: the largest plan that fits is admitted and one byte more is refused, for each of the three limits; so are a second session, 65,537 tokens and a piece of 513. Pressure that comes during the load and pressure during an answer both end in 75. The allocator's own count, table windows included, never passes the plan.
-- **ADV15.3.** Engine: stage by stage, prefill and decode against recorded fixtures: four **different** residual streams, the table's injection with its token history, sparse attention above its selection limit, mixer and logits. The fixtures name their revision. The limits of the comparison are open, see below; until then the test checks shapes, order and that decode equals prefill.
+- **ADV15.3.** Engine: stage by stage, prefill and decode against recorded fixtures: four **different** residual streams, the table's injection with its token history, sparse attention above its selection limit, mixer and logits. Record fixtures from §15.3's pinned pack and engine. Check shapes, stream order and decode against prefill. Record relative L2 error for each nonzero reference row and absolute L2 error for zero rows so the engine lead can localize mismatches.
 - **ADV15.4.** `tests/test_ragon_service_mac_stage.py`: the connections seen during an answer are 0-1 and 1-2 only, no process runs as root, and after the loss of stage 1, and then of stage 2, the running question fails and the next one is answered.
-- **ADV15.5.** `tests/test_advisor_answer_gate.py`: 120 equal answers pass; one changed token, gap or digest fails; no record, another prompt, another stop set or shards of another revision than the pin are refused; a cut run goes on.
+- **ADV15.5.** `tests/test_advisor_answer_gate.py`: 120 equal answers give a clean diagnostic. One changed token identifies its answer, six changed answers stay within the default, and seven flag the pre-screen. The proof checks the engine revision and binary hash against the release receipt before comparing. Missing or mismatched provenance, prompts, stop sets or shards are refused as invalid comparisons. A cut recording resumes. Neither answer-count outcome sets the benchmark verdict.
 - **ADV15.6.** The release check takes the program out of the package and compares its hash with the release file. A package without it, or with another one, is red.
-- **ADV15.7.** `runs/92.sh`, three Macs: installs, sets up with SERVICE E2's three commands, restarts the Macs with nobody signed in, gets an answer through an installed client, runs the gate, removes, and finds nothing left (SERVICE E3).
+- **ADV15.7.** `runs/92.sh`, on the §15.2 proof fleet: installs, sets up with SERVICE E2's three commands, restarts the Macs with nobody signed in, gets an answer through an installed client, records the pre-screen and the benchmark receipts, removes, and finds nothing left (SERVICE E3).
 
 **Open points**
 
 | Point | Who | What it blocks |
 |---|---|---|
 | Peak of each stage on the pinned revision, table windows included | engine lead, on one 64 GB Mac per stage | the caps in ADV15.2, the installed run |
-| Whether the layer fixtures of `6c01ac378d22` hold for the pin; the comparison limits, written down before the reading | engine lead | the numeric part of ADV15.3 |
 
 ---
 
@@ -608,7 +607,7 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
 ### 16.5 Numbered tests to write first
 
 - **ADV16.1.** `tests/test_advisor_command.py`: ADV14.2 and ADV14.3 on Windows, and `off` refused once with a stage and once with an offer.
-- **ADV16.2.** The off state on the installed package: as ADV14.5, with a recorded pair. No service, firewall rule, folder in `%SystemRoot%`, lock, hook or listener; each request of `node-requests.json` refused; ordinary commands print the recorded texts. **Control:** the switch on registers the hook.
+- **ADV16.2.** The off state on the installed package: as ADV14.5, with a recorded pair. No service, firewall rule, folder in `%SystemRoot%`, lock, hook or advisor-only listener. The node's actual registration has no advisor dispatch for `node-requests.json`. From SERVICE E10 on, assert this on the shared door and verify ordinary node traffic still works. Ordinary commands print the recorded texts. **Control:** with the switch on, the same test finds the hook and advisor dispatch on the same installed build.
 - **ADV16.3.** `tests/test_advisor_windows_pair.py`, through `advisor setup`: a peer with only an IPv6 address is found; one that is missed for 9 s is found; one that never comes is "not on the network"; one that refuses is reported with its refusal. `avahi-browse` is not started.
 - **ADV16.4.** The probe with a stand-in `ssh`: 2 s of silence and then a payload at 1 Gbit/s pass the limit; a slow payload fails it; a part of the payload, none, and one that passes 120 s are errors.
 - **ADV16.5.** `ragon-rs/src/node.rs`: `ragon node pair` against a child that never answers ends within the limit, the child is gone, and the staged key line too.
@@ -626,7 +625,7 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
 
 - Plan, storage form, packer, download, pins and admission: `dreamference/advisor/windows_pair_{plan,storage,packer,source,pins,box}.py`. The stage service: `ragon-rs/supervisor/src/advisor_stage.rs`.
 - On 2026-12-29 the two PCs loaded one half each and answered over the encrypted link, from branches that have not landed (#4914, #5313). The programs were not an installed package. This shows that the engine works, not the product.
-- **Not passed:** the layer comparison with the reference (#205).
+- **Half-parity pre-screen:** #205 owns the pinned projection and dense KDA/mHC prefill/decode contract, including bounded uploads and no resident 16-bit expansion. The pinned engine `242c6dde6bea2b5109533d5bc8df8a0d813cb55c` supplies the half-check runner and its reference procedure in `docs/advisor-packed-windows.md`. A passing native #205 receipt for the pinned pack and build is still owed by #205. `runs/4914.ps1 -Step half` does not exist in that engine revision.
 
 ### 17.2 What is built
 
@@ -655,12 +654,10 @@ One session, 65,536 tokens of context, pieces of 512, no drafts; 96 GiB of dedic
 - **ADV17.1.** `tests/test_advisor_windows_pair.py`: both halves at the limits of §17.3 are admitted on an empty 96 GiB PC; with every converted matrix in 8 bits the front half is refused.
 - **ADV17.2.** `tests/test_advisor_windows_pair_source.py`: packing twice gives the bytes of the manifest; bad scales and reserved names are refused; after a cut only what is missing is done again; a verified file that was damaged since is found and packed again.
 - **ADV17.3.** For each limit of §17.2 point 2, one reading that just fits and one that is 1 MiB short, with memory held by another program, with system commit and process commit apart, and with a reading that is missing.
-- **ADV17.4.** Engine: over all shard shapes the upload window stays inside its limit and no matrix is held in 16 bits. Each half against the fixtures of the pinned reference: projection, dense and sparse attention (below and above the selection limit), experts, the 23/24 boundary, final logits and pick. The bar for the layers is open, see below; the parts that have one today keep it (`runs/4914.ps1 -Step half` of the engine).
+- **ADV17.4.** Engine: over all shard shapes the upload window stays inside its limit and no matrix is held in 16 bits. Each half against the fixtures of the pinned reference: projection, dense and sparse attention (below and above the selection limit), experts, the 23/24 boundary, final logits and pick. #205's reference and comparator define the fixtures and contract. From the engine revision in §17.1, run `./scripts/advisor_packed_half.ps1 -Stage <0-or-1> -Build <build> -Pin <pack-manifest-sha256> -Work <evidence> -Half <half> -Reference <reference> -ReferencePin <reference-sha256>` for each half, after exchanging the two inventory receipts. *Default pre-screen tolerance:* at most 0.015 relative L2 error per token, the pinned runner's base bound. Record the full comparator results and any misses. Half-parity is diagnostic. The advisor-on SWE-bench Verified and Ask benchmarks in §0.4 decide.
 - **ADV17.5.** `status` and setup do not call a stage ready from a report that is half written, older than its limit, of another start with the same process number, or of another build, pack or split. A whole and fresh report of this start is ready.
 - **ADV17.6.** `ragon-rs/supervisor/tests/advisor_stage_windows.rs`: the link is cut in an answer: the question ends, stage 0 lives, and after stage 1 is back the next question is answered.
 - **ADV17.7.** `runs/94.ps1`: installs and sets up through §16, records peaks and speed of both halves with real weights, and requires the receipt of §18's gate for the same pack and program.
-
-**Open point:** the bar of the layer comparison. The first reading missed it on both halves. #205 closes it: either the layers meet the bar, or a recorded decision changes it **before** the next reading. It blocks the numeric layer part of ADV17.4, and #206, #208 and §18 after it.
 
 ---
 
@@ -769,7 +766,7 @@ The tests for the apply and undo of a method are written with that method: cut i
 
 1. **The parallel mode,** in our own engine, for exactly two DGX Sparks. The first box stays the only one that takes questions.
 2. **Who may talk to whom (owner, 2026-12-30):** stages that the primary has paired and keyed exchange model data directly, over the cable too. Everything else reaches a node only through its primary. A pair in no cluster pairs as today.
-3. **The switch:** `[advisor] spark_mode = "auto" | "sequential"` and `advisor setup --mode`. The shipped default is `sequential`. A later release changes it to `auto` when the benchmarks of §20.3 are there; the product never does so by itself. **With nothing set, setup and start do what they do today:** no parallel part is fetched or counted, no link is measured for it, and no root step is asked. Points 4 to 7 hold only when `auto` is set. The settings file is read at every start and wins over what setup recorded. When one box says `sequential`, both are.
+3. **The switch:** `[advisor] spark_mode = "auto" | "sequential"` and `advisor setup --mode`. Release this feature only after the benchmarks in §20.3 pass. From that release, an unset mode uses `auto`: setup and start choose parallel automatically on a suitable cable under points 4 to 7. A `sequential` override runs both sequential halves and skips parallel downloads, link probes and consent prompts. The settings file is read at every start and wins over what setup recorded. When one box says `sequential`, both are.
 4. **The choice.** At setup and at every start, never during an answer, the pair measures the direct link and takes parallel only when all hold: two DGX Sparks; RDMA on a direct cable (S13.61); the measured link reaches the limits below; both boxes admit their parallel part with the locked buffers (S13.63, S13.64); both have both layouts on disk. Otherwise sequential, with the reason in `status`.
    - The measurement (*default*): a fixed 256 MiB payload in each direction, the slower one counts; then 1,000 round trips of 4 KiB, the median counts; all within 10 s, and no result in that time counts as slow.
 5. **Both layouts are there before parallel is taken.** Setup fetches and checks each box's sequential half first, by today's pinned manifest, then the parallel part, by a pinned manifest of its own. The disk check counts both. Nothing removes the sequential files while the pair is set up. Without the parallel part, or without room for it, the pair is sequential.
@@ -781,7 +778,8 @@ The tests for the apply and undo of a method are written with that method: cut i
 ### 20.3 How it is accepted
 
 - Reading and writing speed of parallel against `spark_mode = "sequential"` on the same pair, build and day, as a table for the owner. There is no speed bar until the owner has seen it.
-- Answers may differ. The benchmarks of §0.4 decide, sequential before and parallel after. They are run with `auto` set by hand.
+- Answers may differ. The benchmarks of §0.4 decide, sequential before and parallel after. Run the candidate with the mode unset and confirm that it selects parallel. Both suites must pass before release.
+- *Default slice and spread, from #248 (§13.2):* before either arm runs, seal the first 200 eligible SWE-bench Verified instance IDs in sorted order and 200 Ask trials drawn evenly from the pinned Ask set in case-ID order, with repeat seeds recorded. Pin the suite revisions, scoring, answer limits, arm settings and run order in the receipt. Run the same lists in both arms with the advisor on, on the same build and Spark pair, and score complete paired outcomes per suite. The default acceptable spread is at most 3 percentage points of net loss with one-sided exact McNemar p > 0.05 and at least 200 complete pairs, as in #248. LOSS or OPEN in either suite keeps the feature out of the release.
 
 ### 20.4 What happens when a part fails
 
@@ -796,13 +794,13 @@ The tests for the apply and undo of a method are written with that method: cut i
 
 `tests/test_advisor_spark_mode.py`, with stand-in stages, unless said otherwise.
 
-- **ADV20.1.** `auto`, set by hand, takes parallel when every condition of §20.2 point 4 holds, with the link exactly at the limits; each condition broken alone, on both boxes and on one only, gives sequential and its own reason.
-- **ADV20.2.** Nothing set, on a good cable: the sequential halves run, no parallel file is asked for, no link is measured and no root question comes. `sequential` in the settings, by `--mode`, and on one box only while the other says `auto`: both boxes run the sequential halves, also after a restart and after setup has run again.
+- **ADV20.1.** An unset mode and explicit `auto` each take parallel when every condition of §20.2 point 4 holds, with the link exactly at the limits; each condition broken alone, on both boxes and on one only, gives sequential and its own reason.
+- **ADV20.2.** `sequential` in the settings, by `--mode`, and on one box only while the other says `auto`: both boxes run the sequential halves even on a good cable, also after a restart and after setup has run again. These cases request no parallel file, probe no parallel link and ask no root question.
 - **ADV20.3.** Every start measures again; a link that has become slow gives sequential; a measurement without an end counts as slow after 10 s; none is begun while a question is answered.
 - **ADV20.4.** Setup shows commands and line before it asks. After a no, and without a terminal, no root command ran and the pair answers over TLS.
 - **ADV20.5.** The cable is lost in an answer: that question fails, the next is answered by the sequential halves. While one box is still loading, and when it fails to load, no question reaches either box. With another build, other weights or a damaged sequential file on one box, the pair refuses and does not fall back.
 - **ADV20.6.** On a Mac, on Windows and with three stages, the real choice gives sequential and `--mode` is refused.
-- **ADV20.7.** `runs/5117.sh`, on the cabled pair: before the pull, both stages report the parallel layout and the RDMA byte counters of both cards have grown during the answer; then the cable is pulled by a person or its port is taken down, and the next question is answered sequentially. It writes link figures and the speed table. Prompt sizes and repeats stand in the script before its first run.
+- **ADV20.7.** `runs/5117.sh`, on the cabled pair: before the pull, both stages report the parallel layout and the RDMA byte counters of both cards have grown during the answer; then the cable is pulled by a person or its port is taken down, and the next question is answered sequentially. It writes link figures and the speed table. Prompt sizes and repeats stand in the script before its first run. The release proof requires the two sealed benchmark receipts from §20.3. A missing receipt, LOSS or OPEN keeps the feature out.
 
 **Open points**
 
@@ -810,7 +808,6 @@ The tests for the apply and undo of a method are written with that method: cut i
 |---|---|---|
 | The two limits of the link. Provisional: 25 Gbit/s and 50 µs | engine lead, from parallel against sequential on the cabled pair | the constants, not the tests: these read them |
 | Form and size of the parallel part on disk; memory with locked buffers | engine lead | setup's download and the admission |
-| Benchmark slice and normal spread (as in §13) | engine lead; the cost goes to the owner | `auto` as the released default |
 | The speed bar | the owner, after the table | nothing before that |
 
 ---
@@ -822,7 +819,7 @@ Work goes on with the defaults; the owner may change any of them. Points that ne
 | ID | Section | Question | Default |
 |---|---|---|---|
 | **OQ1** | §13 | none left: the ruling of 2026-12-28 answers it | both switches off until the kit's verdict and the benchmarks before and after are there |
-| **OQ2** | §15 | Which three of the four minis, and two cables or three? | the three that ran on 2026-12-28; two cables; nights while they are shared |
+| **OQ2** | §15 | Which Macs and how many cables for the proof fleet? | the Mac Studio and two 64 GB M5 Pro minis, with two Thunderbolt cables in a chain (owner, 2026-12-28); nights while shared |
 | **OQ3** | §15 | May the n-gram table stay in a file on the disk of the first Mac? | yes, with small mapped windows; the peak is measured on the pinned revision |
 | **OQ4** | §17, §18 | May some matrices be held in 4 bits? | yes, as pinned today. It becomes the default pack only by the rule of #209 and stays experimental after it |
 | **OQ5** | §19 | May an advisor box keep a smaller kernel reserve? | no, until the owner has read a long run |
@@ -833,7 +830,7 @@ Work goes on with the defaults; the owner may change any of them. Points that ne
 | **OQ10** | §16 | How long may `ragon node pair` wait with nobody there? | 60 s |
 | **OQ11** | §18 | How the product knows that the pack has passed | a receipt in the package, bound to pack and program |
 | **OQ12** | §20 | Does an option such as `--yes` count as consent to the root step? | no; setup asks a person, or stays sequential |
-| **OQ13** | §20 | Is parallel the released default before its benchmarks are there? | no: `sequential` is, and `auto` can be chosen |
+| **OQ13** | §20 | When does automatic parallel selection ship? | after both benchmarks pass; `sequential` is the forced override |
 | **OQ14** | §13 | Do both Spark kits enter the repository, under `scripts/advisor_spark/`? | yes, without weights and large programs, which are named by hash |
 | **OQ15** | §20 | How is the direct link measured, and for how long at most? | 256 MiB each way, 1,000 round trips of 4 KiB, 10 s |
 | **OQ16** | §13 | May the pairs of the first night count beside those of the extension? | yes, as the extension's own reviewed rule says |
