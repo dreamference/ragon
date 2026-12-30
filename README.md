@@ -329,7 +329,7 @@ Night Shift works on a separate branch; open `/night report` in the morning, rev
 <details>
 <summary><b>Can I keep a session offline?</b></summary>
 
-Turn on `/airgapped on` (or the air-gap switch in Admin) to block network access for sandboxed commands and switch off the built-in web tools.
+Turn on `/airgapped on` (or the air-gap switch in Admin) to block network access for sandboxed commands and switch off the built-in web tools. On a Mac, run `ragon airgapped default on` and start Ragon again, because the level is set when it starts.
 
 </details>
 
