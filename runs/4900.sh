@@ -12,8 +12,9 @@ for name in RUN_REPO RUN_HEAD RAGON_NATIVE_BOOKING CA8_FIXTURE_CONTROL CA8_BUILD
     [[ -n ${!name:-} ]] || blocked "set $name"
 done
 [[ ${RUN_PLATFORM:-} == spark ]] || blocked 'book two disposable Sparks and their client'
-[[ ${RAGON_THROWAWAY_GUEST:-} == ${RAGON_NATIVE_BOOKING} ]] && systemd-detect-virt --quiet --vm ||
+if [[ ${RAGON_THROWAWAY_GUEST:-} != "$RAGON_NATIVE_BOOKING" ]] || ! systemd-detect-virt --quiet --vm; then
     blocked 'the control must target the disposable fixture named by the booking'
+fi
 [[ -x $CA8_FIXTURE_CONTROL && -r $CA8_BUILD_RECEIPT ]] ||
     blocked 'stage the fixture control and build receipt'
 for tool in jq curl git timeout "${RUN_PYTHON:-python3}"; do command -v "$tool" >/dev/null || blocked "install $tool"; done
@@ -168,5 +169,6 @@ timeout 2400 "${RUN_PYTHON:-python3}" "$(dirname "${BASH_SOURCE[0]}")/ca8_usage.
     exit 1
 }
 jq -e --arg head "$head" --arg pin "$pin" -f "$(dirname "${BASH_SOURCE[0]}")/4900.jq" "$scratch/usage.json" >/dev/null
+jq -c '{engine,keys,engines,disconnect:.disconnect.counts,revocation:.revocation.after}' "$scratch/usage.json"
 printf '%s\n' 'PASS route refusal, restored overlay, placement, usage, disconnect, revocation and restart'
 result=PASS

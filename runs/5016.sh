@@ -13,8 +13,9 @@ for name in RUN_REPO RUN_HEAD RAGON_NATIVE_BOOKING HOOKS_FIXTURE_DRIVER HOOKS_FI
 done
 [[ ${RUN_PLATFORM:-} == linux ]] || blocked 'book a Linux node and its dedicated relay'
 [[ -x $HOOKS_FIXTURE_DRIVER ]] || blocked 'stage the fixture driver'
-[[ -n ${RAGON_THROWAWAY_GUEST:-} ]] && systemd-detect-virt --quiet --vm ||
-    blocked 'use a disposable virtual machine with rollback'
+if [[ ${RAGON_THROWAWAY_GUEST:-} != "$RAGON_NATIVE_BOOKING" ]] || ! systemd-detect-virt --quiet --vm; then
+    blocked 'use the booked disposable virtual machine with rollback'
+fi
 for tool in git ss dig timeout; do command -v "$tool" >/dev/null || blocked "install $tool"; done
 PYTHON=${RUN_PYTHON:-python3}
 command -v "$PYTHON" >/dev/null || blocked 'stage candidate Python dependencies'
@@ -143,6 +144,7 @@ sockets=$(listeners "$port")
 routing open
 before=$(dns_count)
 [[ $before != $'0\n0\n0' ]]
+printf 'Baseline authoritative record counts (A AAAA CAA): %s\n' "${before//$'\n'/ }"
 state stage
 hooks disagreement 1 status 'hooks: not confirmed'
 for attempt in first-off retry; do
@@ -161,5 +163,6 @@ state closed
 hooks closed-status 0 status 'hooks: off'
 listener_closed "$port"
 routing closed
+printf '%s\n' 'PASS authoritative A AAAA CAA absent, hooks TLS and reverse bind closed, control route live'
 hooks repeated-off 0 off 'The hooks name is not on.'
 result=PASS
