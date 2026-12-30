@@ -1,0 +1,13 @@
+diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
+--- a/codex-rs/tui/src/lib.rs
++++ b/codex-rs/tui/src/lib.rs
+@@ -1748,3 +1748,9 @@
+     };
++    if !uses_remote_workspace_or_environment(&app_server_target, &environment_manager)
++        && let Err(err) = ragon_launcher::worktree::record_use(&config.codex_home, config.cwd.as_path())
++    {
++        shutdown_startup_session(app_server.take(), &mut terminal_restore_guard).await;
++        return Err(err.into());
++    }
+     if app_server_target.uses_embedded_network_policy() {
+         embedded_network_policy.bind_config(&mut config);

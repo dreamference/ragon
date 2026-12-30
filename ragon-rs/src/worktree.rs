@@ -206,9 +206,25 @@ impl Session {
         std::fs::rename(&staging, path)
     }
 
-    /// Whether the session that made it is still running (and is not this process).
+    fn has_live_user(&self, include_this_process: bool) -> bool {
+        let alive = |pid| {
+            pid != 0 && (include_this_process || pid != std::process::id()) && process_alive(pid)
+        };
+        if alive(self.pid) {
+            return true;
+        }
+        let entries = match std::fs::read_dir(&self.home) {
+            Ok(entries) => entries,
+            Err(err) => return err.kind() != std::io::ErrorKind::NotFound,
+        };
+        entries.into_iter().any(|entry| match entry {
+            Ok(entry) => user_pid(&entry.file_name().to_string_lossy()).is_some_and(alive),
+            Err(_) => true,
+        })
+    }
+
     fn in_use_elsewhere(&self) -> bool {
-        self.pid != 0 && self.pid != std::process::id() && process_alive(self.pid)
+        self.has_live_user(false)
     }
 }
 
@@ -227,6 +243,43 @@ pub fn session_at(codex_home: &Path, dir: &Path) -> Option<Session> {
     let relative = dir.strip_prefix(&root).ok()?;
     let id = relative.components().next()?;
     Session::read(&root.join(id))
+}
+
+const USER_PREFIX: &str = ".using-";
+
+fn user_pid(name: &str) -> Option<u32> {
+    name.strip_prefix(USER_PREFIX)?.parse().ok()
+}
+
+fn lock_cleanup(root: &Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(".cleanup.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Record local use for the life of this process. Resume and fork also call this after the
+/// terminal picker has resolved their working directory.
+pub fn record_use(codex_home: &Path, dir: &Path) -> std::io::Result<()> {
+    let root = canonical(&codex_home.join(DIR));
+    let dir = canonical(dir);
+    if !dir.starts_with(&root) || dir == root {
+        return Ok(());
+    }
+    let _lock = lock_cleanup(&root)?;
+    let Some(session) = session_at(codex_home, &dir) else { return Ok(()) };
+    if !dir.starts_with(canonical(&session.checkout)) {
+        return Ok(());
+    }
+    let marker = session.home.join(format!("{USER_PREFIX}{}", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(marker) {
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -277,24 +330,25 @@ pub struct Prepared {
 /// What the launcher does for a session, before Codex parses its arguments: prunes the clean
 /// leftovers of finished sessions and, in worktree mode, makes a fresh worktree for a new
 /// interactive session started in `session_dir`. `-C`, when given, is rewritten to point into it.
-pub fn prepare(args: Vec<OsString>, user_args: Vec<String>, codex_home: &Path, new_interactive: bool, session_dir: &Path) -> Prepared {
+pub fn prepare(args: Vec<OsString>, user_args: Vec<String>, codex_home: &Path, new_interactive: bool, session_dir: &Path) -> std::io::Result<Prepared> {
+    record_use(codex_home, session_dir)?;
     let mut prepared = Prepared { args, user_args, lines: Vec::new(), cwd: None };
     if !new_interactive {
-        return prepared;
+        return Ok(prepared);
     }
     let (changed, held) = clean_up(codex_home, session_dir);
     let kept = || kept_line(changed).into_iter().chain(held.iter().cloned());
     let (mode, _) = mode_now(codex_home);
     if mode == Mode::Local || prepared.user_args.iter().any(|arg| matches!(arg.as_str(), "--worktree" | "--ignore-user-config")) {
         prepared.lines.extend(kept());
-        return prepared;
+        return Ok(prepared);
     }
     if let Some(session) = session_at(codex_home, session_dir) {
         prepared.lines.push(format!(
             "Worktree mode: this folder is already session {}'s worktree (branch {}); this session works here too.",
             session.id, session.branch
         ));
-        return prepared;
+        return Ok(prepared);
     }
     match create(codex_home, session_dir) {
         Ok((session, cwd, dirty)) => {
@@ -318,7 +372,7 @@ pub fn prepare(args: Vec<OsString>, user_args: Vec<String>, codex_home: &Path, n
             prepared.lines.push(format!("Worktree mode is on, but {reason}: this session edits {} in place.", session_dir.display()));
         }
     }
-    prepared
+    Ok(prepared)
 }
 
 fn kept_line(kept: usize) -> Option<String> {
@@ -406,10 +460,15 @@ fn create(codex_home: &Path, dir: &Path) -> Result<(Session, PathBuf, bool), Str
 /// since what was applied), no other repository and, without their folder, no commits of their own. Of
 /// `dir`'s repository, answers how many are kept with changes, and what to say of the others kept.
 fn clean_up(codex_home: &Path, dir: &Path) -> (usize, Vec<String>) {
+    let _lock = match lock_cleanup(&codex_home.join(DIR)) {
+        Ok(lock) => lock,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (0, Vec::new()),
+        Err(err) => return (0, vec![format!("Could not check earlier worktrees: {err}")]),
+    };
     let here = git_text(dir, &["rev-parse", "--show-toplevel"]).map(|top| canonical(Path::new(&top)));
     let (mut changed, mut held) = (0, Vec::new());
     for session in sessions(codex_home) {
-        if session.in_use_elsewhere() || session.pid == std::process::id() {
+        if session.has_live_user(true) {
             continue;
         }
         let ours = here.as_deref() == Some(session.source.as_path());
@@ -574,7 +633,7 @@ fn remove(session: &Session) -> Option<String> {
     // What git left, of a locked worktree for one.
     let _ = std::fs::remove_dir_all(&session.checkout);
     let names = || std::fs::read_dir(&session.home).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
-    for name in names().filter(|name| name == RECORD || (name.starts_with(&format!(".{RECORD}.")) && name.ends_with(".tmp"))) {
+    for name in names().filter(|name| name == RECORD || user_pid(name).is_some() || (name.starts_with(&format!(".{RECORD}.")) && name.ends_with(".tmp"))) {
         let _ = std::fs::remove_file(session.home.join(name));
     }
     match std::fs::remove_dir(&session.home) {
@@ -1124,7 +1183,7 @@ mod tests {
     fn a_local_session_is_left_where_it_is() {
         let fixture = Fixture::new("local");
         let user = args(&["hello"]);
-        let prepared = prepare(vec!["ragon".into(), "hello".into()], user.clone(), &fixture.home(), true, &fixture.repo());
+        let prepared = prepare(vec!["ragon".into(), "hello".into()], user.clone(), &fixture.home(), true, &fixture.repo()).unwrap();
         assert_eq!(prepared.args, vec![OsString::from("ragon"), OsString::from("hello")]);
         assert_eq!(prepared.user_args, user);
         assert!(prepared.lines.is_empty());
@@ -1236,7 +1295,7 @@ mod tests {
         let cd = repo.join("sub").to_string_lossy().into_owned();
         let user = args(&["-C", &cd, "fix it"]);
         let launch: Vec<OsString> = std::iter::once("ragon".to_string()).chain(user.clone()).map(OsString::from).collect();
-        let prepared = prepare(launch, user, &home, true, &repo.join("sub"));
+        let prepared = prepare(launch, user, &home, true, &repo.join("sub")).unwrap();
         let lines = &prepared.lines;
         let session = sessions(&home).pop().unwrap_or_else(|| panic!("no session: {lines:?}"));
         let moved = session.checkout.join("sub");
@@ -1246,9 +1305,9 @@ mod tests {
         assert_eq!(prepared.cwd, Some(moved));
         assert!(lines[0].starts_with("Worktree mode: this session works in"), "{lines:?}");
         // Codex's own --worktree, or not a new interactive session: nothing happens.
-        let prepared = prepare(vec!["ragon".into()], args(&["--worktree"]), &home, true, &repo);
+        let prepared = prepare(vec!["ragon".into()], args(&["--worktree"]), &home, true, &repo).unwrap();
         assert_eq!(prepared.cwd, None);
-        let prepared = prepare(vec!["ragon".into()], args(&["exec", "x"]), &home, false, &repo);
+        let prepared = prepare(vec!["ragon".into()], args(&["exec", "x"]), &home, false, &repo).unwrap();
         assert!(prepared.lines.is_empty());
         assert_eq!(sessions(&home).len(), 1);
     }
@@ -1290,22 +1349,22 @@ mod tests {
         write_mode(&home, Mode::Worktree).unwrap_or_default();
         // Uncommitted changes in the source are not carried over, and the notice says so.
         std::fs::write(repo.join("auth.py"), "def login():\n    return 'wip'\n").unwrap_or_default();
-        let prepared = prepare(vec!["ragon".into()], Vec::new(), &home, true, &repo);
+        let prepared = prepare(vec!["ragon".into()], Vec::new(), &home, true, &repo).unwrap();
         let lines = &prepared.lines;
         assert!(lines.iter().any(|line| line.starts_with("Your uncommitted changes in") && line.ends_with("are not in the worktree.")), "{lines:?}");
         let session = sessions(&home).pop().unwrap_or_else(|| panic!("no session: {lines:?}"));
         assert!(std::fs::read_to_string(session.checkout.join("auth.py")).unwrap_or_default().contains("False"));
         // A session started inside a session worktree works there.
-        let prepared = prepare(vec!["ragon".into()], Vec::new(), &home, true, &session.checkout);
+        let prepared = prepare(vec!["ragon".into()], Vec::new(), &home, true, &session.checkout).unwrap();
         assert_eq!(prepared.cwd, None);
         assert!(prepared.lines[0].starts_with(&format!("Worktree mode: this folder is already session {}'s worktree", session.id)), "{:?}", prepared.lines);
         // Codex's --ignore-user-config leaves the session where it is.
-        let prepared = prepare(vec!["ragon".into()], args(&["--ignore-user-config"]), &home, true, &repo);
+        let prepared = prepare(vec!["ragon".into()], args(&["--ignore-user-config"]), &home, true, &repo).unwrap();
         assert_eq!(prepared.cwd, None);
         // Outside a git repository the session edits in place, and says why.
         let plain = fixture.root.join("plain");
         std::fs::create_dir_all(&plain).unwrap_or_default();
-        let prepared = prepare(vec!["ragon".into()], Vec::new(), &home, true, &plain);
+        let prepared = prepare(vec!["ragon".into()], Vec::new(), &home, true, &plain).unwrap();
         assert_eq!(prepared.cwd, None);
         assert!(prepared.lines[0].starts_with("Worktree mode is on, but") && prepared.lines[0].ends_with("in place."), "{:?}", prepared.lines);
         assert_eq!(sessions(&home).len(), 1);
@@ -1336,7 +1395,7 @@ mod tests {
         session.pid = u32::MAX - 1;
         session.write().unwrap_or_default();
         // A new session in the repository is told of the finished one that holds changes.
-        let prepared = prepare(vec!["ragon".into()], Vec::new(), &home, true, &repo);
+        let prepared = prepare(vec!["ragon".into()], Vec::new(), &home, true, &repo).unwrap();
         assert_eq!(prepared.lines, vec!["1 earlier worktree session of this repository has changes not applied: ragon worktree list.".to_string()]);
         assert_eq!(kept_line(2).as_deref(), Some("2 earlier worktree sessions of this repository have changes not applied: ragon worktree list."));
         // `ragon worktree list`: each session, whether it runs, and what it holds.
@@ -1452,7 +1511,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6229: the launcher does not record use of a resumed worktree"]
     fn a_session_another_process_works_in_is_not_removed() {
         let fixture = Fixture::new("resumed");
         let (home, repo) = (fixture.home(), fixture.repo());
@@ -1464,8 +1522,8 @@ mod tests {
         unused.pid = 0;
         unused.write().unwrap();
 
-        prepare(vec!["ragon".into()], args(&["resume"]), &home, false, &session.checkout.join("sub"));
-        prepare(vec!["ragon".into()], Vec::new(), &home, true, &repo);
+        prepare(vec!["ragon".into()], args(&["resume"]), &home, false, &session.checkout.join("sub")).unwrap();
+        prepare(vec!["ragon".into()], Vec::new(), &home, true, &repo).unwrap();
 
         assert!(session.checkout.is_dir(), "the resumed session lost its checkout");
         assert!(!unused.checkout.exists(), "an unused clean checkout should still be removed");
@@ -1510,7 +1568,7 @@ mod tests {
         earlier.pid = u32::MAX - 1;
         earlier.write().unwrap_or_default();
         write_mode(&home, Mode::Worktree).unwrap_or_default();
-        let prepared = prepare(vec!["ragon".into()], Vec::new(), &home, true, &repo);
+        let prepared = prepare(vec!["ragon".into()], Vec::new(), &home, true, &repo).unwrap();
         assert!(prepared.cwd.is_some(), "{:?}", prepared.lines);
         assert_eq!(prepared.lines.last(), kept_line(1).as_ref(), "{:?}", prepared.lines);
     }
@@ -2271,7 +2329,7 @@ mod tests {
         let (listed, _) = command(&home, &repo, "list", false);
         assert!(listed.iter().any(|line| line.contains("build/lib is a git repository of its own")), "{listed:?}");
         assert!(!listed.iter().any(|line| line.ends_with("discard <id> removes it.")), "{listed:?}");
-        let prepared = prepare(vec!["ragon".into()], Vec::new(), &home, true, &repo);
+        let prepared = prepare(vec!["ragon".into()], Vec::new(), &home, true, &repo).unwrap();
         assert!(!prepared.lines.iter().any(|line| line.contains("changes not applied")), "{:?}", prepared.lines);
         follow_the_steps(&fixture, &session, &prepared.lines, &[&lib]);
     }
@@ -2341,7 +2399,7 @@ mod tests {
         let session = session_with_submodule(&fixture);
         let commit = commit_work(&check_out_submodule(&session));
         let draft = rename_with_draft(&session, "sub_module");
-        let start = || prepare(vec!["ragon".into()], Vec::new(), &fixture.home(), true, &fixture.repo()).lines;
+        let start = || prepare(vec!["ragon".into()], Vec::new(), &fixture.home(), true, &fixture.repo()).unwrap().lines;
         move_named_places(&fixture, &start());
         assert_draft_stays(&session, &draft, &start());
         assert_eq!(commit_in(&fixture, &fixture.root.join("moved-0")), commit);
@@ -2368,7 +2426,7 @@ mod tests {
         session.write().unwrap();
         let draft = rename_with_draft(&session, "sub");
         let other = other_repository(&fixture, "other");
-        let prepared = prepare(vec!["ragon".into()], Vec::new(), &fixture.home(), true, &other);
+        let prepared = prepare(vec!["ragon".into()], Vec::new(), &fixture.home(), true, &other).unwrap();
         assert_draft_stays(&session, &draft, &prepared.lines);
     }
 
@@ -2393,7 +2451,7 @@ mod tests {
 
     /// What the next start says.
     fn next_start(fixture: &Fixture) -> Vec<String> {
-        prepare(vec!["ragon".into()], Vec::new(), &fixture.home(), true, &fixture.repo()).lines
+        prepare(vec!["ragon".into()], Vec::new(), &fixture.home(), true, &fixture.repo()).unwrap().lines
     }
 
     fn assert_start_keeps_the_commit(fixture: &Fixture, session: &Session, commit: &str) {

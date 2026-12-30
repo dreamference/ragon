@@ -694,6 +694,8 @@ def test_the_patches_stay_small():
     # Tracker #3632: 0075 sets the inner sandbox stage's parent-death signal again, which Ubuntu's
     # bwrap AppArmor profile clears. Its allowance is its own size.
     assert sizes.pop("0075-sandbox-parent-death.patch") <= 1_590
+    # Tracker #6229: the terminal picker records the worktree it actually opens.
+    assert sizes.pop("0083-worktree-session-use.patch") <= 640
     # Tracker #2588: 0078 lets ragon-rs/granted_file.rs open and mount a writable root that is a file.
     # Its allowance is its own size, with one test of Codex's own, inline in bwrap.rs, that looked for
     # the mount by name.

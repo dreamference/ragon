@@ -1302,7 +1302,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // place by default, as in Codex; in worktree mode a new interactive session moves into a fresh
     // worktree on a branch of its own before anything below reads the working folder.
     let session_dir = code_index::session_dir(&user_args);
-    let prepared = worktree::prepare(args, user_args, &codex_home, interactive, &session_dir);
+    let prepared = worktree::prepare(args, user_args, &codex_home, interactive, &session_dir)
+        .context("could not record use of this session worktree")?;
     if let Some(cwd) = &prepared.cwd {
         std::env::set_current_dir(cwd).with_context(|| format!("could not move into {}", cwd.display()))?;
     }
