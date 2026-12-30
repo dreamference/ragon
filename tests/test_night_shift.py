@@ -2928,6 +2928,16 @@ def test_enable_writes_absolute_paths_and_the_window(tmp_path, monkeypatch):
     assert paused is not None and paused[0]["status"] == "PAUSED"
 
 
+def test_clean_enable_names_usable_scheduler_start(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
+
+    assert NightShiftScheduler._enable_linux("01:30-06:15")
+    output = capsys.readouterr().out
+    assert "start ragon web" in output
+    assert "ragon automations enable" not in output
+
+
 def test_enable_refuses_a_window_it_cannot_read_and_installs_nothing(monkeypatch, capsys):
     commands = []
     monkeypatch.setattr(

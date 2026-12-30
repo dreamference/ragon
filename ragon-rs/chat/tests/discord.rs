@@ -935,8 +935,7 @@ async fn a_dropped_connection_resumes_from_the_last_event() {
     assert_eq!(stand.frames.lock().unwrap()[1]["d"]["seq"], 2);
 }
 
-#[tokio::test]
-async fn the_identify_limit_stops_the_gateway_before_it_identifies() {
+async fn connect_with_exhausted_identify_limit() -> Ended {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let stand = Gateway { url: url.clone(), frames: Arc::default(), connections: Arc::default(), drops: false };
@@ -950,8 +949,25 @@ async fn the_identify_limit_stops_the_gateway_before_it_identifies() {
     state.save(&dir).unwrap();
     let (tx, _rx) = mpsc::unbounded_channel();
     let ended = tokio::time::timeout(Duration::from_secs(20), discord_gateway::connect_once(&api, &dir, &tx, 3)).await.unwrap();
-    assert!(matches!(ended, Ended::Fatal(_)), "{ended:?}");
     assert!(stand.frames.lock().unwrap().is_empty(), "no identify was sent");
+    ended
+}
+
+#[tokio::test]
+async fn the_identify_limit_stops_the_gateway_before_it_identifies() {
+    let ended = connect_with_exhausted_identify_limit().await;
+    assert!(matches!(ended, Ended::Fatal(_)), "{ended:?}");
+}
+
+#[tokio::test]
+async fn identify_limit_reports_supported_recovery() {
+    let Ended::Fatal(reason) = connect_with_exhausted_identify_limit().await else {
+        panic!("an exhausted identify limit must stop the gateway");
+    };
+    assert!(reason.contains("24-hour limit"), "{reason}");
+    assert!(reason.contains("`ragon chat stop`"), "{reason}");
+    assert!(reason.contains("`ragon chat start`"), "{reason}");
+    assert!(!reason.contains("`ragon chat restart`"), "{reason}");
 }
 
 #[tokio::test]

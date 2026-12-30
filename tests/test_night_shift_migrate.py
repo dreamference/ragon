@@ -122,7 +122,7 @@ def test_linux_enable_disable_and_status_manage_night_shift_automation(
 
     assert NightShiftScheduler.enable(WINDOW_CUSTOM) is True
     out = capsys.readouterr().out
-    assert "⚠️" in out and "ragon web" in out and "ragon automations enable" in out
+    assert "⚠️" in out and "ragon web" in out
     assert "Lingering is off" in out and "sudo loginctl enable-linger" in out
     assert not (NightShiftScheduler.unit_dir() / f"{UNIT}.timer").exists()
     assert commands == []

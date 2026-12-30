@@ -903,14 +903,19 @@ class SweBenchRunner:
                 "`ragon-admin server start`): this run waits for other requests, as before.",
                 flush=True,
             )
-        cls.admission.ignore_sessions = ignore_sessions or hold.priority()
         cls.wait_for_index_runs()
-        reason = cls.admission.admit(
-            vllm_host,
-            ragon_bin,
-            idle,
-            end or datetime.now().astimezone() + timedelta(days=365),
-        )
+        # Admission can skip the session check under the gate. Later lane starts
+        # use live gate priority and the explicit session override.
+        cls.admission.ignore_sessions = ignore_sessions or hold.priority()
+        try:
+            reason = cls.admission.admit(
+                vllm_host,
+                ragon_bin,
+                idle,
+                end or datetime.now().astimezone() + timedelta(days=365),
+            )
+        finally:
+            cls.admission.ignore_sessions = ignore_sessions
         reason = (
             reason
             or BackgroundQuietHours.refusal("benchmark")

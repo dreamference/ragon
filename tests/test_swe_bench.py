@@ -4373,6 +4373,48 @@ def gate_record(store_name="r1"):
     )
 
 
+@pytest.mark.parametrize("ignore_sessions", [False, True])
+def test_paused_gate_restores_the_local_open_session_blocker(
+    hold, bench, monkeypatch, ignore_sessions
+):
+    from dreamference.night_shift import NightShiftRunner
+
+    class InteractiveHost(FakeHost):
+        host_safety_ok = staticmethod(lambda: True)
+        mem_available_bytes = staticmethod(lambda: 128 << 30)
+        interactive_ragon_pids = staticmethod(lambda _: [42])
+        agent_run_places = staticmethod(list)
+        parse_size = staticmethod(NightShiftRunner.host.parse_size)
+
+    monkeypatch.setattr(SweBenchRunner, "admission", NightShiftRunner)
+    monkeypatch.setattr(NightShiftRunner, "host", InteractiveHost)
+    monkeypatch.setattr(NightShiftRunner, "ignore_sessions", False)
+    FakeGate.answer = {"gate": "ragon", "state": "closed", "id": hold.id}
+    hold.tick()
+    assert hold.priority()
+
+    store = SweBenchRunStore("r1")
+    host = hold.vllm_host
+    settings = bench["settings"]
+    assert (
+        SweBenchRunner._admission_refusal(
+            store, hold, host, "/opt/none/ragon", settings, None, None, ignore_sessions, {}
+        )
+        is None
+    )
+    local = {"host": host}
+    assert SweBenchRunner._open_lane([local], "/opt/none/ragon", [], {}, settings, hold) == (
+        local,
+        "",
+    )
+
+    FakeGate.answer = {"gate": "ragon", "state": "paused", "id": hold.id}
+    hold.tick()
+    assert hold.paused() and not hold.priority()
+    expected = (local, "") if ignore_sessions else (None, "a Ragon session is open")
+    assert SweBenchRunner._open_lane([local], "/opt/none/ragon", [], {}, settings, hold) == expected
+
+
 def test_the_gate_is_the_runs_only_when_it_holds_the_runs_own_record(hold):
     for answer, expected in (
         (None, (False, False, False)),
