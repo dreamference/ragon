@@ -118,7 +118,7 @@ const scripts = () => cdp.sent.filter((command) => command.method === "Page.addS
 const asked = (url: string) => new Promise<boolean>((resolve) => rules.beforeRequest!({ url, webContentsId: 7 }, ({ cancel }) => resolve(cancel)));
 
 describe("preview navigation approval", () => {
-  it.fails.each(["once", "always"])("opens the requested address after approval (%s) (#5943)", async (approval) => {
+  it.each(["once", "always"])("opens the requested address after approval (%s) (#5943)", async (approval) => {
     const sites: PreviewSettings["sites"] = {};
     const { previews, events, opening } = await opened({ on: false }, undefined, sites);
     await opening;
@@ -136,7 +136,7 @@ describe("preview navigation approval", () => {
     expect(page.log.at(-1)).toBe(`load ${url}`);
   });
 
-  it.fails("opens the approved link from the current page (#5943)", async () => {
+  it("opens the approved link from the current page (#5943)", async () => {
     const { previews, events, opening } = await opened({ on: false }, undefined, {});
     await opening;
     const url = "https://example.com/linked";

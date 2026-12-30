@@ -80,6 +80,7 @@ interface Preview {
   gone: (() => void) | null;
   /** The empty page the guard started the view on is the history's first entry: dropped once a real page is there. */
   blankFirst: boolean;
+  pendingNavigation: { url: string; site: string } | null;
   /** The page's recent console messages and errors, oldest first (the agent's console tool, desktop/ui/src/windowtools.ts). */
   console: string[];
 }
@@ -291,7 +292,7 @@ export class Previews {
     const contents = view.webContents;
     // Held as `on` until its level is known.
     const guard = new PeerGuard(contents, () => void this.regain(id, preview));
-    const preview: Preview = { view, window, thread, cwd, airgapOn: true, guard, updating: Promise.resolve(), recheck: null, gone: null, blankFirst: false, console: [] };
+    const preview: Preview = { view, window, thread, cwd, airgapOn: true, guard, updating: Promise.resolve(), recheck: null, gone: null, blankFirst: false, pendingNavigation: null, console: [] };
     contents.ipc.on(PREVIEW_AIRGAP_CHANNEL, (event) => { event.returnValue = preview.airgapOn; });
     this.previews.set(id, preview);
     if (!this.rechecking) {
@@ -312,15 +313,16 @@ export class Previews {
       else this.refused(id, preview, this.decision(preview, target));
       return { action: "deny" };
     });
-    const refuse = (event: { preventDefault: () => void }, target: string) => {
+    const refuse = (event: { preventDefault: () => void }, target: string, topLevel: boolean) => {
       const decision = this.decision(preview, target);
+      if (topLevel) preview.pendingNavigation = decision.verdict === "ask" ? { url: target, site: decision.site } : null;
       if (decision.verdict === "allow") return;
       event.preventDefault();
       this.refused(id, preview, decision);
     };
-    contents.on("will-navigate", (event) => refuse(event, event.url));
-    contents.on("will-redirect", (event) => refuse(event, event.url));
-    contents.on("will-frame-navigate", (event) => refuse(event, event.url));
+    contents.on("will-navigate", (event) => refuse(event, event.url, true));
+    contents.on("will-redirect", (event) => refuse(event, event.url, event.isMainFrame));
+    contents.on("will-frame-navigate", (event) => refuse(event, event.url, event.isMainFrame));
     contents.on("did-navigate", (_event, url) => {
       if (!preview.blankFirst || url === "about:blank") return;
       preview.blankFirst = false;
@@ -385,6 +387,7 @@ export class Previews {
       if (this.previews.get(id) !== preview || contents.isDestroyed()) return;
       this.asked.delete(id);
       const decision = this.decision(preview, url);
+      preview.pendingNavigation = decision.verdict === "ask" ? { url, site: decision.site } : null;
       if (decision.verdict !== "allow") {
         this.refused(id, preview, decision);
         if (turned) contents.reload();
@@ -418,16 +421,26 @@ export class Previews {
     }));
   }
 
-  /** Allow once (this run of the app) or after Settings › Browser changed: load the page again. */
-  allowOnce(id: string, site: string): void {
+  /** Allow once (this run of the app) and retry the approved navigation. */
+  async allowOnce(id: string, site: string): Promise<void> {
     this.once.add(site);
-    this.reload(id);
+    const preview = this.previews.get(id);
+    if (preview?.pendingNavigation?.site === site) await this.reload(id);
+    else if (preview) {
+      this.asked.delete(id);
+      preview.view.webContents.reload();
+    }
   }
 
-  /** Loads the page again; `fresh` skips the cache, as Ctrl+Shift+R does (a dev server's stale assets). */
-  reload(id: string, fresh = false): void {
+  /** Retries an allowed address or reloads the page. A hard reload skips the cache. */
+  async reload(id: string, fresh = false): Promise<void> {
     const preview = this.previews.get(id);
     if (!preview) return;
+    const pending = preview.pendingNavigation;
+    if (!fresh && pending && this.decision(preview, pending.url).verdict === "allow") {
+      await this.navigate(id, pending.url, preview.thread, preview.cwd);
+      return;
+    }
     this.asked.delete(id);
     if (fresh) preview.view.webContents.reloadIgnoringCache();
     else preview.view.webContents.reload();

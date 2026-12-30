@@ -1535,7 +1535,7 @@ export function createMessageHandler({
         previews.go(String(message.id), message.step === "forward" ? "forward" : "back");
         return null;
       case "preview/reload":
-        previews.reload(String(message.id), message.fresh === true);
+        await previews.reload(String(message.id), message.fresh === true);
         return null;
       case "preview/place":
         previews.place(String(message.id), message.bounds, Boolean(message.visible));
@@ -1543,7 +1543,7 @@ export function createMessageHandler({
       case "preview/pick":
         return previews.pick(String(message.id));
       case "preview/allow-once":
-        previews.allowOnce(String(message.id), String(message.site));
+        await previews.allowOnce(String(message.id), String(message.site));
         return null;
       case "preview/devtools":
         previews.devTools(String(message.id));
