@@ -452,7 +452,8 @@ describe("stopping a child", () => {
 
   // Windows, `Hold`: with a script everything its shell started ends, with a program only itself.
   it.skipIf(process.platform === "win32")("ends what was held with it", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-hold-"));
+    // By its full name: TMPDIR is a link on a Mac, and Windows' rules want the program's own path.
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-hold-")));
     const holder = runningHolder(dir);
     const program = `/${nodeScript(dir, "ragon", "setInterval(() => {}, 1000);\n")}`;
     const shell = shellStandIn(dir, "script", "setInterval(() => {}, 1000);\n");
@@ -523,7 +524,7 @@ describe("the time limit of composing a prompt", () => {
   });
 
   it.skipIf(process.platform === "win32")("starts nothing where Windows does not hold the program, and says what to do", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-compose-"));
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-compose-")));
     const ragon = `/${path.join(dir, "ragon.cmd")}`;
     const ran = path.join(dir, "ran");
     fs.writeFileSync(ragon, `#!/bin/sh\necho x > '${ran}'\nexec sleep 5\n`, { mode: 0o755 });
