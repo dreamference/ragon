@@ -25,7 +25,7 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 **Apple silicon Mac.** From the account that installed the client, quit the desktop app and run:
 
 ```bash
-sudo ragon update
+sudo -H ragon update
 ```
 
 **Windows.** Quit the desktop app. In PowerShell opened as administrator from the account that installed the client, run:
