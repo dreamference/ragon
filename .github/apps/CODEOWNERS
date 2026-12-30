@@ -2053,3 +2053,9 @@
 /runs/5471.ps1                                     @dreamference/nodes
 /runs/5471.py                                      @dreamference/nodes
 /runs/5052.sh                                    @dreamference/quality
+
+/scripts/check_windows_crt.py @dreamference/release
+
+/tests/test_windows_crt.py @dreamference/release
+
+/tests/fixtures/windows-crt-imports.pe @dreamference/release
