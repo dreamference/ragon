@@ -439,12 +439,33 @@ export function composePrompt(ragon: string, name: string, cwd: string, env: Nod
   });
 }
 
+const MAX_ATTACHMENT_NAME_BYTES = 255;
+
+function utf8Prefix(value: string, limit: number): string {
+  let prefix = "";
+  for (const char of value) {
+    limit -= Buffer.byteLength(char);
+    if (limit < 0) break;
+    prefix += char;
+  }
+  return prefix;
+}
+
+function attachmentName(name: string, suffix: string): string {
+  const dot = name.lastIndexOf(".");
+  const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+  const remaining = MAX_ATTACHMENT_NAME_BYTES - Buffer.byteLength(suffix);
+  const fittedExtension = utf8Prefix(extension, remaining - 1);
+  const fittedStem = utf8Prefix(stem, remaining - Buffer.byteLength(fittedExtension));
+  return `${fittedStem || "_"}${suffix}${fittedExtension}`;
+}
+
 /** A file name the page sent, made safe to write: its last component, printable, not hidden. */
 export function cleanFileName(name: string): string {
   const base = name.split(/[/\\]/).pop() ?? "";
   // eslint-disable-next-line no-control-regex
-  const cleaned = Array.from(base.replace(/[\u0000-\u001f\u007f-\u009f]/g, "")).slice(0, 128).join("").trim().replace(/^\.+/, "");
-  return cleaned === "" ? "attachment" : cleaned;
+  const cleaned = base.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim().replace(/^\.+/, "");
+  return cleaned === "" ? "attachment" : attachmentName(cleaned, "");
 }
 
 /** A path in `folder` for `name` that does not exist yet. */
@@ -459,10 +480,8 @@ export function unusedPath(folder: string, name: string): string {
   };
   const first = path.join(folder, name);
   if (!exists(first)) return first;
-  const dot = name.lastIndexOf(".");
-  const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
   for (let n = 1; ; n++) {
-    const candidate = path.join(folder, `${stem}-${n}${extension}`);
+    const candidate = path.join(folder, attachmentName(name, `-${n}`));
     if (!exists(candidate)) return candidate;
   }
 }

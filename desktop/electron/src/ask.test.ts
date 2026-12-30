@@ -285,7 +285,7 @@ describe("Ask folders", () => {
     expect(cleanFileName("a\u0000b\nc.txt")).toBe("abc.txt");
   });
 
-  it.fails.each(["界".repeat(84), "a".repeat(180)])("#5832 writes duplicate long attachments with their extension (%s)", (stem) => {
+  it.each(["界".repeat(84), "a".repeat(180)])("#5832 writes duplicate long attachments with their extension (%s)", (stem) => {
     const root = path.join(scratch("long-upload"), "ask");
     const folder = newFolder(root);
     linkThread(root, "t1", folder);
