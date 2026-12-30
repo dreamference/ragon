@@ -7077,6 +7077,54 @@ pub(crate) mod tests {
         fixture
     }
 
+    #[test]
+    #[ignore = "bug #6276: fill_form keeps filling after cancellation"]
+    fn an_interrupt_during_fill_leaves_later_fields_alone() {
+        struct DetachAfterFirst(Arc<Mutex<ActMockState>>);
+        impl crate::reverse::CallContext for DetachAfterFirst {
+            fn session_id(&self) -> &str {
+                "thr-act"
+            }
+            fn epoch(&self) -> u64 {
+                1
+            }
+            fn live(&self) -> bool {
+                self.0.lock().unwrap().current_page.as_ref().unwrap()
+                    .field_values.get(&30).is_none_or(|value| value != "filled")
+            }
+            fn ask(&self, _: &crate::elicit::ApprovalPrompt) -> Outcome {
+                panic!("filling these text fields does not need approval")
+            }
+        }
+
+        let (rd, ad, state, recorded, _dir, channel, _turn) = chat_form_fixture();
+        let (snapshot, _) = call_with_answers(
+            &rd, &ad, &channel, "turn-1", "browser_snapshot", json!({}), |_| "once",
+        );
+        let snapshot = snapshot["result"]["content"][0]["text"].as_str().unwrap();
+        let reference = |label: &str| {
+            snapshot.lines()
+                .find(|line| line.contains(label))
+                .and_then(|line| line.split_once("[ref="))
+                .and_then(|(_, tail)| tail.split_once(']'))
+                .map(|(value, _)| value)
+                .unwrap()
+        };
+        let first = reference("Write to the team");
+        let second = reference("Write to the boss");
+        let result = crate::mcp::run_remote_call(
+            &|name, args, call| ad.dispatch_act_tool(&rd, name, args, call).unwrap(),
+            "browser_fill_form",
+            &json!({"fields": [
+                {"ref": first, "value": "filled"},
+                {"ref": second, "value": "must stay out"},
+            ]}),
+            &DetachAfterFirst(state),
+        );
+        assert_eq!(calls(&recorded, "Input.insertText"), [json!({"text": "filled"})]);
+        assert!(result.is_error);
+    }
+
     fn chat_form(action: &str, hint_type: &str) -> Value {
         dom_doc(vec![dom_el(
             29,
