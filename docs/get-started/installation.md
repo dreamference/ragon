@@ -76,7 +76,7 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 
 What happens next:
 
-1. The installer installs the client and the desktop app in your user folder, then asks once for Administrator rights for the command sandbox, node-discovery firewall rules and egress audit (`-NoSandbox` skips that prompt; `-NoApp` leaves the desktop app out).
+1. The installer installs the client and the desktop app in your user folder, then sets up the command sandbox, node-discovery firewall rules and egress audit. It asks once for Administrator rights in an interactive session that needs elevation. `-NoSandbox` skips the setup step, and `-NoApp` leaves the desktop app out.
 2. Then run this in a project: `cd ~/project && ragon`
 
 ### Mac, Windows and AMD nodes {#install-coming}
@@ -223,8 +223,7 @@ cd ~/my-project
 ragon
 ```
 
-On a fresh node with no account yet, the first start opens the "Create an account" form directly, and that first account is the node's admin. Once an account exists, a new machine's first start shows the sign-in choices: sign in, create an account, use a device code, or paste an API key. Later
-starts go straight in. [Accounts and signing in](../nodes/accounts.md) has the rest: sessions, API keys,
+To create the first account, run `ragon` in a terminal on the Linux node that keeps accounts. The "Create an account" form opens directly, and that account becomes the administrator. Once an account exists, a new computer asks you to sign in. Later starts use your saved session. [Accounts and signing in](../nodes/accounts.md) has the rest: sessions, API keys,
 the node's certificate, and the primary and its secondaries.
 
 See [Terminal agent](../terminal/overview.md) for what it can do.
