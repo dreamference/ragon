@@ -1339,8 +1339,11 @@ pub async fn open_listeners(
     label: &str,
     names: &[String],
 ) -> Result<OpenListeners, String> {
-    if lan && (own_certificate || !tls_dir.exists()) {
-        crate::node_tls::ensure(tls_dir, label, names).map_err(|err| {
+    let have_dir = tls_dir.exists();
+    let generation = (lan || have_dir).then(|| crate::node_tls::lock_generation(tls_dir)).transpose()
+        .map_err(|err| format!("Could not lock the node certificate in {} ({err}).", tls_dir.display()))?;
+    if lan && (own_certificate || !have_dir) {
+        crate::node_tls::ensure_locked(tls_dir, label, names).map_err(|err| {
             format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} could not be made or renewed ({err}).", tls_dir.display())
         })?;
     }
@@ -1356,6 +1359,7 @@ pub async fn open_listeners(
         });
         (tls, vec!["localhost".to_string()])
     };
+    drop(generation);
     let listeners = bind(port, lan).await.map_err(|err| format!("Could not listen on port {port}: {err}"))?;
     Ok(OpenListeners { listeners, tls, names })
 }
@@ -3540,7 +3544,6 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    #[ignore = "bug #6088: LAN startup cannot recover a mismatched leaf pair"]
     async fn lan_start_repairs_a_mismatched_leaf_pair() {
         let dir = scratch("renewal-pair");
         let other = scratch("other-pair");

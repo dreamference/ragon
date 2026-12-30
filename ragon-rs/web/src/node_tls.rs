@@ -58,6 +58,30 @@ pub fn names(label: &str, overlay: Option<&str>) -> Vec<String> {
 /// Makes the CA once and a server certificate for `names` when there is none that fits.
 /// Returns whether anything was written.
 pub fn ensure(dir: &Path, host_label: &str, names: &[String]) -> Result<bool, String> {
+    let _generation = lock_generation(dir)?;
+    ensure_locked(dir, host_label, names)
+}
+
+/// Serializes the web server's certificate writers and readers across processes.
+pub(crate) fn lock_generation(dir: &Path) -> Result<std::fs::File, String> {
+    if !dir.exists() {
+        auth::private_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    }
+    let path = dir.join("generation.lock");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let lock = options.open(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+    lock.lock().map_err(|err| format!("{}: {err}", path.display()))?;
+    Ok(lock)
+}
+
+/// Renews the certificate under the generation lock, which the caller keeps through loading.
+pub(crate) fn ensure_locked(dir: &Path, host_label: &str, names: &[String]) -> Result<bool, String> {
     auth::private_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
     let mut wrote = false;
     if ca_pem(dir).is_none() || KeyPair::from_pem(&std::fs::read_to_string(dir.join(CA_KEY)).unwrap_or_default()).is_err() {
@@ -117,6 +141,7 @@ pub fn needs_server_certificate(dir: &Path, names: &[String], now: time::OffsetD
     let wanted: std::collections::BTreeSet<String> = names.iter().cloned().collect();
     let left = server.validity().not_after.to_datetime() - now;
     server.issuer() != ca.subject() || covered != wanted || left < days(RENEW_DAYS)
+        || !matches!(crate::tls::load(dir), Ok(Some(_)))
 }
 
 fn dns_names(certificate: &x509_parser::certificate::X509Certificate) -> Option<Vec<String>> {
