@@ -544,16 +544,30 @@ pub fn register(codex_home: &Path, interactive: bool) {
     let hooks = resolve::hook_registration(resolved.as_ref(), env.level, "ragon", env.hook_timeout_secs());
     let config = codex_home.join("config.toml");
     let has_hooks_json = codex_home.join("hooks.json").is_file();
-    if let Ok(exe) = std::env::current_exe() {
-        let existing = std::fs::read_to_string(&config).unwrap_or_default();
-        if let Ok(updated) = with_advisor_hooks(&existing, &config, &exe, &hooks, !has_hooks_json, cfg!(windows))
-            && updated != existing
-        {
-            let _ = crate::write_atomically(&config, updated.as_bytes());
+    let install = || -> anyhow::Result<()> {
+        let exe = std::env::current_exe()?;
+        let existing = match std::fs::read_to_string(&config) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
+        };
+        let updated = with_advisor_hooks(&existing, &config, &exe, &hooks, !has_hooks_json, cfg!(windows))?;
+        if updated != existing {
+            crate::write_atomically(&config, updated.as_bytes())?;
         }
-    }
+        Ok(())
+    };
+    let installed = install();
     if let Some(resolved) = resolved.filter(|_| interactive) {
-        crate::notice::say(&format!("advisor: {} ({} consults)", resolved.peer.name, resolve::level_name(env.level)));
+        let name = &resolved.peer.name;
+        let message = if has_hooks_json {
+            format!("advisor: {name} (consults skipped while hooks.json is present; use hooks in config.toml)")
+        } else if let Err(error) = installed {
+            format!("advisor: {name} (could not register consult hooks: {error})")
+        } else {
+            format!("advisor: {name} ({} consults)", resolve::level_name(env.level))
+        };
+        crate::notice::say(&message);
     }
 }
 
@@ -1167,7 +1181,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5824"]
     fn advisor_notice_reports_skipped_registration() {
         const CHILD_HOME: &str = "RAGON_TEST_ADVISOR_NOTICE_HOME";
         if let Some(home) = std::env::var_os(CHILD_HOME) {
