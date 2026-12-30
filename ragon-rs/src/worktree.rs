@@ -926,9 +926,14 @@ fn apply_session(mut session: Session, into: &Path) -> (Vec<String>, i32) {
 /// does not apply cleanly. `branch` names where the changes are, for the refusal's advice.
 pub fn apply_between(into: &Path, from: &str, to: &str, branch: &str) -> Result<Vec<String>, Vec<String>> {
     let into = git_text(into, &["rev-parse", "--show-toplevel"]).map_or_else(|| into.to_path_buf(), PathBuf::from);
-    let diff = git(&into, &["diff", "--binary", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", from, to], None)
+    let unreadable = || vec![format!("Could not read the changes on {branch}.")];
+    let tree = |revision: &str| git_text(&into, &["rev-parse", "--verify", "--end-of-options", &format!("{revision}^{{tree}}")]);
+    let (from, to) = (tree(from).ok_or_else(unreadable)?, tree(to).ok_or_else(unreadable)?);
+    let diff = git(&into, &["diff", "--binary", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", &from, &to, "--"], None)
         .filter(|output| output.status.success())
-        .ok_or_else(|| vec![format!("Could not read the changes on {branch}.")])?;
+        .ok_or_else(unreadable)?;
+    ragon_automations_sched::api::check_unindexed_apply(&into, &from, &to)
+        .map_err(|detail| vec![format!("Not applied: {detail} The changes on {branch} were kept.")])?;
     if diff.stdout.is_empty() {
         return Ok(vec![format!("Nothing to apply: {branch} has no change that is not in {} already.", into.display())]);
     }
@@ -947,7 +952,7 @@ pub fn apply_between(into: &Path, from: &str, to: &str, branch: &str) -> Result<
         let why = applied.map(|output| String::from_utf8_lossy(&output.stderr).trim().to_string()).unwrap_or_default();
         return Err(vec![format!("Not applied: git apply failed in {} ({why}).", into.display())]);
     }
-    let stat = git_text(&into, &["diff", "--stat", from, to]).unwrap_or_default();
+    let stat = git_text(&into, &["diff", "--stat", &from, &to, "--"]).unwrap_or_default();
     let mut lines = vec![format!("Applied {branch} to {} as uncommitted changes: review them with git diff, then commit.", into.display())];
     lines.extend(stat.lines().map(|line| format!("  {}", line.trim())));
     Ok(lines)
@@ -2027,7 +2032,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5917"]
     fn apply_refuses_unsupported_gitlinks_before_mutating_checkout() {
         let fixture = Fixture::new("apply-submodule");
         let session = session_with_submodule(&fixture);
@@ -2052,7 +2056,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #5917"]
     fn apply_refuses_a_git_lfs_path_before_writing_a_pointer() {
         let fixture = Fixture::new("apply-lfs");
         let repo = fixture.repo();

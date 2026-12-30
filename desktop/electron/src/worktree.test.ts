@@ -58,8 +58,7 @@ function repo(): { source: string; root: string } {
 }
 
 describe("managed worktrees", () => {
-  // bug #5917
-  it.fails("handoff preserves the source and branch when an LFS path cannot be applied", async () => {
+  it("handoff preserves the source and branch when an LFS path cannot be applied", async () => {
     const { source, root } = repo();
     const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
     run(checkout, "switch", "-qc", "large-file");
