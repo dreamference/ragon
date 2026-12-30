@@ -19,6 +19,8 @@ TESTS = (
     "a_folder_that_windows_lists_for_no_account_gets_nothing",
     "an_account_set_up_before_gets_the_passwords_and_the_open_network_setting",
 )
+# It runs each test in a process of its own and repeats what that said.
+HARNESS = "test_home.rs"
 SOURCES = ("two_accounts.rs", "sandbox_share.rs", "rights.rs")
 # Parts of the sources' own fixed texts: nothing of the machine is in them.
 REASONS = (
@@ -52,7 +54,7 @@ def why(said: str, test: str) -> list[str]:
     panic = rf"^thread '{MODULE}{test}'[^\n]* panicked at ([^\n]*):(\d+):\d+:\n(.*?)(?=^thread '|^---- |^failures:|\Z)"
     for place, line, text in re.findall(panic, said, re.MULTILINE | re.DOTALL):
         name = re.split(r"[\\/]", place)[-1]
-        if name == "test_home.rs":  # The harness repeats what the test's own process said.
+        if name == HARNESS:
             continue
         found.append(f"{name}:{line}" if name in SOURCES else "outside these tests' sources")
         found += [reason for reason in REASONS if reason in text]
@@ -77,7 +79,9 @@ def report(said: str, code: int) -> tuple[list[str], int]:
     if not re.search(r"^test result: ", said, re.MULTILINE):
         codes = sorted(set(re.findall(r"^error\[(E\d{4})\]", said, re.MULTILINE)))
         lines.append(f"the tests were not built or not started {' '.join(codes)}".rstrip())
-    whole = re.search(rf"^test result: ok\. {len(TESTS)} passed; 0 failed; 0 ignored;", said, re.MULTILINE)
+    whole = re.search(
+        rf"^test result: ok\. {len(TESTS)} passed; 0 failed; 0 ignored;", said, re.MULTILINE
+    )
     if code == 0 and (passed != len(TESTS) or not whole):
         lines.append(f"not exactly these {len(TESTS)} tests passed")
         code = 1
@@ -87,5 +91,5 @@ def report(said: str, code: int) -> tuple[list[str], int]:
 if __name__ == "__main__":
     text = sys.stdin.buffer.read().decode("utf-8", "replace")
     printed, status = report(text, int(sys.argv[1]))
-    print("\n".join(printed))
+    sys.stdout.write("\n".join(printed) + "\n")
     sys.exit(status)
