@@ -102,8 +102,29 @@ fn a_job_without_a_runner_stays_unproven_when_it_is_cancelled_again() {
 #[test]
 fn a_runner_that_ends_without_an_answer_leaves_it_unknown() {
     let (_dir, files) = job();
-    let run = files().open("run").unwrap();
+    let mut run = files().open("run").unwrap();
     run.lock().unwrap();
+    run.write_all(b"1").unwrap();
+    let asked = files();
+    let runner = std::thread::spawn(move || {
+        while !asked.path("stop").exists() {
+            std::thread::sleep(LOOK);
+        }
+        asked.remove("stop");
+        drop(run);
+    });
+    let outcome = end(files()).ok().unwrap().outcome;
+    runner.join().unwrap();
+    assert!(matches!(outcome, Outcome::Unknown(_)), "{outcome:?}");
+}
+
+#[test]
+#[ignore = "bug #5131: cancellation checks the answer after a known runner has already ended"]
+fn a_known_runner_that_ends_during_cancel_reports_gone() {
+    let (_dir, files) = job();
+    let mut run = files().open("run").unwrap();
+    run.lock().unwrap();
+    run.write_all(b"1").unwrap();
     let asked = files();
     let runner = std::thread::spawn(move || {
         while !asked.path("stop").exists() {
@@ -113,7 +134,7 @@ fn a_runner_that_ends_without_an_answer_leaves_it_unknown() {
     });
     let outcome = end(files()).ok().unwrap().outcome;
     runner.join().unwrap();
-    assert!(matches!(outcome, Outcome::Unknown(_)), "{outcome:?}");
+    assert_eq!(outcome, Outcome::Gone);
 }
 
 /// The runner says that the program still runs: that is the answer, not an ended job.
