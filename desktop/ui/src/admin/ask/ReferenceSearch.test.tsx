@@ -97,7 +97,7 @@ describe("ReferenceSearch component", () => {
         id: "storage.clean", area: "storage", label: translate("Safe clean-up"), risk: "change",
         inputs: {}, effect: () => "", command: () => "",
       };
-      const transport = { nodes: [primaryNode], catalogue: () => [action] } as AdminTransport;
+      const transport = { nodes: [primaryNode], catalogue: () => [action] } as unknown as AdminTransport;
       const go = vi.fn<(target: TargetHit) => void>();
       const resolve = (target: AskTarget): TargetHit | null => {
         const destination = resolveTarget(transport, target, primaryNode, knownControl(entries));
