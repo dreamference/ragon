@@ -1074,6 +1074,31 @@ describe("native IDE diffs and undo", () => {
       }
     }
 
+    test.fails("bug #5890: dirty_buffer_is_guarded_without_native_diffs", () => surface(async (fixture) => {
+      const file = local(fixture, "file.txt");
+      fixture.open("file.txt", "before\n").type("unsaved");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture);
+      await expect(reply(fixture, "accept")).rejects.toThrow(fillText(STRINGS.approvalDirty, { file }));
+      expect(answers(fixture.child)).toEqual([]);
+      await reply(fixture, "decline");
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
+    }, null));
+
+    test.fails("bug #5890: an automatic edit to a dirty buffer warns without native diffs", () => surface(async (fixture) => {
+      const file = local(fixture, "file.txt");
+      const editor = fixture.open("file.txt", "before\n");
+      editor.type("unsaved");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      fs.writeFileSync(file, "after\n");
+      fixture.item([update("file.txt")], true);
+      expect(registered.warnings).toEqual([fillText(STRINGS.dirtyLanded, { files: file })]);
+      expect(editor.document.getText()).toBe("unsaved");
+      expect(registered.executions.some(({ id }) => id === "vscode.diff")).toBe(false);
+    }, null));
+
     test("off: the panel's answer goes out as before and no title-bar command exists", () => surface(async (fixture) => {
       local(fixture, "file.txt");
       fixture.open("file.txt", "before\n").type("unsaved");
