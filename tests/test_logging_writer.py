@@ -514,9 +514,6 @@ def test_log_file_rotate_shifts_compressed_files_and_deletes_the_oldest(tmp_path
     assert sink.path.exists() and sink.path.stat().st_size == 0
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #5848: failed compression shifts archives"
-)
 def test_rotation_write_failure_preserves_retained_archives(tmp_path, monkeypatch):
     sink = LogFileSink(tmp_path, "rotate", max_bytes=1, clock=lambda: EPOCH)
     originals = {

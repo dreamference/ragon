@@ -118,7 +118,6 @@ fn rotation_keeps_five_files_with_old_ones_compressed_and_loses_nothing() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #5848: failed compression shifts archives"]
 fn rotation_write_failure_preserves_retained_archives() {
     use std::{env, fs, process::Command};
 

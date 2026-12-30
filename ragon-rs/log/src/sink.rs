@@ -154,23 +154,33 @@ impl FileSink {
             .truncate(false)
             .open(self.dir.join(format!("{}.lock", self.component)))?;
         lock.lock()?;
+        let staged = self.dir.join(format!("{}.rotation.tmp", self.component));
         let result = (|| {
             let current = self.path();
             if fs::metadata(&current).map_or(true, |m| m.len() < self.rotation.max_bytes) {
                 return Ok(());
             }
+            let plain = self.numbered(1, false);
+            let has_plain = plain.try_exists()?;
+            if has_plain {
+                compress(&plain, &staged)?;
+            }
+            // Leave all retained slots in place until the replacement archive is complete.
+            fs::rename(&current, &plain)?;
             let last = self.rotation.keep - 1;
             let _ = fs::remove_file(self.numbered(last, true));
             for n in (2..last).rev() {
                 let _ = fs::rename(self.numbered(n, true), self.numbered(n + 1, true));
             }
-            if self.numbered(1, false).exists() {
-                compress(&self.numbered(1, false), &self.numbered(2, true))?;
+            if has_plain {
+                fs::rename(&staged, self.numbered(2, true))?;
             }
-            fs::rename(&current, self.numbered(1, false))?;
             self.delete_old();
             Ok(())
         })();
+        if result.is_err() {
+            let _ = fs::remove_file(staged);
+        }
         let _ = lock.unlock();
         result
     }
@@ -208,8 +218,7 @@ fn compress(from: &Path, to: &Path) -> io::Result<()> {
     let mut input = File::open(from)?;
     let mut out = flate2::write::GzEncoder::new(File::create(to)?, flate2::Compression::default());
     io::copy(&mut input, &mut out)?;
-    out.finish()?;
-    fs::remove_file(from)
+    out.finish().map(|_| ())
 }
 
 impl Sink for FileSink {
