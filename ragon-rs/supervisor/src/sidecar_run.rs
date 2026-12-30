@@ -1560,24 +1560,37 @@ pub fn take_requests(state_dir: &Path) -> Vec<(bool, String)> {
 
 fn collect_requests(state_dir: &Path, after_scan: impl FnOnce()) -> Vec<(bool, String)> {
     let Ok(entries) = std::fs::read_dir(state_dir) else { return Vec::new() };
+    static SCAN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let claim = format!(".taking-{}-{}", std::process::id(), SCAN.fetch_add(1, Ordering::Relaxed));
     let mut found: Vec<(std::time::SystemTime, bool, String, PathBuf)> = entries
         .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_str()?.to_string();
-            let rest = name.strip_prefix(REQUEST_PREFIX)?;
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let rest = name.to_str()?.strip_prefix(REQUEST_PREFIX)?;
             let (start, id) = match rest.split_once('-')? {
                 ("start", id) => (true, id),
                 ("stop", id) => (false, id),
                 _ => return None,
             };
-            sidecar::id_ok(id).then(|| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), start, id.to_string(), e.path()))
+            if !sidecar::id_ok(id) || !entry.file_type().ok()?.is_file() {
+                return None;
+            }
+            // Detach the marker before reading its time, so a writer can leave another request
+            // under the original name while this scan is sorting or removing the claimed files.
+            let claimed = state_dir.join(format!("{claim}-{rest}"));
+            std::fs::rename(entry.path(), &claimed).ok()?;
+            let when = claimed.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+            Some((when, start, id.to_string(), claimed))
         })
         .collect();
     found.sort();
     after_scan();
     found
         .into_iter()
-        .filter_map(|(_, start, id, path)| std::fs::remove_file(path).ok().map(|_| (start, id)))
+        .map(|(_, start, id, claimed)| {
+            let _ = std::fs::remove_file(claimed);
+            (start, id)
+        })
         .collect()
 }
 
@@ -2540,7 +2553,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6233: collecting a stop also deletes its replacement"]
     fn a_stop_published_during_collection_survives_the_scan() {
         let dir = std::env::temp_dir().join(format!("sidecar-replace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
