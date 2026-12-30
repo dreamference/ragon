@@ -266,6 +266,16 @@ def _local_office_args(args: list[str]) -> list[str]:
             pending = arg
             result.append(arg)
             continue
+        elif (
+            pending is None
+            and not WINDOWS
+            and not arg.startswith("--")
+            and Path(arg).name == arg
+            and (arg.startswith("-") or URI_SCHEME.match(arg))
+            and Path(arg).is_file()
+        ):
+            # Pass a literal local path, so LibreOffice cannot interpret it as an option or URI.
+            result.append(f"./{arg}")
         elif (pending == "--outdir" or pending is None) and not arg.startswith("-"):
             remote_path = arg.startswith(("//", "\\"))
             windows_drive = WINDOWS and re.match(r"[a-zA-Z]:[\\/]", arg)

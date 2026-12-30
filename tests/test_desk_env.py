@@ -564,7 +564,6 @@ def test_soffice_rejects_non_conversion_arguments(desk, arguments):
 
 
 @pytest.mark.parametrize("filename", ["Q1:Budget.xlsx", "-draft.docx"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #5841: bare local names refused")
 def test_soffice_accepts_local_operands_with_colon_and_leading_dash(desk, filename):
     (desk.root.parent / filename).write_bytes(b"fixture")
     desk.host_tool(
