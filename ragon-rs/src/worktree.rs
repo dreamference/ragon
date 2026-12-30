@@ -2702,6 +2702,36 @@ mod tests {
         assert_ne!(std::fs::read_to_string(session.checkout.join("auth.py")).unwrap_or_default(), "changed\n");
     }
 
+    #[test]
+    #[ignore = "bug #5489"]
+    fn discard_of_a_locked_worktree_says_what_stays() {
+        let fixture = Fixture::new("discard-locked");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (mut session, _, _) = create(&home, &repo).expect("create session");
+        session.pid = u32::MAX - 1;
+        session.write().expect("record finished session");
+        let checkout = session.checkout.to_string_lossy();
+        run_git(&repo, &["worktree", "lock", &checkout]);
+
+        let (lines, code) = command(&home, &repo, &format!("discard {}", session.id), false);
+
+        let branch = format!("refs/heads/{}", session.branch);
+        assert!(
+            git_text(&repo, &["rev-parse", "--verify", &branch]).is_some(),
+            "expected locked branch to remain",
+        );
+        assert_ne!(
+            code, 0,
+            "discard reported exit 0 while locked branch {} remained: {lines:?}", session.branch,
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("are removed")),
+            "discard claimed removal while locked branch {} remained: {lines:?}",
+            session.branch,
+        );
+        assert!(session.home.join(RECORD).is_file(), "locked session lost its record");
+    }
+
     /// A finished session of a repository that names the submodule `sub` and ignores `build/`.
     fn session_with_submodule(fixture: &Fixture) -> Session {
         let (home, repo) = (fixture.home(), fixture.repo());
