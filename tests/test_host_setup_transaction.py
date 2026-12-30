@@ -89,7 +89,6 @@ def test_setup_invalidates_approval_if_a_displayed_value_changes(host, monkeypat
     assert not (state / "journal.json").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6201: skipped setup reports success")
 @pytest.mark.parametrize("with_other_change", [False, True])
 def test_setup_reports_a_skipped_required_sysctl(host, capsys, with_other_change):
     knob, dropins, state = host

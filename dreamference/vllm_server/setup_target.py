@@ -16,3 +16,4 @@ class SetupTarget:
     propose: Callable[[SetupValue], tuple[SetupValue, str]]
     scope: str
     restart: bool = False
+    missing_ok: bool = False

@@ -39,6 +39,7 @@ class HostSetupSysctl:
                 self._valid_runtime_inverse,
                 self._propose_runtime,
                 "live Linux kernel",
+                missing_ok=True,
             ),
             f"{self.name} drop-in": SetupTarget(
                 self._read_dropin,
@@ -123,6 +124,8 @@ class HostSetupSysctl:
         try:
             runtime = self._read_runtime()
             wanted, reason = self._propose_runtime(runtime)
+        except FileNotFoundError:
+            return current, ""
         except (OSError, ValueError) as error:
             return current, str(error)
         if wanted == runtime:

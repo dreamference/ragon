@@ -65,6 +65,8 @@ class HostSetupTransaction:
         try:
             current = target.read()
         except (OSError, ValueError) as error:
+            if record is None and target.missing_ok and isinstance(error, FileNotFoundError):
+                return None
             return SetupChange(key, None, None, _SKIP, str(error))
         if record is None:
             wanted, reason = target.propose(current)
@@ -128,8 +130,9 @@ class HostSetupTransaction:
                 self.say("No changes are available.")
             if dry_run:
                 return True
+            skipped = any(change.operation == _SKIP for change in plan)
             if not actionable:
-                return not (restore and plan)
+                return not skipped
             if not confirm():
                 self.say("Host setup declined or approval unavailable.")
                 return True
@@ -140,7 +143,7 @@ class HostSetupTransaction:
                     raise ValueError("settings changed since preview; request a fresh preview")
                 _, actions = fresh
                 self._execute(actions, plan, restore)
-            return not any(change.operation == _SKIP for change in plan) if restore else True
+            return not skipped
         except (OSError, ValueError) as error:
             self.say(f"Host setup stopped: {error}")
             return False
