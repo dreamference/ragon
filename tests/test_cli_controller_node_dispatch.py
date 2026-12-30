@@ -670,10 +670,9 @@ def test_index_web_and_benchmark(monkeypatch, tmp_path):
     DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), "index", "--force"])
     engine.index_workspace.assert_called_once_with(force_reindex=True)
 
-    monkeypatch.setattr(wc, "start_web_canvas_server", MagicMock())
-    monkeypatch.setattr(ctl.time, "sleep", MagicMock(side_effect=KeyboardInterrupt))
+    monkeypatch.setattr(wc, "serve_web_canvas", MagicMock(side_effect=KeyboardInterrupt))
     DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), "web"])
-    wc.start_web_canvas_server.assert_called_once()
+    wc.serve_web_canvas.assert_called_once_with(port=8501)
 
 
 def test_codex_start_runs_the_daemon_start(monkeypatch, tmp_path, capsys):

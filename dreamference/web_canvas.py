@@ -2,7 +2,6 @@
 
 import http.server
 import json
-import socketserver
 import sys
 import threading
 from typing import Final
@@ -282,6 +281,8 @@ CANVAS_HTML = """<!DOCTYPE html>
 class CanvasHandler(http.server.BaseHTTPRequestHandler):
     """Serves the canvas page and its status JSON; every other path is a 404."""
 
+    timeout = 5.0
+
     def log_message(self, format, *args):  # noqa: A002 - the base class names it format
         """Keeps the default per-request log lines off the terminal."""
 
@@ -311,12 +312,22 @@ class CanvasHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
 
 
+def _canvas_server(port: int) -> http.server.ThreadingHTTPServer:
+    # Loopback only: the page reports the workspace path and hardware state.
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), CanvasHandler)
+    sys.stdout.write(f"🌐 Ragon Web Canvas UI running at: http://localhost:{port}\n")
+    return server
+
+
+def serve_web_canvas(port: int) -> None:
+    """Serves the local Canvas until interrupted, then closes the listening socket."""
+    with _canvas_server(port) as server:
+        server.serve_forever()
+
+
 def start_web_canvas_server(port: int = 8501, daemon: bool = True) -> threading.Thread:
     """Launches the local Ragon Web Canvas UI on the specified port."""
-    # Loopback only: the page reports the workspace path and hardware state, and it was offered to
-    # every machine on the LAN on 0.0.0.0 while printing a localhost URL.
-    server = socketserver.TCPServer(("127.0.0.1", port), CanvasHandler)
+    server = _canvas_server(port)
     thread = threading.Thread(target=server.serve_forever, daemon=daemon)
     thread.start()
-    sys.stdout.write(f"🌐 Ragon Web Canvas UI running at: http://localhost:{port}\n")
     return thread

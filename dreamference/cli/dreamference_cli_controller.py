@@ -7070,12 +7070,10 @@ class DreamferenceCLIController:
             cls.display_header()
             # Lazy for the same reason as the context engine: web_canvas imports it, and
             # `ragon-admin web` is the only subcommand that needs either.
-            from dreamference.web_canvas import start_web_canvas_server
+            from dreamference.web_canvas import serve_web_canvas
 
-            start_web_canvas_server(port=args.port, daemon=False)
             try:
-                while True:
-                    time.sleep(1)
+                serve_web_canvas(port=args.port)
             except KeyboardInterrupt:
                 console.print("\n[yellow]Stopping Web Canvas UI...[/yellow]")
 

@@ -15,7 +15,7 @@ from dreamference.web_canvas import CanvasHandler
 
 
 def _get(path):
-    server = web_canvas.socketserver.TCPServer(("127.0.0.1", 0), CanvasHandler)
+    server = web_canvas.http.server.ThreadingHTTPServer(("127.0.0.1", 0), CanvasHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -78,7 +78,7 @@ def test_the_server_binds_loopback_and_runs_in_a_thread(monkeypatch, capsys):
         def serve_forever(self):
             bound.append("served")
 
-    monkeypatch.setattr(web_canvas.socketserver, "TCPServer", _Server)
+    monkeypatch.setattr(web_canvas.http.server, "ThreadingHTTPServer", _Server)
     thread = web_canvas.start_web_canvas_server(port=8123)
     thread.join(timeout=5)
     assert bound[0] == (("127.0.0.1", 8123), CanvasHandler) and bound[1] == "served"
@@ -142,11 +142,6 @@ DreamferenceCLIController.run_cli(sys.argv[1:])
             process.communicate()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=subprocess.TimeoutExpired,
-    reason="bug #6316: Ctrl-C leaves the Canvas server running",
-)
 def test_the_web_command_ends_on_interrupt(canvas_command):
     process, _ = canvas_command
     output, _ = process.communicate(input="interrupt\n", timeout=4)
@@ -154,11 +149,6 @@ def test_the_web_command_ends_on_interrupt(canvas_command):
     assert "Stopping Web Canvas UI" in output
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=TimeoutError,
-    reason="bug #6316: one idle connection blocks the Canvas server",
-)
 def test_the_web_command_answers_while_a_connection_is_idle(canvas_command):
     _, port = canvas_command
     with socket.create_connection(("127.0.0.1", port), timeout=1) as idle:
