@@ -12,8 +12,23 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as realGit from "../../electron/src/git";
+import { setUserFs } from "../../electron/src/userfs";
 import { inflight, installMain, settled, sent } from "./desktopMain.testkit";
 import { ReviewPane } from "./ReviewPane";
+
+// The start and the end of each program the main process's git code runs, for a test that saves a file at that moment.
+const programs = vi.hoisted(() => ({ on: null as ((args: readonly string[], when: "start" | "end") => void) | null }));
+vi.mock("../../shared/server", async (original) => {
+  const real = await original<typeof import("../../shared/server")>();
+  const runProgram: typeof real.runProgram = (file, args, options, callback) => {
+    programs.on?.(args, "start");
+    real.runProgram(file, args, options, (error, stdout, stderr) => {
+      programs.on?.(args, "end");
+      callback(error, stdout, stderr);
+    });
+  };
+  return { ...real, runProgram };
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -144,6 +159,101 @@ describe("Undo one file, one hunk, or all unstaged changes", { timeout: 60_000 }
     if (file !== "a.txt") expect(read(dir, "a.txt")).toBe(two);
     expect(notice).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/changed.*review/i) }));
     if (!binary) expect(host.textContent).toContain("edit made after Review loaded");
+  });
+
+  // A look is the start of a status or diff, and each side of a read of the untracked file. The save comes at the first
+  // look, then in a new repository at the second, and so on until an Undo ends with no save made.
+  it.each([
+    { action: "Undo all", button: 0, undone: ["a.txt", "new.txt"] },
+    { action: "Undo", button: 0, undone: ["a.txt"] },
+    { action: "Undo", button: 1, undone: ["new.txt"] },
+  ])("bug #5879: $action of $undone keeps a line saved in a.txt at any look the check takes", async ({ action, button, undone }) => {
+    let looks = 0;
+    for (let at = 1; ; at++) {
+      const dir = scratch(repo());
+      const { two } = edit(dir);
+      fs.writeFileSync(path.join(dir, "b.txt"), "bee\n");
+      fs.writeFileSync(path.join(dir, "new.txt"), "hello\n");
+      let checking = false;
+      let seen = 0;
+      const look = () => {
+        if (checking && ++seen === at) fs.appendFileSync(path.join(dir, "a.txt"), "saved during the check\n");
+      };
+      installMain(null, undefined, (message) => { checking = message.type === "git/discard"; });
+      setUserFs({ lstat: (place) => { if (place === path.join(dir, "new.txt")) look(); return fs.promises.lstat(place); } });
+      programs.on = (args, when) => {
+        if (when === "start" ? args.includes("status") || args.includes("diff") : args.includes("diff") && args.includes("new.txt")) look();
+      };
+      try {
+        const notice = vi.fn();
+        await show(dir, notice);
+        confirming(true);
+        await press(buttons(action)[button]);
+        if (seen < at) {
+          expect(notice).not.toHaveBeenCalled();
+          expect(read(dir, "a.txt")).toBe(undone.includes("a.txt") ? LINES.join("\n") + "\n" : two);
+          expect(fs.existsSync(path.join(dir, "new.txt"))).toBe(!undone.includes("new.txt"));
+          break;
+        }
+        looks = at;
+        expect(read(dir, "a.txt"), `the line saved at look ${at} survives`).toBe(two + "saved during the check\n");
+        expect(host.textContent).toContain("saved during the check");
+        if (undone.includes("a.txt")) {
+          expect(notice, `the save at look ${at} is reported`).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/diff changed/i) }));
+          expect(read(dir, "new.txt")).toBe("hello\n");
+        }
+      } finally {
+        programs.on = null;
+        setUserFs(null);
+      }
+      act(() => root.unmount());
+      root = createRoot(host);
+    }
+    expect(looks, "the check looked").toBeGreaterThanOrEqual(2);
+  });
+
+  it.each([
+    { what: "removes a line starting with two dashes", name: "q.sql", before: "-- old note\nselect 1;\n", after: "select 1;\n" },
+    { what: "adds a line starting with two pluses", name: "q.txt", before: "one\n", after: "one\n++ ../new note\n" },
+    { what: "is in a file with a non-ASCII name", name: "caf\u00e9.txt", before: "one\n", after: "two\n" },
+    { what: "is in a file with a space in its name", name: "my file.txt", before: "one\n", after: "two\n" },
+    // Windows allows no quote sign in a name.
+    ...(process.platform === "win32" ? [] : [{ what: "is in a file with a quote sign in its name", name: 'a "b".txt', before: "one\n", after: "two\n" }]),
+  ])("bug #5879: Revert hunk takes back a hunk that $what", async ({ name, before, after }) => {
+    const dir = scratch(repo());
+    fs.writeFileSync(path.join(dir, name), before);
+    run(dir, "add", ".");
+    run(dir, "commit", "-q", "-m", "second");
+    fs.writeFileSync(path.join(dir, name), after);
+    const notice = vi.fn();
+    await show(dir, notice);
+    confirming(true);
+    await press(buttons("Revert hunk")[0]);
+    expect(notice).not.toHaveBeenCalled();
+    expect(read(dir, name)).toBe(before);
+  });
+
+  it("bug #5879: Undo of one file works while another has a merge conflict", async () => {
+    const dir = scratch(repo());
+    run(dir, "checkout", "-q", "-b", "other");
+    fs.writeFileSync(path.join(dir, "b.txt"), "other\n");
+    run(dir, "commit", "-q", "-am", "other");
+    run(dir, "checkout", "-q", "-");
+    fs.writeFileSync(path.join(dir, "b.txt"), "ours\n");
+    run(dir, "commit", "-q", "-am", "ours");
+    expect(() => run(dir, "merge", "other")).toThrow();
+    const conflict = read(dir, "b.txt");
+    expect(conflict).toContain("<<<<<<<");
+    fs.writeFileSync(path.join(dir, "a.txt"), "changed\n");
+    const notice = vi.fn();
+    await show(dir, notice);
+    confirming(true);
+    // Git lists the conflict first.
+    const section = [...host.querySelectorAll(".review-file")].find((entry) => entry.querySelector(".file-name")?.textContent === "a.txt");
+    await press(buttons("Undo", section)[0]);
+    expect(notice).not.toHaveBeenCalled();
+    expect(read(dir, "a.txt")).toBe(LINES.join("\n") + "\n");
+    expect(read(dir, "b.txt")).toBe(conflict);
   });
 
   it("Undo puts only that file back to HEAD after the confirm, and Cancel changes nothing (#3371)", async () => {
