@@ -58,6 +58,9 @@ impl PubMed {
 
 #[async_trait]
 impl Engine for PubMed {
+    fn supports_time_range(&self, _range: &str) -> bool {
+        true
+    }
     fn id(&self) -> &'static str {
         "pubmed"
     }

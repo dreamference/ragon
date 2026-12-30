@@ -16,6 +16,9 @@ pub(super) fn engines() -> Vec<Box<dyn Engine>> {
 
 #[async_trait]
 impl Engine for Provider {
+    fn supports_time_range(&self, _range: &str) -> bool {
+        matches!(self, Self::Brave)
+    }
     fn id(&self) -> &'static str {
         match self {
             Self::Brave => "brave",

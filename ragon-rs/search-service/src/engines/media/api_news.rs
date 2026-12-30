@@ -30,6 +30,9 @@ pub struct ReutersNews {
 
 #[async_trait]
 impl Engine for BraveNews {
+    fn supports_time_range(&self, _range: &str) -> bool {
+        true
+    }
     fn id(&self) -> &'static str {
         "brave.news"
     }
@@ -145,6 +148,9 @@ struct BraveNewsApiError {
 
 #[async_trait]
 impl Engine for DuckDuckGoNews {
+    fn supports_time_range(&self, _range: &str) -> bool {
+        true
+    }
     fn id(&self) -> &'static str {
         "duckduckgo news"
     }

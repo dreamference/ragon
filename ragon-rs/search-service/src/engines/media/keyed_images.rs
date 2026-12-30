@@ -139,6 +139,9 @@ fn classify_brave_error(err: &BraveApiError, label: &str) -> EngineError {
 
 #[async_trait]
 impl Engine for GoogleCseImages {
+    fn supports_time_range(&self, _range: &str) -> bool {
+        true
+    }
     fn id(&self) -> &'static str {
         "google cse images"
     }

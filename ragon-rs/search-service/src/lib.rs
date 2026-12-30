@@ -90,5 +90,9 @@ pub trait Engine: Send + Sync {
     fn id(&self) -> &'static str;
     fn categories(&self) -> &'static [Category];
     fn needs_key(&self) -> bool;
+    /// Whether this adapter applies the requested date filter.
+    fn supports_time_range(&self, _range: &str) -> bool {
+        false
+    }
     async fn search(&self, q: &Query, ctx: &EngineCtx) -> Result<Vec<RawResult>, EngineError>;
 }

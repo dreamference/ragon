@@ -21,6 +21,9 @@ pub struct BingNews {
 
 #[async_trait]
 impl Engine for GoogleNews {
+    fn supports_time_range(&self, _range: &str) -> bool {
+        true
+    }
     fn id(&self) -> &'static str {
         "google news"
     }
@@ -146,6 +149,9 @@ fn google_locale(raw: &str) -> (String, String) {
 
 #[async_trait]
 impl Engine for BingNews {
+    fn supports_time_range(&self, range: &str) -> bool {
+        matches!(range, "day" | "week" | "month")
+    }
     fn id(&self) -> &'static str {
         "bing news"
     }

@@ -14,6 +14,9 @@ pub struct Arxiv;
 
 #[async_trait]
 impl Engine for Arxiv {
+    fn supports_time_range(&self, _range: &str) -> bool {
+        true
+    }
     fn id(&self) -> &'static str {
         "arxiv"
     }

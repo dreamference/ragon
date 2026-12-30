@@ -146,9 +146,19 @@ impl Service {
                 } else {
                     requested.iter().any(|v| v == id)
                 };
-                (enabled(slot, &cfg) && selected).then_some(id)
+                let date_filter = q.time_range.as_deref().is_none_or(|range| {
+                    slot.engine.supports_time_range(range)
+                        && (!slot.engine.needs_key() || ctx.configured(id))
+                });
+                (enabled(slot, &cfg) && selected && date_filter).then_some(id)
             })
             .collect();
+        if q.time_range.is_some() && engines.is_empty() {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "No selected search engine can apply the requested time range",
+            );
+        }
         let key = CacheKey {
             query: q,
             engines,
@@ -343,6 +353,9 @@ mod tests {
 
     #[async_trait]
     impl Engine for Fake {
+        fn supports_time_range(&self, _range: &str) -> bool {
+            self.id == "filtered"
+        }
         fn id(&self) -> &'static str {
             self.id
         }
@@ -452,7 +465,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "bug #5986: time-limited searches call engines without date filters"]
     async fn a_time_limited_search_skips_engines_without_the_filter() {
         let (engine, calls) = fake("fake");
         let (base, client) = serve(vec![engine]).await;
@@ -464,10 +476,21 @@ mod tests {
             .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert!(reply.json::<Value>().await.unwrap()["error"]
-            .as_str()
-            .unwrap()
-            .contains("time range"));
+        let body = reply.json::<Value>().await.unwrap();
+        assert!(body["error"].as_str().unwrap().contains("time range"));
+
+        let (unfiltered, unfiltered_calls) = fake("fake");
+        let (filtered, filtered_calls) = fake("filtered");
+        let (base, client) = serve(vec![unfiltered, filtered]).await;
+        let reply = client
+            .get(format!("{base}/search"))
+            .query(&[("q", "basalt"), ("time_range", "day"), ("format", "json")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert_eq!(unfiltered_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(filtered_calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

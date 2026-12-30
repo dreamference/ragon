@@ -464,6 +464,9 @@ struct OpenverseItem {
 
 #[async_trait]
 impl Engine for BingImages {
+    fn supports_time_range(&self, _range: &str) -> bool {
+        true
+    }
     fn id(&self) -> &'static str {
         "bing images"
     }

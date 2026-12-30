@@ -15,6 +15,9 @@ pub struct Crossref;
 
 #[async_trait]
 impl Engine for Crossref {
+    fn supports_time_range(&self, _range: &str) -> bool {
+        true
+    }
     fn id(&self) -> &'static str {
         "crossref"
     }

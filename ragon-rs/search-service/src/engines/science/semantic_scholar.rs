@@ -16,6 +16,9 @@ pub struct SemanticScholar;
 
 #[async_trait]
 impl Engine for SemanticScholar {
+    fn supports_time_range(&self, _range: &str) -> bool {
+        true
+    }
     fn id(&self) -> &'static str {
         "semantic scholar"
     }

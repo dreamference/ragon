@@ -28,6 +28,9 @@ pub struct StartpageImages {
 
 #[async_trait]
 impl Engine for DuckDuckGoImages {
+    fn supports_time_range(&self, _range: &str) -> bool {
+        true
+    }
     fn id(&self) -> &'static str {
         "duckduckgo images"
     }
@@ -93,6 +96,9 @@ impl DuckDuckGoImages {
 
 #[async_trait]
 impl Engine for StartpageImages {
+    fn supports_time_range(&self, _range: &str) -> bool {
+        true
+    }
     fn id(&self) -> &'static str {
         "startpage images"
     }
