@@ -3397,7 +3397,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "bug #4863"]
+
     fn scoop_owns_updates_when_its_install_and_manifest_records_are_present() {
         let version_dir = tempfile::tempdir().unwrap();
         let install = version_dir.path().join("install.json");
