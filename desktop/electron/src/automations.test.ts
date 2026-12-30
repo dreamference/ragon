@@ -167,7 +167,7 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  it.fails("does not publish an automation when its sidecar cannot be saved (bug #5939)", () => {
+  it("does not publish an automation when its sidecar cannot be saved (bug #5939)", () => {
     const { home, codexHome, cleanup } = tempHome();
     const id = "unpublished";
     const sidecars = path.join(codexHome, "ragon-automations");
