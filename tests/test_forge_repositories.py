@@ -308,7 +308,6 @@ def test_an_import_keeps_its_scope_and_names_github_only_when_mirrored(
     }
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5972: retried imports reuse stale refs")
 def test_retried_import_pushes_only_refs_from_the_current_source(
     monkeypatch, api, github, tmp_path
 ):

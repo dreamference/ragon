@@ -15,6 +15,7 @@ import re
 import subprocess
 from http import HTTPStatus
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Final
 
 from dreamference.forge.forge_accounts import ForgeAccounts
@@ -335,13 +336,13 @@ class ForgeRepositories:
 
     @classmethod
     def work_dir(cls, full_name: str) -> Path:
-        """Return a repository's bare work clone, which the GitHub mirror and the import use.
+        """Return a repository's bare work clone, which the GitHub mirror uses.
 
         Args:
             full_name: `owner/name`.
 
         Returns:
-            Path: The bare work clone the GitHub mirror and the import use.
+            Path: The bare work clone the GitHub mirror uses.
         """
         return ForgeSettings.share_dir() / "github-work" / f"{full_name.replace('/', '__')}.git"
 
@@ -441,42 +442,47 @@ class ForgeRepositories:
             return False
         if not cls.create(owner, name, private=False, description=f"Imported from {source}"):
             return False
-        work = cls.work_dir(full_name)
-        if not work.is_dir():
-            work.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["git", "init", "-q", "--bare", str(work)], check=False)
-        environment = ForgeGithubMirror.github_environment()
-        print(f"⬇️  Fetching {source}'s branches and tags…")
-        fetched = cls.git(
-            work,
-            [
-                *ForgeGithubMirror.github_credential_arguments(),
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                source,
-                *BRANCHES_AND_TAGS,
-            ],
-            environment,
-        )
-        if fetched.returncode != 0:
-            print(f"❌ Could not fetch {source}: {fetched.stderr.strip()[-400:]}")
-            return False
-        token = ForgeAccounts.admin_token() or ""
-        pushed = cls.git(
-            work,
-            [
-                *cls.forge_credential_arguments(),
-                "push",
-                "--quiet",
-                cls.forge_url(full_name),
-                *BRANCHES_AND_TAGS,
-            ],
-            cls.git_environment(token),
-        )
-        if pushed.returncode != 0:
-            print(f"❌ Could not push into the forge: {pushed.stderr.strip()[-400:]}")
-            return False
+        parent = cls.work_dir(full_name).parent
+        parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix="import-", dir=parent) as scratch:
+            work = Path(scratch) / "source.git"
+            try:
+                subprocess.run(["git", "init", "-q", "--bare", str(work)], check=True)
+            except (OSError, subprocess.SubprocessError) as error:
+                print(f"❌ Could not initialise the import work repository: {error}")
+                return False
+            environment = ForgeGithubMirror.github_environment()
+            print(f"⬇️  Fetching {source}'s branches and tags…")
+            fetched = cls.git(
+                work,
+                [
+                    *ForgeGithubMirror.github_credential_arguments(),
+                    "fetch",
+                    "--quiet",
+                    "--no-tags",
+                    source,
+                    *BRANCHES_AND_TAGS,
+                ],
+                environment,
+            )
+            if fetched.returncode != 0:
+                print(f"❌ Could not fetch {source}: {fetched.stderr.strip()[-400:]}")
+                return False
+            token = ForgeAccounts.admin_token() or ""
+            pushed = cls.git(
+                work,
+                [
+                    *cls.forge_credential_arguments(),
+                    "push",
+                    "--quiet",
+                    cls.forge_url(full_name),
+                    *BRANCHES_AND_TAGS,
+                ],
+                cls.git_environment(token),
+            )
+            if pushed.returncode != 0:
+                print(f"❌ Could not push into the forge: {pushed.stderr.strip()[-400:]}")
+                return False
         cls.set_settings(full_name, scope=scope, exempt=exempt, github=source if mirror else None)
         print(f"✅ Imported {source} as {full_name}.")
         return True
