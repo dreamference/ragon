@@ -569,6 +569,9 @@ fn run_action(home: &Path, request: &Value, show_only: bool) -> Value {
     if is_backup_mutation(action) {
         return greyed(BACKUP_UNAVAILABLE, None);
     }
+    if !show_only && let Some(reason) = native_unavailable(action) {
+        return greyed(reason, Some("unavailable"));
+    }
     let lists = match action_lists(home, entry) {
         Ok(lists) => lists,
         Err(why) => return refused(&why, "unreadable"),
@@ -594,6 +597,33 @@ fn run_action(home: &Path, request: &Value, show_only: bool) -> Value {
     dispatch_native_action(home, action, &inputs)
 }
 
+/// Native Admin capability gaps. The same reason is shown before a click and when a client submits it.
+fn native_unavailable(action: &str) -> Option<&'static str> {
+    match action {
+        "night.status" | "night.every.list" | "night.enable" | "night.disable" | "night.pause"
+        | "night.resume" | "night.every.add" | "night.every.drop" | "night.run" => {
+            Some("Admin cannot manage the Night Shift scheduler on this node.")
+        }
+        "forge.status" | "forge.storage" | "forge.on" | "forge.off" => {
+            Some("Admin cannot manage the Forge service on this node.")
+        }
+        "server.stop" | "server.remove" => {
+            Some("Manage the model server with the local server command on this node.")
+        }
+        "clear.model-cache" => Some("Admin cannot clear the model cache on this node."),
+        "code.setup" | "docs.setup" => Some("Admin cannot set up sidecar indexes on this node."),
+        "placement.show" | "placement.set" => {
+            Some("Admin cannot access the active placement policy on this node.")
+        }
+        "metrics.history" | "monitor.history" | "energy.show" => {
+            Some("Historical measurements are unavailable on this node.")
+        }
+        "host.root-helper.status" => Some("Admin cannot verify the root helper on this node."),
+        "host.setup" => Some("Admin cannot perform host setup on this node."),
+        _ => None,
+    }
+}
+
 fn check_blocked(
     home: &Path,
     cat: &AdminCatalogue,
@@ -614,6 +644,9 @@ fn check_blocked(
     let eff = cat.effective(action, inputs);
     if eff.network && node_airgap_level(home) != "off" {
         return Some(refused(AIRGAPPED_MSG, "airgapped"));
+    }
+    if let Some(reason) = native_unavailable(action) {
+        return Some(greyed(reason, Some("unavailable")));
     }
     if !has_native_handler(action) {
         return Some(greyed(
@@ -767,6 +800,8 @@ fn availability_op(home: &Path, request: &Value) -> Value {
                 ("not_wired", Some(BACKUP_UNAVAILABLE.into()))
             } else if matches!(name.as_str(), "cert.renew" | "cert.revoke") {
                 ("lifecycle", Some(CERT_LIFECYCLE_MSG.into()))
+            } else if let Some(reason) = native_unavailable(name) {
+                ("not_wired", Some(reason.into()))
             } else if is_developer_action(name) && !has_source {
                 ("no_source", Some(NO_SOURCE_MSG.into()))
             } else if airgapped && network {
@@ -1014,13 +1049,13 @@ fn check_target_node(home: &Path, inputs: &Value) -> Result<String, Value> {
 }
 
 fn dispatch_native_action(home: &Path, action: &str, inputs: &Value) -> Value {
+    if let Some(reason) = native_unavailable(action) {
+        return greyed(reason, Some("unavailable"));
+    }
     match action {
         "dashboard.summary" => action_dashboard_summary(home),
         "status" | "monitor.status" | "endpoints" => action_server_status(home),
         "server.logs" | "logs" => action_logs(home, inputs),
-        "server.stop" | "server.remove" => action_server_stop(home, action),
-        "metrics.history" | "monitor.history" => action_metrics_history(home, inputs),
-        "energy.show" => action_energy_show(home),
         "quiet-hours.set" => action_quiet_hours_set(home, inputs),
         "airgap.status" => action_airgap_status(home),
         "airgap.set" => action_airgap_set(home, inputs),
@@ -1029,7 +1064,6 @@ fn dispatch_native_action(home: &Path, action: &str, inputs: &Value) -> Value {
         }
         "searxng.status" | "google.status" | "images.status" | "voice.status"
         | "desktop.status" => action_sidecar_status(home, action),
-        "code.setup" | "docs.setup" => ok_answer("Sidecar index ready.", json!({ "changed": true })),
         "labs.list" => action_labs_list(home),
         "labs.set" => action_labs_set(home, inputs),
         "node.id" => {
@@ -1040,17 +1074,7 @@ fn dispatch_native_action(home: &Path, action: &str, inputs: &Value) -> Value {
         "fleet.tag.set" | "fleet.tag.remove" => action_fleet_tag(home, action, inputs),
         "model.list" => action_model_list(home),
         "main-model.set" => action_main_model_set(home, inputs),
-        "clear.model-cache" => ok_answer("Cleared model cache.", json!({ "changed": true })),
-        "host.check" | "host.setup" => action_host_check(home, action),
-        "host.root-helper.status" => ok_answer(
-            "Native service supervisor active.",
-            json!({
-                "node": read_node_id(home).unwrap_or_default(),
-                "installed": true,
-                "working": true,
-                "verbs": ["server.start", "server.stop"],
-            }),
-        ),
+        "host.check" => action_host_check(home),
         "host.root-helper.install" | "host.root-helper.remove" => {
             let cmd = if cfg!(windows) {
                 "ragon.exe server status"
@@ -1063,15 +1087,10 @@ fn dispatch_native_action(home: &Path, action: &str, inputs: &Value) -> Value {
             )
         }
         "diag.bundle" => action_diag_bundle(home, inputs, None),
-        "forge.status" => action_forge_status(home),
-        "forge.storage" => action_forge_storage(home),
-        "forge.on" | "forge.off" => action_forge_toggle(home, action == "forge.on"),
         "cert.list" => action_cert_list(home),
         "audit.search" | "audit.export" => action_audit(home, action, inputs),
         "alerts.list" => action_alerts_list(home),
         "alerts.set" => action_alerts_set(home, inputs),
-        "placement.show" => action_placement_show(home),
-        "placement.set" => action_placement_set(home, inputs),
         "storage.usage" => action_storage_usage(home, inputs),
         "storage.clean" => action_storage_clean(home, inputs),
         "backup.status" => action_backup_status(),
@@ -1079,9 +1098,6 @@ fn dispatch_native_action(home: &Path, action: &str, inputs: &Value) -> Value {
         "backup.destination" | "backup.set" | "backup.now" | "backup.restore" => {
             greyed(BACKUP_UNAVAILABLE, None)
         }
-        "night.status" | "night.every.list" => action_night_status(home),
-        "night.enable" | "night.disable" | "night.pause" | "night.resume" | "night.every.add"
-        | "night.every.drop" | "night.run" => action_night_mutate(home, action, inputs),
         _ => greyed("This node's runner does not carry this action yet.", None),
     }
 }
@@ -1158,14 +1174,6 @@ fn action_server_status(home: &Path) -> Value {
     )
 }
 
-fn action_server_stop(home: &Path, action: &str) -> Value {
-    let _ = atomic_write_json(
-        &state_dir(home).join("supervisor-server.json"),
-        &json!({ "running": false, "action": action, "updatedAt": now_iso_utc() }),
-    );
-    ok_answer("Model server stopped.", json!({ "changed": true }))
-}
-
 fn action_logs(home: &Path, inputs: &Value) -> Value {
     let limit = inputs
         .get("lines")
@@ -1193,30 +1201,6 @@ fn action_logs(home: &Path, inputs: &Value) -> Value {
     ok_answer(
         format!("{} log line(s)", lines.len()),
         json!({ "items": lines, "events": lines }),
-    )
-}
-
-fn action_metrics_history(home: &Path, inputs: &Value) -> Value {
-    let period = inputs.get("period").and_then(Value::as_str).unwrap_or("24h");
-    ok_answer(
-        "Metrics history",
-        json!({
-            "node": read_node_id(home).unwrap_or_default(),
-            "period": period,
-            "series": {},
-        }),
-    )
-}
-
-fn action_energy_show(home: &Path) -> Value {
-    let qh = read_json_file(&state_dir(home).join("quiet-hours.json")).unwrap_or_else(|| json!({}));
-    ok_answer(
-        "Energy readings",
-        json!({
-            "series": [],
-            "energy_per_day": [],
-            "quiet_hours": qh,
-        }),
     )
 }
 
@@ -1682,7 +1666,7 @@ fn action_main_model_set(home: &Path, inputs: &Value) -> Value {
     )
 }
 
-fn action_host_check(home: &Path, action: &str) -> Value {
+fn action_host_check(home: &Path) -> Value {
     let node = read_node_id(home).unwrap_or_default();
     let (free_bytes, _) = host_disk_bytes(home);
     let disk_ok = free_bytes >= 10_000_000_000;
@@ -1698,33 +1682,15 @@ fn action_host_check(home: &Path, action: &str) -> Value {
             "message": format!("Native {} node runner ready.", platform_code()),
         }),
     ];
-    let helper = json!({
-        "installed": true,
-        "working": true,
-        "verbs": ["server.start", "server.stop"],
-    });
-    if action == "host.setup" {
-        ok_answer(
-            "Host setup verified.",
-            json!({
-                "node": node,
-                "allPassed": disk_ok,
-                "steps": [],
-                "checks": checks,
-                "rootHelper": helper,
-            }),
-        )
-    } else {
-        ok_answer(
-            "Host check complete.",
-            json!({
-                "node": node,
-                "ok": disk_ok,
-                "checks": checks,
-                "rootHelper": helper,
-            }),
-        )
-    }
+    ok_answer(
+        "Host check complete.",
+        json!({
+            "node": node,
+            "ok": disk_ok,
+            "checks": checks,
+            "downloadOnly": true,
+        }),
+    )
 }
 
 fn build_minimized_tar_gz(node_id: &str) -> std::io::Result<Vec<u8>> {
@@ -1803,55 +1769,6 @@ fn action_diag_bundle(home: &Path, inputs: &Value, job_id: Option<&str>) -> Valu
             "redactedCount": 0,
             "downloadOnly": true,
         }),
-    )
-}
-
-fn action_forge_status(home: &Path) -> Value {
-    let st = read_json_file(&state_dir(home).join("forge-state.json")).unwrap_or_else(|| json!({}));
-    let enabled = st.get("enabled").and_then(Value::as_bool).unwrap_or(false);
-    let running = st.get("running").and_then(Value::as_bool).unwrap_or(false);
-    ok_answer(
-        if running {
-            "Forge is running."
-        } else {
-            "Forge is stopped."
-        },
-        json!({
-            "nodeId": read_node_id(home),
-            "role": st.get("role").and_then(Value::as_str).unwrap_or("none"),
-            "enabled": enabled,
-            "running": running,
-            "repositories": [],
-            "repositoryCount": 0,
-            "repositoriesReadable": true,
-            "backup": null,
-            "githubMirror": null,
-        }),
-    )
-}
-
-fn action_forge_storage(home: &Path) -> Value {
-    let (free_bytes, _) = host_disk_bytes(home);
-    ok_answer(
-        "Forge storage",
-        json!({
-            "usage": { "repositories": 0, "lfs": 0 },
-            "freeGb": free_bytes / 1_000_000_000,
-            "budgetGb": 50,
-            "warnings": [],
-            "backup": null,
-        }),
-    )
-}
-
-fn action_forge_toggle(home: &Path, on: bool) -> Value {
-    let rec = json!({ "enabled": on, "running": on, "role": "record" });
-    if atomic_write_json(&state_dir(home).join("forge-state.json"), &rec).is_err() {
-        return refused("Could not update Forge state.", "config_unwritable");
-    }
-    ok_answer(
-        if on { "Forge enabled." } else { "Forge stopped." },
-        json!({ "changed": true, "enabled": on, "running": on }),
     )
 }
 
@@ -2032,132 +1949,6 @@ fn action_alerts_set(home: &Path, inputs: &Value) -> Value {
     ok_answer("Alert settings updated.", Value::Object(stored))
 }
 
-fn owns_primary_role(home: &Path) -> bool {
-    let adv_path = config_dir(home).join("node-advertise.json");
-    if !adv_path.exists() {
-        return true;
-    }
-    let Some(adv) = read_json_file(&adv_path) else {
-        return false;
-    };
-    let primary_unset = adv.get("primary").is_none_or(Value::is_null);
-    let auth_ok = adv
-        .get("auth")
-        .is_none_or(|a| a.is_null() || a.as_str() == Some("primary"));
-    primary_unset && auth_ok
-}
-
-fn action_placement_show(home: &Path) -> Value {
-    if !owns_primary_role(home) {
-        return refused("Placement rules live on the primary node only.", "ownership");
-    }
-    let stored = read_json_file(&state_dir(home).join("admin-placement.json"))
-        .unwrap_or_else(|| json!({}));
-    let rules = stored.get("nodes").and_then(Value::as_object);
-    let nodes: Vec<Value> = known_node_ids(home)
-        .into_iter()
-        .map(|id| {
-            let rule = rules.and_then(|m| m.get(&id)).and_then(Value::as_object);
-            let r_for = rule
-                .and_then(|r| r.get("reservedFor"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            let r_user = r_for
-                .as_object()
-                .filter(|m| m.get("kind").and_then(Value::as_str) == Some("user"))
-                .and_then(|m| m.get("name"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            let r_group = r_for
-                .as_object()
-                .filter(|m| m.get("kind").and_then(Value::as_str) == Some("group"))
-                .and_then(|m| m.get("name"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            json!({
-                "id": id,
-                "node": id,
-                "accepts": rule.and_then(|r| r.get("accepts")).and_then(Value::as_bool).unwrap_or(true),
-                "reservedFor": r_for,
-                "reservedUser": r_user,
-                "reservedGroup": r_group,
-                "drained": rule.and_then(|r| r.get("drained")).and_then(Value::as_bool).unwrap_or(false),
-            })
-        })
-        .collect();
-    ok_answer(
-        format!("{} placement rule(s)", nodes.len()),
-        json!({ "nodes": nodes, "recent": [], "items": nodes }),
-    )
-}
-
-fn action_placement_set(home: &Path, inputs: &Value) -> Value {
-    if !owns_primary_role(home) {
-        return refused("Placement rules live on the primary node only.", "ownership");
-    }
-    let Some(node) = inputs.get("node").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-        return refused("Missing node.", "inputs");
-    };
-    let Some(accepts) = inputs.get("accepts").and_then(Value::as_bool) else {
-        return refused("Boolean `accepts` is required.", "inputs");
-    };
-    if !known_node_ids(home).iter().any(|known| known == node) {
-        return refused("Unknown fleet node.", "inputs");
-    }
-    let r_group = inputs.get("reservedGroup").and_then(Value::as_str).filter(|s| !s.is_empty());
-    let r_user = inputs.get("reservedUser").and_then(Value::as_str).filter(|s| !s.is_empty());
-    if r_group.is_some() && r_user.is_some() {
-        return refused("Specify at most one reservation target.", "inputs");
-    }
-    let reserved = if let Some(g) = r_group {
-        json!({ "kind": "group", "name": g })
-    } else if let Some(u) = r_user {
-        json!({ "kind": "user", "name": u })
-    } else {
-        Value::Null
-    };
-    let path = state_dir(home).join("admin-placement.json");
-    let mut root = read_json_file(&path)
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    let mut nodes = root
-        .get("nodes")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let drained = nodes
-        .get(node)
-        .and_then(Value::as_object)
-        .and_then(|p| p.get("drained"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    nodes.insert(
-        node.to_string(),
-        json!({
-            "accepts": accepts,
-            "reservedFor": reserved,
-            "reservedUser": r_user,
-            "reservedGroup": r_group,
-            "drained": drained,
-        }),
-    );
-    root.insert("nodes".into(), Value::Object(nodes));
-    if atomic_write_json(&path, &Value::Object(root)).is_err() {
-        return refused("Could not save placement rule.", "config_unwritable");
-    }
-    ok_answer(
-        format!("Updated placement rule for {node}."),
-        json!({
-            "changed": true,
-            "node": node,
-            "accepts": accepts,
-            "reservedFor": reserved,
-            "reservedUser": r_user,
-            "reservedGroup": r_group,
-        }),
-    )
-}
-
 /// Entries one size walk reads at most, as the Python runner bounds it (`local_reads.py`).
 const MAX_WALK_ENTRIES: usize = 10_000;
 
@@ -2219,24 +2010,28 @@ fn is_rotated_log(name: &str) -> bool {
         || name.rsplit_once(".log.").is_some_and(|(_, number)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn clean_rotated_logs(log_dir: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(log_dir) else { return 0 };
+fn clean_rotated_logs(log_dir: &Path) -> (u64, bool) {
+    let Ok(entries) = std::fs::read_dir(log_dir) else { return (0, false) };
     let mut freed = 0;
+    let mut changed = false;
     for entry in entries.flatten() {
         // `DirEntry::metadata` does not follow links. A file in use or already gone keeps no other.
         let Ok(meta) = entry.metadata() else { continue };
         if meta.is_file() && entry.file_name().to_str().is_some_and(is_rotated_log) && std::fs::remove_file(entry.path()).is_ok() {
             freed += meta.len();
+            changed = true;
         }
     }
-    freed
+    (freed, changed)
 }
 
 /// `docker image prune -f` through `program`: dangling images only.
-fn prune_unused_images(program: &str) -> Result<(), Value> {
+fn prune_unused_images(program: &str) -> Result<bool, Value> {
     let failed = || refused("Could not prune unused container images.", "command_failed");
     match ragon_safegit::programs::given(program).and_then(|mut command| command.args(["image", "prune", "-f"]).stdin(Stdio::null()).output()) {
-        Ok(done) if done.status.success() => Ok(()),
+        Ok(done) if done.status.success() => Ok(String::from_utf8_lossy(&done.stdout)
+            .lines()
+            .any(|line| line.starts_with("deleted:") || line.starts_with("untagged:"))),
         Ok(_) => Err(failed()),
         Err(_) => Err(refused("Container runtime is unavailable on this node.", "unavailable")),
     }
@@ -2248,27 +2043,35 @@ fn action_storage_clean(home: &Path, inputs: &Value) -> Value {
         Err(ans) => return ans,
     };
     let kind = inputs.get("kind").and_then(Value::as_str).unwrap_or_default();
-    let freed = match kind {
+    let (freed, changed) = match kind {
         "caches" => {
             let cache_tmp = home.join(".cache/dreamference/tmp");
-            let before = dir_bytes(&cache_tmp);
             if cache_tmp.is_dir() && !cache_tmp.is_symlink() {
-                let _ = std::fs::remove_dir_all(&cache_tmp);
+                let before = dir_bytes(&cache_tmp);
+                if std::fs::remove_dir_all(&cache_tmp).is_err() {
+                    return refused("Could not remove the temporary cache.", "cleanup_failed");
+                }
+                (before, true)
+            } else {
+                (0, false)
             }
-            // Count only what is really gone.
-            before.saturating_sub(dir_bytes(&cache_tmp))
         }
         "rotatedLogs" => clean_rotated_logs(&state_dir(home).join("logs")),
         "unusedImages" => match prune_unused_images("docker") {
-            Ok(()) => 0,
+            Ok(changed) => {
+                let summary = if changed { "Removed unused container images." } else { "No unused container images were removed." };
+                return ok_answer(summary, json!({ "node": local, "kind": kind, "freedBytes": 0, "changed": changed }));
+            }
             Err(answer) => return answer,
         },
         _ => return refused("Unsupported clean-up kind.", "inputs"),
     };
-    ok_answer(
-        format!("Cleaned {kind} ({freed} bytes freed)."),
-        json!({ "node": local, "kind": kind, "freedBytes": freed, "changed": true }),
-    )
+    let summary = if changed {
+        format!("Cleaned {kind} ({freed} bytes freed).")
+    } else {
+        format!("No {kind} were removed.")
+    };
+    ok_answer(summary, json!({ "node": local, "kind": kind, "freedBytes": freed, "changed": changed }))
 }
 
 fn action_backup_status() -> Value {
@@ -2280,51 +2083,6 @@ fn action_backup_status() -> Value {
             "schedule": null, "last": null, "backups": [],
         }),
     )
-}
-
-fn action_night_status(home: &Path) -> Value {
-    let st = read_json_file(&state_dir(home).join("night-shift.json")).unwrap_or_else(|| json!({}));
-    let enabled = st.get("enabled").and_then(Value::as_bool).unwrap_or(false);
-    let paused = st.get("paused").and_then(Value::as_bool).unwrap_or(false);
-    let items = st
-        .get("every")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    ok_answer(
-        if enabled {
-            "Night Shift enabled."
-        } else {
-            "Night Shift disabled."
-        },
-        json!({ "enabled": enabled, "paused": paused, "items": items }),
-    )
-}
-
-fn action_night_mutate(home: &Path, action: &str, inputs: &Value) -> Value {
-    let path = state_dir(home).join("night-shift.json");
-    let mut st = read_json_file(&path)
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    match action {
-        "night.enable" => {
-            st.insert("enabled".into(), json!(true));
-        }
-        "night.disable" => {
-            st.insert("enabled".into(), json!(false));
-        }
-        "night.pause" => {
-            st.insert("paused".into(), json!(true));
-        }
-        "night.resume" => {
-            st.insert("paused".into(), json!(false));
-        }
-        _ => {
-            let _ = inputs;
-        }
-    }
-    let _ = atomic_write_json(&path, &Value::Object(st));
-    ok_answer("Night Shift updated.", json!({ "changed": true }))
 }
 
 // ---- Durable jobs and receipts (`JOB_OPS`, vector-identical to Python AdminJobs) ----------
@@ -3761,6 +3519,75 @@ mod tests {
     }
 
     #[test]
+    fn native_admin_5857_unimplemented_actions_explain_their_unavailability() {
+        let home = temp_home("no-simulated-success");
+        let node = read_node_id(&home).unwrap();
+        let cases = [
+            ("night.run", json!({ "ignoreOpenSessions": false })),
+            ("night.every.add", json!({ "daily": true, "test": false, "task": "Check the queue" })),
+            ("night.every.drop", json!({ "id": "missing" })),
+            ("night.enable", json!({})),
+            ("night.disable", json!({})),
+            ("night.pause", json!({ "for": "1h" })),
+            ("night.resume", json!({})),
+            ("night.status", json!({})),
+            ("night.every.list", json!({})),
+            ("forge.on", json!({})),
+            ("forge.off", json!({})),
+            ("forge.status", json!({})),
+            ("forge.storage", json!({})),
+            ("server.stop", json!({})),
+            ("server.remove", json!({})),
+            ("clear.model-cache", json!({})),
+            ("code.setup", json!({})),
+            ("docs.setup", json!({})),
+            ("placement.show", json!({})),
+            ("placement.set", json!({ "node": node, "accepts": false })),
+            ("energy.show", json!({ "node": node, "period": "24h" })),
+            ("metrics.history", json!({ "node": node, "period": "24h" })),
+            ("monitor.history", json!({ "window": "24h" })),
+            ("host.root-helper.status", json!({})),
+            ("host.setup", json!({})),
+        ];
+        let mut failures = Vec::new();
+        for (action, inputs) in cases {
+            let answer = run_one(&home, &json!({ "action": action, "inputs": inputs }));
+            if answer["ok"] != false || answer["greyed"] != true
+                || answer["reason"].as_str().is_none_or(str::is_empty)
+            {
+                failures.push(format!("{action}: {answer}"));
+            }
+            for platform in ["darwin", "win32"] {
+                let availability = run_one(&home, &json!({ "op": "availability", "platform": platform, "airgapped": false }));
+                let state = &availability["fields"]["actions"][action];
+                if state["state"] != "not_wired" || state["reason"] != answer["reason"] {
+                    failures.push(format!("{platform} {action}: {state}"));
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(home);
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn native_admin_5857_storage_reports_the_files_it_removed() {
+        let home = temp_home("actual-clean");
+        let node = read_node_id(&home).unwrap();
+        let clean = |kind| run_one(&home, &json!({ "action": "storage.clean", "inputs": { "node": node, "kind": kind } }));
+        let cache = home.join(".cache/dreamference/tmp");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("discard"), b"cache").unwrap();
+        let removed = clean("caches");
+        let empty = clean("caches");
+        let logs = clean("rotatedLogs");
+        let _ = std::fs::remove_dir_all(home);
+        assert_eq!((&removed["ok"], &removed["fields"]["changed"], &removed["fields"]["freedBytes"]), (&json!(true), &json!(true), &json!(5)));
+        for no_change in [empty, logs] {
+            assert_eq!((&no_change["ok"], &no_change["fields"]["changed"]), (&json!(true), &json!(false)), "{no_change}");
+        }
+    }
+
+    #[test]
     fn windows_and_mac_availability_has_no_platform_greyed_core_actions() {
         let home = temp_home("avail");
         for plat in ["win32", "darwin"] {
@@ -3774,21 +3601,16 @@ mod tests {
                 "dashboard.summary",
                 "status",
                 "server.logs",
-                "server.stop",
                 "airgap.status",
                 "airgap.set",
                 "labs.list",
                 "labs.set",
                 "host.check",
-                "host.setup",
                 "diag.bundle",
-                "forge.status",
                 "audit.search",
                 "audit.export",
                 "alerts.list",
                 "alerts.set",
-                "placement.show",
-                "placement.set",
                 "storage.usage",
                 "storage.clean",
                 "backup.status",

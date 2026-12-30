@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Finding } from "./findings";
 import { ReviewPane } from "./ReviewPane";
+import { resetChatRepos } from "./repos";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -69,6 +70,8 @@ afterEach(() => {
   host.remove();
   Reflect.deleteProperty(window, "electronBridge");
   Reflect.deleteProperty(window, "ragonWindowType");
+  resetChatRepos();
+  vi.unstubAllGlobals();
 });
 
 type PaneProps = ComponentProps<typeof ReviewPane>;
@@ -104,6 +107,41 @@ const settle = async () => {
   await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
   expect(notices).toEqual([]);
 };
+
+describe("large diffs in Web Review", () => {
+  it.each([false, true])("shows a large file and its truncation notice outside diff lines (partial patch: %s, bug #5884)", async (partial) => {
+    delete window.ragonWindowType;
+    const cwd = "/work/chat-repos/team/tool/web-01234567";
+    const path = "large.txt";
+    const cut = "(cut: open the file to see all)";
+    const patch = partial
+      ? [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, "@@ -1,2 +1,3 @@", ` ${cut}`, "+visible change", cut].join("\n")
+      : cut;
+    const entries = [{ path, added: 10, removed: 1 }];
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.startsWith("/api/repos/state?")) return Response.json({ branch: "main", uncommitted: entries });
+      if (url.startsWith("/api/repos/diff?")) {
+        return Response.json(url.includes("path=") ? { path, diff: patch } : entries);
+      }
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    show({ cwd });
+    await settle();
+    expect(fetcher).toHaveBeenCalledWith(
+      "/api/repos/diff?thread=01234567&scope=uncommitted&path=large.txt", undefined);
+    const card = fileBlock(path);
+    expect(card).toBeDefined();
+    if (partial) {
+      expect(diffTable(path)?.textContent).toContain("visible change");
+      expect(diffTable(path)?.textContent).toContain(cut);
+      expect([...diffTable(path)!.querySelectorAll("tr")]).toHaveLength(2);
+    } else {
+      expect(diffTable(path)).toBeNull();
+    }
+    expect(card.querySelector("p")?.textContent).toContain("Diff truncated");
+  });
+});
 
 describe("a file folded and unfolded in the review pane", () => {
   it("hides the file's diff on Collapse and brings it back on Expand, leaving the other files as they are", async () => {

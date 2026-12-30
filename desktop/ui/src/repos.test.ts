@@ -710,7 +710,7 @@ describe("G9: Git bar, single-use confirm nonces, and refusals", () => {
       if (url.includes("path=")) return jsonResponse({ error: "boom" }, 500);
       return jsonResponse([{ path: "a.txt", added: 2, removed: 1 }]);
     });
-    const text = await api.diff("01234567", "uncommitted");
+    const { diff: text } = await api.diff("01234567", "uncommitted");
     expect(text).toBe("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n");
   });
 });

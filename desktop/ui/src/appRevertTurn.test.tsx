@@ -60,7 +60,7 @@ afterEach(async () => {
 const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
 
 describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
-  async function revertLastTurn(locale: "ja" | null = null) {
+  async function showChangedTurn(inBrowser: boolean, chatRepo = false, locale: "ja" | null = null) {
     if (locale) localStorage.setItem(LANGUAGE_KEY, locale);
     fs.writeFileSync(path.join(repo, "a.txt"), "alpha\n");
     fs.writeFileSync(path.join(repo, "b.txt"), "bravo\n");
@@ -94,8 +94,20 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
       }
       return null;
     });
+    if (inBrowser) {
+      delete window.ragonWindowType;
+      vi.stubGlobal("fetch", async (url: string) => String(url).endsWith("/ragon/v1/setup")
+        ? Response.json({ accounts: false, local: true })
+        : new Response("{}", { status: 404 }));
+    }
     window.location.hash = "#work";
     vi.resetModules();
+    if (chatRepo) {
+      const { chatRepos } = await import("./repos");
+      await chatRepos(async () => Response.json({
+        thread: "thread-1", cwd: repo, branch: "main", read_only: false,
+      })).open("team/tool", "chat");
+    }
     const { App } = await import("./App");
     await act(async () => root.render(<App />));
     await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("thread/resume"));
@@ -103,6 +115,11 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
       say({ method: "turn/diff/updated", params: { threadId: "thread-1", turnId: "turn-1", diff: turnOneDiff } });
       say({ method: "turn/diff/updated", params: { threadId: "thread-1", turnId: "turn-2", diff: turnTwoDiff } });
     });
+    return requests;
+  }
+
+  async function revertLastTurn(locale: "ja" | null = null) {
+    const requests = await showChangedTurn(false, false, locale);
     const review = await vi.waitFor(() => {
       const button = host.querySelector<HTMLButtonElement>(`button.bar-action[aria-label="${locale ? "レビュー" : "Review"}"]`);
       expect(button).not.toBeNull();
@@ -141,5 +158,32 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
     expect(confirm).toHaveBeenCalledWith(
       "このターンをチャットから削除しますか？ このターンで行ったファイルの変更を元に戻します。 会話を復元することはできません。",
     );
+  });
+
+  it.each([false, true])("browser Git projects do not promise unsupported file undo (checkout: %s, bug #5873)", async (chatRepo) => {
+    const requests = await showChangedTurn(true, chatRepo);
+    const confirm = vi.fn(() => true);
+    window.confirm = confirm;
+    const revert = host.querySelector<HTMLButtonElement>('button[title="Undo this turn and what it changed"]');
+    expect(revert).not.toBeNull();
+    await act(async () => revert!.click());
+    expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("bravo, edited in turn two\n");
+    expect(requests.map((request) => request.method)).not.toContain("thread/revert");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Undoing a turn's file changes is unavailable in the browser.");
+  });
+
+  it("browser checkout Review does not offer a desktop editor action (bug #5873)", async () => {
+    await showChangedTurn(true, true);
+    await act(async () => host.querySelector<HTMLButtonElement>('button.bar-action[aria-label^="Review"]')!.click());
+    const lastTurn = await vi.waitFor(() => {
+      const button = [...host.querySelectorAll<HTMLButtonElement>(".review-scopes button")].find((entry) => entry.textContent === "Last turn");
+      expect(button).toBeDefined();
+      return button!;
+    });
+    await act(async () => lastTurn.click());
+    const name = host.querySelector<HTMLElement>(".review-file .file-name");
+    expect(name?.textContent).toBe("b.txt");
+    expect(name?.getAttribute("title")).toBe("b.txt");
   });
 });
