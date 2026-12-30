@@ -9202,6 +9202,7 @@ mod tests {
 
         // Resolve conflict by introducing `box-sentinel-merge` in the merge commit itself.
         std::fs::write(wt.join("README.md"), "# Demo\nmerged with box-sentinel-merge\n").unwrap();
+        git_sync(&wt, &["add", "--", "README.md"]);
         let c_nonce = get_nonce(&server, &cookie, &thread, "commit").await;
         let (st, _, body) = post_json(
             &server,
