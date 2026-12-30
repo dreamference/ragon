@@ -183,6 +183,18 @@ describe.skipIf(windows)("a start on Windows", () => {
     expect(holder.told()).toHaveLength(1);
   }, 20_000);
 
+  it("refuses a long Windows batch path before starting a command (bug #5648)", async () => {
+    const longDir = path.join(dir, ...Array(5).fill("a".repeat(55)));
+    fs.mkdirSync(longDir, { recursive: true });
+    const batch = shellStandIn(longDir, "launcher", "process.exit(0);");
+    expect(batch.script.length).toBeGreaterThanOrEqual(260);
+    await expect(batch.within(() => launch(batch.script, [], dir))).rejects.toMatchObject({
+      code: "ENAMETOOLONG",
+      message: expect.stringContaining("batch launcher"),
+    });
+    expect(fs.existsSync(path.join(longDir, "told"))).toBe(false);
+  });
+
   it("refuses a script selected through a directory link before starting its shell", async () => {
     const file = shellStandIn(dir, "checked", 'console.log("checked");\n').script;
     const link = path.join(dir, "linked");

@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { findEditors, execProgram, openCommand, openOrReveal, systemDataDirs, terminalCommand, whyNotOpened } from "./editors";
 import { hunkPatch, parseDiff } from "../../ui/src/diff";
@@ -566,6 +566,37 @@ describe("editors", () => {
       await openOrReveal(plain, system, "folder");
       expect(calls).toEqual([`show ${app}`, `show ${link}`, `open ${plain}`]);
     } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("discovers code.cmd on an absolute Windows PATH (bug #5639)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-editors-cmd-"));
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const originalStat = fs.statSync.bind(fs);
+    const windowsBin = String.raw`C:\Editors`;
+    const stat = vi.spyOn(fs, "statSync").mockImplementation(((file, options) => {
+      const probe = String(file);
+      if (path.win32.dirname(probe) === windowsBin) {
+        return originalStat(path.join(dir, path.win32.basename(probe)), options);
+      }
+      return originalStat(file, options);
+    }) as typeof fs.statSync);
+    const command = path.win32.join(windowsBin, "code.cmd");
+    try {
+      fs.writeFileSync(path.join(dir, "code.cmd"), "");
+      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+      vi.stubEnv("PATH", "relative");
+      expect(findEditors(dir, [])).toEqual([]);
+      vi.stubEnv("PATH", '"' + windowsBin + '"');
+      expect(findEditors(dir, [])).toContainEqual({ id: "code", name: "VS Code", command });
+      fs.writeFileSync(path.join(dir, "code.exe"), "");
+      expect(findEditors(dir, []).find((editor) => editor.id === "code")?.command)
+        .toBe(path.win32.join(windowsBin, "code.exe"));
+    } finally {
+      vi.unstubAllEnvs();
+      Object.defineProperty(process, "platform", platform);
+      stat.mockRestore();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
