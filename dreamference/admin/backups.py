@@ -63,6 +63,8 @@ MAX_SCRYPT_N: Final[int] = 2**17
 MIN_PASSPHRASE: Final[int] = 8
 MAX_BYTES: Final[int] = 512 * 1024 * 1024
 MAX_LIST_VERIFY_BYTES: Final[int] = 64 * 1024 * 1024
+#: Windows gives `st_ctime_ns` the creation time, which writing in place leaves as it was.
+CTIME_IS_CHANGE_TIME: Final[bool] = os.name != "nt"
 HEADER_SCAN_BYTES: Final[int] = 8192
 HEADER_DOUBLE_SCAN_BYTES: Final[int] = 2 * HEADER_SCAN_BYTES
 HOP_TIMEOUT_S: Final[int] = 30
@@ -1442,11 +1444,20 @@ class AdminBackups:
         except OSError:
             return None
         seen = [held_fp, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
+        blob = None
+        if not CTIME_IS_CHANGE_TIME:
+            # Only the content says that it changed; hashing it costs far less than decrypting it.
+            try:
+                blob = self._read_bounded(path, MAX_LIST_VERIFY_BYTES)
+            except BackupError:
+                return None
+            seen.append(hashlib.sha256(blob).hexdigest())
         was = known.get(str(path))
         if isinstance(was, list) and was[:-1] == seen:
             return {"file": name, "createdAt": was[-1], "verified": True}
         try:
-            blob = self._read_bounded(path, MAX_LIST_VERIFY_BYTES)
+            if blob is None:
+                blob = self._read_bounded(path, MAX_LIST_VERIFY_BYTES)
             _, verified_at, _, _ = self._open_verified(blob, None, expected_name=name)
         except BackupError:
             return None
