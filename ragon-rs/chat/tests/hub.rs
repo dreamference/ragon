@@ -3255,7 +3255,6 @@ async fn whoami_and_sessions_say_that_this_node_has_no_accounts() {
 }
 
 #[tokio::test]
-#[ignore = "bug #6132"]
 async fn stop_after_new_still_stops_the_running_turn() {
     let mut rig = rig("stop-after-new", default_script(), false, |_| {});
     rig.inbound.send(text(CHAT, "something slow")).unwrap();

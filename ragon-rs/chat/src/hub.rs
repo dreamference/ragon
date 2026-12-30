@@ -2415,9 +2415,17 @@ impl Hub {
     }
 
     async fn stop(&mut self, chat: &str, to: &str) {
-        let Some(thread) = self.current(chat) else { return };
-        let Some(turn) = self.turns.get(&thread).and_then(|t| t.id.clone()) else {
-            self.notice(to, "Nothing is running.");
+        // The current thread's turn; with none there (`/new` or `/use` while an answer runs), the newest turn
+        // this chat still waits for.
+        let current = self.current(chat);
+        let thread = current.clone().filter(|thread| self.turns.contains_key(thread)).or_else(|| {
+            let waiting = self.turns.iter().filter(|(_, turn)| turn.chat == chat && turn.id.is_some());
+            waiting.max_by_key(|(_, turn)| turn.started_ms).map(|(thread, _)| thread.clone())
+        });
+        let Some((thread, turn)) = thread.and_then(|thread| self.turns.get(&thread).and_then(|t| t.id.clone()).map(|turn| (thread, turn))) else {
+            if current.is_some() {
+                self.notice(to, "Nothing is running.");
+            }
             return;
         };
         self.queued.remove(&thread);
