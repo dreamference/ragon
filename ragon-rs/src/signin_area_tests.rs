@@ -1181,6 +1181,30 @@ async fn a_new_address_of_the_same_primary_is_remembered() {
     }
 }
 
+/// The windows ask about the configured primary by the id of its status, on their own: no search of the
+/// network is made for that. Another name is still searched for.
+#[test]
+#[ignore = "bug #5560"]
+async fn login_primary_by_status_id_with_a_configured_host_does_not_browse() {
+    let Some(dir) = in_child("login_primary_by_status_id_with_a_configured_host_does_not_browse", "no-browse") else {
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    let Some((_server, host, _)) = secure_server(&dir, "t-first") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    // SAFETY: the test runs alone in its own child process, on a single-threaded runtime.
+    unsafe { std::env::set_var("DREAMFERENCE_VLLM_HOST", &host) };
+    let before = super::node::searches();
+    let look = login_command_answers("--primary t-first --look --json", &codex_home).await;
+    assert_eq!(look["id"], "t-first", "{look}");
+    assert_eq!(super::node::searches(), before, "the network was searched");
+    let other = login_command_answers("--primary t-other --look --json", &codex_home).await;
+    assert_ne!(other["id"], "t-first", "{other}");
+    assert_eq!(super::node::searches(), before + 1);
+}
+
 /// On a machine of a cluster, its own primary is accepted by its name, its id and every address it has,
 /// and the sign-in then goes where this machine reaches it, never to the address that was named. Another
 /// primary is refused, also one that only says it has the same id: nothing it shows is taken.
