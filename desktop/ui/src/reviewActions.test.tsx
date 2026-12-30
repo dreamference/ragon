@@ -350,6 +350,26 @@ describe("Undo one file, one hunk, or all unstaged changes", { timeout: 60_000 }
     expect(read(dir, "b.txt")).toBe("bee\n");
     expect(run(dir, "status", "--porcelain").trim()).toBe("");
   });
+  it.fails("bug #5967: Undo all explains why submodule edits remain", async () => {
+    const dir = scratch(repo());
+    const child = scratch(repo());
+    run(dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", child, "module");
+    run(dir, "commit", "-qm", "add submodule");
+    const { two } = edit(dir);
+    expect(read(dir, "a.txt")).toBe(two);
+    fs.writeFileSync(path.join(dir, "new.txt"), "new\n");
+    fs.writeFileSync(path.join(dir, "module", "b.txt"), "submodule change\n");
+
+    await show(dir);
+    confirming(true);
+    await press(buttons("Undo all")[0]);
+
+    expect(read(dir, "b.txt")).toBe("bee\n");
+    expect(fs.existsSync(path.join(dir, "new.txt"))).toBe(false);
+    expect(read(dir, "module/b.txt")).toBe("submodule change\n");
+    expect(host.textContent).toContain("Undo all applies to this checkout. Changes inside submodules are kept.");
+  });
+
 });
 
 describe("Push and the Force box", { timeout: 60_000 }, () => {
