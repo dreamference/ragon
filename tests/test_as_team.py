@@ -216,7 +216,6 @@ def test_the_last_matching_code_owners_line_wins(path: str, teams: set[str]):
     assert as_team.TeamRegistry().owning_teams(path) == teams
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5290: /runs/ overrides individual owners")
 def test_individual_run_script_keeps_its_declared_owner():
     assert as_team.TeamRegistry().owning_teams("runs/4471.sh") == {"quality"}
 
