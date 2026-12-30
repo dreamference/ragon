@@ -261,6 +261,32 @@ fn assert_drops(dir: &Path, expected: Value) {
 }
 
 #[test]
+fn stores_a_record_from_a_sender_that_closed_before_accept() {
+    let (_home, dir) = fixture();
+    let mut store = Store::start(&dir);
+    store.ready();
+
+    // Wait until our child has stopped so accept cannot race the sender's close.
+    let pid = store.child.id() as libc::pid_t;
+    let mut status = 0;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    assert_eq!(
+        unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) },
+        pid
+    );
+    assert!(libc::WIFSTOPPED(status));
+    let record = event("app", "desktop.send");
+    let mut sender = connect(&dir, "app");
+    frame(&mut sender, wire(&record).as_bytes()).unwrap();
+    drop(sender);
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+
+    saw_record(&dir, &record);
+    store.stop();
+    assert_eq!(records(&dir), vec![record]);
+}
+
+#[test]
 fn good_wire_records_require_their_own_endpoint() {
     let (_home, dir) = fixture();
     let mut child = Store::start(&dir);
