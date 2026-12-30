@@ -2953,6 +2953,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bug #6373: a quick reconnect hides the lost answer and a later outage reports it"]
+    fn a_quick_reconnect_reports_the_lost_answer_once() {
+        let mut b = connected();
+        b.on_message(msg("q", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::Disconnected, 1_000);
+        let back = notices(&b.on_agent(AgentEvent::Connected, 2_000));
+        assert_eq!(back.iter().filter(|n| n.contains("was lost")).count(), 1, "{back:?}");
+        // A later outage with nothing running loses nothing.
+        b.on_agent(AgentEvent::Disconnected, 60_000);
+        let later = notices(&b.on_tick(75_000));
+        assert!(later.len() == 1 && later[0].contains("isn't answering") && !later[0].contains("was lost"), "{later:?}");
+    }
+
+    #[test]
     fn a_question_opening_its_thread_when_the_connection_drops_is_asked_again() {
         let mut b = connected();
         b.on_message(msg("q", 1), 0);
