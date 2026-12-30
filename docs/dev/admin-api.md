@@ -321,6 +321,8 @@ whether the call needs one; a no is open to an unsigned caller.
 | `POST /session/step-ups` | `stepUp` | yes | exchange a second-step answer for a short step-up token |
 | `POST /session:unlock` | `unlock` | yes | unlock a locked session |
 | `POST /assistant/answers` | `askAdmin` | yes | put a plain-language request to the assistant; it answers with a proposal to review |
+| `POST /assistant/reviews` | `askReview` | yes | review the proposed action when Ask can act |
+| `POST /assistant/reviews:cancel` | `askCancel` | yes | cancel a pending review when Ask can act |
 | `GET /assistant/reference` | `adminReference` | yes | the reference the assistant answers from |
 | `POST /access/logins` | `signIn` | no | sign in with a name and password (no credential needed) |
 | `POST /access/refresh` | `refreshLogin` | no | trade a refresh token for new credentials (no credential needed) |

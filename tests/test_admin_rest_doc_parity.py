@@ -4,13 +4,10 @@ import json
 import re
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5554: bundled OpenAPI omits live operations")
 def test_offline_admin_openapi_matches_registry() -> None:
     registry = json.loads((ROOT / "ragon-rs/web/admin-rest.json").read_text(encoding="utf-8"))
     schema = json.loads(
