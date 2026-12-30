@@ -4,7 +4,7 @@
 //!
 //! Each file's frontmatter names the agent (`name`, `description`) and its body is the agent's
 //! instructions. The launcher writes one Codex role file per agent under
-//! `$CODEX_HOME/compat/claude/<project>/agents/`, rebuilt at every start from the source files and
+//! a per-session directory under `$CODEX_HOME/compat/claude/<project>/agents/`, from the source files and
 //! never in the repository or `~/.claude`. It declares the roles on the command line,
 //! `-c agents={<name>={description=…, config_file=…}}`, so they exist for this session only. The
 //! priority is Claude Code's: a project's agent, the one closest to the working folder, wins over
@@ -202,16 +202,16 @@ pub fn project_key(root: &Path) -> String {
     format!("{name}-{hex}")
 }
 
-/// Writes the role files into `dir` (emptied first) and returns the `-c agents={…}` setting.
+/// Writes the role files into a new directory within `dir` and returns the `-c agents={…}` setting.
 pub fn write_roles(agents: &BTreeMap<String, Agent>, dir: &Path) -> std::io::Result<Option<String>> {
-    let _ = std::fs::remove_dir_all(dir);
     if agents.is_empty() {
         return Ok(None);
     }
     std::fs::create_dir_all(dir)?;
+    let session_dir = tempfile::tempdir_in(dir)?;
     let mut entries = Vec::new();
     for (index, agent) in agents.values().enumerate() {
-        let file = dir.join(format!("{index:03}.toml"));
+        let file = session_dir.path().join(format!("{index:03}.toml"));
         std::fs::write(&file, role_file(agent))?;
         entries.push(format!(
             "{}={{description={}, config_file={}}}",
@@ -220,6 +220,8 @@ pub fn write_roles(agents: &BTreeMap<String, Agent>, dir: &Path) -> std::io::Res
             toml_string(&file.display().to_string())
         ));
     }
+    // The launcher may exit while the session still needs to read these files.
+    session_dir.keep();
     Ok(Some(format!("agents={{{}}}", entries.join(", "))))
 }
 
@@ -254,7 +256,6 @@ mod tests {
     const REVIEWER: &str = "---\nname: code-reviewer\ndescription: Reviews code for quality\ntools: Read, Glob, Grep\nmodel: sonnet\n---\nYou are a code reviewer.\n";
 
     #[test]
-    #[ignore = "bug #5994"]
     fn two_prepared_sessions_keep_their_own_role_files() {
         let fixture = tempfile::tempdir().unwrap();
         let repo = fixture.path().join("repo");
@@ -364,11 +365,12 @@ mod tests {
         let table: toml::Table = toml::from_str(&setting).unwrap();
         let reviewer = &table["agents"]["reviewer"];
         assert_eq!(reviewer["description"].as_str(), Some("nearest"));
-        assert!(Path::new(reviewer["config_file"].as_str().unwrap()).is_file());
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
-        // Rebuilt from nothing: an agent removed from the sources is gone.
+        let reviewer_path = Path::new(reviewer["config_file"].as_str().unwrap());
+        assert!(reviewer_path.is_file());
+        assert_eq!(std::fs::read_dir(reviewer_path.parent().unwrap()).unwrap().count(), 2);
+        // A start with no discovered agents leaves earlier sessions' roles available.
         assert_eq!(write_roles(&BTreeMap::new(), &dir).unwrap(), None);
-        assert!(!dir.exists());
+        assert!(reviewer_path.is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 
