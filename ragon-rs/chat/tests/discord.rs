@@ -960,7 +960,6 @@ async fn the_identify_limit_stops_the_gateway_before_it_identifies() {
 }
 
 #[tokio::test]
-#[ignore = "bug #5642: identify limit points to an unsupported restart command"]
 async fn identify_limit_reports_supported_recovery() {
     let Ended::Fatal(reason) = connect_with_exhausted_identify_limit().await else {
         panic!("an exhausted identify limit must stop the gateway");

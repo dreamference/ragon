@@ -157,7 +157,7 @@ pub async fn connect_once_with_intents(api: &DiscordApi, dir: &PathBuf, events: 
     };
     let identify = |state: &mut DiscordState| -> Result<Value, Ended> {
         if state.identifies_today(store::now_secs()) >= identify_limit {
-            return Err(Ended::Fatal(format!("{identify_limit} {IDENTIFY_LIMIT_MARK} (`[chat] discord_identify_limit`); `ragon chat restart` after checking the network")));
+            return Err(Ended::Fatal(format!("{identify_limit} {IDENTIFY_LIMIT_MARK} (`[chat] discord_identify_limit`); wait for the rolling 24-hour limit to clear, then run `ragon chat stop` followed by `ragon chat start`")));
         }
         state.identifies.push(store::now_secs());
         let _ = state.save(dir);
