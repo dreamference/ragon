@@ -224,7 +224,16 @@ fn is_json_number(text: &str) -> bool {
 
 /// Parses one JSON value (surrounding whitespace allowed, nothing else after it).
 pub fn parse(text: &str) -> Result<Value, String> {
-    let mut p = Parser { bytes: text.as_bytes(), pos: 0, depth: 0 };
+    parse_inner(text, false)
+}
+
+/// Parses a record that may be written back, refusing unpaired UTF-16 surrogate escapes.
+pub fn parse_strict_strings(text: &str) -> Result<Value, String> {
+    parse_inner(text, true)
+}
+
+fn parse_inner(text: &str, reject_lone_surrogates: bool) -> Result<Value, String> {
+    let mut p = Parser { bytes: text.as_bytes(), pos: 0, depth: 0, reject_lone_surrogates };
     p.skip_ws();
     let value = p.value()?;
     p.skip_ws();
@@ -238,6 +247,7 @@ struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
     depth: usize,
+    reject_lone_surrogates: bool,
 }
 
 const MAX_DEPTH: usize = 64;
@@ -398,8 +408,11 @@ impl Parser<'_> {
                             } else {
                                 first
                             };
-                            // A lone surrogate becomes U+FFFD (Rust strings cannot hold it).
-                            out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
+                            match char::from_u32(code) {
+                                Some(ch) => out.push(ch),
+                                None if self.reject_lone_surrogates => return self.err("unpaired surrogate"),
+                                None => out.push('\u{FFFD}'),
+                            }
                         }
                         _ => return self.err("bad escape"),
                     }

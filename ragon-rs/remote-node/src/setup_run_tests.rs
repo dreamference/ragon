@@ -227,7 +227,6 @@ fn a_rerun_writes_the_numbers_it_does_not_know_digit_for_digit() {
 }
 
 #[test]
-#[ignore = "bug #4657"]
 fn a_windows_rerun_preserves_or_refuses_an_unpaired_surrogate_in_an_extension() {
     use crate::record_fault::Records;
 
