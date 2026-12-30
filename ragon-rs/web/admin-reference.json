@@ -17110,7 +17110,7 @@
     {
      "name": "--json",
      "dest": "json",
-     "help": "Also write the full result to $CODEX_HOME/audit/<timestamp>-<session>.json (the session is exec, tui, app, web, docs or sync)"
+     "help": "Also write the full result to $CODEX_HOME/audit/<timestamp>-<session>.json (the session is exec, tui, app, web, docs, sync, claude or ide)"
     }
    ],
    "action": "audit.egress"
