@@ -3,30 +3,37 @@
 // page's DOM is changed, so a streaming turn is not disturbed), the current one scrolled to.
 // Works the same in the app and in a browser on `ragon web`.
 
-/** The offsets of every case-insensitive occurrence of `query` in `text`. */
-export function occurrences(text: string, query: string): number[] {
+export const FIND_MATCH_LIMIT = 2_000;
+
+/** The first `limit` case-insensitive match offsets, in text order. */
+export function occurrences(text: string, query: string, limit = FIND_MATCH_LIMIT): number[] {
   if (!query) return [];
   // The text itself is searched, not a lowered copy: lower case can change a length ("İ" becomes two
   // code units), which would move every offset after it. Without the `u` flag, case is compared per
   // code unit, so a match is always `query.length` long.
   const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
-  return Array.from(text.matchAll(pattern), (match) => match.index);
+  const offsets: number[] = [];
+  for (const match of text.matchAll(pattern)) {
+    if (offsets.length === limit) break;
+    offsets.push(match.index);
+  }
+  return offsets;
 }
 
-/** Every match of `query` under `root`, as ranges, in document order. */
+/** Up to FIND_MATCH_LIMIT matches under `root`, in document order. */
 export function findRanges(root: Element, query: string): Range[] {
   const ranges: Range[] = [];
   if (!query.trim()) return ranges;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const text = node.textContent ?? "";
-    for (const at of occurrences(text, query)) {
+    for (const at of occurrences(text, query, FIND_MATCH_LIMIT - ranges.length)) {
       const range = document.createRange();
       range.setStart(node, at);
       range.setEnd(node, at + query.length);
       ranges.push(range);
     }
-    if (ranges.length > 2000) break;
+    if (ranges.length === FIND_MATCH_LIMIT) break;
   }
   return ranges;
 }

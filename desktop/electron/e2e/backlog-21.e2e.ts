@@ -32,3 +32,27 @@ test("B21: each subagent has one mark, the same in the panel and on the sidebar 
     await close();
   }
 });
+
+test("bug #5757: a large agent list keeps the composer and transcript in view", async () => {
+  const { page, close } = await open({ env: { RAGON_STAND_IN_LONG_AGENT_LIST: "1" } });
+  try {
+    await page.setViewportSize({ width: 1100, height: 640 });
+    await mode(page, "Work");
+    await page.locator(".thread", { hasText: "flaky retry" }).click();
+    const pane = page.locator(".thread-pane");
+    const panel = pane.getByLabel("Subagents", { exact: true });
+    const composer = pane.locator(".composer textarea");
+    await expect(panel.locator(".subagent")).toHaveCount(42);
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
+    await expect(pane.locator(".approval-host")).toHaveCount(0);
+    await expect(composer).toBeVisible();
+
+    expect((await pane.locator(".turns").boundingBox())!.height).toBeGreaterThan(100);
+    await expect(composer).toBeInViewport({ ratio: 1 });
+    expect(await panel.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+    await panel.getByRole("button", { name: "Open", exact: true }).last().focus();
+    await expect(panel.getByRole("button", { name: "Open", exact: true }).last()).toBeInViewport();
+  } finally {
+    await close();
+  }
+});

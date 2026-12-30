@@ -106,7 +106,7 @@ import { agentsPath, initPrompt } from "./init";
 import { editedTurn, recordVersion, stepVersion, versionsAt, type MessageVersions } from "./versions";
 import { attemptKey, nextToSummarize, serverIdle, summarize, summaryMatches, summaryOf, withSummary } from "./summaries";
 import { ClosedSurfaces, History, UndoStack, nextScale, type MenuEntry, type Place } from "./shell";
-import { findRanges, mark } from "./find";
+import { FIND_MATCH_LIMIT, findRanges, mark } from "./find";
 import { nearBottom } from "./follow";
 import { chronological, moveToSection, nextAttention, pinnedFirst, readThreadPages, recentThreads, renameStart, stepThread, THREAD_PAGES, threadLink, toggled, type Section } from "./threads";
 import { TerminalHub, decode, terminalMessage, type TerminalSession } from "./terminal";
@@ -1424,13 +1424,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return;
     }
     const listed: Thread[] = [];
+    const seenCursors = new Set<string>();
     let cursor: string | null = null;
-    for (let page = 0; page < 20; page++) {
-      const answer = (await client.request("thread/list", { limit: 200, cursor })) as { data: Thread[]; nextCursor: string | null };
+    // A copy can only be pruned after every page has been checked.
+    do {
+      const answer: { data: Thread[]; nextCursor: string | null } = await client.request("thread/list", { limit: 200, cursor });
       listed.push(...answer.data);
       cursor = answer.nextCursor;
-      if (!cursor) break;
-    }
+      if (cursor && seenCursors.has(cursor)) throw new Error("Could not finish listing chats for earlier questions.");
+      if (cursor) seenCursors.add(cursor);
+    } while (cursor);
     const kept = keptQuestions(listed, isAsk);
     const known = await bridge.recall.index();
     for (const thread of kept) {
@@ -1474,6 +1477,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!bridge.windows.available() || state.server !== "ready" || (POPOUT && shownThread === null)) return;
     bridge.windows.showing(view, shownThread).then(setWindowsState).catch(() => {});
   }, [view, shownThread, state.server]);
+  useEffect(() => {
+    if (!shownThread || state.server !== "ready") return;
+    let stopped = false;
+    // The startup list contains interactive chats. Previously spawned children have their own source.
+    void readThreadPages(
+      (cursor) => client.request("thread/list", { cursor, limit: 200, parentThreadId: shownThread, sourceKinds: ["subAgentThreadSpawn"] }),
+      (page) => {
+        const children = page.filter((thread) => thread.parentThreadId === shownThread);
+        if (children.length) dispatch({ type: "threads", list: children });
+      },
+      THREAD_PAGES,
+      () => stopped,
+    ).catch((error: unknown) => { if (!stopped) notice(error); });
+    return () => { stopped = true; };
+  }, [client, notice, shownThread, state.server]);
   /** Whether this window sends for the thread in front, or mirrors it read-only while another window holds its composer. */
   const composerHere = composerOf(windowsState, shownThread) === "here";
   // An incognito question in front (DESKTOP_PARITY_CLAUDE §4.3): an ephemeral Ask thread. Leaving it, to
@@ -2553,6 +2571,27 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const stop = () => {
     if (!selected?.activeTurnId || !composerHere) return;
     interruptTurn(client, dispatch, selected.thread.id, selected.activeTurnId).catch(notice);
+  };
+
+  const stopSubagent = async (threadId: string) => {
+    const child = stateRef.current.threads[threadId];
+    if (!child || !isWorking(stateRef.current, threadId)) return;
+    try {
+      let turnId = child.activeTurnId;
+      if (!turnId) {
+        const { data: [latest] } = await client.request("thread/turns/list", { threadId, limit: 1, itemsView: "notLoaded" });
+        const current = stateRef.current;
+        if (!isWorking(current, threadId)) return;
+        if (!latest) throw new Error("The server did not return a turn. Open the chat and try again.");
+        if (latest.status !== "inProgress") return;
+        const seen = current.threads[threadId]?.turns.find((turn) => turn.id === latest.id);
+        if (seen && seen.status !== "inProgress") return;
+        turnId = latest.id;
+      }
+      await interruptTurn(client, dispatch, threadId, turnId);
+    } catch (error) {
+      notice(`Could not stop ${child.thread.agentNickname || child.thread.name || "subagent"}: ${reason(error)}`);
+    }
   };
 
   const setName = async (threadId: string, name: string) => {
@@ -4989,7 +5028,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                 if (event.key === "Enter") { event.preventDefault(); (event.shiftKey ? commands.findPrevious : commands.findNext)(); }
                 if (event.key === "Escape") { event.preventDefault(); setFindOpen(false); }
               }} />
-            <span className="find-count">{findQuery ? (findCount ? `${Math.min(findAt, findCount - 1) + 1} of ${findCount}` : "none") : ""}</span>
+            <span className="find-count">{findQuery ? (findCount ? `${Math.min(findAt, findCount - 1) + 1} of ${findCount}${findCount === FIND_MATCH_LIMIT ? " (limit reached)" : ""}` : "none") : ""}</span>
             <button className="icon" aria-label="Previous match" onClick={commands.findPrevious}><Icon name="chevronLeft" size={14} /></button>
             <button className="icon" aria-label="Next match" onClick={commands.findNext}><Icon name="chevronRight" size={14} /></button>
             <button className="icon" aria-label="Close find" onClick={() => setFindOpen(false)}><Icon name="x" size={14} /></button>
@@ -5144,11 +5183,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         ) : null}
         {selected && !agentsHidden ? (
           <SubagentsPanel agents={subagents(state, selected.thread.id)} working={(id) => isWorking(state, id)}
-            onOpen={(id) => void openThread(id, destination.asks())} onStop={(id) => {
-              const active = state.threads[id]?.activeTurnId;
-              if (active) interruptTurn(client, dispatch, id, active).catch(notice);
-              else notice("Open the subagent to stop it: this window has not seen its turn start.");
-            }} onClose={() => setAgentsHidden(true)} />
+            onOpen={(id) => void openThread(id, destination.asks())} onStop={(id) => void stopSubagent(id)}
+            onClose={() => setAgentsHidden(true)} />
         ) : null}
         {(() => {
           const live = selected?.activeTurnId ? selected.turns.find((turn) => turn.id === selected.activeTurnId)?.checklist : null;
