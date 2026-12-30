@@ -80,7 +80,7 @@ vi.mock("electron", () => {
   return { BrowserWindow: class {}, WebContentsView, session: { fromPartition: () => ses } };
 });
 
-import { AIR_GAP_PAC, AIR_GAP_PROXY, Previews } from "./preview";
+import { AIR_GAP_PAC, AIR_GAP_PROXY, Previews, type PreviewSettings } from "./preview";
 
 beforeEach(() => {
   vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
@@ -101,10 +101,14 @@ afterEach(() => {
 });
 
 /** A preview tab on its page, and what a test looks at: its view, what it told the window, and a level to change. */
-async function opened(level: { on: boolean }, url = "http://localhost:5173/") {
+async function opened(
+  level: { on: boolean },
+  url = "http://localhost:5173/",
+  sites: PreviewSettings["sites"] = { "example.com": "allow" },
+) {
   const events: Array<{ kind: string; reason?: string; url?: string; canGoBack?: boolean }> = [];
   let view: { webContents: { reloads: number } } | null = null;
-  const previews = new Previews((_window, event) => events.push(event), () => ({ sites: { "example.com": "allow" }, devTools: false }), async () => level.on);
+  const previews = new Previews((_window, event) => events.push(event), () => ({ sites, devTools: false }), async () => level.on);
   const window = { contentView: { addChildView: (added: typeof view) => { view = added; }, removeChildView: () => {} }, on: () => {}, isDestroyed: () => false };
   const opening = previews.open(window as never, "tab", url, "thread-1");
   return { previews, events, opening, contents: () => view!.webContents };
@@ -112,6 +116,40 @@ async function opened(level: { on: boolean }, url = "http://localhost:5173/") {
 const scripts = () => cdp.sent.filter((command) => command.method === "Page.addScriptToEvaluateOnNewDocument");
 
 const asked = (url: string) => new Promise<boolean>((resolve) => rules.beforeRequest!({ url, webContentsId: 7 }, ({ cancel }) => resolve(cancel)));
+
+describe("preview navigation approval", () => {
+  it.fails.each(["once", "always"])("opens the requested address after approval (%s) (#5943)", async (approval) => {
+    const sites: PreviewSettings["sites"] = {};
+    const { previews, events, opening } = await opened({ on: false }, undefined, sites);
+    await opening;
+    const url = "https://example.com/docs?mode=reading";
+    await previews.navigate("tab", url, "thread-1");
+    expect(events.at(-1)).toMatchObject({ kind: "ask", site: "example.com" });
+    expect(page.log).not.toContain(`load ${url}`);
+
+    if (approval === "once") await previews.allowOnce("tab", "example.com");
+    else {
+      sites["example.com"] = "allow";
+      await previews.reload("tab");
+    }
+
+    expect(page.log.at(-1)).toBe(`load ${url}`);
+  });
+
+  it.fails("opens the approved link from the current page (#5943)", async () => {
+    const { previews, events, opening } = await opened({ on: false }, undefined, {});
+    await opening;
+    const url = "https://example.com/linked";
+    const preventDefault = vi.fn();
+    page.events["will-navigate"]?.({ url, preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(events.at(-1)).toMatchObject({ kind: "ask", site: "example.com" });
+
+    await previews.allowOnce("tab", "example.com");
+
+    expect(page.log.at(-1)).toBe(`load ${url}`);
+  });
+});
 
 describe("a preview at /airgapped", () => {
   it("refuses a page's own fetches, sockets and images once the thread turns on, not only its next navigation", async () => {
