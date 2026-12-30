@@ -6974,6 +6974,25 @@ pub(crate) mod tests {
         fixture
     }
 
+    #[test]
+    #[ignore = "bug #6262: a repeated checkbox is clicked twice"]
+    fn fill_form_refuses_a_repeated_field() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) =
+            chat_fixture("input", &[("type", "checkbox")], "checkbox");
+        let reference = ref_of(&rd, &ad, &channel, "Write to the team");
+        let (result, _) = call_with_answers(
+            &rd, &ad, &channel, "turn-1", "browser_fill_form",
+            json!({"fields": [
+                {"ref": reference, "value": "true"},
+                {"ref": reference, "value": "true"},
+            ]}),
+            |_| "once",
+        );
+        assert!(error_text(&result).contains("same field"), "{result}");
+        assert!(calls(&recorded, "Input.dispatchMouseEvent").is_empty());
+        assert!(!state.lock().unwrap().current_page.as_ref().unwrap().checked_ids.contains(&30));
+    }
+
     fn enter_presses(recorded: &RecordedCalls) -> usize {
         calls(recorded, "Input.dispatchKeyEvent")
             .iter()
