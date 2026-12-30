@@ -831,7 +831,6 @@ fn an_older_pairing_that_goes_or_changes_while_it_is_asked_is_sent_nothing() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #5919"]
 fn shallow_repo_is_explained_before_upload() {
     let (dir, repo) = queue("shallow", "queued", "Fix the flaky test", json!({}));
     let git = |args: &[&str]| {

@@ -351,7 +351,13 @@ pub fn hand_off(dir: &Path, transport: &dyn Transport, candidates: &[Value]) -> 
             Some(&record),
         );
         if pushed.code != 0 {
-            let why = held_back(&pushed).unwrap_or_else(|| format!("could not reach {} ({})", record.name, tail(&pushed.stderr, 200)));
+            let why = held_back(&pushed).unwrap_or_else(|| {
+                if pushed.stderr.contains("shallow update not allowed") {
+                    format!("{} cannot take the history of a shallow clone (run `git fetch --unshallow` in this repository)", record.name)
+                } else {
+                    format!("could not reach {} ({})", record.name, tail(&pushed.stderr, 200))
+                }
+            });
             stays(&mut lines, format!("{why}; the task stays queued for it."));
             continue;
         }

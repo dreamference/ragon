@@ -158,10 +158,13 @@ class NightShiftRemote:
             ref = f"{task['base']}:refs/night/{task['id']}"
             pushed = cls._git_with(record, slug, "push", ref, repo)
             if pushed.returncode != 0:
-                notes.append(
-                    f"{task['id']}: could not reach {record['name']} ({pushed.stderr.strip()[-200:]}); "
-                    f"the task stays queued for it."
-                )
+                why = f"could not reach {record['name']} ({pushed.stderr.strip()[-200:]})"
+                if "shallow update not allowed" in pushed.stderr:
+                    why = (
+                        f"{record['name']} cannot take the history of a shallow clone "
+                        "(run `git fetch --unshallow` in this repository)"
+                    )
+                notes.append(f"{task['id']}: {why}; the task stays queued for it.")
                 continue
             request = cls.request_for(night_dir, task, slug)
             payload = base64.urlsafe_b64encode(json.dumps(request).encode()).decode()
