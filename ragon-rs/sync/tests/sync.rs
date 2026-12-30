@@ -1687,3 +1687,60 @@ async fn last_5615_restart_after_archive_allows_the_next_change() {
     reloaded.cycle_with_clock(&client, || 9 * DAY).await;
     assert!(!archived_path(&home).exists(), "unchanged recovered archive must be deleted on day seven");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reviewer_5615_crash_before_recorded_time_keeps_late_turn_and_holds_family() {
+    let scratch = scratch("reviewer-crash-late-turn");
+    let hub = hub(&scratch.dir, true).await;
+    let (home, ragon) = device(&scratch.dir, &hub, "writer");
+    let live_child = rollout_path(&home, REVERTED);
+    let archived_child = home.join("archived_sessions").join(live_child.file_name().unwrap());
+    let other_archived = home.join("archived_sessions").join(rollout_path(&home, SECRET_PROJECT).file_name().unwrap());
+    write(&archived_path(&home), &meta_line(THREAD, "cli", "/w"));
+    write(&live_child, &child_meta(REVERTED, THREAD));
+    write(&rollout_path(&home, SECRET_PROJECT), &meta_line(SECRET_PROJECT, "cli", "/w"));
+    let mut writer = agent(&home, &ragon, Settings::default());
+    let client = client(&hub, &home);
+    writer.cycle(&client).await;
+    let cursor = writer.state.cursor;
+    deleted_elsewhere(&hub, THREAD).await;
+    let late = said("UserMessage", "late turn before crash");
+    let script = std::fs::read_to_string(&ragon).unwrap().replacen(
+        "#!/bin/sh\n",
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = archive ] && [ \"$2\" = \"{REVERTED}\" ]; then printf '%s\\n' '{}' >> '{}'; fi\n",
+            late.trim_end(),
+            live_child.display()
+        ),
+        1,
+    );
+    std::fs::write(&ragon, script).unwrap();
+    let interrupted = tokio::spawn(async move {
+        writer.cycle_with_clock(&client, || panic!("stop before recording the archive time")).await
+    }).await;
+    assert!(interrupted.unwrap_err().is_panic());
+    assert!(archived_child.is_file(), "live child must be archived before the crash");
+    deleted_elsewhere(&hub, SECRET_PROJECT).await;
+
+    let client = self::client(&hub, &home);
+    let mut restarted = agent(&home, &ragon, Settings::default());
+    restarted.cycle_with_clock(&client, || 2 * DAY).await;
+    restarted.cycle_with_clock(&client, || 2 * DAY).await;
+    assert!(restarted.state.kept.contains_key(THREAD), "recovery must keep a family changed before the crash");
+    assert!(restarted.state.cursor > cursor && other_archived.is_file(), "cursor must advance past the kept recovery");
+
+    std::fs::rename(&archived_child, &live_child).unwrap();
+    append(&live_child, &said("UserMessage", "turn after unarchive"));
+    write(&rollout_path(&home, EXEC), &format!("{}{}", child_meta(EXEC, REVERTED), said("AgentMessage", "private grandchild")));
+    let mut reloaded = agent(&home, &ragon, Settings::default());
+    let offline = reloaded.cycle_with_clock(&away(&home), || 9 * DAY).await;
+    assert_eq!(offline.uploads, 0, "{offline:?}");
+    assert!(!tried_to_send(&offline, THREAD) && !tried_to_send(&offline, REVERTED) && !tried_to_send(&offline, EXEC), "{offline:?}");
+    reloaded.cycle_with_clock(&client, || 9 * DAY).await;
+    let survived = std::fs::read_to_string(&live_child).unwrap();
+    assert!(survived.contains("late turn before crash") && survived.contains("turn after unarchive"));
+    assert!(archived_path(&home).is_file() && rollout_path(&home, EXEC).is_file());
+    assert!(!other_archived.exists(), "untouched sibling archive must still expire after seven days");
+    assert!(hub.server.sync_store().unwrap().threads().is_empty(), "kept family and its descendants must leave and stay off the hub");
+}

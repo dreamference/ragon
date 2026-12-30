@@ -13,6 +13,7 @@ for name in review_5615_incomplete_family_retries_without_deleting \
     last_5615_day_two_incomplete_scan_retries \
     last_5615_day_eight_incomplete_scan_retries \
     last_5615_restart_after_archive_allows_the_next_change \
+    reviewer_5615_crash_before_recorded_time_keeps_late_turn_and_holds_family \
     active_writer_defers_archive_until_the_next_cycle \
     day_three_turn_keeps_the_archive \
     day_three_unarchive_keeps_the_conversation \
