@@ -10,7 +10,6 @@ import pytest
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="requires a macOS launcher")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5597: Mac doctor warns about missing ripgrep")
 def test_mac_doctor_accepts_missing_ripgrep_and_names_ragon(tmp_path: Path) -> None:
     binary = os.environ.get("RAGON_BIN")
     if binary is None:
