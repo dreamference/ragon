@@ -58,6 +58,7 @@ export interface ComposerProps {
   sending: boolean;
   enterBehaviour: EnterBehaviour;
   followUp: "steer" | "queue";
+  queueOnly?: boolean;
   /** The folder `@` searches and paths are made relative to; null hides `@`. */
   root: string | null;
   /** Work only: `@Browser` is offered and named under the message; null in Ask (BROWSER_USE §10.3). */
@@ -329,7 +330,7 @@ export function Composer(props: ComposerProps) {
                 onClick={() => setEditingQueued(editingQueued?.id === item.id ? null : { id: item.id, text: item.input.filter((input) => input.type === "text").map((input) => (input.type === "text" ? input.text : "")).join("\n") })}><Icon name="pencil" size={14} /></button>
               <button className="icon" aria-label={desktopText("moveUp")} title={desktopText("earlierInQueue")} disabled={index === 0} onClick={() => props.onMoveQueued(item, -1)}><Icon name="arrowUp" size={14} /></button>
               <button className="icon" aria-label={desktopText("moveDown")} title={desktopText("laterInQueue")} disabled={index === props.queue.length - 1} onClick={() => props.onMoveQueued(item, 1)}><Icon name="arrowDown" size={14} /></button>
-              <button className="link-button" onClick={() => props.onSteerQueued(item)} title={desktopText("steerNowHint")}>{desktopText("steerNow")}</button>
+              {!props.queueOnly ? <button className="link-button" onClick={() => props.onSteerQueued(item)} title={desktopText("steerNowHint")}>{desktopText("steerNow")}</button> : null}
               <button className="icon" aria-label={desktopText("removeQueued")} onClick={() => props.onDropQueued(item)}><Icon name="x" size={14} /></button>
             </div>
           ))}
@@ -386,8 +387,8 @@ export function Composer(props: ComposerProps) {
           {props.running ? (
             <>
               <button className="steer" disabled={props.sending} title={`${sendLabel} (${enterHint})`} onClick={() => props.onSend(draft, "default")}>{props.sending ? desktopText("sending") : sendLabel}</button>
-              <button className="link-button other-follow-up" disabled={props.sending} onClick={() => props.onSend(draft, props.followUp === "queue" ? "steer" : "queue")}
-                title={desktopText(props.followUp === "queue" ? "steerInstead" : "queueInstead")}>{desktopText(props.followUp === "queue" ? "steer" : "queue").toLocaleLowerCase(locale ?? "en")}</button>
+              {!props.queueOnly ? <button className="link-button other-follow-up" disabled={props.sending} onClick={() => props.onSend(draft, props.followUp === "queue" ? "steer" : "queue")}
+                title={desktopText(props.followUp === "queue" ? "steerInstead" : "queueInstead")}>{desktopText(props.followUp === "queue" ? "steer" : "queue").toLocaleLowerCase(locale ?? "en")}</button> : null}
             </>
           ) : voice ? (
             <button className="round primary send" onClick={voice} title={desktopText("speakHint")} aria-label={desktopText("startDictation")}><Icon name="audioLines" size={16} /></button>

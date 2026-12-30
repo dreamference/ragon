@@ -1213,6 +1213,18 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   // The bridge's events, then the server; once, for the life of the window.
   const connected = useRef(false);
+  // The compact request returns no turn id. Its new turn replaces any turn that was already active.
+  const compacting = useRef(new Map<string, string | null>());
+  const startCompaction = async (threadId: string) => {
+    if (compacting.current.has(threadId)) return;
+    compacting.current.set(threadId, stateRef.current.threads[threadId]?.activeTurnId ?? null);
+    try {
+      await client.request("thread/compact/start", { threadId });
+    } catch (error) {
+      compacting.current.delete(threadId);
+      throw error;
+    }
+  };
   useEffect(() => {
     client.onAdvisorProgress = (progress) => dispatch({ type: "advisorProgress", progress });
     client.onMessage = (message) => {
@@ -1235,6 +1247,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       // A turn that ends while its thread is not in front leaves the thread unread.
       if (notification.method === "turn/completed") {
         const threadId = notification.params.threadId;
+        if (compacting.current.get(threadId) !== notification.params.turn.id) compacting.current.delete(threadId);
         const current = prefsRef.current.unreadThreads;
         const known = stateRef.current.threads[threadId]?.thread;
         if (known && !known.ephemeral && (threadId !== selectedRef.current || !document.hasFocus()) && !current.includes(threadId)) updatePrefsRef.current({ unreadThreads: [...current, threadId] });
@@ -1300,6 +1313,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         asked.clear();
         client.fail(`${SERVER_EXITED}${code === null ? "" : ` with code ${code}`}`);
         loader.reset();
+        compacting.current.clear();
         dispatch({ type: "server", status: "exited" });
         // A replaced primary ends the server: the question then stands over the screen that says so.
         void readAccount(true);
@@ -1482,6 +1496,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const selectedView: ThreadView | null = state.selected ? state.threads[state.selected] ?? null : null;
   // Each view shows only its own kind of thread.
   const selected = selectedView && isAskThread(selectedView.thread, askRoot) === (view === "ask") ? selectedView : null;
+  const compactTurn = Boolean(selected?.activeTurnId && compacting.current.has(selected.thread.id) &&
+    compacting.current.get(selected.thread.id) !== selected.activeTurnId);
   const watchedQuestion = HOST === "web" && view === "ask" ? selected?.thread.id : undefined;
   useEffect(() => {
     if (!watchedQuestion) return;
@@ -4196,7 +4212,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         case "fork":
           return fork();
         case "compact":
-          if (threadId) await client.request("thread/compact/start", { threadId });
+          if (threadId) await startCompaction(threadId);
           return;
         case "edit":
           return editPrevious();
@@ -5215,7 +5231,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <StatusButton lines={statusLines({
             working: workingCount(state), monitor: monitor ?? null, airgap: airgap ? { level: airgap.level, source: airgap.source } : null, usage,
             nextPrompt: contextCount,
-            onCompress: selected ? () => client.request("thread/compact/start", { threadId: selected.thread.id }).catch(notice) : null,
+            onCompress: selected ? () => startCompaction(selected.thread.id).catch(notice) : null,
           })} />
         </SidebarFoot>
         </div>
@@ -5598,7 +5614,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             draft={draft} setDraft={setDraft} placeholder={placeholder}
             prediction={known && selected && !selected.activeTurnId ? suggestions[selected.thread.id]?.[0] ?? null : null}
             running={Boolean(selected?.activeTurnId)} sending={sending}
-            enterBehaviour={prefs.enterBehaviour} followUp={prefs.followUp}
+            enterBehaviour={prefs.enterBehaviour} followUp={compactTurn ? "queue" : prefs.followUp} queueOnly={compactTurn}
             root={view === "work" ? composeRoot : null}
             browser={view === "work" && browserComposer !== null ? browserState(browserNote !== null && browserComposer === false, browserSwitchable, selected?.thread.id ?? null, browserChats, sendsAsAsk, browserComposer === true && airgap !== null && airgap.level !== "off") : null}
             context={{ view, hasThread: selected !== null }} contextCount={contextCount}
@@ -5622,7 +5638,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               if (selected && order) reorderQueued(client, selected.thread.id, order).then(() => refreshQueue(selected.thread.id)).catch(notice);
             }}
             approvalOpen={threadRequests.length > 0} onApprovalKey={(key) => void answerByKey(key)}
-            onSend={(text, mode) => void send(text, mode)} onStop={stop} onEditPrevious={() => void editPrevious()}
+            onSend={(text, mode) => void send(text, compactTurn ? "queue" : mode)} onStop={stop} onEditPrevious={() => void editPrevious()}
             onCommand={(command) => {
               const refused = refusal.current();
               if (!refused) return void runCommand(command);

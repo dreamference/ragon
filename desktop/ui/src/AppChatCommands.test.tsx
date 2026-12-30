@@ -222,7 +222,7 @@ describe("chat commands typed into the composer", () => {
     expect(selectedChat()).toBe("thread-1");
   });
 
-  it.fails("bug #6437: offers Queue instead of Steer during manual compaction", async () => {
+  it("bug #6437: offers Queue instead of Steer during manual compaction", async () => {
     window.location.hash = "#work";
     const threadId = "thread-1";
     const requests = fakeBridge({
