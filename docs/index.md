@@ -80,7 +80,7 @@ Ragon serves a strong open model on your own node — an NVIDIA DGX Spark, AMD R
 | [Installation](get-started/installation.md) | You want to install Ragon on a node or client | DGX Spark, Linux AMD, Apple silicon Mac and Windows AMD nodes |
 | [Will it run on your machine?](get-started/will-it-run.md) | You want to check your chip, OS and memory before installing | `fit.sh` / `fit.ps1` or [System requirements](get-started/system-requirements.md) |
 | [Terminal agent](terminal/overview.md) | You work in a repository from a shell | Any node, or a Linux, Mac or Windows client |
-| [Web UI](apps/web.md), [desktop app](apps/desktop/use.md) and [VS Code](ide.md) | You want Ask, Work and Admin in a window or editor | Browser, `ragon-app` on Linux/macOS/Windows, or VS Code |
+| [Web UI](apps/web.md), [desktop app](apps/desktop/use.md) and [VS Code](ide.md) | You want Ask, Work and Admin in a window or editor | Browser, the desktop app on Linux (`ragon-app`), macOS or Windows, or VS Code |
 | [Phone messengers](apps/messengers/overview.md) | You want to ask from your phone | Signal, Matrix, Telegram, Discord, KakaoTalk or WeChat, answered by your node |
 | [Night Shift](night-shift/overview.md) | You want queued tasks or recurring schedules run unattended | Your node, while you are away |
 

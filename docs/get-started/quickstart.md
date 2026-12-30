@@ -7,7 +7,7 @@ Install Ragon, open a project and get an answer from the model on your node. A n
 - **Setting up your first node?** [Check your machine](will-it-run.md), then copy the command for your platform from [Install a node](installation.md#install-node). The release installer covers DGX Spark, Linux on AMD Ryzen AI Max, Apple silicon Mac and Windows 11 nodes.
 - **Already have a node?** [Install the client](installation.md#install-a-release) on your Linux, macOS or Windows computer. See [Connect from another computer](../nodes/connect.md) for how the client finds the node on your network.
 
-The model weights are tens of gigabytes, so the first start of a node takes a while. On the node, check that the server is answering with `ragon-admin endpoints`; a client has no `ragon-admin`.
+The model weights are tens of gigabytes, so the first start of a node takes a while. On a Linux node, check that the server is answering with `ragon-admin endpoints` (on a Mac or Windows node, `ragon server status`); a client has no `ragon-admin`.
 
 ## Get your first answer
 
@@ -18,7 +18,7 @@ cd ~/my-project
 ragon
 ```
 
-Ragon first asks whether you trust the folder. Then, on the node, the first start shows the sign-in step: pick **Create an account**, and that first account is the node's administrator. On a client, you sign in if the node has accounts; until it has one, the session starts without sign-in. Later starts go straight in. [Accounts and signing in](../nodes/accounts.md) has the rest.
+Ragon first asks whether you trust the folder. Then, on a Linux node, the first start opens the **Create an account** form directly, and that first account is the node's administrator (a standalone Mac or Windows node has no sign-in). On a client, you sign in if the node has accounts; until it has one, the session starts without sign-in. Later starts go straight in. [Accounts and signing in](../nodes/accounts.md) has the rest.
 
 Paste this into the session:
 
@@ -54,7 +54,7 @@ Next, follow [Your first coding task](first-task.md) to make a small change and 
 
     ---
 
-    Ask, Work and Admin with `ragon web` or `ragon-app`, or ask from your phone.
+    Ask, Work and Admin with `ragon web` or the desktop app (`ragon-app` on Linux), or ask from your phone.
 
 -   **[Connect from another computer](../nodes/connect.md)**
 

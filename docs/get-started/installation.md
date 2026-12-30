@@ -76,7 +76,7 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 
 What happens next:
 
-1. The installer installs the client and the desktop app for you alone, with no administrator rights. (`-NoApp` leaves the desktop app out.)
+1. The installer installs the client and the desktop app in your user folder, then asks once for Administrator rights for the command sandbox, node-discovery firewall rules and egress audit (`-NoSandbox` skips that prompt; `-NoApp` leaves the desktop app out).
 2. Then run this in a project: `cd ~/project && ragon`
 
 ### Mac, Windows and AMD nodes {#install-coming}
@@ -97,7 +97,7 @@ Before installing a node, you can check your hardware offline with `fit.sh` or `
 
 ## Updating a release {#updating-a-release}
 
-`ragon update` replaces the programs: `ragon`, its helpers (`ragon-search`, `ragon-fetch`, `ragon-code`, `ragon-docs`, the Signal bridge; on a DGX Spark node also the advisor's `ragon-glm53-pair`) and the desktop app. On a client or node it also fetches the release's copy of the plugin catalogue, checks it and places it next to the install folder; if that step fails, `ragon update` says so and, when the write failed, installs nothing. It does not change `ragon-admin`, the Python package on a node, so after `ragon update` on a node `ragon-admin --version` still shows the old release. To bring `ragon-admin` to the same release, run the release installer again; it installs the release's package into the node's existing Python environment:
+`ragon update` replaces the programs: `ragon`, its helpers (`ragon-search`, `ragon-fetch`, `ragon-code`, `ragon-docs`, the Signal bridge; on a DGX Spark node also the advisor's `ragon-glm53-pair`) and the desktop app. On a client or node it also fetches the release's copy of the plugin catalogue, checks it and places it next to the install folder; if that step fails, `ragon update` says so and, when the write failed, installs nothing. On a Linux node it does not change `ragon-admin`, the Python package, so after `ragon update` there `ragon-admin --version` still shows the old release (elevated `ragon update` on a Mac or Windows node updates the node too; see [Update Ragon](updating.md)). To bring `ragon-admin` on a Linux node to the same release, run the release installer again; it installs the release's package into the node's existing Python environment:
 
 ```bash
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
@@ -223,8 +223,7 @@ cd ~/my-project
 ragon
 ```
 
-The first start shows the sign-in step: sign in, create an account (the first one on a node is its
-admin), use a device code, or paste an API key. Pick "Create an account" on a fresh node. Later
+On a fresh node with no account yet, the first start opens the "Create an account" form directly, and that first account is the node's admin. Once an account exists, a new machine's first start shows the sign-in choices: sign in, create an account, use a device code, or paste an API key. Later
 starts go straight in. [Accounts and signing in](../nodes/accounts.md) has the rest: sessions, API keys,
 the node's certificate, and the primary and its secondaries.
 
