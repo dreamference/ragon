@@ -115,3 +115,23 @@ test("keeps the focused Choose project control in view at 200% (#6103)", async (
   expect(x + width).toBeLessThanOrEqual(800);
   expect(y + height).toBeLessThanOrEqual(600);
 });
+
+test("uses a visible Web terminal for a saved Bottom panel preference (#6402)", async ({ page }) => {
+  await openWork(page, { width: 1200, height: 800, work: true, prefs: { terminalPlace: "panel" } });
+  await page.getByRole("button", { name: "Account", exact: true }).click();
+  await page.getByRole("menuitem", { name: /^Settings/ }).click();
+  const location = page.getByLabel("Default terminal location");
+  await expect(location).toBeVisible();
+  const options = await location.locator("option").evaluateAll((entries) => entries.map((entry) => (entry as HTMLOptionElement).value));
+  const selected = await location.inputValue();
+  await page.keyboard.press("Escape");
+  await expect(location).toBeHidden();
+
+  test.fail(true, "bug #6402: Web starts a bottom-panel terminal with no visible panel");
+  await page.keyboard.press("ControlOrMeta+Backquote");
+  await expect(page.locator("html")).toHaveAttribute("data-terminal-started", "true");
+  await expect(page.getByRole("tab", { name: /Terminal/ })).toBeVisible();
+  await expect(page.getByRole("application", { name: "Terminal" })).toBeVisible();
+  expect(options).toEqual(["tabs"]);
+  expect(selected).toBe("tabs");
+});
