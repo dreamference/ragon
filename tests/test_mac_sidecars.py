@@ -219,6 +219,41 @@ def test_installer_main(tmp_path, monkeypatch, capsys):
     assert mac_sidecars.main(["status"], PerLabelLaunchctl({})) == 1
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6150: launchd reinstall")
+@pytest.mark.parametrize("bootout", [0, 36, None], ids=["zero", "in-progress", "bootstrap-error"])
+def test_install_waits_for_bootout_unload_and_reports_failures_to_stderr(
+    tmp_path, monkeypatch, capsys, bootout
+):
+    layout = make_bundle(tmp_path / "bundle")
+    monkeypatch.setattr(mac_sidecars, "_client_secret", lambda: "fixture")
+    monkeypatch.setattr(mac_sidecars, "LAUNCH_DAEMONS", tmp_path / "ld")
+    monkeypatch.setattr(mac_sidecars, "DATA_ROOT", tmp_path / "data")
+    monkeypatch.setattr(mac_sidecars, "LOG_DIR", tmp_path / "log")
+    run = PerLabelLaunchctl({})
+    service = f"system/{mac_sidecars.IMAGES_LABEL}"
+    prints = iter([0, 0, 0, 113])
+    status = 0
+
+    def launchctl(argv):
+        nonlocal status
+        if argv[1:] == ["print", service] and bootout is not None:
+            status = next(prints)
+            return subprocess.CompletedProcess(argv, status, "", "")
+        if argv[1:] == ["bootout", service] and bootout is not None:
+            return subprocess.CompletedProcess(argv, bootout, "", "")
+        if argv[1] == "bootstrap" and Path(argv[3]).stem == mac_sidecars.IMAGES_LABEL:
+            code = 0 if bootout is not None and status == 113 else 5
+            return subprocess.CompletedProcess(argv, code, "", "")
+        return run(argv)
+
+    result = mac_sidecars.main(["install", "--bundle", str(layout.root)], launchctl)
+    if bootout is None:
+        assert result == 1
+        assert "FAILED to bootstrap" in capsys.readouterr().err
+    else:
+        assert result == 0
+
+
 def test_siglip_main_refuses_relative_and_incomplete_folders(tmp_path, capsys):
     assert siglip_onnx_server.main(["--model-dir", "rel"]) == 2
     assert siglip_onnx_server.main(["--model-dir", str(tmp_path)]) == 2
