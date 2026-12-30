@@ -1,11 +1,13 @@
 # Builds the kit runs/5580.ps1 wants, on a Windows build host, from a prepared Codex test export
 # (CodexBrandedBuilder.prepare_source, reset_workspace_version, apply_test_overlay). Needs cargo,
-# Python, the MSVC tools, and the pinned cargo-nextest and zstd given by path. Runs no test.
+# Python, the MSVC tools, and the pinned cargo-nextest, zstd and embeddable Python given by path.
+# Runs no test.
 param(
     [Parameter(Mandatory = $true)][string]$Export,   # the export's codex-rs
     [Parameter(Mandatory = $true)][string]$Target,
     [Parameter(Mandatory = $true)][string]$Nextest,  # cargo-nextest.exe
     [Parameter(Mandatory = $true)][string]$Zstd,
+    [Parameter(Mandatory = $true)][string]$PythonZip,  # the embeddable Python: one test starts `python`
     [Parameter(Mandatory = $true)][string]$Out       # the kit folder, made anew
 )
 $ErrorActionPreference = 'Stop'
@@ -59,4 +61,5 @@ $Crt | Copy-Item -Destination "$Out\bin"
 Copy-Item "$Export\Cargo.toml" "$Out\ws\Cargo.toml"
 Copy-Item "$Export\.config\nextest.toml" "$Out\ws\.config\nextest.toml"
 Copy-Item "$Export\windows-sandbox-rs\Cargo.toml" "$Out\ws\windows-sandbox-rs\Cargo.toml"
+Expand-Archive -LiteralPath $PythonZip -DestinationPath "$Out\python" -Force
 Write-Output "kit: $Out"

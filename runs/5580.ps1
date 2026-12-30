@@ -1,4 +1,5 @@
-# Run script of #5580: Codex's Windows sandbox crate, all of it that a disposable administrator can run.
+# Run script of #5580: Codex's Windows sandbox crate, what a disposable administrator can run of it
+# (the [[unsorted]] tests of codex-tests/windows-sandbox.toml are left out, and said so).
 # est_minutes=8 needs=none platform=windows tools=disposable-windows-vm,sandbox-test-kit scope=platform-specific
 # The test kit is the folder runs/5580-kit.ps1 makes, in RUN_SANDBOX_KIT or RUN_KIT (exit 75 without
 # it or without RUN_DISPOSABLE_WINDOWS=1: a tool is missing, nothing was tried). The tests make local accounts and network filters, and need
@@ -11,8 +12,8 @@ $Head = if ($env:RUN_HEAD) { $env:RUN_HEAD } else { (& git -C $Repo rev-parse HE
 if (-not $Head) { $Head = 'unknown' }
 $Root = 'C:\run-5580'
 $Phase = if ($env:ROW_PHASE) { [int]$env:ROW_PHASE } else { 1 }
-# Every test the crate has, less the ones upstream ignores; the two more it ignores for a kept machine.
-$Active = 262
+# Of 262 tests nextest runs without the upstream-ignored ones, less the 6 unsorted; and 2 ignored ones.
+$Active = 256
 $Ignored = 2
 
 function Finish([bool]$Passed, [string]$Why) {
@@ -32,19 +33,18 @@ if ($Phase -eq 1) {
     & icacls.exe $Root /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null
     Copy-Item "$Kit\*" "$Root\kit" -Recurse -Force
     Copy-Item "$Root\kit\bin\*140*.dll" "$env:SystemRoot\System32" -ErrorAction SilentlyContinue
-    $Filters = & python -c "import sys, tomllib; print(' | '.join('(' + ' '.join(e['filter'].split()) + ')' for e in tomllib.load(open(sys.argv[1], 'rb'))['ignored']))" "$Repo\codex-tests\windows-sandbox.toml" 2>$null
-    if (-not $Filters) {
-        # No Python in this Windows: read the one filter of the [[ignored]] entry.
-        $Toml = Get-Content -Raw "$Repo\codex-tests\windows-sandbox.toml"
-        $Filters = [regex]::Match($Toml, '(?s)\[\[ignored\]\]\s*filter = """(.*?)"""').Groups[1].Value
-        $Filters = ($Filters -split '\s+' | Where-Object { $_ }) -join ' '
+    $Toml = Get-Content -Raw "$Repo\codex-tests\windows-sandbox.toml"
+    foreach ($Kind in 'unsorted', 'ignored') {
+        $Found = [regex]::Match($Toml, "(?s)\[\[$Kind\]\]\s*filter = `"`"`"(.*?)`"`"`"").Groups[1].Value
+        $Found = ($Found -split '\s+' | Where-Object { $_ }) -join ' '
+        if (-not $Found) { Finish $false "no [[$Kind]] filter found" }
+        if ($Kind -eq 'unsorted') { $Found = "not ($Found)"; Write-Output "left out, not reached: $Found" }
+        Set-Content "$Root\$Kind.txt" $Found
     }
-    if (-not $Filters) { Finish $false 'no [[ignored]] filter found' }
-    Set-Content "$Root\ignored.txt" $Filters
     Set-Content "$Root\inner.ps1" -Encoding utf8 -Value @'
 $R = 'C:\run-5580'
 # The machine's own search paths: a PowerShell that started this adds folders its children cannot use.
-$env:PATH = "$R\kit\bin;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+$env:PATH = "$R\kit\bin;$R\kit\python;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
 $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
 function Set-Helpers($Extracted) {
     # Where the test programs look for the two helpers the archive carries.
@@ -62,7 +62,7 @@ $env:RUST_MIN_STACK = '8388608'
 $env:TEMP = $env:TMP = $env:TMPDIR = "$R\tmp"
 $Common = @('nextest', 'run', '--archive-file', "$R\kit\sandbox-nextest.tar.zst", '--workspace-remap', "$R\kit\ws", '--no-fail-fast', '--test-threads', '4', '--status-level', 'fail', '--final-status-level', 'fail')
 Set-Helpers "$R\x1"
-& "$R\kit\bin\cargo-nextest.exe" @Common --extract-to "$R\x1" *> "$R\out\active.txt"
+& "$R\kit\bin\cargo-nextest.exe" @Common --extract-to "$R\x1" -E (Get-Content "$R\unsorted.txt") *> "$R\out\active.txt"
 Set-Helpers "$R\x2"
 & "$R\kit\bin\cargo-nextest.exe" @Common --extract-to "$R\x2" --run-ignored only -E (Get-Content "$R\ignored.txt") *> "$R\out\ignored.txt"
 Set-Content "$R\out\done" 'done'
