@@ -298,9 +298,8 @@ class AdvisorBox:
 
     def _move_port(self, name: str) -> None:
         """Picks the port again, for this box and for the one that has the same number."""
-        from test_advisor_real import _free_port
-
-        old, self.ports[name] = self.ports[name], _free_port()
+        with held_ports() as others:
+            old, self.ports[name] = self.ports[name], others[name]
         for home in (self.home, self.far):
             path = home / "box.json"
             config = json.loads(path.read_text())
