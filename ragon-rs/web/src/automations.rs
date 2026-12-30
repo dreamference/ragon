@@ -566,7 +566,7 @@ enum OwnerFetchError {
 }
 
 impl PairedOwners for ProductionPairedOwners<'_> {
-    fn views(&self) -> Result<Vec<Value>, ApiResponse> {
+    fn views(&self, mut unavailable: Option<&mut Vec<String>>) -> Result<Vec<Value>, ApiResponse> {
         let pairings = self.load_authorized_pairings()?;
         let mut collected = Vec::new();
         for pairing in &pairings {
@@ -602,12 +602,15 @@ impl PairedOwners for ProductionPairedOwners<'_> {
                     };
                     match cached {
                         Some(entry) => collected.extend(entry.views),
-                        None => {
-                            return Err(api_error(
-                                503,
-                                format!("paired owner {} is offline", pairing.owner),
-                            ));
-                        }
+                        None => match unavailable.as_deref_mut() {
+                            Some(owners) => owners.push(pairing.owner.clone()),
+                            None => {
+                                return Err(api_error(
+                                    503,
+                                    format!("paired owner {} is offline", pairing.owner),
+                                ));
+                            }
+                        },
                     }
                 }
                 Err(OwnerFetchError::Failed(err)) => {

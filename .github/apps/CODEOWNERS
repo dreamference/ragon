@@ -2701,4 +2701,5 @@
 /runs/6397.sh @dreamference/quality
 /desktop/ui/src/admin/phoneWidth.test.tsx @dreamference/desktop
 
+/runs/6060.sh @dreamference/web
 /runs/6261.sh @dreamference/desktop

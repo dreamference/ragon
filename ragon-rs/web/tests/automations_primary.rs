@@ -543,7 +543,6 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
 }
 
 #[tokio::test]
-#[ignore = "bug #6060: an offline uncached owner hides the local index"]
 async fn offline_uncached_owner_preserves_local_index() {
     let scratch = scratch("offline-cold-index");
     let primary_home = scratch.0.join("home");

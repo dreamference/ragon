@@ -936,7 +936,7 @@ impl FixturePeers {
 }
 
 impl ragon_automations_sched::api::PairedOwners for FixturePeers {
-    fn views(&self) -> Result<Vec<Value>, ApiResponse> {
+    fn views(&self, _unavailable: Option<&mut Vec<String>>) -> Result<Vec<Value>, ApiResponse> {
         let reply = self.request("GET", "/api/automations", &[]);
         if reply.status != 200 { return Err(reply); }
         Ok(reply.body["automations"].as_array().unwrap().clone())

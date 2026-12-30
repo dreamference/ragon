@@ -179,6 +179,9 @@ impl ApiClient {
         let machine = index.body["machine"].as_str().filter(|s| !s.is_empty())
             .ok_or("primary index did not identify its machine")?;
         let owner = if suffix.is_empty() {
+            if index.body.get("unavailable_owners").is_some_and(|owners| owners.as_array().is_none_or(|owners| !owners.is_empty())) {
+                return Err("primary ownership index is incomplete".into());
+            }
             expected_owner.ok_or("create requires an owner")?
         } else {
             let parts: Vec<&str> = suffix

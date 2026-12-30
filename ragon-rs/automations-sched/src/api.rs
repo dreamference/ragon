@@ -89,12 +89,17 @@ fn merged_sidecar(current: &Sidecar, edit: &Value) -> Result<Sidecar, ApiRespons
 /// Index views must be attributed to their paired source. Dispatch must authenticate to
 /// that owner, carry the caller's authority, and return its reply without retry or failover.
 pub trait PairedOwners {
-    fn views(&self) -> Result<Vec<Value>, ApiResponse>;
+    /// Listing requests can collect the owners whose views are unavailable. A caller
+    /// that requires a complete index passes `None` and receives the original error.
+    fn views(&self, unavailable: Option<&mut Vec<String>>) -> Result<Vec<Value>, ApiResponse>;
     fn dispatch(&self, owner: &str, method: &str, path: &str, body: &[u8]) -> ApiResponse;
 }
 
 /// Resolve one id in an index built from the primary and its paired owners.
 pub fn indexed_automation<'a>(index: &'a Value, id: &str) -> Result<(&'a str, &'a Value), ApiResponse> {
+    if index.get("unavailable_owners").is_some_and(|owners| owners.as_array().is_none_or(|owners| !owners.is_empty())) {
+        return Err(error(503, "primary ownership index is incomplete"));
+    }
     let items = index["automations"].as_array().ok_or_else(|| error(503, "primary index unavailable"))?;
     let mut views = items.iter().filter(|view| view["id"].as_str() == Some(id));
     let view = views.next().ok_or_else(|| error(404, "automation has no indexed owner"))?;
@@ -255,7 +260,7 @@ impl Api {
             split
         };
         match (method, parts.as_slice()) {
-            ("GET", [] | ["index"]) => Some(self.primary_index(peers)),
+            ("GET", [] | ["index"]) => Some(self.primary_index(peers, true)),
             ("POST", []) => {
                 if let Ok(value) = serde_json::from_slice::<Value>(body)
                     && let Some(node) = value.get("sidecar").and_then(|sidecar| sidecar.get("node"))
@@ -286,7 +291,7 @@ impl Api {
                 } else {
                     None
                 };
-                let index = self.primary_index(peers);
+                let index = self.primary_index(peers, false);
                 if index.status != 200 {
                     return Some(index);
                 }
@@ -336,7 +341,7 @@ impl Api {
                     }
                 };
                 let owner = if let Some(id) = id {
-                    let index = self.primary_index(peers);
+                    let index = self.primary_index(peers, false);
                     if index.status != 200 {
                         return Some(index);
                     }
@@ -368,12 +373,13 @@ impl Api {
         }
     }
 
-    fn primary_index(&self, peers: &dyn PairedOwners) -> ApiResponse {
+    fn primary_index(&self, peers: &dyn PairedOwners, allow_partial: bool) -> ApiResponse {
         let mut list = self.list();
         if list.status != 200 {
             return list;
         }
-        let foreign = match peers.views() {
+        let mut unavailable = Vec::new();
+        let foreign = match peers.views(allow_partial.then_some(&mut unavailable)) {
             Ok(views) => views,
             Err(err) => return err,
         };
@@ -385,6 +391,9 @@ impl Api {
                 .into_iter()
                 .filter(|view| view["owner"].as_str().is_some_and(|o| !o.is_empty() && o != self.machine)),
         );
+        if !unavailable.is_empty() {
+            list.body["unavailable_owners"] = json!(unavailable);
+        }
         list
     }
 

@@ -281,7 +281,7 @@ impl StubPeers {
 }
 
 impl PairedOwners for StubPeers {
-    fn views(&self) -> Result<Vec<Value>, ApiResponse> {
+    fn views(&self, _unavailable: Option<&mut Vec<String>>) -> Result<Vec<Value>, ApiResponse> {
         Ok(self.views.clone())
     }
 
