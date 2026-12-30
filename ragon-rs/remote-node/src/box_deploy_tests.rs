@@ -355,7 +355,6 @@ fn system_ssh_does_not_wait_for_a_process_left_holding_the_pipes() {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "bug #6209: a failed haproxy purge reports the box clean"]
 fn remove_keeps_the_manifest_when_the_package_purge_fails() {
     use std::os::unix::fs::PermissionsExt;
     let (scratch, _) = scratch();

@@ -3377,7 +3377,6 @@ def test_a_bundle_carries_the_matrix_ca_and_its_fingerprint(monkeypatch):
     assert len(bundle["matrix_ca_fingerprint"]) == 64
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6209: a failed haproxy purge reports the box clean")
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux relay box scripts run GNU tools")
 @pytest.mark.parametrize("manager", ["apt-get", "dnf"])
 def test_box_remove_fails_and_keeps_manifest_when_package_purge_fails(manager, tmp_path):
