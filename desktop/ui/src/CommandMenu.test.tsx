@@ -45,13 +45,24 @@ function setQuery(input: HTMLInputElement, value: string): void {
   });
 }
 
-function pressKey(input: HTMLInputElement, key: string): KeyboardEvent {
-  const event = new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+function pressKey(input: HTMLInputElement, key: string, isComposing = false): KeyboardEvent {
+  const event = new window.KeyboardEvent("keydown", { key, isComposing, bubbles: true, cancelable: true });
   act(() => { input.dispatchEvent(event); });
   return event;
 }
 
 describe("CommandMenu", () => {
+  it.fails.each(["Enter", "Escape"])("bug #5748: composing %s leaves the command menu open", (key) => {
+    const { input, onClose, onRun } = renderMenu();
+    expect(pressKey(input, key, true).defaultPrevented).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onRun).not.toHaveBeenCalled();
+
+    pressKey(input, key);
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onRun).toHaveBeenCalledTimes(key === "Enter" ? 1 : 0);
+  });
+
   it("renders kind badges, shortcuts, initial highlight, and caps visible results at 60", () => {
     renderMenu();
     expect(host.querySelector('[role="dialog"][aria-label="Command menu"]')).not.toBeNull();
