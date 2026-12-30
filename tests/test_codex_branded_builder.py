@@ -1085,7 +1085,7 @@ def test_the_build_compiles_the_exported_copy_not_the_submodule(tmp_path):
     # Debug info is dropped at compile time, not stripped after: upstream's profile keeps it.
     assert env["CARGO_PROFILE_RELEASE_DEBUG"] == "none"
     assert env["CARGO_PROFILE_RELEASE_STRIP"] == "debuginfo"
-    assert command[:3] == ["cargo", "build", "--release"]
+    assert [Path(command[0]).stem, *command[1:3]] == ["cargo", "build", "--release"]
     # Cargo builds `codex`; the builder installs it as `ragon`.
     assert command[command.index("--bin") + 1] == "codex"
     # On Linux the Signal bridge is built in the same run, so its dependencies are the workspace's.
@@ -1408,7 +1408,7 @@ def test_the_web_commands_build_from_their_own_crate_with_its_lockfile(tmp_path,
     assert CodexBrandedBuilder.build_web_tools() is True
     ((command, cwd, env),) = calls
     assert cwd == builder_module.WEB_CRATE_DIR
-    assert command[:4] == ["cargo", "build", "--release", "--locked"]
+    assert [Path(command[0]).stem, *command[1:4]] == ["cargo", "build", "--release", "--locked"]
     assert [command[i + 1] for i, arg in enumerate(command) if arg == "--bin"] == [
         "ragon-search",
         "ragon-fetch",
@@ -1508,7 +1508,7 @@ def test_ragon_code_builds_from_its_own_crate_and_is_linked_onto_path(tmp_path, 
     ((command, cwd, env),) = calls
     assert cwd == builder_module.CODE_CRATE_DIR
     target = str(tmp_path / "cache" / "target")
-    assert command == [
+    assert [Path(command[0]).stem, *command[1:]] == [
         "cargo",
         "build",
         "--release",
@@ -1560,7 +1560,7 @@ def test_ragon_docs_builds_from_its_own_crate_installs_its_runtime_and_is_linked
     ((command, cwd, _env),) = calls
     assert cwd == builder_module.DOCS_CRATE_DIR
     target = str(tmp_path / "cache" / "target")
-    assert command == [
+    assert [Path(command[0]).stem, *command[1:]] == [
         "cargo",
         "build",
         "--release",
