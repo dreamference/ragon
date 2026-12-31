@@ -3017,11 +3017,13 @@ exec "$HOME/runner-tests" --exact admin::runtime::tests::native_admin_worker_fix
             let server = Server::new(Config::for_test(&node.home, launcher.clone(), 3100)).unwrap();
             let place = format!("{launcher:?}, PATH {path:?}");
             let home = node.home.clone();
+            let native = launcher.clone();
             let resolver: super::super::warm_worker::ExecutableResolver = Arc::new(move || {
                 resolve_admin_executable_for(&home, &launcher, None, path.as_deref().map(Path::as_os_str), true)
             });
             let runtime = LocalRuntime {
                 home: node.home.clone(),
+                launcher: native,
                 resolver: resolver.clone(),
                 catalogue: server.policy.admin_actions.clone(),
                 member_reads: Arc::new(Semaphore::new(MEMBER_PLACES)),
