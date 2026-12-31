@@ -1239,3 +1239,190 @@ async fn bug_3729_more_choices_than_discord_has_buttons_are_not_offered_in_part(
         assert_eq!(drained(&mut inbound), unshown, "{count}");
     }
 }
+
+#[tokio::test]
+#[ignore = "bug #6359"]
+async fn a_resumed_gateway_does_not_run_an_already_accepted_message_after_restart() {
+    use ragon_chat::agent::{AgentCommand, AgentHandle, CONNECTED};
+    use ragon_chat::hub::{Hub, HubConfig};
+
+    fn dm_with_id(id: &str, user: &str, channel: &str, content: &str) -> Value {
+        let mut msg = dm(user, channel, content);
+        msg["id"] = json!(id);
+        msg
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let openings: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let openings_seen = openings.clone();
+    let gateway_url_for_ws = url.clone();
+    let conn_count = Arc::new(Mutex::new(0usize));
+
+    let app = Router::new().route(
+        "/",
+        axum::routing::get(move |ws: WebSocketUpgrade| {
+            let openings_seen = openings_seen.clone();
+            let gateway_url = gateway_url_for_ws.clone();
+            let conn_count = conn_count.clone();
+            async move {
+                ws.on_upgrade(move |mut socket| async move {
+                    let index = {
+                        let mut c = conn_count.lock().unwrap();
+                        let cur = *c;
+                        *c += 1;
+                        cur
+                    };
+                    let frame = |v: Value| Message::Text(v.to_string().into());
+                    let _ = socket.send(frame(json!({ "op": 10, "d": { "heartbeat_interval": 45000 } }))).await;
+                    if let Some(Ok(Message::Text(text))) = socket.recv().await {
+                        openings_seen.lock().unwrap().push(serde_json::from_str(&text).unwrap());
+                    }
+                    if index == 0 {
+                        let ready = json!({ "session_id": "sess-replay-1", "resume_gateway_url": gateway_url });
+                        let _ = socket.send(frame(json!({ "op": 0, "s": 1, "t": "READY", "d": ready }))).await;
+                        let first = dm_with_id("1001", "111", "222", "already handled before restart");
+                        let _ = socket.send(frame(json!({ "op": 0, "s": 2, "t": "MESSAGE_CREATE", "d": first }))).await;
+                    } else {
+                        let replayed = dm_with_id("1001", "111", "222", "already handled before restart");
+                        let unseen = dm_with_id("1002", "111", "222", "new after restart");
+                        let _ = socket.send(frame(json!({ "op": 0, "s": 2, "t": "MESSAGE_CREATE", "d": replayed }))).await;
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        let _ = socket.send(frame(json!({ "op": 0, "s": 3, "t": "MESSAGE_CREATE", "d": unseen }))).await;
+                        let _ = socket.send(frame(json!({ "op": 0, "s": 4, "t": "RESUMED", "d": {} }))).await;
+                    }
+                    while let Some(Ok(_)) = socket.recv().await {}
+                })
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let gateway_url = url.clone();
+    let (_rest, api) = stand_in(Arc::new(move |call, _| match call {
+        "GET /gateway/bot" => (StatusCode::OK, json!({ "url": gateway_url })),
+        "POST /channels/222/messages" => (StatusCode::OK, json!({ "id": "900" })),
+        _ => (StatusCode::OK, json!({})),
+    }))
+    .await;
+
+    let dir = scratch("gateway-restart-replay");
+    let turns_started: Arc<Mutex<Vec<String>>> = Arc::default();
+
+    let spawn_instance = |api: DiscordApi, dir: std::path::PathBuf, turns: Arc<Mutex<Vec<String>>>| {
+        let (agent, mut commands) = AgentHandle::channel();
+        let (agent_events_tx, agent_events_rx) = mpsc::unbounded_channel();
+        let _ = agent_events_tx.send(json!({ "method": CONNECTED, "params": { "link": "own" } }));
+        let agent_task = tokio::spawn(async move {
+            let mut turn_id = 0u32;
+            while let Some(cmd) = commands.recv().await {
+                match cmd {
+                    AgentCommand::Request { method, params, reply, .. } => {
+                        let out = match method.as_str() {
+                            "thread/start" | "thread/resume" => Ok(json!({ "thread": { "id": "thread-1" } })),
+                            "thread/name/set" => Ok(json!({})),
+                            "turn/start" => {
+                                turn_id += 1;
+                                let id = format!("turn-{turn_id}");
+                                let text = params
+                                    .pointer("/input/0/text")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string();
+                                turns.lock().unwrap().push(text);
+                                let _ = agent_events_tx.send(json!({
+                                    "method": "turn/started",
+                                    "params": { "threadId": "thread-1", "turn": { "id": id } }
+                                }));
+                                let _ = agent_events_tx.send(json!({
+                                    "method": "turn/completed",
+                                    "params": { "threadId": "thread-1", "turn": { "id": id, "status": "completed" } }
+                                }));
+                                Ok(json!({ "turn": { "id": format!("turn-{turn_id}") } }))
+                            }
+                            _ => Ok(json!({})),
+                        };
+                        let _ = reply.send(out);
+                    }
+                    AgentCommand::Web { path, reply, .. } => {
+                        let answer = match path.strip_prefix("/api/airgapped?thread=") {
+                            Some(thread) => json!({ "thread": thread, "level": "off" }),
+                            None => json!({}),
+                        };
+                        let _ = reply.send(Ok(answer));
+                    }
+                    AgentCommand::WebRequest { reply, .. } => {
+                        let _ = reply.send(Ok(json!({})));
+                    }
+                    AgentCommand::MadeFiles { reply, .. } => {
+                        let _ = reply.send(Ok(Vec::new()));
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let (gw_tx, mut gw_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
+        let (outbound_tx, _outbound_rx) = mpsc::unbounded_channel();
+        let mut events = Events::new(api.clone(), dir.clone(), inbound_tx, None);
+        let mut hub = Hub::new(HubConfig::new(dir.clone()), agent, Box::new(|| false));
+        hub.add_adapter("discord", outbound_tx);
+
+        let gw_dir = dir;
+        let gw_task = tokio::spawn(async move {
+            let _ = discord_gateway::connect_once(&api, &gw_dir, &gw_tx, 100).await;
+        });
+        let ev_task = tokio::spawn(async move {
+            while let Some((name, data)) = gw_rx.recv().await {
+                events.handle(&name, &data).await;
+            }
+        });
+        let hub_task = tokio::spawn(hub.run(inbound_rx, agent_events_rx));
+        (gw_task, ev_task, hub_task, agent_task)
+    };
+
+    let (gw1, ev1, hub1, ag1) = spawn_instance(api.clone(), dir.clone(), turns_started.clone());
+    for _ in 0..500 {
+        if turns_started.lock().unwrap().len() >= 1 && GatewayStatus::load(&dir) == Some(GatewayStatus::Connected) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(*turns_started.lock().unwrap(), vec!["already handled before restart".to_string()]);
+
+    // Simulate a bridge process restart while the Gateway session is still resumable.
+    gw1.abort();
+    ev1.abort();
+    hub1.abort();
+    ag1.abort();
+    let _ = (gw1.await, ev1.await, hub1.await, ag1.await);
+
+    let (gw2, ev2, hub2, ag2) = spawn_instance(api, dir.clone(), turns_started.clone());
+    for _ in 0..500 {
+        if turns_started.lock().unwrap().iter().any(|t| t == "new after restart") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    gw2.abort();
+    ev2.abort();
+    hub2.abort();
+    ag2.abort();
+    let _ = (gw2.await, ev2.await, hub2.await, ag2.await);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let frames = openings.lock().unwrap().clone();
+    assert_eq!(frames.len(), 2, "expected IDENTIFY then RESUME: {frames:?}");
+    assert_eq!((frames[0]["op"].as_u64(), frames[1]["op"].as_u64()), (Some(2), Some(6)), "{frames:?}");
+
+    let recorded = turns_started.lock().unwrap().clone();
+    assert_eq!(
+        recorded,
+        vec![
+            "already handled before restart".to_string(),
+            "new after restart".to_string(),
+        ],
+        "replayed Discord message 1001 started a second turn after bridge restart"
+    );
+}
