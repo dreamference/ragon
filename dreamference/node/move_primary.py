@@ -922,8 +922,14 @@ class MovePrimary:
                     ticket = cls.ask(move, move["own"], TICKET, {"node": node, "key": old})
                     cls.ask(move, node, TICKET_KEY, {"key": old, "ticket": ticket["ticket"]})
 
+            try:
+                cls.ask(move, node, TICKET_KEY, {"key": key, "ticket": ticket})
+            except MovePrimary.StepError as failure:
+                # As `changing`: a refusal changed nothing, a lost answer may have.
+                if not failure.answered:
+                    cls.undo(move, TICKET_LABEL, node, back)
+                raise
             cls.undo(move, TICKET_LABEL, node, back)
-            cls.ask(move, node, TICKET_KEY, {"key": key, "ticket": ticket})
 
     @classmethod
     def step_verify(cls, move: dict[str, Any]) -> None:

@@ -463,11 +463,6 @@ def test_an_unreachable_new_primary_during_roll_back_names_the_manual_steps(grou
     assert any(MEMBER in line for line in answer["manual"])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #6379: a helper that refused is reported as not rolled back",
-)
 def test_a_helper_that_refused_the_new_key_is_not_reported_as_not_rolled_back(group):
     """A refusal changed nothing, so the roll back asks nothing of that helper (#6379)."""
     real = group.execute

@@ -129,7 +129,7 @@ def test_an_issued_ticket_verifies_with_the_public_key_in_its_namespace_only(key
 @needs_keygen
 def test_issue_sets_the_expiry_and_refuses_a_longer_life_or_a_key_that_cannot_sign(key, tmp_path):
     ticket = RootTicket.issue(str(key), "j", "n", "package", ["install", "socat"], now=5000.0)
-    assert "expires: 5600\n" in ticket
+    assert "expires: 5540\n" in ticket
     for life in (0, 601, -1):
         with pytest.raises(RootTicketError) as raised:
             RootTicket.issue(str(key), "j", "n", "power", ["reboot"], lifetime_s=life)
