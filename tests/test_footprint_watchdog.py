@@ -8,6 +8,7 @@ import pytest
 
 from dreamference.chat import (
     footprint_watchdog,
+    image_search_service,
     mac_sidecars,
     siglip_onnx_server,
     speech_native,
@@ -83,8 +84,15 @@ def test_a_daemon_registered_before_the_option_still_watches_a_cap(
             (model / names[0]).touch()
         monkeypatch.setattr(siglip_onnx_server.OnnxSiglipBackend, "load", lambda *_a: None)
         monkeypatch.setattr(siglip_onnx_server, "serve", lambda *_a: Stopped())
-        with contextlib.suppress(KeyboardInterrupt):
-            siglip_onnx_server.main(["--model-dir", str(model)])
+
+        # The old plist also names the image-search port: that service is stood in for too.
+        def interrupted(_port):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(image_search_service, "serve", interrupted)
+        monkeypatch.setattr(siglip_onnx_server.os, "_exit", lambda _status: None)
+        arguments = ["--model-dir", str(model), "--image-search-port", "8768"]
+        assert siglip_onnx_server.main(arguments) == 0
     assert watched == [cap]
 
 
