@@ -18,7 +18,7 @@ prepare_checks() {
     fi
     # The two crates and those they take by path, without the folder above them: its manifest needs the Codex workspace.
     mkdir "$fixture/crates" || return 1
-    (cd "$fixture/source/ragon-rs" && cp -R supervisor airgapped safegit node-package log vectors "$fixture/crates/") || return 1
+    (cd "$fixture/source/ragon-rs" && cp -R supervisor airgapped safegit node-package log telemetry-store vectors "$fixture/crates/") || return 1
     cd "$fixture/source" || return 1
 }
 
