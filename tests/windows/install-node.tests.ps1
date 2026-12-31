@@ -1106,6 +1106,13 @@ if ($Regression) {
     return
 }
 
+if ($LateSshOnly) {
+    Test-LateSshModelRollback
+    Write-Host "$($Count - $Failures) of $Count late SSH checks passed"
+    if ($Failures) { exit 1 }
+    return
+}
+
 Test-NodeProcesses
 Test-InstallKind
 if ($KindOnly) {
