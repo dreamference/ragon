@@ -298,7 +298,18 @@ it("finds Appearance by the displayed language control (bug #5785)", async () =>
   await loadAdminLocale("de");
   const find = (query: string) => settingsNavigation(query, true, "de").flatMap(({ pages }) => pages.map(({ id }) => id));
   expect(find("auto-delete")).toEqual(["worktrees"]);
-  expect(find("Sprache")).toContain("appearance");
+  await show("de", dialog("appearance", { language: { locale: "de", choice: "de" } }));
+  const search = host.querySelector<HTMLInputElement>(".settings-search input")!;
+  const selection = () => host.querySelector('.settings-nav [aria-current="page"]');
+  const appearance = selection();
+  expect(appearance).not.toBeNull();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
+      .set!.call(search, "Sprache");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(search.value).toBe("Sprache");
+  expect(selection()).toBe(appearance);
 });
 
 it("opens Settings from a translated chat palette query (bug #5785)", async () => {
