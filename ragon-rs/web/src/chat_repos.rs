@@ -5916,7 +5916,10 @@ async fn reset_checkout_sandbox(server: &Server, record: &CheckoutRecord, worktr
     if record.app_threads.is_empty() {
         return;
     }
-    let Some((mut upstream, mut next_id)) = own_connection(server, "ragon-web-reset").await else {
+    let Ok(mut upstream) = server.app_server.connect_once().await else {
+        return;
+    };
+    let Some(mut next_id) = initialize_own(&mut upstream, "ragon-web-reset").await else {
         return;
     };
     for thread in &record.app_threads {
@@ -5940,27 +5943,27 @@ async fn reset_checkout_sandbox(server: &Server, record: &CheckoutRecord, worktr
     let _ = upstream.close(None).await;
 }
 
-/// A connection to a listening app-server under the client name `name`, initialized, and the id
-/// counter of `reset_ask` on it. `None` when nothing listens: none is started for this.
-async fn own_connection(server: &Server, name: &str) -> Option<(crate::app_server::Upstream, u64)> {
+/// Initializes a connection of the server's own under the client name `name` and returns the id
+/// counter of `reset_ask` on it.
+async fn initialize_own(upstream: &mut crate::app_server::Upstream, name: &str) -> Option<u64> {
     use futures::SinkExt;
     use tokio_tungstenite::tungstenite::Message;
 
-    let mut upstream = server.app_server.connect_once().await.ok()?;
     let mut next_id: u64 = 0;
     let initialize = json!({
         "clientInfo": { "name": name, "title": null, "version": env!("CARGO_PKG_VERSION") },
         "capabilities": { "experimentalApi": true },
     });
-    reset_ask(&mut upstream, &mut next_id, "initialize", initialize).await?;
+    reset_ask(upstream, &mut next_id, "initialize", initialize).await?;
     let _ = upstream
         .send(Message::Text(json!({ "method": "initialized" }).to_string().into()))
         .await;
-    Some((upstream, next_id))
+    Some(next_id)
 }
 
 /// Holds the bounds of `turn` after its last tab closed, over a connection of the server's own,
-/// until the turn ends. A follower that loses the app-server leaves the watch for the next sweep.
+/// until the turn ends. With nothing listening, or no such thread, no turn runs and the watch goes;
+/// a follower that loses its connection, or gets no answer, leaves it for the next sweep.
 async fn follow_orphaned_turn(server: Arc<Server>, follower: crate::relay::Shared, thread: String, turn: String) {
     follow_turn(&server, &follower, &thread, &turn).await;
     // As a closing tab: to a page that follows the thread by now, or back to the sweep.
@@ -5973,11 +5976,17 @@ async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &
     use futures::StreamExt;
     use tokio_tungstenite::tungstenite::Message;
 
-    let (mut upstream, mut next_id) = own_connection(server, "ragon-web-bounds").await?;
+    // Nothing listening (none is started for this): no thread is loaded, so no turn runs.
+    let Ok(mut upstream) = server.app_server.connect_once().await else {
+        server.chat_repos.remove_turn_watch(Some(turn), thread);
+        return Some(());
+    };
+    let mut next_id = initialize_own(&mut upstream, "ragon-web-bounds").await?;
     reset_ask(&mut upstream, &mut next_id, "thread/resume", json!({ "threadId": thread })).await?;
     // Asked after the resume, so a turn that ends from here on is reported by a notification.
     let turns = reset_ask(&mut upstream, &mut next_id, "thread/turns/list", json!({ "threadId": thread, "limit": 1, "sortDirection": "desc" })).await?;
-    let latest = turns.pointer("/result/data")?.get(0);
+    // An answer without the turns is a refusal: the app-server has no such thread.
+    let latest = turns.pointer("/result/data").and_then(|data| data.get(0));
     let running = latest.is_some_and(|latest| {
         latest.get("id").and_then(Value::as_str) == Some(turn)
             && latest.get("status").and_then(Value::as_str) == Some("inProgress")
