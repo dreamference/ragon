@@ -46,3 +46,5 @@
 4857 ragon-docs-rs/src/requests.rs::drain_keeps_concurrent_rebuild
 4758 tests/test_release_install.py::test_install_stops_before_a_download_when_the_shared_update_lock_is_held
 4446 ragon-rs/image-search/src/config.rs::unnamed_image_search_does_not_take_a_port_from_either_of_two_services
+6311 desktop/ui/src/appWorktreeHandoff.test.tsx::overlapping hand-offs create one move and keep pending edits in the chat's checkout (bug #6311)
+6311 desktop/ui/src/appWorktreeHandoff.test.tsx::sending during a hand-off does not write into the old checkout or lose the edit (bug #6311)
