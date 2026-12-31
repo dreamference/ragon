@@ -564,6 +564,33 @@ describe("desktop automations bridge", () => {
     }
   });
 
+  it.fails("saves and resumes on a Mac whose own scheduler ticks beside a stopped Web's token (bug #6780)", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    try {
+      const webDir = privateWebDir(codexHome);
+      const listener = net.createServer();
+      await listen(listener, webDir);
+      await new Promise<void>((resolve, reject) => listener.close((err) => err ? reject(err) : resolve()));
+      fs.writeFileSync(path.join(webDir, "token"), "fixture-token\n");
+      const agents = path.join(home, "Library", "LaunchAgents");
+      fs.mkdirSync(agents, { recursive: true });
+      fs.writeFileSync(path.join(agents, "ai.dreamference.ragon-automations.plist"), "<plist/>\n");
+      const sidecars = path.join(codexHome, "ragon-automations");
+      fs.mkdirSync(sidecars);
+      fs.writeFileSync(path.join(sidecars, "scheduler.json"), JSON.stringify({ last_tick_ms: Date.now() }));
+
+      const send = (method: string, route: string, body?: object) =>
+        automationsRequest(codexHome, home, method, `/api/automations${route}`, body, undefined, "darwin", MACHINE_FILE_OK);
+      const daily = { id: "standalone", kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
+      await expect(send("POST", "", daily)).resolves.toMatchObject({ automation: { id: "standalone" } });
+      await send("PATCH", "/standalone", { status: "PAUSED" });
+      await expect(send("PATCH", "/standalone", { status: "ACTIVE" })).resolves.toMatchObject({ automation: { file: { status: "ACTIVE" } } });
+      expect(await send("GET", "")).not.toHaveProperty("not_run_here");
+    } finally {
+      cleanup();
+    }
+  });
+
   // Bug #3879: as `ragon web` says it (automations-sched/src/api.rs).
   it("says that a requirements file cannot be read where `ragon web` does not answer", async () => {
     const { home, codexHome, cleanup } = tempHome();
