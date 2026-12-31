@@ -6,7 +6,7 @@
 // first (policy.ts, the rules of `ragon-rs/web/policy.json` that `ragon web` enforces too), so a bug
 // in the UI cannot reach a method that would replace Ragon's prompt, provider or policy, pair
 // the machine with the upstream vendor, or upload anything. Everything the server writes passes
-// `classify`, and `BusyTracker` keeps the marker Night Shift reads to know whether a turn is
+// `classify`, and `BusyTracker` (busy.ts) keeps the marker Night Shift reads to know whether a turn is
 // running (§8.3). No Electron here, so this tests on its own.
 
 import { isIP } from "node:net";
@@ -16,6 +16,8 @@ import path from "node:path";
 import { HEARTBEAT_CLIENT_ID_PREFIX } from "../../shared/policy";
 import { fullName, programFile, programIn, programOnPath, type Looking } from "./platform";
 import { parseToml } from "./toml";
+
+export { BusyTracker } from "./busy";
 
 type JsonObject = Record<string, unknown>;
 
@@ -67,59 +69,6 @@ export class HeartbeatTurns {
     const { threadId, turnId, namespace, tool } = message.params;
     return tool === "automation_update" && (namespace === undefined || namespace === null || namespace === "codex_app")
       && typeof threadId === "string" && typeof turnId === "string" && this.turns.get(threadId) === turnId;
-  }
-}
-
-/** The threads with a turn running, from the server's own notifications, and the marker that tells Night Shift about them (§8.3). */
-export class BusyTracker {
-  private readonly threads = new Set<string>();
-  /** Threads the server called active: it says so to every client, also to one that does not follow the thread. */
-  private readonly active = new Set<string>();
-
-  /** Notes a notification. Returns true when the set of busy threads changed. */
-  observe(method: string, params: unknown): boolean {
-    const thread = isObject(params) && typeof params.threadId === "string" ? params.threadId : null;
-    if (thread === null) return false;
-    switch (method) {
-      case "turn/started":
-        if (this.threads.has(thread)) return false;
-        this.threads.add(thread);
-        return true;
-      case "turn/completed":
-      case "thread/closed":
-        this.active.delete(thread);
-        return this.threads.delete(thread);
-      case "thread/status/changed":
-        if (isObject(params) && isObject(params.status) && params.status.type === "active") this.active.add(thread);
-        else this.active.delete(thread);
-        return false;
-      default:
-        return false;
-    }
-  }
-
-  /** Whether the thread works now, by what the server said last. */
-  isWorking(thread: string): boolean {
-    return this.threads.has(thread) || this.active.has(thread);
-  }
-
-  get isBusy(): boolean {
-    return this.threads.size > 0;
-  }
-
-  /** The marker's contents: the busy threads, for a person reading the folder. */
-  markerText(): string {
-    return JSON.stringify({ threads: [...this.threads].sort() });
-  }
-
-  /** Writes the marker while a turn runs and removes it when none does. */
-  syncMarker(marker: string): void {
-    if (this.isBusy) {
-      fs.mkdirSync(path.dirname(marker), { recursive: true });
-      fs.writeFileSync(marker, this.markerText());
-    } else {
-      fs.rmSync(marker, { force: true });
-    }
   }
 }
 

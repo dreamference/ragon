@@ -13,7 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Prefs } from "../../electron/src/prefs";
-import { BusyTracker } from "../../electron/src/bridge";
+import { BusyTracker } from "../../electron/src/busy";
 import { WorktreeCleanup, type CleanupRequest } from "../../electron/src/worktree-cleanup";
 import { bindThread, create } from "../../electron/src/worktree";
 import * as realGit from "../../electron/src/git";
