@@ -36,6 +36,7 @@ from dreamference.node.node_job import (
     NodeJob,
 )
 from dreamference.node.node_pairing import NodePairing
+from dreamference.node.node_received_tar import NodeReceivedTar
 from dreamference.runner.safe_git import SafeGit
 
 SLUG_SAFE_PUNCTUATION: Final[str] = "._-"
@@ -466,6 +467,8 @@ class NodeJobSender:
         if not (branch_ok and files_ok):
             _say(f"⚠️  The complete result has not arrived. {retry}")
             return False
+        if check_out and not (job.get("branch") or expected or unknown_out):
+            _say(f"The job {job_id} changed no files.")
         confirmed = NodePairing.run(record, f"job-fetched {job_id}").returncode == 0
         # The node stamps its shorter keep by its own clock; the next list carries it here.
         if not confirmed:
@@ -563,7 +566,7 @@ class NodeJobSender:
                 paths.add(root / filtered.name)
                 return filtered
 
-            with tarfile.open(fileobj=stream, mode="r|", errorlevel=2) as archive:
+            with NodeReceivedTar.open(fileobj=stream, mode="r|", errorlevel=2) as archive:
                 archive.extractall(target, filter=received)
             # A link may precede its target. Count only this transfer's final, contained files.
             return sum(path.is_file() for path in paths if path.resolve().is_relative_to(root))

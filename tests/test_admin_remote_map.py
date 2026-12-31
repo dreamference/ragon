@@ -13,8 +13,6 @@ from collections import Counter
 from pathlib import Path
 from types import ModuleType
 
-import pytest
-
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.forge import forge_serve
 from dreamference.night_shift import night_shift_remote
@@ -217,6 +215,5 @@ def test_rows_name_real_catalogue_actions():
         assert bool(row["actions"]) == (row["class"] == "action")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5220: the job-list row names only node jobs")
 def test_the_job_list_row_names_every_command_that_sends_it():
     assert set(ROWS["job-list"]["cli"]) == {"node jobs", "node run", "node fetch"}

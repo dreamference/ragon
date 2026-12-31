@@ -5164,7 +5164,6 @@ def test_a_job_whose_unit_was_ended_keeps_its_files(job_node, monkeypatch):
     assert "without a result" in record["note"] and str(tree) in record["note"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #5220: node fetch is silent for a job without files")
 def test_fetch_reports_that_a_finished_job_changed_no_files(tmp_path, monkeypatch, capsys):
     from dreamference.node import NodeJobSender, NodePairing
 
@@ -5240,9 +5239,6 @@ def test_fetch_acknowledges_only_complete_results(tmp_path, monkeypatch, capsys,
         assert f"node fetch {job_id}" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #5220: fetch is silent for empty jobs or withholds the receipt"
-)
 @pytest.mark.parametrize("has_output", [False, True], ids=["no-files", "utime-refused"])
 def test_fetch_reports_or_acknowledges_results(tmp_path, monkeypatch, capsys, has_output):
     import io

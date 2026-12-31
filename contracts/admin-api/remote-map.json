@@ -564,7 +564,9 @@
    "class": "action",
    "scope": "read",
    "cli": [
-    "node jobs"
+    "node jobs",
+    "node run",
+    "node fetch"
    ],
    "actions": [
     "peer.job-list"
