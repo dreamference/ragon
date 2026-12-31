@@ -826,7 +826,9 @@ async fn a_held_conversation_is_archived_and_deleted_from_another_device() {
     assert_eq!(shown_conflicts(&mut agent, &laptop), 1, "archived, and still in conflict");
     assert_eq!(post(&hub, &format!("/api/sync/threads/{THREAD}/delete"), &browser).await, 200);
     agent.cycle(&hub_client).await;
-    assert_eq!(calls(&scratch.dir.join("laptop-bin")).last(), Some(&format!("delete --force {THREAD}")));
+    // Its file holds turns the hub never had, so it is kept and said to be (#5615); the conflict ends.
+    assert_eq!(calls(&scratch.dir.join("laptop-bin")), [format!("archive {THREAD}")]);
+    assert!(agent.state.kept.contains_key(THREAD), "{:?}", agent.state.kept);
     assert_eq!(shown_conflicts(&mut agent, &laptop), 0);
 }
 
