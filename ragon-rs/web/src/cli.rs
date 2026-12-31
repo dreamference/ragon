@@ -2775,13 +2775,31 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
         pub(super) static SYSTEM: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
     }
 
-    /// The status line and the body of one request to the server on loopback `port`.
-    fn http(port: u16, method: &str, path: &str) -> String {
+    /// The system a test says it runs on, until this is dropped.
+    struct RunsOn;
+
+    impl RunsOn {
+        fn mac() -> RunsOn {
+            SYSTEM.set(Some("macos"));
+            RunsOn
+        }
+    }
+
+    impl Drop for RunsOn {
+        fn drop(&mut self) {
+            SYSTEM.set(None);
+        }
+    }
+
+    /// The status line, headers and body of one request to the server on loopback `port`, with the
+    /// header lines a test adds: none is sent for it.
+    fn http(port: u16, method: &str, path: &str, headers: &[&str]) -> String {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let headers: String = headers.iter().map(|line| format!("{line}\r\n")).collect();
         write!(
             stream,
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/html\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{headers}Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
         )
         .unwrap();
         let mut answer = String::new();
@@ -2789,21 +2807,16 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
         answer
     }
 
-    /// Bug #5595: a Mac without a primary keeps no accounts, so its sign-in page lets nobody in. The
-    /// real server and the real commands, told that they run on macOS.
-    #[tokio::test]
-    async fn a_mac_without_a_primary_offers_no_sign_in() {
-        SYSTEM.set(Some("macos"));
-        let home = scratch("mac-alone");
+    fn lone_home(tag: &str) -> Environment {
+        let home = scratch(tag);
         std::fs::create_dir_all(home.join(".ragon")).unwrap();
-        let environment = Environment {
-            codex_home: home.join(".ragon"),
-            home: home.clone(),
-            ragon: PathBuf::from("/nonexistent/ragon"),
-            child_env: Vec::new(),
-        };
+        Environment { codex_home: home.join(".ragon"), home, ragon: PathBuf::from("/nonexistent/ragon"), child_env: Vec::new() }
+    }
+
+    /// Runs the real server of `environment` on a port of its own while `ask` talks to it from
+    /// another thread.
+    async fn while_serving<T: Send + 'static>(environment: &Environment, ask: impl FnOnce(u16, PathBuf) -> T + Send + 'static) -> T {
         let state = environment.state_dir();
-        let words = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
         let args = words(&["--port", "0"]);
         let gate = RunnerGate::for_ragon_path(environment.ragon.clone());
         let asked = async {
@@ -2816,21 +2829,174 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
                     break;
                 }
             }
-            let answers = tokio::task::spawn_blocking(move || (http(port, "GET", "/"), http(port, "POST", "/api/auth/login")))
-                .await
-                .unwrap();
-            (answers, run_cli(&words(&["open", "--print-url"]), environment.clone()).await)
+            tokio::task::spawn_blocking(move || ask(port, state)).await.unwrap()
         };
-        let ((page, login), open) = tokio::select! {
-            code = serve_command(&args, &environment, gate) => panic!("the server ended with {code}"),
+        tokio::select! {
+            code = serve_command(&args, environment, gate) => panic!("the server ended with {code}"),
             asked = asked => asked,
-        };
-        let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    /// Bug #5595: a Mac without a primary keeps no accounts, so its sign-in page lets nobody in. The
+    /// real server and the real commands, told that they run on macOS.
+    #[tokio::test]
+    async fn a_mac_without_a_primary_offers_no_sign_in() {
+        let _mac = RunsOn::mac();
+        let environment = lone_home("mac-alone");
+        let (page, login) = while_serving(&environment, |port, _| {
+            let page = http(port, "GET", "/", &["Accept: text/html"]);
+            (page, http(port, "POST", "/api/auth/login", &[]))
+        })
+        .await;
+        let open = run_cli(&words(&["open", "--print-url"]), environment.clone()).await;
+        let _ = std::fs::remove_dir_all(&environment.home);
         for answer in [page, login] {
             assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
             assert!(answer.contains("this Mac keeps no accounts"), "{answer}");
         }
         assert_eq!(open, 1, "`ragon web open` names no page to sign in at");
+    }
+
+    /// Bug #5595: neither a program that asks for no HTML nor the routes that lead to the accounts
+    /// service get a sign-in page or a 502.
+    #[tokio::test]
+    async fn a_mac_without_a_primary_refuses_every_way_to_sign_in() {
+        let _mac = RunsOn::mac();
+        let environment = lone_home("mac-refuses");
+        const REFUSED: &[(&str, &str)] = &[
+            ("GET", "/"), ("GET", "/index.html"), ("GET", "/account"), ("GET", "/status"), ("GET", "/signin"),
+            ("GET", "/device"), ("GET", "/codex/device"), ("GET", "/oauth/authorize"), ("GET", "/invite"),
+            ("GET", "/login"), ("GET", "/login?code=abc"), ("POST", "/oauth/token"), ("POST", "/oauth/revoke"),
+            ("GET", "/ragon/v1/users/me"), ("POST", "/ragon/v1/users/me"), ("POST", "/auth/enterprise/start"),
+            ("GET", "/auth/enterprise/mode"), ("GET", "/auth/enterprise/callback?code=a&state=b"),
+        ];
+        // What a lone Mac still serves, its own programs' sign-ins among it.
+        const SERVED: &[(&str, &str, &[&str])] = &[
+            ("GET", "/healthz", &[]),
+            ("GET", "/ragon/v1/ca.pem", &[]),
+            ("GET", "/api/automations", &[]),
+            ("GET", "/login?code=abc&bridge=1", &[]),
+            ("GET", "/login?code=abc", &["X-Ragon-App: 1"]),
+        ];
+        let (refused, served) = while_serving(&environment, |port, _| {
+            let refused: Vec<_> = REFUSED
+                .iter()
+                .flat_map(|(method, path)| [&[][..], &["Accept: */*"][..]].map(|headers| (*method, *path, http(port, method, path, headers))))
+                .collect();
+            let served: Vec<_> = SERVED.iter().map(|(method, path, headers)| (*path, http(port, method, path, headers))).collect();
+            (refused, served)
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&environment.home);
+        let open: Vec<_> = refused
+            .iter()
+            .filter(|(_, _, answer)| !(answer.starts_with("HTTP/1.1 403") && answer.contains("this Mac keeps no accounts")))
+            .map(|(method, path, answer)| format!("{method} {path}: {}", answer.lines().next().unwrap_or_default()))
+            .collect();
+        assert!(open.is_empty(), "not refused: {open:#?}");
+        for (path, answer) in served {
+            assert!(!answer.is_empty() && !answer.contains("keeps no accounts"), "{path}: {answer}");
+        }
+    }
+
+    /// Bug #5595: the public listener of a lone Mac signs nobody in either.
+    #[tokio::test]
+    async fn the_public_listener_of_a_mac_without_a_primary_offers_no_sign_in() {
+        use tower::ServiceExt as _;
+        let dir = scratch("mac-public");
+        let state_dir = dir.join("codex/web");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let server = Server::new(Config {
+            codex_home: dir.join("codex"),
+            state_dir,
+            port: 1,
+            lan_names: Vec::new(),
+            public_names: Vec::new(),
+            socket: dir.join("app.sock"),
+            launch: Launch { ragon: PathBuf::from("/nonexistent/ragon"), env: Vec::new(), log: dir.join("app-server.log") },
+            images_dir: dir.join("images"),
+            speech_addr: "127.0.0.1:9".to_string(),
+            accounts_addr: "127.0.0.1:9".to_string(),
+            user_config: None,
+            forge_url: None,
+            phone_admin: None,
+            monitor: None,
+            monitor_store: None,
+            accounts_url: None,
+        })
+        .unwrap();
+        server.primary.keep_no_accounts();
+        let request = axum::http::Request::get("/signin").body(axum::body::Body::empty()).unwrap();
+        let router = crate::server::router(server).layer(axum::Extension(crate::public::FromPublic));
+        let answer = router.oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), 403);
+        let body = axum::body::to_bytes(answer.into_body(), 4096).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("this Mac keeps no accounts"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Bug #5595: the desktop app's Scheduled talks to the `ragon web` of a lone Mac, which nobody
+    /// can sign in to.
+    #[tokio::test]
+    async fn the_desktop_app_reaches_the_automations_of_a_mac_without_a_primary() {
+        let _mac = RunsOn::mac();
+        let environment = lone_home("mac-app");
+        let (login, list, create) = while_serving(&environment, |port, state| {
+            let code = auth::random_hex(16);
+            let expires = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 60;
+            auth::write_private(&state.join(auth::APP_LOGINS).join(auth::sha256_hex(&code)), &serde_json::json!({ "expires": expires }).to_string()).unwrap();
+            // The session lasts for as long as this answer is held open.
+            let mut held = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            held.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            write!(held, "GET /login?code={code} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Ragon-App: 1\r\n\r\n").unwrap();
+            let mut login = Vec::new();
+            let mut chunk = [0; 1024];
+            while !String::from_utf8_lossy(&login).contains("\r\n\r\n") || (login.starts_with(b"HTTP/1.1 200") && !String::from_utf8_lossy(&login).contains("signed_in")) {
+                match held.read(&mut chunk) {
+                    Ok(n) if n > 0 => login.extend_from_slice(&chunk[..n]),
+                    _ => break,
+                }
+            }
+            let login = String::from_utf8_lossy(&login).into_owned();
+            let cookie = login.split(&format!("{}=", auth::APP_COOKIE)).nth(1).and_then(|rest| rest.split(';').next()).unwrap_or("none");
+            let cookie = format!("Cookie: {}={cookie}", auth::APP_COOKIE);
+            let list = http(port, "GET", "/api/automations", &[&cookie]);
+            let create = http(port, "POST", "/api/automations", &[&cookie]);
+            drop(held);
+            (login, list, create)
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&environment.home);
+        assert!(login.starts_with("HTTP/1.1 200"), "{login}");
+        assert!(list.starts_with("HTTP/1.1 200"), "{list}");
+        // An empty task is refused for what it lacks, after the app was let in.
+        assert!(create.starts_with("HTTP/1.1 400") || create.starts_with("HTTP/1.1 422"), "{create}");
+    }
+
+    /// Bug #5595: `ragon web pair` and `ragon web phone on` of a lone Mac send nobody to a sign-in.
+    #[tokio::test]
+    async fn the_commands_of_a_mac_without_a_primary_name_no_account() {
+        const CHILD: &str = "RAGON_TEST_LONE_MAC_HOME";
+        if let Some(home) = std::env::var_os(CHILD) {
+            let _mac = RunsOn::mac();
+            let home = PathBuf::from(home);
+            let environment = Environment { codex_home: home.join(".ragon"), home, ragon: PathBuf::from("/nonexistent/ragon"), child_env: Vec::new() };
+            assert_eq!(run_cli(&words(&["pair"]), environment.clone()).await, 0);
+            assert_eq!(run_cli(&words(&["phone", "on"]), environment).await, 0);
+            return;
+        }
+        let environment = lone_home("mac-commands");
+        let name = "cli::tests::the_commands_of_a_mac_without_a_primary_name_no_account";
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture"])
+            .env(CHILD, &environment.home)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&environment.home);
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success(), "{said}{}", String::from_utf8_lossy(&child.stderr));
+        assert_eq!(said.matches("this Mac keeps no accounts").count(), 2, "{said}");
+        assert!(!said.contains("username") && !said.contains("Ragon account"), "{said}");
     }
 
     #[tokio::test]
