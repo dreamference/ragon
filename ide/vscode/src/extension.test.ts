@@ -952,6 +952,42 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
     }
   });
 
+  test.fails("bug #6634: a CODEX_HOME replaced under an unchanged directory identity is watched again", async () => {
+    let status: unknown = SIGNED_IN_ADA;
+    // The folder stays what it is to stat, as ext4 has it for a folder made again within a tick.
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-tick-"));
+    onTestFinished(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+    const home = path.join(tmpRoot, "codex-home");
+    fs.mkdirSync(home);
+    const harness = createHarness({
+      codexHome: home,
+      status: () => status,
+      onChildWrite: (child, frame) => {
+        if (frame.method === "account/logout") child.emit({ id: frame.id, result: {} });
+      },
+    });
+    const watching = countedWatch();
+    harness.options.watch = watching.watch;
+
+    activate(context, harness.options);
+    const view = openSidebarView();
+    const { bridge, events } = connectPreload(view.webview);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    await bridge.sendMessageFromView({ type: "account/state" });
+    expect(watching.created()).toBe(1);
+
+    // The watch reports its own folder, by name: it was removed and may be there again already.
+    status = SIGNED_OUT;
+    watching.fire("codex-home");
+    expect(watching.created()).toBe(2);
+    expect(watching.open()).toBe(1);
+    // What was written while the old watch was dead is read.
+    await vi.waitFor(() => expect(events).toEqual([ACCOUNT_UPDATED_FRAME]));
+
+    for (const sub of subscriptions) sub.dispose();
+    expect(watching.open()).toBe(0);
+  });
+
   test("speaks JSONL over a real ChildProcess end-to-end and stops it on dispose", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-proc-"));
     try {
