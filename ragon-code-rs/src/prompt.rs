@@ -41,9 +41,9 @@ pub fn ready(repo: &Repo) -> bool {
     if !repo.is_git {
         return false;
     }
-    let (graph, _) = crate::graph::locate(repo);
+    let graph = matches!(crate::graph::locate(repo), Ok(Some((graph, _))) if graph.is_file());
     let manifest = crate::manifest::Manifest::load(&repo.scip_dir());
-    graph.is_file() || manifest.runs.values().any(|r| !r.store.is_empty())
+    graph || manifest.runs.values().any(|r| !r.store.is_empty())
 }
 
 /// Characters the submodules line may add to the block, which rides on every turn.

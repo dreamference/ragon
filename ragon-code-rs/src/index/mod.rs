@@ -314,18 +314,20 @@ fn exclude_from_git(repo: &Repo, entry: &str) -> Result<()> {
 
 /// `ragon-code forget`: deletes this repository's graph and SCIP stores.
 pub fn forget(repo: &Repo) -> Result<()> {
-    let (graph, _) = crate::graph::locate(repo);
-    for path in [
-        graph.clone(),
-        PathBuf::from(format!("{}-wal", graph.display())),
-        PathBuf::from(format!("{}-journal", graph.display())),
-    ] {
-        match std::fs::remove_file(&path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(error)
-                    .with_context(|| format!("removing graph file {}", path.display()));
+    // None: the database of this repository's name is another one's, and stays.
+    if let Some((graph, _)) = crate::graph::locate(repo)? {
+        for path in [
+            graph.clone(),
+            PathBuf::from(format!("{}-wal", graph.display())),
+            PathBuf::from(format!("{}-journal", graph.display())),
+        ] {
+            match std::fs::remove_file(&path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error)
+                        .with_context(|| format!("removing graph file {}", path.display()));
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
     let scip = repo.scip_dir();

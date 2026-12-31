@@ -1647,7 +1647,6 @@ fn a_body_search_over_the_byte_bound_is_skipped_and_says_so() {
 
 #[test]
 #[cfg(unix)]
-#[ignore = "bug #6482: two paths with one database name share one graph"]
 fn colliding_roots_do_not_share_a_graph() {
     let dir = tempfile::tempdir().unwrap();
     let tmp = dir.path().canonicalize().unwrap();

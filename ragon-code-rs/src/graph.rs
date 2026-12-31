@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, ErrorCode, OpenFlags, OptionalExtension};
 
 use crate::manifest::FileStamp;
 use crate::paths::{self, Repo};
@@ -147,28 +147,70 @@ fn find_by_root(cache: &Path, root: &Path) -> Option<(PathBuf, String)> {
     None
 }
 
+/// Whether the database at `path` records `project` as the index of a folder other than `root`:
+/// two paths can give one name. A file that records nothing readable is nobody else's.
+///
+/// # Errors
+/// The database is busy, so that whose it is cannot be read.
+fn of_another_root(path: &Path, project: &str, root: &Path) -> Result<bool> {
+    let read = || -> rusqlite::Result<Option<String>> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(Duration::from_secs(2))?;
+        conn.query_row(
+            "SELECT root_path FROM projects WHERE name = ?1",
+            [project],
+            |r| r.get(0),
+        )
+        .optional()
+    };
+    let recorded = match read() {
+        Ok(Some(recorded)) => PathBuf::from(recorded),
+        Ok(None) => return Ok(false),
+        Err(error)
+            if matches!(
+                error.sqlite_error_code(),
+                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+            ) =>
+        {
+            return Err(error).with_context(|| format!("reading {}", path.display()));
+        }
+        Err(_) => return Ok(false),
+    };
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    Ok(recorded != root && real(&recorded) != real(root))
+}
+
 /// The graph database and project for a repository: `RAGON_CODE_GRAPH_DB` and
 /// `RAGON_CODE_PROJECT` when set (tests, and any caller that knows better), else
-/// `<cache>/<project>.db` for the main worktree.
-pub fn locate(repo: &Repo) -> (PathBuf, String) {
-    let project =
-        std::env::var("RAGON_CODE_PROJECT").unwrap_or_else(|_| project_name(&repo.main_root));
+/// `<cache>/<project>.db` for the main worktree. `None` when the database of that name is another
+/// folder's and no other names this one.
+///
+/// # Errors
+/// The database of that name is busy.
+pub fn locate(repo: &Repo) -> Result<Option<(PathBuf, String)>> {
+    let named = std::env::var("RAGON_CODE_PROJECT").ok();
+    let told = named.is_some();
+    let project = named.unwrap_or_else(|| project_name(&repo.main_root));
     if let Ok(path) = std::env::var("RAGON_CODE_GRAPH_DB") {
-        return (PathBuf::from(path), project);
+        return Ok(Some((PathBuf::from(path), project)));
     }
     let path = cache_dir().join(format!("{project}.db"));
     if !path.is_file() {
-        if let Some(found) = find_by_root(&cache_dir(), &repo.main_root) {
-            return found;
-        }
+        let found = find_by_root(&cache_dir(), &repo.main_root);
+        return Ok(Some(found.unwrap_or((path, project))));
     }
-    (path, project)
+    if !told && of_another_root(&path, &project, &repo.main_root)? {
+        return Ok(find_by_root(&cache_dir(), &repo.main_root));
+    }
+    Ok(Some((path, project)))
 }
 
 impl GraphStore {
     /// Opens the repository's graph read-only, with a 2 s busy timeout, and checks its schema.
     pub fn open(repo: &Repo) -> Result<Option<GraphStore>> {
-        let (path, project) = locate(repo);
+        let Some((path, project)) = locate(repo)? else {
+            return Ok(None);
+        };
         if !path.is_file() {
             return Ok(None);
         }
