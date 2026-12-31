@@ -450,6 +450,8 @@ pub fn captcha_token(link: &str) -> Option<String> {
 pub(crate) const ACCOUNT_REQUIRED: &str =
     "Signal setup needs a Ragon account. Enable accounts on the node if disabled, create an account with `ragon-admin node user add <name>`, then run `ragon login` and retry.";
 
+const NOT_SIGNED_IN: &str = "Not signed in. Run ragon login, then ragon signal setup: a Signal bridge is bound to your account.";
+
 const ACCOUNT_STATUS_UNAVAILABLE: &str = "Could not check the node's account status. Check that the node is reachable and retry Signal setup.";
 
 /// Check the same node that `ragon pair signal` will contact before linking or registering.
@@ -468,6 +470,8 @@ pub(crate) fn require_account(ragon: &Path) -> Result<(), &'static str> {
         .ok_or(ACCOUNT_STATUS_UNAVAILABLE)?;
     match (status["reachable"].as_bool(), status["accounts"].as_bool(), status["setup"].as_bool()) {
         (Some(true), Some(false), _) | (Some(true), Some(true), Some(true)) => Err(ACCOUNT_REQUIRED),
+        // `ragon pair signal` would refuse after the linking.
+        (Some(true), Some(true), Some(false)) if status["signedIn"] == false && status["apiKey"] != true => Err(NOT_SIGNED_IN),
         (Some(true), Some(true), Some(false)) => Ok(()),
         _ => Err(ACCOUNT_STATUS_UNAVAILABLE),
     }
@@ -917,7 +921,6 @@ mod tests {
     /// `ragon pair signal` refuses a node nobody is signed in on, so nothing is linked before it (#1147).
     #[cfg(unix)]
     #[test]
-    #[ignore = "bug #1147"]
     fn bug_1147_setup_stops_before_linking_when_nobody_is_signed_in() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("ragon-signal-signed-{:032x}", rand::random::<u128>()));
