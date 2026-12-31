@@ -174,7 +174,8 @@ def test_untrusted_identities_merge_the_list_and_the_refusal_count_without_dupli
 @pytest.mark.parametrize(
     "refusal",
     [
-        "sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper",
+        "sudo: a terminal is required to read the password; "
+        "either use the -S option to read from standard input or configure an askpass helper",
         "sudo: a password is required",
     ],
 )
