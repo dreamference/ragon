@@ -2126,5 +2126,6 @@
   "admin.messageLog.messageLogText.failed": "无法读取消息日志。",
   "admin.shell.en.browserOnlyAdmin": "此节点的 Admin 在节点本机的浏览器中打开。",
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used}（容量 {capacity}）",
-  "admin.shell.en.messengerThreadHelp": "默认情况下，暂停后仍会继续当前会话。发送 /new 可重新开始。要启用超时，请在节点用户配置的 [chat] 部分将 new_thread_after_hours 设为正数。"
+  "admin.shell.en.messengerThreadHelp": "默认情况下，暂停后仍会继续当前会话。发送 /new 可重新开始。要启用超时，请在节点用户配置的 [chat] 部分将 new_thread_after_hours 设为正数。",
+  "admin.backups.backupsText.jobUnread": "无法读取此任务的进度。请在“任务”中查看其结束情况。"
 }

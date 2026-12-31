@@ -2126,5 +2126,6 @@
   "admin.messageLog.messageLogText.failed": "Không đọc được nhật ký tin nhắn.",
   "admin.shell.en.browserOnlyAdmin": "Admin của nút này được mở trong trình duyệt trên chính nút đó.",
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (sức chứa {capacity})",
-  "admin.shell.en.messengerThreadHelp": "Theo mặc định, khi tạm ngừng, cuộc trò chuyện hiện tại vẫn được giữ. Gửi /new để bắt đầu lại từ đầu. Để bật giới hạn thời gian, đặt new_thread_after_hours thành một số dương trong mục [chat] của cấu hình người dùng trên nút."
+  "admin.shell.en.messengerThreadHelp": "Theo mặc định, khi tạm ngừng, cuộc trò chuyện hiện tại vẫn được giữ. Gửi /new để bắt đầu lại từ đầu. Để bật giới hạn thời gian, đặt new_thread_after_hours thành một số dương trong mục [chat] của cấu hình người dùng trên nút.",
+  "admin.backups.backupsText.jobUnread": "Không thể đọc tiến độ của công việc này. Xem Công việc để biết nó đã kết thúc ra sao."
 }

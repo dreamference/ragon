@@ -2126,5 +2126,6 @@
   "admin.messageLog.messageLogText.failed": "సందేశాల లాగ్ చదవలేకపోయింది.",
   "admin.shell.en.browserOnlyAdmin": "ఈ నోడ్ అడ్మిన్ నోడ్‌పైనే బ్రౌజర్‌లో తెరవబడుతుంది.",
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (సామర్థ్యం {capacity})",
-  "admin.shell.en.messengerThreadHelp": "విరామం తర్వాత కూడా డిఫాల్ట్‌గా ప్రస్తుత థ్రెడ్ కొనసాగుతుంది. కొత్తగా ప్రారంభించడానికి /new పంపండి. సమయ పరిమితిని ఆన్ చేయడానికి, నోడ్ వినియోగదారు కాన్ఫిగరేషన్‌లోని [chat] విభాగంలో new_thread_after_hoursకు ధన సంఖ్యను ఇవ్వండి."
+  "admin.shell.en.messengerThreadHelp": "విరామం తర్వాత కూడా డిఫాల్ట్‌గా ప్రస్తుత థ్రెడ్ కొనసాగుతుంది. కొత్తగా ప్రారంభించడానికి /new పంపండి. సమయ పరిమితిని ఆన్ చేయడానికి, నోడ్ వినియోగదారు కాన్ఫిగరేషన్‌లోని [chat] విభాగంలో new_thread_after_hoursకు ధన సంఖ్యను ఇవ్వండి.",
+  "admin.backups.backupsText.jobUnread": "ఈ జాబ్ పురోగతిని చదవలేకపోయాము. ఇది ఎలా ముగిసిందో వ్యవహారాలులో చూడండి."
 }

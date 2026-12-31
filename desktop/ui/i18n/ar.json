@@ -2126,5 +2126,6 @@
   "admin.messageLog.messageLogText.failed": "تعذرت قراءة سجل الرسائل.",
   "admin.shell.en.browserOnlyAdmin": "يُفتح Admin لهذه العقدة في المتصفح على العقدة نفسها.",
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (السعة {capacity})",
-  "admin.shell.en.messengerThreadHelp": "لا يؤدي التوقف المؤقت افتراضيًا إلى إنهاء المحادثة الحالية. أرسل /new للبدء من جديد. لتفعيل مهلة، اضبط new_thread_after_hours على رقم موجب في القسم [chat] من إعدادات المستخدم على العقدة."
+  "admin.shell.en.messengerThreadHelp": "لا يؤدي التوقف المؤقت افتراضيًا إلى إنهاء المحادثة الحالية. أرسل /new للبدء من جديد. لتفعيل مهلة، اضبط new_thread_after_hours على رقم موجب في القسم [chat] من إعدادات المستخدم على العقدة.",
+  "admin.backups.backupsText.jobUnread": "تعذرت قراءة تقدم هذه المهمة. راجع المهام لمعرفة كيف انتهت."
 }

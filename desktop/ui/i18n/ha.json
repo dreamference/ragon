@@ -2126,5 +2126,6 @@
   "admin.messageLog.messageLogText.failed": "Ba a iya karanta rajistar saƙonni ba.",
   "admin.shell.en.browserOnlyAdmin": "Ana buɗe Gudanarwar wannan kullin a cikin burauza a kan kullin da kansa.",
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (iyakar ɗauka {capacity})",
-  "admin.shell.en.messengerThreadHelp": "Idan an ɗan dakata, tattaunawar yanzu tana ci gaba ta tsohuwa. Aika /new don fara sabuwa. Don kunna iyakar lokaci, saka lamba mai kyau (sama da sifili) a new_thread_after_hours a sashen [chat] na saitunan mai amfani na node."
+  "admin.shell.en.messengerThreadHelp": "Idan an ɗan dakata, tattaunawar yanzu tana ci gaba ta tsohuwa. Aika /new don fara sabuwa. Don kunna iyakar lokaci, saka lamba mai kyau (sama da sifili) a new_thread_after_hours a sashen [chat] na saitunan mai amfani na node.",
+  "admin.backups.backupsText.jobUnread": "Ba a iya karanta ci gaban wannan aikin ba. Duba Ayyuka don ganin yadda ya ƙare."
 }

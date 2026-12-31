@@ -2126,5 +2126,6 @@
   "admin.messageLog.messageLogText.failed": "No se pudo leer el registro de mensajes.",
   "admin.shell.en.browserOnlyAdmin": "Admin de este nodo se abre en el navegador del propio nodo.",
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (capacidad: {capacity})",
-  "admin.shell.en.messengerThreadHelp": "De forma predeterminada, una pausa conserva el hilo actual. Envía /new para empezar de nuevo. Para activar un límite de tiempo, asigna a new_thread_after_hours un número positivo en la sección [chat] de la configuración de usuario del nodo."
+  "admin.shell.en.messengerThreadHelp": "De forma predeterminada, una pausa conserva el hilo actual. Envía /new para empezar de nuevo. Para activar un límite de tiempo, asigna a new_thread_after_hours un número positivo en la sección [chat] de la configuración de usuario del nodo.",
+  "admin.backups.backupsText.jobUnread": "No se puede leer el progreso de este trabajo. Consulta en Trabajos cómo terminó."
 }

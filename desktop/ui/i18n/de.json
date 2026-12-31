@@ -2126,5 +2126,6 @@
   "admin.messageLog.messageLogText.failed": "Das Nachrichtenprotokoll konnte nicht gelesen werden.",
   "admin.shell.en.browserOnlyAdmin": "Admin dieses Knotens wird im Browser auf dem Knoten selbst geöffnet.",
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (Kapazität {capacity})",
-  "admin.shell.en.messengerThreadHelp": "Nach einer Pause läuft der aktuelle Thread standardmäßig weiter. Senden Sie /new, um neu zu beginnen. Um eine Zeitgrenze einzuschalten, setzen Sie new_thread_after_hours im Abschnitt [chat] der Benutzerkonfiguration des Knotens auf eine positive Zahl."
+  "admin.shell.en.messengerThreadHelp": "Nach einer Pause läuft der aktuelle Thread standardmäßig weiter. Senden Sie /new, um neu zu beginnen. Um eine Zeitgrenze einzuschalten, setzen Sie new_thread_after_hours im Abschnitt [chat] der Benutzerkonfiguration des Knotens auf eine positive Zahl.",
+  "admin.backups.backupsText.jobUnread": "Der Fortschritt dieses Auftrags kann nicht gelesen werden. Wie er endete, steht unter Aufträge."
 }

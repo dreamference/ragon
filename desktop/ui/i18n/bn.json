@@ -2126,5 +2126,6 @@
   "admin.messageLog.messageLogText.failed": "বার্তা লগ পড়া যায়নি।",
   "admin.shell.en.browserOnlyAdmin": "এই নোডের অ্যাডমিন নোডেই ব্রাউজারে খোলা হয়।",
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (ধারণক্ষমতা {capacity})",
-  "admin.shell.en.messengerThreadHelp": "ডিফল্টভাবে বিরতির পরেও বর্তমান থ্রেড চালু থাকে। নতুন করে শুরু করতে /new পাঠান। সময়সীমা চালু করতে নোডের ব্যবহারকারী কনফিগারেশনের [chat] অংশে new_thread_after_hours-এ একটি ধনাত্মক সংখ্যা দিন।"
+  "admin.shell.en.messengerThreadHelp": "ডিফল্টভাবে বিরতির পরেও বর্তমান থ্রেড চালু থাকে। নতুন করে শুরু করতে /new পাঠান। সময়সীমা চালু করতে নোডের ব্যবহারকারী কনফিগারেশনের [chat] অংশে new_thread_after_hours-এ একটি ধনাত্মক সংখ্যা দিন।",
+  "admin.backups.backupsText.jobUnread": "এই জবের অগ্রগতি পড়া যাচ্ছে না। এটি কীভাবে শেষ হয়েছে তা জব-এ দেখুন।"
 }

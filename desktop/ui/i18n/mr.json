@@ -2126,5 +2126,6 @@
   "admin.messageLog.messageLogText.failed": "संदेश लॉग वाचता आला नाही.",
   "admin.shell.en.browserOnlyAdmin": "या नोडचे अ‍ॅडमिन नोडवरच ब्राउझरमध्ये उघडले जाते.",
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (क्षमता {capacity})",
-  "admin.shell.en.messengerThreadHelp": "थोडा वेळ थांबल्यावरही सध्याचा थ्रेड मुळात सुरूच राहतो. नव्याने सुरू करण्यासाठी /new पाठवा. वेळमर्यादा सुरू करण्यासाठी नोडच्या वापरकर्ता कॉन्फिगरेशनच्या [chat] विभागात new_thread_after_hours ला धन संख्या द्या."
+  "admin.shell.en.messengerThreadHelp": "थोडा वेळ थांबल्यावरही सध्याचा थ्रेड मुळात सुरूच राहतो. नव्याने सुरू करण्यासाठी /new पाठवा. वेळमर्यादा सुरू करण्यासाठी नोडच्या वापरकर्ता कॉन्फिगरेशनच्या [chat] विभागात new_thread_after_hours ला धन संख्या द्या.",
+  "admin.backups.backupsText.jobUnread": "या कामाची प्रगती वाचता येत नाही. ते कसे संपले ते नोकर्या मध्ये पाहा."
 }

@@ -2126,5 +2126,6 @@
   "admin.messageLog.messageLogText.failed": "پیغامات کا لاگ پڑھا نہیں جا سکا۔",
   "admin.shell.en.browserOnlyAdmin": "اس نوڈ کا ایڈمن خود نوڈ پر براؤزر میں کھلتا ہے۔",
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (گنجائش {capacity})",
-  "admin.shell.en.messengerThreadHelp": "وقفے کے بعد بھی موجودہ تھریڈ بطورِ طے شدہ جاری رہتا ہے۔ نئے سرے سے شروع کرنے کے لیے /new بھیجیں۔ وقت کی حد چالو کرنے کے لیے نوڈ کی صارف کنفیگریشن کے [chat] حصے میں new_thread_after_hours کو کوئی مثبت عدد دیں۔"
+  "admin.shell.en.messengerThreadHelp": "وقفے کے بعد بھی موجودہ تھریڈ بطورِ طے شدہ جاری رہتا ہے۔ نئے سرے سے شروع کرنے کے لیے /new بھیجیں۔ وقت کی حد چالو کرنے کے لیے نوڈ کی صارف کنفیگریشن کے [chat] حصے میں new_thread_after_hours کو کوئی مثبت عدد دیں۔",
+  "admin.backups.backupsText.jobUnread": "اس جاب کی پیش رفت پڑھی نہیں جا سکتی۔ یہ کیسے ختم ہوئی، جوبز میں دیکھیں۔"
 }

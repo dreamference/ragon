@@ -2126,5 +2126,6 @@
   "admin.messageLog.messageLogText.failed": "Log pesan tidak dapat dibaca.",
   "admin.shell.en.browserOnlyAdmin": "Admin node ini dibuka di peramban pada node itu sendiri.",
   "admin.dashboard.dashboardText.sessionsWithCapacity": "{used} (kapasitas {capacity})",
-  "admin.shell.en.messengerThreadHelp": "Secara bawaan, jeda tetap mempertahankan utas saat ini. Kirim /new untuk memulai dari awal. Untuk mengaktifkan batas waktu, isi new_thread_after_hours dengan angka positif di bagian [chat] pada konfigurasi pengguna node."
+  "admin.shell.en.messengerThreadHelp": "Secara bawaan, jeda tetap mempertahankan utas saat ini. Kirim /new untuk memulai dari awal. Untuk mengaktifkan batas waktu, isi new_thread_after_hours dengan angka positif di bagian [chat] pada konfigurasi pengguna node.",
+  "admin.backups.backupsText.jobUnread": "Kemajuan tugas ini tidak dapat dibaca. Lihat Tugas untuk mengetahui bagaimana tugas ini berakhir."
 }
