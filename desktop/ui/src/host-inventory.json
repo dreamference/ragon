@@ -687,6 +687,13 @@
    "note": "The browser shows who is signed in and no numbers; the desktop app and the panel count the sessions."
   },
   {
+   "file": "SettingsDialog.tsx",
+   "in": "Personalization",
+   "text": "const kept = bridge.host() === \"electron\";",
+   "decision": "keep",
+   "note": "Only the desktop app holds the personal instructions file; the browser and the panel show no card for it."
+  },
+  {
    "file": "WorktreeControls.tsx",
    "in": "WorktreeHeader",
    "text": "if (bridge.host() === \"web\" && !chatRepo) return null;",

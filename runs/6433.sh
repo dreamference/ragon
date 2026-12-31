@@ -35,4 +35,4 @@ chmod -R u+w "$fixture/desktop" "$fixture/ragon-rs"
 export ELECTRON_SKIP_BINARY_DOWNLOAD=1
 (cd "$fixture/desktop/electron" && npm ci --no-audit --no-fund)
 (cd "$fixture/desktop/ui" && npm ci --no-audit --no-fund)
-(cd "$fixture/desktop/ui" && npx vitest run src/settingscards.test.tsx)
+(cd "$fixture/desktop/ui" && npx vitest run src/settingscards.test.tsx src/host-inventory.test.ts)

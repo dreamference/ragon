@@ -1012,8 +1012,8 @@ function StatusBlock({ kind, title, note, commands, notice }: { kind: "messenger
   const [text, setText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => {
-    // The web server sends no status command; the card keeps what is set up in a terminal.
-    if (bridge.host() === "web") return;
+    // Only the desktop app runs the status command; elsewhere the card keeps what is set up in a terminal.
+    if (!bridge.git.available()) return;
     setBusy(true);
     bridge.statusText(kind).then(setText).catch((error) => { setText(null); notice(error); }).finally(() => setBusy(false));
   }, [kind, notice]);

@@ -712,7 +712,7 @@ describe("Settings asks only for what the host has", () => {
     expect((await sent("notifications", "electron")).status).toBe(1);
   });
 
-  it.fails("the IDE: neither page sends a request the extension refuses, and no error shows (bug #6433)", async () => {
+  it("the IDE: neither page sends a request the extension refuses, and no error shows (bug #6433)", async () => {
     // What ide/vscode/src/extension.ts answers to a message it has no case for.
     vi.mocked(bridge.statusText).mockRejectedValueOnce(new Error("The Ragon panel cannot send status/text."));
     const personal = await sent("personalization", "ide");
