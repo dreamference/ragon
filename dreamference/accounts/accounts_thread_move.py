@@ -27,10 +27,11 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, BinaryIO, Final
 
 from dreamference.accounts.accounts_store import AccountsError
 from dreamference.config.file_lock import FileLock
@@ -186,15 +187,15 @@ class AccountsThreadMove:
         """Holds the homes for one move or restore; a second one is refused.
 
         Args:
-            *homes: The homes it changes; one that is missing is made.
+            *homes: The homes it changes; a missing one has nothing to hold.
 
         Raises:
-            AccountsError: Another move or restore holds one of them.
+            AccountsError: Another move or restore holds one of them, or something other than a
+                plain file has the lock's name.
         """
         with contextlib.ExitStack() as held:
-            for home in sorted({home.resolve() for home in homes}):
-                home.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
-                handle = held.enter_context((home / LOCK_FILE).open("a+b"))
+            for home in sorted({home.resolve() for home in homes if home.is_dir()}):
+                handle = held.enter_context(cls._lock_file(home / LOCK_FILE))
                 try:
                     FileLock.lock(handle, wait=False)
                 except BlockingIOError:
@@ -204,6 +205,22 @@ class AccountsThreadMove:
                     ) from None
                 held.callback(FileLock.unlock, handle)
             yield
+
+    @classmethod
+    def _lock_file(cls, path: Path) -> BinaryIO:
+        """Opens a lock file without following a link: under sudo a home is another user's."""
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        flags |= getattr(os, "O_NONBLOCK", 0)
+        try:
+            if path.is_symlink():  # where there is no O_NOFOLLOW
+                raise OSError("it is a link")
+            descriptor = os.open(path, flags, PRIVATE_FILE)
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                os.close(descriptor)
+                raise OSError("it is not a plain file")
+        except OSError as error:
+            raise AccountsError(f"{path} cannot be the move's lock: {error}") from error
+        return os.fdopen(descriptor, "r+b")
 
     @classmethod
     def finish(cls, home: Path, root: Path, threads: list[str]) -> None:
