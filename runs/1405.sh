@@ -3,9 +3,16 @@
 # needs=none
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
-cd "$root/ragon-rs/supervisor" || exit 1
-head=$(git rev-parse HEAD)
+head=$(git -C "$root" rev-parse HEAD)
 platform=$(uname -s | tr '[:upper:]' '[:lower:]')
+# The crate and those it takes by path, without the launcher's manifest above them: that one
+# inherits from the Codex workspace, and cargo stops at it.
+fixture=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$fixture"' EXIT
+cp -R "$root/ragon-rs" "$fixture/" || exit 1
+rm "$fixture/ragon-rs/Cargo.toml" || exit 1
+cd "$fixture/ragon-rs/supervisor" || exit 1
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$fixture/target}
 if cargo test --lib -- telemetry_export::tests::an_exporter_that_cannot_be_started; then
     result=PASS
     rc=0
