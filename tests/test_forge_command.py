@@ -34,7 +34,7 @@ def never(*_, **__):
         ("tick", ForgeService, "tick", {}, ()),
         ("promote", ForgeMove, "promote", {"node": None, "yes": True}, (None, True)),
         ("backup", ForgeBackup, "run", {}, ()),
-        ("restore", ForgeBackup, "check", {}, ()),
+        ("restore", ForgeBackup, "check", {"check": True}, ()),
     ],
 )
 def test_each_subcommand_returns_the_exit_code_of_the_operation_it_runs(
