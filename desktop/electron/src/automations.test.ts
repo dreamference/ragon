@@ -627,7 +627,7 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  it.fails("keeps an automation whole when its second folder cannot be moved to the trash (bug #6782)", () => {
+  it("keeps an automation whole when its second folder cannot be moved to the trash (bug #6782)", () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
       const daily = { id: "kept", kind: "cron", name: "Daily", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [] };

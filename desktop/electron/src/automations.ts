@@ -1074,7 +1074,16 @@ export function localAutomationsRequest(
         const upstreamDir = path.join(codexHome, "automations", id);
         const sidecarDir = path.join(codexHome, "ragon-automations", id);
         if (fs.existsSync(upstreamDir)) fs.renameSync(upstreamDir, path.join(trashSlot, "automation"));
-        if (fs.existsSync(sidecarDir)) fs.renameSync(sidecarDir, path.join(trashSlot, "sidecar"));
+        try {
+          if (fs.existsSync(sidecarDir)) fs.renameSync(sidecarDir, path.join(trashSlot, "sidecar"));
+        } catch (err) {
+          // Put the first folder back so a retry finds the automation where it was. Where that fails
+          // too, this throws and the trash slot, which then holds the only copy, stays.
+          const trashed = path.join(trashSlot, "automation");
+          if (fs.existsSync(trashed)) fs.renameSync(trashed, upstreamDir);
+          fs.rmSync(trashSlot, { recursive: true, force: true });
+          throw err;
+        }
         return { deleted: id };
       });
     }
