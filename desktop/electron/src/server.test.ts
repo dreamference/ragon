@@ -214,6 +214,21 @@ setTimeout(() => {}, 3000);
     }
   });
 
+  it.fails("returns a plain path for a stand-in under a linked temp directory (#6622)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-alias-"));
+    try {
+      const target = path.join(fs.realpathSync.native(dir), "target");
+      const alias = path.join(dir, "alias");
+      fs.mkdirSync(path.join(target, "shell"), { recursive: true });
+      fs.symlinkSync(target, alias, process.platform === "win32" ? "junction" : "dir");
+
+      const standIn = nodeScript(path.join(alias, "shell"), "ragon", 'console.log("ready")');
+      expect(standIn).toBe(path.join(target, "shell", path.basename(standIn)));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("starts a .cmd through the system's shell on Windows, whatever ComSpec says", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-shell-"));
     const shell = shellStandIn(dir, "ragon", 'console.log(JSON.stringify({ jsonrpc: "2.0", method: "answered" })); setTimeout(() => {}, 3000);\n');
