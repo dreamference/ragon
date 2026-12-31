@@ -247,6 +247,22 @@ function Assert-TestCount([string]$Report, [int]$Passed, [switch]$Playwright, [s
     }
 }
 
+# Run the named pytest cases in the copied source and require this many passes, no other outcome.
+function Invoke-RunPytest([string]$Log, [int]$Passed, [string[]]$Tests) {
+    $python = if ($env:RUN_PYTHON) { $env:RUN_PYTHON } else { 'python3' }
+    $report = Join-Path $evidence "$Log.xml"
+    Remove-Item Env:PYTEST_ADDOPTS -ErrorAction SilentlyContinue
+    $env:PYTHONDONTWRITEBYTECODE = '1'
+    Invoke-Logged "$Log.log" $python (@('-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+        '--basetemp', (Join-Path $fixture 'pytest'), '--junitxml', $report) + $Tests)
+    [xml]$xml = Get-Content -LiteralPath $report -Raw
+    $cases = @($xml.SelectNodes('//testcase'))
+    $other = @($xml.SelectNodes('//testcase[skipped or failure or error]'))
+    if ($cases.Count -ne $Passed -or $other.Count) {
+        throw "Expected $Passed passed cases, found $($cases.Count) with $($other.Count) not passed (see $Log.log)"
+    }
+}
+
 function Assert-CargoPass([string]$Log, [string]$TestName) {
     $logPath = Join-Path $evidence $Log
     if (!(Select-String -Quiet -Pattern "^test $([regex]::Escape($TestName)) \.\.\. ok$" -LiteralPath $logPath) -or

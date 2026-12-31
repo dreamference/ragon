@@ -3044,12 +3044,10 @@
 /runs/6598.sh                                  @dreamference/agent
 /runs/6587.sh                                  @dreamference/quality
 /runs/5972.sh @dreamference/nodes
-/runs/5985.sh @dreamference/web
 /runs/5987.sh @dreamference/web
 /runs/5995.sh @dreamference/nodes
 /runs/6183.sh @dreamference/desktop
 /runs/5929.sh @dreamference/release
-/runs/5930.sh @dreamference/release
 /runs/6310.sh @dreamference/release
 /runs/6279.sh                                    @dreamference/night-shift
 /runs/6299.sh                                    @dreamference/agent
@@ -3073,10 +3071,10 @@
 /runs/4532.sh @dreamference/models
 /runs/5630.sh @dreamference/code-index
 /runs/5635.sh @dreamference/agent
-/runs/6590.sh @dreamference/quality
-/runs/6593.sh @dreamference/quality
-/runs/6594.sh @dreamference/nodes
-/runs/5123.sh @dreamference/quality
+/runs/6590.ps1 @dreamference/quality
+/runs/6593.ps1 @dreamference/quality
+/runs/6594.ps1 @dreamference/nodes
+/runs/5123.ps1 @dreamference/quality
 /runs/6355.sh @dreamference/desktop
 /runs/6404.sh @dreamference/release
 /runs/6176.sh @dreamference/desktop
