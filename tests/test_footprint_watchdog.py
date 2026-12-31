@@ -35,6 +35,59 @@ def test_the_speech_daemon_is_told_its_cap_and_watches_it(monkeypatch, tmp_path)
     assert plistlib.loads(images)["ProgramArguments"][-2:] == ["--memory-limit-bytes", "678"]
 
 
+@pytest.mark.parametrize(
+    ("name", "installed", "cap"),
+    [
+        ("speech", 12345, 12345),
+        ("speech", None, speech_native.DEFAULT_MEMORY_LIMIT_BYTES),
+        ("images", 678, 678),
+        ("images", None, 2 * 1024**3),
+    ],
+)
+def test_a_daemon_registered_before_the_option_still_watches_a_cap(
+    monkeypatch, tmp_path, name, installed, cap
+):
+    """A node updated in place keeps its old plist: no `--memory-limit-bytes` among the arguments."""
+    watched = []
+
+    class Stopped:
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            pass
+
+    class Thread:
+        def __init__(self, target, args, daemon):
+            watched.append(args[0])
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(footprint_watchdog.sys, "platform", "darwin")
+    monkeypatch.setattr(footprint_watchdog.threading, "Thread", Thread)
+    monkeypatch.setattr(mac_sidecars, "LAUNCH_DAEMONS", tmp_path)
+    if installed is not None:
+        # The plist the registry's cap was written into, without the option.
+        label = f"ai.dreamference.ragon.{name}"
+        plist = {"Label": label, "HardResourceLimits": {"ResidentSetSize": installed}}
+        (tmp_path / f"{label}.plist").write_bytes(plistlib.dumps(plist))
+    model = tmp_path / "model"
+    model.mkdir()
+    if name == "speech":
+        monkeypatch.setattr(speech_native, "make_server", lambda *_a, **_k: Stopped())
+        assert speech_native.main(["--model-dir", str(model)]) == 0
+    else:
+        for names in siglip_onnx_server.MODEL_FILE_NAMES:
+            (model / names[0]).parent.mkdir(parents=True, exist_ok=True)
+            (model / names[0]).touch()
+        monkeypatch.setattr(siglip_onnx_server.OnnxSiglipBackend, "load", lambda *_a: None)
+        monkeypatch.setattr(siglip_onnx_server, "serve", lambda *_a: Stopped())
+        with contextlib.suppress(KeyboardInterrupt):
+            siglip_onnx_server.main(["--model-dir", str(model)])
+    assert watched == [cap]
+
+
 def test_the_watchdog_ends_the_daemon_only_past_its_cap():
     # A failed reading, the cap itself, then one byte more.
     readings, left = iter([None, 100, 101]), []
