@@ -181,7 +181,6 @@ def test_established_copy_reports_unresponsive_ssh_peer(monkeypatch, tmp_path, c
     assert "the transfer stopped before adoption" in capsys.readouterr().err
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6274: a damaged blob in the cache is kept")
 def test_a_received_model_replaces_a_damaged_blob(tmp_path):
     blob = Path("models--org--m", "blobs", sha256(b"complete weights").hexdigest())
     staging, hub = tmp_path / "staging", tmp_path / "hub"

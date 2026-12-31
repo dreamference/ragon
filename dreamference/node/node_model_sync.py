@@ -42,6 +42,7 @@ DISK_MARGIN: Final[int] = 10 * GIB
 
 # A large file in the hub cache is stored under the SHA-256 of its content.
 LFS_BLOB: Final[re.Pattern] = re.compile(r"[0-9a-f]{64}")
+GIT_BLOB: Final[re.Pattern] = re.compile(r"[0-9a-f]{40}")
 
 # The parts of a hub cache folder a copy may carry links in, and the parent a link may climb to.
 BLOBS: Final[str] = "blobs"
@@ -679,7 +680,7 @@ class NodeModelSync:
 
     @classmethod
     def _merge(cls, staging: Path, hub: Path) -> tuple:
-        """Moves every staged file and link into the cache where nothing is yet.
+        """Moves every staged file and link into the cache where nothing is yet, or a damaged blob.
 
         Returns:
             tuple: (files added, files already there).
@@ -689,10 +690,26 @@ class NodeModelSync:
             if path.is_dir() and not path.is_symlink():
                 continue
             target = hub / path.relative_to(staging)
-            if target.exists() or target.is_symlink():
+            if (target.exists() or target.is_symlink()) and not cls._repairs(path, target):
                 kept += 1
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             Path(path).replace(target)
             added += 1
         return added, kept
+
+    @classmethod
+    def _repairs(cls, staged: Path, target: Path) -> bool:
+        """Whether a blob in the cache does not match its name and the staged one does."""
+        files = staged.is_file() and target.is_file()
+        if not files or staged.is_symlink() or target.is_symlink() or target.parent.name != "blobs":
+            return False
+        name = target.name
+        # A large file's blob is named by its SHA-256, any other by its Git SHA-1.
+        if not (LFS_BLOB.fullmatch(name) or GIT_BLOB.fullmatch(name)):
+            return False
+        git = GIT_BLOB.fullmatch(name) is not None
+        return (
+            cls._file_digest(target, git_blob=git) != name
+            and cls._file_digest(staged, git_blob=git) == name
+        )
