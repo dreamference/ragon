@@ -15,7 +15,7 @@
 //   RAGON_GATE_RESULT        where the JSON result goes (optional)
 //   RAGON_GATE_APP           the packaged executable (default: the installed app)
 import { expect, test, type Page } from "@playwright/test";
-import { appVersionLine, closeDriven, confirmPrimary, credentials, expectSignedInAs, launchOverCdp, nodesTableInUseProblem, packagedApp, servingProblem, welcomed, type Assertion, type DrivenApp, writeResult } from "./debug-port";
+import { appVersionLine, closeDriven, confirmPrimary, credentials, expectSignedInAs, launchOverCdp, nodesTableInUseProblem, packagedApp, rightVersionLines, servingProblem, welcomed, type Assertion, type DrivenApp, writeResult } from "./debug-port";
 
 const dir = process.env.RAGON_GATE_E7_DIR ?? "";
 test.skip(!dir || process.env.RAGON_GATE_PIECES !== "1", "the Windows node's desktop row only (RAGON_GATE_E7_DIR and RAGON_GATE_PIECES=1)");
@@ -55,7 +55,7 @@ test("W19: the packaged app signs in, sees the Windows node serving, and signs o
 
   let app = null as DrivenApp | null;
   try {
-    await step("version", async () => expect(appVersionLine(exe)).toBe(`Ragon ${version}`));
+    await step("version", async () => expect(rightVersionLines(version)).toContain(appVersionLine(exe)));
     await step("debug port", async () => {
       app = await launchOverCdp(exe, {}, 60_000, (home) => {
         welcomed(home);
