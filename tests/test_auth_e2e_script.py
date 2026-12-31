@@ -643,7 +643,6 @@ def test_without_the_owner_step_e11_is_not_run_and_the_gate_stays_green(tmp_path
     assert "pair discord" not in calls.read_text(encoding="utf-8")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6867: an old driven file passes")
 def test_an_earlier_runs_e11_is_not_this_runs_pass(tmp_path: Path) -> None:
     """Tracker #6867: the file the bot's run wrote for another build was read as a person's pass."""
     env, _, evidence = _fake(tmp_path)

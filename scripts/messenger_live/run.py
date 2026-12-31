@@ -9,10 +9,12 @@
     run.py install-timer              the nightly user timer (18:00 UTC) and the after-merge one
     run.py after-merge                run the suite when origin/main changed the bridges and the
                                       installed `ragon` has the change (the quarter-hourly timer)
+    run.py report-dead-run            report a run that ended without a report (its unit's OnFailure)
 
 `run` writes `<stamp>.json` and `<stamp>.md` (and `latest.*`) under
 `~/.cache/dreamference/messenger-live/reports/` and exits 0 when every bridge check passed, 1 when
-one failed, 3 when a messenger needs the owner (a lost session: re-link). With `--notify`, a
+one failed, 3 when a messenger needs the owner (a lost session: re-link) or was not verified (the
+model gate held, a failed release install, a Signal bridge of another build). With `--notify`, a
 non-zero exit sends one line through `~/.local/bin/owner-notify`. A bridge failure also writes the
 release marker `~/.local/share/dreamference/messenger-live/blocking`; the next green run removes it.
 """
@@ -26,6 +28,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
@@ -52,12 +55,20 @@ LINK_TELEGRAM = "link-telegram"
 LINK_SIGNAL = "link-signal"
 INSTALL_TIMER = "install-timer"
 AFTER_MERGE_COMMAND = "after-merge"
+DEAD_RUN_COMMAND = "report-dead-run"
+# A report this young (seconds) is the failed run's own.
+OWN_REPORT_S: Final = 300
+# The row of a failure of the check itself, and of what broke outside a messenger's checks.
+HARNESS: Final = "harness"
+SET_UP: Final = "setup or clean-up"
 # What gate.update_marker() answers when the release marker did not change.
 MARKER_KEPT = "kept"
 # The `source` of installed_build() when the latest release is installed and tested.
 SOURCE_RELEASE: Final = "release"
 # The build given with `run --ragon PATH`.
 SOURCE_GIVEN: Final = "given"
+# The machine's install, tested because the latest release could not be installed.
+SOURCE_FALLBACK: Final = "installed (release install failed)"
 
 
 def _say(text: str) -> None:
@@ -70,11 +81,13 @@ def unit_files(run_sh: Path, when: str = "18:00") -> dict[str, str]:
     """The user units: the suite's service and timer, and the after-merge check's pair.
 
     The suite's oneshot service runs nightly by its timer (`when` is UTC); the after-merge check's
-    service runs from its quarter-hourly timer and starts the suite's service.
+    service runs from its quarter-hourly timer and starts the suite's service. A run that ends in
+    failure starts the third service, which reports it if the run itself could not.
     """
     service = f"""[Unit]
 Description=Ragon's live messenger test (Telegram and Signal; scripts/messenger_live)
 After=network-online.target
+OnFailure={UNIT}-failed.service
 
 [Service]
 Type=oneshot
@@ -82,6 +95,13 @@ ExecStart={run_sh} --notify
 TimeoutStartSec=90min
 MemoryMax=6G
 Nice=10
+"""
+    failed = f"""[Unit]
+Description=Reports a live messenger test that ended without a report
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I {run_sh.parent / "run.py"} {DEAD_RUN_COMMAND}
 """
     timer = f"""[Unit]
 Description=Ragon's live messenger test, nightly at {when} UTC (before Night Shift)
@@ -116,6 +136,7 @@ WantedBy=timers.target
     return {
         f"{UNIT}.service": service,
         f"{UNIT}.timer": timer,
+        f"{UNIT}-failed.service": failed,
         f"{AFTER_MERGE}.service": check,
         f"{AFTER_MERGE}.timer": check_timer,
     }
@@ -135,9 +156,24 @@ def install_timer() -> int:
 
 
 def start_suite_unit() -> int:
-    """Starts the suite's service and waits for it (systemd never runs it twice at once)."""
-    done = subprocess.run(["systemctl", "--user", "start", f"{UNIT}.service"], check=False)
-    return done.returncode
+    """Starts the suite's service, waits for it and returns the suite's own exit code.
+
+    systemd never runs it twice at once. `systemctl start` answers 1 for any failed run, so the
+    code (1 a failure, 3 not verified) is read from the unit.
+    """
+    unit = f"{UNIT}.service"
+    done = subprocess.run(["systemctl", "--user", "start", unit], check=False)
+    if done.returncode == 0:
+        return 0
+    shown = subprocess.run(
+        ["systemctl", "--user", "show", unit, "--property=ExecMainStatus", "--value"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    code = shown.stdout.strip()
+    # 0 here is a run that never started: it proved nothing.
+    return int(code) if code.isdigit() and code != "0" else 3
 
 
 def after_merge() -> int:
@@ -161,7 +197,7 @@ def tested_build(cache: Path) -> dict[str, str]:
         made = release.install_latest(cache, Path(__file__).resolve().parents[2] / "install.sh")
     except (OSError, RuntimeError, subprocess.SubprocessError) as err:
         _say(f"⚠️ the latest release could not be installed ({err}); testing the installed build")
-        return installed_build("installed (release install failed)")
+        return installed_build(SOURCE_FALLBACK)
     bridge.RAGON = made.ragon
     build = installed_build("release")
     build["release"] = made.tag
@@ -267,7 +303,11 @@ def run_telegram(
     except telegram_account.NeedsOwner as err:
         run.blocked["telegram"] = str(err)
         return
-    scratch = bridge.ScratchBridge(log)
+    try:
+        scratch = bridge.ScratchBridge(log)
+    except Exception:
+        client.close()
+        raise
     try:
         others = bridge.bridges_with_token(scratch.token, scratch.home)
         if others and take_over:
@@ -307,8 +347,10 @@ def run_telegram(
             )
         )
     finally:
-        scratch.stop()
-        client.close()
+        try:
+            scratch.stop()
+        finally:
+            client.close()
 
 
 def run_signal(run: report.Run, cache: Path, queue_night: bool, debug: Path | None) -> None:
@@ -318,6 +360,9 @@ def run_signal(run: report.Run, cache: Path, queue_night: bool, debug: Path | No
     if not number:
         run.blocked["signal"] = "owner re-link needed: the harness's Signal device is not linked"
         return
+    other = signal_device.other_daemon(bridge.RAGON)
+    if other:
+        run.blocked["signal"] = other
     rpc = signal_suite.SignalRpc(data, number, debug)
     try:
         signal_suite.SignalSuite(
@@ -333,9 +378,21 @@ def run_signal(run: report.Run, cache: Path, queue_night: bool, debug: Path | No
         rpc.close()
 
 
+def guarded(run: report.Run, messenger: str, half: Callable[[], None]) -> None:
+    """Runs one part of the run; what escapes it is that part's failure, never the report's end.
+
+    Only the error's type is kept: its text can hold a token, a number or a message.
+    """
+    try:
+        half()
+    except Exception as err:  # noqa: BLE001 (reported as the run's failure)
+        run.add(report.Result(messenger, SET_UP, "bridge", "fail", None, None, type(err).__name__))
+
+
 def notify(run: report.Run, md: Path) -> None:
-    """Tells the owner about a failed or blocked run, in one line."""
+    """Tells the owner about a failed or blocked run, in one line; says so when that failed."""
     if not NOTIFY.exists():
+        _say(f"❌ the owner was not told: {NOTIFY.name} is not installed")
         return
     alerts = run.alerts()
     if alerts:
@@ -348,7 +405,24 @@ def notify(run: report.Run, md: Path) -> None:
         text = "Live messenger test: " + "; ".join(
             f"{m}: {why}" for m, why in sorted(run.blocked.items())
         )
-    subprocess.run([str(NOTIFY), text], check=False, timeout=60)
+    try:
+        subprocess.run([str(NOTIFY), text], check=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as err:
+        _say(f"❌ the owner was not told: {NOTIFY.name} failed ({type(err).__name__})")
+
+
+def report_dead_run() -> int:
+    """Reports a run that ended without a report of its own (a crash, a kill, the unit's time limit)."""
+    reports = paths.private_dir(paths.private_dir(paths.cache_dir()) / "reports")
+    latest = reports / "latest.json"
+    if latest.exists() and time.time() - latest.stat().st_mtime < OWN_REPORT_S:
+        return 0
+    run = report.Run()
+    run.add(report.Result(HARNESS, "the run", "bridge", "fail", detail="it ended without a report"))
+    _, md_path = report.write(run, reports)
+    gate.update_marker(run.exit_code(), md_path, [f"{HARNESS}: the run"], run.build)
+    notify(run, md_path)
+    return 0
 
 
 def given_build(ragon: Path) -> dict[str, str]:
@@ -374,29 +448,31 @@ def run_suite(
     (paths.telegram_dir() / telegram_suite.REPLIES_FILE).unlink(missing_ok=True)
     cache = paths.private_dir(paths.cache_dir())
     reports = paths.private_dir(cache / "reports")
-    run = report.Run(build=given_build(ragon) if ragon else tested_build(cache))
+    run = report.Run()
+    guarded(
+        run,
+        HARNESS,
+        lambda: run.build.update(given_build(ragon) if ragon else tested_build(cache)),
+    )
+    if run.alerts():
+        only = HARNESS  # no build to test: neither messenger is asked anything
+    if run.build.get("source") == SOURCE_FALLBACK:
+        run.blocked["release"] = "it could not be installed; the installed build was tested"
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(run.started))
     if only in (None, "telegram"):
-        run_telegram(
-            run,
-            cache,
-            take_over,
-            reports / f"{stamp}-bridge.log",
-            (paths.telegram_dir() / f"{stamp}-telegram.json") if debug else None,
-        )
+        log = reports / f"{stamp}-bridge.log"
+        dump = (paths.telegram_dir() / f"{stamp}-telegram.json") if debug else None
+        guarded(run, "telegram", lambda: run_telegram(run, cache, take_over, log, dump))
     if only in (None, "signal"):
-        run_signal(
-            run,
-            cache,
-            queue_night,
-            (paths.signal_dir() / f"{stamp}-signal.jsonl") if debug else None,
-        )
+        kept = (paths.signal_dir() / f"{stamp}-signal.jsonl") if debug else None
+        guarded(run, "signal", lambda: run_signal(run, cache, queue_night, kept))
     json_path, md_path = report.write(run, reports)
     _say(md_path.read_text())
     _say(f"Reports: {json_path} {md_path}")
     code = run.exit_code()
     failed = [f"{r.messenger}: {r.check}" for r in run.alerts()]
-    marker = MARKER_KEPT if ragon else gate.update_marker(code, md_path, failed, run.build)
+    proven = [name for name, verdict in run.verdicts().items() if verdict == report.PASS]
+    marker = MARKER_KEPT if ragon else gate.update_marker(code, md_path, failed, run.build, proven)
     if marker != MARKER_KEPT:
         _say(f"Release marker {gate.marker_path()}: {marker}")
     if send_notice and code != 0:
@@ -452,7 +528,12 @@ def main() -> int:
         AFTER_MERGE_COMMAND,
         help="run the suite if origin/main changed the bridges and it is installed",
     )
+    sub.add_parser(
+        DEAD_RUN_COMMAND, help="report a run that ended without a report (the unit's OnFailure)"
+    )
     args = parser.parse_args()
+    if args.command == DEAD_RUN_COMMAND:
+        return report_dead_run()
     if args.command == INSTALL_TIMER:
         return install_timer()
     if args.command == AFTER_MERGE_COMMAND:

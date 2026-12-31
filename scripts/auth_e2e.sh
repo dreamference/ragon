@@ -230,7 +230,8 @@ e11() {
     record E11 FAIL "$text (the owner step's files are wrong: $OUT)"; return
   fi
   if [ "$RC" = 4 ]; then
-    if grep -qx 'RESULT=pass' "$EVIDENCE/E11.env" 2>/dev/null; then
+    # A person's file only: one the bot's run wrote is of an earlier run, on another build maybe.
+    if grep -qx 'RESULT=pass' "$EVIDENCE/E11.env" 2>/dev/null && ! grep -q '^DRIVEN_BY=' "$EVIDENCE/E11.env"; then
       record E11 pass "$text (by a person: E11.env)"
     else
       if [ "${AUTH_E2E_REQUIRE_E11:-0}" = 1 ]; then

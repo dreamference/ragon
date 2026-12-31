@@ -435,7 +435,7 @@ def test_topics_and_the_gate():
     )
     assert telegram_suite.topic_of({"topic_id": None}) == 0
     assert telegram_suite.in_topic(0) is None
-    assert telegram_suite.gate_busy(["The model is busy with a SWE-bench run for 2 h"])
+    assert not checks.gate_refused(["The model is busy with a SWE-bench run for 2 h"])
     assert all(
         prompt.startswith(telegram_suite.MARK)
         for prompt in (

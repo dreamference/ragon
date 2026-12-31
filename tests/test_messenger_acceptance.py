@@ -61,7 +61,6 @@ def test_a_wrong_answer_fails_the_run_and_the_exit_code_says_so(tmp_path: Path) 
     assert report["passed"] is False and report["steps"][0]["passed"] is False
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6867: any words pass")
 @pytest.mark.parametrize(
     "notice",
     [

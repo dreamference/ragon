@@ -67,7 +67,6 @@ def _telegram(tmp_path, monkeypatch, *texts):
 # An error sentence is never a pass ------------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6867: any words pass")
 @pytest.mark.parametrize("said", [*NOTICES, UNRELATED])
 @pytest.mark.parametrize("messenger", ["telegram", "signal"])
 def test_only_the_asked_for_text_passes_the_hostile_check(tmp_path, monkeypatch, messenger, said):
@@ -93,7 +92,6 @@ def test_the_hostile_text_sent_back_as_text_passes(tmp_path, monkeypatch, messen
     assert [r.status for r in run.results] == ["pass"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6867: two words excuse any reply")
 @pytest.mark.parametrize("said", [NOTICES[2], "A table of the SWE-bench model gate"])
 @pytest.mark.parametrize("messenger", ["telegram", "signal"])
 def test_gate_words_in_another_sentence_do_not_excuse_the_rich_answer(
@@ -108,7 +106,6 @@ def test_gate_words_in_another_sentence_do_not_excuse_the_rich_answer(
     assert [r.status for r in run.results] == ["fail"]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6867: the refusal is read by two words")
 @pytest.mark.parametrize("check", ["check_rich", "check_hostile", "check_voice"])
 @pytest.mark.parametrize("messenger", ["telegram", "signal"])
 def test_the_gates_own_refusal_is_a_skip_that_proves_nothing(
@@ -125,7 +122,6 @@ def test_the_gates_own_refusal_is_a_skip_that_proves_nothing(
     assert run.exit_code() == 3 and messenger in run.blocked
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6867: the answer is not read")
 def test_a_search_whose_answer_was_an_error_is_not_a_pass(tmp_path, monkeypatch):
     searched = SimpleNamespace(commands=["ragon-search 'linux kernel'"])
     suite, run = _signal(tmp_path, NOTICES[0])
@@ -183,7 +179,6 @@ def _green(messenger):
     return half
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6867: no report")
 @pytest.mark.parametrize("broken", ["start", "close"])
 def test_a_signal_device_that_breaks_leaves_a_red_report(
     tmp_path, monkeypatch, capsys, live, broken
@@ -199,7 +194,6 @@ def test_a_signal_device_that_breaks_leaves_a_red_report(
     assert not any(SECRET in text for text in [*kept, capsys.readouterr().out])
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6867: no report")
 @pytest.mark.parametrize("broken", ["config", "stop"])
 def test_a_telegram_set_up_or_clean_up_that_breaks_leaves_a_red_report(
     tmp_path, monkeypatch, live, broken
@@ -220,14 +214,12 @@ def test_a_telegram_set_up_or_clean_up_that_breaks_leaves_a_red_report(
     assert closed == [True]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6867: no report")
 def test_a_build_that_cannot_be_chosen_leaves_a_red_report(tmp_path, monkeypatch, live):
     monkeypatch.setattr(live, "tested_build", _breaks)
     assert _run(live) == 1
     assert _latest(tmp_path)["exit_code"] == 1
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6867: silent return")
 @pytest.mark.parametrize("helper", [None, "exit 7"])
 def test_an_owner_who_was_not_told_is_said_in_the_journal(
     tmp_path, monkeypatch, capsys, live, helper
@@ -240,7 +232,6 @@ def test_an_owner_who_was_not_told_is_said_in_the_journal(
     assert "the owner was not told" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6867: no OnFailure")
 def test_a_run_that_died_is_reported_by_its_own_unit_once(tmp_path, monkeypatch, live):
     units = live.unit_files(Path("/srv/checkout/scripts/messenger_live/run.sh"))
     [name] = [
@@ -263,7 +254,6 @@ def test_a_run_that_died_is_reported_by_its_own_unit_once(tmp_path, monkeypatch,
 # Which build answered -------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6867: exit 0")
 def test_a_release_that_could_not_be_installed_is_never_green(tmp_path, monkeypatch, live):
     monkeypatch.setattr(live, "tested_build", _load_suite_run().tested_build)
     monkeypatch.setattr(release, "install_latest", _breaks)
@@ -273,18 +263,7 @@ def test_a_release_that_could_not_be_installed_is_never_green(tmp_path, monkeypa
     assert _run(live) == 3
 
 
-@pytest.mark.parametrize(
-    "daemon",
-    [
-        "same",
-        *(
-            pytest.param(
-                name, marks=pytest.mark.xfail(strict=True, reason="bug #6867: any daemon counts")
-            )
-            for name in ("other", "missing", "not restarted")
-        ),
-    ],
-)
+@pytest.mark.parametrize("daemon", ["same", "other", "missing", "not restarted"])
 def test_signal_counts_only_when_the_tested_builds_daemon_answered(tmp_path, monkeypatch, daemon):
     live = _load_suite_run()
     for name in ("telegram", "signal", "cache"):
@@ -318,9 +297,7 @@ def test_signal_counts_only_when_the_tested_builds_daemon_answered(tmp_path, mon
 @pytest.mark.parametrize(
     "proven",
     [
-        pytest.param(
-            "signal", marks=pytest.mark.xfail(strict=True, reason="bug #6867: any green clears it")
-        ),
+        "signal",
         "both",
     ],
 )
@@ -374,21 +351,9 @@ def merged(tmp_path, monkeypatch):
     ("path", "runs"),
     [
         ("ragon-rs/chat/src/hub.rs", 1),
-        pytest.param(
-            "ragon-rs/web/src/server.rs",
-            1,
-            marks=pytest.mark.xfail(strict=True, reason="bug #6867: not watched"),
-        ),
-        pytest.param(
-            "dreamference/accounts/service.py",
-            1,
-            marks=pytest.mark.xfail(strict=True, reason="bug #6867: not watched"),
-        ),
-        pytest.param(
-            "codex-patches/0001-a.patch",
-            1,
-            marks=pytest.mark.xfail(strict=True, reason="bug #6867: not watched"),
-        ),
+        ("ragon-rs/web/src/server.rs", 1),
+        ("dreamference/accounts/service.py", 1),
+        ("codex-patches/0001-a.patch", 1),
         ("docs/index.md", 0),
     ],
 )
@@ -401,7 +366,6 @@ def test_a_merge_the_bridges_depend_on_starts_the_check(merged, path, runs):
     assert len(started) == runs
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6867: counted as tested")
 @pytest.mark.parametrize("unfinished", [3, 15])
 def test_a_run_that_proved_nothing_leaves_the_merge_untested(merged, monkeypatch, unfinished):
     trigger, merge = merged
@@ -423,7 +387,6 @@ def test_a_run_that_proved_nothing_leaves_the_merge_untested(merged, monkeypatch
     assert len(started) == 2
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6867: systemctl's code")
 def test_the_trigger_reads_the_suites_own_exit_code(monkeypatch):
     live_run = _load_suite_run()
 

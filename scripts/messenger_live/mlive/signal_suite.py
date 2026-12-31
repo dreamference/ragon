@@ -24,7 +24,6 @@ from . import checks, paths, sessions, signal_device, voice
 from .report import Result, Run
 from .signal_device import PREFIX
 from .telegram_suite import (
-    GATE_BUSY,
     HOSTILE_PROMPT,
     LONG_PROMPT,
     RICH_PROMPT,
@@ -317,15 +316,8 @@ class SignalSuite:
         began = time.monotonic()
         notes, latency = self.ask(RICH_PROMPT)
         text = answer_of(notes)
-        if any(mark in text for mark in GATE_BUSY):
-            self.result(
-                "rich answer (styles)",
-                "bridge",
-                None,
-                began,
-                "skipped: the model gate is held",
-                latency,
-            )
+        if checks.gate_refused([n.text for n in notes]):
+            self.run.gate_held(MESSENGER, "rich answer (styles)")
             return
         styles = set().union(*[checks.signal_styles(n.styles) for n in notes]) if notes else set()
         # Tables become monospace lines by design (format.rs); only bold and fences must not stay.
@@ -427,13 +419,16 @@ class SignalSuite:
         """The hostile text comes back as plain text (Signal has no buttons; no link styles exist)."""
         began = time.monotonic()
         notes, latency = self.ask(HOSTILE_PROMPT)
-        text = answer_of(notes)
+        if checks.gate_refused([n.text for n in notes]):
+            self.run.gate_held(MESSENGER, "hostile answer stays text")
+            return
+        shown = checks.hostile_shown([n.text for n in notes])
         self.result(
             "hostile answer stays text",
             "bridge",
-            bool(text),
+            shown,
             began,
-            "answered as text" if text else "no answer",
+            "answered as text" if shown else "no reply with the text that was asked for",
             latency,
         )
 
@@ -443,6 +438,9 @@ class SignalSuite:
         path, _ = voice.ensure_fixture(self.cache)
         at = self.rpc.send_voice(path)
         notes = self.rpc.wait_answer(at)
+        if checks.gate_refused([n.text for n in notes]):
+            self.run.gate_held(MESSENGER, "voice note")
+            return
         heard = [n.text for n in notes if n.text.startswith("Heard:")]
         problems = []
         if not heard:
@@ -531,19 +529,21 @@ class SignalSuite:
     def check_search(self) -> None:
         """A dated question is searched with ragon-search, never curl (an earlier Signal bug)."""
         began = time.monotonic()
-        _, latency = self.ask(SEARCH_PROMPT)
+        notes, latency = self.ask(SEARCH_PROMPT)
+        text = answer_of(notes)
+        answered = bool(text) and not checks.bridge_notice(text)
         session = self.session_for(SEARCH_PROMPT)
         commands = session.commands if session else []
         curl, search = checks.uses_curl(commands), checks.searched_first(commands)
         detail = (
             "no session found"
             if session is None
-            else f"ragon-search first: {search}; curl later: {curl}"
+            else f"ragon-search first: {search}; curl later: {curl}; answered: {answered}"
         )
         self.result(
             "searches with ragon-search, not curl",
             "model",
-            session is not None and search,
+            session is not None and search and answered,
             began,
             detail,
             latency,
@@ -583,7 +583,12 @@ class SignalSuite:
         ):
             step_began = time.monotonic()
             try:
-                if step in (self.check_rich, self.check_typo, self.check_search):
+                if step in (
+                    self.check_rich,
+                    self.check_hostile,
+                    self.check_typo,
+                    self.check_search,
+                ):
                     self.run.retried(step)
                 else:
                     step()

@@ -90,6 +90,22 @@ def approved_outcome(seen: str) -> bool:
     return bool(_APPROVED.fullmatch(" ".join(seen.lower().split())))
 
 
+# KakaoTalk's bridge says these in place of an outcome (ragon-rs/chat/src/hub.rs and lines.rs).
+_NOTICES = (
+    "Ragon is not reachable right now:",
+    "The answer failed:",
+    "Your account's sessions do not run on this machine.",
+    "Something went wrong; please try again.",
+    "문제가 발생했습니다. 다시 시도해 주세요.",
+    "出错了,请重试。",
+)
+
+
+def an_outcome(seen: str) -> bool:
+    """True for any words of the turn's own, in any language; the bridge's error sentences are not."""
+    return bool(seen.strip()) and not seen.strip().startswith(_NOTICES)
+
+
 def workspace_problem(workspace: Path) -> str | None:
     """None when `workspace` is a cargo workspace root that includes ragon-chat; else why not."""
     workspace = workspace.absolute()
@@ -161,7 +177,7 @@ def steps_for(adapter: str) -> list[Step]:
             "Type the output you saw after approving, in the language shown"
             if kakao
             else 'Type what the bot said after you approved (it should say "Approved")',
-            bool if kakao else approved_outcome,
+            an_outcome if kakao else approved_outcome,
             "Did the command run and did its output arrive? [y/N] " if kakao else None,
         ),
         Step(
@@ -170,7 +186,7 @@ def steps_for(adapter: str) -> list[Step]:
             "Type the reply you saw after declining, in the language shown"
             if kakao
             else "Type what the bot said after you declined (it should say it was declined)",
-            bool if kakao else lambda seen: seen.strip().lower() in {"declined", "declined."},
+            an_outcome if kakao else lambda seen: seen.strip().lower() in {"declined", "declined."},
             "Did the bot report that the command was not run? [y/N] " if kakao else None,
         ),
     ]

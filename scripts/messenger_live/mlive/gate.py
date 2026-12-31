@@ -15,17 +15,29 @@ from the checkout's HEAD, and that pair is remembered until the stamp changes.
 
 from __future__ import annotations
 
+import calendar
 import json
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any, Final
 
-from . import release
+from . import release, report
 
-WATCHED: Final = ("ragon-rs/chat", "ragon-rs/signal")
+# The bridges, and what every answer of theirs goes through: the web server, the accounts service
+# and the app-server (Codex and its patches).
+WATCHED: Final = (
+    "ragon-rs/chat",
+    "ragon-rs/signal",
+    "ragon-rs/web",
+    "dreamference/accounts",
+    "codex-patches",
+)
+# A run that proved nothing (exit neither 0 nor 1) is tried again after this long.
+RETRY_AFTER_S: Final = 6 * 3600
+TIME_FORMAT: Final = "%Y-%m-%dT%H:%M:%SZ"
 SUITE_UNIT: Final = "ragon-messenger-live.service"
 # The decision that starts the suite (see decide()).
 RUN: Final = "run"
@@ -60,17 +72,34 @@ def installed_stamp() -> str | None:
         return None
 
 
-def update_marker(code: int, report: Path, failed: list[str], build: dict[str, str]) -> str:
+def _still_unproven(marker: str, proven: Collection[str]) -> bool:
+    """Says whether the marker names a failure of a messenger that is not among the `proven` ones."""
+    line = next((x for x in marker.splitlines() if x.startswith("failed: ")), "")
+    named = {part.split(":")[0].strip() for part in line.removeprefix("failed: ").split(";")}
+    # A failure of the check itself names no messenger: it takes every one.
+    failed = named & set(report.MESSENGERS) or set(report.MESSENGERS)
+    return not failed <= set(proven)
+
+
+def update_marker(
+    code: int,
+    report_path: Path,
+    failed: list[str],
+    build: dict[str, str],
+    proven: Collection[str] = report.MESSENGERS,
+) -> str:
     """Updates the failure marker for a run's exit code.
 
     Writes the marker on a bridge failure (exit 1) and removes it on a green run (exit 0); a run
-    that only needs the owner (exit 3) proved nothing, so it leaves the marker as it was.
+    that only needs the owner (exit 3) proved nothing, so it leaves the marker as it was. So does a
+    green run that did not check a messenger the marker names.
 
     Args:
         code: The run's exit code.
-        report: The run's Markdown report.
+        report_path: The run's Markdown report.
         failed: The failed bridge checks, as `messenger: check`.
         build: What was tested (the installed build).
+        proven: The messengers whose answers the run checked and found good.
 
     Returns:
         str: "set", "cleared" or "kept".
@@ -80,14 +109,14 @@ def update_marker(code: int, report: Path, failed: list[str], build: dict[str, s
         marker.parent.mkdir(parents=True, exist_ok=True)
         lines = [
             "The live messenger test failed: no patch release until a green run.",
-            f"report: {report}",
+            f"report: {report_path}",
             f"failed: {'; '.join(failed)}",
             f"at: {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}",
         ]
         lines += [f"{key}: {value}" for key, value in sorted(build.items())]
         marker.write_text("\n".join(lines) + "\n")
         return "set"
-    if code == 0 and marker.exists():
+    if code == 0 and marker.exists() and not _still_unproven(marker.read_text(), proven):
         marker.unlink()
         return "cleared"
     return "kept"
@@ -123,6 +152,15 @@ def decide(
             f"the installed ragon ({installed['commit'][:12]}) predates {changed[0][:12]}",
         )
     return "run", f"{len(changed)} bridge commit(s) up to {changed[0][:12]} are installed"
+
+
+def tried_lately(state: dict[str, Any], changed: list[str]) -> bool:
+    """Says whether these commits had a run in the last hours that proved nothing."""
+    last = state.get("last_run") or {}
+    if last.get("status") in (0, 1) or last.get("commits") != changed:
+        return False
+    at = calendar.timegm(time.strptime(last["at"], TIME_FORMAT))
+    return time.time() - at < RETRY_AFTER_S
 
 
 class AfterMerge:
@@ -205,6 +243,11 @@ class AfterMerge:
             else []
         )
         action, why = decide(state, changed, stamp, self.is_ancestor)
+        if action == RUN and tried_lately(state, changed):
+            action, why = (
+                "wait",
+                "the last run of these commits proved nothing; again in some hours",
+            )
         _say(f"after-merge: {action}: {why}")
         if action in ("init", "idle"):
             state["last_tested"] = target
@@ -214,12 +257,13 @@ class AfterMerge:
                 "the installed build matches the merge\n"
             )
             status = start_suite()
-            state["last_tested"] = target
+            if status in (0, 1):
+                state["last_tested"] = target
             state["last_run"] = {
-                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "at": time.strftime(TIME_FORMAT, time.gmtime()),
                 "commits": changed,
                 "status": status,
             }
-        state["checked"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        state["checked"] = time.strftime(TIME_FORMAT, time.gmtime())
         self.save(state)
         return 0 if action != RUN else state["last_run"]["status"]

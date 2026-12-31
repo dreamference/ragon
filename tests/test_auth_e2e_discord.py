@@ -142,7 +142,6 @@ def test_each_missing_round_trip_fails_with_its_reason(cut: int, failure: str) -
     assert len(failures) == 1 and failure in failures[0]
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6867: an error that quotes the word passes")
 @pytest.mark.parametrize(
     "said",
     [

@@ -9,6 +9,7 @@ unwritten. signal-cli runs with attachments, stories, avatars and stickers ignor
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -26,6 +27,53 @@ DEVICE_NAME: Final = "ragon test"
 PREFIX: Final = "[ragon test]"
 # The machine name on which signal-cli needs its bundled native library.
 ARM64: Final = "aarch64"
+
+
+# The live bridge's program and unit (`ragon signal setup`).
+DAEMON: Final = Path("/usr/local/lib/ragon/ragon-signal")
+DAEMON_UNIT: Final = "ragon-signal.service"
+
+
+def daemon_started() -> float | None:
+    """When systemd started the live bridge (seconds since the epoch), or None when it cannot say."""
+    try:
+        shown = subprocess.run(
+            [
+                "systemctl",
+                "show",
+                DAEMON_UNIT,
+                "--property=ExecMainStartTimestamp",
+                "--timestamp=unix",
+                "--value",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        return float(shown.stdout.strip().removeprefix("@")) or None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def other_daemon(ragon: Path) -> str | None:
+    """Why the live bridge is not the tested build's, or None when it is.
+
+    The bridge names no build of its own, so its program is compared with the `ragon-signal` beside
+    the tested `ragon`, as `ragon signal setup` does, and it must have started since it was put there.
+    """
+    step = "`ragon signal setup` puts the tested one there"
+    try:
+        tested = ragon.resolve().with_name("ragon-signal").read_bytes()
+        running, placed = DAEMON.read_bytes(), DAEMON.stat().st_mtime
+    except OSError:
+        return f"the bridge that answers cannot be compared with the tested build; {step}"
+    if hashlib.sha256(running).digest() != hashlib.sha256(tested).digest():
+        return f"the bridge that answers is another build than the tested one; {step}"
+    started = daemon_started()
+    if started is None or started < placed:
+        return "the bridge that answers was not started since its program was replaced; restart it"
+    return None
 
 
 def signal_cli_program() -> Path:

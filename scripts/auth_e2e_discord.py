@@ -401,12 +401,33 @@ class Gateway:
         self.ws.close()
 
 
+# The bridge's own sentences in place of an answer (ragon-rs/chat/src/hub.rs).
+NOTICE_STARTS = (
+    "Ragon is not reachable right now:",
+    "The answer failed:",
+    "Your account's sessions",
+)
+
+
 def from_bridge(ids: dict[str, str], name: str, data: dict) -> bool:
     return (
         name in ("MESSAGE_CREATE", "MESSAGE_UPDATE")
         and data.get("channel_id") == ids["channel"]
         and (data.get("author") or {}).get("id") == ids["bridge_bot"]
     )
+
+
+def answered(ids: dict[str, str], name: str, data: dict, word: str) -> str | None:
+    """The bridge's finished reply to the question, or None for anything else it writes meanwhile.
+
+    Skipped: the pairing's confirmation, the status line and a draft that grows into the word.
+    """
+    said = (data.get("content") or "").strip()
+    if not from_bridge(ids, name, data) or not said or "Paired" in said:
+        return None
+    if said.startswith("Working on it…") or (said != word and word.startswith(said)):
+        return None
+    return said
 
 
 def run(rest: Rest, gateway, ids: dict[str, str], pairing_output: str, tag: str) -> list[str]:
@@ -428,13 +449,13 @@ def run(rest: Rest, gateway, ids: dict[str, str], pairing_output: str, tag: str)
     word = f"e11-{tag}"
     rest.send(channel, mention(bridge, f"Reply with only this word and nothing else: {word}"))
     try:
-        gateway.wait(
-            lambda n, d: from_bridge(ids, n, d) and word in (d.get("content") or ""),
-            ANSWER_TIMEOUT_S,
-        )
+        said = gateway.wait(lambda n, d: answered(ids, n, d, word), ANSWER_TIMEOUT_S)
     except TimeoutError:
         return [f"no answer naming {word} within {ANSWER_TIMEOUT_S} s"]
-    print("answer: the bridge's reply named the word")
+    if said != word:
+        kind = "an error" if said.startswith(NOTICE_STARTS) else "another text"
+        return [f"the bridge sent {kind} of {len(said)} characters instead of {word}"]
+    print("answer: the bridge's reply was the word")
 
     # A phone chat thread runs with approval_policy "never" (policy.json), so a shell command is never
     # asked about. The phone's real approval is Night Shift's confirmation: `/night add` asks to queue it.

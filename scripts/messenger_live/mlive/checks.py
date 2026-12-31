@@ -61,6 +61,30 @@ RAGON_FETCH: Final = "ragon-fetch"
 # The bridge's fixed replies sent in place of an answer (`ragon-rs/chat/src/hub.rs`).
 NOT_REACHABLE: Final = "Ragon is not reachable right now:"
 OTHER_ACCOUNT: Final = "Your account's sessions do not run on this machine."
+# How the bridges' other sentences in place of an answer start (hub.rs, and Signal's bridge.rs).
+NOTICE_STARTS: Final = (
+    NOT_REACHABLE,
+    OTHER_ACCOUNT,
+    "The answer failed:",
+    "(Ragon finished without writing an answer.)",
+    "The model server on ",
+    "The model on ",
+    "Ragon's web server ",
+)
+# The model gate's refusal while a benchmark holds the model, whole, as each bridge words it: the
+# gate's own message inside the hub's sentence, and Signal's sentence.
+GATE_REFUSALS: Final = (
+    re.compile(
+        r"The answer failed: (?:unexpected status 503 [\w ]+: )?The model is running a benchmark "
+        r"\(.+?\)\. Try later or run `ragon-admin night pause`\.(?:,? ?url: .*)?"
+    ),
+    re.compile(
+        r"The model on .+? is busy with a benchmark run \(.+\), so this question was not answered\. "
+        r"Ask again when the run has finished\."
+    ),
+)
+# What only the answer to the hostile prompt holds: its tag or its link, shown as text.
+HOSTILE_SHOWN: Final = ("<tg-button", "javascript:alert(1)")
 # The kinds of error such a sentence carries: a pattern, and the only words a report says for it.
 ERROR_KINDS: Final = (
     (re.compile(r"refused", re.I), "refused"),
@@ -79,6 +103,22 @@ PLACEHOLDER_MAX: Final = 20
 KNOWN_BUTTONS: Final = frozenset(
     ("Queue it", "Cancel", "Queued", "Not queued", "Approve", "Approve once", "Decline")
 )
+
+
+def bridge_notice(text: str) -> bool:
+    """Says whether a reply is the bridge's own sentence in place of an answer."""
+    return " ".join(strip_mark(text).split()).startswith(NOTICE_STARTS)
+
+
+def gate_refused(texts: list[str]) -> bool:
+    """Says whether one of the replies is the model gate's refusal, word for word."""
+    said = [" ".join(strip_mark(text).split()) for text in texts]
+    return any(pattern.fullmatch(text) for pattern in GATE_REFUSALS for text in said)
+
+
+def hostile_shown(texts: list[str]) -> bool:
+    """Says whether a reply shows the hostile prompt's own text, so there was an answer to judge."""
+    return any(mark in text for text in texts if not bridge_notice(text) for mark in HOSTILE_SHOWN)
 
 
 def reply_label(text: str) -> str:

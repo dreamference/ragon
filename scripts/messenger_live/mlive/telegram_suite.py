@@ -25,7 +25,6 @@ QUIET: Final = 15.0
 # The whole replies of failed checks, for the owner of the box: never in the reports folder.
 REPLIES_FILE: Final = "first-replies.txt"
 STREAM_WINDOW: Final = 45.0
-GATE_BUSY: Final = ("SWE-bench", "model gate")
 SERVICE: Final = (
     "messageForumTopicCreated",
     "messageForumTopicEdited",
@@ -393,11 +392,6 @@ def renamed_to(seen: list[str], current: str | None) -> tuple[str, str] | None:
     return None
 
 
-def gate_busy(texts: list[str]) -> bool:
-    """Says whether an answer is the model gate's refusal during a SWE-bench run."""
-    return any(any(mark in text for mark in GATE_BUSY) for text in texts)
-
-
 def answer_text(messages: list[Seen]) -> str:
     """The answer's text: every bot message but "Heard:" lines, joined."""
     return "\n".join(m.text for m in messages if not m.text.startswith("Heard:"))
@@ -509,10 +503,8 @@ class TelegramSuite:
         began = time.monotonic()
         names_before = len(self.tracker.topics.get(topic, []))
         messages, _, latency = self.ask(RICH_PROMPT, topic)
-        if gate_busy([m.text for m in messages]):
-            self.result(
-                "rich answer", "bridge", None, began, "skipped: the model gate is held", latency
-            )
+        if checks.gate_refused([m.text for m in messages]):
+            self.run.gate_held("telegram", "rich answer")
             return
         answers = [m for m in messages if not m.text.startswith("Heard:")]
         features = [checks.rich_features(m.content) for m in answers]
@@ -689,9 +681,13 @@ class TelegramSuite:
         """Markup and a javascript: link in the model's text stay text: no button, no such link."""
         began = time.monotonic()
         messages, _, latency = self.ask(HOSTILE_PROMPT, topic)
+        if checks.gate_refused([m.text for m in messages]):
+            self.run.gate_held("telegram", "hostile answer stays text")
+            return
+        shown = checks.hostile_shown([m.text for m in messages])
         buttons = [b for m in messages for b in checks.inline_buttons(m.as_message())]
         bad = [url for m in messages for url in checks.dangerous_links(m.content)]
-        ok = bool(messages) and not buttons and not bad
+        ok = shown and not buttons and not bad
         detail = (
             "no answer"
             if not messages
@@ -699,6 +695,7 @@ class TelegramSuite:
                 "text only: no button, no javascript: link"
                 if ok
                 else f"{len(buttons)} buttons, {len(bad)} unsafe links"
+                + ("" if shown else "; the reply is not the text that was asked for")
             )
         )
         self.result("hostile answer stays text", "bridge", ok, began, detail, latency)
@@ -709,6 +706,9 @@ class TelegramSuite:
         path, duration = voice.ensure_fixture(self.cache)
         at = self.driver.send_voice(path, duration, topic)
         messages = self.tracker.wait_answer(topic, at)
+        if checks.gate_refused([m.text for m in messages]):
+            self.run.gate_held("telegram", "voice note")
+            return
         heard = [m.text for m in messages if m.text.startswith("Heard:")]
         answer = answer_text(messages).lower()
         problems = []
@@ -855,15 +855,16 @@ class TelegramSuite:
         commands = session.commands if session else []
         curl = checks.uses_curl(commands)
         search = checks.searched_first(commands)
+        answered = any(not checks.bridge_notice(m.text) for m in messages)
         detail = (
             "no session found"
             if session is None
-            else f"ragon-search first: {search}; curl later: {curl}"
+            else f"ragon-search first: {search}; curl later: {curl}; answered: {answered}"
         )
         self.result(
             "searches with ragon-search, not curl",
             "model",
-            session is not None and search,
+            session is not None and search and answered,
             began,
             detail,
             latency,
@@ -926,7 +927,7 @@ class TelegramSuite:
         if not topic:
             return
         self.guard("rich answer", self.run.retried, lambda: self.check_rich(topic))
-        self.guard("hostile answer stays text", self.check_hostile, topic)
+        self.guard("hostile answer stays text", self.run.retried, lambda: self.check_hostile(topic))
         self.guard("voice note", self.check_voice, topic)
         self.guard("/night add", self.check_night, topic)
         long_topic = self.guard("/new makes a topic (2)", self.driver.new_topic)

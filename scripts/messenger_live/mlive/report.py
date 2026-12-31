@@ -27,6 +27,9 @@ SEVERITIES: Final = (BRIDGE, MODEL, "info", KNOWN)
 
 # Check name -> why it fails today. Every messenger's check of that name is covered.
 KNOWN_FAILING: Final[dict[str, str]] = {}
+# The messengers a whole run checks, and the checks that show an answer of the model arrived.
+MESSENGERS: Final = ("telegram", "signal")
+ANSWER_CHECKS: Final = ("rich answer", "rich answer (styles)")
 PASS: Final = "pass"
 FAIL: Final = "fail"
 SKIP: Final = "skip"
@@ -89,6 +92,27 @@ class Run:
             if r.status in (PASS, FAIL):
                 tag = "passed on the retry" if r.status == PASS else "failed twice"
                 r.detail = f"{r.detail} ({tag}; {note})" if r.detail else f"{tag}; {note}"
+
+    def gate_held(self, messenger: str, check: str) -> None:
+        """Records a check the model gate refused: skipped, and the messenger is not verified."""
+        self.blocked.setdefault(messenger, "the model gate was held, so no answer was checked")
+        self.add(Result(messenger, check, BRIDGE, SKIP, detail="the model gate is held"))
+
+    def verdicts(self) -> dict[str, str]:
+        """Each messenger's verdict: `pass` only when an answer was checked and nothing failed."""
+        failed = {r.messenger for r in self.alerts()}
+        answered = {
+            r.messenger for r in self.results if r.status == PASS and r.check in ANSWER_CHECKS
+        }
+        found = {}
+        for name in MESSENGERS:
+            if name in failed:
+                found[name] = FAIL
+            elif name in self.blocked:
+                found[name] = "blocked"
+            else:
+                found[name] = PASS if name in answered else "missing"
+        return found
 
     def known(self) -> list[Result]:
         """The known failures: reported, never alerting."""
@@ -153,7 +177,7 @@ def to_markdown(run: Run) -> str:
             "remove it from the list"
         )
     for messenger, why in sorted(run.blocked.items()):
-        lines.append(f"- **{messenger}** did not run: {why}")
+        lines.append(f"- **{messenger}** is not verified: {why}")
     for messenger in sorted({r.messenger for r in run.results}):
         lines += [
             "",
