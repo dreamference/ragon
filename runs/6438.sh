@@ -14,4 +14,6 @@ cd "$fixture/source/desktop/electron"
 install_js
 npm test -- src/file-edit.test.ts -t '#6438' --reporter=json --outputFile="$RUN_EVIDENCE/handoff.json"
 expect_vitest_passes "$RUN_EVIDENCE/handoff.json" 1 '#6438'
+npm test -- src/main-router.test.ts -t 'routes file/save-edit' --reporter=json --outputFile="$RUN_EVIDENCE/router-6438.json"
+expect_vitest_passes "$RUN_EVIDENCE/router-6438.json" 1 'routes file/save-edit'
 finish_run
