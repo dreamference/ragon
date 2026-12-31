@@ -326,15 +326,21 @@ def test_windows_platform_does_not_install_night_shift_scheduler(
 
 
 def test_legacy_enable_preserves_its_saved_window(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("sys.platform", "win32")
-    monkeypatch.setattr("shutil.which", lambda *_args, **_kwargs: None)
+    codex_home = tmp_path / "ragon-home"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setattr("sys.platform", "linux")
     _mock_systemctl(monkeypatch)
     monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
+    timer_path = _install_legacy_timer(NightShiftScheduler.unit_dir(), WINDOW_CUSTOM)
 
-    assert NightShiftScheduler.enable(WINDOW_CUSTOM) is True
-    assert NightShiftScheduler.enable() is True
+    with _live_scheduler_standin(codex_home, fresh=True):
+        # The first enable takes the old timer's window, the second one the automation's.
+        assert NightShiftScheduler.enable() is True
+        assert not timer_path.exists()
+        assert NightShiftScheduler.enable() is True
     assert NightShiftScheduler.configured_window() == WINDOW_CUSTOM
 
 

@@ -504,6 +504,8 @@ def test_code_index_setup_version_of_reports_unrunnable_commands_as_missing(monk
 
 
 def test_indexers_without_their_toolchain_are_skipped_not_failed(tmp_path, monkeypatch):
+    # The toolchain rule is under test here, on every host: take the host for one that indexes.
+    monkeypatch.setattr(code_setup, "LINUX_PLATFORM", sys.platform)
     monkeypatch.setattr(code_setup, "INSTALL_DIR", str(tmp_path / "install"))
     monkeypatch.setattr(code_setup, "INDEXERS_DIR", str(tmp_path / "indexers"))
     monkeypatch.setattr(CodeIndexSetup, "find_toolchains", classmethod(lambda cls: {}))

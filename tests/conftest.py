@@ -3740,6 +3740,7 @@ LINUX_ONLY_TESTS = {
             "test_a_ragon_web_that_is_not_the_installed_ragon_keeps_its_marker",
             "test_enable_writes_absolute_paths_and_the_window",
             "test_the_desktop_apps_bundled_ragon_is_recognised_as_an_app_server",
+            "test_disable_says_so_and_keeps_the_timer_when_systemctl_cannot_stop_it",
         ),
     ),
     "test_night_shift_host.py": (
@@ -3774,6 +3775,7 @@ LINUX_ONLY_TESTS = {
         (
             "test_enable_without_lingering_warns_that_the_timer_needs_a_login",
             "test_status_shows_the_next_run_a_run_in_progress_and_each_repositorys_queue",
+            "test_status_without_a_timer_says_how_to_enable_it_and_that_the_queue_is_empty",
         ),
     ),
     "test_node_branches.py": (
