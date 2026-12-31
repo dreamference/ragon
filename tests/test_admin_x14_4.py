@@ -29,6 +29,7 @@ from dreamference.admin.runner import AdminRunner
 from dreamference.config.admin_settings import AdminSettings
 from dreamference.config.config_file_storage_manager import USER_LOCK_FILE
 from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.config.file_lock import FileLock
 from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
@@ -1100,3 +1101,29 @@ def test_empty_accounts_built_aside_leave_the_live_company_key_alone(cluster_hom
     )
 
     assert key.is_file() and key.read_bytes() == before
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6762: unlocked rewrite")
+def test_alerts_set_keeps_the_field_another_writer_saves_meanwhile(cluster_home: Path) -> None:
+    """`admin-alerts.json` has two writers: each holds `admin-alerts.lock` from read to write."""
+    state = cluster_home / ".local" / "state" / "dreamference"
+    state.mkdir(parents=True, exist_ok=True)
+    path = state / "admin-alerts.json"
+    path.write_text('{"channels": {}}', encoding="utf-8")
+    results: list[dict[str, Any]] = []
+    second = threading.Thread(
+        target=lambda: results.append(
+            AdminClusterIndexActions.alerts_set({"diskFull": "dashboardAndPhone"})
+        )
+    )
+    with FileLock.holding(state / "admin-alerts.lock"):
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        second.start()
+        second.join(0.5)  # an unlocked writer finishes here, and is then written over
+        stored["channels"]["node-down"] = "dashboardAndPhone"
+        path.write_text(json.dumps(stored), encoding="utf-8")
+    second.join(30)
+    assert results[0]["ok"] is True
+    channels = json.loads(path.read_text(encoding="utf-8"))["channels"]
+    assert channels["node-down"] == "dashboardAndPhone"
+    assert channels.get("disk-full") == "dashboardAndPhone"

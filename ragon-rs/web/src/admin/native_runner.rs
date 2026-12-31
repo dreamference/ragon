@@ -4374,4 +4374,32 @@ mod tests {
         assert_not_stopped(dir.path(), &answer, "still running");
         assert!(process.alive());
     }
+
+    #[test]
+    #[ignore = "bug #6762"]
+    fn alerts_set_keeps_the_field_another_writer_saves_meanwhile() {
+        let home = tempfile::tempdir().unwrap();
+        let state = state_dir(home.path());
+        std::fs::create_dir_all(&state).unwrap();
+        let path = state.join("admin-alerts.json");
+        std::fs::write(&path, r#"{"channels":{}}"#).unwrap();
+        // The Python runner's side: it holds the lock from its read to its write.
+        let lock = std::fs::File::create(state.join("admin-alerts.lock")).unwrap();
+        lock.lock().unwrap();
+        let mut stored = read_json_file(&path).unwrap();
+        let root = home.path().to_path_buf();
+        let second = std::thread::spawn(move || {
+            dispatch_native_action(&root, "alerts.set", &json!({ "diskFull": "dashboardAndPhone" }))
+        });
+        // An unlocked writer finishes here, and is then written over.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        stored["channels"]["node-down"] = json!("dashboardAndPhone");
+        std::fs::write(&path, stored.to_string()).unwrap();
+        drop(lock);
+        let reply = second.join().unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        let channels = read_json_file(&path).unwrap()["channels"].clone();
+        assert_eq!(channels["node-down"], "dashboardAndPhone", "{channels}");
+        assert_eq!(channels["disk-full"], "dashboardAndPhone", "{channels}");
+    }
 }
