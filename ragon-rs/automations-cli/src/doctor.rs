@@ -58,6 +58,8 @@ pub struct DoctorReport {
     pub memory_warnings: Vec<MemoryWarning>,
     pub missing_projects: Vec<MissingProject>,
     pub benchmark_hold: Option<String>,
+    /// Linux: active local automations, and an account whose services stop at logout.
+    pub lingering_off: bool,
     pub runner_installed: bool,
     pub issues: Vec<String>,
 }
@@ -205,6 +207,11 @@ pub fn diagnose(env: &Environment, store: &AutomationStore) -> Result<DoctorRepo
         }
     }
 
+    let lingering_off = cfg!(target_os = "linux")
+        && automations_enabled
+        && active_local > 0
+        && crate::enable::current_uid().is_some_and(crate::enable::lingering_is_off);
+
     let ok = issues.is_empty();
     Ok(DoctorReport {
         ok,
@@ -228,6 +235,7 @@ pub fn diagnose(env: &Environment, store: &AutomationStore) -> Result<DoctorRepo
         memory_warnings,
         missing_projects,
         benchmark_hold,
+        lingering_off,
         runner_installed,
         issues,
     })
@@ -289,6 +297,9 @@ pub fn run_doctor(env: &Environment, store: &AutomationStore, json_out: bool) ->
             "Warning: `{}` memory.md is {} bytes (over {} byte soft limit)\n",
             warn.id, warn.bytes, warn.limit_bytes
         ));
+    }
+    if report.lingering_off {
+        out.push_str(&format!("{}\n", crate::enable::LINGER_WARNING));
     }
     for issue in &report.issues {
         out.push_str(&format!("Issue: {issue}\n"));

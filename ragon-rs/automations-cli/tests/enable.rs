@@ -397,7 +397,6 @@ fn run_with_lingering(installed: &Installed, linger: &str, args: &[&str]) -> Str
 /// Tracker #6729: without lingering the user unit stops at logout, and `enable` says so.
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "bug #6729"]
 fn enable_warns_when_lingering_is_off() {
     let installed = Installed::new("[features]\nautomations_wave2 = true\n");
     let off = run_with_lingering(&installed, "no", &["enable"]);
@@ -409,7 +408,6 @@ fn enable_warns_when_lingering_is_off() {
 /// Tracker #6729: the doctor says the same while an automation of this computer is active.
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "bug #6729"]
 fn doctor_warns_when_lingering_is_off() {
     let installed = Installed::new("[features]\nautomations_wave2 = true\n");
     let none = run_with_lingering(&installed, "no", &["doctor"]);

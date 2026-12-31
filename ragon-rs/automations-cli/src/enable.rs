@@ -117,6 +117,24 @@ pub trait System {
     /// Installs the definition atomically. Returns false if it already matched.
     fn install(&self, home: &Path, path: &Path, text: &str) -> Result<bool, String>;
     fn run(&self, argv: &[String]) -> Result<(), String>;
+    /// Whether the account's user services stop when its last session ends.
+    fn lingering_is_off(&self, _uid: u32) -> bool {
+        false
+    }
+}
+
+pub const LINGER_WARNING: &str = "Warning: lingering is off for this account, so the scheduler stops when its last session ends and starts again only at the next login. Run `loginctl enable-linger` to keep it running.";
+
+/// Asks systemd. An answer that cannot be had is not "off".
+pub fn lingering_is_off(uid: u32) -> bool {
+    ragon_safegit::programs::given("loginctl")
+        .and_then(|mut command| {
+            command
+                .args(["show-user", &uid.to_string(), "--property=Linger"])
+                .stdin(std::process::Stdio::null())
+                .output()
+        })
+        .is_ok_and(|out| out.status.success() && out.stdout.trim_ascii() == b"Linger=no")
 }
 
 /// The real machine.
@@ -139,6 +157,10 @@ impl System for Host {
             .and_then(|mut command| command.args(args).stdin(std::process::Stdio::null()).status())
             .map_err(|err| format!("could not run {program}: {err}"))?;
         if status.success() { Ok(()) } else { Err(format!("`{}` failed ({status})", argv.join(" "))) }
+    }
+
+    fn lingering_is_off(&self, uid: u32) -> bool {
+        lingering_is_off(uid)
     }
 }
 
@@ -281,6 +303,9 @@ pub fn enable(env: &Environment, target: &Target, system: &dyn System, dry_run: 
     }
     if !dry_run {
         out.push_str("The scheduler is enabled. `ragon automations doctor` shows the age of its last tick.\n");
+        if target.platform == Platform::Linux && target.uid.is_some_and(|uid| system.lingering_is_off(uid)) {
+            out.push_str(&format!("{LINGER_WARNING}\n"));
+        }
     }
     Output::ok(out)
 }
