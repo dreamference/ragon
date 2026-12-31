@@ -88,7 +88,7 @@ fn node_child() {
 #[test]
 fn ragon_child() {
     let Ok(args) = std::env::var(RAGON_ARGS) else { return };
-    let args: Vec<String> = args.split(' ').map(str::to_string).collect();
+    let args: Vec<String> = if args.contains('\n') { args.lines().map(str::to_string).collect() } else { args.split(' ').map(str::to_string).collect() };
     assert_eq!(args[0], "server");
     std::process::exit(ragon_supervisor::cli::run(&args[1..]));
 }
@@ -103,7 +103,7 @@ fn main() {
     let status = std::process::Command::new(TEST)
         .args(["ragon_child", "--exact", "--nocapture", "--test-threads", "1"])
         .env("ProgramData", COMMON)
-        .env(ARGS, words.join(" "))
+        .env(ARGS, words.join("\n"))
         .status()
         .unwrap();
     std::process::exit(status.code().unwrap_or(1));

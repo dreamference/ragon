@@ -1,67 +1,17 @@
-# est_minutes=45 needs=none platform=windows scope=platform-specific kit=none tools=git,cargo,rustc,python3
+# est_minutes=8 needs=none platform=windows scope=platform-specific kit=none tools=cargo.exe,rustc.exe,tar.exe
 # covers: a stopped voice is started by the service that started the web server.
-. "$PSScriptRoot/common.ps1"
+. (Join-Path $env:RUN_REPO 'runs/common.ps1')
+
 Invoke-IssueRun '6745' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {
-    $items = @(Get-ChildItem -LiteralPath $source -Force -Name |
-        Where-Object { $_ -notin @('.git', 'codex', 'ragon-engine') })
-    $checkout = Copy-RunSource $items
-    $prepare = Join-Path $fixture 'prepare.py'
-    $program = @'
-import json
-import subprocess
-import sys
-from pathlib import Path
-
-from dreamference.runner.codex_branded_builder import (
-    CODEX_RELEASE_TAG, CodexBrandedBuilder, RELEASE_PROFILE_OVERRIDES,
-)
-
-checkout, fixture = map(Path, sys.argv[1:])
-codex = checkout / "codex"
-url = subprocess.check_output(
-    ["git", "config", "-f", str(checkout / ".gitmodules"), "submodule.codex.url"], text=True
-).strip()
-subprocess.run(["git", "init", "-q", str(codex)], check=True)
-subprocess.run(
-    ["git", "-C", str(codex), "fetch", "-q", "--depth", "1", url, f"refs/tags/{CODEX_RELEASE_TAG}"],
-    check=True,
-)
-subprocess.run(["git", "-C", str(codex), "checkout", "-q", "--detach", "FETCH_HEAD"], check=True)
-export = fixture / "src"
-if not CodexBrandedBuilder.prepare_source(str(export)):
-    sys.exit("Could not prepare the launcher workspace")
-v8 = CodexBrandedBuilder.fetch_rusty_v8(str(export))
-if not v8:
-    sys.exit("Could not verify the V8 build input")
-(fixture / "codex-env.json").write_text(json.dumps({**RELEASE_PROFILE_OVERRIDES, **v8}))
-'@
-    [IO.File]::WriteAllText($prepare, $program)
-    $oldPythonPath = $env:PYTHONPATH
-    $oldHome = $env:HOME
-    $env:PYTHONPATH = $checkout
-    $env:HOME = $fixture
-    Push-Location -LiteralPath $checkout
-    try {
-        Invoke-Logged 'prepare.log' 'python3' @($prepare, $checkout, $fixture)
-    } finally {
-        Pop-Location
-        $env:PYTHONPATH = $oldPythonPath
-        $env:HOME = $oldHome
-    }
-    $settings = Get-Content -Raw -LiteralPath (Join-Path $fixture 'codex-env.json') | ConvertFrom-Json
-    foreach ($setting in $settings.PSObject.Properties) {
-        [Environment]::SetEnvironmentVariable($setting.Name, [string]$setting.Value, 'Process')
-    }
-    if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '6' }
-    $test = 'a_stopped_voice_is_started_by_the_service_that_started_the_server'
-    Push-Location -LiteralPath (Join-Path $fixture 'src/codex-rs')
-    try {
-        Invoke-Logged 'tests.log' 'cargo' @(
-            'test', '--release', '-p', 'ragon-web-server', '--test', 'primary_only',
-            '--', '--exact', $test
-        )
-    } finally {
-        Pop-Location
-    }
-    Assert-CargoPass 'tests.log' $test
+    $checkout = Copy-RunSource @('ragon-rs', 'contracts', 'dreamference')
+    # The web crate builds alone; the workspace file names crates that only the Codex export has.
+    Remove-Item -LiteralPath (Join-Path $checkout 'ragon-rs/Cargo.toml')
+    $env:CARGO_TARGET_DIR = Join-Path $fixture 'target'
+    $env:CARGO_INCREMENTAL = '0'
+    $env:CARGO_PROFILE_TEST_DEBUG = '0'
+    $env:CARGO_PROFILE_DEV_DEBUG = '0'
+    $manifest = Join-Path $checkout 'ragon-rs/web/Cargo.toml'
+    $case = 'a_stopped_voice_is_started_by_the_service_that_started_the_server'
+    Invoke-Logged 'windows-web.log' cargo.exe @('test', '--manifest-path', $manifest, '--test', 'primary_only', '-j', '4', $case, '--', '--exact')
+    Assert-CargoPass 'windows-web.log' $case
 }
