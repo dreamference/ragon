@@ -1,7 +1,7 @@
 diff --git a/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs b/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs
 --- a/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs
 +++ b/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs
-@@ -3236,4 +3236,28 @@
+@@ -3236,4 +3236,34 @@
  
  #[tokio::test]
 +async fn bug_5600_disabled_memories_prompts_without_vendor_link() {
@@ -25,6 +25,12 @@ diff --git a/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs b/codex-rs
 +    assert!(popup.contains("Generate memories"), "{popup}");
 +    assert!(popup.contains("Reset all memories"), "{popup}");
 +    assert!(!popup.contains("Learn more:"), "{popup}");
++    chat.handle_key_event(KeyEvent::from(KeyCode::Down));
++    chat.handle_key_event(KeyEvent::from(KeyCode::Down));
++    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
++    let reset = render_bottom_popup(&chat, /*width*/ 120);
++    assert!(reset.contains("rollout summaries for the current Ragon home"), "{reset}");
++    assert!(!reset.contains("Codex"), "{reset}");
 +}
 +
 +#[tokio::test]
