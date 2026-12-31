@@ -12,12 +12,16 @@ use crate::config::{Access, BrowserConfig};
 use crate::origins::{ValidatedUrl, validate_navigation_url};
 use crate::policy::{CategoryPolicy, MutationPolicy};
 use rustix::fs::AtFlags;
-use rustix::fs::{Mode, OFlags, RenameFlags, fchmod, fstat, linkat, mkdirat, openat, renameat_with, unlinkat};
+use rustix::fs::{
+    Dir, FileType, Mode, OFlags, RenameFlags, fchmod, fstat, linkat, mkdirat, openat, renameat_with, statat,
+    unlinkat,
+};
 use rustix::io::Errno;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The most bytes one download may save.
 pub const MAX_DOWNLOAD_BYTES: usize = 256 * 1024 * 1024;
@@ -385,6 +389,47 @@ fn open_ragon_dir(home: &Path) -> io::Result<OwnedFd> {
     Ok(ragon)
 }
 
+/// A staging file unwritten for this long is one an ended process left: a download gives up after
+/// two minutes.
+const STALE_STAGE: Duration = Duration::from_secs(60 * 60);
+
+fn is_stage_name(name: &str) -> bool {
+    name.strip_prefix(".ragon-download-")
+        .and_then(|rest| rest.strip_suffix(".partial"))
+        .is_some_and(|hex| hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// Remove the staging files that no `Drop` removed, because the process was killed or the machine
+/// stopped. A file that cannot be read or removed stays for the next download.
+fn sweep_stale_stages(dir: &OwnedFd) {
+    let Ok(entries) = Dir::read_from(dir) else {
+        return;
+    };
+    let cutoff = SystemTime::now()
+        .checked_sub(STALE_STAGE)
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+    let Some(cutoff) = cutoff.and_then(|since| i64::try_from(since.as_secs()).ok()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if !is_stage_name(name) {
+            continue;
+        }
+        let Ok(stat) = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) else {
+            continue;
+        };
+        // The type of `st_mtime` differs between targets.
+        #[allow(clippy::unnecessary_cast)]
+        let modified = stat.st_mtime as i64;
+        if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile && modified < cutoff {
+            let _ = unlinkat(dir, name, AtFlags::empty());
+        }
+    }
+}
+
 fn candidate(name: &str, attempt: u32) -> String {
     if attempt == 0 {
         return name.to_owned();
@@ -409,6 +454,7 @@ pub struct DownloadSink {
 impl DownloadSink {
     pub fn create(home: &Path, filename: &str) -> io::Result<Self> {
         let dir = open_ragon_dir(home)?;
+        sweep_stale_stages(&dir);
         let name = sanitize_filename(filename);
         let suffix = u128::from_ne_bytes(crate::websocket::random_bytes()?);
         let stage = format!(".ragon-download-{suffix:032x}.partial");
@@ -711,7 +757,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6789"]
     fn a_new_download_sweeps_the_partial_files_an_ended_process_left() {
         let home = super::canonical_tempdir();
         let folder = home.path().join("Downloads/Ragon");
