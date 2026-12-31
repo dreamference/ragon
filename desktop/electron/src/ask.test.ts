@@ -285,6 +285,26 @@ describe("Ask folders", () => {
     expect(cleanFileName("a\u0000b\nc.txt")).toBe("abc.txt");
   });
 
+  it("#6572 a failed write leaves the name free", () => {
+    const root = path.join(scratch("full-disk"), "ask");
+    const folder = newFolder(root);
+    linkThread(root, "t1", folder);
+    const upload = { thread: "t1", name: "notes.txt", kind: "file" as const, data: Buffer.from("hello").toString("base64") };
+    // The disk fills after two bytes: the real write puts them down, then fails.
+    const write = fs.writeFileSync;
+    const spy = vi.spyOn(fs, "writeFileSync").mockImplementationOnce((target, data, options) => {
+      write(target, (data as Buffer).subarray(0, 2), options);
+      throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+    });
+    try {
+      expect(() => writeUpload(root, upload)).toThrow(/ENOSPC/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.existsSync(path.join(folder, "notes.txt"))).toBe(false);
+    expect(writeUpload(root, upload).path).toBe(path.join(folder, "notes.txt"));
+  });
+
   it.each(["界".repeat(84), "a".repeat(180)])("#5832 writes duplicate long attachments with their extension (%s)", (stem) => {
     const root = path.join(scratch("long-upload"), "ask");
     const folder = newFolder(root);

@@ -14,7 +14,7 @@ use ragon_remote_node::box_deploy::{self, Ssh, SystemSsh};
 use ragon_remote_node::paths::{RemoteDirs, SERVER_SIDECAR, STATE_SIDECAR};
 use ragon_remote_node::record_fault;
 use ragon_remote_node::status::TUNNEL_SIDECAR;
-use ragon_remote_node::{ca, public_cert_task, switch};
+use ragon_remote_node::{ca, public_cert_task, setup_run, switch};
 use ragon_supervisor::json::Value;
 use sha1::Digest as _;
 
@@ -47,12 +47,17 @@ impl RemoveArgs {
 /// Whether a folder holds anything: the installer makes the sidecars' private folders empty, so an
 /// empty one is not a setup.
 fn has_contents(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
+    std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|entry| !is_lock(&entry.path())))
+}
+
+/// The commands' own lock ([`setup_run::command_lock`]), which says nothing of a setup.
+fn is_lock(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == "hooks.lock")
 }
 
 /// Deletes what a folder holds and keeps the folder itself (on Windows its access list is the
-/// installer's, made for the sidecar's own account). `keep` stays with it.
-fn clear_contents(dir: &Path, keep: Option<&Path>) -> Result<(), String> {
+/// installer's, made for the sidecar's own account). `keep` and the commands' lock stay with it.
+fn clear_contents(dir: &Path, keep: &[PathBuf]) -> Result<(), String> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -61,7 +66,7 @@ fn clear_contents(dir: &Path, keep: Option<&Path>) -> Result<(), String> {
     for entry in entries {
         let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = entry.path();
-        if keep == Some(path.as_path()) {
+        if keep.contains(&path) || is_lock(&path) {
             continue;
         }
         // A link is removed as itself, never followed.
@@ -253,6 +258,7 @@ fn leave(dirs: &RemoteDirs, node_id: Option<&str>, enrolled: bool) -> Result<(),
     let tool = super::super::linux_tool();
     let (netbird_steps, untrust) = leave_steps(os, netbird.as_deref(), &ca_file, &pem, node_id, tool, root.as_deref())?;
     let (check, print) = trust_check(os, &ca_file, &pem, node_id, tool, root.as_deref())?;
+    let _lock = super::super::netbird_lock()?;
     for step in netbird_steps.iter().filter(|_| enrolled) {
         println!("   {}", step.join(" "));
         let _ = ragon_safegit::programs::given(&step[0]).and_then(|mut command| command.args(&step[1..]).status());
@@ -271,6 +277,13 @@ struct Undo {
     dns_name: Option<String>,
     ssh_to: Option<String>,
     enrolled: bool,
+}
+
+impl Undo {
+    /// The box, as the note of the unfinished ones names it; None when none is named.
+    fn named_box(&self) -> Option<Value> {
+        self.dns_name.as_ref().map(|dns| setup_run::named_box(dns, self.ssh_to.as_deref()))
+    }
 }
 
 fn undo(record: Option<&Value>) -> Undo {
@@ -344,16 +357,24 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
 
 fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
     let Machine { dirs, switches, supervisor: state, program, ssh, remove_renewal, leave } = machine;
-    // Judged before anything is asked or changed. A purge goes on, and says what it cannot undo.
-    let found = super::setup::records(dirs, switches);
-    if let Some(why) = found.refusal().filter(|_| !args.purge) {
-        return Err((1, format!("❌ {why}")));
-    }
+    // Judged before anything is asked or changed, and again under the lock, which a setup may just have
+    // given back. A purge goes on, and says what it cannot undo.
+    let mut lock = None;
+    let found = loop {
+        let found = super::setup::records(dirs, switches);
+        if let Some(why) = found.refusal().filter(|_| !args.purge) {
+            return Err((1, format!("❌ {why}")));
+        }
+        if found.record.is_none() && found.unusable.is_none() && found.hooks.is_none() && !has_contents(&dirs.state) && !has_contents(&dirs.server) {
+            println!("Remote access is not set up.");
+            return Ok(());
+        }
+        if lock.is_some() {
+            break found;
+        }
+        lock = Some(setup_run::one_command(dirs).map_err(|why| (1, format!("❌ {why}")))?);
+    };
     let record = found.record.as_ref().filter(|_| found.unusable.is_none());
-    if record.is_none() && found.unusable.is_none() && found.hooks.is_none() && !has_contents(&dirs.state) && !has_contents(&dirs.server) {
-        println!("Remote access is not set up.");
-        return Ok(());
-    }
     let undo = undo(record);
     let what = if args.purge {
         "the box's relay and haproxy, the tunnel, the control plane, the node's CA and every enrolment"
@@ -364,18 +385,37 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
         println!("Nothing changed.");
         return Err((1, String::new()));
     }
-    let mut failed = false;
-    if let Some(dns) = &undo.dns_name {
-        let to = undo.ssh_to.as_deref().unwrap_or(dns);
-        match box_deploy::remove(&program, to, ssh) {
+    let mut left = Vec::new();
+    let mut boxes: Vec<Value> = undo.named_box().into_iter().collect();
+    // A setup that failed on its box noted it; `remote.json` may name none, or another one.
+    let note = setup_run::unfinished_box(dirs);
+    let noted = setup_run::unfinished_boxes(dirs);
+    for unfinished in noted.iter().flatten() {
+        if !boxes.iter().any(|known| setup_run::destination(known) == setup_run::destination(unfinished)) {
+            boxes.push(unfinished.clone());
+        }
+    }
+    let mut unclean = Vec::new();
+    for named in &boxes {
+        match box_deploy::remove(&program, setup_run::destination(named).unwrap_or_default(), ssh) {
             Ok(()) => println!("📦 The box's relay and haproxy are removed."),
             Err(why) => {
                 eprintln!("❌ {why}");
-                failed = true;
+                unclean.push(named.clone());
             }
         }
     }
-    let mut left = Vec::new();
+    let failed = !unclean.is_empty();
+    // Before a purge deletes the record: a box that is not clean stays known to the next `remove`.
+    let kept = noted.and_then(|_| setup_run::keep_unfinished(dirs, unclean));
+    if let Err(why) = &kept {
+        left.push(format!("the box of an unfinished setup ({why}; delete the file when the box is gone for good)"));
+    } else if failed {
+        eprintln!("⚠️  Run this again when the box answers. When it is gone for good, delete {}.", note.display());
+    }
+    if boxes.is_empty() && left.is_empty() && found.unusable.is_none() {
+        println!("⚠️  No box is on record here, so nothing was removed on one.");
+    }
     if let Some(why) = &found.unusable {
         left.push(format!("the box's relay and haproxy, the overlay peer ({why})"));
     }
@@ -408,12 +448,21 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
         // The folders go only once nothing runs from them and the CA has left the trust store.
         if stopped.is_ok() && !left_overlay {
             // The record of a hooks name stays: nothing else says what its DNS records were.
-            let record = found.names_hooks().then(|| dirs.record());
+            let mut keep: Vec<PathBuf> = found.names_hooks().then(|| dirs.record()).into_iter().collect();
+            let record = keep.first().cloned();
+            // So does a note that still names a box, or cannot say whether it does; and the record,
+            // when its box could not be noted.
+            if failed || kept.is_err() {
+                keep.extend([note.clone()]);
+            }
+            if failed && kept.is_err() && record.is_none() {
+                keep.push(dirs.record());
+            }
             if let Some(path) = &record {
                 left.push(format!("{} (kept: it says which DNS records the hooks name displaced; delete it once they are right)", path.display()));
             }
             for dir in [&dirs.server, &dirs.state] {
-                if let Err(why) = clear_contents(dir, record.as_deref()) {
+                if let Err(why) = clear_contents(dir, &keep) {
                     left.push(format!("the remote folder's contents ({why})"));
                 }
             }
@@ -438,6 +487,8 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
     }
     if args.purge {
         println!("✅ Remote access removed, CA and enrolments included.");
+    } else if boxes.is_empty() {
+        println!("✅ The tunnel is removed. The control plane, the CA and the enrolments are kept.");
     } else {
         println!(
             "✅ The box and the tunnel are removed. The control plane, the CA and the enrolments are kept: `ragon node remote setup <name>` on a new box under the same name brings everyone back."

@@ -536,3 +536,188 @@ fn a_windows_purge_allows_setup_again_with_the_profile_listener_off() {
     // The ssh here gets in nowhere: setup must have got as far as asking the box.
     assert!(!ssh.commands.is_empty(), "{outcome:?}");
 }
+
+/// An ssh that copies the files and then loses the box's script.
+struct CutOff(Vec<String>);
+
+impl Ssh for CutOff {
+    fn run(&mut self, argv: &[String], _input: Option<&[u8]>, _timeout: Duration) -> RunOutput {
+        self.0.push(argv.join(" "));
+        let code = if self.0.len() == 1 { 0 } else { 255 };
+        RunOutput { code, stdout: String::new(), stderr: "haproxy cannot bind port 443".into() }
+    }
+}
+
+/// `install_box` on `dirs` for a box reached as `ssh_to`, stopped inside the box's script.
+fn failed_first_deploy(dirs: &RemoteDirs, ssh_to: &str) {
+    let run = Inputs {
+        dns_name: "remote.example.org".into(),
+        scope: "example.org".into(),
+        ssh_to: Some(ssh_to.into()),
+        node_id: "01234567-89ab-cdef-0123-456789abcdef".into(),
+        overlay_name: "ragon-01234567.example.internal".into(),
+    };
+    let files = BoxFiles {
+        dns_name: &run.dns_name,
+        relay_name: &run.dns_name,
+        arch: "amd64",
+        packages: "apt",
+        secret: "secret",
+        relay_certificate: b"certificate",
+        relay_key: b"key",
+        tunnel_public_key: "ssh-ed25519 AAAA ragon-remote-tunnel",
+        relay_binary: b"relay",
+    };
+    let mut ssh = CutOff(Vec::new());
+    let why = install_box(dirs, &run, &[], &files, &mut ssh).unwrap_err();
+    assert!(why.contains("cannot bind port 443") && ssh.0.len() == 2, "{why}");
+}
+
+/// Tracker #6173: the box was changed, but nothing on this machine said which box it was.
+#[test]
+fn a_first_deploy_that_fails_on_the_box_is_cleaned_there_by_remove() {
+    use super::super::remove::tests::{placed, removed_with};
+    for purge in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = RemoteDirs::unix(root.path());
+        placed(&dirs, None, None);
+        failed_first_deploy(&dirs, "the-box");
+        let args = super::super::remove::RemoveArgs { purge, yes: true };
+        let switches = [dirs.state.join("hooks.json")];
+        let (outcome, asked, _) = removed_with(&dirs, &switches, root.path().join("supervisor").join("node"), &args);
+        assert_eq!(outcome, Ok(()), "purge {purge}");
+        assert!(asked.len() == 1 && asked[0].contains(" the-box "), "purge {purge}: {asked:?}");
+    }
+}
+
+/// The note is of one box only until `remote.json` names it, and stays while the box is not clean.
+#[test]
+fn the_note_of_an_unfinished_box_goes_with_the_record_or_the_removal() {
+    use super::super::remove::tests::{placed, removed_with};
+    let root = tempfile::tempdir().unwrap();
+    let dirs = RemoteDirs::unix(root.path());
+    let remove = || {
+        let args = super::super::remove::RemoveArgs { purge: false, yes: true };
+        removed_with(&dirs, &[dirs.state.join("hooks.json")], root.path().join("supervisor").join("node"), &args)
+    };
+    let sound = r#"{"dns_name": "old.example.org", "ssh": "old-box"}"#;
+    placed(&dirs, Some(sound), None);
+    failed_first_deploy(&dirs, "new-box");
+    let (outcome, asked, _) = remove();
+    assert_eq!(outcome, Ok(()));
+    assert!(asked.len() == 2 && asked[0].contains(" old-box ") && asked[1].contains(" new-box "), "{asked:?}");
+    assert!(!setup_run::unfinished_box(&dirs).exists());
+
+    failed_first_deploy(&dirs, "old-box");
+    assert_eq!(remove().1.len(), 1, "the box on record is cleaned once");
+
+    failed_first_deploy(&dirs, "old-box");
+    setup_run::write_record(&dirs, &json::parse(sound).unwrap()).unwrap();
+    assert!(!setup_run::unfinished_box(&dirs).exists(), "the record names that same box now");
+
+    std::fs::write(setup_run::unfinished_box(&dirs), "{").unwrap();
+    let (code, why) = remove().0.unwrap_err();
+    assert!(code == 1 && why.contains("box-unfinished.json"), "{why}");
+    assert!(setup_run::unfinished_box(&dirs).exists());
+}
+
+const NO_ANSWER: &str = "ssh: connect to host: no route";
+
+/// `remove` on `dirs` while no box answers.
+fn removed_unanswered(root: &Path, dirs: &RemoteDirs, purge: bool) -> (Result<(), Failure>, Vec<String>) {
+    let args = super::super::remove::RemoveArgs { purge, yes: true };
+    let silent = RunOutput { code: 255, stdout: String::new(), stderr: NO_ANSWER.into() };
+    let (outcome, asked, _) =
+        super::super::remove::tests::removed_answering(dirs, &[dirs.state.join("hooks.json")], root.join("supervisor").join("node"), &args, silent);
+    (outcome, asked)
+}
+
+fn removed_answered(root: &Path, dirs: &RemoteDirs, purge: bool) -> (Result<(), Failure>, Vec<String>) {
+    let args = super::super::remove::RemoveArgs { purge, yes: true };
+    let (outcome, asked, _) =
+        super::super::remove::tests::removed_with(dirs, &[dirs.state.join("hooks.json")], root.join("supervisor").join("node"), &args);
+    (outcome, asked)
+}
+
+/// Tracker #6173: one unreachable box during a purge must not lose the only word of which box it is.
+#[test]
+fn a_box_that_does_not_answer_a_removal_is_tried_again_by_the_next_one() {
+    use super::super::remove::tests::placed;
+    let on_record = r#"{"dns_name": "old.example.org", "ssh": "old-box"}"#;
+    for (record, purge) in [(None, false), (None, true), (Some(on_record), true)] {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = RemoteDirs::unix(root.path());
+        placed(&dirs, record, None);
+        failed_first_deploy(&dirs, "new-box");
+        let boxes = 1 + usize::from(record.is_some());
+        for _ in 0..2 {
+            let (outcome, asked) = removed_unanswered(root.path(), &dirs, purge);
+            assert!(outcome.is_err() && asked.len() == boxes, "{record:?} purge {purge}: {outcome:?} {asked:?}");
+        }
+        let (outcome, asked) = removed_answered(root.path(), &dirs, purge);
+        assert!(outcome.is_ok() && asked.len() == boxes, "{record:?} purge {purge}: {outcome:?} {asked:?}");
+        assert!(asked.iter().any(|command| command.contains(" new-box ")), "{asked:?}");
+        assert!(!setup_run::unfinished_box(&dirs).exists(), "clean: nothing is noted any more");
+        if purge {
+            assert!(removed_answered(root.path(), &dirs, purge).1.is_empty(), "and nothing is asked again");
+        }
+    }
+}
+
+/// A setup of another box, failed or finished, says nothing about the first one.
+#[test]
+fn a_later_setup_of_another_box_keeps_the_note_of_the_unfinished_one() {
+    use super::super::remove::tests::placed;
+    let root = tempfile::tempdir().unwrap();
+    let dirs = RemoteDirs::unix(root.path());
+    placed(&dirs, None, None);
+    failed_first_deploy(&dirs, "first-box");
+    failed_first_deploy(&dirs, "second-box");
+    let second = r#"{"dns_name": "remote.example.org", "ssh": "second-box"}"#;
+    setup_run::write_record(&dirs, &json::parse(second).unwrap()).unwrap();
+    let (outcome, asked) = removed_answered(root.path(), &dirs, false);
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    for name in [" first-box ", " second-box "] {
+        assert!(asked.iter().any(|command| command.contains(name)), "{name}: {asked:?}");
+    }
+}
+
+/// A note that cannot be read may name a box: neither a setup nor a purge writes it off.
+#[test]
+fn a_note_that_cannot_be_used_is_kept_by_a_purge() {
+    use super::super::remove::tests::placed;
+    let root = tempfile::tempdir().unwrap();
+    let dirs = RemoteDirs::unix(root.path());
+    placed(&dirs, None, None);
+    std::fs::write(setup_run::unfinished_box(&dirs), "{").unwrap();
+    let (code, why) = removed_answered(root.path(), &dirs, true).0.unwrap_err();
+    assert!(code == 1 && why.contains("box-unfinished.json"), "{why}");
+    assert_eq!(std::fs::read_to_string(setup_run::unfinished_box(&dirs)).unwrap(), "{");
+}
+
+/// Setup and remove of one node never overlap: the later one waits, then reads the records again.
+#[test]
+fn setup_and_remove_wait_for_each_other() {
+    use super::super::remove::tests::placed;
+    for removing in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().to_path_buf();
+        let dirs = RemoteDirs::unix(root.path());
+        placed(&dirs, Some(r#"{"dns_name": "remote.example.org", "ssh": "old-box"}"#), None);
+        let other = std::fs::File::create(dirs.state.join("hooks.lock")).unwrap();
+        other.lock().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let command = std::thread::spawn(move || {
+            let dirs = RemoteDirs::unix(&folder);
+            let asked = if removing { removed_answered(&folder, &dirs, false).1 } else { set_up_on(&folder, "remote.example.org").1 };
+            let _ = sender.send(asked);
+        });
+        assert!(receiver.recv_timeout(Duration::from_secs(1)).is_err(), "removing {removing}: it went on beside the other command");
+        std::fs::write(dirs.record(), r#"{"dns_name": "remote.example.org", "ssh": "the-box"}"#).unwrap();
+        other.unlock().unwrap();
+        let asked = receiver.recv_timeout(Duration::from_secs(60)).expect("it goes on afterwards");
+        assert!(asked.len() == 1 && asked[0].contains(" the-box "), "removing {removing}: {asked:?}");
+        command.join().unwrap();
+    }
+}

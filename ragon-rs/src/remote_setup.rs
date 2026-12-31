@@ -227,11 +227,15 @@ fn set_up_here(
     id: Option<String>,
     ssh_runner: &mut dyn Ssh,
 ) -> Result<(), Failure> {
-    // Before the box is asked anything: the record is written anew below, and the box with it.
-    let found = records(dirs, switches);
-    if let Some(why) = found.refusal() {
-        return Err(fail(1, why));
-    }
+    // Before the box is asked anything: the record is written anew below, and the box with it. Read
+    // again under the lock, which another setup or remove may just have given back.
+    let judged = || {
+        let found = records(dirs, switches);
+        found.refusal().map_or(Ok(()), |why| Err(fail(1, why))).map(|()| found)
+    };
+    judged()?;
+    let _lock = setup_run::one_command(dirs).map_err(|why| fail(1, why))?;
+    let found = judged()?;
     let existing = found.record;
     let run = setup_run::inputs(dirs, &args.dns_name, args.ssh.as_deref(), args.ca_scope.as_deref(), id.as_deref(), existing.as_ref())
         .map_err(|(code, why)| fail(code, why))?;
@@ -399,9 +403,15 @@ fn deploy_box(
         tunnel_public_key: &tunnel_public_key,
         relay_binary: &binary,
     };
-    box_deploy::deploy(&ssh_program(), run.destination(), &files, ssh_runner)?;
-    tunnel_key::write_known_host(dirs, &run.dns_name, setup_run::box_fact(facts, "host_key"))?;
-    Ok(())
+    install_box(dirs, run, facts, &files, ssh_runner)
+}
+
+/// The files on the box and its host key pinned here. The box is noted before anything changes on
+/// it, so `remove` finds it when this fails half way.
+fn install_box(dirs: &RemoteDirs, run: &Inputs, facts: &[(String, String)], files: &BoxFiles, ssh_runner: &mut dyn Ssh) -> Result<(), String> {
+    setup_run::note_box(dirs, run)?;
+    box_deploy::deploy(&ssh_program(), run.destination(), files, ssh_runner)?;
+    tunnel_key::write_known_host(dirs, &run.dns_name, setup_run::box_fact(facts, "host_key")).map(|_| ())
 }
 
 /// The node's own peer (`remote_node_peer::ensure`): joined once with a one-use key, its name

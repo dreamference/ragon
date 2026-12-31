@@ -502,7 +502,22 @@ export function writeUpload(root: string, upload: Upload): { path: string; bytes
   const bytes = Buffer.from(upload.data, "base64");
   if (bytes.length > cap) throw new Error(`The limit is ${cap >> 20} MB.`);
   const file = unusedPath(folder, cleanFileName(typeof upload.name === "string" ? upload.name : ""));
-  fs.writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
+  // Opened before the `try`: a name that could not be opened is somebody else's file.
+  const fd = fs.openSync(file, "wx", 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, bytes);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (error) {
+    try {
+      fs.unlinkSync(file);
+    } catch {
+      // The write's error is the one to report.
+    }
+    throw error;
+  }
   return { path: file, bytes: bytes.length };
 }
 

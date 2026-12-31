@@ -46,10 +46,10 @@ fn an_empty_private_folder_is_not_a_setup_and_clearing_keeps_the_folder() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
     assert!(has_contents(&dir));
-    clear_contents(&dir, None).unwrap();
+    clear_contents(&dir, &[]).unwrap();
     assert!(dir.is_dir() && !has_contents(&dir), "the folder stays, empty");
     assert!(outside.join("kept").is_file(), "a link is removed, never followed");
-    clear_contents(&root.path().join("never-made"), None).unwrap();
+    clear_contents(&root.path().join("never-made"), &[]).unwrap();
 }
 
 /// A supervisor that takes every request at once and reports `running` as given.
@@ -351,7 +351,12 @@ pub(crate) fn held(dirs: &RemoteDirs) -> Vec<(String, Vec<u8>)> {
 }
 
 pub(crate) fn removed_with(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: PathBuf, args: &RemoveArgs) -> (Result<(), Failure>, Vec<String>, bool) {
-    let mut ssh = Asked { commands: Vec::new(), answer: RunOutput { code: 0, stdout: format!("{}\n", box_deploy::REMOVED_MARK), stderr: String::new() } };
+    removed_answering(dirs, switches, supervisor, args, RunOutput { code: 0, stdout: format!("{}\n", box_deploy::REMOVED_MARK), stderr: String::new() })
+}
+
+/// [`removed_with`] where every box answers `answer`.
+pub(crate) fn removed_answering(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: PathBuf, args: &RemoveArgs, answer: RunOutput) -> (Result<(), Failure>, Vec<String>, bool) {
+    let mut ssh = Asked { commands: Vec::new(), answer };
     let machine = Machine {
         dirs,
         switches,
@@ -417,9 +422,11 @@ fn a_purge_goes_on_and_says_what_it_could_not_undo() {
         let (code, why) = outcome.expect_err(&format!("{record:?} {switch:?}"));
         assert_eq!(code, 1);
         assert!(switched && why.contains(named), "{record:?} {switch:?}: {why}");
-        // What says how to put the DNS records back stays; everything else goes.
+        // What says how to put the DNS records back stays, and the commands' empty lock, as after a purge
+        // by `ragon-admin remote`; everything else goes.
         let kept = record.is_some_and(|text| text.contains("hooks_"));
-        let wanted: Vec<_> = before.into_iter().filter(|(name, _)| kept && name == "remote.json").collect();
+        let mut wanted = vec![("hooks.lock".to_string(), Vec::new())];
+        wanted.extend(before.into_iter().filter(|(name, _)| kept && name == "remote.json"));
         assert_eq!(held(&dirs), wanted, "{record:?} {switch:?}");
     }
 }

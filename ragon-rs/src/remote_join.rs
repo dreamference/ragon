@@ -1091,8 +1091,10 @@ pub fn wintun_repair(os: &str, client: &Client) -> Result<Option<&'static str>, 
 /// The steps that leave NetBird's service installed and running. Every join runs them, so a join
 /// that stopped after placing the client finishes the service on its retry. They run with
 /// privileges, so only for [`Client::Ours`]; any other client's service must already run.
-pub fn service_steps(os: &str, client: &Client, state: ServiceState) -> Result<Vec<Vec<String>>, String> {
-    if state == ServiceState::Running {
+/// `new_roots`: this join put a CA in the system store. A running service read the store once, when it
+/// started, and refuses the node until it starts again.
+pub fn service_steps(os: &str, client: &Client, state: ServiceState, new_roots: bool) -> Result<Vec<Vec<String>>, String> {
+    if state == ServiceState::Running && !(new_roots && matches!(client, Client::Ours(_))) {
         return Ok(Vec::new());
     }
     let Client::Ours(netbird) = client else {
@@ -1104,6 +1106,7 @@ pub fn service_steps(os: &str, client: &Client, state: ServiceState) -> Result<V
     let prefix = if os == "windows" { Vec::new() } else { sudo_prefix() };
     let step = |verb: &str| prefix.iter().cloned().chain([netbird.to_string(), "service".to_string(), verb.to_string()]).collect::<Vec<String>>();
     Ok(match state {
+        ServiceState::Running => vec![step("stop"), step("start")],
         ServiceState::Stopped => vec![step("start")],
         _ => vec![step("install"), step("start")],
     })
@@ -1971,7 +1974,7 @@ async fn join(code: &str, named: Option<&str>) -> Result<Vec<String>, String> {
 
     let home = ragon_node_locator::codex_home().ok_or("could not resolve CODEX_HOME")?;
     let client = crate::proxy::direct_client(Duration::from_secs(20)).map_err(|error| error.to_string())?;
-    enrol(&home, advert.node, &bundle, join_network(&home, &bundle, &client)).await
+    enrol_alone(&home, advert.node, &bundle, join_network(&home, &bundle, &client)).await
 }
 
 fn join_file(path: &Path) -> Result<Vec<String>, String> {
@@ -2028,6 +2031,13 @@ fn pin_only_rejoin_with(home: &Path, bundle: &Bundle, install: &mut dyn FnMut(&B
     Ok(())
 }
 
+/// A client's join from its first look at NetBird to the record of it.
+async fn enrol_alone(home: &Path, node: Node, bundle: &Bundle, network: impl std::future::Future<Output = Result<(), String>>) -> Result<Vec<String>, String> {
+    // Not released before `node.json` is written: a leave in between would be recorded as joined.
+    let _lock = netbird_lock()?;
+    enrol(home, node, bundle, network).await
+}
+
 async fn enrol(home: &Path, mut node: Node, bundle: &Bundle, network: impl std::future::Future<Output = Result<(), String>>) -> Result<Vec<String>, String> {
     crate::auth::pin::check_bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
     network.await?;
@@ -2063,9 +2073,24 @@ async fn join_primary_peer(state: &Path, bundle: &Bundle, client: &reqwest::Clie
 }
 
 async fn join_network_as(home: &Path, bundle: &Bundle, client: &reqwest::Client, peer_name: Option<&str>) -> Result<(), String> {
+    // A client's join holds it already (`enrol_alone`), and a second take would wait for itself.
+    let _lock = peer_name.map(|_| netbird_lock()).transpose()?;
     let folder = if peer_name.is_some() { home.to_path_buf() } else { home.join("remote") };
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let os = os_name();
+    if peer_name.is_none() {
+        // Before the trust store or a service is touched.
+        let facts = ClientFacts::here(os)?;
+        if let Some(found) = choose_client(os, &facts)? {
+            // A service that does not run answers nothing and is connected to nothing; `join_overlay`
+            // asks again once it runs.
+            let running = service_state(os, &found, &facts)? == ServiceState::Running;
+            let state = settled_management(found.path(), if running { SETTLE } else { Duration::ZERO });
+            if running || state != Management::Unknown {
+                refuse_another_network(&state, bundle)?;
+            }
+        }
+    }
     if !bundle.ca.is_empty() {
         let ca_path = if peer_name.is_some() {
             let path = home.join("ca/ca.crt");
@@ -2115,29 +2140,174 @@ async fn join_network_as(home: &Path, bundle: &Bundle, client: &reqwest::Client,
     let state = service_state(os, &client_now, &facts)?;
     // And once more after the state: the record and the state must describe one service.
     service_pair(&facts, state, &ClientFacts::here(os)?.registered)?;
-    let service = service_steps(os, &client_now, state)?;
+    let service = service_steps(os, &client_now, state, peer_name.is_none() && !bundle.ca.is_empty())?;
     if !service.is_empty() {
         run_steps("⚙️  NetBird's service is installed and started", &service)?;
+        wait_for_service(client_now.path());
     }
-    let netbird = client_now.path().to_string();
-    if peer_name.is_some() {
-        // The primary joins only after setup proves that a join is needed. A stale active
-        // profile otherwise makes NetBird report "already connected" and ignore the key.
-        let _ = Command::new(&netbird).arg("down").status().map_err(|error| error.to_string())?;
+    join_overlay(client_now.path(), home, bundle, peer_name, Duration::from_secs(30))
+}
+
+/// Until a service that was just started answers its client, ten seconds at most.
+fn wait_for_service(netbird: &str) {
+    use std::process::Stdio;
+    for _ in 0..20 {
+        if Command::new(netbird).arg("status").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// How long NetBird gets to say what it is connected to, and to end a connection.
+const SETTLE: Duration = Duration::from_secs(10);
+
+/// What NetBird's client on this computer says of its management server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Management {
+    Connected(String),
+    /// Up for this server, which does not answer now.
+    Connecting(String),
+    Disconnected,
+    /// It gave no status that can be read: it may be connected to anything.
+    Unknown,
+}
+
+/// [`Management`] from `netbird status --json`.
+fn management_in(status: &str) -> Management {
+    let Ok(status) = serde_json::from_str::<serde_json::Value>(status) else { return Management::Unknown };
+    let management = &status["management"];
+    let url = || management["url"].as_str().filter(|url| !url.is_empty()).unwrap_or("unknown").to_string();
+    match (management["connected"].as_bool(), status["daemonStatus"].as_str()) {
+        (Some(true), _) => Management::Connected(url()),
+        (Some(false), Some("Connecting" | "Connected")) => Management::Connecting(url()),
+        (Some(false), _) => Management::Disconnected,
+        (None, _) => Management::Unknown,
+    }
+}
+
+fn management_now(netbird: &str) -> Management {
+    let mut command = Command::new(netbird);
+    command.args(["status", "--json"]);
+    ragon_node_locator::output_within(command, Duration::from_secs(5)).map_or(Management::Unknown, |status| management_in(&status))
+}
+
+/// [`management_now`], asked again for `within` while the client is still on its way to an answer.
+fn settled_management(netbird: &str, within: Duration) -> Management {
+    until(netbird, within, |state| matches!(state, Management::Connected(_) | Management::Disconnected))
+}
+
+/// Asks until the answer is `wanted`, for `within` at most; the last answer.
+fn until(netbird: &str, within: Duration, wanted: impl Fn(&Management) -> bool) -> Management {
+    let deadline = std::time::Instant::now() + within;
+    loop {
+        let state = management_now(netbird);
+        if wanted(&state) || std::time::Instant::now() >= deadline {
+            return state;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Held through a join, from the first look at NetBird to its last: there is one NetBird per computer,
+/// whichever user, home folder or command (a client's join, the primary's setup) changes it.
+fn netbird_lock() -> Result<std::fs::File, String> {
+    let failed = |error: std::io::Error| format!("could not wait for other changes of NetBird on this computer: {error}");
+    // A folder that every user can open and nobody can replace.
+    #[cfg(unix)]
+    let file = std::fs::File::open("/tmp").map_err(failed)?;
+    // Made by the first user; any other one opens it for reading, which is enough to lock it.
+    #[cfg(not(unix))]
+    let file = {
+        let folder = std::env::var_os("ProgramData").map_or_else(|| PathBuf::from("C:\\ProgramData"), PathBuf::from);
+        let path = folder.join("ragon-netbird.lock");
+        std::fs::File::open(&path)
+            .or_else(|_| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path))
+            .map_err(failed)?
+    };
+    if file.try_lock().is_err() {
+        println!("⏳ Another command is changing NetBird on this computer; waiting for it to finish…");
+        file.lock().map_err(failed)?;
+    }
+    Ok(file)
+}
+
+/// The same host and port: another port of the host is another server.
+fn is_nodes_management(url: &str, bundle: &Bundle) -> bool {
+    let server = |url: &str| Some((management_host(url)?, reqwest::Url::parse(url).ok()?.port_or_known_default()?));
+    server(url).is_some_and(|found| Some(found) == server(&bundle.management_url))
+}
+
+/// A client connected to another network is its owner's: joining here would end that connection. One
+/// that does not say what it is connected to may be just that.
+fn refuse_another_network(state: &Management, bundle: &Bundle) -> Result<(), String> {
+    match state {
+        Management::Connected(url) | Management::Connecting(url) if !is_nodes_management(url, bundle) => Err(format!(
+            "NetBird on this computer is connected to another network ({url}), and joining this node would end that connection. This computer is not enrolled. To leave that network, run `netbird down`; then join again with a new code"
+        )),
+        Management::Unknown => Err(
+            "NetBird on this computer does not say what it is connected to, and joining this node could end a connection to another network. This computer is not enrolled. When `netbird status` answers, join again with a new code".into(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Ends a client's old connection and sees that it ended: `netbird up` on one that is still connected
+/// says "Already connected", ignores the key and exits 0.
+fn disconnect(netbird: &str, before: &Management, within: Duration) -> Result<(), String> {
+    let done = Command::new(netbird).arg("down").status().map_err(|error| error.to_string())?;
+    // `netbird down` fails on a client that is not up: there the status alone counts.
+    let ended = (done.success() || *before == Management::Disconnected)
+        && until(netbird, within, |state| *state == Management::Disconnected) == Management::Disconnected;
+    ended.then_some(()).ok_or_else(|| {
+        "`netbird down` did not end NetBird's old connection, so the one-time key was not used and this computer is not enrolled. When `netbird status` says it is disconnected, join again with a new code".into()
+    })
+}
+
+/// `netbird up` with the one-time key, once the client and its service are in place. A client's join
+/// counts only when NetBird is then seen connected to the node's management, `within` this time.
+fn join_overlay(netbird: &str, home: &Path, bundle: &Bundle, peer_name: Option<&str>, within: Duration) -> Result<(), String> {
+    // The primary joins only after setup proves that a join is needed, a client to be enrolled again.
+    // A stale active profile otherwise makes NetBird report "already connected" and ignore the key.
+    if peer_name.is_none() {
+        let before = settled_management(netbird, within.min(SETTLE));
+        refuse_another_network(&before, bundle)?;
+        disconnect(netbird, &before, within.min(SETTLE))?;
+    } else {
+        let _ = Command::new(netbird).arg("down").status().map_err(|error| error.to_string())?;
     }
     let key_file = if peer_name.is_some() {
         write_primary_key(home, &bundle.setup_key)?
     } else {
         write_key_file(home, &bundle.setup_key)?
     };
-    let mut up = up_command(&netbird, bundle, &key_file);
+    let mut up = up_command(netbird, bundle, &key_file);
     if let Some(name) = peer_name {
         up.extend(["--hostname".to_owned(), name.to_owned()]);
     }
     let joined = run_steps("🌐 This machine joins the overlay with the one-time key", &[up])
         .map_err(|error| error.replace(&bundle.setup_key, "<setup key>"));
     let _ = std::fs::remove_file(&key_file);
-    joined
+    joined?;
+    if peer_name.is_some() {
+        // Setup asks its own management for the peer.
+        return Ok(());
+    }
+    let ours = |state: &Management| matches!(state, Management::Connected(url) if is_nodes_management(url, bundle));
+    let now = until(netbird, within, ours);
+    if ours(&now) {
+        return Ok(());
+    }
+    let now = match now {
+        Management::Connected(url) => url,
+        Management::Connecting(url) => format!("no network yet, trying {url}"),
+        Management::Disconnected => "no network".into(),
+        Management::Unknown => "a network it does not name".into(),
+    };
+    Err(format!(
+        "NetBird did not connect to {} (it is connected to {now}): this computer is not enrolled. `netbird status` says more; then join again with a new code",
+        bundle.management_url
+    ))
 }
 
 /// Setup holds the state lock through the join. The stable private filename also
@@ -2919,17 +3089,21 @@ mod tests {
         let client = "C:\\Program Files\\Ragon\\NetBird\\netbird.exe";
         let ours = Client::Ours(client.to_string());
         let step = |verb: &str| vec![client.to_string(), "service".to_string(), verb.to_string()];
-        assert_eq!(service_steps("windows", &ours, ServiceState::Missing).unwrap(), vec![step("install"), step("start")]);
-        assert_eq!(service_steps("windows", &ours, ServiceState::Stopped).unwrap(), vec![step("start")]);
-        assert!(service_steps("windows", &ours, ServiceState::Running).unwrap().is_empty());
-        let linux = service_steps("linux", &Client::Ours("/usr/local/bin/netbird".into()), ServiceState::Missing).unwrap();
+        assert_eq!(service_steps("windows", &ours, ServiceState::Missing, false).unwrap(), vec![step("install"), step("start")]);
+        assert_eq!(service_steps("windows", &ours, ServiceState::Stopped, false).unwrap(), vec![step("start")]);
+        assert!(service_steps("windows", &ours, ServiceState::Running, false).unwrap().is_empty());
+        assert_eq!(service_steps("windows", &ours, ServiceState::Running, true).unwrap(), vec![step("stop"), step("start")], "it reads the trust store at its start only");
+        assert_eq!(service_steps("windows", &ours, ServiceState::Stopped, true).unwrap(), vec![step("start")]);
+        let linux = service_steps("linux", &Client::Ours("/usr/local/bin/netbird".into()), ServiceState::Missing, false).unwrap();
         assert_eq!(linux.len(), 2);
         assert_eq!(linux[0][linux[0].len() - 3..], ["/usr/local/bin/netbird", "service", "install"]);
         assert_eq!(linux[1][linux[1].len() - 3..], ["/usr/local/bin/netbird", "service", "start"]);
         for other in [Client::Registered("D:\\tools\\netbird.exe".into()), Client::OnPath("/opt/nb/netbird".into())] {
-            assert!(service_steps("windows", &other, ServiceState::Stopped).unwrap_err().contains("does not start it with privileges"));
-            assert!(service_steps("linux", &other, ServiceState::Missing).is_err());
-            assert!(service_steps("linux", &other, ServiceState::Running).unwrap().is_empty());
+            assert!(service_steps("windows", &other, ServiceState::Stopped, false).unwrap_err().contains("does not start it with privileges"));
+            assert!(service_steps("linux", &other, ServiceState::Missing, false).is_err());
+            for new_roots in [false, true] {
+                assert!(service_steps("linux", &other, ServiceState::Running, new_roots).unwrap().is_empty());
+            }
         }
     }
 
@@ -2971,7 +3145,7 @@ mod tests {
         let other = choose_client("windows", &facts(Some(&daemon), Some(&fixed))).unwrap().unwrap();
         assert_eq!(other, Client::Registered(daemon.clone()));
         assert_eq!(wintun_repair("windows", &other), Ok(None));
-        assert!(service_steps("windows", &other, ServiceState::Stopped).is_err());
+        assert!(service_steps("windows", &other, ServiceState::Stopped, false).is_err());
         // Ragon's service (the same path in another case): the repair goes to the daemon's folder.
         let ours = choose_client("windows", &facts(Some(&fixed.to_uppercase()), Some(&fixed))).unwrap().unwrap();
         assert_eq!(ours, Client::Ours(fixed.clone()));
@@ -3555,6 +3729,202 @@ mod tests {
             let failed = run_steps("test", &[vec!["true".into()], vec!["false".into()], vec!["/nonexistent/never".into()]]).unwrap_err();
             assert!(failed.starts_with("`false` failed"), "{failed}");
         }
+    }
+
+    /// NetBird's client, which keeps the management server it is connected to in the file `to`: `up`
+    /// on a connected one says "Already connected", exits 0 and changes nothing; `down` on one that
+    /// is not up fails. A file in `root` makes a fault: `mute` (no status), `stuck` (`down` fails),
+    /// `deaf` (`down` exits 0 and changes nothing), `trying` (up, its management out of reach).
+    #[cfg(unix)]
+    fn fake_netbird(root: &Path, connected_to: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(root.join("to"), connected_to).unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+cd '{}' || exit 1
+echo "$*" >> calls
+case "$1" in
+status) if [ -e mute ]; then echo "failed to connect to the daemon" >&2; exit 1; fi
+    if [ -e trying ] && [ -s to ]; then c=false; s=Connecting; elif [ -s to ]; then c=true; s=Connected; else c=false; s=Idle; fi
+    printf '{{"daemonStatus": "%s", "management": {{"url": "%s", "connected": %s, "error": ""}}}}\n' "$s" "$(cat to)" "$c";;
+down) if [ -e stuck ] || [ ! -s to ]; then echo "service is not up" >&2; exit 1; fi; [ -e deaf ] || : > to;;
+up) if [ -s to ]; then echo "Already connected"; elif [ ! -e dead ]; then printf %s "$3" > to; fi;;
+esac
+"#,
+            root.display()
+        );
+        let path = root.join("netbird");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    }
+
+    /// A client's join from `netbird up` on, on a computer whose NetBird is connected to
+    /// `connected_to`: the outcome and the `node.json` it left.
+    #[cfg(unix)]
+    fn join_with(root: &Path, connected_to: &str) -> (Result<Vec<String>, String>, Option<String>) {
+        let netbird = fake_netbird(root, connected_to);
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let bundle = Bundle { ca: String::new(), ..parse_bundle(&bundle_text(), NODE_ID, false).unwrap() };
+        let node = Node { node: NODE_ID.into(), name: "gpu-node".into(), ..Node::default() };
+        let network = async { join_overlay(&netbird, &home, &bundle, None, Duration::ZERO) };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let outcome = runtime.block_on(enrol(&home, node, &bundle, network));
+        assert!(!home.join("remote-setup-key").exists(), "the one-time key is not left behind");
+        (outcome, std::fs::read_to_string(home.join(ragon_node_locator::NODE_FILE)).ok())
+    }
+
+    /// Tracker #6144: `netbird up` exits 0 on a client that is connected already.
+    #[cfg(unix)]
+    #[test]
+    fn a_client_connected_to_another_network_is_not_enrolled() {
+        let root = tempfile::tempdir().unwrap();
+        let other = "https://vpn.example.net:443";
+        let (outcome, record) = join_with(root.path(), other);
+        let why = outcome.expect_err("this computer never joined the node's network");
+        assert!(why.contains(other), "{why}");
+        assert_eq!(record, None, "node.json names no overlay");
+        assert_eq!(std::fs::read_to_string(root.path().join("to")).unwrap(), other, "the other connection is left alone");
+        let calls = std::fs::read_to_string(root.path().join("calls")).unwrap();
+        assert!(!calls.contains("down") && !calls.contains("up "), "{calls}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_client_joins_whether_or_not_it_was_connected_to_this_node_before() {
+        for before in ["", "https://relay.example.org:443"] {
+            let root = tempfile::tempdir().unwrap();
+            let (outcome, record) = join_with(root.path(), before);
+            assert!(outcome.unwrap()[0].contains("Enrolled"), "{before:?}");
+            assert!(record.unwrap().contains(&format!("ragon-{NODE_ID}.netbird.selfhosted")), "{before:?}");
+            let calls = std::fs::read_to_string(root.path().join("calls")).unwrap();
+            assert!(calls.find("down").unwrap() < calls.find("up --management-url").unwrap(), "{calls}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_client_that_netbird_up_leaves_unconnected_is_not_enrolled() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("dead"), "").unwrap();
+        let (outcome, record) = join_with(root.path(), "");
+        let why = outcome.unwrap_err();
+        assert!(why.contains("did not connect to https://relay.example.org:443") && why.contains("no network"), "{why}");
+        assert_eq!(record, None);
+    }
+
+    const THIS_NODE: &str = "https://relay.example.org:443";
+
+    fn calls(root: &Path) -> String {
+        std::fs::read_to_string(root.join("calls")).unwrap_or_default()
+    }
+
+    /// The old connection to this same node stays up: `netbird up` would say "Already connected",
+    /// and the status after it would name the right management.
+    #[cfg(unix)]
+    #[test]
+    fn a_rejoin_whose_old_connection_does_not_end_is_not_enrolled() {
+        for fault in ["stuck", "deaf"] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join(fault), "").unwrap();
+            let (outcome, record) = join_with(root.path(), THIS_NODE);
+            let why = outcome.expect_err("the new key was never used");
+            assert!(why.contains("netbird down"), "{fault}: {why}");
+            assert_eq!(record, None, "{fault}: node.json is not written");
+            assert!(calls(root.path()).contains("down") && !calls(root.path()).contains("up "), "{fault}: the key is not spent");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_client_whose_status_cannot_be_read_is_not_disconnected() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("mute"), "").unwrap();
+        let other = "https://vpn.example.net:443";
+        let (outcome, record) = join_with(root.path(), other);
+        let why = outcome.expect_err("nobody knows what this client is connected to");
+        assert!(why.contains("netbird status"), "{why}");
+        assert_eq!(record, None);
+        assert!(!calls(root.path()).contains("down") && !calls(root.path()).contains("up "), "{}", calls(root.path()));
+    }
+
+    /// Up for another network whose management does not answer now: still its owner's connection.
+    #[cfg(unix)]
+    #[test]
+    fn a_client_that_is_connecting_to_another_network_is_left_alone() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("trying"), "").unwrap();
+        let other = "https://vpn.example.net:443";
+        let (outcome, record) = join_with(root.path(), other);
+        assert!(outcome.expect_err("another network's client").contains(other));
+        assert_eq!(record, None);
+        assert!(!calls(root.path()).contains("down"), "{}", calls(root.path()));
+    }
+
+    /// Tracker #6144: the same host on another port is another NetBird server, somebody else's.
+    #[cfg(unix)]
+    #[test]
+    fn a_client_connected_to_another_port_of_the_nodes_host_is_left_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let other = "https://relay.example.org:8443";
+        let (outcome, record) = join_with(root.path(), other);
+        assert!(outcome.expect_err("another server's client").contains(other));
+        assert_eq!(record, None);
+        assert!(!calls(root.path()).contains("down"), "{}", calls(root.path()));
+    }
+
+    /// A leave or another join could change NetBird between the check and the record of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_join_keeps_netbird_until_its_record_is_written() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // The record cannot be written while this is held.
+        let record = crate::node::node_file_lock(&home).unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let written = home.clone();
+        let joining = std::thread::spawn(move || {
+            let bundle = Bundle { ca: String::new(), ..parse_bundle(&bundle_text(), NODE_ID, false).unwrap() };
+            let node = Node { node: NODE_ID.into(), name: "gpu-node".into(), ..Node::default() };
+            let network = async move {
+                sender.send(()).unwrap();
+                Ok(())
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(enrol_alone(&written, node, &bundle, network))
+        });
+        receiver.recv_timeout(Duration::from_secs(30)).expect("the network is joined");
+        let held = std::fs::File::open("/tmp").unwrap().try_lock().is_err();
+        drop(record);
+        joining.join().unwrap().unwrap();
+        assert!(held, "another command could change NetBird before the record was written");
+        assert!(home.join(ragon_node_locator::NODE_FILE).exists());
+    }
+
+    /// NetBird is one per computer: a second join (another process, home or user) waits for the first.
+    #[cfg(unix)]
+    #[test]
+    fn a_join_waits_for_another_join_on_this_computer() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().to_path_buf();
+        std::fs::create_dir_all(state.join("ca")).unwrap();
+        std::fs::write(state.join("ca/ca.crt"), "another CA").unwrap();
+        let other_join = std::fs::File::open("/tmp").unwrap();
+        other_join.lock().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let joining = std::thread::spawn(move || {
+            // Stops at its first check, before anything on this computer is asked or changed.
+            let bundle = parse_bundle(&bundle_text(), NODE_ID, false).unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let _ = sender.send(runtime.block_on(join_network_as(&state, &bundle, &reqwest::Client::new(), Some("node"))));
+        });
+        assert!(receiver.recv_timeout(Duration::from_secs(1)).is_err(), "it went on beside the other join");
+        other_join.unlock().unwrap();
+        let outcome = receiver.recv_timeout(Duration::from_secs(30)).expect("it goes on once the other join is over");
+        assert!(outcome.unwrap_err().contains("The remote CA changed"));
+        joining.join().unwrap();
     }
 
     // -- the primary's CA in the system store (A11): a temporary root and a fake update command,

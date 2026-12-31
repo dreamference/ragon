@@ -767,10 +767,18 @@ class CodexBrandedBuilder:
 
     @staticmethod
     def _long_path(path: str) -> str:
-        """Adds the Win32 extended-length prefix when running on a Windows kernel."""
-        if os.name == WINDOWS_OS_NAME and not path.startswith(WINDOWS_LONG_PATH_PREFIX):
-            return f"{WINDOWS_LONG_PATH_PREFIX}{Path(path).resolve()}"
-        return path
+        r"""Adds the Win32 extended-length prefix when running on a Windows kernel.
+
+        A network share keeps its own spelling behind the prefix: `UNC\server\share`.
+        """
+        if os.name != WINDOWS_OS_NAME or path.startswith(WINDOWS_LONG_PATH_PREFIX):
+            return path
+        full = str(Path(path).resolve())
+        if full.startswith(WINDOWS_LONG_PATH_PREFIX):
+            return full
+        if full.startswith("\\\\"):
+            return f"{WINDOWS_LONG_PATH_PREFIX}UNC\\{full[2:]}"
+        return f"{WINDOWS_LONG_PATH_PREFIX}{full}"
 
     @staticmethod
     def _extract_member(archive, member, destination: str) -> None:

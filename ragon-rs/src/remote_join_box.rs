@@ -96,7 +96,7 @@ fn w7b_1_a_fresh_install_places_ragons_client_with_the_pinned_wintun() {
     assert_eq!(wintun_repair("windows", &client), Ok(None), "the pinned wintun is beside the client");
     let read = state(&client, &facts).unwrap();
     assert_eq!(service_pair(&facts, read, &here().registered), Ok(()), "no record and no service: one install");
-    let steps = service_steps("windows", &client, read).unwrap();
+    let steps = service_steps("windows", &client, read, false).unwrap();
     assert_eq!(steps, vec![vec![ours(), "service".into(), "install".into()], vec![ours(), "service".into(), "start".into()]]);
 }
 
@@ -111,7 +111,7 @@ fn w7b_2_a_retry_repairs_ragons_wintun_and_leaves_its_running_service() {
     let client = choose_client("windows", &facts).unwrap().unwrap();
     assert_eq!(client, Client::Ours(ours()));
     assert_eq!(state(&client, &facts), Ok(ServiceState::Running), "SERVICE_RUNNING (4) from the service manager");
-    assert_eq!(service_steps("windows", &client, ServiceState::Running), Ok(Vec::new()));
+    assert_eq!(service_steps("windows", &client, ServiceState::Running, false), Ok(Vec::new()));
     assert_eq!(wintun_repair("windows", &client), Ok(Some("amd64")), "the broken DLL must be seen");
     let folder = tempfile::tempdir().unwrap();
     let dll = folder.path().join("wintun.dll");
@@ -129,7 +129,7 @@ fn w7b_3_a_stopped_service_of_ragons_client_is_only_started() {
     assert_eq!(client, Client::Ours(ours()));
     assert_eq!(state(&client, &facts), Ok(ServiceState::Stopped), "SERVICE_STOPPED (1) from the service manager");
     assert_eq!(service_pair(&facts, ServiceState::Stopped, &here().registered), Ok(()), "its record and its state agree");
-    assert_eq!(service_steps("windows", &client, ServiceState::Stopped), Ok(vec![vec![ours(), "service".into(), "start".into()]]));
+    assert_eq!(service_steps("windows", &client, ServiceState::Stopped, false), Ok(vec![vec![ours(), "service".into(), "start".into()]]));
 }
 
 /// The PowerShell step denied SERVICE_QUERY_STATUS on the service to everyone: the service manager
@@ -160,7 +160,7 @@ fn w7b_4_another_registered_client_is_neither_repaired_nor_started() {
     assert!(matches!(&client, Client::Registered(p) if p.eq_ignore_ascii_case(&other)), "{client:?}");
     assert_eq!(wintun_repair("windows", &client), Ok(None), "another install's folder is never repaired");
     assert_eq!(state(&client, &facts), Ok(ServiceState::Stopped));
-    let refused = service_steps("windows", &client, ServiceState::Stopped).unwrap_err();
+    let refused = service_steps("windows", &client, ServiceState::Stopped, false).unwrap_err();
     assert!(refused.contains("is not the client ragon installs"), "{refused}");
     for folder in ["other", "pathnb"] {
         assert!(two_bytes(&Path::new(STAGE).join(folder).join("wintun.dll")), "{folder}'s wintun.dll was touched");

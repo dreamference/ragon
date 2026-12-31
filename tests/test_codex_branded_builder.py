@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from test_codex_test_runner import _long_snapshot, windows_without_long_paths
 
 from dreamference.chat.desktop_installer import DesktopInstaller
 from dreamference.runner import codex_branded_builder as builder_module
@@ -2906,6 +2907,16 @@ def test_a_standalone_rustc_works_without_a_rustup_home(tmp_path, monkeypatch):
     assert not (tmp_path / "no-such-home").exists()
 
 
+def _snapshots_that_tell_codex(workspace: Path) -> list[str]:
+    """The TUI's expected screens that still name Codex in the approval's refusal."""
+    workspace = Path(CodexBrandedBuilder._long_path(str(workspace)))
+    return [
+        str(snap.relative_to(workspace))
+        for snap in (workspace / "tui").rglob("*.snap")
+        if "tell Codex what to do" in snap.read_text(encoding="utf-8")
+    ]
+
+
 @pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
 def test_missing_bubblewrap_gives_no_bundled_copy_warning_and_approval_names_ragon(
     tmp_path, monkeypatch
@@ -3081,12 +3092,15 @@ fn main() {
         assert '"No, and tell Codex what to do differently"' not in body, fn_name
 
     assert CodexTestRunner.apply_test_overlay(str(export))
-    offending_snaps = [
-        str(snap.relative_to(export / "codex-rs"))
-        for snap in (export / "codex-rs" / "tui").rglob("*.snap")
-        if "tell Codex what to do" in snap.read_text(encoding="utf-8")
-    ]
-    assert offending_snaps == []
+    assert _snapshots_that_tell_codex(export / "codex-rs") == []
+
+
+def test_the_snapshot_scan_reads_long_windows_paths(tmp_path, monkeypatch):
+    workspace = tmp_path.resolve() / ("export-" + "x" * 170) / "codex-rs"
+    old = _long_snapshot(workspace, "No, and tell Codex what to do differently", name="old")
+    _long_snapshot(workspace, "No, and tell Ragon what to do differently", name="new")
+    with windows_without_long_paths(monkeypatch):
+        assert _snapshots_that_tell_codex(workspace) == [str(old)]
 
 
 def test_the_docs_name_the_copy_a_move_keeps_as_the_crate_makes_it():
