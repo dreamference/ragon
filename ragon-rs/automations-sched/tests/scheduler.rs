@@ -2504,7 +2504,6 @@ fn unblock(rig: &Rig) {
 
 // Bug #2682: a store that fails for a moment loses neither a due run nor a queued one.
 #[test]
-#[ignore = "bug #2682"]
 fn a_due_run_whose_record_cannot_be_written_starts_on_the_next_tick() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + 10 * MIN);
@@ -2518,7 +2517,6 @@ fn a_due_run_whose_record_cannot_be_written_starts_on_the_next_tick() {
 }
 
 #[test]
-#[ignore = "bug #2682"]
 fn a_missed_record_that_cannot_be_written_is_written_on_the_next_tick_and_the_catch_up_runs() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + 10 * MIN);
