@@ -5,6 +5,7 @@ the data, and sending is mocked (no ssh, no tar).
 """
 
 import argparse
+import gzip
 import io
 import json
 import os
@@ -12,6 +13,7 @@ import sqlite3
 import subprocess
 import tarfile
 import uuid
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +27,7 @@ from dreamference.forge import (
     ForgeAppIni,
     ForgeBackup,
     ForgeContainer,
+    ForgeMove,
     ForgeRepositories,
     ForgeService,
     ForgeSettings,
@@ -179,6 +182,68 @@ def test_a_dump_without_a_database_does_not_restore(tmp_path, capsys):
     (folder / "secrets.json").write_text("{}", encoding="utf-8")
     assert ForgeBackup.check(folder) == 1
     assert "holds no database" in capsys.readouterr().out
+
+
+def _damage_dump(dump: Path, damage: str) -> None:
+    """Break `dump` in the body of its last member, past the headers `tarfile.open` reads."""
+    plain = io.BytesIO()
+    with (
+        tarfile.open(dump, "r:gz") as source,
+        tarfile.open(fileobj=plain, mode="w") as archive,
+    ):
+        for member in source.getmembers():
+            archive.addfile(member, source.extractfile(member) if member.isfile() else None)
+        info = tarfile.TarInfo("data/blob")
+        info.size = 1 << 16
+        archive.addfile(info, io.BytesIO(os.urandom(info.size)))
+        end = archive.offset
+    body = plain.getvalue()[: end - (1 << 15)]
+    if damage == "truncated":
+        dump.write_bytes(gzip.compress(body)[: -(1 << 10)])
+        return
+    deflate = zlib.compressobj(wbits=31)
+    whole = deflate.compress(body) + deflate.flush(zlib.Z_SYNC_FLUSH)
+    # 0x07 opens a deflate block of the reserved type.
+    dump.write_bytes(whole + b"\x07" * 16)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6747: a damaged dump raises out of the restore")
+@pytest.mark.parametrize("damage", ["truncated", "corrupt"])
+def test_a_truncated_gzip_dump_returns_clean_failure_and_restarts_the_forge(
+    damage,
+    tmp_path,
+    repositories,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    calls = []
+    monkeypatch.setattr(
+        ForgeService,
+        "systemctl",
+        classmethod(lambda cls, *a: calls.append(a) or subprocess.CompletedProcess(a, 0, "", "")),
+    )
+    monkeypatch.setattr(ForgeContainer, "stopped", classmethod(lambda cls: True))
+    NodeIdentity.ensure()
+    ForgeSettings.update_state(role=ROLE_MIRROR)
+    data = ForgeSettings.data_dir()
+    data.mkdir(parents=True)
+    (data / "keep").write_text("current", encoding="utf-8")
+    folder = tmp_path / "sets" / NAME
+    make_set(folder, repositories)
+    _damage_dump(folder / "dump.tar.gz", damage)
+
+    def leftovers() -> list[str]:
+        return [p.name for p in data.parent.iterdir() if p.name.startswith("data.")]
+
+    assert ForgeBackup.check(folder) == 1
+    assert "does not restore" in capsys.readouterr().out
+    assert ForgeBackup.install_data(folder) == (None, None)
+    assert leftovers() == []
+    result = ForgeMove.restore_here(folder, None)
+    assert result == {"ok": False, "error": "the set did not restore"}
+    assert calls[-1][0] == "start" and ForgeSettings.role() == ROLE_MIRROR
+    assert (data / "keep").read_text(encoding="utf-8") == "current"
+    assert leftovers() == []
 
 
 def test_a_set_that_does_not_restore_leaves_the_current_data_in_place(tmp_path, capsys):
