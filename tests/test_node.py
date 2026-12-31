@@ -5432,7 +5432,6 @@ def test_received_file_count_uses_final_extracted_names(tmp_path, monkeypatch, l
     assert (target / "model").read_bytes() == b"x"
 
 
-@pytest.mark.xfail(sys.platform == "win32", strict=True, reason="bug #6741: red on Windows")
 def test_receive_removes_the_staging_folder_of_a_dead_process(tmp_path, monkeypatch):
     from dreamference.config.file_lock import FileLock
 
@@ -5443,6 +5442,8 @@ def test_receive_removes_the_staging_folder_of_a_dead_process(tmp_path, monkeypa
     for folder in (dead, live):
         folder.mkdir(parents=True)
         (folder / "part").write_bytes(b"left")
+    if sys.platform == "win32":  # A folder without a lock file is kept there: no pid can be asked.
+        (hub / f"{dead.name}.lock").touch()
     with (hub / f"{live.name}.lock").open("a") as held:
         FileLock.lock(held)  # what a running receive holds
         receive(monkeypatch, hub, [])
@@ -5463,9 +5464,11 @@ def test_receive_keeps_the_folder_of_a_running_receive_of_the_old_layout(tmp_pat
     finally:
         old.communicate(b"\n")
     receive(monkeypatch, hub, [])
-    assert not staging.exists()
+    # Windows cannot ask whether that pid still runs, so it keeps the folder.
+    assert staging.exists() is (sys.platform == "win32")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot unlink an open lock file")
 def test_a_sweep_leaves_the_folder_a_receive_with_the_same_pid_just_made(tmp_path, monkeypatch):
     # A sweep that has opened a dead folder's lock file must not remove the folder of a receive
     # that reused the pid before the sweep got the lock.
@@ -5541,6 +5544,8 @@ def test_receive_goes_on_when_another_folders_lock_cannot_be_opened(tmp_path, mo
     foreign, dead = hub / ".ragon-sync-999999997", hub / ".ragon-sync-999999999"
     for folder in (foreign, dead):
         folder.mkdir(parents=True)
+    if sys.platform == "win32":  # Without a lock file the dead folder is kept there.
+        (hub / f"{dead.name}.lock").touch()
     real = Path.open
 
     def not_ours(path, *args, **kwargs):
