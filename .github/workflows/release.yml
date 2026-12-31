@@ -141,6 +141,15 @@ env:
   TAG: v${{ inputs.version }}
 
 jobs:
+  reject-promoted-prerelease:
+    if: ${{ inputs.version == '0.9.12' && !inputs.winget_refresh && inputs.prerelease }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a stable dispatch for 0.9.12
+        run: |
+          echo "::error::'0.9.12' is a full version; a pre-release carries a suffix like -beta.1 or -rc.1"
+          exit 1
+
   promote:
     if: inputs.version == '0.9.12' && !inputs.winget_refresh && !inputs.prerelease
     permissions:

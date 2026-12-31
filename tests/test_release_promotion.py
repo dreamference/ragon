@@ -528,10 +528,6 @@ def _run_job_steps(spec: dict, repo: Path, inputs: dict[str, object]) -> tuple[s
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs Ubuntu release.yml bash steps")
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #5497: release.yml skips every job for 0.9.12 with prerelease set",
-)
 def test_prerelease_of_the_promoted_version_fails_with_a_message(tmp_path):
     workflow = yaml.safe_load((WORKFLOWS / "release.yml").read_text(encoding="utf-8"))
     declared = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
