@@ -93,10 +93,15 @@ fn keep_access(old: &std::fs::File, new: &std::fs::File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
     let meta = old.metadata()?;
-    // Only a privileged writer can give a file away; the others already own it.
-    let _ = std::os::unix::fs::fchown(new, Some(meta.uid()), Some(meta.gid()));
+    keep_owner(new, meta.uid(), meta.gid())?;
     new.set_permissions(meta.permissions())?;
     copy_attributes(old.as_raw_fd(), new.as_raw_fd())
+}
+
+#[cfg(unix)]
+fn keep_owner(file: &std::fs::File, uid: u32, gid: u32) -> io::Result<()> {
+    let _ = std::os::unix::fs::fchown(file, Some(uid), Some(gid));
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -170,27 +175,50 @@ mod tests {
         (dir, target, link)
     }
 
+    fn writers_use_private_staging_files(linked_config: bool) {
+        let (dir, target, link) = linked("kept-staging");
+        let path = if linked_config { &link } else { &target };
+        let reserved = dir.join(format!(".mine.toml.{}.tmp", std::process::id()));
+        std::fs::write(&reserved, b"another writer").unwrap();
+        let start = std::sync::Barrier::new(4);
+        let values = [b"one".repeat(4096), b"two".repeat(4096), b"three".repeat(4096), b"four".repeat(4096)];
+        std::thread::scope(|scope| {
+            for value in &values {
+                let start = &start;
+                scope.spawn(move || {
+                    let kept = Kept::find(path).unwrap();
+                    start.wait();
+                    kept.write(value).unwrap();
+                });
+            }
+        });
+        assert!(values.contains(&std::fs::read(&target).unwrap()));
+        assert_eq!(std::fs::read(&reserved).unwrap(), b"another writer");
+    }
+
     #[test]
-    fn plain_and_linked_writers_use_private_staging_files() {
-        for linked_config in [false, true] {
-            let (dir, target, link) = linked("kept-staging");
-            let path = if linked_config { &link } else { &target };
-            let reserved = dir.join(format!(".mine.toml.{}.tmp", std::process::id()));
-            std::fs::write(&reserved, b"another writer").unwrap();
-            let start = std::sync::Barrier::new(4);
-            let values = [b"one".repeat(4096), b"two".repeat(4096), b"three".repeat(4096), b"four".repeat(4096)];
-            std::thread::scope(|scope| {
-                for value in &values {
-                    let start = &start;
-                    scope.spawn(move || {
-                        let kept = Kept::find(path).unwrap();
-                        start.wait();
-                        kept.write(value).unwrap();
-                    });
-                }
-            });
-            assert!(values.contains(&std::fs::read(&target).unwrap()));
-            assert_eq!(std::fs::read(&reserved).unwrap(), b"another writer");
+    fn plain_writers_use_private_staging_files() {
+        writers_use_private_staging_files(false);
+    }
+
+    #[test]
+    fn linked_writers_use_private_staging_files() {
+        writers_use_private_staging_files(true);
+    }
+
+    #[test]
+    fn keeping_an_owner_either_sets_it_or_reports_denial() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = scratch("kept-owner");
+        let file = std::fs::File::create(dir.join("staging")).unwrap();
+        let initial = file.metadata().unwrap();
+        let requested_uid = initial.uid() ^ 1;
+        match keep_owner(&file, requested_uid, initial.gid()) {
+            Ok(()) => assert_eq!(file.metadata().unwrap().uid(), requested_uid),
+            Err(error) => {
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                assert_eq!(file.metadata().unwrap().uid(), initial.uid());
+            }
         }
     }
 
