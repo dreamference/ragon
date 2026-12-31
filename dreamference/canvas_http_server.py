@@ -10,4 +10,6 @@ class CanvasHTTPServer(http.server.ThreadingHTTPServer):
     def server_bind(self) -> None:
         """Bind the socket and use its numeric address as the server name."""
         socketserver.TCPServer.server_bind(self)
-        self.server_name, self.server_port = self.server_address[:2]
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
