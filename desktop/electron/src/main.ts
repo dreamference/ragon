@@ -700,6 +700,18 @@ export async function main(options: MainOptions): Promise<void> {
     if (asked.page === "quick") return toggleQuick();
     showView("work", asked);
   });
+  // macOS: a Dock click brings back the window that "keep in the tray" hid.
+  app.on("activate", () => {
+    // The tray hides the full window while a popped-out chat may have been focused since: the hidden one comes first.
+    const full = recent(["full"]);
+    const existing = full && !full.isVisible() ? full : recent(["full", "popout"]);
+    if (!existing) return;
+    if (existing.isMinimized()) existing.restore();
+    if (show) {
+      existing.show();
+      existing.focus();
+    }
+  });
   app.on("window-all-closed", () => {
     if (quitting) return;
     tasks.stopAll();

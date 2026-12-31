@@ -233,7 +233,7 @@ it("keeps the last full window in the tray when enabled (#5656)", async () => {
 });
 
 // macOS sends `activate` when the Dock icon is clicked; the listener is run here on every platform.
-it.fails("activate shows the window hidden to the tray (bug #6718)", async () => {
+it("activate shows the window hidden to the tray (bug #6718)", async () => {
   const full = windowFixture(1);
   desktop.openWork.mockReturnValue(full);
   fs.writeFileSync(path.join(desktop.home, "prefs.json"), JSON.stringify({ keepInTray: true }));
@@ -246,7 +246,7 @@ it.fails("activate shows the window hidden to the tray (bug #6718)", async () =>
   expect(desktop.openWork).toHaveBeenCalledOnce();
 });
 
-it.fails("activate shows the hidden full window when a popped-out chat was focused last (bug #6718)", async () => {
+it("activate shows the hidden full window when a popped-out chat was focused last (bug #6718)", async () => {
   const full = windowFixture(1);
   const popout = windowFixture(2);
   desktop.openWork.mockReturnValueOnce(full).mockReturnValueOnce(popout);
