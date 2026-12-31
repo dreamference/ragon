@@ -128,6 +128,7 @@ fn advisor_time_limit_stuck_packet_over_budget_shows_the_size_reason() {
 fn stuck_over_budget(setting: &str) {
     let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
     let mut b = session_box(&stub);
+    ample_limits(&mut b);
     set_limit(&mut b, setting);
     b.env.cap_chars = 512;
     let mut lines = failing_rollout(3);
@@ -167,6 +168,7 @@ fn advisor_time_limit_verdict_packet_over_budget_shows_the_size_reason() {
 fn verdict_over_budget(setting: &str) {
     let stub = Stub::start(Mode::Normal, vec![]);
     let mut b = session_box(&stub);
+    ample_limits(&mut b);
     set_limit(&mut b, setting);
     b.env.cap_chars = 512;
     git(&b.dir, &["init", "--quiet"]);

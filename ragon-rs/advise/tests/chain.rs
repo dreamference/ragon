@@ -143,14 +143,18 @@ fn a_question_the_user_skips_is_not_called_lost() {
 }
 
 #[test]
-#[should_panic(expected = "did not answer")] // bug #6794: a pair on Windows is told of every unanswered question
 fn a_pair_stays_silent_as_before() {
-    let stub = Stub::start(Mode::Loading, vec![]);
-    let (dir, setup) = recorded("pair", &stub.url(), json!([]));
-    assert!(!setup.chain);
-    let mut env = session(&dir, &setup);
-    env.says_failures = true; // as `from_vars` sets it on Windows
-    assert_eq!(ask(&dir, &env), None);
+    // Silent, except where every unanswered question is told: `from_vars` sets that on Windows (bug #6794).
+    for told in [false, true] {
+        let stub = Stub::start(Mode::Loading, vec![]);
+        let (dir, setup) = recorded(if told { "pair-told" } else { "pair" }, &stub.url(), json!([]));
+        assert!(!setup.chain);
+        let mut env = session(&dir, &setup);
+        assert_eq!(env.says_failures, cfg!(windows));
+        env.says_failures = told;
+        let notice = json!({"systemMessage": "The advisor did not answer. Continuing without advice."});
+        assert_eq!(ask(&dir, &env), told.then(|| notice.to_string()));
+    }
 }
 
 /// Makes `dir` a checkout with one change in it, where git stops at a pipe that nothing writes to until

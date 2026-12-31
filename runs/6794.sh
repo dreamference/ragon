@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # est_minutes=15 needs=none platform=linux scope=shared kit=codex-export
 # #6794: five advisor tests that are not about the wait must hold where starting git is slow, as on Windows.
-# They run here with a git that waits before it works. RUN_CODEX_RS is the patched Codex workspace (codex-rs)
+# They run here with a git that waits before it works; the pair test sets what Windows sets itself. RUN_CODEX_RS is the patched Codex workspace (codex-rs)
 # that holds these crates; without it, the workspace two folders above the advise crate is used.
 set -u
 
