@@ -1012,3 +1012,42 @@ describe("which folder is a repository checkout, and what a refusal says", () =>
     expect(await pushWith(jsonResponse({ findings: [{ file: "a.ts", secret: "s3cr3t" }] }, 422))).toBe("Push refused by the anonymity check: a.ts (entry 0)");
   });
 });
+
+describe("#6800: the browser chat id without usable localStorage", () => {
+  const denied = (): never => {
+    throw new Error("SecurityError");
+  };
+  const shapes = [
+    ["every call throws", { getItem: denied, setItem: denied }],
+    ["the storage is full", { getItem: () => null, setItem: denied }],
+    ["there is no storage", null],
+  ] as const;
+
+  it.fails.each(shapes)("#6800 keeps one id for the page when %s", (_name, storage) => {
+    const first = browserChatId(storage);
+    expect(first).toMatch(/^web-[0-9a-f]{16}$/);
+    expect(browserChatId(storage)).toBe(first);
+    resetChatRepos();
+    expect(browserChatId(storage)).not.toBe(first);
+  });
+
+  it.fails("#6800 opens a repository twice as the same chat when reading localStorage itself is refused", async () => {
+    const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, get: denied });
+    try {
+      const chats: unknown[] = [];
+      const api = chatRepos(async (_url, init) => {
+        chats.push(JSON.parse(String(init?.body)).chat);
+        return jsonResponse({ thread: "01234567", cwd: "/work/repo", branch: "phone/01234567", read_only: false });
+      });
+      const request = async () => ({ thread: { id: "thread-1", cwd: "/work/repo" } });
+      await openRepoForWork("org/alpha-service", { api, request });
+      await openRepoForWork("org/alpha-service", { api, request });
+      expect(chats).toHaveLength(2);
+      expect(chats[1]).toBe(chats[0]);
+    } finally {
+      if (before) Object.defineProperty(globalThis, "localStorage", before);
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
+  });
+});
