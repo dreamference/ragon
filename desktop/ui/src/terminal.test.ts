@@ -60,13 +60,6 @@ describe("a terminal tab", () => {
     expect(shellCommand(null, "npm start")).toEqual(["/bin/sh", "-c", 'exec "${SHELL:-/bin/bash}" -l -c "$0"', "npm start"]);
   });
 
-  it("opens WSL and runs actions through its Linux shell (#6621)", () => {
-    expect(shellCommand("wsl.exe")).toEqual(["wsl.exe"]);
-    const shell = "C:\\Windows\\System32\\WSL.EXE";
-    const script = 'printf "%s\\n" "$PWD"';
-    expect(shellCommand(shell, script)).toEqual([shell, "-e", "sh", "-lc", script]);
-  });
-
   it("starts at a usual size when no pane shows it, and never later by itself (#5904)", async () => {
     vi.useFakeTimers();
     try {
@@ -179,6 +172,14 @@ describe("a terminal on a Windows folder", () => {
     await hub.resize(session.processId, 24, 100);
     return (server.sent[0].params as { command: string[] }).command;
   };
+
+  it("opens WSL and runs actions through its Linux shell (#6621)", async () => {
+    const cwd = "C:\\work\\app";
+    expect(await argv(cwd, "wsl.exe")).toEqual(["wsl.exe"]);
+    const shell = "C:\\Windows\\System32\\WSL.EXE";
+    const script = 'printf "%s\\n" "$PWD"';
+    expect(await argv(cwd, shell, script)).toEqual([shell, "-e", "sh", "-lc", script]);
+  });
 
   it.each(["C:\\work\\app", "d:/work/app", "\\\\host\\share\\app"])("names Windows' own shell, not /bin/sh (bug #6339, %s)", async (cwd) => {
     expect(await argv(cwd, null)).toEqual(["powershell.exe", "-NoLogo"]);
