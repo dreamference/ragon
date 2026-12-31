@@ -59,8 +59,9 @@ def test_a_daemon_registered_before_the_option_still_watches_a_cap(
             pass
 
     class Thread:
-        def __init__(self, target, args, daemon):
-            watched.append(args[0])
+        def __init__(self, target, daemon, args=()):
+            # The watchdog's thread carries its cap; the image daemon's own thread carries nothing.
+            watched.extend(args)
 
         def start(self):
             pass
