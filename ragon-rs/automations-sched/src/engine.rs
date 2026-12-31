@@ -491,10 +491,12 @@ impl Scheduler {
             report.errors.push(format!("the automations made before this machine had a node identity could not be taken over: {err}"));
         }
         let mut summaries: Vec<(String, i64)> = Vec::new();
-        // Times with a run that was started, finished or not.
+        // Every run that has a record, and the times with a run that was started, finished or not.
+        let mut recorded: HashSet<String> = HashSet::new();
         let mut dispatched: HashSet<(String, i64)> = HashSet::new();
         for mut record in self.store.list_runs(None, None)? {
             let id = record.automation_id.clone();
+            recorded.insert(record.run_id.clone());
             if record.state == RunState::Missed && record.error.as_deref().is_some_and(|text| text.contains(MISSED_SUMMARY)) {
                 summaries.push((id.clone(), record.scheduled_at_ms));
             }
@@ -533,15 +535,20 @@ impl Scheduler {
         if let Ok(text) = std::fs::read_to_string(self.queue_path())
             && let Ok(mut queue) = serde_json::from_str::<Vec<Pending>>(&text)
         {
-            // The process can end between a launch and the save that takes its entry out.
+            // The process can end between a launch and the save that takes its entry out. A
+            // scheduled entry is known by its run id: a run now at the same instant has another.
+            // One saved without an id is matched by its time. An entry of one project is matched
+            // in `admit_queue`.
             queue.retain(|pending| {
                 if pending.manual {
                     pending.run_id.as_deref().is_none_or(|run_id| {
                         self.store.load_run(&pending.automation_id, run_id).is_err()
                     })
                 } else {
-                    pending.project_index.is_some()
-                        || !dispatched.contains(&(pending.automation_id.clone(), pending.scheduled_ms))
+                    pending.project_index.is_some() || match &pending.run_id {
+                        Some(run_id) => !recorded.contains(run_id),
+                        None => !dispatched.contains(&(pending.automation_id.clone(), pending.scheduled_ms)),
+                    }
                 }
             });
             for pending in queue.iter().filter(|pending| !pending.manual) {
@@ -1259,5 +1266,5 @@ fn not_a_skip(reason: &str) -> bool {
 }
 
 fn new_pending(id: &str, scheduled_ms: i64, now_ms: i64) -> Pending {
-    Pending { automation_id: id.to_string(), project_index: None, scheduled_ms, first_ms: now_ms, next_check_ms: now_ms, wait: Wait::Slot, run_id: None, manual: false, gate_noted: false, pool_noted: false, in_line: false, unanswered: None, behind: false }
+    Pending { automation_id: id.to_string(), project_index: None, scheduled_ms, first_ms: now_ms, next_check_ms: now_ms, wait: Wait::Slot, run_id: Some(make_run_id(now_ms)), manual: false, gate_noted: false, pool_noted: false, in_line: false, unanswered: None, behind: false }
 }
