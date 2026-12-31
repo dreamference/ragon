@@ -41,7 +41,7 @@ diff --git a/codex-rs/tui/src/tooltips.rs b/codex-rs/tui/src/tooltips.rs
  pub(crate) fn render_tooltip(mut template: &str, keymap: Option<&RuntimeKeymap>) -> Option<String> {
 +    // Ragon: no tips that name Codex, ChatGPT or OpenAI.
 +    let lower = template.to_lowercase();
-+    if ["codex", "chatgpt", "openai"].iter().any(|w| lower.contains(w)) {
++    if ["codex", "chatgpt", "openai", "**/import**", "**/feedback**", "**/voice"].iter().any(|w| lower.contains(w)) {
 +        return None;
 +    }
      let mut rendered = String::new();

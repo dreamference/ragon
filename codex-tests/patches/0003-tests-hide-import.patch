@@ -37,12 +37,11 @@ diff --git a/codex-rs/tui/src/chatwidget/tests/slash_commands.rs b/codex-rs/tui/
 diff --git a/codex-rs/tui/src/tooltips/keybinding_tests.rs b/codex-rs/tui/src/tooltips/keybinding_tests.rs
 --- a/codex-rs/tui/src/tooltips/keybinding_tests.rs
 +++ b/codex-rs/tui/src/tooltips/keybinding_tests.rs
-@@ -5,6 +5,29 @@ use super::*;
+@@ -5,6 +5,28 @@ use super::*;
  use pretty_assertions::assert_eq;
  use serde_json::json;
  
 +#[test]
-+#[ignore = "bug #6512"]
 +fn startup_tips_name_only_offered_commands() {
 +    let keymap = RuntimeKeymap::defaults();
 +    let offered: Vec<_> = crate::slash_command::built_in_slash_commands()
