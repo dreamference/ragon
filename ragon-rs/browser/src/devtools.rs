@@ -34,9 +34,9 @@ pub struct DevToolsPipe {
     failed: bool,
     /// What may be sent, and about which targets (`BU13`).
     scope: TargetScope,
-    /// Dismissals the browser has not answered yet: command id to the tab's session and the
-    /// dialog's kind.
-    dialogs: HashMap<u64, (String, Value)>,
+    /// Dismissals the browser has not answered yet: command id to the tab's session, the
+    /// dialog's kind and whether the dialog has been reported closed since.
+    dialogs: HashMap<u64, (String, Value, bool)>,
 }
 
 /// The event [`DevToolsPipe::receive`] makes of the browser's answer to a dismissal.
@@ -285,8 +285,14 @@ impl DevToolsPipe {
             match self.scope.admit(&message) {
                 Verdict::Keep => {
                     let answered = message["id"].as_u64().and_then(|id| self.dialogs.remove(&id));
-                    if let Some((session, kind)) = answered {
+                    if let Some((session, kind, _)) = answered {
                         return Ok(dialog_answered(&session, kind, message.get("error").is_none()));
+                    }
+                    if message["method"] == "Page.javascriptDialogClosed" {
+                        // The answer may still follow, so the entry stays.
+                        for (session, _, closed) in self.dialogs.values_mut() {
+                            *closed |= message["sessionId"] == session.as_str();
+                        }
                     }
                     return Ok(self.dismiss_dialog(&message, deadline).unwrap_or(message));
                 }
@@ -303,6 +309,13 @@ impl DevToolsPipe {
                 }
             }
         }
+    }
+
+    /// The session and kind of each dialog whose dismissal the browser has not answered and
+    /// that has not closed.
+    pub(crate) fn unanswered_dialogs(&self) -> impl Iterator<Item = (&str, &Value)> {
+        let open = self.dialogs.values().filter(|(_, _, closed)| !closed);
+        open.map(|(session, kind, _)| (session.as_str(), kind))
     }
 
     /// A page's dialog holds its tab until it is answered. In a browser the server owns it is
@@ -322,7 +335,7 @@ impl DevToolsPipe {
             deadline,
         ) {
             Ok(id) => {
-                self.dialogs.insert(id, (session.to_owned(), kind));
+                self.dialogs.insert(id, (session.to_owned(), kind, false));
                 None
             }
             Err(_) => Some(dialog_answered(session, kind, false)),

@@ -489,6 +489,17 @@ impl AgentTab {
     }
 }
 
+/// How a result names a dialog of this `type`.
+fn dialog_name(kind: &Value) -> &'static str {
+    match kind.as_str() {
+        Some("alert") => "an alert",
+        Some("confirm") => "a confirm",
+        Some("prompt") => "a prompt",
+        Some("beforeunload") => "a leave-page",
+        _ => "a",
+    }
+}
+
 /// Active DevTools runtime backing a [`BrowserSession`].
 pub enum BrowserRuntime {
     /// Owned clean Chromium process launched via `clean::CleanBrowser`.
@@ -946,12 +957,27 @@ impl BrowserSession {
     /// Take what happened to downloads and uploads since the last call, for the tool result.
     pub fn take_notes(&mut self) -> Vec<String> {
         let mut notes = std::mem::take(&mut self.notes);
-        // Said on every call until the tab is gone or the dialog closes.
-        if let Some((session, kind)) = &self.stuck_dialog
-            && self.tabs.iter().any(|tab| &tab.session_id == session)
+        // Said on every call until the tab is gone, the dialog closes or the browser says it was
+        // dismissed: a refused dismissal, or one that got no answer at all.
+        let refused = self.stuck_dialog.as_ref().map(|(session, kind)| {
+            (session.clone(), *kind, "it could not be dismissed")
+        });
+        let silent: Vec<_> = self.runtime.as_mut().map_or_else(Vec::new, |runtime| {
+            runtime
+                .devtools()
+                .unanswered_dialogs()
+                .map(|(session, kind)| {
+                    (session.to_owned(), dialog_name(kind), "the browser has not confirmed its dismissal")
+                })
+                .collect()
+        });
+        if let Some((_, kind, what)) = refused
+            .into_iter()
+            .chain(silent)
+            .find(|(session, ..)| self.tabs.iter().any(|tab| &tab.session_id == session))
         {
             notes.push(format!(
-                "the page opened {kind} dialog and it could not be dismissed; if the tab does not answer, call browser_close, then browser_open"
+                "the page opened {kind} dialog and {what}; if the tab does not answer, call browser_close, then browser_open"
             ));
         }
         notes
@@ -2149,13 +2175,7 @@ impl BrowserSession {
         if method == "Ragon.dialogAnswered" {
             // [`DevToolsPipe::receive`] asked for the dismissal. The dialog's message is the
             // page's text and is not repeated.
-            let kind = match event["params"]["type"].as_str() {
-                Some("alert") => "an alert",
-                Some("confirm") => "a confirm",
-                Some("prompt") => "a prompt",
-                Some("beforeunload") => "a leave-page",
-                _ => "a",
-            };
+            let kind = dialog_name(&event["params"]["type"]);
             if event["params"]["dismissed"].as_bool() == Some(true) {
                 self.note(format!("the page opened {kind} dialog; it was dismissed without accepting it"));
             } else if let Some(session) = event["sessionId"].as_str() {
