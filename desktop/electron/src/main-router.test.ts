@@ -178,7 +178,19 @@ function fixture() {
   })) vi.stubEnv(key, value);
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   desktop.execFile.mockReset().mockImplementation(() => { throw new Error("unexpected executable in IPC fixture"); });
-  desktop.spawn.mockReset().mockImplementation(() => { throw new Error("unexpected spawn in IPC fixture"); });
+  desktop.spawn.mockReset().mockImplementation((program: string, args: string[], options: { stdio?: unknown[] }) => {
+    const [input, target] = args;
+    const source = options?.stdio?.[3];
+    if (process.platform !== "darwin" || program !== "/bin/cp" || args.length !== 2 ||
+        input !== "/dev/fd/3" || typeof source !== "number" || path.basename(target) !== "replacement" ||
+        path.dirname(path.dirname(target)) !== home || !path.basename(path.dirname(target)).startsWith(".ragon-save-")) {
+      throw new Error("unexpected spawn in IPC fixture");
+    }
+    fs.writeFileSync(target, fs.readFileSync(source), { flag: "wx" });
+    const { child } = fakeChild();
+    setImmediate(() => child.emit("close", 0));
+    return child;
+  });
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     expect(url).toBe(SPEECH_URL);
     return new Response(JSON.stringify({ text: " fixture transcript " }));
