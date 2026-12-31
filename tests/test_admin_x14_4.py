@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import sqlite3
+import tempfile
 import threading
 from collections.abc import Callable, Iterator, Mapping
 from hashlib import sha256
@@ -934,6 +935,51 @@ def test_a_failed_accounts_copy_keeps_the_company_key(
     assert imported["ok"] is False, imported
     assert key.read_bytes() == before
     assert _opened_client_secret() == secret
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #6706: the old company key cannot be put back on a full disk",
+)
+def test_a_failed_accounts_copy_puts_the_company_key_back_on_a_full_disk(
+    cluster_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The incoming key still fits; the copy of the database fills the disk, and nothing new fits then.
+    del cluster_home
+    from dreamference.node.move_primary import MovePrimary
+
+    upload, secret, key = _primary_with_another_company_key()
+    before, names = key.read_bytes(), sorted(path.name for path in key.parent.iterdir())
+    replaced: list[bool] = []
+
+    def fills_the_disk(source: Path, target: Path, mode: int, **kwargs: Any) -> None:
+        if target.parent != key.parent:
+            return real_copy(source, target, mode, **kwargs)
+        replaced.append(key.read_bytes() != before)
+        raise OSError(28, "No space left on device")
+
+    def no_room(make: Callable[..., Any]) -> Callable[..., Any]:
+        def makes(*args: Any, **kwargs: Any) -> Any:
+            if replaced and Path(kwargs.get("dir") or tempfile.gettempdir()) == key.parent:
+                raise OSError(28, "No space left on device")
+            return make(*args, **kwargs)
+
+        return makes
+
+    real_copy = MovePrimary.sqlite_copy
+    monkeypatch.setattr(MovePrimary, "sqlite_copy", staticmethod(fills_the_disk))
+    monkeypatch.setattr(tempfile, "mkstemp", no_room(tempfile.mkstemp))
+    monkeypatch.setattr(tempfile, "mkdtemp", no_room(tempfile.mkdtemp))
+
+    imported = _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})
+
+    assert replaced == [True]
+    assert imported["ok"] is False, imported
+    kept = key.is_file() and key.read_bytes() == before  # a failure prints no key
+    assert kept, "the old company key is gone"
+    assert _opened_client_secret() == secret
+    assert sorted(path.name for path in key.parent.iterdir()) == names
 
 
 @pytest.mark.parametrize(
