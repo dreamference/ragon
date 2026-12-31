@@ -1,6 +1,9 @@
 """Groups and per-user limits (Admin UI §12.4, RQ-29.1, RQ-60.1)."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from threading import Event
 
 import pytest
 
@@ -91,3 +94,42 @@ def test_file_mode_and_forget_user(groups):
     groups.forget_user("ann")
     assert groups.user_groups() == {}
     assert groups.effective_limits("ann")["sessions"] is None
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6302: group writers can overwrite each other")
+def test_concurrent_writers_serialize_without_dropping_updates(groups, monkeypatch):
+    groups.set_user_limits("member-a", sessions=1)
+    other = AccountsGroups(groups._path)
+    ready = Event()
+    release = Event()
+    started = Event()
+    save = groups._save
+
+    def pause_before_save(data):
+        ready.set()
+        if not release.wait(10):
+            raise RuntimeError("The test did not release the first writer")
+        save(data)
+
+    def update_other():
+        started.set()
+        other.set_user_limits("member-b", sessions=4, tokens_per_day=1000)
+
+    monkeypatch.setattr(groups, "_save", pause_before_save)
+    with ThreadPoolExecutor(max_workers=2) as writers:
+        first = writers.submit(groups.forget_user, "member-a")
+        try:
+            if not ready.wait(10):
+                raise RuntimeError("The first writer did not reach its save")
+            second = writers.submit(update_other)
+            if not started.wait(10):
+                raise RuntimeError("The second writer did not start")
+            with suppress(TimeoutError):
+                second.result(timeout=1)
+        finally:
+            release.set()
+        first.result(timeout=10)
+        second.result(timeout=10)
+
+    assert groups.effective_limits("member-a") == {"sessions": None, "tokensPerDay": None}
+    assert groups.effective_limits("member-b") == {"sessions": 4, "tokensPerDay": 1000}
