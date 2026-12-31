@@ -427,7 +427,7 @@ describe("cross-window worktree cleanup", { timeout: 90_000 }, () => {
     expect(fs.existsSync(path.join(two, "a.txt"))).toBe(false);
   });
 
-  it.fails("a pass cut short after a removal keeps that snapshot link (bug #6714)", async () => {
+  it("a pass cut short after a removal keeps that snapshot link (bug #6714)", async () => {
     saveDesktopSetting("worktree-auto-cleanup-enabled", false);
     await open();
     const one = await startWorktreeChat("first worktree");
@@ -446,7 +446,7 @@ describe("cross-window worktree cleanup", { timeout: 90_000 }, () => {
         if (threadId === oneId) return Promise.resolve({ result: { thread: { status: { type: "idle" } } } });
         asked = threadId;
         return new Promise(() => {});
-      }, () => false);
+      }, () => () => undefined, path.join(dir, "no-agent-home"));
     await vi.waitFor(() => expect(asked).toBe(twoId), { timeout: 30_000 });
     expect(checkedOut()).not.toContain(one);
     expect(checkedOut()).toContain(two);

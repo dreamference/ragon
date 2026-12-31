@@ -181,17 +181,12 @@ export class WorktreeCleanup {
           const snapshot = await worktree.remove(sourceRoot, checkout, root, owner, home);
           saved.worktreeThreads[owner] = { ...saved.worktreeThreads[owner], snapshot };
           result.removed.push({ thread: owner, checkout: saved.worktreeThreads[owner].checkout, snapshot });
+          // Saved at once: the app may be ended before the pass is over, and Restore needs the snapshot.
+          prefs.write({ worktreeThreads: saved.worktreeThreads });
         } catch (error) {
           result.errors.push(error instanceof Error ? error.message : String(error));
         } finally {
           release();
-        }
-      }
-      if (result.removed.length) {
-        try {
-          prefs.write({ worktreeThreads: saved.worktreeThreads });
-        } catch (error) {
-          result.errors.push(error instanceof Error ? error.message : String(error));
         }
       }
       return result;
