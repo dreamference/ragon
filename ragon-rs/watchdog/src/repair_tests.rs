@@ -28,6 +28,8 @@ struct Computer {
     model: Readiness,
     check: bool,
     updating: bool,
+    boot: u64,
+    quiet_boot: bool,
     calls: Vec<String>,
     reads: usize,
 }
@@ -59,6 +61,8 @@ fn computer(platform: Platform) -> Shared {
         model: Readiness::Passing,
         check: true,
         updating: false,
+        boot: 1,
+        quiet_boot: false,
         calls: Vec::new(),
         reads: 0,
     }))
@@ -76,7 +80,10 @@ impl Machine for Hands {
         self.0.borrow().now
     }
     fn boot(&mut self) -> u64 {
-        1
+        self.0.borrow().boot
+    }
+    fn boot_starts_no_model(&mut self) -> bool {
+        self.0.borrow().quiet_boot
     }
     fn unit(&mut self, service: Service) -> Unit {
         self.0.borrow().units[&index(service)]
@@ -390,11 +397,18 @@ fn one_failed_bridge_does_not_restart_the_group() {
 #[test]
 fn the_group_follows_the_web_server_across_a_restart_of_the_watchdog() {
     let mut bench = Bench::new(Platform::Linux);
-    bench.computer.borrow_mut().units.insert(index(Service::Web), Unit::Dead);
+    bench
+        .computer
+        .borrow_mut()
+        .units
+        .insert(index(Service::Web), Unit::Dead);
     bench.fail(Service::Chat, Unit::Dead);
     assert_eq!(
         bench.tick(enabled()),
-        Outcome::Requested(Action::RestartService(Service::Web), RequestResult::Submitted)
+        Outcome::Requested(
+            Action::RestartService(Service::Web),
+            RequestResult::Submitted
+        )
     );
 
     bench.repairs = Repairs::new(Hands(Rc::clone(&bench.computer)));
@@ -794,4 +808,30 @@ mod caches {
             assert_kept(home.path());
         }
     }
+}
+
+#[test]
+#[ignore = "bug #164: the final software reboot is never requested"]
+fn a_service_that_no_softer_step_brings_back_restarts_the_computer_once() {
+    let bench = Bench::new(Platform::Linux);
+    bench.computer.borrow_mut().quiet_boot = true;
+    bench.fail(Service::Web, Unit::Dead);
+    assert_eq!(bench.run(3600), Outcome::AlertOnly);
+    let calls = bench.calls();
+    assert_eq!(
+        calls.last().map(String::as_str),
+        Some("SoftwareReboot"),
+        "{calls:?}"
+    );
+    assert!(calls[0].starts_with("restart "), "{calls:?}");
+
+    // The failed service persists after boot. The durable reservation must still be spent.
+    bench.computer.borrow_mut().boot = 2;
+    assert_eq!(bench.run(3600), Outcome::AlertOnly);
+    let reboots = bench
+        .calls()
+        .into_iter()
+        .filter(|call| call == "SoftwareReboot")
+        .count();
+    assert_eq!(reboots, 1);
 }

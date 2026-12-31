@@ -214,6 +214,10 @@ pub trait Machine {
     fn start_model(&mut self) -> RequestResult;
     /// Whether an update is running, and what the last two steps need (see [`crate::rollback`]).
     fn finish(&mut self, sample: &mut Observation);
+    /// Positive evidence that boot does not start a model automatically.
+    fn boot_starts_no_model(&mut self) -> bool {
+        false
+    }
     /// [`Action::Rollback`] and [`Action::SoftwareReboot`], which other modules own.
     fn escalate(&mut self, action: Action) -> RequestResult;
 }
