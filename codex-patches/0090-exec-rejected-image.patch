@@ -1,31 +1,38 @@
 diff --git a/codex-rs/exec/src/lib.rs b/codex-rs/exec/src/lib.rs
-index 2d9fd2d..3d0c555 100644
+index 2d9fd2d..149ca2d 100644
 --- a/codex-rs/exec/src/lib.rs
 +++ b/codex-rs/exec/src/lib.rs
-@@ -971,6 +971,9 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
+@@ -971,6 +971,10 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
              )
          }
      };
-+    if let InitialOperation::UserTurn { items, .. } = &initial_operation {
-+        warn_about_rejected_images(items);
++    let mut initial_operation = initial_operation;
++    if let InitialOperation::UserTurn { items, .. } = &mut initial_operation {
++        attach_images(items);
 +    }
  
      // When --yolo (dangerously_bypass_approvals_and_sandbox) is set, also skip the git repo check
      // since the user is explicitly running in an externally sandboxed environment.
-@@ -2142,6 +2145,20 @@ async fn handle_server_request(
+@@ -2142,6 +2146,26 @@ async fn handle_server_request(
      }
  }
  
-+/// Says which attached images the turn cannot carry. The turn still runs, and the model is told in
-+/// their place, but without this the caller learns nothing.
++/// Reads each attached image once and puts that snapshot into the turn, so the warning says what the
++/// turn carries. One that cannot be attached is named to the caller, and to the model in its place.
 +#[allow(clippy::print_stderr)]
-+fn warn_about_rejected_images(items: &[UserInput]) {
++fn attach_images(items: &mut [UserInput]) {
 +    for item in items {
-+        if let UserInput::LocalImage { path, .. } = item
-+            && let Err(err) =
-+                codex_protocol::local_media::snapshot_local_user_input(&mut item.clone())
-+        {
-+            eprintln!("warning: image {} was not attached: {err}", path.display());
++        let UserInput::LocalImage { path, .. } = item else {
++            continue;
++        };
++        let path = path.clone();
++        if let Err(err) = codex_protocol::local_media::snapshot_local_user_input(item) {
++            let text = format!("image {} was not attached: {err}", path.display());
++            eprintln!("warning: {text}");
++            *item = UserInput::Text {
++                text,
++                text_elements: Vec::new(),
++            };
 +        }
 +    }
 +}
