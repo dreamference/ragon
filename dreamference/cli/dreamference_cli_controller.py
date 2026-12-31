@@ -5684,6 +5684,7 @@ class DreamferenceCLIController:
             generation = transition.generation()
             if vllm_mgr.fallback_origin is not None:
                 vllm_mgr._require_fallback_origin(args.port, generation)
+            vllm_mgr._require_current_start(generation)
             previous = NodeServiceFile.read()
             try:
                 NodeAdvertiser.on_server_starting(args.model, args.port)
@@ -5880,6 +5881,7 @@ class DreamferenceCLIController:
         from dreamference.node import NodeAdvertiser
 
         initial_generation = cls._start_generation(args.port, fallback_origin)
+        vllm_mgr.expected_generation = initial_generation
         diffusion_mgr, monitor, previous = cls._prepare_model_load(vllm_mgr, args, config, engine)
         try:
             print(
