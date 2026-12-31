@@ -545,6 +545,20 @@ def test_a_move_and_a_restore_of_the_same_homes_run_one_at_a_time(tmp_path, caps
     assert "is running" in "".join(capsys.readouterr())
 
 
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege on Windows")
+def test_a_move_and_a_restore_refuse_a_link_at_the_locks_name(tmp_path):
+    home, root = _home(tmp_path), tmp_path / "root"
+    store, move = _move_command(tmp_path, home)
+    root.mkdir()
+    planted, target = root / ".move-threads.lock", tmp_path / "elsewhere"
+    planted.symlink_to(target)
+    before = AccountsThreadMove.manifest(home)
+    paths = ["--manifest", str(tmp_path / "m.json"), "--backup", str(tmp_path / "b")]
+    assert _admin(store, [*move, *paths]) != 0
+    assert not target.exists()
+    assert AccountsThreadMove.manifest(home) == before
+
+
 @pytest.mark.skipif(
     not hasattr(os, "geteuid") or os.geteuid() == 0,
     reason="Unix multi-user 0700 home permission check (root and Windows bypass chmod 0000)",
