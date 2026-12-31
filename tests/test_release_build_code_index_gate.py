@@ -107,17 +107,24 @@ def test_code_index_issue_runner_receipts_a_failed_check(tmp_path: Path, issue: 
     import os
 
     repo = WORKFLOW.parents[2]
-    cargo = tmp_path / "cargo"
-    cargo.write_text("#!/bin/sh\nexit 1\n")
-    cargo.chmod(0o755)
+    tools, called = tmp_path / "tools", tmp_path / "called"
+    tools.mkdir()
+    # Every declared tool is a stand-in, so a machine without one still reaches the failing check.
+    for tool in ("cargo", "rustup", "curl", "bwrap"):
+        (tools / tool).write_text(f'#!/bin/sh\necho {tool} >> "{called}"\nexit 1\n')
+        (tools / tool).chmod(0o755)
+    head = "0" * 40
     runner = repo / "runs" / f"{issue}.sh"
     assert runner.is_file() and os.access(runner, os.X_OK)
     result = subprocess.run(
         [str(runner)],
         env={
             **os.environ,
-            "PATH": f"{tmp_path}:{os.environ['PATH']}",
-            "RUN_HEAD": "fixture",
+            "PATH": f"{tools}:{os.environ['PATH']}",
+            "RUN_REPO": str(repo),
+            "RUN_ISSUE": str(issue),
+            "RUN_EVIDENCE": str(tmp_path / "evidence"),
+            "RUN_HEAD": head,
             "RUN_PLATFORM": "linux",
         },
         capture_output=True,
@@ -126,5 +133,6 @@ def test_code_index_issue_runner_receipts_a_failed_check(tmp_path: Path, issue: 
     )
     assert result.returncode == 1
     assert result.stdout.splitlines()[-1] == (
-        f"RUN-RESULT issue={issue} result=FAIL platform=linux head=fixture needs=none"
+        f"RUN-RESULT issue={issue} result=FAIL platform=linux head={head} needs=none"
     )
+    assert called.read_text() == "cargo\n"
