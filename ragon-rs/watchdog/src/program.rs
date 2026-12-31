@@ -307,28 +307,85 @@ pub(crate) fn settings(home: &Path) -> Settings {
 }
 
 /// As the node reads it (`NodeSettings.role`), but a file it would ignore proves nothing here.
+/// A machine that is paired, or waits to be, is not the primary, also without a role in its settings.
 pub(crate) fn role(home: &Path) -> Role {
-    role_beside(None, home)
+    role_beside(service_fact().as_deref(), home)
 }
 
-/// `fact` is the file in which a node's service says whom it follows, where the system has one.
-fn role_beside(_fact: Option<&Path>, home: &Path) -> Role {
-    let path = home.join(".config/dreamference/node-advertise.json");
-    let text = match read(&path) {
-        // A node on its own is its own primary.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Role::Primary,
-        Err(_) => return Role::Unknown,
-        Ok(text) => text,
+/// Where the service of a Mac or Windows node says whom it follows: pairing writes nothing into a
+/// person's home there. The usual state folder of that service (`FACT_FILE` in the supervisor, which
+/// this program does not link).
+fn service_fact() -> Option<PathBuf> {
+    let state = if cfg!(target_os = "macos") {
+        PathBuf::from("/Library/Application Support/Ragon/node")
+    } else if cfg!(windows) {
+        let data = std::env::var_os("ProgramData").map(PathBuf::from);
+        let data = data.unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+        data.join("Ragon").join("node")
+    } else {
+        return None;
     };
-    let Ok(Value::Object(settings)) = serde_json::from_str(&text) else {
-        return Role::Unknown;
+    Some(state.join("follows.json"))
+}
+
+/// `fact` is that file, where the system has one.
+fn role_beside(fact: Option<&Path>, home: &Path) -> Role {
+    if let Some(fact) = fact {
+        match read(fact).map(|text| serde_json::from_str::<Value>(&text)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(Ok(said)) => match said.get("primary") {
+                Some(Value::Null) => {}
+                Some(Value::String(primary)) if !primary.is_empty() => return Role::NonPrimary,
+                _ => return Role::Unknown,
+            },
+            _ => return Role::Unknown,
+        }
+    }
+    let path = settings_folder(home).join("node-advertise.json");
+    let settings = match read(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(_) => return Role::Unknown,
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(Value::Object(settings)) => settings,
+            _ => return Role::Unknown,
+        },
     };
     match settings.get("primary") {
-        None | Some(Value::Null) => Role::Primary,
-        Some(Value::String(primary)) if primary.is_empty() => Role::Primary,
-        Some(Value::String(_)) => Role::NonPrimary,
-        Some(_) => Role::Unknown,
+        None | Some(Value::Null) => {}
+        Some(Value::String(primary)) if primary.is_empty() => {}
+        Some(Value::String(_)) => return Role::NonPrimary,
+        Some(_) => return Role::Unknown,
     }
+    if settings.get("auth").and_then(Value::as_str) == Some("primary") {
+        return Role::Primary;
+    }
+    let chosen = ["auth", "primary"]
+        .iter()
+        .any(|key| settings.get(*key).is_some_and(|value| !value.is_null()));
+    let waits = !chosen && settings.get("unpaired") == Some(&Value::Bool(true));
+    // The rule of the web server (`only_primary`): the record of a pairing, or the pinned key of a
+    // primary beside this node's certificate. What cannot be looked at is there.
+    let cluster = home.join(".local/share/dreamference/cluster-tls");
+    let pin = settings_folder(home).join("primary-jwt.pub.pem");
+    let is_there = |file: PathBuf| {
+        fs::metadata(file).map_or_else(|error| error.kind() != io::ErrorKind::NotFound, |_| true)
+    };
+    let certified = || {
+        ["node.pem", "trust.pem"]
+            .iter()
+            .all(|name| is_there(cluster.join(name)))
+    };
+    let paired = is_there(cluster.join("paired")) || (is_there(pin) && certified());
+    // A node on its own is its own primary.
+    if waits || paired {
+        Role::NonPrimary
+    } else {
+        Role::Primary
+    }
+}
+
+fn settings_folder(home: &Path) -> PathBuf {
+    home.join(".config/dreamference")
 }
 
 fn config(home: &Path) -> PathBuf {
@@ -364,7 +421,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "bug #6040"]
     fn an_unpaired_or_node_added_machine_is_not_the_primary() {
         let home = tempfile::tempdir().unwrap();
         let settings = home.path().join(".config/dreamference");
@@ -392,5 +448,23 @@ mod tests {
         fs::remove_file(&pin).unwrap();
         fs::write(cluster.join("paired"), "").unwrap();
         assert_eq!(role_beside(None, home.path()), Role::NonPrimary);
+    }
+
+    #[test]
+    fn a_node_whose_service_follows_a_primary_is_not_the_primary() {
+        let home = tempfile::tempdir().unwrap();
+        let fact = home.path().join("follows.json");
+        let role = || role_beside(Some(&fact), home.path());
+        // No service, or one that follows nobody.
+        assert_eq!(role(), Role::Primary);
+        fs::write(&fact, r#"{"primary": null}"#).unwrap();
+        assert_eq!(role(), Role::Primary);
+        fs::write(&fact, r#"{"primary": "another-node"}"#).unwrap();
+        assert_eq!(role(), Role::NonPrimary);
+        // The service cannot say whom it follows.
+        for said in [r#"{"primary": ""}"#, "{"] {
+            fs::write(&fact, said).unwrap();
+            assert_eq!(role(), Role::Unknown, "{said}");
+        }
     }
 }
