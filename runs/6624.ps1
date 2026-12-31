@@ -1,5 +1,6 @@
 # est_minutes=1 needs=none kit=none platform=windows scope=platform-specific
-# Needs an elevated Windows PowerShell 5.1 and one connected hardware adapter.
+# Needs an administrator and one connected hardware adapter. The setup scripts always run in Windows
+# PowerShell 5.1, whichever PowerShell runs this file.
 # covers: both setup scripts read the network's identifier: List, then the second reading of each
 # listed network that `ragon server setup` does after it marked it Private. It only reads.
 $ErrorActionPreference = 'Stop'
@@ -36,10 +37,6 @@ function Invoke-Setup([string]$Script, [hashtable]$Request) {
 }
 
 try {
-    if ($PSVersionTable.PSEdition -ne 'Desktop' -or
-        $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
-        throw 'This test requires Windows PowerShell 5.1.'
-    }
     $source = if ($env:RUN_REPO) { $env:RUN_REPO } else { Split-Path -Parent $PSScriptRoot }
 
     $json = Invoke-Setup 'network_setup_windows.ps1' @{ operation = 'List' }
@@ -55,11 +52,14 @@ try {
         if (@('"Public"', '"Private"', '"Domain"') -cnotcontains $category) {
             throw "The second reading did not find the listed network: $category"
         }
-        Write-Output "Listed network read back as $category."
+        $line = "Listed network read back as $category."
+        Write-Output $line
+        if ($env:RUN_EVIDENCE) { Add-Content -LiteralPath (Join-Path $env:RUN_EVIDENCE 'readings.log') -Value $line }
     }
     $result = 'PASS'
 } catch {
     Write-Output "Proof failed: $_"
+    if ($env:RUN_EVIDENCE) { Add-Content -LiteralPath (Join-Path $env:RUN_EVIDENCE 'readings.log') -Value "Proof failed: $_" }
 }
 Write-Output "RUN-RESULT issue=6624 result=$result platform=windows head=$head needs=none"
 exit [int]($result -ne 'PASS')
