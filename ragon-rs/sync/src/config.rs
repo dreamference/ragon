@@ -11,6 +11,8 @@
 use std::path::Path;
 use std::path::PathBuf;
 
+use ragon_web_server::auth;
+
 /// The sync folder under `ragon`'s home: the device file, the agent's state, and on the node the hub.
 pub fn sync_dir(codex_home: &Path) -> PathBuf {
     codex_home.join("sync")
@@ -18,6 +20,29 @@ pub fn sync_dir(codex_home: &Path) -> PathBuf {
 
 pub fn device_path(codex_home: &Path) -> PathBuf {
     sync_dir(codex_home).join("device.toml")
+}
+
+fn stop_path(codex_home: &Path) -> PathBuf {
+    sync_dir(codex_home).join("stopped")
+}
+
+/// Ends the agents that run now, also one started by hand: each ends once this mark is not the one it started with.
+pub(crate) fn stop_agents(codex_home: &Path) -> std::io::Result<()> {
+    auth::write_private(&stop_path(codex_home), &auth::random_hex(8))
+}
+
+/// The mark of the last `ragon sync disable`, if there was one.
+pub(crate) fn stop_mark(codex_home: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(stop_path(codex_home)) {
+        Ok(mark) => Ok(Some(mark)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Whether `ragon sync disable` ran since `mark` was read. A read error says nothing.
+pub(crate) fn stopped_since(codex_home: &Path, mark: &Option<String>) -> bool {
+    stop_mark(codex_home).is_ok_and(|now| now != *mark)
 }
 
 /// This device's pairing with the hub.

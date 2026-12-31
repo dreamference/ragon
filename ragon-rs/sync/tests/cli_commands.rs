@@ -179,7 +179,6 @@ async fn disable_turns_the_hub_off_stops_the_unit_and_keeps_the_store_and_the_pa
 }
 
 #[tokio::test]
-#[ignore = "bug #6684"]
 async fn disable_ends_an_agent_started_by_hand_and_one_started_later_runs() {
     let (dir, node, hub) = enabled_node("disable-by-hand").await;
     let home = dir.join("home");

@@ -160,7 +160,7 @@ async fn resolve_hub(device: &DeviceFile, environment: &Environment) -> Result<H
     } else {
         resolve_remote(device.port, environment).await?
     };
-    HubClient::with_endpoint(&endpoint, &device.secret).map(|hub| hub.bound_to(&environment.codex_home, device))
+    HubClient::with_endpoint(&endpoint, &device.secret).and_then(|hub| hub.bound_to(&environment.codex_home, device))
 }
 
 fn unit_path(home: &Path) -> PathBuf {
@@ -408,6 +408,12 @@ fn disable(environment: &Environment) -> i32 {
             println!("The sync hub is off; its store is kept (`ragon sync forget` deletes it).");
         }
     }
+    // An agent started by hand has no unit to stop: it ends by itself at this mark.
+    let paired = DeviceFile::load(&environment.codex_home).is_some();
+    if paired && let Err(err) = config::stop_agents(&environment.codex_home) {
+        eprintln!("Could not stop an agent started with `ragon sync agent`; stop it where it runs: {err}");
+        return 1;
+    }
     println!("The sync agent is stopped; this device's pairing and files are kept.");
     code
 }
@@ -438,7 +444,7 @@ async fn forget(environment: &Environment) -> i32 {
         }
     }
     let dir = config::sync_dir(codex_home);
-    for name in ["device.toml", "agent.json", "agent-status.json"] {
+    for name in ["device.toml", "agent.json", "agent-status.json", "stopped"] {
         let _ = std::fs::remove_file(dir.join(name));
     }
     let _ = std::fs::remove_dir(&dir);
@@ -507,6 +513,13 @@ async fn run_agent(environment: &Environment, once: bool) -> i32 {
             return 1;
         }
     };
+    let mark = match config::stop_mark(&environment.codex_home) {
+        Ok(mark) => mark,
+        Err(err) => {
+            eprintln!("The sync folder could not be read: {err}");
+            return 1;
+        }
+    };
     let Some(mut agent) = Agent::load(&environment.codex_home, &environment.ragon, settings) else {
         eprintln!("Sync is not enabled on this device: `ragon sync enable`.");
         return 3;
@@ -525,6 +538,9 @@ async fn run_agent(environment: &Environment, once: bool) -> i32 {
             _ = async { match terminate.as_mut() { Some(signal) => { signal.recv().await; } None => std::future::pending::<()>().await } } => return 0,
         }
         pause = agent::INTERVAL;
+        if config::stopped_since(&environment.codex_home, &mark) {
+            return 0;
+        }
         match agent.device.is_current(&environment.codex_home) {
             Ok(true) => {}
             Ok(false) => return 0,

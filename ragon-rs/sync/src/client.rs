@@ -37,7 +37,7 @@ pub struct HubClient {
     node: Option<String>,
     secret: String,
     http: reqwest::Client,
-    pairing: Option<(std::path::PathBuf, crate::config::DeviceFile)>,
+    pairing: Option<(std::path::PathBuf, crate::config::DeviceFile, Option<String>)>,
 }
 
 /// A validated destination for pairing and for the existing sync agent.
@@ -163,13 +163,17 @@ impl HubClient {
         })
     }
 
-    pub(crate) fn bound_to(mut self, home: &std::path::Path, device: &crate::config::DeviceFile) -> Self {
-        self.pairing = Some((home.to_path_buf(), device.clone()));
-        self
+    pub(crate) fn bound_to(mut self, home: &std::path::Path, device: &crate::config::DeviceFile) -> Result<Self, String> {
+        let mark = crate::config::stop_mark(home).map_err(|err| format!("the sync folder could not be read: {err}"))?;
+        self.pairing = Some((home.to_path_buf(), device.clone(), mark));
+        Ok(self)
     }
 
     pub(crate) fn check_pairing(&self) -> Result<(), String> {
-        if let Some((home, device)) = &self.pairing {
+        if let Some((home, device, mark)) = &self.pairing {
+            if crate::config::stopped_since(home, mark) {
+                return Err("sync was disabled on this device".into());
+            }
             match device.is_current(home) {
                 Ok(true) => {}
                 Ok(false) => return Err("sync pairing ended".into()),
