@@ -23,6 +23,7 @@ type Socket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 struct Client {
     socket: Socket,
     next_call: u64,
+    thread: Option<String>,
     /// Protocol messages that arrived while waiting for something else.
     backlog: Vec<Value>,
 }
@@ -73,7 +74,15 @@ impl Client {
     async fn message(&mut self) -> Result<Value, String> {
         loop {
             if !self.backlog.is_empty() {
-                return Ok(self.backlog.remove(0));
+                let message = self.backlog.remove(0);
+                if let Some(thread) = self.thread.as_deref()
+                    && message.get("id").is_some_and(|id| !id.is_null())
+                    && message.get("method").and_then(Value::as_str) == Some("item/commandExecution/requestApproval")
+                    && message.pointer("/params/threadId").and_then(Value::as_str) == Some(thread)
+                {
+                    return Err("Ask stopped because a command is waiting for approval.".to_string());
+                }
+                return Ok(message);
             }
             let frame = self.frame().await?;
             self.keep(frame)?;
@@ -326,7 +335,7 @@ pub async fn ask(state: &Path, port: u16, question: &str, limit: Duration) -> Re
     headers.insert(header::ORIGIN, origin);
     headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).map_err(|err| err.to_string())?);
     let (socket, _) = tokio_tungstenite::client_async(request, stream).await.map_err(|err| format!("ragon web refused the bridge: {err}"))?;
-    let mut client = Client { socket, next_call: 0, backlog: Vec::new() };
+    let mut client = Client { socket, next_call: 0, thread: None, backlog: Vec::new() };
     tokio::time::timeout(limit, conversation(&mut client, question)).await.map_err(|_| "no answer in time".to_string())?
 }
 
@@ -337,6 +346,7 @@ async fn conversation(client: &mut Client, question: &str) -> Result<String, Str
     client.call(json!({ "type": "work/send", "message": { "method": "initialized" } })).await?;
     let started = client.request(2, "thread/start", json!({ "prompt": "ask" })).await?;
     let thread = started.pointer("/thread/id").and_then(Value::as_str).ok_or("thread/start named no thread")?.to_string();
+    client.thread = Some(thread.clone());
     let input = json!([{ "type": "text", "text": question, "text_elements": [] }]);
     client.request(3, "turn/start", json!({ "threadId": thread, "input": input })).await?;
     let mut answer = String::new();
@@ -368,7 +378,6 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    #[ignore = "bug #5132: unattended Ask waits on a command approval"]
     async fn unattended_ask_reports_a_waiting_command_approval() {
         for approval_before_turn_reply in [false, true] {
             let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -418,7 +427,7 @@ mod tests {
             let ask = async {
                 let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
                 let (socket, _) = tokio_tungstenite::client_async(format!("ws://{addr}/ws"), stream).await.unwrap();
-                let mut client = Client { socket, next_call: 0, backlog: Vec::new() };
+                let mut client = Client { socket, next_call: 0, thread: None, backlog: Vec::new() };
                 tokio::time::timeout(Duration::from_secs(2), conversation(&mut client, "A question"))
                     .await
                     .map_err(|_| "Ask waited until its deadline".to_string())
