@@ -37,6 +37,10 @@ describe("what another primary is", () => {
     expect(runs()).toEqual([{ args: ["login", "--primary", "studio", "--look", "--json"], input: "", lang: "de.UTF-8" }]);
   });
 
+  it.fails("passes on whether the primary is this computer (bug #5422)", async () => {
+    expect(await lookPrimary(launcher({ ...LOOK, local: true }).ragon, "studio", "")).toMatchObject({ local: true });
+  });
+
   it("keeps no certificate that is no SHA-256, and nothing of a primary that could not be asked", async () => {
     expect((await lookPrimary(launcher({ ...LOOK, certificate: "0f" }).ragon, "studio", "")).certificate).toBeNull();
     expect(await lookPrimary(launcher({ ...LOOK, error: "studio does not answer." }).ragon, "studio", "")).toMatchObject({ certificate: null, accounts: false, current: null, error: "studio does not answer." });

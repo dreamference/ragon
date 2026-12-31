@@ -170,6 +170,31 @@ describe("App and its one primary", () => {
     await until(() => expect(dialog()).toBeNull());
   });
 
+  it.fails("offers first-account creation on the selected local primary (bug #5422)", async () => {
+    const localPrimary = {
+      ...LOOK, name: "beta", id: "id-beta", certificate: BETA, setup: true, local: true,
+      current: { name: "alpha", id: "id-alpha" },
+    };
+    const window_ = fakeHost("electron", SIGNED_IN, { beta: localPrimary });
+    await open();
+    await until(() => expect(host.querySelector(".avatar-button")).not.toBeNull());
+    await act(async () => host.querySelector<HTMLButtonElement>(".avatar-button")!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('.avatar-anchor [role="menuitem"]')!.click());
+    const connections = [...host.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
+      .find((button) => button.textContent === "Connections");
+    expect(connections).toBeDefined();
+    await act(async () => connections!.click());
+    await until(() => expect(host.querySelector<HTMLButtonElement>("table.nodes tr.other-cluster button")?.disabled).toBe(false));
+    await act(async () => host.querySelector<HTMLButtonElement>("table.nodes tr.other-cluster button")!.click());
+    await until(() => expect(dialog()?.textContent).toContain(shortFingerprint(BETA)));
+    expect(dialog()?.textContent).not.toContain(say(ENGLISH, "FirstAccountElsewhere", "beta"));
+    const action = buttons().find((button) => button.textContent !== ENGLISH.NotNowAction);
+    expect(action).toBeDefined();
+    await act(async () => action!.click());
+    expect(title()).toBe(say(ENGLISH, "CreateFirstTitle", "beta"));
+    expect(window_.sent.map((message) => message.type)).toEqual(["account/lookPrimary"]);
+  });
+
   it("replaces a one-time password at the primary that was asked about", async () => {
     const window_ = fakeHost("electron", { ...SIGNED_IN, signedIn: false, replaced: { name: "alpha", id: "id-alpha", certificate: BETA } }, { "id-alpha": { ...LOOK, certificate: BETA, current: { name: "alpha", id: "id-alpha" } } });
     await open();

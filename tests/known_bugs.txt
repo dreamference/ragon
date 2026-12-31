@@ -46,3 +46,6 @@
 4857 ragon-docs-rs/src/requests.rs::drain_keeps_concurrent_rebuild
 4758 tests/test_release_install.py::test_install_stops_before_a_download_when_the_shared_update_lock_is_held
 4446 ragon-rs/image-search/src/config.rs::unnamed_image_search_does_not_take_a_port_from_either_of_two_services
+5422 desktop/ui/src/AppPrimary.test.tsx::offers first-account creation on the selected local primary (bug #5422)
+5422 ragon-rs/tests/auth_commands.rs::a_look_says_whether_the_primary_is_this_computer
+5422 desktop/electron/src/primary.test.ts::passes on whether the primary is this computer (bug #5422)
