@@ -38,6 +38,9 @@ impl Drop for Scratch {
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+/// The stand-ins that are up at once. Each holds sockets, and macOS lets a process open 256 files by default (#3754).
+static WORLDS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
 fn scratch() -> Scratch {
     let home = std::env::temp_dir().join(format!("ragon-chat-kakao-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
     let _ = std::fs::remove_dir_all(&home);
@@ -188,6 +191,7 @@ async fn tls_post(address: std::net::SocketAddr, path: &str, body: &[u8]) -> (u1
 }
 
 struct World {
+    _room: tokio::sync::SemaphorePermit<'static>,
     _dir: Scratch,
     dir: PathBuf,
     _hooks: hooks::Hooks,
@@ -227,6 +231,7 @@ async fn world() -> World {
 }
 
 async fn world_with(tweak: impl FnOnce(&mut Options, &mut KakaoConfig)) -> World {
+    let room = WORLDS.acquire().await.unwrap();
     let scratch = scratch();
     let dir = scratch.0.clone();
     let callbacks = Arc::new(Callbacks::default());
@@ -250,7 +255,7 @@ async fn world_with(tweak: impl FnOnce(&mut Options, &mut KakaoConfig)) -> World
     let hooks_config = HooksConfig::new(0, dir.join(hooks::CERT_FILE), dir.join(hooks::KEY_FILE), SECRET).unwrap();
     let listener = hooks::start(hooks_config, handler).await.unwrap();
     let relay = relay(listener.address).await;
-    World { _dir: scratch, dir, _hooks: listener, relay, callbacks, callback_port, inbound, hub, next: 0 }
+    World { _room: room, _dir: scratch, dir, _hooks: listener, relay, callbacks, callback_port, inbound, hub, next: 0 }
 }
 
 impl World {

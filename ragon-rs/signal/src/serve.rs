@@ -2005,7 +2005,8 @@ mod tests {
     /// script written into it is run, so it is never a name another user could have made first.
     fn exclusive_dir() -> PathBuf {
         use rand::Rng;
-        let dir = std::env::temp_dir().join(format!("ragon-signal-{:032x}", rand::rng().random::<u128>()));
+        // Short: a socket below it has to fit macOS's 104 bytes, its temporary folder included (#3755).
+        let dir = std::env::temp_dir().join(format!("rs-{:016x}", rand::rng().random::<u64>()));
         make_private_dir(&dir);
         dir
     }
