@@ -624,6 +624,11 @@ fn run_action(home: &Path, request: &Value, show_only: bool) -> Value {
 
 /// Native Admin capability gaps. The same reason is shown before a click and when a client submits it.
 fn native_unavailable(action: &str) -> Option<&'static str> {
+    native_unavailable_on(action, cfg!(windows))
+}
+
+/// [`native_unavailable`] with the platform given (for the tests).
+fn native_unavailable_on(action: &str, windows: bool) -> Option<&'static str> {
     match action {
         "night.status" | "night.every.list" | "night.enable" | "night.disable" | "night.pause"
         | "night.resume" | "night.every.add" | "night.every.drop" | "night.run" => {
@@ -632,7 +637,7 @@ fn native_unavailable(action: &str) -> Option<&'static str> {
         "forge.status" | "forge.storage" | "forge.on" | "forge.off" => {
             Some("Admin cannot manage the Forge service on this node.")
         }
-        "server.options" if cfg!(windows) => {
+        "server.options" if windows => {
             Some("Server start options are managed with the local server command on this node.")
         }
         "server.stop" | "server.remove" => {
@@ -1242,6 +1247,14 @@ fn server_status_of(home: &Path, memory: Option<(f64, f64)>) -> Value {
     )
 }
 
+/// The model server's log: the service's own for the web home of a Windows node, else the one under `home`.
+fn engine_log_file(home: &Path, port: u16, service_dir: Option<PathBuf>) -> PathBuf {
+    service_dir
+        .and_then(|dir| crate::primary_only::state_folder_in(&dir).ok())
+        .map(|state| state.join(ragon_supervisor::cli::ENGINE_LOG))
+        .unwrap_or_else(|| state_dir(home).join(format!("vllm-{port}.log")))
+}
+
 fn action_logs(home: &Path, inputs: &Value) -> Value {
     let limit = inputs
         .get("lines")
@@ -1254,10 +1267,7 @@ fn action_logs(home: &Path, inputs: &Value) -> Value {
         .and_then(Value::as_u64)
         .and_then(|p| u16::try_from(p).ok())
         .unwrap_or_else(|| model_port(home));
-    let log_file = crate::cli::admin_windows_node_dir(home)
-        .and_then(|dir| crate::primary_only::state_folder_in(&dir).ok())
-        .map(|state| state.join(ragon_supervisor::cli::ENGINE_LOG))
-        .unwrap_or_else(|| state_dir(home).join(format!("vllm-{port}.log")));
+    let log_file = engine_log_file(home, port, crate::cli::admin_windows_node_dir(home));
     let lines: Vec<Value> = std::fs::read_to_string(log_file)
         .unwrap_or_default()
         .lines()
@@ -3052,6 +3062,29 @@ mod tests {
         assert_eq!(card["fields"]["memory"], json!({"usedGb": 0.0, "totalGb": 0.0}));
         let server = super::server_status_of(home.path(), None);
         assert_eq!(server["fields"]["mem_available_bytes"], Value::Null);
+    }
+
+    #[test]
+    fn server_options_are_refused_on_windows_only() {
+        assert_eq!(
+            super::native_unavailable_on("server.options", true),
+            Some("Server start options are managed with the local server command on this node.")
+        );
+        assert_eq!(super::native_unavailable_on("server.options", false), None);
+    }
+
+    #[test]
+    fn a_service_web_home_reads_the_service_engine_log() {
+        let home = std::path::Path::new("web");
+        let node = std::path::PathBuf::from("node-dir");
+        assert_eq!(
+            super::engine_log_file(home, 18000, Some(node.clone())),
+            node.join("node").join(ragon_supervisor::cli::ENGINE_LOG)
+        );
+        assert_eq!(
+            super::engine_log_file(home, 18000, None),
+            home.join(".local/state/dreamference/vllm-18000.log")
+        );
     }
 
     #[test]
