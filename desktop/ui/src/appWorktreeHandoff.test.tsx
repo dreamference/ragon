@@ -278,7 +278,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     expect(fs.existsSync(path.join(repo, "note.txt"))).toBe(false);
   });
 
-  it.fails("overlapping hand-offs create one move and keep pending edits in the chat's checkout (bug #6311)", async () => {
+  it("overlapping hand-offs create one move and keep pending edits in the chat's checkout (bug #6311)", async () => {
     fs.writeFileSync(path.join(repo, "a.txt"), "alpha\npending\n");
     fs.writeFileSync(path.join(repo, "note.txt"), "draft\n");
 
@@ -330,7 +330,7 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     expect(fs.readFileSync(path.join(linked!.checkout, "note.txt"), "utf8")).toBe("draft\n");
   });
 
-  it.fails("sending during a hand-off does not write into the old checkout or lose the edit (bug #6311)", async () => {
+  it("sending during a hand-off does not write into the old checkout or lose the edit (bug #6311)", async () => {
     fs.writeFileSync(path.join(repo, "a.txt"), "alpha\npending\n");
 
     const realGitBinary = realGit.gitProgram();

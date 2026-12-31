@@ -1966,7 +1966,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const next = { ...prefsRef.current.worktreeThreads };
     if (link) next[threadId] = link;
     else delete next[threadId];
-    updatePrefs({ worktreeThreads: next });
+    return updatePrefs({ worktreeThreads: next });
   };
 
   /** The names in other cases a view is saved under that are this same folder on the disk (Windows). None when it cannot be asked. */
@@ -2626,9 +2626,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const stopping = useRef(new Set<string>());
+  const movingWork = useRef(new Map<string, string[]>());
+  const submittingWork = useRef(new Set<string>());
+  const movePending = "This chat is being handed off. Send again when the move finishes.";
   const send = async (text: string, mode: "default" | "steer" | "queue") => {
     const message = text.trim();
-    if (sending || (selected && stopping.current.has(selected.thread.id))) return;
+    const threadId = selected?.thread.id ?? null;
+    if (sending || (threadId && stopping.current.has(threadId))) return;
+    if (threadId && movingWork.current.has(threadId)) return notice(movePending);
     // Before anything is run, written or cleared: the words and files stay in the composer.
     const refused = refusal.current();
     if (refused) return notice(refused);
@@ -2638,9 +2643,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (held) return notice(held);
     if (slash) return runCommand(slash.command, slash.args, true);
     const shell = view === "work" ? parseShell(message) : null;
-    if (shell) return runShell(shell);
     // Check the whole batch before starting a chat. Local Work uploads only images without a path.
-    if (bridge.host() === "electron") {
+    if (!shell && bridge.host() === "electron") {
       try {
         for (const item of pending) {
           if (sendsAsAsk || (!startingInCloud && item.kind === "image" && !item.path)) {
@@ -2653,8 +2657,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
     if (view === "ask") {
       if (message || pending.length) await sendAsk(message, mode);
-    } else if (message || pending.length) {
-      await sendWork(message, mode);
+    } else if (shell || message || pending.length) {
+      if (threadId && submittingWork.current.has(threadId)) return;
+      if (threadId) submittingWork.current.add(threadId);
+      try {
+        if (shell) await runShell(shell);
+        else await sendWork(message, mode);
+      } finally {
+        if (threadId) submittingWork.current.delete(threadId);
+      }
     }
   };
 
@@ -3713,34 +3724,45 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** Hand-off (§2.6): the thread and its work move between its worktree and the local checkout. */
   const handOff = async (direction: "toLocal" | "toWorktree") => {
     if (!selected) return;
-    if (selected.activeTurnId) return notice("Stop the turn before handing the chat off.");
     const threadId = selected.thread.id;
+    if (movingWork.current.has(threadId)) return notice(movePending);
+    if (submittingWork.current.has(threadId) || isWorking(stateRef.current, threadId)) {
+      return notice("Stop the turn before handing the chat off.");
+    }
+    movingWork.current.set(threadId, []);
     const read = () => ({ state: stateRef.current, links: prefsRef.current.worktreeThreads });
-    const checkoutBusy = async (link?: WorktreeLink) => {
-      const source = link?.source ?? await enclosingRoot(selected.thread.cwd);
+    const checkoutBusy = async (source: string | null, link?: WorktreeLink) => {
       const checkout = link ? await enclosingRoot(link.checkout) ?? link.checkout : null;
       const roots = [source, checkout].filter((root): root is string => root !== null);
       return (await busyInCheckouts(read, roots, threadId, enclosingRoot)).length > 0;
     };
     try {
-      let link = links[threadId];
-      if (!link && direction === "toLocal") return;
-      if (await checkoutBusy(link)) return notice(handOffBusy);
+      let link = prefsRef.current.worktreeThreads[threadId];
+      if ((link?.location ?? "local") === (direction === "toLocal" ? "local" : "worktree")) return;
+      const source = link?.source ?? await enclosingRoot(selected.thread.cwd);
+      const roots = [source, link?.checkout].filter((root): root is string => Boolean(root));
+      if ([...movingWork.current.values()].some((claimed) => claimed.some((root) => roots.includes(root)))) {
+        return notice("This checkout is already being handed off.");
+      }
+      movingWork.current.set(threadId, roots);
+      if (await checkoutBusy(source, link)) return notice(handOffBusy);
       if (!link) {
         const created = await bridge.worktrees.create(selected.thread.cwd, null, false, wtSettings.root);
         link = { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: selected.thread.cwd, location: "local", snapshot: null };
-        if (await checkoutBusy(link)) return notice(handOffBusy);
+        if (await checkoutBusy(link.source, link)) return notice(handOffBusy);
         await bridge.worktrees.bind(created.root, threadId).catch(() => {});
-        if (await checkoutBusy(link)) return notice(handOffBusy);
+        if (await checkoutBusy(link.source, link)) return notice(handOffBusy);
       }
       const moved = await bridge.worktrees.handOff(direction, link.checkout, link.source, wtSettings.root, threadId);
       if (moved?.localDetachedAt) {
         notice(`The local checkout switched to detached HEAD at ${moved.localDetachedAt.slice(0, 8)}.`);
       }
-      setLink(threadId, { ...link, location: direction === "toLocal" ? "local" : "worktree" });
+      await setLink(threadId, { ...link, location: direction === "toLocal" ? "local" : "worktree" });
       setGitTick((tick) => tick + 1);
     } catch (error) {
       notice(error);
+    } finally {
+      movingWork.current.delete(threadId);
     }
   };
 
@@ -4054,7 +4076,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const next = { ...before, ...values };
     prefsRef.current = next;
     setPrefs(next);
-    savePrefs(before, values).catch((error) => {
+    return savePrefs(before, values).catch((error) => {
       prefsRef.current = before;
       setPrefs(before);
       notice(error);
@@ -4080,7 +4102,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const from = draftKeyRef.current;
     // A command picked in the completion menu does not pass `send`: what it would tell the folder waits too.
     const tells = command.name === "init" || command.name === "review" || (args !== "" && (command.name === "goal" || command.name === "night"));
-    const held = tells ? heldBecause() : null;
+    const held = tells ? (threadId && movingWork.current.has(threadId) ? movePending : heldBecause()) : null;
     if (held) {
       setDraft(`/${command.name}${args ? ` ${args}` : ""}`);
       return notice(held);
