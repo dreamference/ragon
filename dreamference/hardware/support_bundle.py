@@ -165,6 +165,8 @@ SKIP_DIR_NAMES: Final[frozenset[str]] = frozenset(
         "backups",
         "nodes",
         "content-debug",
+        # Stored trace and log records: they never leave in a bundle, whether the switch is on or off.
+        "telemetry",
     }
 )
 
