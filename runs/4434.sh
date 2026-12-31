@@ -3,7 +3,7 @@
 set -eu
 repo=${RUN_REPO:-$(dirname "$0")/..}
 cd "$repo"
-head=$(git rev-parse HEAD)
+head=${RUN_HEAD:-$(git rev-parse HEAD)}
 platform=${RUN_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}
 result=FAIL
 if fixture=$(mktemp -d); then

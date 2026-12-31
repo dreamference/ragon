@@ -1,7 +1,7 @@
 # Run script of #5727: Windows pipe shutdown accounting of the telemetry store.
-# est_minutes=8 needs=none platform=windows kit=none scope=platform-specific
+# est_minutes=8 needs=none platform=windows kit=none scope=platform-specific tools=cargo
 # Windows only, with cargo; it works on a copy of the crates under TEMP.
-$Repo = Split-Path -Parent $PSScriptRoot
+$Repo = if ($env:RUN_REPO) { $env:RUN_REPO } else { Split-Path -Parent $PSScriptRoot }
 $Head = if ($env:RUN_HEAD) { $env:RUN_HEAD } else { (& git -C $Repo rev-parse HEAD 2>$null) }
 if (-not $Head) { $Head = "unknown" }
 $Result = "FAIL"
@@ -18,7 +18,7 @@ function Test-One([string[]]$Target, [string]$Name) {
 
 try {
     New-Item -ItemType Directory -Path $Work -ErrorAction Stop | Out-Null
-    Copy-Item (Join-Path $Repo "ragon-rs") $Work -Recurse -ErrorAction Stop
+    Copy-Item -LiteralPath (Join-Path $Repo "ragon-rs") -Destination $Work -Recurse -ErrorAction Stop
     # The crate stands alone: without the workspace file it needs no Codex sources.
     Remove-Item (Join-Path $Work "ragon-rs\Cargo.toml") -ErrorAction Stop
     if (-not $OldTarget) { $env:CARGO_TARGET_DIR = Join-Path $Work "target" }
