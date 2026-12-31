@@ -371,6 +371,57 @@ fn the_units_command_runs_the_loop_and_stops_cleanly() {
     assert!(ragon_automations_sched::host::acquire_instance_lock(&lock).is_some());
 }
 
+/// Puts a `systemctl` that does nothing and a `loginctl` that answers `linger` first on the PATH.
+#[cfg(target_os = "linux")]
+fn run_with_lingering(installed: &Installed, linger: &str, args: &[&str]) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let tools = installed.home.path().join(format!("tools-{linger}"));
+    std::fs::create_dir_all(&tools).unwrap();
+    for (name, body) in [("systemctl", String::new()), ("loginctl", format!("echo Linger={linger}\n"))] {
+        std::fs::write(tools.join(name), format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut command = installed.command(&installed.program, args);
+    command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match command.output() {
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && std::time::Instant::now() < give_up => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            out => return String::from_utf8(out.unwrap().stdout).unwrap(),
+        }
+    }
+}
+
+/// Tracker #6729: without lingering the user unit stops at logout, and `enable` says so.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "bug #6729"]
+fn enable_warns_when_lingering_is_off() {
+    let installed = Installed::new("[features]\nautomations_wave2 = true\n");
+    let off = run_with_lingering(&installed, "no", &["enable"]);
+    assert!(off.contains("The scheduler is enabled.") && off.contains("loginctl enable-linger"), "{off}");
+    let on = run_with_lingering(&installed, "yes", &["enable"]);
+    assert!(on.contains("The scheduler is enabled.") && !on.contains("linger"), "{on}");
+}
+
+/// Tracker #6729: the doctor says the same while an automation of this computer is active.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "bug #6729"]
+fn doctor_warns_when_lingering_is_off() {
+    let installed = Installed::new("[features]\nautomations_wave2 = true\n");
+    let none = run_with_lingering(&installed, "no", &["doctor"]);
+    assert!(none.contains("Automations: 0 total") && !none.contains("linger"), "{none}");
+    let home = installed.home.path().to_str().unwrap().to_owned();
+    let added = run_with_lingering(&installed, "no", &["add", "--id", "check", "--name", "Check", "--rrule", "FREQ=DAILY;BYHOUR=8;BYMINUTE=30", "--cwd", &home, "--prompt", "look"]);
+    let off = run_with_lingering(&installed, "no", &["doctor"]);
+    assert!(off.contains("1 active") && off.contains("loginctl enable-linger"), "{added}{off}");
+    let on = run_with_lingering(&installed, "yes", &["doctor"]);
+    assert!(on.contains("1 active") && !on.contains("linger"), "{on}");
+}
+
 #[test]
 fn enable_from_another_home_leaves_the_main_scheduler() {
     for platform in [Platform::Linux, Platform::Mac] {

@@ -24,3 +24,5 @@
 5480 ragon-rs/desk/src/undo/tests.rs::a_stream_list_left_by_an_interrupted_snapshot_is_dropped
 4758 tests/test_release_install.py::test_install_stops_before_a_download_when_the_shared_update_lock_is_held
 4446 ragon-rs/image-search/src/config.rs::unnamed_image_search_does_not_take_a_port_from_either_of_two_services
+6729 ragon-rs/automations-cli/tests/enable.rs::doctor_warns_when_lingering_is_off
+6729 ragon-rs/automations-cli/tests/enable.rs::enable_warns_when_lingering_is_off
