@@ -231,6 +231,10 @@ class ModelDownloader:
         if detail:
             _say(f"⚠️ Could not remove the serializer container {container}: {detail}")
             _say(f"   It may still hold the GPU. Remove it with: docker rm -f {container}")
+        ModelDownloader._remove_staging(staging)
+
+    @staticmethod
+    def _remove_staging(staging: Path) -> None:
         try:
             staging.unlink(missing_ok=True)
         except OSError as error:
@@ -244,20 +248,18 @@ class ModelDownloader:
         """
         if sys.platform.startswith("win"):
             return
-        for stale in tdir.glob("model.tensors*.partial"):
+        # The legacy shared name carries no ownership information. It may still be open.
+        for stale in tdir.glob("model.tensors.*-*.partial"):
             pid = stale.name.removeprefix("model.tensors.").split("-", 1)[0]
-            # The one shared name of earlier releases has no number and is stale.
-            if pid.isdigit():
-                try:
-                    os.kill(int(pid), 0)
-                except ProcessLookupError:
-                    pass
-                except OSError:
-                    continue
-                else:
-                    continue
-            with contextlib.suppress(OSError):
-                stale.unlink()
+            if not (pid.isascii() and pid.isdecimal() and 0 < int(pid) <= 2**31 - 1):
+                continue
+            try:
+                os.kill(int(pid), 0)
+            except ProcessLookupError:
+                with contextlib.suppress(OSError):
+                    stale.unlink()
+            except OSError:
+                continue
 
     @staticmethod
     def _run_serializer(
@@ -278,13 +280,16 @@ class ModelDownloader:
             if threading.current_thread() is threading.main_thread():
                 stops = [n for n in signums if signal.getsignal(n) != signal.SIG_IGN]
                 previous = {n: signal.signal(n, interrupt) for n in stops}
-            return subprocess.run(cmd, capture_output=True, text=True)
+            result = subprocess.run(cmd, capture_output=True, text=True)
         except BaseException:
             ModelDownloader._remove_serializer(container, staging)
             raise
         finally:
             for signum, handler in previous.items():
                 signal.signal(signum, handler)
+        if result.returncode:
+            ModelDownloader._remove_staging(staging)
+        return result
 
     @classmethod
     def tensorize_model(
@@ -496,6 +501,8 @@ class ModelDownloader:
                 pass
             except Exception as e:
                 _say(f"⚠️ TensorSerializer note: {e}")
+            finally:
+                cls._remove_staging(staging)
 
         # Attempt 3: Try vLLM tensorize script module if available
         if not serialization_success:
