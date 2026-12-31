@@ -515,9 +515,11 @@ class NodeModelSync:
         """Removes the staging folders no running receive holds: a kill or power loss left them."""
         with cls._staging_guard():
             for staging in hub.glob(".ragon-sync-*"):
-                if not STAGING_NAME.fullmatch(staging.name) or staging.is_symlink():
+                named = STAGING_NAME.fullmatch(staging.name)
+                if not named or staging.is_symlink() or not staging.is_dir():
                     continue
-                if staging.is_dir():
+                # A folder or lock that cannot be read is left alone; the receive goes on.
+                with contextlib.suppress(OSError):
                     cls._sweep_one(staging)
 
     @classmethod
@@ -538,7 +540,12 @@ class NodeModelSync:
 
     @staticmethod
     def _runs(pid: int) -> bool:
-        """Whether a process has this id (signal 0 touches nothing)."""
+        """Whether a process has this id (signal 0 touches nothing).
+
+        Windows has no such question: signal 0 is a console event there, so the answer is yes.
+        """
+        if sys.platform.startswith("win"):
+            return True
         try:
             os.kill(pid, 0)
         except (ProcessLookupError, OverflowError):
