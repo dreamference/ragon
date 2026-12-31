@@ -2,12 +2,11 @@ diff --git a/codex-rs/core/src/tools/runtimes/apply_patch_tests.rs b/codex-rs/co
 index ebfbe59..aaa34f2 100644
 --- a/codex-rs/core/src/tools/runtimes/apply_patch_tests.rs
 +++ b/codex-rs/core/src/tools/runtimes/apply_patch_tests.rs
-@@ -71,6 +71,129 @@ fn wants_no_sandbox_approval_granular_respects_sandbox_flag() {
+@@ -71,6 +71,128 @@ fn wants_no_sandbox_approval_granular_respects_sandbox_flag() {
      );
  }
  
 +#[tokio::test]
-+#[ignore = "bug #6360: sandbox retry replays hunks already committed to earlier files"]
 +async fn sandbox_retry_does_not_repeat_committed_hunk() {
 +    let dir = tempfile::tempdir().expect("tempdir");
 +    let root = dunce::canonicalize(dir.path()).expect("canonical tempdir");

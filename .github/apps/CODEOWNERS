@@ -3100,3 +3100,5 @@
 /runs/6624.ps1                                      @dreamference/nodes
 /runs/6328.sh                                     @dreamference/agent
 /codex-tests/patches/0071-tests-apply-patch-sandbox-retry.patch @dreamference/agent
+/codex-patches/0096-no-replay-of-written-patch.patch @dreamference/agent
+/runs/6360.sh                                     @dreamference/agent

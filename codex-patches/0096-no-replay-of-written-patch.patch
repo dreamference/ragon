@@ -1,0 +1,116 @@
+diff --git a/codex-rs/apply-patch/src/lib.rs b/codex-rs/apply-patch/src/lib.rs
+index 2a3c79c..1dbd236 100644
+--- a/codex-rs/apply-patch/src/lib.rs
++++ b/codex-rs/apply-patch/src/lib.rs
+@@ -249,11 +249,12 @@ impl ApplyPatchAction {
+ pub struct AppliedPatchDelta {
+     changes: Vec<AppliedPatchChange>,
+     exact: bool,
++    half_written: bool,
+ }
+ 
+ impl AppliedPatchDelta {
+     fn new(changes: Vec<AppliedPatchChange>, exact: bool) -> Self {
+-        Self { changes, exact }
++        Self { changes, exact, half_written: false }
+     }
+ 
+     fn empty() -> Self {
+@@ -276,6 +277,12 @@ impl AppliedPatchDelta {
+     pub fn append(&mut self, other: Self) {
+         self.changes.extend(other.changes);
+         self.exact &= other.exact;
++        self.half_written |= other.half_written;
++    }
++
++    /// True when running the patch again could apply an edit twice (#6360).
++    pub fn may_have_written(&self) -> bool {
++        !self.changes.is_empty() || self.half_written
+     }
+ }
+ 
+@@ -496,9 +503,9 @@ async fn apply_hunks_to_files(
+             match $result {
+                 Ok(value) => value,
+                 Err(error) => {
+-                    delta.exact &=
+-                        failure_was_side_effect_free($path, $before, fs, follow_symlinks, sandbox)
+-                            .await;
++                    let free = failure_was_side_effect_free($path, $before, fs, follow_symlinks, sandbox).await;
++                    delta.exact &= free;
++                    delta.half_written |= !free;
+                     return Err(anyhow::Error::from(error));
+                 }
+             }
+@@ -640,7 +647,11 @@ async fn apply_hunks_to_files(
+                     None => SameFile::Yes,
+                 };
+                 if let (SameFile::NewCase, Some(dest)) = (same_file, &dest_uri) {
+-                    ragon_same_file::rename_case(&path_uri, dest, &original_contents, &new_contents, fs, follow_symlinks, sandbox, &mut delta.exact).await?;
++                    let mut whole = true;
++                    let done = ragon_same_file::rename_case(&path_uri, dest, &original_contents, &new_contents, fs, follow_symlinks, sandbox, &mut whole).await;
++                    delta.exact &= whole;
++                    delta.half_written |= !whole;
++                    done?;
+                     delta.changes.push(AppliedPatchChange {
+                         path: path_uri,
+                         change: AppliedPatchFileChange::Update {
+@@ -661,7 +672,11 @@ async fn apply_hunks_to_files(
+                     )
+                     .await?;
+                     if let Some(old) = &overwritten_move_content {
+-                        ragon_same_file::replace(&dest_uri, old, &new_contents, fs, follow_symlinks, sandbox, &mut delta.exact).await?;
++                        let mut whole = true;
++                        let done = ragon_same_file::replace(&dest_uri, old, &new_contents, fs, follow_symlinks, sandbox, &mut whole).await;
++                        delta.exact &= whole;
++                        delta.half_written |= !whole;
++                        done?;
+                     } else {
+                     try_write!(
+                         write_file_with_missing_parent_retry(
+diff --git a/codex-rs/core/src/tools/runtimes/apply_patch.rs b/codex-rs/core/src/tools/runtimes/apply_patch.rs
+index ddd5771..3f53b86 100644
+--- a/codex-rs/core/src/tools/runtimes/apply_patch.rs
++++ b/codex-rs/core/src/tools/runtimes/apply_patch.rs
+@@ -205,7 +205,7 @@ impl ToolRuntime<ApplyPatchRequest, ApplyPatchRuntimeOutput> for ApplyPatchRunti
+             Err(failure) => failure.into_parts().1,
+         };
+         self.committed_delta.append(delta);
+-        let output = ExecToolCallOutput {
++        let mut output = ExecToolCallOutput {
+             exit_code,
+             stdout: StreamOutput::new(stdout.clone()),
+             stderr: StreamOutput::new(stderr.clone()),
+@@ -225,10 +225,28 @@ impl ToolRuntime<ApplyPatchRequest, ApplyPatchRuntimeOutput> for ApplyPatchRunti
+             if attempt.sandbox != SandboxType::None {
+                 record_filesystem_sandbox_violation(attempt.sandbox, &output);
+             }
+-            return Err(ToolError::Codex(CodexErr::Sandbox(SandboxErr::Denied {
+-                output: Box::new(output),
+-                network_policy_decision: None,
+-            })));
++            // A denial is answered by running the whole patch again, which applies a committed
++            // edit a second time (#6360). Then the model gets the failure and what is done.
++            if !self.committed_delta.may_have_written() {
++                return Err(ToolError::Codex(CodexErr::Sandbox(SandboxErr::Denied {
++                    output: Box::new(output),
++                    network_policy_decision: None,
++                })));
++            }
++            let changed: Vec<String> = self
++                .committed_delta
++                .changes()
++                .iter()
++                .map(|change| change.path.inferred_native_path_string())
++                .collect();
++            if !changed.is_empty() {
++                let note = format!(
++                    "Already changed, do not apply these again: {}\n",
++                    changed.join(", ")
++                );
++                output.stderr.text.push_str(&note);
++                output.aggregated_output.text.push_str(&note);
++            }
+         }
+         Ok(ApplyPatchRuntimeOutput {
+             exec_output: output,
