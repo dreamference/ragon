@@ -391,7 +391,7 @@ describe("ProjectDialog", () => {
     expect(folders.remove).not.toHaveBeenCalled();
   });
 
-  it.fails("bug #6487: Cancel during folder creation prevents project creation", async () => {
+  it("bug #6487: Cancel during folder creation prevents project creation", async () => {
     let finishFolder!: (folder: string) => void;
     folders.create.mockReturnValueOnce(new Promise((resolve) => { finishFolder = resolve; }));
     const props = renderDialog();

@@ -102,6 +102,13 @@ export function ProjectDialog(props: {
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const pendingCreation = useRef<AbortController | null>(null);
+  useEffect(() => () => pendingCreation.current?.abort(), []);
+  const close = () => {
+    pendingCreation.current?.abort();
+    props.onClose();
+  };
   // A project made before the dialog had a folder of its own takes no files here (nothing is copied into a folder the user chose).
   const [ownFolder, setOwnFolder] = useState<string | null>(null);
   const [knowledge, setKnowledge] = useState<KnowledgeFile[]>([]);
@@ -191,6 +198,8 @@ export function ProjectDialog(props: {
     if (!kept && (props.names ?? []).some((each) => each.trim().toLowerCase() === wanted.toLowerCase())) return setError(t.taken(wanted));
     setSaving(true);
     setError(null);
+    const creation = project ? null : new AbortController();
+    pendingCreation.current = creation;
     const made = (project ? undefined : props.onCreate?.()) ?? props.onSaved;
     try {
       if (project) {
@@ -203,6 +212,7 @@ export function ProjectDialog(props: {
       }
       let folder: string;
       await stillTheirs();
+      if (creation?.signal.aborted) return;
       try {
         folder = await bridge.projectFolders.create(wanted);
       } catch (refused) {
@@ -213,6 +223,13 @@ export function ProjectDialog(props: {
       let asked = false;
       try {
         await stillTheirs();
+        if (creation?.signal.aborted) {
+          await bridge.projectFolders.remove(folder).catch(() => undefined);
+          return;
+        }
+        // Once sent, the server may commit even if this window closes or loses the answer.
+        pendingCreation.current = null;
+        setSubmitted(true);
         asked = true;
         const answer = await client.request("project/create", {
           name: wanted, roots: [{ path: folder }], metadata: withMetadata({}, { [INSTRUCTIONS_KEY]: instructions.trim() }),
@@ -228,8 +245,10 @@ export function ProjectDialog(props: {
       if (failed) notice(t.notAdded(failed));
       made(created);
     } catch (failure) {
-      notice(failure);
+      if (!creation?.signal.aborted) notice(failure);
     } finally {
+      pendingCreation.current = null;
+      setSubmitted(false);
       setSaving(false);
     }
   };
@@ -237,10 +256,10 @@ export function ProjectDialog(props: {
   const takesFiles = !project || ownFolder !== null;
   const title = project ? t.editTitle : t.newTitle;
   return (
-    <div className="dialog-backdrop" onClick={props.onClose}>
+    <div className="dialog-backdrop" onClick={close}>
       <section className="dialog project-dialog" role="dialog" aria-label={title} onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => !isImeKey(event.nativeEvent) && event.key === "Escape" && props.onClose()}>
-        <header><h2>{title}</h2><button className="icon" aria-label={t.close} title={t.close} onClick={props.onClose}><Icon name="x" size={16} /></button></header>
+        onKeyDown={(event) => !isImeKey(event.nativeEvent) && event.key === "Escape" && close()}>
+        <header><h2>{title}</h2><button className="icon" aria-label={t.close} title={t.close} onClick={close}><Icon name="x" size={16} /></button></header>
         <label className="field">
           <span>{t.name}</span>
           <input value={name} autoFocus placeholder={t.namePlaceholder} aria-label={t.name} aria-invalid={error === t.needsName || undefined}
@@ -300,7 +319,7 @@ export function ProjectDialog(props: {
         ) : null}
         {error ? <p className="dialog-note warning" role="alert">{error}</p> : null}
         <div className="buttons project-buttons">
-          <button onClick={props.onClose}>{t.cancel}</button>
+          <button onClick={close}>{submitted ? t.close : t.cancel}</button>
           <button className="primary" disabled={saving} onClick={() => void save()}>{project ? t.save : t.create}</button>
         </div>
       </section>
