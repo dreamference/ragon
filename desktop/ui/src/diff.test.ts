@@ -303,3 +303,31 @@ rename to "a\"b"
     fs.rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+describe("saving an edited hunk whose last line is blank", () => {
+  // Bug #6320: editPatch took the textarea's last separator for a stray newline, and the blank line with it.
+  const run = (cwd: string, args: string[], input?: string) => execFileSync("git", ["-c", "core.autocrlf=false", ...args], {
+    cwd, input, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull },
+  });
+
+  it.fails.each([["LF", "\n"], ["CRLF", "\r\n"]])("preserves the final blank line when saving a hunk (bug #6320, %s)", (_name, eol) => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-hunk-blank-"));
+    try {
+      const target = path.join(repo, "a.txt");
+      const bytes = (...lines: string[]) => lines.map((line) => line + eol).join("");
+      run(repo, ["init", "-q"]);
+      fs.writeFileSync(target, bytes("one", "two", ""));
+      run(repo, ["add", "a.txt"]);
+      fs.writeFileSync(target, bytes("one", "two changed", ""));
+      const [file] = parseDiff(run(repo, ["diff"]));
+      const shown = hunkNewText(file.hunks[0]);
+      // What the textarea shows for that hunk, saved as it is.
+      expect(editPatch(file, 0, shown)).toBeNull();
+      const patch = editPatch(file, 0, shown.replace("two changed", "two edited"))!;
+      run(repo, ["apply", "--recount", ...(zeroContext(patch) ? ["--unidiff-zero"] : [])], patch);
+      expect(fs.readFileSync(target, "utf8")).toBe(bytes("one", "two edited", ""));
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
