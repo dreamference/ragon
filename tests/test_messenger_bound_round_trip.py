@@ -1,9 +1,9 @@
 """A paired chat on a node with accounts, through the real bridge, web server and app-server.
 
 The accounts service is the real one with a store of its own; Matrix and the model are stand-ins.
-On such a node the bridge reaches `ragon web` with the chat's binding key, on a link of its own, and
-the live test of tracker #5397 got no answer there while the same node without accounts was tested
-here (`test_messenger_round_trip.py`). Run with RAGON_MESSENGER_BIN pointing to a built executable.
+On such a node the bridge reaches `ragon web` with the chat's binding key, on a link of its own,
+which `test_messenger_round_trip.py` does not use. In 0.9.11.1 both links had every question refused
+(tracker #5397). Run with RAGON_MESSENGER_BIN pointing to a built release executable.
 """
 
 import json
