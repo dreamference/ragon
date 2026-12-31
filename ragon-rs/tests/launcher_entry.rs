@@ -966,3 +966,22 @@ fn telemetry_store_runs_until_its_owner_lets_go() {
     assert!(!store.join("web.sock").exists());
     assert_eq!(ragon(dir.path(), &["telemetry-store"]).code, Some(2));
 }
+
+#[test]
+#[ignore = "bug #6514: a missing Night Shift task gives a successful shell status"]
+fn missing_night_task_fails_in_the_shell() {
+    let dir = home().join("night-project");
+    std::fs::create_dir(&dir).unwrap();
+    let init = std::process::Command::new("git")
+        .current_dir(&dir)
+        .args(["init", "-q"])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{init:?}");
+    let codes = ["drop", "apply"].map(|action| {
+        let run = ragon(&dir, &["night", action, "t000000000000"]);
+        assert!(run.out.contains("No task t000000000000 for this repository"), "{}", run.out);
+        run.code
+    });
+    assert_eq!(codes, [Some(1), Some(1)]);
+}
