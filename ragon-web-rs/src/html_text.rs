@@ -35,6 +35,8 @@ pub fn html_to_text(html: &str) -> PageText {
     let mut pieces: Vec<&str> = Vec::new();
     let mut title: Option<String> = None;
     let mut in_title = false;
+    let mut in_body = false;
+    let mut has_body_text = false;
     // The node whose subtree is being skipped. Iterative, because a recursive walk overflows the
     // stack on a page nested a few thousand elements deep.
     let mut skipping = None;
@@ -53,6 +55,7 @@ pub fn html_to_text(html: &str) -> PageText {
                         in_title = true;
                         title = Some(String::new());
                     }
+                    Node::Element(element) if element.name() == "body" => in_body = true,
                     Node::Text(text) => {
                         if in_title {
                             // `get_text(strip=True)`: each piece stripped, joined with nothing.
@@ -60,6 +63,7 @@ pub fn html_to_text(html: &str) -> PageText {
                                 title.push_str(text.trim());
                             }
                         }
+                        has_body_text |= in_body && !in_title && !text.trim().is_empty();
                         pieces.push(text);
                     }
                     _ => {}
@@ -72,12 +76,19 @@ pub fn html_to_text(html: &str) -> PageText {
                     && matches!(node.value(), Node::Element(element) if element.name() == "title")
                 {
                     in_title = false;
+                } else if matches!(node.value(), Node::Element(element) if element.name() == "body")
+                {
+                    in_body = false;
                 }
             }
         }
     }
 
-    let text = pieces.join("\n");
+    let text = if has_body_text {
+        pieces.join("\n")
+    } else {
+        String::new()
+    };
     let text = SPACES.replace_all(&text, " ");
     let text = BLANK_RUNS.replace_all(&text, "\n\n");
     PageText {

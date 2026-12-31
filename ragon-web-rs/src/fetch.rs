@@ -151,6 +151,9 @@ fn fetch_within(
         return Err(format!("not text: {content_type}, {} bytes", body.len()));
     }
     let mut page = page(url, final_url, status, content_type, &body, max_chars);
+    if page.text.is_empty() && page.content_type.to_lowercase().contains("html") {
+        return Err("The page's text could not be read (it may require JavaScript).".to_string());
+    }
     page.truncated |= cut;
     Ok(page)
 }

@@ -618,7 +618,6 @@ fn fetch_prints_title_and_text_and_follows_redirects() {
 }
 
 #[test]
-#[ignore = "bug #5465: a title without readable body text is reported as success"]
 fn fetch_reports_an_html_shell_without_readable_body_text() {
     let server = Server::start(|_| {
         response(
