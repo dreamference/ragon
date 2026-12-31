@@ -129,3 +129,17 @@ impl Drop for Exporter {
         self.end();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #1405: the line for the log holds no path of this machine.
+    #[test]
+    #[ignore = "bug #1405"]
+    fn an_exporter_that_cannot_be_started_is_told_without_its_path() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-folder");
+        let Err(said) = Exporter::start(&folder.join("ragon-telemetry-export")) else { panic!("it started") };
+        assert!(!said.contains("no-such-folder"), "{said}");
+    }
+}
