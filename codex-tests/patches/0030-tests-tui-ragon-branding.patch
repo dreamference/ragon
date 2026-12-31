@@ -36,20 +36,3 @@ diff --git a/codex-rs/tui/src/chatwidget/tests/popups_and_settings.rs b/codex-rs
 +#[tokio::test]
  async fn memories_settings_popup_snapshot() {
      let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-diff --git a/codex-rs/tui/src/bottom_pane/approval_overlay.rs b/codex-rs/tui/src/bottom_pane/approval_overlay.rs
---- a/codex-rs/tui/src/bottom_pane/approval_overlay.rs
-+++ b/codex-rs/tui/src/bottom_pane/approval_overlay.rs
-@@ -2301,5 +2301,5 @@
- 
-     #[test]
--    fn exec_history_cell_wraps_with_two_space_indent() {
-+    fn bug_5600_command_approval_history_names_ragon() {
-         let command = vec![
-             "/bin/zsh".into(),
-@@ -2323,5 +2323,5 @@
-             .collect();
-         let expected = vec![
--            "✔ You approved codex to run".to_string(),
-+            "✔ You approved Ragon to run".to_string(),
-             "  git add tui/src/render/".to_string(),
-             "  mod.rs tui/src/render/".to_string(),
