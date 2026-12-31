@@ -506,3 +506,84 @@ it("#5885 keeps an inline comment with its code after a hunk edit", async () => 
   expect(host.querySelector(".review-send")).toBeNull();
   expect(onComments).not.toHaveBeenCalled();
 });
+
+describe("an edit of a hunk whose file changes meanwhile", () => {
+  /** a.txt with the given lines (counted from 1) replaced. */
+  const withLines = (changes: Record<number, string>) => LINES.map((line, index) => changes[index + 1] ?? line).join("\n") + "\n";
+  const box = () => host.querySelector<HTMLTextAreaElement>(".hunk-editor textarea");
+  /** Presses Edit on the pane's hunk `index` and types over it. */
+  const draft = async (index: number, from: string, to: string) => {
+    await press(buttons("Edit")[index], false);
+    const text = box()!.value.replace(from, to);
+    expect(text).toContain(to);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box()!, text);
+      box()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    return text;
+  };
+  /** A turn ends: the pane reads the repository again. */
+  const turnEnds = async (dir: string) => {
+    const before = reads();
+    await show(dir, noop, { refreshKey: 1 });
+    await until(() => reads() > before && inflight() === 0, "the pane read the repository again");
+    for (let turn = 0; turn < 3; turn++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+  };
+  /** Presses the draft's Save, where it is offered. */
+  const save = async () => { if (buttons("Save")[0]) await press(buttons("Save")[0]); };
+
+  it.fails("bug #6703: does not save the draft over lines changed after Edit was pressed", async () => {
+    const dir = scratch(repo());
+    fs.writeFileSync(path.join(dir, "a.txt"), withLines({ 2: "two" }));
+    await show(dir);
+    const typed = await draft(0, "two", "two, mine");
+    const newer = withLines({ 2: "two", 3: "three, by the agent" });
+    fs.writeFileSync(path.join(dir, "a.txt"), newer);
+    await turnEnds(dir);
+    await save();
+    expect(read(dir, "a.txt")).toBe(newer);
+    expect(box()?.value).toBe(typed);
+    // The kept draft is not lost to an Edit of the new lines, only to its own Close.
+    expect(buttons("Edit").map((button) => button.disabled)).toEqual([true]);
+    await press(buttons("Close")[0], false);
+    expect(box()).toBeNull();
+    expect(buttons("Edit").map((button) => button.disabled)).toEqual([false]);
+  });
+
+  it.fails("bug #6703: keeps the draft with its own hunk when a hunk before it is staged", async () => {
+    const dir = scratch(repo());
+    fs.writeFileSync(path.join(dir, "a.txt"), withLines({ 2: "two", 20: "twenty", 36: "thirty-six" }));
+    await show(dir);
+    await draft(1, "twenty", "twenty, mine");
+    await press(buttons("Stage hunk")[0]);
+    await save();
+    expect(read(dir, "a.txt")).toBe(withLines({ 2: "two", 20: "twenty, mine", 36: "thirty-six" }));
+    expect(box()).toBeNull();
+  });
+
+  it.fails("bug #6703: keeps the draft on screen when its hunk left the diff", async () => {
+    const dir = scratch(repo());
+    fs.writeFileSync(path.join(dir, "a.txt"), withLines({ 2: "two" }));
+    await show(dir);
+    const typed = await draft(0, "two", "two, mine");
+    fs.writeFileSync(path.join(dir, "a.txt"), withLines({}));
+    await turnEnds(dir);
+    expect(box()?.value).toBe(typed);
+    expect(buttons("Save")).toHaveLength(0);
+    expect(read(dir, "a.txt")).toBe(withLines({}));
+  });
+
+  it.fails("bug #6703: keeps the draft when git refuses it because the file changed since the diff was read", async () => {
+    const dir = scratch(repo());
+    fs.writeFileSync(path.join(dir, "a.txt"), withLines({ 2: "two" }));
+    const notice = vi.fn();
+    await show(dir, notice);
+    const typed = await draft(0, "two", "two, mine");
+    const newer = withLines({ 2: "two, by the agent" });
+    fs.writeFileSync(path.join(dir, "a.txt"), newer);
+    await save();
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(read(dir, "a.txt")).toBe(newer);
+    expect(box()?.value).toBe(typed);
+  });
+});
