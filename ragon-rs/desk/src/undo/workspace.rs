@@ -101,12 +101,67 @@ pub(super) struct Scan {
     pub(super) empty_dirs: Vec<String>,
     pub(super) oversized: Vec<OversizedFile>,
     pub(super) unkept: Vec<String>,
+    /// The folders and links with named streams, which no snapshot holds (Windows).
+    pub(super) streamed: BTreeSet<RelPath>,
+}
+
+/// What [`Workspace::restore`] left in the folder, and whether it changed anything.
+pub(super) struct Restored {
+    pub(super) oversized: Vec<String>,
+    pub(super) streamed: Vec<String>,
+    pub(super) changed: bool,
+}
+
+/// The folders that `record`, whose files are `files`, needs.
+fn record_dirs(
+    record: &SnapshotRecord,
+    files: &BTreeMap<RelPath, TreeEntry>,
+) -> Result<BTreeSet<RelPath>, UndoError> {
+    let mut dirs = BTreeSet::new();
+    for rel in files.keys() {
+        dirs.extend(rel.ancestors());
+    }
+    for empty in &record.empty_dirs {
+        let rel = RelPath::from_bytes(empty.as_bytes())?;
+        dirs.extend(rel.ancestors());
+        dirs.insert(rel);
+    }
+    for o in &record.oversized {
+        dirs.extend(RelPath::from_bytes(o.path.as_bytes())?.ancestors());
+    }
+    Ok(dirs)
 }
 
 impl Scan {
+    /// The folders and links that `record` does not have and that stay because of their streams.
+    pub(super) fn left_for_streams(
+        &self,
+        record: &SnapshotRecord,
+        files: &BTreeMap<RelPath, TreeEntry>,
+    ) -> Result<BTreeSet<RelPath>, UndoError> {
+        let dirs = record_dirs(record, files)?;
+        let surplus = |rel: &&RelPath| !dirs.contains(*rel) && !files.contains_key(*rel);
+        Ok(self.streamed.iter().filter(surplus).cloned().collect())
+    }
+
+    /// Whether restoring `record` would change the folder, `left` staying where it is.
+    pub(super) fn differs(
+        &self,
+        record: &SnapshotRecord,
+        files: &BTreeMap<RelPath, TreeEntry>,
+        left: &BTreeSet<RelPath>,
+    ) -> Result<bool, UndoError> {
+        let present = self.entries.iter().filter(|(rel, _)| !left.contains(*rel));
+        Ok(present.ne(files.iter()) || self.folders_differ(record, left)?)
+    }
+
     /// Whether restoring `record` would add or remove an empty folder. One that differs only by a
-    /// file too large to store does not count: no restore can change it.
-    pub(super) fn folders_differ(&self, record: &SnapshotRecord) -> Result<bool, UndoError> {
+    /// file too large to store, or that is in `left`, does not count: no restore can change it.
+    fn folders_differ(
+        &self,
+        record: &SnapshotRecord,
+        left: &BTreeSet<RelPath>,
+    ) -> Result<bool, UndoError> {
         for dir in &record.empty_dirs {
             let rel = RelPath::from_bytes(dir.as_bytes())?;
             let there = self.protected_dirs.contains(&rel)
@@ -117,6 +172,7 @@ impl Scan {
         }
         Ok(self.empty_dirs.iter().any(|dir| {
             !record.empty_dirs.contains(dir)
+                && !left.iter().any(|rel| rel.as_bytes() == dir.as_bytes())
                 && !record.oversized.iter().any(|o| super::path_has_dir_prefix(&o.path, dir))
         }))
     }
@@ -229,6 +285,7 @@ impl Workspace {
                     }
                     if !os::streams(&child)?.is_empty() {
                         scan.unkept.push(rel.display_lossy());
+                        scan.streamed.insert(rel.clone());
                     }
                     let rights = folder_rights && os::has_folder_rights(dir, &child)?;
                     Self::visit(store, &child, Some(&rel), rights, max, scan)?;
@@ -275,6 +332,7 @@ impl Workspace {
                     let target = os::read_link(dir, name)?;
                     if !os::streams_at(dir, name)?.is_empty() {
                         scan.unkept.push(rel.display_lossy());
+                        scan.streamed.insert(rel.clone());
                     }
                     (
                         "120000",
@@ -526,25 +584,14 @@ impl Workspace {
         target: &SnapshotRecord,
         mut scan: Scan,
         max: u64,
-    ) -> Result<(Vec<String>, bool), UndoError> {
+    ) -> Result<Restored, UndoError> {
         let files = git_store::read_snapshot(store, target)?;
-        let mut dirs = BTreeSet::new();
-        for rel in files.keys() {
-            dirs.extend(rel.ancestors());
-        }
-        for empty in &target.empty_dirs {
-            let rel = RelPath::from_bytes(empty.as_bytes())?;
-            dirs.extend(rel.ancestors());
-            dirs.insert(rel);
-        }
+        let dirs = record_dirs(target, &files)?;
         let omitted: BTreeSet<_> = target
             .oversized
             .iter()
             .map(|o| RelPath::from_bytes(o.path.as_bytes()))
             .collect::<Result<_, _>>()?;
-        for rel in &omitted {
-            dirs.extend(rel.ancestors());
-        }
         let mut kept = Vec::new();
         let mut unstored = BTreeSet::new();
         for o in &scan.oversized {
@@ -559,6 +606,22 @@ impl Workspace {
             if !omitted.contains(&rel) {
                 kept.push(o.path.clone());
             }
+        }
+        // A folder or link whose streams are not stored stays, with the folders above it. What has to
+        // go to make room for another entry stops the undo instead.
+        let left = scan.left_for_streams(target, &files)?;
+        for rel in &scan.streamed {
+            let is_dir = scan.seen[rel].kind() == FileType::Directory;
+            let replaced = files.get(rel).is_some_and(|entry| scan.entries.get(rel) != Some(entry));
+            if replaced || (!is_dir && dirs.contains(rel)) {
+                return Err(UndoError::UnsafeFolder(format!(
+                    "cannot replace {}: its named streams are not stored for Undo",
+                    rel.display_lossy()
+                )));
+            }
+        }
+        for rel in &left {
+            scan.protected_dirs.extend(rel.ancestors());
         }
         // A preserved item prevents replacing any ancestor directory with a leaf.
         for rel in files.keys() {
@@ -575,6 +638,7 @@ impl Workspace {
         let mut remove = BTreeSet::new();
         for (rel, s) in &scan.seen {
             let keep = match s.kind() {
+                _ if left.contains(rel) => true,
                 FileType::Directory => dirs.contains(rel) || scan.protected_dirs.contains(rel),
                 FileType::RegularFile => {
                     unstored.contains(rel) || omitted.contains(rel) || files.contains_key(rel)
@@ -762,7 +826,11 @@ impl Workspace {
         .unwrap_or_else(|_| Err(changed()));
         let changed = private.finish(result)?;
         self.verify_root()?;
-        Ok((kept, changed))
+        Ok(Restored {
+            oversized: kept,
+            streamed: left.iter().map(RelPath::display_lossy).collect(),
+            changed,
+        })
     }
 }
 

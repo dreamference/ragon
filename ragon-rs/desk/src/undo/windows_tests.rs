@@ -1,6 +1,7 @@
 //! What only Windows has to prove: access lists, junctions, and names and folders held by handle.
 
 use std::fs;
+use std::io::Write;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -475,7 +476,6 @@ fn a_document_with_a_stream_over_the_limit_is_left_in_place_and_named() {
 
 /// Undo cannot bring the streams of a folder back, so it does not remove the folder with them (#5484).
 #[test]
-#[ignore = "bug #5484"]
 fn undo_does_not_destroy_the_stream_of_a_folder_it_cannot_keep() {
     let fx = Fixture::new();
     let store = fx.open().unwrap();
@@ -486,4 +486,59 @@ fn undo_does_not_destroy_the_stream_of_a_folder_it_cannot_keep() {
 
     let _ = store.undo_at(UndoTarget::Change(1), 2);
     assert_eq!(fs::read(stream(&added, "note")).expect("the stream of the folder"), b"only here");
+}
+
+/// The rest is undone, the user hears what stayed and why, and the next undo is not stuck on it.
+#[test]
+fn a_folder_or_link_left_for_its_streams_is_named_and_the_rest_is_undone() {
+    let fx = Fixture::new();
+    let store = fx.open().unwrap();
+    let doc = fx.folder.join("doc");
+    fs::write(&doc, b"before").unwrap();
+    store.snapshot_at(Some("t"), None, 1).unwrap();
+    fs::write(&doc, b"after").unwrap();
+    let (added, link) = (fx.folder.join("added"), fx.folder.join("link"));
+    fs::create_dir(&added).unwrap();
+    fs::write(added.join("page"), b"page").unwrap();
+    fs::write(stream(&added, "note"), b"of the folder").unwrap();
+    link_dir(&fx.outside(), &link);
+    // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT: the link itself, not its target.
+    let of_link = |write: bool| {
+        let mut how = fs::OpenOptions::new();
+        how.read(!write).write(write).create(write).custom_flags(0x0220_0000);
+        how.open(stream(&link, "note")).unwrap()
+    };
+    of_link(true).write_all(b"of the link").unwrap();
+
+    let undone = store.undo_at(UndoTarget::Latest, 2).unwrap();
+    assert_eq!(undone.preserved_streams, ["added", "link"]);
+    assert_eq!(fs::read(&doc).unwrap(), b"before");
+    assert!(!added.join("page").exists());
+    let assert_streams = || {
+        assert_eq!(fs::read(stream(&added, "note")).unwrap(), b"of the folder");
+        assert_eq!(std::io::read_to_string(of_link(false)).unwrap(), "of the link");
+    };
+    assert_streams();
+    assert!(store.undo_at(UndoTarget::Latest, 3).unwrap().preserved_streams.is_empty());
+    assert_eq!(fs::read(&doc).unwrap(), b"after");
+    assert_eq!(fs::read(added.join("page")).unwrap(), b"page");
+    assert_streams();
+}
+
+#[test]
+fn a_folder_with_streams_where_a_document_was_stops_the_undo_before_any_change() {
+    let fx = Fixture::new();
+    let store = fx.open().unwrap();
+    let (doc, other) = (fx.folder.join("doc"), fx.folder.join("other"));
+    fs::write(&doc, b"text").unwrap();
+    store.snapshot_at(Some("t"), None, 1).unwrap();
+    fs::remove_file(&doc).unwrap();
+    fs::create_dir(&doc).unwrap();
+    fs::write(stream(&doc, "note"), b"only here").unwrap();
+    fs::write(&other, b"new").unwrap();
+
+    let err = store.undo_at(UndoTarget::Latest, 2).unwrap_err().to_string();
+    assert!(err.contains("cannot replace doc: its named streams"), "{err}");
+    assert_eq!(fs::read(stream(&doc, "note")).unwrap(), b"only here");
+    assert_eq!(fs::read(&other).unwrap(), b"new");
 }

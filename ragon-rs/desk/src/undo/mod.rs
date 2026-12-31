@@ -145,6 +145,14 @@ pub(crate) fn unkept_streams_notice(path: &str) -> String {
     )
 }
 
+/// What the user is told of a folder or link that Undo did not remove, because of its streams.
+fn left_for_streams_notice(path: &str) -> String {
+    format!(
+        "{} was left in place, because its named streams (extra data) are not stored for Undo.",
+        printable(path)
+    )
+}
+
 impl SnapshotOutcome {
     /// User-facing warning lines for what was not stored: files over the per-file limit (200 MiB),
     /// and named streams that Undo cannot bring back.
@@ -189,6 +197,10 @@ pub struct UndoOutcome {
     pub saved_present: SnapshotRecord,
     /// Files over 200 MiB left untouched on disk because they cannot be stored in snapshots.
     pub preserved_oversized: Vec<String>,
+    /// Folders and links that the restored snapshot does not have, left untouched because their named
+    /// streams cannot be stored (Windows).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preserved_streams: Vec<String>,
 }
 
 /// Errors produced by snapshot and undo operations.
@@ -620,14 +632,14 @@ impl SnapshotStore {
         // The recovery and intended destination must both survive an interrupted restore.
         meta.restoring_to = Some(target_record.id);
         self.save_metadata(&meta)?;
-        let (preserved_oversized, changed) = self.workspace.restore(
+        let done = self.workspace.restore(
             &self.store_dir,
             &target_record,
             present_walk,
             self.limits.max_file_bytes,
         )?;
         meta.restoring_to = None;
-        let no_change = !changed
+        let no_change = !done.changed
             && retry.is_none()
             && matches!(target, UndoTarget::Latest | UndoTarget::LatestForTask(_));
         // Only a restore that worked is a step: a failed one must not offer to bring anything back.
@@ -645,7 +657,8 @@ impl SnapshotStore {
         Ok(UndoOutcome {
             restored: target_record,
             saved_present,
-            preserved_oversized,
+            preserved_oversized: done.oversized,
+            preserved_streams: done.streamed,
         })
     }
 
@@ -814,6 +827,7 @@ fn select_target(
             let latest = snapshots.last().ok_or(UndoError::NothingToUndo)?;
             let stepping = matches!(target, UndoTarget::LatestForTask(_));
             let mut newest = u64::MAX;
+            let mut stays = BTreeSet::new();
             // Stop at the task boundary: restoring an older state would roll back another task.
             for record in snapshots.iter().rev().take_while(|r| r.task_id == latest.task_id) {
                 if record.id > newest {
@@ -827,13 +841,20 @@ fn select_target(
                 if !tree_exists(store_dir, record.id) {
                     return Err(UndoError::SnapshotNotFound(record.id));
                 }
-                if read_snapshot(store_dir, record)? != present.entries
-                    || present.folders_differ(record)?
-                {
+                let files = read_snapshot(store_dir, record)?;
+                let left = present.left_for_streams(record, &files)?;
+                if present.differs(record, &files, &left)? {
                     return Ok(record.clone());
                 }
+                stays.extend(left);
             }
-            Err(UndoError::NoDifferentSnapshot)
+            // The user sees the entry and would not know why nothing is undone.
+            Err(stays.first().map_or(UndoError::NoDifferentSnapshot, |rel| {
+                UndoError::UnsafeFolder(format!(
+                    "There is no other saved change to undo. {}",
+                    left_for_streams_notice(&rel.display_lossy())
+                ))
+            }))
         }
         UndoTarget::Change(id) | UndoTarget::ChangeForTask(id, _) => snapshots
             .iter()
@@ -1281,9 +1302,12 @@ pub(crate) fn run_cli_with_io(
                     printable(path)
                 );
             }
+            for path in &outcome.preserved_streams {
+                let _ = writeln!(stderr, "Note: {}", left_for_streams_notice(path));
+            }
             let unkept: BTreeSet<&String> =
                 [&outcome.restored, &outcome.saved_present].into_iter().flat_map(|r| &r.unkept_streams).collect();
-            for path in unkept {
+            for path in unkept.into_iter().filter(|path| !outcome.preserved_streams.contains(path)) {
                 let _ = writeln!(stderr, "Note: {}", unkept_streams_notice(path));
             }
             if json {

@@ -2064,3 +2064,42 @@ fn snapshot_if_changed_takes_a_new_snapshot_after_an_undo() {
     let next = store.snapshot_if_changed_at(Some("t"), None, 120).unwrap();
     assert_ne!(next.snapshot.id, before.snapshot.id);
 }
+
+/// The plan for entries whose streams Windows reports, on every system: `windows_tests` has the streams.
+#[test]
+fn the_plan_keeps_a_surplus_folder_or_link_with_streams_and_never_replaces_one() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    if !supports_nested_moves(&store) {
+        return;
+    }
+    let capture = |streamed: &[&str]| {
+        let mut scan = store.workspace.capture(store.store_dir(), 64, SnapshotKind::BeforeUndo).unwrap();
+        scan.streamed = streamed.iter().map(|p| git_store::RelPath::from_bytes(p.as_bytes()).unwrap()).collect();
+        scan
+    };
+    let saved = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot;
+    let (section, link) = (fx.folder.join("section"), fx.folder.join("link"));
+    fs::create_dir_all(section.join("added")).unwrap();
+    fs::write(section.join("page"), b"page").unwrap();
+    link_dir(&fx.user_home, &link);
+
+    let done = store.workspace.restore(store.store_dir(), &saved, capture(&["link", "section/added"]), 64).unwrap();
+    assert_eq!(done.streamed, ["link", "section/added"]);
+    assert!(done.changed && section.join("added").is_dir() && !section.join("page").exists());
+    assert!(fs::symlink_metadata(&link).is_ok());
+
+    // Only they are left, so there is nothing to undo, and the user is told why.
+    let snapshots = store.list().unwrap();
+    let pick = |scan| select_target(store.store_dir(), &snapshots, &UndoTarget::Latest, &scan);
+    let err = pick(capture(&["link", "section/added"])).unwrap_err().to_string();
+    assert!(err.contains("link was left in place, because its named streams"), "{err}");
+    assert_eq!(pick(capture(&["link"])).unwrap().id, saved.id);
+
+    // A folder was where the link is now.
+    let mut target = saved;
+    target.empty_dirs = vec!["link".into()];
+    let restored = store.workspace.restore(store.store_dir(), &target, capture(&["link"]), 64);
+    assert!(restored.err().unwrap().to_string().contains("cannot replace link: its named streams"));
+    assert!(section.join("added").is_dir() && fs::symlink_metadata(&link).is_ok());
+}
