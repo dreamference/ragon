@@ -733,6 +733,9 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
       expect(createdWatches).toBe(2);
 
       // Also remove and immediately recreate CODEX_HOME back-to-back before the next check.
+      // The folder is told apart by its inode and its time of birth, which Linux counts in ticks of up to 10 ms
+      // and ext4 gives with the same inode again: the new folder must not be born in the old one's tick (#5553).
+      await new Promise((resolve) => setTimeout(resolve, 50));
       fs.rmSync(home, { recursive: true });
       fs.mkdirSync(home, { recursive: true });
       await bridge.sendMessageFromView({ type: "account/state" });
