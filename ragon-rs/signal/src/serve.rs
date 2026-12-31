@@ -209,6 +209,10 @@ struct Daemon {
     /// A report signal-cli took only the start of: its text and how many messages of it went, so
     /// the next look sends the rest.
     report_part_way: Option<(String, usize)>,
+    /// Questions taken before a restart that the owner has not been told about yet, and what
+    /// `conversation.json` last said about unanswered ones.
+    lost_questions: bool,
+    kept_unanswered: bool,
     /// The last sync notice passed on (RAGON_SYNC §18.3), and whether they come here at all;
     /// the first look after a start only notes the newest.
     sync_seen: Option<(Option<String>, u64)>,
@@ -380,6 +384,8 @@ fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notificat
         automation_seen: start.conversation.automation_seen,
         automation_reports: true,
         report_part_way: None,
+        lost_questions: start.conversation.unanswered,
+        kept_unanswered: start.conversation.unanswered,
         sync_seen: None,
         sync_notices: true,
         node_pair_prompts: HashMap::new(),
@@ -736,6 +742,7 @@ impl Daemon {
         let Ok(on) = agent::airgap_level(self.config.port, &self.cookie).await else { return };
         let actions = self.bridge.on_airgap(on, now_ms());
         self.carry_out(actions).await;
+        self.tell_lost_questions().await;
         // A turn's thread put at `on` while it runs (§11): only a plain `on` stops it, as a missed
         // poll does not; the next message to the thread asks again and fails closed.
         if let Some(thread) = self.bridge.running_thread().map(str::to_string)
@@ -1264,6 +1271,10 @@ impl Daemon {
     /// just before, that the thread is not air-gapped (§11): its level may have changed since
     /// `/use`, and no answer counts as `on`. The rest of the batch for a sealed thread is skipped.
     async fn carry_out(&mut self, actions: Vec<Action>) {
+        // A question just taken is stored before the owner is told so.
+        if self.unanswered() && !self.kept_unanswered {
+            self.save_conversation();
+        }
         let mut sealed: Option<String> = None;
         for action in actions {
             if let Some(thread) = action.relays_to() {
@@ -1280,6 +1291,22 @@ impl Daemon {
                 }
             }
             self.carry_out_one(action).await;
+        }
+        // An answer counts as given once it has been sent.
+        if self.unanswered() != self.kept_unanswered {
+            self.save_conversation();
+        }
+    }
+
+    /// Says, once, that a restart left a question without its answer (never at `/airgapped on`).
+    async fn tell_lost_questions(&mut self) {
+        if !self.lost_questions || self.bridge.airgapped() || self.config.owner.is_none() {
+            return;
+        }
+        let note = "Ragon's Signal bridge restarted before your last question was answered. Look for the answer in Ragon, or send the question again.";
+        if self.send_with(&Styled::plain(note), &[]).await.is_some() {
+            self.lost_questions = false;
+            self.save_conversation();
         }
     }
 
@@ -1619,8 +1646,13 @@ impl Daemon {
         }
     }
 
+    fn unanswered(&self) -> bool {
+        self.lost_questions || self.bridge.has_questions()
+    }
+
     fn save_conversation(&mut self) {
         let conversation = self.conversation();
+        self.kept_unanswered = conversation.unanswered;
         if self.cookie.starts_with(agent::BEARER) {
             // Bound: the account's home keeps it, through `ragon web` (conversation_writer).
             self.conversation_out.send_replace(Some(conversation.to_json()));
@@ -1653,6 +1685,7 @@ impl Daemon {
             last_activity_ms: self.bridge.last_activity_ms,
             night_seen: self.night_seen.clone(),
             automation_seen: self.automation_seen,
+            unanswered: self.unanswered(),
         }
     }
 
@@ -1984,6 +2017,8 @@ mod tests {
             automation_seen: None,
             automation_reports: true,
             report_part_way: None,
+            lost_questions: false,
+            kept_unanswered: false,
             sync_seen: None,
             sync_notices: true,
             node_pair_prompts: HashMap::new(),
@@ -3538,7 +3573,6 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    #[ignore = "bug #6366"]
     async fn a_restart_recovers_or_reports_accepted_questions() {
         use futures::{SinkExt, StreamExt};
         use std::sync::atomic::{AtomicBool, Ordering};

@@ -830,6 +830,11 @@ impl Bridge {
         !matches!(self.phase, Phase::Idle)
     }
 
+    /// Whether a question is in hand or waits its turn.
+    pub fn has_questions(&self) -> bool {
+        self.is_busy() || !self.queue.is_empty()
+    }
+
     pub fn airgapped(&self) -> bool {
         self.airgapped_since.is_some()
     }

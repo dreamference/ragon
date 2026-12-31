@@ -175,6 +175,8 @@ pub struct Conversation {
     pub night_seen: Option<String>,
     /// The last scheduled automation report stamp sent here (milliseconds, AUTOMATIONS §4.7).
     pub automation_seen: Option<i64>,
+    /// A question was taken and not yet answered, so a restart has something to own up to.
+    pub unanswered: bool,
 }
 
 impl Conversation {
@@ -188,6 +190,7 @@ impl Conversation {
             "lastActivityMs": self.last_activity_ms,
             "nightSeen": self.night_seen,
             "automationSeen": self.automation_seen,
+            "unanswered": self.unanswered,
         })
     }
 
@@ -209,6 +212,7 @@ impl Conversation {
             last_activity_ms: value.get("lastActivityMs").and_then(Value::as_u64),
             night_seen: value.get("nightSeen").and_then(Value::as_str).map(str::to_string),
             automation_seen: value.get("automationSeen").and_then(Value::as_i64),
+            unanswered: value.get("unanswered").and_then(Value::as_bool).unwrap_or(false),
         }
     }
 
@@ -406,6 +410,7 @@ mod tests {
             last_activity_ms: Some(1_792_000_000_000),
             night_seen: Some("2015-10-21.md".to_string()),
             automation_seen: Some(1_796_083_200_000),
+            unanswered: true,
         };
         conversation.save(&dir).unwrap();
         assert_eq!(Conversation::load(&dir), conversation);
