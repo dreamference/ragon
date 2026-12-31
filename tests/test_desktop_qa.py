@@ -43,10 +43,6 @@ def _run_office_skip(tmp_path: Path, tools: Path) -> tuple[list[str], str]:
     return done.stdout.split(), done.stderr
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #5490: absent soffice skips the desk check PDF case without reporting it",
-)
 def test_office_skip_reports_the_pdf_case_when_soffice_is_absent(tmp_path: Path) -> None:
     tools = tmp_path / "no-office-bin"
     tools.mkdir()

@@ -4,7 +4,8 @@ No stand-in for LibreOffice or `ragon-docs`: the check reopens the committed ref
 of four desk tasks (DOCX, XLSX, PPTX, PDF) with the real python-docx/openpyxl/python-pptx/pypdf
 workers, converts them with the host `soffice`, renders previews with the installed `ragon-docs`,
 and the test reads its real stdout. A release-gate run (`RAGON_RELEASE_GATE=1`) fails, not skips,
-when `soffice` or `ragon-docs` is missing. POSIX only (the bundle entry points are shell scripts).
+when `ragon-docs` is missing or an office case needs a missing `soffice`.
+POSIX only (the bundle entry points are shell scripts).
 """
 
 import os
@@ -61,7 +62,6 @@ def _need(tool: str | None, what: str) -> str:
 
 @pytest.fixture(scope="module")
 def desk(tmp_path_factory: pytest.TempPathFactory) -> dict[str, object]:
-    soffice = _need(shutil.which("soffice"), "LibreOffice (soffice)")
     docs = Path.home() / ".local/share/dreamference/ragon/bin/ragon-docs"
     docs_bin = _need(
         os.environ.get("RAGON_DOCS_BIN")
@@ -95,7 +95,6 @@ exec {sys.executable} "$@"
         **os.environ,
         "HOME": str(home),
         "RAGON_DOCS_BIN": docs_bin,
-        "PATH": os.pathsep.join([str(Path(soffice).parent), "/usr/bin", "/bin"]),
         "PYTHONDONTWRITEBYTECODE": "1",
     }
     work = base / "cwd"
@@ -103,9 +102,15 @@ exec {sys.executable} "$@"
     return {"root": root, "env": env, "cwd": work}
 
 
-def _check(desk: dict[str, object], file: Path) -> subprocess.CompletedProcess[str]:
+def _check(
+    desk: dict[str, object], file: Path, *, soffice: str | None = None
+) -> subprocess.CompletedProcess[str]:
     root = desk["root"]
     assert isinstance(root, Path)
+    env = desk["env"]
+    assert isinstance(env, dict)
+    if soffice:
+        env = {**env, "PATH": os.pathsep.join([str(Path(soffice).parent), "/usr/bin", "/bin"])}
     return subprocess.run(
         [
             str(root / "python/bin/python3"),
@@ -116,7 +121,7 @@ def _check(desk: dict[str, object], file: Path) -> subprocess.CompletedProcess[s
             "check",
             str(file),
         ],
-        env=desk["env"],  # type: ignore[arg-type]
+        env=env,  # type: ignore[arg-type]
         cwd=str(desk["cwd"]),
         text=True,
         capture_output=True,
@@ -127,7 +132,10 @@ def _check(desk: dict[str, object], file: Path) -> subprocess.CompletedProcess[s
 
 @pytest.mark.parametrize("task, name, fact, text", CASES, ids=[c[1] for c in CASES])
 def test_desk_check_opens_a_reference_output_with_the_real_tools(desk, task, name, fact, text):
-    done = _check(desk, DESK / task / "reference" / name)
+    soffice = None
+    if not name.endswith(".pdf"):
+        soffice = _need(shutil.which("soffice"), "LibreOffice (soffice)")
+    done = _check(desk, DESK / task / "reference" / name, soffice=soffice)
     assert done.returncode == 0, (done.stdout[-400:], done.stderr[-400:])
     lines = done.stdout.splitlines()
     assert lines[0] == f"Opened {name}."
