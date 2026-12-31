@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
+import { installKindFile } from "../src/nodes";
 import { closeLeftovers } from "./apps";
 import { appServers, main, open, prefsFile, readPrefs } from "./backlog-session";
 
@@ -37,8 +38,14 @@ async function expectBareStartScreen(page: import("@playwright/test").Page) {
 }
 
 test("B6: the first run names the ways in once, to someone with no threads; a thread with no folder starts from it", async () => {
-  test.fail(process.platform === "darwin", "bug #6692: the spec assumes Linux");
-  const { page, home, close } = await open({ env: { RAGON_STAND_IN_EMPTY: "1" }, waitForThreads: false });
+  const { page, home, close } = await open({
+    env: { RAGON_STAND_IN_EMPTY: "1" }, waitForThreads: false,
+    // On a Mac or Windows box with the node installed, a home without the installer's answer is asked it first.
+    prepare: (scratch) => {
+      fs.mkdirSync(path.dirname(installKindFile(scratch)), { recursive: true });
+      fs.writeFileSync(installKindFile(scratch), "first\n");
+    },
+  });
   try {
     const welcome = page.getByRole("dialog", { name: "Welcome to Ragon" });
     await expect(welcome).toBeVisible();

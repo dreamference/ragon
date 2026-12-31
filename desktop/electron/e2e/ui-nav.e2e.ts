@@ -63,7 +63,6 @@ test("R11: the rail holds Home, Scheduled, Customize, More, then the avatar; Mor
 });
 
 test("R12, R13: the sidebar's headings are Projects then Recents; the bell turns the sidebar into the activity view and back", async () => {
-  test.fail(process.platform === "darwin", "bug #6692: the spec assumes Linux");
   const { page, shoot, close } = await open();
   try {
     await page.getByRole("button", { name: "Mode", exact: true }).click();
@@ -76,7 +75,7 @@ test("R12, R13: the sidebar's headings are Projects then Recents; the bell turns
     const bell = page.getByRole("button", { name: "View activity" });
     await expect(bell).toHaveAttribute("aria-pressed", "false");
     await bell.hover();
-    await expect(page.getByRole("tooltip").filter({ hasText: "Ctrl+Alt+U" })).toBeVisible();
+    await expect(page.getByRole("tooltip").filter({ hasText: process.platform === "darwin" ? "Cmd+Option+U" : "Ctrl+Alt+U" })).toBeVisible();
     await bell.click();
     const view = page.getByRole("region", { name: "Activity" });
     await expect(view.getByRole("heading").first()).toHaveText("Needs you");
@@ -112,10 +111,10 @@ test("R14: the search button opens a palette that finds a chat and lists Quick a
 });
 
 test("R15, R16: the menu bar is visible; File, View and Help hold the entries and keys of the spec", async () => {
-  test.fail(process.platform === "darwin", "bug #6692: the spec assumes Linux");
   const { app, page, close } = await open();
   try {
-    await expect(page.getByRole("menubar", { name: "Application menu" }).getByRole("menuitem")).toHaveText(["File", "Edit", "View", "Help"]);
+    // A Mac has its menus in the system's bar, none in the window.
+    if (process.platform !== "darwin") await expect(page.getByRole("menubar", { name: "Application menu" }).getByRole("menuitem")).toHaveText(["File", "Edit", "View", "Help"]);
     // The window of this run is never shown (RAGON_HIDDEN), where isMenuBarVisible() is false whatever the setting: the setting and the menu are checked.
     expect(await app.evaluate(({ BrowserWindow, Menu }) => { const window = BrowserWindow.getAllWindows()[0]; return !window.autoHideMenuBar && Menu.getApplicationMenu() !== null; })).toBe(true);
     const file = await menuLabels(app, "File");
@@ -154,13 +153,12 @@ test("R25: Back is disabled at Home and returns from Scheduled; Hide sidebar hid
 });
 
 test("R26: the avatar menu holds the account line, Settings, Help and Log out; Help opens What's new and Keyboard shortcuts", async () => {
-  test.fail(process.platform === "darwin", "bug #6692: the spec assumes Linux");
   const { page, shoot, close } = await open();
   try {
     await page.getByRole("button", { name: "Account" }).click();
     const menu = page.getByRole("menu", { name: "Account" });
     const items = await menu.getByRole("menuitem").allTextContents();
-    expect([items[0], items[2]]).toEqual(["SettingsCtrl+,", "Help"]);
+    expect([items[0], items[2]]).toEqual([process.platform === "darwin" ? "SettingsCmd+," : "SettingsCtrl+,", "Help"]);
     await menu.getByRole("menuitem", { name: "Help" }).click();
     const help = page.getByRole("menu", { name: "Help" });
     await expect(help.getByRole("menuitem", { name: "What's new" })).toBeVisible();
@@ -172,7 +170,6 @@ test("R26: the avatar menu holds the account line, Settings, Help and Log out; H
 });
 
 test("the title row, the rail and the account menu have the measured look (tracker #79)", async () => {
-  test.fail(process.platform === "darwin", "bug #6692: the spec assumes Linux");
   const { page, close } = await open();
   const box = async (selector: string) => (await page.locator(selector).first().boundingBox())!;
   const css = (selector: string, name: string) => page.locator(selector).first().evaluate((element, property) => getComputedStyle(element).getPropertyValue(property), name);
@@ -180,7 +177,7 @@ test("the title row, the rail and the account menu have the measured look (track
     const [toggle, back, forward] = [await box(".title-row .sidebar-toggle"), await box(".title-row .nav-button >> nth=0"), await box(".title-row .nav-button >> nth=1")];
     expect([back.x - toggle.x - toggle.width, forward.x - back.x - back.width], "the gaps of the title row's buttons").toEqual([6, 6]);
     expect((await box(".title-row .sidebar-toggle svg")).width).toBe(16);
-    expect(await css(".title-menus button", "padding-left")).toBe("10px");
+    if (process.platform !== "darwin") expect(await css(".title-menus button", "padding-left")).toBe("10px");
     for (const selector of [".rail-button", ".mode-button"]) expect(await css(selector, "border-top-left-radius"), selector).toBe("12.5px");
     expect(await css(".sidebar-foot", "border-top-width"), "a line over the sidebar's foot").toBe("0px");
     // The tile of the open place: #e8e8e8 over the window's frame (the canvas paints both, so any colour notation reads as numbers).

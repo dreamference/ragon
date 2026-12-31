@@ -105,7 +105,6 @@ test("R36: the position rail has a tick per user message, follows the scrolling 
 });
 
 test("R23: the header's More menu lists Codex's eight entries in order, ours after a separator; Ctrl+Alt+R renames", async () => {
-  test.fail(process.platform === "darwin", "bug #6692: the spec assumes Linux");
   const { page, shoot, close } = await open();
   try {
     await page.locator("main .bar").getByRole("button", { name: "More" }).click();
@@ -114,11 +113,11 @@ test("R23: the header's More menu lists Codex's eight entries in order, ours aft
     expect(names.slice(0, 8)).toEqual(["Rename", "Pin", "New side chat", "Fork", "Add scheduled task…", "Copy", "Open in new window", "Archive"]);
     expect(names).toContain("Delete for good…");
     await expect(menu.getByRole("separator")).toHaveCount(1);
-    await expect(menu.getByRole("menuitem", { name: /^Rename/ })).toContainText("Ctrl+Alt+R");
+    await expect(menu.getByRole("menuitem", { name: /^Rename/ })).toContainText(process.platform === "darwin" ? "Cmd+Option+R" : "Ctrl+Alt+R");
     await shoot("chat-menu.png");
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
-    await page.keyboard.press("Control+Alt+r");
+    await page.keyboard.press("ControlOrMeta+Alt+r");
     await expect(page.getByRole("textbox", { name: "Chat name" })).toBeVisible();
   } finally {
     await close();
