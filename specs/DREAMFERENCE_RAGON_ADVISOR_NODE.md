@@ -173,7 +173,7 @@ The owner accepts minutes per answer (A7). The task still never blocks beyond a 
 |---|---|
 | Advisor node not found, not paired or not answering a 2-second probe | no consult, one log line, the task continues |
 | Advisor model still loading (`state` not ready) | no consult, one log line; the task does not wait for the load |
-| Another consult is running (the advisor serves one at a time, §4.4) | wait up to 60 seconds in the queue, then skip with a log line |
+| Another consult is running (the advisor serves one at a time, §4.4) | ask again for up to 60 seconds, then skip with a log line |
 | `stuck` takes longer than its limit | stop waiting, drop the answer, one log line, the task continues |
 | `verdict` takes longer than its limit | the same: no block, the turn ends as it would have |
 | Engine error or invalid answer after one retry | no block, the raw answer kept in the log |
@@ -232,7 +232,7 @@ Notes:
 
 ### 4.4 Concurrency
 
-One consult at a time per advisor node (starting value, set by the measurement of row AD0). Requests queue for at most 60 seconds (§3.5); a session behind a long one skips. Night Shift's up-to-3 tasks, automations and interactive sessions share the node under this rule, with interactive sessions first: a queued interactive consult jumps ahead of a queued Night Shift or automation consult (starting value, set by the measurement of row AD7, which records how often a queued consult is skipped).
+One consult at a time per advisor node (starting value, set by the measurement of row AD0). There is no queue: a busy advisor refuses a consult, and the session asks again for at most 60 seconds (§3.5) and then skips; with `advisor_time_limit` on it skips at once. Night Shift's up-to-3 tasks, automations and interactive sessions share the node under this rule with no order between them: whoever asks first after the advisor is free is answered, and no position is shown. How often a consult is skipped as busy is recorded by the measurement of row AD7.
 
 ### 4.5 Exclusive node
 
@@ -391,7 +391,7 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
 | AD4 | ADV-T1, ADV-T2 and ADV-T3 pass against a stub advisor, including a stub that never answers |
 | AD5 | ADV-N2 passes; `--status` prints the resolved node and the level |
 | AD6 | ADV-Q1 and ADV-Q2 hold for the replay |
-| AD7 | the report gives ADV-Q4's three gains per model with intervals and minutes per task, and names a winner by §6.4, or names none and the result goes to the owner, the default staying on (A4) until the owner decides; it records how often a queued consult was skipped (§4.4) |
+| AD7 | the report gives ADV-Q4's three gains per model with intervals and minutes per task, and names a winner by §6.4, or names none and the result goes to the owner, the default staying on (A4) until the owner decides; it records how often a consult was skipped as busy (§4.4) |
 | AD8 | ADV-Q3 and ADV-T4 hold; a fresh pairing on a second box assigns the model and a consult succeeds |
 | AD9 | ADV-P1 passes on every platform's gate box |
 | AD10 | the docs build, and the README line and the spec status agree |

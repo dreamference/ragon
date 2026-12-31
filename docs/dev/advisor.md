@@ -316,7 +316,7 @@ To pin another pack, run `python -m dreamference.cli.advisor_windows_weights pac
   TODO(P-speed report): the wait limit as shipped (planned: a few minutes).
 - Night Shift: a capped amount of advisor time per failed task. TODO(P-load report): the cap as shipped.
 - Advice that is followed and still fails gets one more round; then Ragon stops and tells the user. After a pass the count starts again. A run that was started before the last answer about its command never counts for a later round, whatever happened in between: a pass, an answer about another command, a resumed session or an update of Ragon.
-- When the pair is busy, the next asker waits with a shown position; interactive asks go before background ones.
+- When the pair is busy, the next asker asks again for up to 60 seconds and then goes on without the advice. There is no list of waiting questions, no position is shown, and interactive asks do not go before background ones: whoever asks first after the pair is free is answered. With `[features] advisor_time_limit` on, a busy pair is not waited for.
 - If the link drops, the answer fails cleanly, Ragon is never blocked, and the pair reconnects by itself.
 - Speed: TODO(P-speed report): tokens per second as measured on our own pair. No figure is claimed before that
   report, and none is compared with a public result unless we ran the same test ourselves (D-claims).
