@@ -35,6 +35,7 @@ def test_advisor_page_says_how_setup_gets_its_program_and_what_is_sent() -> None
     dev = (REPO / "docs" / "dev" / "advisor.md").read_text(encoding="utf-8")
     ask = (REPO / "ragon-rs" / "advise" / "src" / "hook.rs").read_text(encoding="utf-8")
     gate = (REPO / "ragon-rs" / "advise" / "src" / "gate.rs").read_text(encoding="utf-8")
+    untracked = (REPO / "ragon-rs" / "advise" / "src" / "untracked.rs").read_text(encoding="utf-8")
 
     # When the way the engine program is installed, or the automatic consultations change, the page has to say so.
     assert "ProcessAdvisorEngine(" in engine
@@ -44,7 +45,7 @@ def test_advisor_page_says_how_setup_gets_its_program_and_what_is_sent() -> None
     assert "advise::register(&codex_home" in launcher
     assert 'value("RAGON_ADVISOR_LEVEL", "level")' in launcher and "0 if failures >= 3" in gate
     assert "session_advisor(&env, &recorded)" in launcher  # the recorded setup decides
-    assert 'git_diff(cwd, "HEAD", env.deadline, ' in ask and 'let mut args = vec!["diff"];' in ask
+    assert 'git_diff(cwd, "HEAD", env.deadline, ' in ask and 'let mut args = vec!["diff", ' in ask
     assert "ragon_safegit::read_by(cwd, &args, " in ask
 
     for old in ("awaits the engine program", "do not include it yet", "cannot set it up yet"):
@@ -78,6 +79,9 @@ def test_advisor_page_says_how_setup_gets_its_program_and_what_is_sent() -> None
     native = (REPO / "dreamference" / "advisor" / "native_node.py").read_text(encoding="utf-8")
     assert "fetches and starts nothing" in dev and "nothing was fetched or" in native
     assert "uncommitted changes (`git diff HEAD`" in page
+    # New files go along too, with what looks like a secret taken out.
+    assert '"--others", "--exclude-standard"' in ask and "REDACT.redact(" in untracked
+    assert "and its new files that Git does not track or ignore" in page
 
 
 def test_the_user_page_says_where_the_advisor_runs_and_that_windows_comes_later() -> None:
