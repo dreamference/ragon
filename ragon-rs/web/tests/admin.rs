@@ -691,6 +691,27 @@ async fn an_admin_key_passes_only_for_its_actions() {
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 7)).as_token("tok-key")).await.1, NOT_FOUND);
 }
 
+/// Tracker #4403: a key without the grant learns nothing about which nodes are paired.
+#[tokio::test]
+#[should_panic(expected = "bug #4403")]
+async fn a_key_without_the_grant_is_answered_alike_for_a_paired_and_an_unknown_node() {
+    let env = env("t4403-key", true, &[]).await;
+    key_user(&env, "admin", json!({}));
+    keyed(&env);
+    let unknown = "99999999-9999-4999-8999-999999999999";
+    let run = |node: &str, action: &str, inputs: Value, nonce: u32| {
+        Spec::post("run", run_body(node, action, inputs, nonce)).as_token("tok-key")
+    };
+    let inputs = json!({ "sessions": false });
+    let paired = send(&env, &run(N1, "node.user.list", inputs.clone(), 1)).await;
+    assert_eq!(paired.0, StatusCode::FORBIDDEN);
+    let other = send(&env, &run(unknown, "node.user.list", inputs, 2)).await;
+    assert_eq!(other, paired, "bug #4403");
+    assert_eq!(last_audit(&env)["result"], "refused: key");
+    // With the grant, an unknown node is still named as such.
+    assert_eq!(send(&env, &run(unknown, "dashboard.summary", json!({}), 3)).await.0, StatusCode::NOT_FOUND);
+}
+
 // T25: the key store.
 
 fn key_user(env: &Env, role: &str, extra: Value) {

@@ -612,7 +612,8 @@ fn run_action(home: &Path, request: &Value, show_only: bool) -> Value {
         let Some(key_str) = key.as_str().filter(|s| valid_hex_len(s, 64)) else {
             return refused(BAD_REQUEST_MSG, "request");
         };
-        if receipt_has_claim(home, key_str) {
+        // Receipts that cannot be read may hold this ID.
+        if receipts_to_change(home).is_none_or(|receipts| receipts.contains_key(key_str)) {
             return refused(BUSY_UNREADABLE_MSG, "ownership");
         }
     }
@@ -2232,28 +2233,33 @@ fn hold_store(home: &Path, store: &str) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
+/// Receipts that will be written back. An absent file starts empty; `None` is one that cannot be read.
+fn receipts_to_change(home: &Path) -> Option<Map<String, Value>> {
+    state_object_to_change(&receipts_path(home))
+}
+
 fn load_receipts(home: &Path) -> Map<String, Value> {
-    read_json_file(&receipts_path(home))
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
+    receipts_to_change(home).unwrap_or_default()
 }
 
 fn save_receipts(home: &Path, map: &Map<String, Value>) -> std::io::Result<()> {
     atomic_write_json(&receipts_path(home), &Value::Object(map.clone()))
 }
 
+/// The job index to be written back, on the same terms as `receipts_to_change`.
+fn index_to_change(home: &Path) -> Option<Vec<Value>> {
+    match ragon_airgapped::read_file(&index_path(home)) {
+        None => Some(Vec::new()),
+        Some(text) => serde_json::from_str(&text.ok()?).ok(),
+    }
+}
+
 fn load_index(home: &Path) -> Vec<Value> {
-    read_json_file(&index_path(home))
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
+    index_to_change(home).unwrap_or_default()
 }
 
 fn save_index(home: &Path, entries: &[Value]) -> std::io::Result<()> {
     atomic_write_json(&index_path(home), &Value::Array(entries.to_vec()))
-}
-
-fn receipt_has_claim(home: &Path, key: &str) -> bool {
-    load_receipts(home).contains_key(key)
 }
 
 fn index_projection(record: &Value) -> Value {
@@ -2298,7 +2304,8 @@ fn upsert_index_entry(home: &Path, record: &Value) -> std::io::Result<Value> {
     let projected = index_projection(record);
     let id = projected["id"].as_str().unwrap_or_default();
     let _held = hold_store(home, "index")?;
-    let mut entries = load_index(home);
+    let mut entries = index_to_change(home)
+        .ok_or_else(|| std::io::Error::other("the job index cannot be read"))?;
     if let Some(existing) = entries.iter_mut().find(|e| e["id"].as_str() == Some(id)) {
         *existing = projected.clone();
     } else {
@@ -2340,7 +2347,10 @@ fn job_claimed(home: &Path, request: &Value) -> Value {
     else {
         return refused(BAD_REQUEST_MSG, "request");
     };
-    json!({ "ok": true, "claimed": receipt_has_claim(home, key) })
+    let Some(receipts) = receipts_to_change(home) else {
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
+    };
+    json!({ "ok": true, "claimed": receipts.contains_key(key) })
 }
 
 /// The inputs with every omitted boolean as false, as the Python runner compares them.
@@ -2407,7 +2417,9 @@ fn job_receipt(home: &Path, request: &Value, reserve: bool) -> Value {
         Ok(held) => held,
         Err(_) => return refused(BUSY_UNREADABLE_MSG, "ownership"),
     };
-    let mut receipts = load_receipts(home);
+    let Some(mut receipts) = receipts_to_change(home) else {
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
+    };
     if inline {
         // A request ID that belongs to a job is a conflict, as in the Python runner.
         if receipts.contains_key(key) {
@@ -2469,7 +2481,9 @@ fn job_index_op(home: &Path, op: &str, request: &Value) -> Value {
         let Ok(_held) = hold_store(home, "receipts") else {
             return refused(BUSY_UNREADABLE_MSG, "ownership");
         };
-        let mut receipts = load_receipts(home);
+        let Some(mut receipts) = receipts_to_change(home) else {
+            return refused(BUSY_UNREADABLE_MSG, "ownership");
+        };
         let rec_node = record["node"].as_str().unwrap_or("");
         let rec_action = record["action"].as_str().unwrap_or("");
         let rec_id = record["id"].as_str().unwrap_or("");
@@ -2516,7 +2530,9 @@ fn job_unknown_op(home: &Path, request: &Value) -> Value {
     let Ok(_held) = hold_store(home, "index") else {
         return refused(BUSY_UNREADABLE_MSG, "ownership");
     };
-    let mut entries = load_index(home);
+    let Some(mut entries) = index_to_change(home) else {
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
+    };
     let Some(found) = entries
         .iter_mut()
         .find(|e| e["id"].as_str() == Some(id) && e["node"].as_str() == Some(node))
@@ -2615,11 +2631,21 @@ fn job_start_op(home: &Path, request: &Value) -> Value {
         Ok(held) => held,
         Err(_) => return refused(BUSY_UNREADABLE_MSG, "ownership"),
     };
-    let mut receipts = load_receipts(home);
+    // Receipts are read and written back only for a request with an ID.
+    let Some(mut receipts) = (match req_key {
+        Some(_) => receipts_to_change(home),
+        None => Some(Map::new()),
+    }) else {
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
+    };
     if let Some(ref key) = req_key
         && let Some(answer) = started_before(home, &receipts, key, node, action)
     {
         return answer;
+    }
+    // Before the job's record is written: a refused start leaves none behind.
+    if index_to_change(home).is_none() {
+        return refused(BUSY_UNREADABLE_MSG, "ownership");
     }
     let job_id = format!("{:016x}", rand::random::<u64>());
     let record = json!({
@@ -4083,7 +4109,6 @@ mod tests {
 
     /// Tracker #4977: a job index or request receipts that cannot be read are not written over.
     #[test]
-    #[should_panic(expected = "bug #4977")]
     fn jobs_4977_an_unreadable_store_is_refused_and_left_as_it_is() {
         let node = "11111111-1111-4111-8111-111111111111";
         let row = json!({ "id": "0123456789abcdef", "node": node, "action": "chat.stop",
