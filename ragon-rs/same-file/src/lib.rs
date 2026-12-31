@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use codex_exec_server::CopyOptions;
+use codex_exec_server::CreateDirectoryOptions;
 use codex_exec_server::ExecutorFileSystem;
 use codex_exec_server::FileSystemSandboxContext;
 use codex_exec_server::GetMetadataOptions;
@@ -556,50 +557,86 @@ pub async fn replace(
     kept.settle(written, target, exact).await
 }
 
-/// Gives the new file of a move the permissions of its source (tracker #6367). `target` is there
-/// with the text `new`; a copy of the source carries the mode, and the text is written over it.
+/// Writes the new file of a move with the permissions of its source (tracker #6367). The file is put
+/// together in a copy of the source beside `target` and goes there in one copy, so `target` never
+/// holds the old text. `false`: nothing was done there, and the caller writes an ordinary new file.
+/// An error: part of a file may be left at `target`.
 ///
 /// Where links are refused nothing is done: a copy cannot refuse them.
-pub async fn keep_mode(
+pub async fn write_with_mode(
     source: &PathUri,
     target: &PathUri,
+    old: &str,
     new: &str,
     fs: &dyn ExecutorFileSystem,
     follow_symlinks: bool,
     sandbox: Option<&FileSystemSandboxContext>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     if !follow_symlinks || target.infer_path_convention() != Some(PathConvention::Posix) {
-        return Ok(());
+        return Ok(false);
     }
     let options = GetMetadataOptions { follow_symlinks };
     let regular = fs
         .get_metadata(source, options, sandbox)
         .await
         .is_ok_and(|found| found.is_file && !found.is_symlink);
-    if !regular {
-        return Ok(());
+    let Some(folder) = target.parent().filter(|_| regular) else {
+        return Ok(false);
+    };
+    let create = CreateDirectoryOptions {
+        recursive: true,
+        follow_symlinks,
+    };
+    if fs.create_directory(&folder, create, sandbox).await.is_err() {
+        return Ok(false);
     }
-    let write = WriteFileOptions { follow_symlinks };
-    let carried = async {
-        fs.copy(source, target, COPY, sandbox).await?;
-        fs.write_file(target, new.as_bytes().to_vec(), write, sandbox)
-            .await
-    }
-    .await;
-    if carried.is_err() {
-        // The copy of a read-only file takes no text: the new file starts over, without the mode.
-        let remove = RemoveOptions {
-            recursive: false,
-            force: true,
-            follow_symlinks,
-        };
-        let _ = fs.remove(target, remove, sandbox).await;
+    let discard = RemoveOptions {
+        recursive: false,
+        force: true,
+        follow_symlinks,
+    };
+    // A copy takes no other text than the source's: a changed one is written into a private copy.
+    // A read-only source takes none at all, and the new file is then an ordinary one.
+    let mut draft = None;
+    if new != old {
+        let path = folder.join(&own_name())?;
+        if !matches!(real_path(&path, fs, sandbox).await, Ok(None)) {
+            return Ok(false);
+        }
         let write = WriteFileOptions { follow_symlinks };
-        fs.write_file(target, new.as_bytes().to_vec(), write, sandbox)
-            .await
-            .map_err(|error| failed_write(target, error))?;
+        let made = async {
+            fs.copy(source, &path, COPY, sandbox).await?;
+            fs.write_file(&path, new.as_bytes().to_vec(), write, sandbox)
+                .await
+        }
+        .await;
+        if made.is_err() {
+            let _ = in_time(fs.remove(&path, discard, sandbox)).await;
+            return Ok(false);
+        }
+        draft = Some(path);
     }
-    Ok(())
+    let published = fs
+        .copy(draft.as_ref().unwrap_or(source), target, COPY, sandbox)
+        .await;
+    if let Some(path) = &draft {
+        let _ = in_time(fs.remove(path, discard, sandbox)).await;
+    }
+    if published.is_ok() {
+        return Ok(true);
+    }
+    // Part of the copy goes again. A link is left: the ordinary write goes through it.
+    match in_time(fs.get_metadata(target, options, sandbox)).await {
+        Ok(found) if found.is_file && !found.is_symlink => {
+            in_time(fs.remove(target, discard, sandbox))
+                .await
+                .map_err(|error| failed_write(target, error))?;
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(failed_write(target, error)),
+    }
+    Ok(false)
 }
 
 /// The filesystem has no rename: the file goes over a copy, which also carries its mode.

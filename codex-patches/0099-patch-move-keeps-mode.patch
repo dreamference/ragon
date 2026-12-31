@@ -1,14 +1,19 @@
 diff --git a/codex-rs/apply-patch/src/lib.rs b/codex-rs/apply-patch/src/lib.rs
-index 1dbd236..8fe0fd5 100644
+index 1dbd236..c959c8e 100644
 --- a/codex-rs/apply-patch/src/lib.rs
 +++ b/codex-rs/apply-patch/src/lib.rs
-@@ -713,6 +713,9 @@ async fn apply_hunks_to_files(
-                         modified.push(affected_path);
-                         continue;
+@@ -679,4 +679,8 @@ async fn apply_hunks_to_files(
+                         done?;
+                     } else {
++                    let carried = ragon_same_file::write_with_mode(&path_uri, &dest_uri, &original_contents, &new_contents, fs, follow_symlinks, sandbox).await;
++                    delta.exact &= carried.is_ok();
++                    delta.half_written |= carried.is_err();
++                    if !carried? {
+                     try_write!(
+                         write_file_with_missing_parent_retry(
+@@ -692,4 +696,5 @@ async fn apply_hunks_to_files(
+                     );
                      }
-+                    if overwritten_move_content.is_none() {
-+                        ragon_same_file::keep_mode(&path_uri, &dest_uri, &new_contents, fs, follow_symlinks, sandbox).await?;
 +                    }
-                     ensure_not_directory(&path_uri, fs, follow_symlinks, sandbox)
-                         .await
-                         .with_context(|| {
+                     let dest_write_change_index = delta.changes.len();
+                     delta.changes.push(AppliedPatchChange {

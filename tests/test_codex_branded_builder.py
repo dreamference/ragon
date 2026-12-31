@@ -662,7 +662,7 @@ def test_the_patches_stay_small():
         ("0096-no-replay-of-written-patch.patch", 5_480),
         ("0097-patch-context-addition.patch", 834),
         ("0098-patch-keeps-context-text.patch", 3_680),
-        ("0099-patch-move-keeps-mode.patch", 719),
+        ("0099-patch-move-keeps-mode.patch", 960),
         ("0100-exec-rejected-image.patch", 1_596),
     ):
         assert sizes.pop(name) <= allowed
