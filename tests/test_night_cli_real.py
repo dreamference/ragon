@@ -391,6 +391,12 @@ def _init_scratch_git_repo_with_findings(tmp_path: Path) -> tuple[Path, Path]:
     return repo, log_path
 
 
+@pytest.mark.xfail(
+    sys.platform == "win32",
+    strict=True,
+    raises=AssertionError,
+    reason="bug #5123: the fixture expects the Unix interpreter spelling",
+)
 def test_night_autofill_cli_dry_run_and_fill_on_scratch_git_repo_with_todo_and_failing_test(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

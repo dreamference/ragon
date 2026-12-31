@@ -3,6 +3,7 @@
 `ip` never runs: `subprocess.run` is a stand-in. The addresses are labels, not real addresses.
 """
 
+import os
 import subprocess
 from types import SimpleNamespace
 
@@ -73,6 +74,12 @@ def test_only_each_ipv4_address_is_kept_once(monkeypatch):
     assert ForgeBind.lan_addresses(interfaces, avahi_text="") == ["lan-a", "lan-b"]
 
 
+@pytest.mark.xfail(
+    os.name == "nt",
+    strict=True,
+    raises=AssertionError,
+    reason="bug #5123: the service stand-in emits an unquoted Windows path",
+)
 def test_forge_leaves_out_interfaces_denied_by_the_running_avahi(monkeypatch, tmp_path):
     default = tmp_path / "avahi-daemon.conf"
     active = tmp_path / "avahi-daemon-active.conf"

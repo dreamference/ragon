@@ -521,6 +521,12 @@ def test_with_the_switch_on_the_shipped_command_takes_three_machines(
     assert "--machines" in capsys.readouterr().out
 
 
+@pytest.mark.xfail(
+    sys.platform == "win32",
+    strict=True,
+    raises=AssertionError,
+    reason="bug #5123: the Mac chain fixture uses the host platform",
+)
 def test_status_with_the_switch_on_and_nothing_set_up_names_the_chain_program(
     tmp_path, monkeypatch, capsys
 ) -> None:

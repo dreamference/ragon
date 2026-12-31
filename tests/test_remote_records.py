@@ -504,6 +504,12 @@ def test_setup_never_makes_a_secret_anew_that_is_there(seams, monkeypatch, capsy
 
 
 @pytest.mark.parametrize("name", ["store-key", "relay-secret"])
+@pytest.mark.xfail(
+    os.name == "nt",
+    strict=True,
+    raises=KeyError,
+    reason="bug #5123: snapshot keys use the Windows separator",
+)
 def test_the_control_planes_configuration_is_not_written_without_a_usable_secret(name):
     for secret in ("store-key", "relay-secret"):
         RemoteSettings.write_private(secret, "kept\n")
