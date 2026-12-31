@@ -124,6 +124,12 @@ AUTHORITY: Final[str] = "authority"
 # whether the authority's import had begun.
 RESTORE_DUE: Final[str] = "restore_due"
 RESTORE_FROM: Final[str] = "restore_from"
+# The state's note of a CODEX_HOME other than the user's Ragon folder, whose sessions no backup
+# holds. It is kept because the backup timer's environment does not carry the variable.
+CUSTOM_HISTORY: Final[str] = "custom_history"
+CUSTOM_HISTORY_LEFT_OUT: Final[str] = (
+    "the sessions and Ask results under CODEX_HOME {path}; copy that folder yourself"
+)
 SECTIONS: Final[tuple[str, ...]] = (*NODE_SECTIONS, IDENTITY, FOLDERS, AUTHORITY)
 SECTION_NAMES: Final[dict[str, str]] = {
     IDENTITY: "the pairing with its nodes",
@@ -1268,6 +1274,7 @@ class AdminBackups:
                 state["schedule_weekday"] = nxt.weekday()
             else:
                 state.pop("schedule_weekday", None)
+            self._note_history(state)
             self._save_state(state)
         except BaseException:
             self._rollback_schedule(
@@ -1639,6 +1646,21 @@ class AdminBackups:
             raise BackupError(MESSAGES["backup.unknown"])
         return folder
 
+    def _note_history(self, state: dict[str, Any]) -> str:
+        """Note in `state` where this environment keeps history when not in the Ragon folder.
+
+        Returns:
+            The folder noted now or by an earlier command, "" when there is none.
+        """
+        raw = os.environ.get("CODEX_HOME", "").strip()
+        if raw:
+            named = Path(raw).resolve()
+            if named == (self.home / ".ragon").resolve():
+                state.pop(CUSTOM_HISTORY, None)
+            else:
+                state[CUSTOM_HISTORY] = str(named)
+        return str(state.get(CUSTOM_HISTORY) or "")
+
     def _collect_primary(self, folder: Path, stamped: datetime) -> tuple[dict[str, bytes], str]:
         """Read what only a primary has; the users' folders go into a file of their own.
 
@@ -1661,6 +1683,15 @@ class AdminBackups:
         others = BackupFolders.others()
         if others:
             left_out.append(OTHER_HOMES_LEFT_OUT.format(count=others))
+        state = self._state()
+        before = state.get(CUSTOM_HISTORY)
+        history = self._note_history(state)
+        if state.get(CUSTOM_HISTORY) != before:
+            self._save_state(state)
+        elsewhere = BackupFolders(self.home)
+        elsewhere.root = Path(history)
+        if history and elsewhere.size():
+            left_out.append(CUSTOM_HISTORY_LEFT_OUT.format(path=history))
         if authority:
             sections[AUTHORITY] = authority
         name = Path(self.file_name_for(stamped, self._new_file_suffix())).stem + SUFFIX

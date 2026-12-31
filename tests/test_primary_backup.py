@@ -752,7 +752,6 @@ def test_linked_session_destination_is_reported_before_any_section_is_written(
         assert (linked / "rollout.jsonl").read_text(encoding="utf-8") == "backed-up session"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6389: custom CODEX_HOME sessions are silently omitted")
 def test_backup_includes_or_reports_custom_codex_home_history(
     standalone_backups, tmp_path, monkeypatch
 ):
@@ -780,6 +779,23 @@ def test_backup_includes_or_reports_custom_codex_home_history(
         assert ("codex_home" in summary or custom_home.name in summary) and any(
             phrase in summary for phrase in ("left out", "not in", "omitted", "skipped")
         ), f"Custom session missing from the archive and omission report: {result['summary']}"
+
+
+def test_a_scheduled_backup_without_codex_home_still_reports_the_custom_history(
+    standalone_backups, tmp_path, monkeypatch
+):
+    backups = standalone_backups
+    custom_home = tmp_path / "custom-history"
+    (custom_home / SESSION).parent.mkdir(parents=True)
+    (custom_home / SESSION).write_text("custom session", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(custom_home))
+    assert str(custom_home) in backups.run()["summary"]
+
+    monkeypatch.delenv("CODEX_HOME")
+    assert str(custom_home) in backups.run(scheduled=True)["summary"]
+
+    monkeypatch.setenv("CODEX_HOME", str(backups.home / ".ragon"))
+    assert "CODEX_HOME" not in backups.run()["summary"]
 
 
 def test_users_with_a_home_of_their_own_are_named_as_left_out(first, tmp_path, monkeypatch):
