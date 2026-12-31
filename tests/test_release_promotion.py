@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -357,3 +358,214 @@ def test_stage_rerun_after_a_failed_attempt_says_how_to_recover(tmp_path):
     runbook = (ROOT / "docs/dev/release-on-green.md").read_text(encoding="utf-8")
     recovered = rerun.returncode == 0 or ("delete" in said.lower() and "delete" in runbook.lower())
     assert recovered, said
+
+
+_GH_TOKEN = re.compile(r"\s*(?:(&&|\|\||==|!=|!|\(|\)|,)|'([^']*)'|([A-Za-z_][A-Za-z0-9_.-]*))")
+
+
+def _tokenize_gh(expr: str) -> list[tuple[str, str]]:
+    body = expr.strip()
+    if body.startswith("${{") and body.endswith("}}"):
+        body = body[3:-2].strip()
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(body):
+        match = _GH_TOKEN.match(body, pos)
+        assert match is not None, f"unparsed expression at {body[pos:]!r}"
+        op, string, ident = match.groups()
+        if op is not None:
+            tokens.append(("OP", op))
+        elif string is not None:
+            tokens.append(("STR", string))
+        elif ident is not None:
+            tokens.append(("ID", ident))
+        pos = match.end()
+    return tokens
+
+
+def _gh_equal(left: object, right: object) -> bool:
+    if isinstance(left, str) and isinstance(right, str):
+        return left.lower() == right.lower()
+    return left == right
+
+
+def _gh_call(name: str, args: list[object], dep_results: list[str]) -> object:
+    handlers = {
+        "always": lambda: True,
+        "cancelled": lambda: False,
+        "failure": lambda: "failure" in dep_results,
+        "success": lambda: all(r == "success" for r in dep_results),
+        "contains": lambda: str(args[1]).lower() in str(args[0]).lower(),
+        "startsWith": lambda: str(args[0]).lower().startswith(str(args[1]).lower()),
+    }
+    return handlers[name]()
+
+
+def _gh_atom(
+    tokens: list[tuple[str, str]], idx: int, context: dict[str, object], dep_results: list[str]
+) -> tuple[object, int]:
+    kind, value = tokens[idx]
+    idx += 1
+    if kind == "STR":
+        return value, idx
+    if (kind, value) == ("OP", "("):
+        inner, idx = _gh_or(tokens, idx, context, dep_results)
+        assert tokens[idx] == ("OP", ")")
+        return inner, idx + 1
+    if idx < len(tokens) and tokens[idx] == ("OP", "("):
+        idx += 1
+        call_args: list[object] = []
+        while tokens[idx] != ("OP", ")"):
+            arg, idx = _gh_or(tokens, idx, context, dep_results)
+            call_args.append(arg)
+            if tokens[idx] == ("OP", ","):
+                idx += 1
+        return _gh_call(value, call_args, dep_results), idx + 1
+    if value in ("true", "false"):
+        return value == "true", idx
+    return context.get(value, ""), idx
+
+
+def _gh_unary(
+    tokens: list[tuple[str, str]], idx: int, context: dict[str, object], dep_results: list[str]
+) -> tuple[object, int]:
+    if idx < len(tokens) and tokens[idx] == ("OP", "!"):
+        val, next_idx = _gh_unary(tokens, idx + 1, context, dep_results)
+        return not bool(val), next_idx
+    return _gh_atom(tokens, idx, context, dep_results)
+
+
+def _gh_eq(
+    tokens: list[tuple[str, str]], idx: int, context: dict[str, object], dep_results: list[str]
+) -> tuple[object, int]:
+    val, idx = _gh_unary(tokens, idx, context, dep_results)
+    while idx < len(tokens) and tokens[idx][0] == "OP" and tokens[idx][1] in ("==", "!="):
+        op = tokens[idx][1]
+        rhs, idx = _gh_unary(tokens, idx + 1, context, dep_results)
+        eq = _gh_equal(val, rhs)
+        val = eq if op == "==" else not eq
+    return val, idx
+
+
+def _gh_and(
+    tokens: list[tuple[str, str]], idx: int, context: dict[str, object], dep_results: list[str]
+) -> tuple[object, int]:
+    val, idx = _gh_eq(tokens, idx, context, dep_results)
+    while idx < len(tokens) and tokens[idx] == ("OP", "&&"):
+        rhs, idx = _gh_eq(tokens, idx + 1, context, dep_results)
+        val = rhs if bool(val) else val
+    return val, idx
+
+
+def _gh_or(
+    tokens: list[tuple[str, str]], idx: int, context: dict[str, object], dep_results: list[str]
+) -> tuple[object, int]:
+    val, idx = _gh_and(tokens, idx, context, dep_results)
+    while idx < len(tokens) and tokens[idx] == ("OP", "||"):
+        rhs, idx = _gh_and(tokens, idx + 1, context, dep_results)
+        val = val if bool(val) else rhs
+    return val, idx
+
+
+def _job_should_run(job: dict, dep_outcomes: dict[str, str], inputs: dict[str, object]) -> bool:
+    dep_results = list(dep_outcomes.values())
+    raw = str(job.get("if", ""))
+    if not raw:
+        return all(r == "success" for r in dep_results)
+    status_funcs = ("always()", "failure()", "cancelled()", "success()")
+    if (
+        dep_results
+        and not any(fn in raw for fn in status_funcs)
+        and not all(r == "success" for r in dep_results)
+    ):
+        return False
+    context: dict[str, object] = {
+        **{f"inputs.{k}": v for k, v in inputs.items()},
+        **{f"needs.{name}.result": outcome for name, outcome in dep_outcomes.items()},
+    }
+    tokens = _tokenize_gh(raw)
+    val, end = _gh_or(tokens, 0, context, dep_results)
+    assert end == len(tokens)
+    return bool(val)
+
+
+def _expand_step_env(raw_env: dict[str, object], inputs: dict[str, object]) -> dict[str, str]:
+    expanded: dict[str, str] = {}
+    for key, raw_val in raw_env.items():
+        text = str(raw_val).strip()
+        if text.startswith("${{") and text.endswith("}}"):
+            expr = text[3:-2].strip()
+            if expr.startswith("inputs."):
+                val = inputs[expr.removeprefix("inputs.")]
+                expanded[key] = str(val).lower() if isinstance(val, bool) else str(val)
+                continue
+        expanded[key] = text
+    return expanded
+
+
+def _run_job_steps(spec: dict, repo: Path, inputs: dict[str, object]) -> tuple[str, str]:
+    assert "uses" not in spec, "reusable workflow job ran instead of failing fast"
+    for step in spec.get("steps", []):
+        if "run" not in step:
+            continue
+        step_env = {
+            **os.environ,
+            "VERSION": "0.9.12",
+            "TAG": "v0.9.12",
+            **_expand_step_env(step.get("env", {}), inputs),
+        }
+        done = subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", step["run"]],
+            cwd=repo,
+            env=step_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            return "failure", done.stdout + done.stderr
+    return "success", ""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs Ubuntu release.yml bash steps")
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #5497: release.yml skips every job for 0.9.12 with prerelease set",
+)
+def test_prerelease_of_the_promoted_version_fails_with_a_message(tmp_path):
+    workflow = yaml.safe_load((WORKFLOWS / "release.yml").read_text(encoding="utf-8"))
+    declared = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
+    inputs = {name: spec.get("default", "") for name, spec in declared.items()}
+    inputs.update({"version": "0.9.12", "prerelease": True, "winget_refresh": False})
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+
+    all_jobs: dict[str, dict] = workflow["jobs"]
+    outcomes: dict[str, str] = {}
+    messages: list[str] = []
+    while len(outcomes) < len(all_jobs):
+        for name, spec in all_jobs.items():
+            if name in outcomes:
+                continue
+            needs = spec.get("needs", [])
+            deps = [needs] if isinstance(needs, str) else list(needs)
+            if any(d not in outcomes for d in deps):
+                continue
+            if not _job_should_run(spec, {d: outcomes[d] for d in deps}, inputs):
+                outcomes[name] = "skipped"
+                continue
+            outcome, said = _run_job_steps(spec, repo, inputs)
+            outcomes[name] = outcome
+            if said:
+                messages.append(said)
+
+    executed = [name for name, state in outcomes.items() if state != "skipped"]
+    assert executed, "every job was skipped"
+    assert any(outcomes[name] == "failure" for name in executed), outcomes
+    combined = "\n".join(messages)
+    assert "0.9.12" in combined
+    assert "pre-release" in combined.lower() or "full version" in combined.lower()
+    for forbidden in ("promote", "build", "release"):
+        assert outcomes[forbidden] == "skipped"
