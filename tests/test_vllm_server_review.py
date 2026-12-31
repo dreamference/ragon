@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import subprocess
 
 import pytest
 
@@ -419,3 +420,42 @@ def test_after_a_refused_unload_the_next_load_tries_another_adapter(tmp_path):
     assert held == {"a", "b"}
     assert asyncio.run(adapters.ensure_loaded("c", listing)) is None
     assert held == {"a", "c"}
+
+
+PLAIN_KEY = "review-engine-key-value"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6771: the start line holds the engine's key")
+@pytest.mark.parametrize(
+    ("model", "engine"), [("qwen2.5-coder-32b", None), (DEFAULT_MODEL_ALIAS, "sglang")]
+)
+def test_the_start_line_holds_back_the_engines_key(monkeypatch, capsys, tmp_path, model, engine):
+    from test_ragon_serve_engine import _stub_start
+
+    from dreamference.vllm_server import vllm_server_manager as vsm
+    from dreamference.vllm_server.model_gate import ModelGate
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    mgr, build = VLLMServerManager(), VLLMServerManager.build_launch_command
+    _stub_start(monkeypatch, mgr, {})
+    monkeypatch.setattr(mgr, "build_launch_command", lambda **kw: build(mgr, **kw))
+    monkeypatch.setattr(ModelGate, "require_ports", classmethod(lambda cls, *a: None))
+    ran: list = []
+
+    def run(cmd, **kwargs):
+        ran.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(vsm.subprocess, "run", run)
+    mgr.start_server(model=model, engine=engine, api_key=PLAIN_KEY, background=False, gate=False)
+    out = capsys.readouterr().out
+    line = next(row for row in out.splitlines() if "Starting GB10 vLLM Server" in row)
+    assert PLAIN_KEY not in out
+    # The rest of the command is still there to be read.
+    assert " --api-key <hidden> " in line
+    assert " docker run " in line
+    # The engine itself is given the key.
+    launched = next(cmd for cmd in ran if cmd[:2] == ["docker", "run"] and "--api-key" in cmd)
+    assert launched[launched.index("--api-key") + 1] == PLAIN_KEY
