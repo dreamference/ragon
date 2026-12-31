@@ -149,6 +149,69 @@ def test_installed_mac_speech_provisions_or_reports_missing_weights(tmp_path, mo
     )
 
 
+def _image_weights(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    for path in siglip_onnx_server.model_files(folder):
+        path.touch()
+
+
+def test_images_status_handles_unreadable_weights(tmp_path, monkeypatch):
+    folder = tmp_path / IMAGES
+    monkeypatch.setattr(mac_sidecars, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(mac_sidecars, "LAUNCH_DAEMONS", tmp_path / "ld")
+    original = Path.is_file
+
+    def inaccessible(path):
+        if path.parent == folder:
+            raise PermissionError("unreadable image model")
+        return original(path)
+
+    monkeypatch.setattr(Path, "is_file", inaccessible)
+    run = PerLabelLaunchctl({mac_sidecars.IMAGES_LABEL: RUNNING_TEXT})
+    assert "local model weights missing" in MacSidecars.status_lines(run, only=IMAGES)[0]
+
+
+@pytest.mark.parametrize("name", [IMAGES, SPEECH])
+def test_model_status_uses_installed_plist(tmp_path, monkeypatch, name):
+    data = tmp_path / "custom"
+    daemons = tmp_path / "ld"
+    monkeypatch.setattr(mac_sidecars, "DATA_ROOT", tmp_path / "wrong")
+    monkeypatch.setattr(mac_sidecars, "LAUNCH_DAEMONS", daemons)
+    _image_weights(data / IMAGES)
+    speech = data / SPEECH
+    speech.mkdir()
+    for filename in ("model.bin", "config.json", "tokenizer.json"):
+        (speech / filename).touch()
+    run = PerLabelLaunchctl({})
+    MacSidecars.install(
+        make_bundle(tmp_path / "bundle"),
+        PlatformCaps.parse(None),
+        run,
+        daemons,
+        data,
+        tmp_path / "log",
+        names=(name,),
+    )
+    run.texts[mac_sidecars._label(name)] = RUNNING_TEXT
+    status = MacSidecars.status_lines(run, only=name, probe=lambda _: True)[0]
+    assert "running (pid 412)" in status
+
+
+def test_installer_leaves_images_unloaded_without_weights(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(mac_sidecars, "LAUNCH_DAEMONS", tmp_path / "ld")
+    monkeypatch.setattr(mac_sidecars, "DATA_ROOT", tmp_path / "data")
+    monkeypatch.setattr(mac_sidecars, "LOG_DIR", tmp_path / "log")
+    monkeypatch.setattr(mac_sidecars, "_client_secret", lambda: None)
+    layout = make_bundle(tmp_path / "bundle")
+    run = PerLabelLaunchctl({})
+    assert mac_sidecars.main(["install", "--bundle", str(layout.root)], run) == 0
+    assert not any(
+        c[1] == "bootstrap" and Path(c[3]).stem == mac_sidecars.IMAGES_LABEL for c in run.calls
+    )
+    assert "Image search: unavailable (local model weights missing)" in capsys.readouterr().err
+    assert "local model weights missing" in MacSidecars.status_lines(run, only=IMAGES)[0]
+
+
 def test_a_bad_layout_installs_nothing(tmp_path):
     layout = make_bundle(tmp_path / "bundle", with_searx=False)
     run = PerLabelLaunchctl({})
