@@ -428,6 +428,13 @@ pub fn check(set: &Path, scratch_parent: &Path, git: &Path) -> Result<(), String
     result
 }
 
+/// Renames one of the data folders. The tests cut a restore off here, or let the rename fail.
+fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    tests::before_move(from)?;
+    fs::rename(from, to)
+}
+
 /// Replaces this node's data folder with the set's (the forge must be stopped), moving the
 /// current one aside; restores the set's secrets, re-renders `app.ini` and rewrites the hooks.
 /// Returns where the previous data folder went.
@@ -441,12 +448,12 @@ pub fn install(set: &Path, forgejo: &Forgejo, host: &str, run_user: &str) -> Res
     }
     let aside = if data.exists() {
         let to = paths.root.join(format!("data.before-{}", &set_name(now())[6..]));
-        fs::rename(&data, &to).map_err(|e| e.to_string())?;
+        move_folder(&data, &to).map_err(|e| e.to_string())?;
         Some(to)
     } else {
         None
     };
-    fs::rename(&building, &data).map_err(|e| e.to_string())?;
+    move_folder(&building, &data).map_err(|e| e.to_string())?;
     let text = fs::read_to_string(set.join("secrets.json")).map_err(|e| format!("the set's secrets: {e}"))?;
     if let Ok(Value::Object(secrets)) = serde_json::from_str::<Value>(&text) {
         for key in SECRET_FILES.iter().chain([&DENYLIST_KEY]) {
@@ -717,5 +724,229 @@ mod tests {
         only_old_left(&dumps);
         remove_tree(&deep);
         assert!(!deep.exists());
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Stop {
+        /// The process ends before the rename: no line of `install` runs after it.
+        Cut,
+        /// The rename itself fails.
+        Fail,
+    }
+
+    thread_local! {
+        /// Before which rename the restore stops, by the start of the moved folder's name; once.
+        static STOP: std::cell::Cell<Option<(&'static str, Stop)>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn before_move(from: &Path) -> std::io::Result<()> {
+        let Some((name, stop)) = STOP.get() else { return Ok(()) };
+        if !from.file_name().unwrap().to_string_lossy().starts_with(name) {
+            return Ok(());
+        }
+        STOP.set(None);
+        assert!(stop == Stop::Fail, "the restore is cut off here");
+        Err(std::io::Error::other("the rename fails here"))
+    }
+
+    const FIRST_RENAME: &str = "data";
+    const SECOND_RENAME: &str = "data.restoring-";
+    const JOURNAL: &str = "restore-journal.json";
+
+    /// Keeps its calls in `calls`; `admin regenerate hooks` fails while `hooks-fail` is there.
+    const FAKE_FORGEJO: &str = r#"use std::io::Write;
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let here = std::env::current_exe().unwrap();
+    let calls = here.with_file_name("calls");
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(calls).unwrap();
+    writeln!(log, "{}", args[0]).unwrap();
+    std::process::exit((args[0] == "admin" && here.with_file_name("hooks-fail").exists()) as i32);
+}
+"#;
+
+    /// A node whose data folder holds `former.txt`, and a set with a repository and a secret.
+    struct Node {
+        _dir: tempfile::TempDir,
+        forgejo: Forgejo,
+        install: PathBuf,
+        set: PathBuf,
+    }
+
+    impl Node {
+        fn new() -> Node {
+            let dir = tempfile::tempdir().unwrap();
+            let (_, _, dumps, _) = with_good_set(dir.path());
+            let set = dumps.join(OLD);
+            fs::write(set.join("secrets.json"), r#"{"admin-token": "the-set's"}"#).unwrap();
+            let install = dir.path().join("install");
+            fs::create_dir_all(&install).unwrap();
+            let paths = Paths::at(dir.path().join("forge"));
+            let forgejo = Forgejo::new(&paths, &install);
+            let source = dir.path().join("forgejo.rs");
+            fs::write(&source, FAKE_FORGEJO).unwrap();
+            let out = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+                .args(["--edition", "2024", "-o"])
+                .arg(&forgejo.program)
+                .arg(&source)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            fs::create_dir_all(paths.repositories()).unwrap();
+            fs::write(paths.data().join("former.txt"), "former").unwrap();
+            write_secret(&paths, "admin-token", "the-former").unwrap();
+            Node { _dir: dir, forgejo, install, set }
+        }
+
+        fn restore(&self) -> Result<Option<PathBuf>, String> {
+            install(&self.set, &self.forgejo, "n", "ragon")
+        }
+
+        fn cut_restore_before(&self, rename: &'static str) {
+            STOP.set(Some((rename, Stop::Cut)));
+            let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.restore()));
+            assert!(cut.is_err() && STOP.get().is_none(), "the restore was not cut off");
+        }
+
+        /// The service's start, to the end of the stand-in for Forgejo.
+        fn start(&self) -> i32 {
+            let serve = crate::serve::Serve {
+                host: "n".into(),
+                node_id: "n".into(),
+                run_user: "ragon".into(),
+                ports: crate::app_ini::Ports { http: 1, ssh: 2 },
+                found: Some(Vec::new()),
+                ready_within: std::time::Duration::ZERO,
+            };
+            crate::serve::serve(&self.forgejo.paths, &self.install, &serve)
+        }
+
+        fn calls(&self) -> Vec<String> {
+            let calls = fs::read_to_string(self.install.join("calls")).unwrap_or_default();
+            calls.lines().map(str::to_string).collect()
+        }
+
+        /// The folders beside the data folder whose names start so.
+        fn beside(&self, name: &str) -> Vec<PathBuf> {
+            let all = fs::read_dir(&self.forgejo.paths.root).unwrap().flatten().map(|e| e.path());
+            all.filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(name)).collect()
+        }
+
+        fn has_the_sets_data(&self) -> bool {
+            let paths = &self.forgejo.paths;
+            paths.repositories().join("forge-admin/p1.git").is_dir() && !paths.data().join("former.txt").exists()
+        }
+
+        fn has_the_former_data(&self) -> bool {
+            self.forgejo.paths.data().join("former.txt").is_file()
+        }
+
+        fn token(&self) -> Option<String> {
+            read_secret(&self.forgejo.paths, "admin-token").unwrap()
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "bug #6807")]
+    fn an_interrupted_swap_is_finished_at_the_next_start() {
+        // An installer's run (`secure`) or an older version leaves an empty data folder in the gap.
+        for (rename, empty_data) in [(SECOND_RENAME, false), (SECOND_RENAME, true), (FIRST_RENAME, false)] {
+            let node = Node::new();
+            node.cut_restore_before(rename);
+            if empty_data {
+                crate::settings::make_folders(&node.forgejo.paths).unwrap();
+            }
+            assert_eq!(node.start(), 0);
+            assert!(node.has_the_sets_data(), "bug #6807: the forge started without the set's data ({rename})");
+            assert_eq!(node.token().as_deref(), Some("the-set's"));
+            assert_eq!(node.calls(), ["admin", "web"], "the hooks are written before Forgejo runs");
+            let kept = node.beside("data.before-");
+            assert!(kept.len() == 1 && kept[0].join("former.txt").is_file(), "{kept:?}");
+            assert!(node.beside("data.restoring-").is_empty() && node.beside(JOURNAL).is_empty());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "bug #6807")]
+    fn an_interrupted_swap_whose_new_data_is_gone_puts_the_former_folder_back() {
+        for empty_data in [false, true] {
+            let node = Node::new();
+            node.cut_restore_before(SECOND_RENAME);
+            remove_tree(&node.beside("data.restoring-")[0]);
+            if empty_data {
+                crate::settings::make_folders(&node.forgejo.paths).unwrap();
+            }
+            assert_eq!(node.start(), 0);
+            assert!(node.has_the_former_data(), "bug #6807: the forge started without its former data");
+            assert_eq!(node.token().as_deref(), Some("the-former"));
+            assert!(node.beside("data.before-").is_empty() && node.beside(JOURNAL).is_empty());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "bug #6807")]
+    fn a_failed_rename_puts_the_former_folder_back_at_once() {
+        for rename in [SECOND_RENAME, FIRST_RENAME] {
+            let node = Node::new();
+            STOP.set(Some((rename, Stop::Fail)));
+            let why = node.restore().unwrap_err();
+            assert!(why.contains("the rename fails here"), "{why}");
+            assert!(node.has_the_former_data(), "bug #6807: the former data folder is not back");
+            assert!(node.beside("data.").is_empty() && node.beside(JOURNAL).is_empty());
+            assert_eq!(node.start(), 0);
+            assert!(node.has_the_former_data(), "a restore that was put back is not finished later");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "bug #6807")]
+    fn a_swap_that_cannot_be_settled_keeps_the_forge_stopped() {
+        let node = Node::new();
+        node.cut_restore_before(SECOND_RENAME);
+        // A restore that still runs holds the lock.
+        let running = lock(&node.forgejo.paths.dumps()).unwrap();
+        assert_eq!(node.start(), crate::serve::REFUSED, "bug #6807: the forge started in the middle of a restore");
+        drop(running);
+        let journal = node.forgejo.paths.root.join(JOURNAL);
+        let whole = fs::read_to_string(&journal).unwrap();
+        for damaged in ["", "{}", &whole.replace("data.", "../data.")] {
+            fs::write(&journal, damaged).unwrap();
+            assert_eq!(node.start(), crate::serve::REFUSED, "{damaged}");
+        }
+        assert!(node.calls().is_empty() && !node.forgejo.paths.data().exists());
+        fs::write(&journal, whole).unwrap();
+        assert_eq!(node.start(), 0);
+        assert!(node.has_the_sets_data());
+    }
+
+    #[test]
+    #[should_panic(expected = "bug #6807")]
+    fn a_restore_cut_off_after_the_swap_gets_its_secrets_and_hooks_at_the_next_start() {
+        let node = Node::new();
+        let hooks_fail = node.install.join("hooks-fail");
+        fs::write(&hooks_fail, "").unwrap();
+        assert!(node.restore().unwrap_err().contains("regenerate hooks"));
+        write_secret(&node.forgejo.paths, "admin-token", "the-former").unwrap();
+        assert_eq!(node.start(), crate::serve::REFUSED, "bug #6807: the forge started without its hooks");
+        fs::remove_file(&hooks_fail).unwrap();
+        assert_eq!(node.start(), 0);
+        assert_eq!(node.calls(), ["admin", "admin", "admin", "web"]);
+        assert!(node.has_the_sets_data() && node.token().as_deref() == Some("the-set's"));
+        assert!(node.beside(JOURNAL).is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "bug #6807")]
+    fn a_second_restore_first_settles_the_one_that_was_broken_off() {
+        let node = Node::new();
+        node.cut_restore_before(SECOND_RENAME);
+        // The folders kept aside are named by the second.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let aside = node.restore().unwrap();
+        assert!(aside.is_some(), "bug #6807: the second restore found no data folder");
+        assert!(node.has_the_sets_data() && node.beside("data.restoring-").is_empty());
+        let kept = node.beside("data.before-");
+        assert!(kept.len() == 2 && kept.iter().any(|k| k.join("former.txt").is_file()), "{kept:?}");
+        assert!(node.beside(JOURNAL).is_empty());
     }
 }
