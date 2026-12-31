@@ -2772,10 +2772,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         : Promise.resolve(null);
       dispatch({ type: "archived", threadId });
       setFound((list) => list && { ...list, hits: list.hits.filter((result) => result.thread.id !== threadId) });
-      await removed;
+      void removed.finally(claim.release);
       return { threadId, removed };
-    } finally {
+    } catch (error) {
       await claim.release();
+      throw error;
     }
   };
   type Archived = Awaited<ReturnType<typeof archiveOne>>;
@@ -2903,12 +2904,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         try {
           await client.request("thread/delete", { threadId: thread.id });
           done.push(thread.id);
-          if (link && bridge.git.available() && !permanentWorktrees.includes(link.checkout)) {
-            await bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, thread.id).catch(notice);
-          }
-          setLink(thread.id, null);
-        } finally {
+          const removed = link && bridge.git.available() && !permanentWorktrees.includes(link.checkout)
+            ? bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, thread.id).catch(notice)
+            : Promise.resolve();
+          void removed.finally(claim.release);
+          dispatch({ type: "notification", notification: { method: "thread/deleted", params: { threadId: thread.id } } as ServerNotification });
+          setFound((list) => list && { ...list, hits: list.hits.filter((result) => result.thread.id !== thread.id) });
+        } catch (error) {
           await claim.release();
+          throw error;
         }
       }
     } catch (error) {
@@ -3775,6 +3779,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     movingWork.current.set(threadId, []);
     let reservation: string | null = null;
     const read = () => ({ state: stateRef.current, links: prefsRef.current.worktreeThreads });
+    const requireIdle = async (roots: string[]) => {
+      if (isWorking(stateRef.current, threadId) || (await busyInCheckouts(read, roots, threadId, enclosingRoot)).length) {
+        throw new Error(handOffBusy);
+      }
+    };
     const claimRoots = async (roots: string[]) => {
       const keys = new Set(roots.map(checkoutKey));
       if ([...movingWork.current].some(([id, claimed]) => id !== threadId && claimed.some((root) => keys.has(checkoutKey(root))))) {
@@ -3783,9 +3792,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (sendingIn(roots)) throw new Error("Stop the turn before handing the chat off.");
       movingWork.current.set(threadId, roots);
       if (HOST === "electron") reservation = await bridge.worktrees.reserve("move", threadId, roots, reservation ?? undefined);
-      if (isWorking(stateRef.current, threadId) || (await busyInCheckouts(read, roots, threadId, enclosingRoot)).length) {
-        throw new Error(handOffBusy);
-      }
+      await requireIdle(roots);
     };
     try {
       let link = prefsRef.current.worktreeThreads[threadId];
@@ -3799,7 +3806,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         await claimRoots([created.sourceRoot, created.root]);
         if (!await setLink(threadId, link)) return;
       }
-      if (direction === "toWorktree") await bridge.worktrees.bind(link.checkout, threadId);
+      if (direction === "toWorktree") {
+        await bridge.worktrees.bind(link.checkout, threadId);
+        await requireIdle([link.source, link.checkout]);
+      }
       const moved = await bridge.worktrees.handOff(direction, link.checkout, link.source, wtSettings.root, threadId, reservation ?? undefined);
       if (moved?.localDetachedAt) {
         notice(`The local checkout switched to detached HEAD at ${moved.localDetachedAt.slice(0, 8)}.`);
@@ -4156,7 +4166,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const from = draftKeyRef.current;
     const claim = tells ? await reserveUse(threadId, workFolder).catch((error) => { notice(error); return null; }) : null;
     try {
-      if (tells && (!claim || !front.holds())) return;
+      if (tells && !front.holds()) return;
+      if (tells && !claim) {
+        if (!fromComposer) setDraft(`/${command.name}${args ? ` ${args}` : ""}`);
+        return;
+      }
       if (fromComposer) {
         setDraft("");
         if (!selected) setOpened(null);

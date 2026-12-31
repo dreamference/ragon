@@ -11,12 +11,11 @@ start_run 6311 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 
 copy_source desktop ragon-rs/web/policy.json ragon-rs/web/admin-rest.json
 cd "$fixture/source/desktop/electron"
-export ELECTRON_SKIP_BINARY_DOWNLOAD=1
 install_js
 npm test -- src/main-router.test.ts -t '#6311' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/router.json"
 expect_vitest_passes "$RUN_EVIDENCE/router.json" 1 '#6311'
 cd "$fixture/source/desktop/ui"
 install_js
 npm test -- src/appWorktreeHandoff.test.tsx -t '#6311' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/vitest.json"
-expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 9 '#6311'
+expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 10 '#6311'
 finish_run
