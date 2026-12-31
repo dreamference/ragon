@@ -172,3 +172,31 @@ def test_packed_advisor_names_missing_program(tmp_path, advisor_build) -> None:
         exc.value.code
         == "Advisor dependency is missing expected unused program: torch/bin/protoc.exe"
     )
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6461: the desk check skips addons")
+def test_the_desk_bundle_check_step_refuses_an_addon_without_its_runtime(tmp_path: Path) -> None:
+    """Run the desk-bundles workflow's own check command over a bundle tree."""
+    workflow = (ROOT / ".github/workflows/desk-bundles.yml").read_text(encoding="utf-8")
+    command = next(
+        line.split()[1:]
+        for line in workflow.splitlines()
+        if line.strip().startswith("python3 scripts/check_windows_crt.py")
+    )
+    command = [word for word in command if word != '"$RUNNER_TEMP/desk-crt"']
+    pe = (ROOT / "tests/fixtures/windows-crt-imports.pe").read_bytes()
+    python = tmp_path / "python"
+    python.mkdir()
+    (python / "python.exe").write_bytes(pe)
+    for name in ("vcruntime140.dll", "msvcp140_1.dll"):
+        (python / name).touch()
+    addon = tmp_path / "node" / "node_modules" / "@skia-canvas" / "win32-x64"
+    addon.mkdir(parents=True)
+    (addon / "skia.node").write_bytes(pe)
+
+    result = subprocess.run(
+        [sys.executable, *command, str(tmp_path)], cwd=ROOT, capture_output=True, text=True
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "skia.node: imports VCRUNTIME140.dll" in result.stderr

@@ -156,6 +156,34 @@ def _stage(tmp: Path, target: str) -> Path:
     return B.stage_bundle(target, pins, source, tmp / "stage", "unused-cc")
 
 
+WINDOWS_RUNTIME: Final = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6461: no runtime beside the addon")
+def test_the_windows_bundle_ships_the_visual_cpp_runtime_beside_its_addons(tmp_path: Path) -> None:
+    """Node looks for an addon's libraries beside the addon, not beside node.exe."""
+    pins, offline = make_fixtures(tmp_path, B.WINDOWS)
+    addon = offline / "node_modules" / "@skia-canvas" / "win32-x64"
+    addon.mkdir(parents=True)
+    shutil.copy2(ROOT / "tests" / "fixtures" / "windows-crt-imports.pe", addon / "skia.node")
+    crt = offline / "windows-crt"
+    crt.mkdir()
+    for name in WINDOWS_RUNTIME:
+        (crt / name).write_bytes(f"runtime {name}".encode())
+    (crt / "VERSION.txt").write_text("14.0.0-test\n", encoding="utf-8")
+
+    source = B.Source(offline, tmp_path / "cache")
+    root = B.stage_bundle(B.WINDOWS, pins, source, tmp_path / "stage", "unused-cc")
+
+    beside = root / "node" / "node_modules" / "@skia-canvas" / "win32-x64"
+    assert sorted(file.name for file in beside.glob("*.dll")) == list(WINDOWS_RUNTIME)
+    for name in WINDOWS_RUNTIME:
+        assert (beside / name).read_bytes() == f"runtime {name}".encode()
+    licence = (beside / "MICROSOFT-VC-RUNTIME-LICENSE.txt").read_text(encoding="utf-8")
+    assert "14.0.0-test" in licence and "https://aka.ms/vs/17/redistribution" in licence
+    assert licence.strip() in (root / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+
+
 def test_darwin_wheel_platforms_do_not_exceed_macos_12_floor() -> None:
     """Reject wheel tags whose minimum system exceeds the Mac client floor."""
     for target in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
