@@ -256,8 +256,8 @@ def test_run_5279_script_keeps_the_mac_run_contract() -> None:
 
 @pytest.mark.parametrize("target", TARGETS)
 def test_real_pins_pass_the_gate(target: str) -> None:
-    """The committed pins hold 29 reviewed wheels for every target."""
-    assert len(B.check_gate(REAL_PINS, target)) == 29
+    """The committed pins hold 30 reviewed wheels for every target."""
+    assert len(B.check_gate(REAL_PINS, target)) == 30
 
 
 def test_cpython_pins_are_the_upstream_standalone_archives() -> None:

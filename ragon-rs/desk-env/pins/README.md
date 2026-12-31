@@ -15,8 +15,9 @@ Use the same requirements files to get the distribution names for the
 desk `pip` and `uv` stand-ins. Treat names case-insensitively and
 normalize runs of `-`, `_` and `.` to a single hyphen.
 
-The six dependencies beyond §4.1 are `cffi`, `charset-normalizer`,
-`cryptography`, `et-xmlfile`, `pycparser`, and `typing-extensions`.
+The seven dependencies beyond §4.1 are `cffi`, `charset-normalizer`,
+`cryptography`, `et-xmlfile`, `olefile`, `pycparser`, and
+`typing-extensions`.
 Intel macOS uses `cryptography` 48.0.1 because 51.0.0 has no compatible
 wheel. The other targets use 51.0.0. License comments record the Python
 distribution licenses from wheel metadata or license files.
