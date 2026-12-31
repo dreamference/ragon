@@ -1,4 +1,4 @@
-# est_minutes=6 needs=none platform=windows scope=platform-specific kit=none tools=git.exe,cargo.exe,non-utc-timezone
+# est_minutes=6 needs=none platform=windows scope=platform-specific kit=none tools=git.exe,cargo.exe,tar.exe,powershell.exe,non-utc-timezone
 # The Windows spending day follows the local time of the node.
 # The box needs a time zone other than UTC; without it common.ps1 reports non-utc-timezone as missing and the run waits for another box.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')

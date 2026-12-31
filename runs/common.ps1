@@ -19,6 +19,10 @@ function Get-MissingRunTools([string]$ScriptPath) {
             if ($env:RUN_DISPOSABLE_WINDOWS -cne '1') { $tool }
         } elseif ($tool -ceq 'lan-ipv6') {
             # No program: an active network card has a preferred IPv6 address other than loopback.
+            if (@(Get-Command -Name Get-NetAdapter, Get-NetIPAddress -ErrorAction SilentlyContinue).Count -lt 2) {
+                $tool
+                continue
+            }
             $up = @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object Status -eq Up |
                 ForEach-Object { $_.ifIndex })
             $addresses = @(Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore ActiveStore `

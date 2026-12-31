@@ -1,4 +1,4 @@
-# est_minutes=6 needs=none platform=windows scope=platform-specific kit=none tools=git.exe,cargo.exe,lan-ipv6
+# est_minutes=6 needs=none platform=windows scope=platform-specific kit=none tools=git.exe,cargo.exe,tar.exe,powershell.exe,lan-ipv6
 # The Windows LAN certificate names only eligible local IPv6 addresses.
 # The box needs an active IPv6 address; without it common.ps1 reports lan-ipv6 as missing and the run waits for another box.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
