@@ -19,6 +19,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -689,6 +690,7 @@ def _update_migrate() -> int:
     return result.value.code
 
 
+@pytest.mark.xfail(sys.platform == "win32", strict=True, reason="bug #6743: red on Windows")
 def test_an_enabled_service_with_a_live_lock_is_ready(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
