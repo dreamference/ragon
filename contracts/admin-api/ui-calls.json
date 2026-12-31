@@ -66,7 +66,7 @@
   "desktop/ui/src/admin/help/helpText.ts": 1,
   "desktop/ui/src/admin/production.ts": 10,
   "desktop/ui/src/admin/transport.ts": 2,
-  "desktop/electron/src/admin-forward.ts": 18,
+  "desktop/electron/src/admin-forward.ts": 19,
   "desktop/electron/src/remote-sessions.ts": 3,
   "desktop/electron/src/admin-connection.ts": 1
  }
