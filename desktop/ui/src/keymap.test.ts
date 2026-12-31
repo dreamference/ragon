@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import guide from "../../../docs/dev/desktop.md?raw";
+import electronSpec from "../../../specs/DREAMFERENCE_RAGON_DESKTOP_ELECTRON.md?raw";
 import { KEYMAP, chordOf, conflicts, keyAction, keyLabel, matches, matchesChord, parseChord, setMacKeys, shortcutLabel } from "./keymap";
 
 // The table as Linux and Windows read it, whatever machine runs the tests; the Mac's own test sets it.
@@ -138,5 +139,6 @@ describe("the Desktop guide (bug #6495)", () => {
     setMacKeys(true);
     const onMac = shortcutLabel("newWindow");
     expect(guide).toContain(`File › New Window, ${elsewhere}; ${onMac} on a Mac`);
+    expect(electronSpec).toContain(`File › New Window (${elsewhere}; ${onMac} on a Mac;`);
   });
 });

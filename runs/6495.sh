@@ -10,7 +10,7 @@ export RUN_EVIDENCE="${RUN_EVIDENCE:-$(mktemp -d)}"
 source "$RUN_REPO/runs/common.bash"
 start_run 6495 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 [[ $(git -C "$RUN_REPO" rev-parse HEAD) == "$RUN_HEAD" ]]
-copy_source desktop docs/dev
+copy_source desktop docs/dev specs/DREAMFERENCE_RAGON_DESKTOP_ELECTRON.md
 cd "$fixture/source/desktop/ui"
 install_js
 npm test -- src/keymap.test.ts -t '#6495' --reporter=json --outputFile="$RUN_EVIDENCE/vitest.json"
