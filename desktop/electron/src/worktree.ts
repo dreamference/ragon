@@ -583,13 +583,20 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
   const current = name ? await snapshot(root, name, true) : null;
   const head = name ? (await git(root, ["rev-parse", "HEAD"])).trim() : null;
   let saved = current;
+  let refresh = true;
   if (pending !== null) {
     const record = /^([0-9a-f]{40}|[0-9a-f]{64}) (-|[0-9a-f]{40}|[0-9a-f]{64})$/.exec(pending);
-    if (!record || record[1] !== head) throw new GitError("cannot verify the snapshot from the interrupted worktree removal");
-    saved = record[2] === "-" ? null : record[2];
-    // The failed removal can only have taken files away. Keep any later edits in the checkout.
-    const changed = await git(root, ["diff", "--name-only", "--no-renames", "--ignore-submodules=none", "--diff-filter=d", saved ?? "HEAD", current ?? "HEAD", "--"]);
-    if (changed) throw new GitError("the worktree changed after the interrupted removal. Preserve the new work before retrying.");
+    if (!record) throw new GitError("cannot verify the snapshot from the interrupted worktree removal");
+    const recorded = record[2] === "-" ? null : record[2];
+    const diff = (filter: string) => git(root, ["diff", "--name-only", "--no-renames", "--ignore-submodules=none",
+      `--diff-filter=${filter}`, recorded ?? record[1], current ?? "HEAD", "--"]);
+    if (await diff("D")) {
+      // Only a deletion-only retry at the recorded HEAD may reuse the intact snapshot.
+      if (record[1] !== head) throw new GitError("cannot verify the snapshot from the interrupted worktree removal");
+      if (await diff("d")) throw new GitError("the worktree changed after the interrupted removal. Preserve the new work before retrying.");
+      saved = recorded;
+      refresh = false;
+    }
   }
   for (const [dir, tree] of [[root, current ?? "HEAD"], [admin, null]] as const) {
     const nested = await nestedWork(dir, tree, removal);
@@ -602,12 +609,14 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
   const only = await git(root, ["rev-list", "--max-count=1", "--single-worktree", "--all", "HEAD", "--stdin"],
     [...roots, ...refs.map((oid) => `^${oid}`)].join("\n") + "\n", 60_000, historyEnv);
   if (only) throw new GitError(`${checkout} is not removed: a worktree commit has no surviving ref. Create a branch or tag first.`);
-  if (head && pending === null) {
-    // Record the intact snapshot before Git starts deleting. A competing removal cannot replace it.
+  const record = head && `${head} ${saved ?? "-"}`;
+  if (record && refresh && record !== pending) {
+    // Publish a complete record before Git starts deleting. Keep the old record until its replacement is ready.
     const temporary = `${marker}.${crypto.randomUUID()}.tmp`;
-    await userFs.writeText(temporary, `${head} ${saved ?? "-"}`);
     try {
-      await userFs.link(temporary, marker);
+      await userFs.writeText(temporary, record);
+      if (pending === null) await userFs.link(temporary, marker);
+      else await userFs.replaceFile(temporary, marker);
     } finally {
       await userFs.removeFile(temporary);
     }

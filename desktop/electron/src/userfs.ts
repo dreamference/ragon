@@ -22,6 +22,7 @@ export interface UserFsCalls {
   mkdirNew(place: string): Promise<void>;
   writeFile(place: string, text: string): Promise<void>;
   link(from: string, to: string): Promise<void>;
+  rename(from: string, to: string): Promise<void>;
   rm(place: string): Promise<void>;
   unlink(place: string): Promise<void>;
   rmdir(place: string): Promise<void>;
@@ -41,6 +42,7 @@ const REAL: UserFsCalls = {
   mkdirNew: (place) => fsp.mkdir(place),
   writeFile: (place, text) => fsp.writeFile(place, text),
   link: (from, to) => fsp.link(from, to),
+  rename: (from, to) => fsp.rename(from, to),
   rm: (place) => fsp.rm(place, { force: true }),
   unlink: (place) => fsp.unlink(place),
   rmdir: (place) => fsp.rmdir(place),
@@ -157,6 +159,11 @@ export function mkdirNew(place: string): Promise<void> {
 /** A second name for a file: `EEXIST` when the name is taken. */
 export function link(from: string, to: string): Promise<void> {
   return bounded("link", to, () => calls.link(from, to));
+}
+
+/** Atomically replaces a file with another file in the same folder. */
+export function replaceFile(from: string, to: string): Promise<void> {
+  return bounded("rename", to, () => calls.rename(from, to));
 }
 
 /** Removes a file; none there is no error. */

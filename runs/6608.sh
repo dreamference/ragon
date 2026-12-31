@@ -13,5 +13,5 @@ copy_source desktop
 cd "$fixture/source/desktop/electron"
 install_js
 npm test -- src/worktree.test.ts -t '#6608' --reporter=json --outputFile="$RUN_EVIDENCE/vitest.json"
-expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 1 '#6608'
+expect_vitest_passes "$RUN_EVIDENCE/vitest.json" 3 '#6608'
 finish_run
