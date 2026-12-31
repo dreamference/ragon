@@ -477,7 +477,6 @@ def test_disk_alert_keeps_detail_and_cleanup_on_threshold_crossing(monkeypatch, 
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6561: Storage does not show the warned volume")
 def test_storage_usage_reports_the_system_volume_the_overview_warns_about(
     monkeypatch, tmp_path: Path
 ) -> None:

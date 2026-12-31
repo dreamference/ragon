@@ -682,17 +682,19 @@ class AdminLocalReads:
             "sessions": _bounded_dir_bytes(_codex_home() / "sessions"),
         }
         used = sum(kinds.values())
-        return {
-            "summary": f"{round(disk.free / 1e9, 1)} GB free",
-            "fields": {
-                "node": checked,
-                "kinds": kinds,
-                "usage": kinds,
-                "usedBytes": used,
-                "freeBytes": disk.free,
-                "totalBytes": disk.total,
-            },
+        fields = {
+            "node": checked,
+            "kinds": kinds,
+            "usage": kinds,
+            "usedBytes": used,
+            "freeBytes": disk.free,
+            "totalBytes": disk.total,
         }
+        # The Overview's low-disk warning measures "/": report it too when home is on another volume.
+        system = shutil.disk_usage("/")
+        if (system.total, round(system.free / 1e9)) != (disk.total, round(disk.free / 1e9)):
+            fields.update(systemFreeBytes=system.free, systemTotalBytes=system.total)
+        return {"summary": f"{round(disk.free / 1e9, 1)} GB free", "fields": fields}
 
     @staticmethod
     def _clean_rotated_logs(log_dir: Path) -> int:
