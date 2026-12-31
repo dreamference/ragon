@@ -780,3 +780,123 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod inherited_env_tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn git_init_with_commit(repo: &Path, file_name: &str, body: &str) {
+        fs::create_dir_all(repo).unwrap();
+        let run_plain = |args: &[&str]| {
+            let mut cmd = Command::new("git");
+            cmd.arg("-C")
+                .arg(repo)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1");
+            for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"] {
+                cmd.env_remove(key);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_plain(&["init", "-q"]);
+        fs::write(repo.join(file_name), body).unwrap();
+        run_plain(&["add", file_name]);
+        run_plain(&["commit", "-q", "-m", "seed"]);
+    }
+
+    #[test]
+    #[ignore = "bug #6328"]
+    fn command_uses_requested_repo_with_inherited_git_location() {
+        const CHILD_ROOT: &str = "RAGON_SAFEGIT_INHERITED_LOCATION_ROOT";
+        if let Some(root_os) = std::env::var_os(CHILD_ROOT) {
+            let root = PathBuf::from(root_os);
+            let second = root.join("second");
+
+            let expected_top = {
+                let mut cmd = Command::new("git");
+                cmd.arg("-C").arg(&second).args(["rev-parse", "--show-toplevel"]);
+                for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"] {
+                    cmd.env_remove(key);
+                }
+                let out = cmd.output().unwrap();
+                assert!(out.status.success());
+                String::from_utf8_lossy(&out.stdout).trim().to_string()
+            };
+
+            let top_out = output(&second, &["rev-parse", "--show-toplevel"]).unwrap();
+            assert!(
+                top_out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&top_out.stderr)
+            );
+            let actual_top = String::from_utf8_lossy(&top_out.stdout).trim().to_string();
+            assert_eq!(
+                actual_top, expected_top,
+                "safegit resolved inherited GIT_DIR/GIT_WORK_TREE instead of requested checkout"
+            );
+
+            // Deliberate temporary index supplied by the caller after `command(...)` must still work.
+            let custom_index = root.join("caller.index");
+            fs::write(second.join("extra.txt"), "staged
+").unwrap();
+            let mut add_cmd = command(&second, &["add", "extra.txt"]).unwrap();
+            add_cmd.env("GIT_INDEX_FILE", &custom_index);
+            let add_out = run(add_cmd, DEFAULT_TIMEOUT).unwrap();
+            assert!(
+                add_out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&add_out.stderr)
+            );
+            assert!(custom_index.is_file(), "caller-supplied GIT_INDEX_FILE was ignored");
+            return;
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "ragon-safegit-inherited-location-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let first = root.join("first");
+        let second = root.join("second");
+        git_init_with_commit(&first, "first.txt", "one
+");
+        git_init_with_commit(&second, "second.txt", "two
+");
+
+        let child = Command::new(std::env::current_exe().unwrap())
+            .env(CHILD_ROOT, &root)
+            .env("GIT_DIR", first.join(".git"))
+            .env("GIT_WORK_TREE", &first)
+            .env("GIT_INDEX_FILE", first.join(".git/index"))
+            .args([
+                "--exact",
+                "inherited_env_tests::command_uses_requested_repo_with_inherited_git_location",
+                "--include-ignored",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&root);
+        assert!(
+            child.status.success(),
+            "dedicated subprocess failed:\n{}{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+    }
+}
