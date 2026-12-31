@@ -50,7 +50,7 @@ class Generator:
         self.asked, self.go, self.left = [], threading.Event(), threading.Event()
         self.go.set()
 
-    def complete(self, messages, _max_tokens):
+    def complete(self, messages, _max_tokens, _client):
         self.asked.append(messages)
         self.go.wait(20)
         return "advice"

@@ -2052,7 +2052,6 @@ def test_advisor_cancel_stops_the_silent_pair(streaming_pair):
         assert json.load(following)["choices"][0]["message"]["content"] == "advice given"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #3901: nonstreaming stage ignores disconnects")
 def test_advisor_cancel_stops_the_nonstreaming_pair(streaming_pair):
     ask, control, busy = streaming_pair
     with (

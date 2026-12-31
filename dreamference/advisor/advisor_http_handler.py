@@ -132,7 +132,8 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
             if streaming:
                 self._stream(messages, max_tokens)
                 return
-            text = self.server.generator.complete(messages, max_tokens)  # type: ignore[attr-defined]
+            generator = self.server.generator  # type: ignore[attr-defined]
+            text = generator.complete(messages, max_tokens, self.connection)
         except told as error:
             with suppress(OSError):  # the client may have left, and so ended it
                 self._send(HTTPStatus.SERVICE_UNAVAILABLE, self._why(error))

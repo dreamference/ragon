@@ -36,7 +36,7 @@ class StageGenerator:
         self,
         stage_argv: Sequence[str],
         ckpt: Path,
-        run: Callable[..., "subprocess.CompletedProcess[bytes]"] = subprocess.run,
+        run: Callable[..., "subprocess.CompletedProcess[bytes]"] | None = None,
         decode: Callable[[Path, list[int]], str] | None = None,
         scratch: str | None = None,
         memory: StartMemory | None = None,
@@ -46,7 +46,7 @@ class StageGenerator:
         Args:
             stage_argv (Sequence[str]): The stage-0 command (program, checkpoint, layers, peer, link keys).
             ckpt (Path): The checkpoint directory (holds `tokenizer.json`).
-            run (Callable): `subprocess.run`, replaceable.
+            run (Callable | None): Replaces the run of a whole answer's program.
             decode (Callable | None): Token ids to text with the checkpoint's tokenizer.
             scratch (str | None): Where a question's files go; the system's folder when None.
             memory (StartMemory | None): Gives memory back before each stage; None leaves it alone.
@@ -237,19 +237,39 @@ class StageGenerator:
                     process.kill()
                 watcher.join()
 
-    def complete(self, messages: list[dict], max_tokens: int) -> str:
-        """Return the whole answer from the stage program."""
+    def _finished(
+        self, argv: list[str], client: socket.socket | None
+    ) -> "subprocess.CompletedProcess[bytes]":
+        """Runs the program to its end; a `client` that leaves meanwhile ends it."""
+        if self._run is None and client is not None:
+            # The answer goes to the --out file; nothing reads the program's own output.
+            with (
+                subprocess.Popen(
+                    argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                ) as process,
+                self._request_watch(client, process),
+            ):
+                return subprocess.CompletedProcess(argv, process.wait(RUN_TIMEOUT_S))
+        return (self._run or subprocess.run)(
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=RUN_TIMEOUT_S,
+            check=False,
+        )
+
+    def complete(
+        self, messages: list[dict], max_tokens: int, client: socket.socket | None = None
+    ) -> str:
+        """Return the whole answer from the stage program, ended early if `client` leaves."""
         with tempfile.TemporaryDirectory(prefix="advisor-", dir=self.scratch) as tmp:
             prompts, out = Path(tmp) / "prompts.jsonl", Path(tmp) / "out.jsonl"
             argv = [*self._command(prompts, messages, max_tokens), "--out", str(out)]
             held_back = self._give_back()
-            done = self._run(
-                argv,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=RUN_TIMEOUT_S,
-                check=False,
-            )
+            done = self._finished(argv, client)
             if done.returncode != 0:
                 raise self._failure(argv, done.returncode, held_back)
             lines = out.read_text(encoding="utf-8").splitlines() if out.exists() else []
