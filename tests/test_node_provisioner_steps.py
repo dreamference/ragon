@@ -379,3 +379,37 @@ def test_an_advisor_node_skips_model_start_and_completes(provisioner, node_runs,
     result = provisioner.results["node-b"]
     assert node_runs == ["info"] and web.asked == []
     assert result["state"] == "advisor" and result["complete"] is True
+
+
+def _start_fails(monkeypatch):
+    """`node start` exits 1 with a refusal; everything else answers `{}`."""
+
+    def run(cls, record, operation, *args, capture=False):
+        if operation == "start":
+            return subprocess.CompletedProcess([], 1, "", "host memory guard refused\n")
+        return subprocess.CompletedProcess([], 0, "{}", "")
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(run))
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6770: a failed node start waits out the whole timeout")
+def test_an_immediate_node_start_failure_does_not_wait_for_timeout(provisioner, web, monkeypatch):
+    _start_fails(monkeypatch)
+    monkeypatch.setattr(
+        NodeProvisioner,
+        "_wait_for_model",
+        lambda self, host, port: pytest.fail("waited for a server that was never started"),
+    )
+    provisioner._start_and_verify("node-b")
+    result = provisioner.results["node-b"]
+    assert result["failed"] == "start" and result["reason"] == "host memory guard refused"
+    assert result["left"] == "ragon-admin node start node-b" and result["complete"] is False
+
+
+def test_a_refused_restart_of_a_server_that_still_answers_is_verified(provisioner, monkeypatch):
+    _start_fails(monkeypatch)
+    provisioner.options["restart"] = True
+    monkeypatch.setattr(NodeProvisioner, "_served_model", lambda self, host, port: "org/model")
+    monkeypatch.setattr(NodeProvisioner, "_verify", lambda self, host, port, model: "ok")
+    provisioner._start_and_verify("node-b")
+    assert provisioner.results["node-b"]["complete"] is True
