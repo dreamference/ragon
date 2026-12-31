@@ -640,6 +640,13 @@
   },
   {
    "file": "SettingsDialog.tsx",
+   "in": "SettingsDialog",
+   "text": "const groups = settingsNavigation(query, bridge.git.available(), props.language?.locale, props.revie",
+   "decision": "keep",
+   "note": "The browser offers the Profile page once somebody is signed in; the desktop app and the panel follow the page list."
+  },
+  {
+   "file": "SettingsDialog.tsx",
    "in": "General",
    "text": "{bridge.host() === \"electron\" ? <SwitchRow title={t(\"preventSleep\")} note={t(\"preventSleepNote\")} ch",
    "decision": "keep",
@@ -651,6 +658,20 @@
    "text": "{bridge.host() === \"electron\" ? <button disabled={busy} onClick={() => bridge.chooseFolder().then((c",
    "decision": "keep",
    "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
+  },
+  {
+   "file": "SettingsDialog.tsx",
+   "in": "Profile",
+   "text": "if (bridge.host() !== \"web\") bridge.insights().then(setData).catch(() => setData(null));",
+   "decision": "keep",
+   "note": "The browser has no session files of this machine to count, so it does not ask for them."
+  },
+  {
+   "file": "SettingsDialog.tsx",
+   "in": "Profile",
+   "text": "if (bridge.host() === \"web\") return head;",
+   "decision": "keep",
+   "note": "The browser shows who is signed in and no numbers; the desktop app and the panel count the sessions."
   },
   {
    "file": "WorktreeControls.tsx",

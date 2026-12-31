@@ -47,6 +47,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  delete window.ragonWindowType;
 });
 
 async function show(page: SettingsPage, extra: Partial<SettingsProps> = {}, locale: AdminLocale | null = null) {
@@ -507,6 +508,7 @@ describe("the Settings navigation, the profile and the pet", () => {
   });
 
   it("Profile opens with who is signed in, and says Profile when nobody is", async () => {
+    window.ragonWindowType = "electron";
     await show("profile", { profile: { name: "sam", line: "Signed in as sam (admin)" } });
     expect(main().classList.contains("profile-page")).toBe(true);
     expect(main().querySelector(".profile-avatar")?.textContent).toBe("S");
@@ -523,6 +525,7 @@ describe("the Settings navigation, the profile and the pet", () => {
   });
 
   it("Profile with nothing to count shows a picture and a sentence, not a row of zeros (tracker #969)", async () => {
+    window.ragonWindowType = "electron";
     vi.mocked(bridge.insights).mockResolvedValueOnce({ sessions: 0, days: 0, lifetimeTokens: 0, peakDay: null, currentStreak: 0, longestStreak: 0, longestSession: null });
     await show("profile", { profile: null });
     expect(main().querySelector(".stat-strip")).toBeNull();
@@ -530,10 +533,19 @@ describe("the Settings navigation, the profile and the pet", () => {
   });
 
   it("Profile keeps its head when there are no session files", async () => {
+    window.ragonWindowType = "electron";
     vi.mocked(bridge.insights).mockResolvedValueOnce(null as never);
     await show("profile", { profile: { name: "sam", line: "sam" } });
     expect(main().querySelector("h3")?.textContent).toBe("sam");
     expect(main().textContent).toContain("No session files were found.");
+  });
+
+  it("Profile in the browser shows who is signed in and asks for no session numbers (#5921)", async () => {
+    await show("profile", { profile: { name: "sam", line: null } });
+    expect(main().querySelector("h3")?.textContent).toBe("sam");
+    expect(main().querySelector(".profile-handle")).toBeNull();
+    expect(main().querySelector(".stat-strip, .profile-empty")).toBeNull();
+    expect(bridge.insights).not.toHaveBeenCalled();
   });
 
   it("the pet's looks are picture cards that still are radios", async () => {
