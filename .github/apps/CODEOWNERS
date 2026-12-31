@@ -80,6 +80,9 @@
 /runs/ @dreamference/release
 /runs/4895.sh @dreamference/nodes
 /runs/6618.sh @dreamference/nodes
+/runs/6672.sh @dreamference/agent
+/runs/6677.sh @dreamference/agent
+/runs/6684.sh @dreamference/agent
 /runs/4947.sh @dreamference/quality
 /tests/work_composer_driver.js @dreamference/quality
 /tests/test_phone_page_browser.py @dreamference/quality
