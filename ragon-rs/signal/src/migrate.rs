@@ -443,6 +443,8 @@ mod tests {
         let mut fake = Fake::new(on_cookie());
         fake.statuses = vec![connected(1_000, None)];
         assert_eq!(migrate(&plan(None), &mut fake), WAITING);
+        assert!(fake.said.iter().any(|line| line.starts_with("Send an ordinary question")), "{:#?}", fake.said);
+        assert!(fake.said.iter().any(|line| line.contains("send an ordinary question in Note to Self")), "{:#?}", fake.said);
         assert!(fake.ran("account-bind") && !fake.ran("revoke") && !fake.ran("forget-cookie"));
         let mut again = Fake::new(json!({ "binding": { "username": "erin", "identity": "+15550002" }, "bindingGeneration": "fixture-generation", "cookie": true, "account": "+15550002", "port": 8787 }));
         again.now = 50_000;

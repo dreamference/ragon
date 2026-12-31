@@ -2014,6 +2014,83 @@ mod tests {
         assert_eq!(last["params"]["message"], "Part of the answer above could not be delivered. Ask for it again.", "{sent}");
     }
 
+    fn mark_bound_owner_message(daemon: &mut Daemon) {
+        daemon.cookie = format!("{}sk-test", agent::BEARER);
+        daemon.binding_generation = Some("gen".into());
+        daemon.last_owner_message_ms = Some(now_ms());
+    }
+
+    #[tokio::test]
+    async fn a_later_text_part_proves_the_binding_when_the_first_is_refused() {
+        let reply = crate::format::Reply {
+            parts: ["REFUSE-ME", "later part"].map(Styled::plain).to_vec(),
+            attachment: None,
+        };
+        check_partial_binding_answer(reply, "later part").await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_attachment_proves_the_binding_when_the_preview_is_refused() {
+        let markdown = format!("REFUSE-ME {}", "a".repeat(crate::format::PART_LIMIT * crate::format::MAX_PARTS));
+        let reply = crate::format::reply(&markdown);
+        assert!(reply.attachment.is_some(), "expected an answer with a file");
+        check_partial_binding_answer(reply, "answer.md").await;
+    }
+
+    async fn check_partial_binding_answer(reply: crate::format::Reply, accepted_text: &str) {
+        let dir = exclusive_dir();
+        let mut daemon = fake_daemon(&dir, 9);
+        mark_bound_owner_message(&mut daemon);
+
+        daemon.carry_out(vec![Action::Reply(reply)]).await;
+        let sent = std::fs::read_to_string(dir.join("sent.log")).unwrap();
+        let proof = state::load_binding_answer(&daemon.state_dir, "gen");
+        let answered = daemon.binding_answered_ms;
+        daemon.signal.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(sent.contains(accepted_text), "the accepted part was never sent: {sent}");
+        assert!(sent.contains("Part of the answer above could not be delivered"));
+        assert!(proof.is_some(), "the accepted part left no proof");
+        assert_eq!(answered, proof);
+    }
+
+    #[tokio::test]
+    async fn an_approved_answer_file_proves_the_binding_only_when_taken() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = exclusive_dir();
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let mut daemon = fake_daemon(&dir, listener.local_addr().unwrap().port());
+        mark_bound_owner_message(&mut daemon);
+        let server = tokio::spawn(async move {
+            for name in ["REFUSE-ME.md", "report.md"] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap();
+                assert!(request.starts_with(&format!("GET /api/ask/file?thread=t1&name={name} ")));
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nanswer").await.unwrap();
+            }
+        });
+
+        let send_file = |name: &str| Action::SendFile { thread: "t1".into(), name: name.into() };
+        daemon.carry_out_one(send_file("REFUSE-ME.md")).await;
+        let refused = state::load_binding_answer(&daemon.state_dir, "gen");
+        daemon.carry_out_one(send_file("report.md")).await;
+        let proof = state::load_binding_answer(&daemon.state_dir, "gen");
+        let sent = std::fs::read_to_string(dir.join("sent.log")).unwrap();
+        server.await.unwrap();
+        daemon.signal.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(sent.contains("REFUSE-ME.md") && sent.contains("report.md"), "{sent}");
+        assert_eq!(refused, None);
+        assert!(proof.is_some(), "the approved answer file left no proof");
+    }
+
     /// A daemon over a stand-in signal-cli that logs every request it gets (`sent.log` in `dir`), talking to a web stand-in on `port`.
     fn fake_daemon(dir: &std::path::Path, port: u16) -> Daemon {
         let state = dir.join("state");
@@ -2421,6 +2498,7 @@ done
         assert_eq!(daemon.sync_seen, Some((Some("first".into()), 8)));
         assert!(std::fs::read_to_string(&log).unwrap_or_default().is_empty());
 
+        mark_bound_owner_message(&mut daemon);
         daemon.bridge.on_airgap(true, 1);
         daemon.push_sync_notices().await;
         assert_eq!(daemon.sync_seen, Some((Some("first".into()), 8)));
@@ -2430,7 +2508,11 @@ done
         assert_eq!(daemon.sync_seen, Some((Some("second".into()), 10)));
         assert_eq!(std::fs::read_to_string(&log).unwrap().matches("Approval needed: Build").count(), 1);
         server.await.unwrap();
+        let proof = state::load_binding_answer(&daemon.state_dir, "gen");
+        daemon.signal.kill().await;
         let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(proof, None, "a sync notice became the proof");
+        assert_eq!(daemon.binding_answered_ms, None);
     }
 
     /// A stand-in for `ragon web`: every thread is off the air gap; `/ws` answers each request and
@@ -2618,6 +2700,7 @@ done
         assert_eq!((sent(), status()["notificationsDropped"].clone()), (0, json!(0)));
 
         // Drops: told once however often the tick runs, and the count is in the status.
+        mark_bound_owner_message(&mut daemon);
         daemon.signal.dropped.store(5, std::sync::atomic::Ordering::Relaxed);
         daemon.tell_drops().await;
         daemon.tell_drops().await;
@@ -2635,7 +2718,12 @@ done
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!sealed.drops_told, "not marked as told");
         assert_eq!(std::fs::read_to_string(dir.join("sealed/sent.log")).unwrap_or_default().matches("Some incoming messages were dropped").count(), 0);
+        let proof = state::load_binding_answer(&daemon.state_dir, "gen");
+        daemon.signal.kill().await;
+        sealed.signal.kill().await;
         let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(proof, None, "a dropped-message warning became the proof");
+        assert_eq!(daemon.binding_answered_ms, None);
     }
 
     /// The first air-gap answer releases the held group tags, and each is checked again then
