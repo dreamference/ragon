@@ -13,7 +13,6 @@ import queue
 import re
 import threading
 import types
-from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -541,26 +540,32 @@ def test_rotation_write_failure_preserves_retained_archives(tmp_path, monkeypatc
 
 def test_rotation_archive_rename_failure_keeps_previous_log(tmp_path):
     sink = LogFileSink(tmp_path, "rotate", max_bytes=8, clock=lambda: EPOCH)
-    (tmp_path / "rotate.log").write_bytes(b"current\n")
-    (tmp_path / "rotate.1.log").write_bytes(b"previous\n")
+    current, previous = tmp_path / "rotate.log", tmp_path / "rotate.1.log"
+    pending = tmp_path / "rotate.rotation.pending"
+    current.write_bytes(b"current\n")
+    previous.write_bytes(b"previous\n")
     obstacles = [tmp_path / f"rotate.{number}.log.gz" for number in range(2, 5)]
     for obstacle in obstacles:
         obstacle.mkdir()
         (obstacle / "keep").touch()
 
-    with pytest.raises(OSError):
-        sink.rotate()
-    # Retry once with the obstacle still present, then remove it.
-    with suppress(OSError):
-        sink.rotate()
+    # A blocked archive delays the rotation: writing raises nothing and loses no line.
+    sink.write("during failure")
+    sink.write("during retry")
+    assert previous.read_bytes() == b"current\nduring failure\n"
+    assert current.read_bytes() == b"during retry\n"
+    assert not sink.rotate()
+    assert pending.exists()
     for obstacle in obstacles:
         (obstacle / "keep").unlink()
         obstacle.rmdir()
 
-    with (tmp_path / "rotate.log").open("ab") as peer:
+    with current.open("ab") as peer:
         peer.write(b"peer line\n")
     assert sink.rotate()
+    assert not pending.exists()
     assert gzip.decompress(obstacles[0].read_bytes()) == b"previous\n"
+    assert current.read_bytes() == b"during retry\npeer line\n"
     sink.close()
 
 

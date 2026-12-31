@@ -238,14 +238,17 @@ fn rotation_archive_rename_failure_keeps_previous_log() {
     }
 
     let mut sink = FileSink::new(dir.path(), "engine", Rotation { max_bytes: 8, ..Rotation::default() });
-    assert!(!sink.write(Level::Info, "during failure", 1_000));
+    // A blocked archive delays the rotation; no line is lost.
+    assert!(sink.write(Level::Info, "during failure", 1_000));
     // Retry once with the obstacle still present, then remove it.
-    let _ = sink.write(Level::Info, "during retry", 2_000);
+    assert!(sink.write(Level::Info, "during retry", 2_000));
+    assert_eq!(fs::read(&previous).unwrap(), b"current\n");
+    assert!(dir.path().join("engine.rotation.pending").exists());
     for number in 2..=4 {
         fs::remove_dir_all(archive(number)).unwrap();
     }
     // A peer writer can refill the current file while the archives are blocked.
-    fs::OpenOptions::new().create(true).append(true).open(current).unwrap()
+    fs::OpenOptions::new().create(true).append(true).open(&current).unwrap()
         .write_all(b"peer line\n").unwrap();
     assert!(sink.write(Level::Info, "after recovery", 3_000));
     let mut bytes = Vec::new();
@@ -253,6 +256,11 @@ fn rotation_archive_rename_failure_keeps_previous_log() {
         .read_to_end(&mut bytes)
         .unwrap();
     assert_eq!(bytes, b"previous\n");
+    assert!(!dir.path().join("engine.rotation.pending").exists());
+    assert_eq!(
+        fs::read_to_string(&current).unwrap(),
+        "during failure\nduring retry\npeer line\nafter recovery\n"
+    );
 }
 
 #[test]
