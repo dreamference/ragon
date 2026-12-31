@@ -975,7 +975,7 @@ def test_a_recipe_s_nested_values_are_isolated_per_call():
 
 
 def _tensorize_in_docker(
-    tmp_path, monkeypatch, image_ready=True, returncode=0, during=None, removal=None, fallback=None
+    tmp_path, monkeypatch, image_ready=True, returncode=0, during=None, removal=None
 ):
     # Runs tensorize_model with docker present and every outside call faked; the fake `docker run`
     # writes what the container would, at the host path of the file it was told to write.
@@ -1048,8 +1048,6 @@ def _tensorize_in_docker(
                     host.write_bytes(b"tensors")
             if during:
                 during(docker_runs)
-        elif fallback is not None:
-            fallback(written)
         return types.SimpleNamespace(returncode=returncode, stdout="", stderr="")
 
     monkeypatch.setattr("subprocess.run", run)
@@ -1067,14 +1065,22 @@ def test_tensorize_runs_the_container_with_the_dreamference_cache_mounted(tmp_pa
 
 
 def test_a_failed_container_leaves_no_tensors_file(tmp_path, monkeypatch):
+    from dreamference.hardware import ModelDownloader
+
     partials_at_fallback = []
+
+    def observe_fallback(_):
+        run = subprocess.run
+
+        def fallback(argv, *args, **kwargs):
+            tdir = ModelDownloader.get_tensorized_dir("qwen3.8-27b-nvfp4-dflash2")
+            partials_at_fallback.append(list(tdir.glob("*.partial")))
+            return run(argv, *args, **kwargs)
+
+        monkeypatch.setattr("subprocess.run", fallback)
+
     tdir, docker_runs, _, _ = _tensorize_in_docker(
-        tmp_path,
-        monkeypatch,
-        returncode=1,
-        fallback=lambda paths: partials_at_fallback.append(
-            [path for path in paths if path.exists()]
-        ),
+        tmp_path, monkeypatch, returncode=1, during=observe_fallback
     )
     assert docker_runs
     assert not (tdir / "model.tensors").exists()
