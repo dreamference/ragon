@@ -583,3 +583,21 @@ def test_a_stopped_restore_and_a_record_without_after_can_still_be_restored(tmp_
     again = AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk2")
     del again["after"]
     assert AccountsThreadMove.restore(again) == again["before"]["home"]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6289: JSONL split at Unicode line separators")
+def test_move_preserves_unicode_line_separators_in_index_files(tmp_path):
+    home, root = _home(tmp_path), tmp_path / "root"
+    text = "a\u2028b\u2029c\u0085d"
+    added = [
+        json.dumps({"session_id": thread, "ts": 9, "text": text}, ensure_ascii=False)
+        for thread in (THEIR_SIGNAL, OWNER_SIGNAL)
+    ]
+    with (home / "history.jsonl").open("a", encoding="utf-8") as history:
+        history.write("".join(f"{line}\n" for line in added))
+    AccountsThreadMove.prepare_root(home, root, "7")
+    AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    for top, line in ((root, added[0]), (home, added[1])):
+        lines = (top / "history.jsonl").read_text(encoding="utf-8").split("\n")[:-1]
+        assert line in lines
+        assert all(json.loads(one)["session_id"] for one in lines)
