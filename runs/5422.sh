@@ -11,6 +11,12 @@ cd "$fixture/src/codex-rs"
 test_name=a_look_says_whether_the_primary_is_this_computer
 cargo test --release -p ragon-launcher --test auth_commands -- --exact "$test_name" 2>&1 | tee "$RUN_EVIDENCE/look.log"
 expect_cargo_pass "$RUN_EVIDENCE/look.log" "$test_name"
+# The main process must pass the launcher's locality to the renderer.
+cd "$fixture/source/desktop/electron"
+install_js
+selection='passes on whether the primary is this computer'
+npm test -- src/primary.test.ts -t "$selection" --reporter=json --outputFile="$RUN_EVIDENCE/electron-5422.json"
+expect_vitest_passes "$RUN_EVIDENCE/electron-5422.json" 1 "$selection"
 # The window offers the form for it.
 cd "$fixture/source/desktop/ui"
 install_js
