@@ -8,9 +8,11 @@ the warm-up warning. Nothing here reaches Docker, a model server or the network.
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
+from dreamference.chat.api_sidecars import ApiSidecars
 from dreamference.chat.google_service import GoogleService
 from dreamference.chat.image_search_sidecar import ImageSearchSidecar
 from dreamference.chat.speech_sidecar import SpeechSidecar
@@ -178,6 +180,42 @@ def test_authenticated_start_reports_ready(start, monkeypatch, capsys, gated):
     assert authenticated == [("completions", 1), ("completions", 128), ("completions", 10)]
     output = capsys.readouterr().out
     assert "Canary Passed" in output and "Warm-up done" in output
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6372: a stopped load starts the fallback engine")
+def test_stop_during_default_load_suppresses_fallback(start, monkeypatch, capsys):
+    launches = []
+    stopped = False
+
+    def stop(self, port):
+        nonlocal stopped
+        stopped = True
+        return True
+
+    def poll():
+        if not stopped:
+            DreamferenceCLIController.run_cli(["server", "stop"])
+        return 0
+
+    def launch(self, *, engine, **_):
+        launches.append(engine)
+        if len(launches) == 1:
+            self.process = SimpleNamespace(poll=poll)
+
+    start["monitor"] = Monitor(polls=1)
+    monkeypatch.setattr(VLLMServerManager, "start_server", launch)
+    monkeypatch.setattr(VLLMServerManager, "stop_server", stop)
+    monkeypatch.setattr(VLLMServerManager, "remove_server", lambda self, **_: None)
+    monkeypatch.setattr(ApiSidecars, "stop_on_node", classmethod(lambda cls: []))
+    try:
+        DreamferenceCLIController.run_cli(NVFP4)
+    except SystemExit as exc:
+        assert exc.code in (0, 1)
+
+    assert stopped
+    assert len(launches) == 1, (
+        f"server stop triggered another engine launch: {launches}; {capsys.readouterr().out}"
+    )
 
 
 def test_a_ready_server_is_advertised_ready_and_never_stopped(start, monkeypatch, capsys):
