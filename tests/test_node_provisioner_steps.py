@@ -3,10 +3,13 @@
 Every ssh command, HTTP request and sleep is a stand-in.
 """
 
+import http.server
 import io
 import json
+import socket
 import subprocess
 import sys
+import threading
 import urllib.request
 from types import SimpleNamespace
 
@@ -313,3 +316,58 @@ def test_a_model_list_of_the_wrong_shape_serves_nothing(provisioner, web, body):
 def test_a_completion_of_the_wrong_shape_is_not_verified(provisioner, web, body):
     web.answers[CHAT] = body
     assert provisioner._verify("node-b", 8000, "org/model") != "ok"
+
+
+@pytest.fixture
+def lan_node(monkeypatch):
+    """A node's model server and search on a real loopback port; yields the port."""
+
+    class Node(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self._answer({"data": [{"id": "org/model"}]})
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self._answer({"choices": [{}]})
+
+        def _answer(self, body):
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Node) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        monkeypatch.setattr(node_provisioner, "SEARXNG_PORT", server.server_port)
+        # urllib keeps its first default opener, with the proxies of that moment.
+        monkeypatch.setattr(urllib.request, "_opener", None)
+        for name in ("http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_a_node_on_the_lan_is_asked_and_verified(provisioner, lan_node):
+    assert provisioner._served_model("127.0.0.1", lan_node) == "org/model"
+    assert provisioner._verify("127.0.0.1", lan_node, "org/model") == "ok"
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6751: the node probes go through http_proxy")
+def test_served_model_and_verify_bypass_http_proxy(provisioner, lan_node, monkeypatch):
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))  # bound, not listening: a proxy that refuses
+        proxy = f"http://127.0.0.1:{closed.getsockname()[1]}"
+        monkeypatch.setenv("http_proxy", proxy)
+        monkeypatch.setenv("HTTP_PROXY", proxy)
+        monkeypatch.setenv("no_proxy", "")
+        monkeypatch.setenv("NO_PROXY", "")
+        assert provisioner._served_model("127.0.0.1", lan_node) == "org/model"
+        assert provisioner._verify("127.0.0.1", lan_node, "org/model") == "ok"
