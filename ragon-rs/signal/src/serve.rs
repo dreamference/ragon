@@ -3679,8 +3679,9 @@ for line in sys.stdin:
         daemon.cookie = format!("{}sk-test", agent::BEARER);
         daemon.binding_generation = Some("gen".to_string());
         daemon.last_owner_message_ms = Some(now_ms());
+        // A bound bridge keeps its cursor in the account, so it is read from the bridge itself.
         daemon.push_automation_reports().await;
-        assert_eq!(Conversation::load(&state).automation_seen, Some(100));
+        assert_eq!(daemon.automation_seen, Some(100));
 
         // An answer signal-cli refused proves nothing.
         std::fs::write(&fail_once, b"1").unwrap();
@@ -3693,7 +3694,7 @@ for line in sys.stdin:
         daemon.push_automation_reports().await;
         let sent = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(sent.contains("ragon://automations/run-1"), "the report was not sent: {sent}");
-        assert_eq!(Conversation::load(&state).automation_seen, Some(200));
+        assert_eq!(daemon.automation_seen, Some(200));
         assert!(!state.join(state::BINDING_ANSWER_FILE).exists(), "a report became the proof");
         assert_eq!(daemon.binding_answered_ms, None);
 
