@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from dreamference.accounts.accounts_enterprise_secret_box import SECRET_KEY_FILE
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.admin.accounts import AdminAccounts
@@ -24,6 +25,7 @@ from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.vllm_server.model_gate_placement import LOCAL, REFUSE, GatePlacement
+from tests.test_accounts_enterprise import Node
 
 LOCAL_NODE = "11111111-1111-4111-8111-111111111111"
 MEMBER_NODE = "22222222-2222-4222-8222-222222222222"
@@ -308,6 +310,29 @@ def test_fleet_import_restores_account_sign_in(
         status, _, identity = oauth.userinfo({"authorization": f"Bearer {tokens['access_token']}"})
         assert status == 200
         assert identity["sub"] == user_id
+
+
+@pytest.mark.parametrize("configured_export", [True, False], ids=["configured", "plain"])
+def test_fleet_import_preserves_the_local_company_key(
+    cluster_home: Path, fleet_accounts_backup: tuple[dict[str, Any], str], configured_export: bool
+) -> None:
+    upload, _ = fleet_accounts_backup
+    path = AdminAccounts(cluster_home).store_path
+    node = Node(path)
+    with contextlib.closing(node.store.db):
+        node.pass_test()
+    key_path = path.with_name(SECRET_KEY_FILE)
+    before = sha256(key_path.read_bytes()).digest()
+
+    if configured_export:
+        exported = _run("fleet.export", {"passphrase": PASSPHRASE, "accounts": True})
+        assert exported["ok"] is True
+        upload = exported["fields"]["file"]
+    restored = _run("fleet.import", {"file": upload, "passphrase": PASSPHRASE})
+    assert restored["ok"] is True, restored["summary"]
+    assert "accounts" in restored["fields"]["sections"]
+    assert key_path.is_file()
+    assert sha256(key_path.read_bytes()).digest() == before
 
 
 def test_fleet_import_damaged_accounts_preserves_existing_store(
