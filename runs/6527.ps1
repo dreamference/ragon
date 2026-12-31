@@ -56,7 +56,7 @@ try {
     # Exercise the real Admin bootstrap route in a separate Web home, using the native Windows build.
     $archive = Join-Path $fixture 'source.tar'
     $source = (New-Item -ItemType Directory -Path (Join-Path $fixture 'source')).FullName
-    & tar.exe -cf $archive -C $env:RUN_REPO --exclude=target ragon-rs
+    & tar.exe -cf $archive -C $env:RUN_REPO --exclude=target --exclude=ragon-rs/desk-env ragon-rs
     Require ($LASTEXITCODE -eq 0) 'Could not pack the Web source'
     & tar.exe -xf $archive -C $source
     Require ($LASTEXITCODE -eq 0) 'Could not unpack the Web source'
