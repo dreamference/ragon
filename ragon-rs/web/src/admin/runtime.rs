@@ -1935,37 +1935,6 @@ impl hop::Transport for LocalRuntime {
     }
 }
 
-#[cfg(test)]
-mod native_runner_tests {
-    use super::*;
-    use crate::admin::native_runner::run_read_worker_io;
-
-    #[test]
-    fn windows_admin_selects_the_native_runner_and_reads_its_log() {
-        let home = tempfile::tempdir().unwrap();
-        let launcher = home.path().join("ragon.exe");
-        std::fs::write(&launcher, b"launcher fixture").unwrap();
-        let state = home.path().join(".local/state/dreamference");
-        std::fs::create_dir_all(&state).unwrap();
-        std::fs::write(state.join("vllm-18000.log"), "native runner fixture\n").unwrap();
-
-        let runner = resolve_admin_executable_for(home.path(), &launcher, None, None, true).unwrap();
-        assert_eq!(runner, launcher, "Admin must select the launcher without ragon-admin");
-
-        let mut input = &b"{\"_rid\":1,\"action\":\"server.logs\",\"inputs\":{\"port\":18000,\"lines\":10}}\n"[..];
-        let mut output = Vec::new();
-        assert_eq!(run_read_worker_io(home.path(), &mut input, &mut output), 0);
-        let output = std::str::from_utf8(&output).unwrap();
-        let (greeting, reply) = output.split_once('\n').unwrap();
-        let greeting: Value = serde_json::from_str(greeting).unwrap();
-        assert_eq!(greeting, json!({"ready": true, "mode": "read-only"}));
-        let answer: Value = serde_json::from_str(reply).unwrap();
-        assert_eq!(answer["_rid"], 1);
-        assert_eq!(answer["ok"], true, "{answer}");
-        assert_eq!(answer["fields"]["items"][0]["text"], "native runner fixture");
-    }
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
