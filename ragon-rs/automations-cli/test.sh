@@ -20,6 +20,7 @@ cp -r "$root/ragon-rs/primary-store" "$work/ragon-rs/primary-store"
 cp -r "$root/ragon-rs/remote-node" "$work/ragon-rs/remote-node"
 cp -r "$root/ragon-rs/node-package" "$work/ragon-rs/node-package"
 cp -r "$root/ragon-rs/update-rollback" "$work/ragon-rs/update-rollback"
+cp -r "$root/ragon-rs/watchdog" "$work/ragon-rs/watchdog" # a file of it is in update-rollback on a Mac
 cp -r "$root/ragon-rs/log" "$work/ragon-rs/log"
 cp -r "$root/ragon-rs/telemetry-store" "$work/ragon-rs/telemetry-store"
 cp -r "$root/ragon-rs/vectors" "$work/ragon-rs/vectors"

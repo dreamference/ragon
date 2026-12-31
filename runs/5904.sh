@@ -3,7 +3,8 @@
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 5904 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
-copy_source desktop/ui
+copy_source desktop ragon-rs/web contracts website/src/languages.json
+(cd "$fixture/source/desktop/electron" && install_js) > "$RUN_EVIDENCE/npm-electron.log" 2>&1
 cd "$fixture/source/desktop/ui"
 install_js > "$RUN_EVIDENCE/npm.log" 2>&1
 npm test -- src/TerminalView.test.tsx src/terminal.test.ts src/AppShortcuts.test.tsx -t '#5904' \
