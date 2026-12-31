@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# est_minutes=2 needs=none platform=linux,spark scope=shared kit=none tools=python3.11
+# covers: The live messenger test confirms the primary at its first sign-in, and a refusal shows no text of the program.
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 6579 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+prepare_run_python
+cd "$RUN_REPO"
+run_pytest 4 \
+    tests/test_messenger_live.py::test_a_first_sign_in_confirms_the_primary_where_ragon_asks_for_it \
+    tests/test_messenger_live.py::test_a_refused_sign_in_says_whether_the_primary_was_shown_and_nothing_else \
+    tests/test_messenger_live.py::test_an_unpaired_sender_signs_in_asks_for_a_code_sends_it_and_waits
+finish_run

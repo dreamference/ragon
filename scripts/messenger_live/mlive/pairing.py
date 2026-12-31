@@ -299,10 +299,35 @@ def signed_in(ragon: Path, env: dict[str, str], username: str | None = None) -> 
     return True
 
 
+def primary_fingerprint(ragon: Path, env: dict[str, str]) -> str | None:
+    """The fingerprint this machine's own node shows, or None with a `ragon` that asks for none.
+
+    From 0.9.12 a first sign-in confirms the primary, and without a terminal that is
+    `--fingerprint`. The harness asks its own machine's node on loopback, so what it shows is taken.
+    """
+    done = subprocess.run(
+        [str(ragon), "login", "--look", "--json"],
+        env=user_env(env),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=COMMAND_TIMEOUT_S,
+        check=False,
+    )
+    try:
+        shown = json.loads(done.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        return None
+    certificate = shown.get("certificate") if isinstance(shown, dict) else None
+    return certificate if isinstance(certificate, str) and certificate else None
+
+
 def sign_in(ragon: Path, env: dict[str, str], user: str, password: str) -> None:
     """Signs the test user in to the scratch home (`ragon login --username U --password-stdin`)."""
+    fingerprint = primary_fingerprint(ragon, env)
+    confirmation = [] if fingerprint is None else ["--fingerprint", fingerprint]
     done = subprocess.run(
-        [str(ragon), "login", "--username", user, "--password-stdin"],
+        [str(ragon), "login", "--username", user, "--password-stdin", *confirmation],
         env=user_env(env),
         input=password + "\n",
         capture_output=True,
@@ -311,8 +336,10 @@ def sign_in(ragon: Path, env: dict[str, str], user: str, password: str) -> None:
         check=False,
     )
     if done.returncode != 0:
+        confirmed = "not shown" if fingerprint is None else "confirmed"
         raise Unpairable(
-            f"the test user could not sign in to the scratch home (exit {done.returncode})"
+            f"the test user could not sign in to the scratch home (exit {done.returncode}, "
+            f"primary {confirmed})"
         )
 
 
