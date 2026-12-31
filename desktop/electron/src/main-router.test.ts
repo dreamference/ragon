@@ -1480,16 +1480,18 @@ it("keeps the clean-up's snapshot when another window saves its own chat's link 
   expect(left()).toEqual(["deleted", "started"]);
   const cleaned = prefs.read().worktreeThreads as typeof links;
   expect(cleaned.removed.snapshot).toMatch(/^[0-9a-f]{40}$/);
-  const save = (window: BrowserWindow, worktreeThreads: object) =>
-    handle({ type: "prefs/write", values: { worktreeThreads }, previousLinks: links }, window);
+  const save = (window: BrowserWindow, worktreeThreads: object, previousLinks: object = links) =>
+    handle({ type: "prefs/write", values: { worktreeThreads }, previousLinks }, window);
   // Both windows still hold the links as they were before the clean-up.
   const { deleted: _, ...others } = links;
+  const updated = { ...links.started, location: "local" };
   await save(own, others);
   await save(other, { ...links, second: links.started });
-  // This window never saw the link the other one has just saved.
-  await save(own, { ...others, third: links.started });
+  // This window never saw the link the other one has just saved, and updates an existing link.
+  await save(own, { ...others, started: updated, third: links.started }, others);
+  await save(other, { ...links, second: links.started, fourth: links.started }, { ...links, second: links.started });
   expect(prefs.read().worktreeThreads).toEqual({
-    removed: cleaned.removed, started: links.started, second: links.started, third: links.started,
+    removed: cleaned.removed, started: updated, second: links.started, third: links.started, fourth: links.started,
   });
 });
 

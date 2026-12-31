@@ -2,9 +2,13 @@
 // to the defaults (the shell-prompt Deny to off, unless nothing was stored), a write that cannot be kept still answers, and the state an earlier version left
 // behind (unknown keys, keys added since, values of the wrong kind) loads without throwing.
 
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_PREFS, STORAGE_KEY, loadPrefs, sanitize, savePrefs } from "./prefs";
+import { Prefs as MainPrefs } from "../../electron/src/prefs";
+import { DEFAULT_PREFS, STORAGE_KEY, loadPrefs, sanitize, savePrefs, type WorktreeLink } from "./prefs";
 import { projectFolder } from "./worktrees";
 
 /** What loads when the stored preferences cannot be read. */
@@ -143,6 +147,43 @@ describe("restart", () => {
     const loaded = await loadPrefs();
     expect(loaded).toEqual(sanitize(saved));
     expect(loaded.pinnedThreads).toEqual(["t1", "t2"]);
+  });
+
+  it("two desktop windows preserve each other's worktree links, updates and deletions across restart (bug #6323)", async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-prefs-6323-"));
+    try {
+      const store = new MainPrefs(folder);
+      const link = (name: string): WorktreeLink => ({
+        checkout: `/worktrees/${name}`, cwd: `/worktrees/${name}`,
+        source: "/repo", sourceCwd: "/repo", location: "worktree", snapshot: null,
+      });
+      store.write({ worktreeThreads: { kept: link("kept-old"), gone: link("gone") } });
+      stubDesktop({
+        sendMessageFromView: async (raw) => {
+          const message = raw as { type: string; values?: Record<string, unknown>; previousLinks?: Record<string, unknown> };
+          if (message.type === "prefs/read") return store.read();
+          if (message.type === "prefs/write") return store.writeFromWindow(message.values ?? {}, message.previousLinks);
+          throw new Error(`unexpected ${message.type}`);
+        },
+      });
+      const firstWindow = await loadPrefs();
+      const secondWindow = await loadPrefs();
+      const { gone: _, ...kept } = firstWindow.worktreeThreads;
+      await savePrefs(firstWindow, {
+        worktreeThreads: { ...kept, kept: link("kept-new"), first: link("first") },
+      });
+      await savePrefs(secondWindow, {
+        worktreeThreads: { ...secondWindow.worktreeThreads, second: link("second") },
+      });
+      const reloaded = await loadPrefs();
+      expect(reloaded.worktreeThreads).toEqual({
+        kept: link("kept-new"), first: link("first"), second: link("second"),
+      });
+      expect(projectFolder({ id: "first", cwd: "/worktrees/first" }, reloaded.worktreeThreads)).toBe("/repo");
+      expect(projectFolder({ id: "second", cwd: "/worktrees/second" }, reloaded.worktreeThreads)).toBe("/repo");
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
   });
 });
 

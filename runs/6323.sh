@@ -14,4 +14,8 @@ cd "$fixture/source/desktop/electron"
 install_js
 npm test -- src/main-router.test.ts -t '#6323' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/router.json"
 expect_vitest_passes "$RUN_EVIDENCE/router.json" 1 '#6323'
+cd "$fixture/source/desktop/ui"
+install_js
+npm test -- src/prefs.test.ts -t '#6323' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/ui-prefs.json"
+expect_vitest_passes "$RUN_EVIDENCE/ui-prefs.json" 1 '#6323'
 finish_run
