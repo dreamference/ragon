@@ -297,7 +297,8 @@ class ModelDownloader:
     ) -> bool:
         """Converts local HuggingFace model weights into tensorize (.tensors) format.
 
-        Saves them alongside model config files for fast GPU loading in vLLM.
+        Saves them alongside model config files for fast GPU loading in vLLM. Runs only in the
+        memory-limited container; without it the conversion is skipped and the reason printed.
 
         Args:
             model_key (str): Short alias or HuggingFace repo ID.
@@ -345,20 +346,23 @@ class ModelDownloader:
 
         _say(f"⚡ Converting '{model_key}' to tensorize format and saving to {tensors_file}...")
 
-        serialization_success = False
-
-        # Attempt 1: Try containerized vllm-tensorizer if Docker is available
+        # Only in the container, which has a memory limit: the whole checkpoint is loaded, and on
+        # unified memory a load without a limit can freeze the host.
+        problem = "Docker is not installed"
         if shutil.which("docker"):
-            with contextlib.suppress(Exception):
+            try:
                 hf_base = cls.get_hf_cache_dir()
                 dgx_base = cls.get_dgx_cache_dir()
 
+                problem = (
+                    "the model or its tensorize folder is outside the folders a container sees"
+                )
                 if snapshot_dir.is_relative_to(hf_base) and tdir.is_relative_to(dgx_base):
                     snap_rel = snapshot_dir.relative_to(hf_base)
                     tdir_rel = tdir.relative_to(dgx_base)
                     container_snap = f"{cls.CONTAINER_HF_HUB_DIR}/{snap_rel}"
-                    # Written under the staging name and renamed here, as attempt 2 does: a container
-                    # killed midway must not leave a file that reads as tensorized.
+                    # Written under the staging name and renamed here: a container killed midway
+                    # must not leave a file that reads as tensorized.
                     container_tfile = f"/root/.cache/dreamference/{tdir_rel}/{staging.name}"
 
                     from dreamference.vllm_server.vllm_server_manager import (
@@ -366,7 +370,7 @@ class ModelDownloader:
                         VLLMServerManager,
                     )
 
-                    # ensure_docker_image pulls the image; when it could not, the next attempt runs.
+                    # ensure_docker_image builds the image when it is missing, and may fail to.
                     if not VLLMServerManager().ensure_docker_image(DEFAULT_VLLM_IMAGE):
                         raise RuntimeError(f"{DEFAULT_VLLM_IMAGE} is not available")
                     _say(
@@ -446,91 +450,21 @@ class ModelDownloader:
                     from dreamference.config.host_mount_sources import HostMountSources
 
                     res = cls._run_serializer(HostMountSources.ensure(cmd), container, staging)
-                    if res.returncode == 0 and staging.exists():
+                    if res.returncode:
+                        reason = (res.stderr.strip().splitlines() or ["no message"])[-1]
+                        problem = f"the container ended with exit {res.returncode}: {reason}"
+                    elif not staging.exists():
+                        problem = "the container wrote no file"
+                    else:
                         staging.replace(tensors_file)
-                        serialization_success = True
-
-        # Attempt 2: Try local tensorizer library (TensorSerializer)
-        if not serialization_success:
-            try:
-                import torch
-                import torch.nn as nn
-                from rich.progress import (
-                    BarColumn,
-                    Progress,
-                    SpinnerColumn,
-                    TextColumn,
-                    TimeElapsedColumn,
-                )
-                from tensorizer import TensorSerializer
-                from transformers import AutoModelForCausalLM
-
-                _say("   Using local TensorSerializer (tensorizer Python library)...")
-                with Progress(
-                    SpinnerColumn(),
-                    TextColumn("[progress.description]{task.description}"),
-                    BarColumn(),
-                    TimeElapsedColumn(),
-                ) as progress:
-                    task = progress.add_task("Tensorizing model weights", total=None)
-                    # This runs on the host, outside any container: the repository's own modeling
-                    # code never runs and pickled weights are never loaded. A model that needs
-                    # either is serialized by the container attempt or not at all.
-                    model = AutoModelForCausalLM.from_pretrained(
-                        str(snapshot_dir),
-                        trust_remote_code=False,
-                        use_safetensors=True,
-                        low_cpu_mem_usage=True,
-                        torch_dtype="auto",
-                    )
-                    model.register_parameter(
-                        "vllm_tensorized_marker",
-                        nn.Parameter(torch.tensor((1,), device="meta"), requires_grad=False),
-                    )
-                    progress.update(task, description="Serializing to .tensors format")
-                    # Written under another name and renamed whole: a kill midway (the host's OOM
-                    # killer skips every except) must not leave a file that reads as tensorized.
-                    serializer = TensorSerializer(str(staging))
-                    serializer.write_module(model)
-                    serializer.close()
-                    staging.replace(tensors_file)
-                    del model
-                    progress.update(task, description="Tensorization complete", completed=True)
-                serialization_success = True
-            except ImportError:
-                pass
-            except Exception as e:
-                _say(f"⚠️ TensorSerializer note: {e}")
-            finally:
+                        problem = ""
+            except Exception as error:
+                problem = " ".join(str(error).split()) or type(error).__name__
                 cls._remove_staging(staging)
 
-        # Attempt 3: Try vLLM tensorize script module if available
-        if not serialization_success:
-            with contextlib.suppress(Exception):
-                import sys
-
-                cmd = [
-                    sys.executable,
-                    "-m",
-                    "examples.tensorize_vllm_model",
-                    "--model",
-                    str(snapshot_dir),
-                    "serialize",
-                    "--serialized-directory",
-                    str(tdir),
-                ]
-                res = subprocess.run(cmd, capture_output=True, text=True)
-                if res.returncode == 0 and tensors_file.exists():
-                    serialization_success = True
-
-        if not serialization_success:
-            # A failed attempt may have left part of the file, which would read as tensorized.
-            tensors_file.unlink(missing_ok=True)
-            staging.unlink(missing_ok=True)
+        if problem:
             # download_model goes on either way; the result says whether the file now exists.
-            _say(
-                "⚠️  No tensorize attempt succeeded — skipping tensorize step (normal download will be used)."
-            )
+            _say(f"⚠️  Tensorize skipped: {problem} (normal download will be used).")
             return False
 
         # Copy metadata and tokenizer config files alongside model.tensors
@@ -741,9 +675,7 @@ class ModelDownloader:
                     )
 
         if success and auto_tensorize:
-            cls.tensorize_model(
-                model_key, hf_token=hf_token
-            )  # best-effort; continues even if tensorizer missing
+            cls.tensorize_model(model_key, hf_token=hf_token)  # best-effort: it may be skipped
 
         if not success:
             _say(
