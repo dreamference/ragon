@@ -19,8 +19,11 @@ done
 printf '[workspace]\nresolver = "2"\nmembers = ["chat", "signal"]\n' > "$fixture/source/ragon-rs/Cargo.toml"
 cp "$fixture/source/codex-patches/Cargo.lock" "$fixture/source/ragon-rs/Cargo.lock"
 cd "$fixture/source/ragon-rs"
-test=an_approval_dropped_with_the_connection_is_reported_to_the_hub
-CARGO_INCREMENTAL=0 cargo test --release -j "${CARGO_BUILD_JOBS:-4}" --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" \
-    -p ragon-chat --test wecom -- --exact "$test" 2>&1 | tee "$RUN_EVIDENCE/cargo.log"
-expect_cargo_pass "$RUN_EVIDENCE/cargo.log" "$test"
+for test in an_approval_dropped_with_the_connection_is_reported_to_the_hub \
+    approvals_are_reported_while_wecom_cannot_be_reached \
+    a_withheld_rest_of_an_approval_is_reported_to_the_hub; do
+    CARGO_INCREMENTAL=0 cargo test --release -j "${CARGO_BUILD_JOBS:-4}" --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" \
+        -p ragon-chat --test wecom -- --exact "$test" 2>&1 | tee "$RUN_EVIDENCE/cargo-$test.log"
+    expect_cargo_pass "$RUN_EVIDENCE/cargo-$test.log" "$test"
+done
 finish_run
