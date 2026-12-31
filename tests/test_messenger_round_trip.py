@@ -142,8 +142,8 @@ class MessengerEndpoint(MockEngineHandler):
 
 
 @contextmanager
-def endpoint(claim, *, slow):
-    with ThreadingHTTPServer(("localhost", 0), MessengerEndpoint) as server:
+def endpoint(claim, *, slow, handler=MessengerEndpoint):
+    with ThreadingHTTPServer(("localhost", 0), handler) as server:
         server.slow = slow
         server.seen = []
         server.requests = []
