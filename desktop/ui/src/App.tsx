@@ -4613,7 +4613,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return;
     }
     if (refused) {
-      if (!editableFocus() && threadRequests.length && (matches(event, keyAction("approve")) || matches(event, keyAction("decline")))) {
+      if (!typedInField(event) && threadRequests.length && (matches(event, keyAction("approve")) || matches(event, keyAction("decline")))) {
         event.preventDefault();
         notice(refused);
       }
@@ -4672,7 +4672,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     } else if (event.key === "Escape" && drawer && !dialogOpen && drawerTrigger.current?.getClientRects().length) {
       event.preventDefault();
       dismissDrawer();
-    } else if (!editableFocus() && threadRequests.length > 0) {
+    } else if (!typedInField(event) && threadRequests.length > 0) {
       if (matches(event, keyAction("approve")) && answerByKey("approve")) event.preventDefault();
       else if (matches(event, keyAction("decline")) && answerByKey("decline")) event.preventDefault();
     }
@@ -6011,11 +6011,14 @@ function turnsDone(view: ThreadView | null): number {
   return view ? view.turns.filter((turn) => turn.status !== "inProgress").length : 0;
 }
 
-/** Whether the keyboard is in a text field, where Enter and Esc belong to the field. */
-function editableFocus(): boolean {
-  const element = document.activeElement as HTMLElement | null;
+/**
+ * Whether a key was pressed in a text field, where Enter and Esc belong to the field: only the composer's own box gives
+ * them up while it is empty. The event's target says so also when the field closed on this key and is gone by now.
+ */
+function typedInField(event: KeyboardEvent): boolean {
+  const element = event.target instanceof HTMLElement ? event.target : document.activeElement as HTMLElement | null;
   if (!element) return false;
-  if (element instanceof HTMLTextAreaElement) return element.value.trim() !== "" || element.classList.contains("queued-edit");
+  if (element instanceof HTMLTextAreaElement) return element.value.trim() !== "" || !element.closest(".composer-card");
   return element instanceof HTMLInputElement || element instanceof HTMLSelectElement || element.isContentEditable;
 }
 

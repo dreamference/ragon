@@ -191,7 +191,7 @@ describe("the approval card", () => {
       ["commit message", () => host.querySelector('textarea[aria-label="Commit message"]')],
     ];
 
-    it.fails.each(BOXES.flatMap(([name, box]) => ["Enter", "Escape"].map((pressed) => [pressed, name, box] as const)))("%s in the empty %s box answers no approval", async (pressed, name, box) => {
+    it.each(BOXES.flatMap(([name, box]) => ["Enter", "Escape"].map((pressed) => [pressed, name, box] as const)))("%s in the empty %s box answers no approval", async (pressed, name, box) => {
       await openTask({}, {}, GIT);
       await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Review"]')!.click());
       await vi.waitFor(() => expect(host.querySelector(".add-comment")).not.toBeNull());
