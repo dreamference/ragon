@@ -547,6 +547,31 @@ fn resume_excludes_occurrence_between_last_paused_tick_and_resume() {
 }
 
 #[test]
+fn a_full_file_save_that_resumes_skips_the_occurrence_missed_while_paused() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    let pause = AutomationPatch { status: Some(AutomationStatus::Paused), ..AutomationPatch::default() };
+    rig.store.update("watch", &pause, None, T0 + 20 * MIN).unwrap();
+    rig.tick(T0 + 30 * MIN);
+    let mut file = rig.store.load("watch").unwrap().file.unwrap();
+    file.status = AutomationStatus::Active;
+    file.updated_at = T0 + HOUR + MIN;
+    rig.store.save_file(&file).unwrap();
+    let resumed_at = |rig: &Rig| rig.store.load("watch").unwrap().file.unwrap().resumed_at;
+    assert_eq!(resumed_at(&rig), Some(T0 + HOUR + MIN));
+    rig.tick(T0 + HOUR + 2 * MIN);
+    assert!(rig.records().is_empty(), "the occurrence while paused must be skipped");
+    // A save of an automation that is already active is no resume.
+    file.updated_at = T0 + HOUR + 3 * MIN;
+    rig.store.save_file(&file).unwrap();
+    assert_eq!(resumed_at(&rig), Some(T0 + HOUR + MIN));
+    rig.tick(T0 + 2 * HOUR + MIN);
+    let records = rig.records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].scheduled_at_ms, T0 + 2 * HOUR);
+}
+
+#[test]
 fn a_heartbeat_is_skipped_while_its_last_run_is_still_going() {
     let mut rig = rig_with(AutomationKind::Heartbeat, "RRULE:FREQ=MINUTELY;INTERVAL=10", "UTC", None);
     rig.tick(T0 + MIN);
