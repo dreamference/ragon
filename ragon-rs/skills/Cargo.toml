@@ -24,7 +24,7 @@ tar = { version = "0.4.45", default-features = false }
 toml = "0.9.5"
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2.182"
 
 # Directory junctions for the `from-*` links on Windows: no privilege needed, unlike symbolic links.
