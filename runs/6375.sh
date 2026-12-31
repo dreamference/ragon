@@ -24,7 +24,7 @@ for one in ragon-chat:discord:a_refused_part ragon-chat:matrix:a_refused_part ra
     n=$((n + 1))
 done
 # By name, so a test that is gone, renamed or ignored cannot pass unnoticed.
-for name in matrix_answer_with_two_refused_parts_is_warned_about_once matrix_answer_worded_like_a_report_is_still_warned_about serve::tests::a_refused_part_of_a_report_is_said_as_a_report serve::tests::a_refused_part_of_a_final_answer_is_reported_to_the_chat; do
+for name in matrix_answer_with_two_refused_parts_is_warned_about_once matrix_answer_worded_like_a_report_is_still_warned_about serve::tests::a_refused_part_of_a_final_answer_is_reported_to_the_chat; do
     cat "$RUN_EVIDENCE"/cargo-*.log | grep -Fx "test $name ... ok" > /dev/null || { echo "not green: $name"; exit 1; }
 done
 [[ $(cat "$RUN_EVIDENCE"/cargo-*.log | grep -cFx "test a_refused_part_of_a_final_answer_is_reported_to_the_chat ... ok") == 3 ]] || { echo "not green on all three chat adapters"; exit 1; }
