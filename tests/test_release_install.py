@@ -841,7 +841,9 @@ def test_path_hint_parses_with_apostrophe_in_home(tmp_path, release_server):
         env_extra={"SHELL": "/bin/zsh"},
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    (hint,) = (line.strip() for line in result.stdout.splitlines() if line.endswith(">> ~/.zprofile"))
+    (hint,) = (
+        line.strip() for line in result.stdout.splitlines() if line.endswith(">> ~/.zprofile")
+    )
     env = {**os.environ, "HOME": str(home), "PATH": "/usr/bin:/bin"}
     written = subprocess.run(["sh", "-c", hint], env=env, capture_output=True, text=True)
     assert written.returncode == 0, written.stderr

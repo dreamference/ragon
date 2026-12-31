@@ -692,7 +692,12 @@ def node_setup_case(tmp_path: Path, windows_setup_tool: Path | None) -> tuple[Pa
     ],
 )
 def test_an_uninstall_offers_the_old_memory_last(
-    node_setup_case: tuple[Path, Path | None], record: str, yes: str, can_ask: str, words: str, said: str
+    node_setup_case: tuple[Path, Path | None],
+    record: str,
+    yes: str,
+    can_ask: str,
+    words: str,
+    said: str,
 ) -> None:
     """Tracker #4443: with the node's folder gone, the kept ragon puts the old values back."""
     tmp_path, windows_setup_tool = node_setup_case

@@ -194,7 +194,9 @@ def test_the_command_that_said_it_hands_over_without_the_old_name(
 
 
 def test_the_advisor_asks_the_native_server_without_the_old_name(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _no_real_advisor_machine_folder,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    _no_real_advisor_machine_folder,
 ) -> None:
     monkeypatch.setattr(
         NativeModelServer, "_command", staticmethod(_no_real_advisor_machine_folder)

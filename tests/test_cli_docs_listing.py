@@ -4,6 +4,8 @@ import argparse
 import re
 from pathlib import Path
 
+import pytest
+
 from dreamference.cli import DreamferenceCLIController
 
 CLI_DOC = Path(__file__).resolve().parent.parent / "docs" / "dev" / "cli.md"
