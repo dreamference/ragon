@@ -1008,6 +1008,52 @@ async fn an_unreachable_agent_is_said_plainly() {
     assert!(matches!(notice, Outbound::Notice { ref text, .. } if text.starts_with("Ragon is not reachable right now")), "{notice:?}");
 }
 
+/// Bug #5397: a thread the agent's server refuses to open left its reason in the chat alone, so the
+/// bridge's log of a node where no question was answered said nothing. The reason is in the log for
+/// every messenger, without the chat, the question or anything that looks like a credential. The
+/// test reads its own standard error, so it runs in a child process of itself.
+#[test]
+#[ignore = "bug #5397"]
+fn a_refused_thread_leaves_its_reason_in_the_bridges_log() {
+    const CHILD: &str = "RAGON_REFUSED_THREAD_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(refused_threads());
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["a_refused_thread_leaves_its_reason_in_the_bridges_log", "--exact", "--nocapture", "--include-ignored"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{log}");
+    for messenger in ["telegram", "matrix", "discord", "kakao"] {
+        let line = format!("ragon chat: {messenger}: no thread was opened: thread/start.dynamicTools requires experimentalApi capability");
+        assert_eq!(log.matches(&line).count(), 2, "{messenger}, a text and a photo: {log}");
+    }
+    for private in ["sk-ragon-", "hunter2", "private question", "private-chat", ":7"] {
+        assert!(!log.contains(private), "{private} is in the log: {log}");
+    }
+}
+
+async fn refused_threads() {
+    let refuse: Script = Arc::new(|method, _| match method {
+        "thread/start" => Err("thread/start.dynamicTools requires experimentalApi capability\nAuthorization: Bearer sk-ragon-hunter2hunter2hunter2".into()),
+        _ => Ok(json!({})),
+    });
+    let mut rig = rig("refused", refuse, false, |_| {});
+    for chat in [CHAT, "matrix:!private-chat:example", "discord:private-chat", "kakao:private-chat"] {
+        rig.inbound.send(text(chat, "a private question")).unwrap();
+        rig.inbound.send(photo(chat, "a private question", "p.jpg")).unwrap();
+    }
+    for out in [&mut rig.telegram, &mut rig.matrix, &mut rig.discord, &mut rig.kakao] {
+        for _ in 0..2 {
+            let notice = next(out).await;
+            assert!(matches!(notice, Outbound::Notice { ref text, .. } if text.starts_with("Ragon is not reachable right now")), "{notice:?}");
+        }
+    }
+}
+
 fn photo(chat: &str, text: &str, name: &str) -> Inbound {
     let attachments = vec![ragon_chat::attachments::Media { name: name.to_string(), mime: "image/jpeg".to_string(), bytes: b"jpeg".to_vec() }];
     Inbound::Media { chat: chat.to_string(), text: text.to_string(), attachments, dropped: vec![] }

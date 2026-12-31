@@ -2741,6 +2741,26 @@ done
         }
     }
 
+    /// Bug #5397: a thread the agent's server refuses to open left its reason in the chat alone. It is
+    /// in the bridge's log and status too, for the owner's thread and a group's, without anything that
+    /// looks like a credential; the fallback for an older `ragon web` is no error.
+    #[tokio::test]
+    #[ignore = "bug #5397"]
+    async fn a_refused_thread_leaves_its_reason_in_the_log() {
+        let dir = std::env::temp_dir().join(format!("signal-refused-thread-{:032x}", rand::random::<u128>()));
+        let mut daemon = fake_daemon(&dir, 1);
+        let refusal = |id: u64, message: &str| Incoming::Message(json!({ "id": id, "error": { "code": -32600, "message": message } }));
+        daemon.translator.expect(&json!(1), Pending::OpenThread);
+        daemon.on_incoming(refusal(1, "thread/start.dynamicTools requires experimentalApi capability\nAuthorization: Bearer sk-ragon-hunter2hunter2hunter2")).await;
+        let owners = daemon.last_error.take().expect("the owner's refused thread is not in the log");
+        assert!(owners.starts_with("no thread was opened: thread/start.dynamicTools requires experimentalApi capability"), "{owners}");
+        assert!(!owners.contains("hunter2") && !owners.contains('\n'), "{owners}");
+        daemon.translator.expect(&json!(2), Pending::OpenGroupThread { group: "g1".to_string() });
+        daemon.on_incoming(refusal(2, "the server is draining")).await;
+        assert_eq!(daemon.last_error.take().as_deref(), Some("no thread was opened for a Signal group: the server is draining"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn dropped_notifications_are_told_to_the_owner_once_and_counted_in_the_status() {
         let dir = exclusive_dir();
