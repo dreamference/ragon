@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none scope=shared tools=node,npm
+# est_minutes=2 needs=none platform=linux scope=shared tools=node,npm
 set -eu
 cd "${RUN_REPO:-$(dirname "$0")/..}"
 head=${RUN_HEAD:-$(git rev-parse HEAD)}
