@@ -3,8 +3,15 @@
 The box is the one of `remote setup` when remote access is set up, else the one `--box` names. The
 commands remember the route on this node (`RemotePublicRecord`), so a later `remote setup` or
 `remote hooks` keeps it. `setup` works only with `[features] public_web` on; `remove` always works.
+One of the two runs at a time: a second one is refused.
 """
 
+import functools
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any, Final
+
+from dreamference.config.file_lock import FileLock
 from dreamference.node.node_settings import NodeSettings
 from dreamference.remote.remote_access import RemoteAccess
 from dreamference.remote.remote_box import RemoteBox
@@ -26,6 +33,43 @@ SWITCH_OFF = (
 )
 
 HAS_ROOT = "yes"
+
+# Held from the check of the saved route until the box and the record agree again.
+LOCK_FILE: Final[str] = "public-route.lock"
+
+
+@contextmanager
+def _only_one() -> Iterator[bool]:
+    """True while this process alone sets the route up or takes it off."""
+    path = RemoteSettings.path(LOCK_FILE)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        try:
+            FileLock.lock(handle, wait=False)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            FileLock.unlock(handle)
+
+
+def _alone(command: Callable[..., int]) -> Callable[..., int]:
+    """Refuses a `setup` or `remove` while another one runs on this node."""
+
+    @functools.wraps(command)
+    def run(*args: Any, **kwargs: Any) -> int:  # noqa: ANN401
+        with _only_one() as ours:
+            if ours:
+                return command(*args, **kwargs)
+        print(
+            "❌ Another `ragon-admin web public setup` or `remove` is running on this node: "
+            "run this again when it has finished."
+        )
+        return 1
+
+    return run
 
 
 class RemotePublicSetup:
@@ -60,6 +104,7 @@ class RemotePublicSetup:
 
     @classmethod
     @RemoteRecordError.said
+    @_alone
     def setup(
         cls,
         public_name: str,
@@ -124,8 +169,25 @@ class RemotePublicSetup:
             return f"{control} has no ed25519 host key to pin for the tunnel."
         return None
 
+    @staticmethod
+    def _recorded_route() -> PublicRouteRecord | None:
+        """The route `remove` takes off: the latest attempt's when a setup did not finish.
+
+        Raises:
+            RemoteRecordError: No record that is there can be used.
+        """
+        try:
+            pending = RemotePublicRecord.read(pending=True)
+        except RemoteRecordError:
+            active = RemotePublicRecord.read()
+            if active is None:
+                raise
+            return active
+        return pending or RemotePublicRecord.read()
+
     @classmethod
     @RemoteRecordError.said
+    @_alone
     def remove(cls, yes: bool = False, box_gone: bool = False) -> int:
         """Takes the route off the box and forgets it.
 
@@ -137,7 +199,7 @@ class RemotePublicSetup:
             int: The exit status: 0 when nothing is left.
         """
         try:
-            route = RemotePublicRecord.read() or RemotePublicRecord.read(pending=True)
+            route = cls._recorded_route()
         except RemoteRecordError as error:
             return cls._remove_unusable(error, yes, box_gone)
         if route is None:
