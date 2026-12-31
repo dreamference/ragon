@@ -2014,11 +2014,14 @@ impl BrowserSession {
             embedded_asked: false,
         };
         let mut denied: Option<ToolOutput> = None;
-        let settle_deadline = self.deadline();
+        // Time spent on a question to the user is not time the page had to load.
+        let mut settle_deadline = self.deadline();
         for _ in 0..MAX_SETTLE_ROUNDS {
+            let asked = Instant::now();
             self.resolve_held(&mut intercept, mutation, &mut denied);
+            settle_deadline += asked.elapsed();
             if wait_settle {
-                self.settle_loop(&session_id, &mut Some(&mut intercept), settle_deadline);
+                self.settle_loop(&session_id, &mut Some(&mut intercept), &mut settle_deadline);
             } else {
                 let mut opt = Some(&mut intercept);
                 self.drain_pending_events_inner(&mut opt);
@@ -2045,7 +2048,7 @@ impl BrowserSession {
         self.settle_loop(
             session_id,
             &mut none,
-            Instant::now() + Duration::from_millis(250),
+            &mut (Instant::now() + Duration::from_millis(250)),
         );
     }
 
@@ -2056,16 +2059,18 @@ impl BrowserSession {
         self.drain_pending_events_inner(&mut no_intercept);
     }
 
+    /// Returns the time spent deciding paused requests, which includes any question asked.
     fn drain_pending_events_inner<G: NavigationGate, W: Write>(
         &mut self,
         intercept: &mut Option<&mut NavigationIntercept<'_, '_, G, W>>,
-    ) {
+    ) -> Duration {
+        let mut deciding = Duration::ZERO;
         let mut events = Vec::new();
         loop {
             let deadline = Instant::now() + DRAIN_SLICE;
             let message = {
                 let Some(runtime) = self.runtime.as_mut() else {
-                    return;
+                    return deciding;
                 };
                 match runtime.devtools().receive(deadline) {
                     Ok(msg) => msg,
@@ -2074,9 +2079,10 @@ impl BrowserSession {
             };
             if message.get("id").is_none() {
                 if message.get("method").and_then(Value::as_str) == Some("Fetch.requestPaused") {
-                    if let Some((ev_sid, cmd_method, cmd_params)) =
-                        self.decide_paused_request(&message, intercept)
-                    {
+                    let asked = Instant::now();
+                    let decision = self.decide_paused_request(&message, intercept);
+                    deciding += asked.elapsed();
+                    if let Some((ev_sid, cmd_method, cmd_params)) = decision {
                         let cmd_deadline = self.deadline();
                         if let Some(runtime) = self.runtime.as_mut() {
                             let _ = runtime.devtools().send(
@@ -2100,6 +2106,7 @@ impl BrowserSession {
         self.service_downloads_while(&|| {
             call.is_none_or(|call| !call.is_cancelled() && call.is_turn_live())
         });
+        deciding
     }
 
     fn wait_for_document_settle_with_intercept<G: NavigationGate, W: Write>(
@@ -2111,7 +2118,7 @@ impl BrowserSession {
         self.settle_loop(
             session_id,
             &mut opt,
-            Instant::now() + Duration::from_millis(250),
+            &mut (Instant::now() + Duration::from_millis(250)),
         );
     }
 
@@ -2119,10 +2126,10 @@ impl BrowserSession {
         &mut self,
         session_id: &str,
         opt: &mut Option<&mut NavigationIntercept<'_, '_, G, W>>,
-        settle_deadline: Instant,
+        settle_deadline: &mut Instant,
     ) {
-        self.drain_pending_events_inner(opt);
-        while Instant::now() < settle_deadline
+        *settle_deadline += self.drain_pending_events_inner(opt);
+        while Instant::now() < *settle_deadline
             && opt.as_deref().is_none_or(|ctx| !ctx.call.is_cancelled() && ctx.call.is_turn_live())
             && self.held.is_empty()
         {
@@ -2134,7 +2141,7 @@ impl BrowserSession {
             if !loading {
                 break;
             }
-            let slice_end = (Instant::now() + Duration::from_millis(25)).min(settle_deadline);
+            let slice_end = (Instant::now() + Duration::from_millis(25)).min(*settle_deadline);
             let message = {
                 let Some(runtime) = self.runtime.as_mut() else {
                     break;
@@ -2147,9 +2154,10 @@ impl BrowserSession {
             };
             if message.get("id").is_none() {
                 if message.get("method").and_then(Value::as_str) == Some("Fetch.requestPaused") {
-                    if let Some((ev_sid, cmd_method, cmd_params)) =
-                        self.decide_paused_request(&message, opt)
-                    {
+                    let asked = Instant::now();
+                    let decision = self.decide_paused_request(&message, opt);
+                    *settle_deadline += asked.elapsed();
+                    if let Some((ev_sid, cmd_method, cmd_params)) = decision {
                         let cmd_deadline = self.deadline();
                         if let Some(runtime) = self.runtime.as_mut() {
                             let _ = runtime.devtools().send(

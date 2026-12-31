@@ -9755,7 +9755,7 @@ pub(crate) mod tests {
         assert_eq!(result["result"]["isError"], false, "{result}");
         assert!(
             result.to_string().contains(&format!("Page {TARGET}")),
-            "bug #6708: the click returned the page from before the navigation; {result}"
+            "the click returned the page from before the navigation; {result}"
         );
     }
 
@@ -9766,13 +9766,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "bug #6708: the click returned the page from before the navigation")]
     fn a_slow_approval_does_not_use_up_the_settle_time() {
         click_to_a_new_origin(Duration::from_millis(1500), false);
     }
 
     #[test]
-    #[should_panic(expected = "bug #6708: the click returned the page from before the navigation")]
     fn a_slow_approval_of_a_redirect_hop_does_not_use_up_the_settle_time() {
         click_to_a_new_origin(Duration::from_millis(1500), true);
     }
