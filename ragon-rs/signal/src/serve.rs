@@ -3274,4 +3274,179 @@ done
         daemon.signal.kill().await;
         let _ = app_child.kill().await;
     }
+
+    #[tokio::test]
+    #[ignore = "bug #6382"]
+    async fn automation_report_cursor_waits_for_successful_signal_send() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let temp = TempDir(exclusive_dir());
+        let dir = &temp.0;
+        let state = dir.join("state");
+        std::fs::create_dir_all(state.join("signal-cli")).unwrap();
+        let log = dir.join("delivered.log");
+        let fail_once = dir.join("fail_once");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let first = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+                let run1 = json!({
+                    "run_id": "run-1",
+                    "stamp_ms": 200,
+                    "cursor": 200,
+                    "text": "**First** (app)\nOne\nragon://automations/run-1"
+                });
+                let run2 = json!({
+                    "run_id": "run-2",
+                    "stamp_ms": 300,
+                    "cursor": 300,
+                    "text": "**Second** (app)\nTwo\nragon://automations/run-2"
+                });
+                let night1 = json!({ "name": "2026-12-29.md", "text": "Night report one" });
+                let night2 = json!({ "name": "2026-12-30.md", "text": "Night report two" });
+                let body = if first.starts_with("GET /api/automations/reports?after=0 ") {
+                    json!({ "reports": [], "latest": 100, "bootstrap_latest": 100 })
+                } else if first.starts_with("GET /api/automations/reports?after=100 ") {
+                    json!({ "reports": [run1, run2], "latest": 350 })
+                } else if first.starts_with("GET /api/automations/reports?after=200 ") {
+                    json!({ "reports": [run2], "latest": 350 })
+                } else if first.starts_with("GET /api/automations/reports?") {
+                    json!({ "reports": [], "latest": 350 })
+                } else if first.starts_with("GET /api/night/reports?after= ") {
+                    json!({ "reports": [], "latest": "2026-12-28.md" })
+                } else if first.starts_with("GET /api/night/reports?after=2026-12-28.md ") {
+                    json!({ "reports": [night1, night2], "latest": "2026-12-30.md" })
+                } else if first.starts_with("GET /api/night/reports?after=2026-12-29.md ") {
+                    json!({ "reports": [night2], "latest": "2026-12-30.md" })
+                } else {
+                    json!({ "reports": [], "latest": "2026-12-30.md" })
+                }
+                .to_string();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+
+        let cli_script = r#"
+import json, sys
+from pathlib import Path
+
+log_path, fail_path = Path(sys.argv[1]), Path(sys.argv[2])
+for line in sys.stdin:
+    call = json.loads(line)
+    reply = {"jsonrpc": "2.0", "id": call["id"]}
+    if call.get("method") == "send" and fail_path.exists():
+        fail_path.unlink()
+        reply["error"] = {"code": -1, "message": "transient Signal send error"}
+    else:
+        if call.get("method") == "send":
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(call["params"].get("message", "")) + "\n")
+        reply["result"] = {"timestamp": call["id"]}
+    sys.stdout.write(json.dumps(reply) + "\n")
+    sys.stdout.flush()
+"#;
+
+        let config = Config {
+            mode: Mode::Dedicated,
+            account: "+15550000".to_string(),
+            own_uuid: Some("bridge".to_string()),
+            owner: Some(crate::gate::Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() }),
+            binding: None,
+            port,
+            node: "test-node".to_string(),
+            signal_cli: crate::test_support::python(),
+            signal_cli_args: vec![
+                "-X".into(),
+                "utf8".into(),
+                "-u".into(),
+                "-c".into(),
+                cli_script.into(),
+                log.to_string_lossy().into_owned(),
+                fail_once.to_string_lossy().into_owned(),
+            ],
+            signal_cli_env: vec![],
+            signal_cli_version: "0.14.9".to_string(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: crate::bridge::Delivery::Messages,
+        };
+        let mut daemon = daemon_of(&state, config);
+        let delivered = |path: &Path| -> Vec<String> {
+            std::fs::read_to_string(path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<String>(line).ok())
+                .collect()
+        };
+
+        // Scheduled automation reports: bootstrap, fail first send of two-report page, retry, then steady.
+        daemon.push_automation_reports().await;
+        assert_eq!(Conversation::load(&state).automation_seen, Some(100));
+
+        std::fs::write(&fail_once, b"1").unwrap();
+        daemon.push_automation_reports().await;
+        assert!(
+            daemon.last_error.as_deref().unwrap_or_default().contains("could not send to Signal"),
+            "expected send error in status: {:?}",
+            daemon.last_error
+        );
+        let auto_after_fail = Conversation::load(&state).automation_seen;
+        assert!(
+            auto_after_fail.unwrap_or(0) < 200,
+            "persisted automation cursor passed failed report (200): {auto_after_fail:?}"
+        );
+
+        daemon.push_automation_reports().await;
+        let auto_sent = delivered(&log);
+        let idx1 = auto_sent.iter().position(|m| m.contains("ragon://automations/run-1"));
+        let idx2 = auto_sent.iter().position(|m| m.contains("ragon://automations/run-2"));
+        assert!(idx1.is_some() && idx2.is_some() && idx1 < idx2, "expected both automation reports in order: {auto_sent:?}");
+        assert_eq!(auto_sent.iter().filter(|m| m.contains("ragon://automations/run-1")).count(), 1);
+        assert_eq!(auto_sent.iter().filter(|m| m.contains("ragon://automations/run-2")).count(), 1);
+
+        daemon.push_automation_reports().await;
+        assert_eq!(delivered(&log).len(), auto_sent.len(), "third automation poll repeated a report");
+
+        // Morning reports: bootstrap, fail first send of two-report page, retry, then steady.
+        daemon.push_reports().await;
+        assert_eq!(Conversation::load(&state).night_seen.as_deref(), Some("2026-12-28.md"));
+
+        std::fs::write(&fail_once, b"1").unwrap();
+        daemon.push_reports().await;
+        let night_after_fail = Conversation::load(&state).night_seen;
+        assert_eq!(
+            night_after_fail.as_deref(),
+            Some("2026-12-28.md"),
+            "persisted morning report cursor passed failed report: {night_after_fail:?}"
+        );
+
+        daemon.push_reports().await;
+        let all_sent = delivered(&log);
+        let n1 = all_sent.iter().position(|m| m.contains("Night report one"));
+        let n2 = all_sent.iter().position(|m| m.contains("Night report two"));
+        assert!(n1.is_some() && n2.is_some() && n1 < n2, "expected both morning reports in order: {all_sent:?}");
+        assert_eq!(all_sent.iter().filter(|m| m.contains("Night report one")).count(), 1);
+        assert_eq!(all_sent.iter().filter(|m| m.contains("Night report two")).count(), 1);
+
+        daemon.push_reports().await;
+        let final_count = delivered(&log).len();
+        daemon.signal.kill().await;
+        assert_eq!(final_count, all_sent.len(), "third morning-report poll repeated a report");
+    }
 }
