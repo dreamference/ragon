@@ -12,6 +12,10 @@ start_run 6466 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source desktop ragon-rs/web/policy.json ragon-rs/web/admin-rest.json
 cd "$fixture/source/desktop/electron"
 install_js
-npm test -- src/worktree.test.ts -t '#6466' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/electron.json"
-expect_vitest_passes "$RUN_EVIDENCE/electron.json" 13 '#6466'
+npm test -- src/worktree.test.ts src/main-router.test.ts -t '#6466' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/electron.json"
+expect_vitest_passes "$RUN_EVIDENCE/electron.json" 18 '#6466'
+cd "$fixture/source/desktop/ui"
+install_js
+npm test -- src/appWorktrees.test.tsx -t '#6466' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/ui.json"
+expect_vitest_passes "$RUN_EVIDENCE/ui.json" 2 '#6466'
 finish_run

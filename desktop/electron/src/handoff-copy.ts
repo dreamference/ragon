@@ -38,6 +38,17 @@ export async function checkFolder(root: string, relative: string) {
   if (relative) await safeParents(root, relative.split(path.sep).join("/") + "/.");
 }
 
+async function rejectFilters(root: string, names: Iterable<string>) {
+  const paths = [...names];
+  if (!paths.length) return;
+  const attributes = (await git(root, ["check-attr", "-z", "--stdin", "filter"], Buffer.from(paths.join("\0") + "\0"))).split("\0");
+  for (let i = 0; i + 2 < attributes.length; i += 3) {
+    if (attributes[i + 2] !== "unspecified" && attributes[i + 2] !== "unset") {
+      throw new GitError("Git filter: " + attributes[i]);
+    }
+  }
+}
+
 export async function planCopy(from: string, to: string | null, included: string[]) {
   const index = await gitPatch(from, ["ls-files", "--stage", "-z"]);
   const tracked = new Set<string>();
@@ -61,13 +72,7 @@ export async function planCopy(from: string, to: string | null, included: string
   const other = new Set(fields(await gitPatch(from, ["ls-files", "--others", "--exclude-standard", "-z"])));
   const names = new Set([...tracked, ...other, ...included]);
   if (await stat(path.join(from, ".worktreeinclude"))) names.add(".worktreeinclude");
-  const pathsInput = Buffer.from([...names].join("\0") + "\0");
-  if (names.size) {
-    const attributes = (await git(from, ["check-attr", "-z", "--stdin", "filter"], pathsInput)).split("\0");
-    for (let i = 0; i < attributes.length; i += 3) {
-      if (attributes[i + 2] === "lfs") throw new GitError(`Git LFS path ${attributes[i]} cannot be handed off.`);
-    }
-  }
+  await rejectFilters(from, names);
   const destinationIndex = to ? await gitPatch(to, ["ls-files", "--stage", "-z"]) : null;
   const entries = (data: Buffer) => new Map(fields(data).map(record => {
     const tab = record.indexOf("\t");
@@ -83,7 +88,8 @@ export async function planCopy(from: string, to: string | null, included: string
       throw new GitError(`The checkouts have different committed versions of ${name}.`);
     }
     for (const deleted of fields(await gitPatch(from, ["diff", "--cached", "--diff-filter=D", "--no-renames", "--name-only", "-z", "HEAD"]))) names.add(deleted);
-    const dirty = fields(await gitPatch(to, ["status", "--porcelain", "--no-renames", "-z", "--untracked-files=all", "--ignore-submodules=none"]));
+    await rejectFilters(to, new Set([...names, ...existing.keys()]));
+    const dirty = fields(await gitPatch(to, ["status", "--porcelain", "--no-renames", "-z", "--untracked-files=all", "--ignore-submodules=none"], true));
     for (const entry of dirty) {
       const name = entry.slice(3);
       dirtyPaths.add(name);
@@ -134,13 +140,18 @@ export async function flushDirectory(dir: string) {
   try { await handle.sync(); } finally { await handle.close(); }
 }
 
-// A clean Git status can hide filters, line-ending conversion or assume-unchanged edits.
+// Status may overlook edits. Only replace bytes that Git can reproduce from the index.
 async function checkOriginal(root: string, name: string, entry: string) {
   const file = await stat(path.join(root, name));
   const [mode, oid, stage] = entry.split(" ");
   if (!file?.isFile() || stage !== "0" || !/^100(644|755)$/.test(mode) ||
-      (process.platform !== "win32" && !!(file.mode & 0o111) !== (mode === "100755")) ||
-      (await git(root, ["hash-object", "--no-filters", "--", name])).trim() !== oid) throw occupied(name);
+      (process.platform !== "win32" && !!(file.mode & 0o111) !== (mode === "100755"))) throw occupied(name);
+  await rejectFilters(root, [name]);
+  if ((await git(root, ["hash-object", "--no-filters", "--", name])).trim() === oid) return;
+  // Built-in conversion can produce different bytes from the stored blob. Do not start any driver.
+  const converted = await gitPatch(root, ["cat-file", "--filters", "--path=" + name, oid], true);
+  if (converted.length !== file.size || createHash("sha256").update(converted).digest("hex") !==
+      await digest(path.join(root, name))) throw occupied(name);
 }
 
 export async function copyFiles(from: string, to: string, plan: Awaited<ReturnType<typeof planCopy>>, marker: string) {

@@ -2804,7 +2804,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const prefsNow = prefsRef.current;
       const link = prefsNow.worktreeThreads[threadId];
       const removed = link && !(link.handedOff && link.location === "local") && bridge.git.available() && !prefsNow.permanentWorktrees.includes(link.checkout)
-        ? bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettingsRef.current.root, threadId).then((snapshot) => {
+        ? bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettingsRef.current.root, threadId, undefined, threadId).then((snapshot) => {
             const saved = { ...link, snapshot };
             setLink(threadId, saved);
             return saved;
@@ -2945,7 +2945,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           await client.request("thread/delete", { threadId: thread.id });
           done.push(thread.id);
           const removed = link && !(link.handedOff && link.location === "local") && bridge.git.available() && !permanentWorktrees.includes(link.checkout)
-            ? bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, thread.id).catch(notice)
+            ? bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, thread.id, undefined, thread.id).catch(notice)
             : Promise.resolve();
           void removed.finally(claim.release);
           dispatch({ type: "notification", notification: { method: "thread/deleted", params: { threadId: thread.id } } as ServerNotification });
@@ -3847,7 +3847,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       setPrefs(next);
       setGitTick((tick) => tick + 1);
     } catch (error) {
-      notice(error);
+      const prefix = "Git filter: ";
+      notice(error instanceof Error && error.message.startsWith(prefix)
+        ? desktopText("handoffFilter").replace("{path}", () => error.message.slice(prefix.length))
+        : error);
     } finally {
       movingWork.current.delete(threadId);
       if (reservation) await bridge.worktrees.release(reservation).catch(notice);

@@ -487,8 +487,9 @@ export const worktrees = {
     send<import("../../electron/src/worktree-cleanup").CleanupResult>({ type: "worktree/cleanup", ...request }),
   removalIgnored: (sourceCwd: string, checkout: string, root: string | null) =>
     send<number>({ type: "worktree/remove", sourceCwd, checkout, root, snapshot: null, preview: true }),
-  remove: (sourceCwd: string, checkout: string, root: string | null, snapshot: string | null, confirmedIgnored?: number) =>
-    send<string | null>({ type: "worktree/remove", sourceCwd, checkout, root, snapshot, ...(confirmedIgnored === undefined ? {} : { confirmedIgnored }) }),
+  remove: (sourceCwd: string, checkout: string, root: string | null, snapshot: string | null, confirmedIgnored?: number, leaving?: string) =>
+    send<string | null>({ type: "worktree/remove", sourceCwd, checkout, root, snapshot,
+      ...(confirmedIgnored === undefined ? {} : { confirmedIgnored }), ...(leaving === undefined ? {} : { leaving }) }),
   restore: (sourceCwd: string, snapshot: string, root: string | null) => send<ManagedWorktree>({ type: "worktree/restore", sourceCwd, snapshot, root }),
   branch: (checkout: string, name: string) => send<string>({ type: "worktree/branch", checkout, name }),
   reserve: (operation: "move" | "use", thread: string | null, roots: string[], reservation?: string) =>

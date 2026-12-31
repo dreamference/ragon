@@ -82,16 +82,17 @@ const SUBCOMMAND_FLAGS: Record<string, string[]> = {
   push: ["--receive-pack=git-receive-pack"],
 };
 
-/** The `-c key=` pairs that blank each driver program the checkout's own config (not the user's) names. */
-export function driverOverridesFrom(listing: string): string[] {
+/** The `-c key=` pairs that blank checkout-supplied drivers. Hand off also blocks user and system filters. */
+export function driverOverridesFrom(listing: string, blockTrustedFilters = false): string[] {
   const out = new Set<string>();
   const fields = listing.split("\0");
   for (let i = 0; i + 1 < fields.length; i += 2) {
     const scope = fields[i];
-    if (scope !== "local" && scope !== "worktree" && scope !== "command") continue;
+    const trusted = scope === "global" || scope === "system";
+    if (scope !== "local" && scope !== "worktree" && scope !== "command" && !(trusted && blockTrustedFilters)) continue;
     const key = fields[i + 1].split("\n")[0];
     const m = /^(filter|diff|merge|submodule)\.(.+)\.([^.]+)$/.exec(key);
-    if (!m || m[2].includes("=")) continue;
+    if (!m || m[2].includes("=") || (trusted && m[1] !== "filter")) continue;
     const variable = m[3].toLowerCase();
     let blank: string | null = null;
     if (m[1] === "filter" && ["clean", "smudge", "process"].includes(variable)) blank = "";
@@ -115,13 +116,14 @@ export function gitProgram(): string | null {
 
 const NO_GIT = "git is not installed: install it, or put it on PATH";
 
-/** What the checkout's own config names as driver programs, as `-c` pairs; none when git cannot say. */
-export function driverOverrides(cwd: string): Promise<string[]> {
-  return new Promise((resolve) => {
+/** Read the configured drivers before running a command that might use them. */
+export function driverOverrides(cwd: string, blockTrustedFilters = false): Promise<string[]> {
+  return new Promise((resolve, reject) => {
     const program = gitProgram();
     if (!program) return resolve([]);
     runProgram(program, ["-C", cwd, "config", "--list", "--null", "--show-scope"], { env: gitEnv(), timeout: 10_000, maxBuffer: MAX_OUTPUT }, (error, stdout) => {
-      resolve(error ? [] : driverOverridesFrom(stdout));
+      if (error && blockTrustedFilters) return reject(new GitError("Cannot verify Git filters before handing off."));
+      resolve(error ? [] : driverOverridesFrom(stdout, blockTrustedFilters));
     });
   });
 }
@@ -216,10 +218,10 @@ export const INTERNAL_IDENTITY = {
 };
 
 /** Runs `git args` in `cwd`; resolves with stdout, rejects with git's own message. */
-export function git(cwd: string, args: string[], input?: string | Buffer, timeoutMs = 60_000, extraEnv: Record<string, string> = {}, encoding: "utf8" | "latin1" = "utf8", beforeSpawn?: () => void): Promise<string> {
+export function git(cwd: string, args: string[], input?: string | Buffer, timeoutMs = 60_000, extraEnv: Record<string, string> = {}, encoding: "utf8" | "latin1" = "utf8", beforeSpawn?: () => void, blockTrustedFilters = false): Promise<string> {
   const missing = gitToolsMissing();
   if (missing) return Promise.reject(new GitError(missing));
-  return driverOverrides(cwd).then((drivers) => new Promise<string>((resolve, reject) => {
+  return driverOverrides(cwd, blockTrustedFilters).then((drivers) => new Promise<string>((resolve, reject) => {
     const program = gitProgram();
     if (!program) return reject(new GitError(NO_GIT));
     beforeSpawn?.();
@@ -237,8 +239,8 @@ export function git(cwd: string, args: string[], input?: string | Buffer, timeou
 export const printedPath = (out: string): string => out.replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
 
 /** Git writes patch bytes even for files in legacy encodings. latin1 maps each byte to one code unit. */
-export async function gitPatch(root: string, args: string[]): Promise<Buffer> {
-  return Buffer.from(await git(root, args, undefined, 60_000, {}, "latin1"), "latin1");
+export async function gitPatch(root: string, args: string[], blockTrustedFilters = false): Promise<Buffer> {
+  return Buffer.from(await git(root, args, undefined, 60_000, {}, "latin1", undefined, blockTrustedFilters), "latin1");
 }
 
 /** The pane slices strings into hunks. Preserve invalid UTF-8 bytes as unpaired low surrogates

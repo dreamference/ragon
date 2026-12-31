@@ -75,10 +75,12 @@ export class WorktreeCleanup {
       const protection = prefs.readWorktreeProtection();
       if (!protection) throw Error("Cannot read the chat’s worktree links.");
       let previous = false;
-      for (const link of Object.values(protection.worktreeThreads)) {
+      for (const [id, link] of Object.entries(protection.worktreeThreads)) {
         if (await userFs.samePath(link.checkout, message.checkout)) {
-          if (link.location !== "local") throw Error("A chat is using this worktree.");
-          previous ||= link.handedOff === true;
+          if (link.location === "local") previous ||= link.handedOff === true;
+          else if (id !== message.leaving || id !== message.snapshot || message.preview) {
+            throw Error("A chat is using this worktree.");
+          }
         }
         if (link.location === "local" && typeof link.source === "string" &&
             await userFs.samePath(link.source, message.checkout)) throw Error("A chat is using this checkout.");
