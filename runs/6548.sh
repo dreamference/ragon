@@ -6,7 +6,8 @@ start_run 6548 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 copy_source ragon-rs
 # The launcher manifest is valid only inside the exported workspace.
 rm -f "$fixture/source/ragon-rs/Cargo.toml"
-for test_name in accepted_run_now_survives_restart_before_first_tick \
+for test_name in a_saved_run_now_with_a_terminal_record_is_not_replayed_after_restart \
+    accepted_run_now_survives_restart_before_first_tick \
     accepted_run_now_survives_a_first_tick_that_could_not_read_the_store \
     a_run_now_accepted_by_another_process_runs_on_the_loop_that_has_booted \
     a_dropped_run_now_is_kept_until_its_record_can_be_written \
