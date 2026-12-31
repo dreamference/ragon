@@ -656,6 +656,40 @@ describe("managed worktrees", () => {
     expect(run(checkout, "rev-parse", "HEAD")).toBe(head);
   }, 30_000);
 
+  it.fails.each([true, false])("removes a worktree once the work after an interrupted deletion is committed (untracked work in the snapshot: %s) (bug #6809)", async (untracked) => {
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const admin = run(checkout, "rev-parse", "--absolute-git-dir");
+    const head = run(checkout, "rev-parse", "HEAD");
+    const taken = path.join(checkout, "new.txt");
+    if (untracked) fs.writeFileSync(taken, "only in the saved snapshot\n");
+    const recorded = await worktree.snapshot(checkout, "thread-1");
+    expect(recorded !== null).toBe(untracked);
+    fs.writeFileSync(path.join(admin, "ragon-removing"), `${head} ${recorded ?? "-"}`);
+    // The interrupted removal took this file away; the user then renames another and goes on.
+    fs.rmSync(taken, { force: true });
+    fs.rmSync(path.join(checkout, "src", "main.py"));
+    fs.writeFileSync(path.join(checkout, "src", "app.py"), "renamed and edited\n");
+    await expect(worktree.remove(source, checkout, root, "thread-1", agentHome)).rejects.toThrow("Preserve the new work before retrying");
+
+    run(checkout, "switch", "-qc", "continued");
+    run(checkout, "add", "-A");
+    run(checkout, "commit", "-qm", "continue work");
+    const latest = run(checkout, "rev-parse", "HEAD");
+    fs.writeFileSync(path.join(checkout, "later.txt"), "not committed\n");
+    const saved = await worktree.remove(source, checkout, root, "thread-1", agentHome);
+    expect(fs.existsSync(checkout)).toBe(false);
+
+    // Restore has the later work, and every file the interrupted removal may have taken.
+    const restored = await worktree.restore(source, saved!, root);
+    const text = (...file: string[]) => fs.readFileSync(path.join(restored.root, ...file), "utf8");
+    expect(run(restored.root, "rev-parse", "HEAD")).toBe(latest);
+    expect(text("src", "app.py")).toBe("renamed and edited\n");
+    expect(text("later.txt")).toBe("not committed\n");
+    expect(text("src", "main.py")).toBe("print('hello')\n");
+    if (untracked) expect(text("new.txt")).toBe("only in the saved snapshot\n");
+  }, 60_000);
+
   async function restoreInterruptedRemoval(staged: boolean) {
     const { source, root } = repo();
     const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
