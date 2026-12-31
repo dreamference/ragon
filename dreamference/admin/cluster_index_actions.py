@@ -816,9 +816,17 @@ class AdminClusterIndexActions:
     def _collect_settings(cls) -> dict[str, dict[str, Any]]:
         path = ConfigPathResolver.user_path()
         out: dict[str, dict[str, Any]] = {}
-        for section in SECTIONS:
+        for section, definitions in SECTIONS.items():
+            by_name = {field.name: field for field in definitions}
             fields = AdminSettings.get(section, path).get("fields", [])
-            out[section] = {str(f["name"]): f["value"] for f in fields if isinstance(f, Mapping)}
+            out[section] = {
+                f["name"]: (
+                    f["value"]
+                    if AdminSettings.why_not(by_name[f["name"]], f["value"]) is None
+                    else f["default"]
+                )
+                for f in fields
+            }
         return out
 
     @classmethod
@@ -907,7 +915,9 @@ class AdminClusterIndexActions:
             if section in SECTIONS and isinstance(values, dict) and values:
                 res = AdminSettings.set(str(section), dict(values), cfg_path)
                 if ERROR_KEY in res:
-                    raise ValueError(str(res[ERROR_KEY]))
+                    field = res.get("field")
+                    detail = f" ({section}.{field})" if field is not None else ""
+                    raise ValueError(f"{res[ERROR_KEY]}{detail}")
 
     @classmethod
     def _check_settings(cls, payload: object) -> None:
