@@ -38,6 +38,19 @@ try {
         Assert-Installed (Invoke-Install $Arguments)
         Remove-Installed
 
+        Write-Host "The untouched release under a TEMP with square brackets"
+        $BracketTemp = Join-Path $Temp "Temp[QA]"
+        [IO.Directory]::CreateDirectory($BracketTemp) | Out-Null
+        $env:TEMP = $BracketTemp
+        $env:TMP = $BracketTemp
+        try {
+            Assert-Installed (Invoke-Install $Arguments)
+            Remove-Installed
+        } finally {
+            $env:TEMP = $ChildTemp
+            $env:TMP = $ChildTemp
+        }
+
         Write-Host "SHA256SUMS changed after it was signed"
         [IO.File]::AppendAllText($Sums, ("0" * 64) + "  injected-after-signing.zip`n")
         Assert-Refused (Invoke-Install $Arguments) $NotSigned

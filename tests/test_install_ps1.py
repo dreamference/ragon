@@ -664,8 +664,8 @@ def test_no_file_under_temp_is_taken_as_a_wildcard():
         line.strip()
         for line in script().splitlines()
         if re.search(
-            r"\b(Get-Content|Get-FileHash|Copy-Item|Move-Item|Remove-Item|Unblock-File)\b"
-            r"(?: -(?:Force|Raw|Recurse|Algorithm SHA256))* -Path\b",
+            r"\b(Get-Content|Set-Content|Add-Content|Get-FileHash|Copy-Item|Move-Item|Remove-Item|Unblock-File)\b"
+            r"[^;|}\n]* -Path\b",
             line,
         )
         and "$Paths.NodeId" not in line
