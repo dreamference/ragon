@@ -12,6 +12,7 @@ from test_forge_backup import _build_repositories, _fake_dump
 from test_forge_restore import machine  # noqa: F401  (a fixture)
 
 from dreamference.forge import ForgeBackup, ForgeContainer, ForgeSettings
+from dreamference.forge.forge_command import ForgeCommand
 from dreamference.forge.forge_move import ForgeMove
 from dreamference.forge.forge_serve import ForgeServe
 from dreamference.forge.forge_service import ForgeService
@@ -106,3 +107,88 @@ def test_the_backup_of_the_first_node_is_restored_on_the_node_that_holds_it(
     assert ForgeService.primary_refusal() is None, "it starts again after a reboot"
     three.at("first")
     assert (ForgeSettings.data_dir() / "git" / "repositories").is_dir(), "nothing was deleted"
+
+
+# Copies from the other machine's home, as `scp -rp HOST.local:PATTERN FOLDER/` does.
+SCP = """#!/bin/bash
+[[ "$1" == -rp && "$2" == second.local:* ]] || exit 2
+cp -rp "$FLEET"/second/${2#second.local:} "$3"
+"""
+# The only thing asked of the other machine is that it goes off.
+SSH = """#!/bin/bash
+[[ "$*" == "-t second.local sudo shutdown -h now" ]] && touch "$FLEET/second-is-off"
+"""
+
+
+@pytest.fixture
+def moved(three, monkeypatch):
+    """An updated fleet whose forge 0.9.12 had moved from `first` to `second`; both are on.
+
+    Returns:
+        tuple: The fleet, and the commit in the backup that `second` took last.
+    """
+    monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: "second"))
+    here = {"node": three.ids["second"], "name": "second", "address": "192.0.2.8"}
+    first = {"node": three.ids["first"], "name": "first", "address": "192.0.2.7"}
+    monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: [first, here]))
+    monkeypatch.setattr(NodeBrowser, "browse_service", classmethod(lambda cls, kind, timeout=6: []))
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: [here]))
+    three.at("second")
+    repositories, sha = _build_repositories(three.root)
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repositories, True))
+    assert ForgeBackup.take() is not None
+    ForgeSettings.update_state(
+        role="record", became_record_at=1, previous_record=three.ids["first"]
+    )
+    three.at("first")
+    ForgeSettings.update_state(role="mirror", record_node=three.ids["second"], record_name="second")
+    for name, script in (("scp", SCP), ("ssh", SSH)):
+        program = three.root / "programs" / name
+        program.parent.mkdir(exist_ok=True)
+        program.write_text(script, encoding="utf-8")
+        program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(three.root / "programs"), prepend=":")
+    monkeypatch.setenv("FLEET", str(three.root))
+    return three, sha
+
+
+def commands_in(said):
+    """The commands a message names, each on an indented line of its own."""
+    return [line.strip() for line in said.splitlines() if line.startswith("   ")]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6615: no refusal names a way that works")
+def test_a_forge_that_0_9_12_moved_is_handed_over_by_the_commands_every_refusal_names(
+    moved, capsys
+):
+    fleet, sha = moved
+    said = {}
+    fleet.at("second")
+    ForgeService.rebind()
+    said["the update on the node it was moved to"] = capsys.readouterr().out
+    assert ForgeMove.promote(None, yes=True) == 1
+    said["promote there"] = capsys.readouterr().out
+    said["status there"] = "\n".join(ForgeCommand.header_lines({}, "record", False))
+    fleet.at("first")
+    assert ForgeService.on(show_password=False) == 1
+    said["on, on the primary"] = capsys.readouterr().out
+    assert ForgeMove.promote(None, yes=True) == 1
+    said["promote on the primary"] = capsys.readouterr().out
+    said["status on the primary"] = "\n".join(ForgeCommand.header_lines({}, "mirror", False))
+    assert ForgeSettings.role() == "mirror", "both machines answer, so nothing was restored"
+
+    named = {where: commands_in(text) for where, text in said.items()}
+    commands = named["promote on the primary"]
+    assert commands and named == dict.fromkeys(said, commands)
+    for command in commands[:-1]:
+        subprocess.run(["bash", "-c", command], check=True)
+    fleet.up = not (fleet.root / "second-is-off").exists()
+    assert commands[-1] == "ragon-admin forge promote"
+    assert ForgeMove.promote(None, yes=True) == 0, capsys.readouterr().out
+    assert ForgeSettings.role() == "record" and ForgeService.primary_refusal() is None
+    heads = ForgeBackup.repository_refs(ForgeSettings.data_dir() / "git" / "repositories")
+    assert heads is not None and heads["owner/demo"]["refs/heads/main"] == sha
+
+    fleet.at("second")
+    assert ForgeService.primary_refusal(), "it is no second forge when it is on again"
+    assert ForgeBackup.latest() is not None, "nothing was deleted there"
