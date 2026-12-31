@@ -3309,6 +3309,8 @@ async fn a_reply_to_a_card_from_before_the_restart_is_not_a_prompt() {
     before.events.send(json!({ "id": 55, "method": "item/tool/requestUserInput", "params": { "threadId": "th1", "questions": question } })).unwrap();
     while !matches!(next(&mut before.matrix).await, Outbound::Approval { .. }) {}
     let dir = before.dir.clone();
+    std::fs::write(before.dir.join("matrix.json"), r#"{"homeserver":"http://127.0.0.1:6167","user_id":"@ragon:x","access_token":"t","allowed":["@u:x"]}"#).unwrap();
+    std::fs::write(before.dir.join("matrix-state.json"), r#"{"rooms":{"@u:x":"!r:x"}}"#).unwrap();
     let mut after = rig("card-restarted", default_script(), false, |config| config.dir = dir);
     let Outbound::Notice { text: cut_off, .. } = next(&mut after.matrix).await else { panic!("no notice") };
     assert!(cut_off.contains("restarted"), "{cut_off}");
@@ -3354,6 +3356,57 @@ async fn a_failed_automation_change_does_not_close_as_approved() {
     assert_eq!(rig.log.responses.lock().unwrap().last().unwrap().1["success"], false);
 }
 
+/// Pairs the test chat as `ragon chat setup telegram` leaves it on a node without accounts.
+fn pair_telegram(dir: &std::path::Path) {
+    std::fs::write(dir.join("telegram.json"), r#"{"users":[7]}"#).unwrap();
+}
+
+/// An answer under way with an accepted follow-up behind it, in a folder left as a stopped bridge
+/// leaves it.
+async fn cut_off_rig(tag: &str) -> Rig {
+    let base = default_script();
+    let refuse_steer: Script =
+        Arc::new(move |method, params| if method == "turn/steer" { Err("no active turn".into()) } else { base(method, params) });
+    let rig = rig(tag, refuse_steer, false, |_| {});
+    rig.inbound.send(text(CHAT, "write a poem")).unwrap();
+    settle().await;
+    rig.inbound.send(text(CHAT, "make it short")).unwrap();
+    settle().await;
+    rig
+}
+
+/// #6361: the restart note goes to no chat that is not paired any more.
+#[tokio::test]
+async fn a_restart_says_nothing_to_a_chat_that_is_not_paired() {
+    let rig = cut_off_rig("restart-unpaired").await;
+    assert_eq!(said_after_a_restart(&rig.dir).await, None);
+}
+
+/// #6361: a note the air gap held back at the start is said once the gap is off, and not again.
+#[tokio::test]
+async fn a_restart_note_held_back_by_the_air_gap_is_said_when_it_is_off() {
+    let rig = cut_off_rig("restart-airgapped").await;
+    pair_telegram(&rig.dir);
+    let gap = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let read = gap.clone();
+    let mut config = HubConfig::new(rig.dir.clone());
+    config.report_interval = Duration::from_millis(100);
+    let (agent, _commands) = AgentHandle::channel();
+    let mut hub = Hub::new(config, agent, Box::new(move || read.load(std::sync::atomic::Ordering::SeqCst)));
+    let (tx, mut telegram) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", tx);
+    let (_inbound, inbound_rx) = mpsc::unbounded_channel();
+    let (_events, events_rx) = mpsc::unbounded_channel();
+    let running = tokio::spawn(hub.run(inbound_rx, events_rx));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(telegram.try_recv().is_err(), "nothing leaves while the air gap is on");
+    gap.store(false, std::sync::atomic::Ordering::SeqCst);
+    let said = tokio::time::timeout(Duration::from_secs(3), telegram.recv()).await.ok().flatten();
+    assert!(matches!(&said, Some(Outbound::Notice { text, .. }) if text.starts_with("The bridge restarted")), "{said:?}");
+    running.abort();
+    assert_eq!(said_after_a_restart(&rig.dir).await, None, "said once");
+}
+
 /// What a bridge started again over `dir` says first on Telegram, or nothing within a second.
 async fn said_after_a_restart(dir: &std::path::Path) -> Option<Outbound> {
     let (agent, _commands) = AgentHandle::channel();
@@ -3383,6 +3436,7 @@ async fn restart_recovers_or_reports_accepted_followups() {
         accepted |= out == noted;
     }
     assert!(accepted, "the follow-up was not accepted");
+    pair_telegram(&rig.dir);
     assert_eq!(
         said_after_a_restart(&rig.dir).await,
         Some(Outbound::Notice {
