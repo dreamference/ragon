@@ -11,6 +11,7 @@ fi
 source "$RUN_REPO/runs/common.bash" || exit 1
 start_run 6299 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 copy_source ragon-rs contracts || exit 1
+rm -- "$fixture/source/ragon-rs/Cargo.toml"
 export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-6}
 name=run_completion_and_mark_preserve_latest_result_and_pin
 cargo test --manifest-path "$fixture/source/ragon-rs/automations-sched/Cargo.toml" --test api "$name" -- --exact 2>&1 | tee "$RUN_EVIDENCE/6299.log"
