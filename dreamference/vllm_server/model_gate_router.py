@@ -217,6 +217,15 @@ Locator = Callable[[str], Awaitable[str | None]]
 Placer = Callable[[dict[str, Any]], Awaitable[str | None]]
 
 
+def always(node_id: str) -> Placer:
+    """A placement hook that names one node for every new thread."""
+
+    async def place(_params: dict[str, Any]) -> str:
+        return node_id
+
+    return place
+
+
 @dataclass
 class Settings:
     """What one client connection is allowed and where it lives."""
@@ -226,6 +235,7 @@ class Settings:
     opener: Opener
     locate: Locator | None = None
     place: Placer | None = None
+    search: bool = False  # without a locator, ask the connection's nodes for an unknown thread
     codex_home: str = FIXED_CODEX_HOME
     node_timeout: float = NODE_TIMEOUT_S
     redial: tuple[float, ...] = REDIAL_S
@@ -942,17 +952,51 @@ class Router:
         known = self.threads.get(thread)
         if known is not None:
             return known
-        if self.settings.locate is not None:
+        locate = self.settings.locate or (self.find_owner if self.settings.search else None)
+        if locate is not None:
             try:
-                found = await asyncio.wait_for(
-                    self.settings.locate(thread), self.settings.node_timeout
-                )
+                found = await asyncio.wait_for(locate(thread), self.settings.node_timeout)
             except NETWORK_ERRORS:
                 found = None
             if isinstance(found, str) and found in self.settings.nodes:
                 self.learn(str(found), thread)
                 return str(found)
         return self.settings.home
+
+    async def find_owner(self, thread: str) -> str | None:
+        """A locator: asks each node of this connection for a thread; None when none holds it.
+
+        `thread/read` loads nothing, so only the owner is ever asked to resume. A paused node is
+        not asked, and the first node that has the thread answers without waiting for the others.
+        """
+        if self.settings.nodes == {self.settings.home}:
+            return None
+
+        async def probe(node_id: str) -> str | None:
+            try:
+                held = await self.upstream(node_id)
+            except NETWORK_ERRORS:
+                await self.unreachable(node_id)
+                return None
+            params = {"threadId": thread, "includeTurns": False}
+            answer = await self.ask(held, "thread/read", params)
+            result = (answer or {}).get("result")
+            found = result.get("thread") if isinstance(result, dict) else None
+            return node_id if isinstance(found, dict) and found.get("id") == thread else None
+
+        probes = [
+            asyncio.ensure_future(probe(node_id))
+            for node_id in sorted(self.settings.nodes - self.stopped())
+        ]
+        try:
+            for first in asyncio.as_completed(probes):
+                node_id = await first
+                if node_id is not None:
+                    return node_id
+            return None
+        finally:
+            for left in probes:
+                left.cancel()
 
     async def placed(self, params: dict[str, Any]) -> str:
         """The node a new thread goes to; the home node when the hook fails or names a stranger.

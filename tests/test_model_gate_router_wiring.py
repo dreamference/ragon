@@ -971,7 +971,6 @@ class OwnedThreadsAppServer(RpcAppServer):
                 await writer.drain()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6307: fresh attach misses secondary thread")
 def test_fresh_connection_resumes_secondary_thread_without_listing(tmp_path, monkeypatch):
     monkeypatch.setattr(tgp, "AppServer", OwnedThreadsAppServer)
 
