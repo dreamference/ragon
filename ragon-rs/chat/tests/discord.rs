@@ -1658,3 +1658,74 @@ async fn a_refused_part_of_a_final_answer_is_reported_to_the_chat() {
     let sent = stand.bodies("POST /channels/222/messages");
     assert_eq!(sent.last().unwrap()["content"], "Part of the answer above could not be delivered. Ask for it again.", "{} messages", sent.len());
 }
+
+/// A primary whose answer to a redeem the test sets, and how many codes reached it.
+async fn switched_primary(home: &std::path::Path) -> (std::path::PathBuf, Arc<std::sync::atomic::AtomicU16>, Arc<std::sync::atomic::AtomicU16>) {
+    use std::sync::atomic::AtomicU16;
+    use std::sync::atomic::Ordering;
+    let dir = home.join(".ragon").join("chat");
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(home).unwrap().map(Result::unwrap).filter(|entry| entry.file_type().unwrap().is_file()) {
+        std::fs::copy(entry.path(), dir.join(entry.file_name())).unwrap();
+    }
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/service-key"), "sk-ragon-service\n").unwrap();
+    let status = Arc::new(AtomicU16::new(200));
+    let hits = Arc::new(AtomicU16::new(0));
+    let (answer, counted) = (status.clone(), hits.clone());
+    let redeem = axum::routing::post(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let code = answer.load(Ordering::SeqCst);
+        async move {
+            let body = match code {
+                200 => json!({ "id": "b2", "username": "ada", "key": "sk-ragon-fresh" }),
+                400 => json!({ "error": { "code": "invalid_code" } }),
+                _ => json!({ "error": { "code": "invalid_api_key" } }),
+            };
+            (StatusCode::from_u16(code).unwrap(), axum::Json(body))
+        }
+    });
+    let app = Router::new().route("/ragon/v1/bindings/redeem", redeem);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    ragon_chat::bindings::write_primary(&dir, &format!("http://{}", listener.local_addr().unwrap()), "node-one", None).unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (dir, status, hits)
+}
+
+/// With accounts, a refusal of the node's service key is not the sender's wrong code (#2627).
+#[tokio::test]
+async fn a_refused_service_key_is_not_a_wrong_discord_code() {
+    use std::sync::atomic::Ordering;
+    let (_stand, api) = stand_in(default_answer()).await;
+    let (dir, status, hits) = switched_primary(&scratch("refused-key")).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut events = Events::new(api, dir.clone(), tx, None);
+    for code in [401, 403] {
+        status.store(code, Ordering::SeqCst);
+        for _ in 0..5 {
+            events.handle("MESSAGE_CREATE", &dm("777", "888", "/pair ABC234")).await;
+        }
+    }
+    assert!(ragon_chat::bindings::Bindings::load(&dir).get("discord", "777").is_none());
+    status.store(200, Ordering::SeqCst);
+    events.handle("MESSAGE_CREATE", &dm("777", "888", "/pair ABC234")).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 11, "ten refusals are not counted");
+    assert!(ragon_chat::bindings::Bindings::load(&dir).get("discord", "777").is_some());
+}
+
+#[tokio::test]
+async fn ten_wrong_codes_lock_discord_pairing() {
+    use std::sync::atomic::Ordering;
+    let (_stand, api) = stand_in(default_answer()).await;
+    let (dir, status, hits) = switched_primary(&scratch("wrong-codes")).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut events = Events::new(api, dir.clone(), tx, None);
+    status.store(400, Ordering::SeqCst);
+    for _ in 0..10 {
+        events.handle("MESSAGE_CREATE", &dm("777", "888", "/pair ABC234")).await;
+    }
+    status.store(200, Ordering::SeqCst);
+    events.handle("MESSAGE_CREATE", &dm("777", "888", "/pair ABC234")).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 10, "the eleventh code is not tried");
+    assert!(ragon_chat::bindings::Bindings::load(&dir).get("discord", "777").is_none());
+}
