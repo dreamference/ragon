@@ -961,9 +961,7 @@ fn spreadsheet_budget_ods_counts_retained_sheets_together() {
     let table = |name| {
         format!(
             r#"<table:table table:name="{name}">
-        <table:table-row table:number-rows-repeated="400">
-            <table:table-cell table:number-columns-repeated="1500" office:value="1"/>
-        </table:table-row></table:table>"#
+        <table:table-row table:number-rows-repeated="400"><table:table-cell table:number-columns-repeated="1500" office:value="1"/></table:table-row></table:table>"#
         )
     };
     let workbook = ods_workbook(&format!(
@@ -1074,7 +1072,7 @@ fn spreadsheet_budget_xml_stops_reading_after_the_retained_prefix() {
         ));
     }
     // A numeric cell with an invalid stored value would make an eager read discard the sheet.
-    rows.push_str(r#"<row r="100003"><c r="A100003"><v>invalid number</v></c></row>"#);
+    rows.push_str(r#"<row r="100003"><c r="A100003" t="n"><v>invalid number</v></c></row>"#);
     let units = extract::sheets::sheets(&xml_workbook(&rows)).unwrap();
     assert!(units.iter().any(|u| u.text.contains("1: 100001")));
     assert!(units
