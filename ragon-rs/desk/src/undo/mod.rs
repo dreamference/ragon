@@ -192,7 +192,7 @@ impl SnapshotOutcome {
             .map(|f| {
                 format!(
                     "{} is over 200 MiB and is not stored for Undo.",
-                    printable(&f.path)
+                    printable(&record_display(&f.path))
                 )
             })
             .chain(self.snapshot.unkept_streams.iter().map(|path| unkept_streams_notice(path)))
@@ -775,7 +775,7 @@ impl SnapshotStore {
             return Ok(None);
         }
 
-        let rel_str = rel.display_lossy();
+        let rel_str = record_name(rel);
         if baseline
             .oversized
             .iter()
@@ -839,6 +839,39 @@ impl SnapshotStore {
 fn id_after(id: u64) -> Result<u64, UndoError> {
     id.checked_add(1)
         .ok_or_else(|| UndoError::UnsafeStore("undo snapshot IDs exhausted".into()))
+}
+
+/// A path as a snapshot record keeps it (`empty_dirs`, `oversized`): as it is, except that a name
+/// which is not UTF-8 is written as NUL and its bytes in hex. No file name holds a NUL, so records
+/// written before read as they did, and an older Ragon refuses such a name instead of taking it
+/// for another one. Name by name, so that a folder's record stays a prefix of what is in it.
+fn record_name(rel: &git_store::RelPath) -> String {
+    let names = rel.as_bytes().split(|&b| b == b'/').map(|name| match std::str::from_utf8(name) {
+        Ok(name) => name.to_owned(),
+        Err(_) => name.iter().fold(String::from("\0"), |out, b| format!("{out}{b:02x}")),
+    });
+    names.collect::<Vec<_>>().join("/")
+}
+
+/// The bytes of a recorded path, as far as they can be read.
+fn record_bytes(path: &str) -> Vec<u8> {
+    let names = path.split('/').map(|name| {
+        let hex = name.strip_prefix('\0').filter(|hex| hex.len().is_multiple_of(2) && hex.is_ascii());
+        let bytes = hex.and_then(|hex| {
+            (0..hex.len()).step_by(2).map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok()).collect()
+        });
+        bytes.unwrap_or_else(|| name.as_bytes().to_vec())
+    });
+    names.collect::<Vec<Vec<u8>>>().join(&b'/')
+}
+
+fn record_rel(path: &str) -> Result<git_store::RelPath, UndoError> {
+    git_store::RelPath::from_bytes(&record_bytes(path))
+}
+
+/// A recorded path for a message.
+fn record_display(path: &str) -> String {
+    String::from_utf8_lossy(&record_bytes(path)).into_owned()
 }
 
 fn path_has_dir_prefix(path: &str, dir: &str) -> bool {
@@ -1330,7 +1363,7 @@ pub(crate) fn run_cli_with_io(
                 let _ = writeln!(
                     stderr,
                     "Note: {} is over 200 MiB and was not stored for Undo.",
-                    printable(&f.path)
+                    printable(&record_display(&f.path))
                 );
             }
             for path in &outcome.preserved_oversized {

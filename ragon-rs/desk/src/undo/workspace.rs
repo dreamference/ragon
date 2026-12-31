@@ -20,7 +20,9 @@ use os::move_exclusive;
 use os::{FileType, directory, entry_mount, mount_id, open_root};
 
 use super::git_store::{self, RelPath, TreeEntry};
-use super::{OversizedFile, SnapshotKind, SnapshotRecord, UndoError};
+use super::{
+    OversizedFile, SnapshotKind, SnapshotRecord, UndoError, record_display, record_name, record_rel,
+};
 
 fn changed() -> UndoError {
     UndoError::UnsafeFolder(
@@ -123,12 +125,12 @@ fn record_dirs(
         dirs.extend(rel.ancestors());
     }
     for empty in &record.empty_dirs {
-        let rel = RelPath::from_bytes(empty.as_bytes())?;
+        let rel = record_rel(empty)?;
         dirs.extend(rel.ancestors());
         dirs.insert(rel);
     }
     for o in &record.oversized {
-        dirs.extend(RelPath::from_bytes(o.path.as_bytes())?.ancestors());
+        dirs.extend(record_rel(&o.path)?.ancestors());
     }
     Ok(dirs)
 }
@@ -169,7 +171,7 @@ impl Scan {
         left: &BTreeSet<RelPath>,
     ) -> Result<bool, UndoError> {
         for dir in &record.empty_dirs {
-            let rel = RelPath::from_bytes(dir.as_bytes())?;
+            let rel = record_rel(dir)?;
             let there = self.protected_dirs.contains(&rel)
                 || self.seen.get(&rel).is_some_and(|s| s.kind() == FileType::Directory);
             if !there {
@@ -178,7 +180,7 @@ impl Scan {
         }
         Ok(self.empty_dirs.iter().any(|dir| {
             !record.empty_dirs.contains(dir)
-                && !left.iter().any(|rel| rel.as_bytes() == dir.as_bytes())
+                && !left.iter().any(|rel| record_name(rel) == *dir)
                 && !record.oversized.iter().any(|o| super::path_has_dir_prefix(&o.path, dir))
         }))
     }
@@ -199,14 +201,6 @@ fn verify(dir: &File, name: &OsStr, expected: Option<Stamp>) -> Result<(), UndoE
     } else {
         Err(changed())
     }
-}
-
-fn metadata_name(rel: &RelPath) -> Result<String, UndoError> {
-    std::str::from_utf8(rel.as_bytes())
-        .map(str::to_owned)
-        .map_err(|_| {
-            UndoError::InvalidPath("cannot record a non-UTF-8 omission or empty directory".into())
-        })
 }
 
 impl Workspace {
@@ -303,7 +297,7 @@ impl Workspace {
                 }
                 FileType::RegularFile if current.size > max => {
                     scan.oversized.push(OversizedFile {
-                        path: metadata_name(&rel)?,
+                        path: record_name(&rel),
                         bytes: current.size,
                     });
                     scan.protected_dirs.extend(rel.ancestors());
@@ -320,7 +314,7 @@ impl Workspace {
                     }
                     let bytes = named.iter().fold(current.size, |sum, (_, size)| sum.saturating_add(*size));
                     if bytes > max {
-                        scan.oversized.push(OversizedFile { path: metadata_name(&rel)?, bytes });
+                        scan.oversized.push(OversizedFile { path: record_name(&rel), bytes });
                         scan.unkept.push(rel.display_lossy());
                         scan.protected_dirs.extend(rel.ancestors());
                         continue;
@@ -362,7 +356,7 @@ impl Workspace {
             );
         }
         if empty && let Some(p) = prefix {
-            scan.empty_dirs.push(metadata_name(p)?);
+            scan.empty_dirs.push(record_name(p));
         }
         if Stamp::for_file(dir)? != start {
             return Err(changed());
@@ -604,21 +598,21 @@ impl Workspace {
         let omitted: BTreeSet<_> = target
             .oversized
             .iter()
-            .map(|o| RelPath::from_bytes(o.path.as_bytes()))
+            .map(|o| record_rel(&o.path))
             .collect::<Result<_, _>>()?;
         let mut kept = Vec::new();
         let mut unstored = BTreeSet::new();
         for o in &scan.oversized {
-            let rel = RelPath::from_bytes(o.path.as_bytes())?;
+            let rel = record_rel(&o.path)?;
             unstored.insert(rel.clone());
             if dirs.contains(&rel) || files.contains_key(&rel) {
                 return Err(UndoError::UnsafeFolder(format!(
                     "cannot replace unstored file {}",
-                    o.path
+                    record_display(&o.path)
                 )));
             }
             if !omitted.contains(&rel) {
-                kept.push(o.path.clone());
+                kept.push(record_display(&o.path));
             }
         }
         // A folder or link whose streams are not stored stays, with the folders above it. What has to

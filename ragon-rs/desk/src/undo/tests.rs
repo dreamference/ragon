@@ -1307,7 +1307,6 @@ fn cli_list_json_empty_dirs_readonly_and_special_filenames() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #5493"]
 fn an_empty_folder_with_a_non_utf8_name_does_not_stop_snapshots() {
     use std::os::unix::ffi::OsStrExt;
 
@@ -1332,7 +1331,6 @@ fn an_empty_folder_with_a_non_utf8_name_does_not_stop_snapshots() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "bug #5493"]
 fn a_too_large_file_with_a_non_utf8_name_does_not_stop_snapshots() {
     use std::os::unix::ffi::OsStrExt;
 
