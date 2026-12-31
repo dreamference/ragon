@@ -2255,6 +2255,62 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupted_apply_survives_git_pruning() {
+        let fixture = Fixture::new("apply-pruned");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        let changed = "def login():\n    return True\n";
+        std::fs::write(session.checkout.join("auth.py"), changed).unwrap();
+        // Neither receipt tree is one that a commit or an index has.
+        std::fs::write(repo.join("mine.txt"), "before\n").unwrap();
+        interrupted_apply(&session, &repo);
+        std::fs::write(repo.join("later.txt"), "after\n").unwrap();
+        let prune = || assert!(git(&repo, &["prune", "--expire=now"], None).is_some_and(|output| output.status.success()));
+        let pins = || git_text(&repo, &["for-each-ref", "refs/ragon/receipts"]).unwrap_or_default();
+        prune();
+
+        let (applied, code) = command(&home, &repo, &format!("apply {}", session.id), false);
+
+        assert_eq!(code, 0, "{applied:?}");
+        assert_eq!(std::fs::read_to_string(repo.join("auth.py")).unwrap(), changed);
+        assert_eq!(pins(), "", "the pins go with the receipt");
+
+        std::fs::write(session.checkout.join("auth.py"), "def login():\n    return 1\n").unwrap();
+        interrupted_apply(&session, &repo);
+        assert_ne!(pins(), "");
+        let (lines, code) = discard(&session, false);
+        assert_eq!(code, 0, "{lines:?}");
+        assert_eq!(pins(), "", "the pins go with the session");
+    }
+
+    #[test]
+    fn a_removal_waits_for_the_apply_in_progress() {
+        let fixture = Fixture::new("apply-removal");
+        let (home, repo) = (fixture.home(), fixture.repo());
+        let (session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(session.checkout.join("auth.py"), "def login():\n    return True\n").unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        let mut remover = None;
+
+        let (lines, code) = apply_session_with(session.clone(), &repo, || {
+            let other = session.clone();
+            remover = Some(std::thread::spawn(move || {
+                let outcome = discard(&other, false);
+                let _ = done.send(());
+                outcome
+            }));
+            assert!(finished.recv_timeout(std::time::Duration::from_secs(3)).is_err(), "removed while Apply ran");
+            assert!(session.home.join(APPLY_LOCK).is_file() && session.home.join(RECORD).is_file());
+        });
+
+        assert_eq!(code, 0, "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains("Could not")), "{lines:?}");
+        let (lines, code) = remover.unwrap().join().unwrap();
+        assert_eq!(code, 0, "{lines:?}");
+        assert!(!session.home.exists(), "{lines:?}");
+    }
+
+    #[test]
     fn apply_keeps_what_the_user_committed_since_the_session_began() {
         let fixture = Fixture::new("user-commits");
         let (home, repo) = (fixture.home(), fixture.repo());

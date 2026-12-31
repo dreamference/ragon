@@ -73,10 +73,13 @@ serde_json = "1"
 tempfile = "3.23.0"
 ts-rs = "11"
 TOML
-cargo test --manifest-path Cargo.toml -j "${CARGO_BUILD_JOBS:-4}" \
-    --lib worktree::tests::apply_recovers_after_patch_write_before_receipt -- --exact --include-ignored |
+cargo test --manifest-path Cargo.toml -j "${CARGO_BUILD_JOBS:-4}" --lib -- --exact --include-ignored \
+    worktree::tests::apply_recovers_after_patch_write_before_receipt \
+    worktree::tests::a_failed_git_apply_does_not_block_the_next_apply \
+    worktree::tests::the_changed_files_refusal_names_a_way_to_apply_again \
+    worktree::tests::an_interrupted_apply_into_a_removed_checkout_does_not_block_others \
+    worktree::tests::an_interrupted_apply_survives_git_pruning \
+    worktree::tests::a_removal_waits_for_the_apply_in_progress |
     tee "$RUN_EVIDENCE/tests.log"
-grep -q '1 passed; 0 failed' "$RUN_EVIDENCE/tests.log"
-cargo test --manifest-path Cargo.toml -j "${CARGO_BUILD_JOBS:-4}" --lib |
-    tee "$RUN_EVIDENCE/worktree.log"
+grep -q '6 passed; 0 failed' "$RUN_EVIDENCE/tests.log"
 finish_run
