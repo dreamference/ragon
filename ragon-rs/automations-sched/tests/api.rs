@@ -2250,3 +2250,22 @@ fn run_completion_and_mark_preserve_latest_result_and_pin() {
         "run-1={stored1:?}, run-2={stored2:?}"
     );
 }
+
+/// The form previews the next runs in the zone of the scheduler that runs them (bug #6387).
+#[test]
+fn the_list_names_the_zone_of_the_schedules_this_machine_runs() {
+    let rig = rig();
+    let zone = ragon_automations_sched::host::local_timezone();
+    let empty = call(&rig, "GET", "/api/automations", &[], Value::Null);
+    assert_eq!(empty.body["timezone"], json!(zone), "a new automation has no row to read it from: {:?}", empty.body);
+
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], standalone("mine")).status, 201);
+    let mut theirs = standalone("theirs");
+    theirs["sidecar"] = json!({"node": "box-b"});
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], theirs).status, 201);
+
+    let listed = call(&rig, "GET", "/api/automations", &[], Value::Null);
+    let view = |id: &str| listed.body["automations"].as_array().unwrap().iter().find(|view| view["id"] == id).unwrap().clone();
+    assert_eq!(view("mine")["timezone"], json!(zone));
+    assert_eq!(view("theirs")["timezone"], Value::Null, "another machine runs it: its zone is not this one's");
+}
