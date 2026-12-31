@@ -136,11 +136,19 @@ export class Prefs {
     return typeof choice === "boolean" ? choice : null;
   }
 
-  /** A window that last saw the chat on its old side cannot undo a completed handoff. */
+  /**
+   * A window sends every link it knows. A chat it did not change keeps its stored link, which another window or
+   * the clean-up may have written since, and one that last saw the chat on its old side cannot undo a completed handoff.
+   */
   writeFromWindow(values: Record<string, unknown>, previousLinks?: Record<string, unknown>) {
     if (!isPlainObject(values?.worktreeThreads)) return this.write(values);
     const links = { ...values.worktreeThreads };
     const stored = this.readWorktreeProtection()?.worktreeThreads;
+    for (const thread of stored && previousLinks ? new Set([...Object.keys(stored), ...Object.keys(links)]) : []) {
+      if (!isDeepStrictEqual(links[thread], previousLinks![thread])) continue;
+      if (Object.hasOwn(stored!, thread)) links[thread] = stored![thread];
+      else delete links[thread];
+    }
     for (const [thread, current] of Object.entries(stored ?? {})) {
       if (current.handedOff && !isDeepStrictEqual(current, previousLinks?.[thread])) links[thread] = current;
     }

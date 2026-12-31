@@ -1474,7 +1474,7 @@ it("cleans up no checkout whose chat is open in another window (bug #6318)", asy
   expect(left()).toEqual(["open", "started"]);
 });
 
-it.fails("keeps the clean-up's snapshot when another window saves its own chat's link (bug #6323)", async () => {
+it("keeps the clean-up's snapshot when another window saves its own chat's link (bug #6323)", async () => {
   const { handle, own, other, prefs, links, cleanUp, left } = await cleanupFixture(["removed", "deleted", "started"], 2);
   await expect(cleanUp()).resolves.toMatchObject({ errors: [] });
   expect(left()).toEqual(["deleted", "started"]);
