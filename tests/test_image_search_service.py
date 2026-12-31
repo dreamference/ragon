@@ -641,7 +641,6 @@ def test_a_relative_redirect_is_followed_on_the_same_host():
     assert body.startswith(b"\xff\xd8\xff")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6731: only the first resolved address is tried")
 def test_a_dead_first_address_does_not_drop_the_image(monkeypatch):
     import socket
     import threading

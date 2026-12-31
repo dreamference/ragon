@@ -195,23 +195,38 @@ class HardenedFetcher:
             resolver (Callable): DNS resolution function, injectable for tests.
 
         Returns:
-            str: The single pinned IP address to connect to.
+            str: The first of the host's pinned IP addresses.
         """
-        if host in allow_hosts:
-            try:
-                infos = resolver(host, None)
-            except OSError as exc:
-                raise FetchRejectedError(f"DNS failure for {host}: {exc}") from exc
-            return infos[0][4][0]
+        return cls.public_addresses(host, allow_hosts=allow_hosts, resolver=resolver)[0]
+
+    @classmethod
+    def public_addresses(
+        cls,
+        host: str,
+        allow_hosts: frozenset = frozenset(),
+        resolver: Callable[..., list] = socket.getaddrinfo,
+    ) -> list[str]:
+        """The check of `assert_public`, returning every address that passed it.
+
+        Args:
+            host (str): Hostname or address literal from the URL.
+            allow_hosts (frozenset): Hostnames exempt from the private-address check.
+            resolver (Callable): DNS resolution function, injectable for tests.
+
+        Returns:
+            list[str]: The pinned addresses, never empty, each once and in the resolver's order.
+        """
         try:
             infos = resolver(host, None)
         except OSError as exc:
             raise FetchRejectedError(f"DNS failure for {host}: {exc}") from exc
         if not infos:
             raise FetchRejectedError(f"{host} resolved to nothing")
-        pinned: str | None = None
-        for info in infos:
-            address = info[4][0]
+        # `getaddrinfo` names an address once per socket type.
+        addresses = list(dict.fromkeys(info[4][0] for info in infos))
+        if host in allow_hosts:
+            return addresses
+        for address in addresses:
             try:
                 parsed = ipaddress.ip_address(address)
             except ValueError as exc:
@@ -228,8 +243,7 @@ class HardenedFetcher:
                 or not parsed.is_global
             ):
                 raise FetchRejectedError(f"{host} resolves to non-public address {address}")
-            pinned = pinned or address
-        return pinned or ""
+        return addresses
 
     @classmethod
     def fetch(
@@ -263,8 +277,12 @@ class HardenedFetcher:
             host = parsed.hostname
             if not host:
                 raise FetchRejectedError("URL carries no host")
-            pinned = cls.assert_public(host, allow_hosts=allow_hosts, resolver=resolver)
-            response = (opener or cls._open)(current, pinned, timeout)
+            pinned, *others = cls.public_addresses(host, allow_hosts=allow_hosts, resolver=resolver)
+            response = (
+                opener(current, pinned, timeout)
+                if opener
+                else cls._open(current, pinned, timeout, others)
+            )
             status = getattr(response, "status", HTTP_OK)
             if status in HTTP_REDIRECT_STATUSES:
                 location = response.headers.get("Location")
@@ -284,13 +302,45 @@ class HardenedFetcher:
         raise FetchRejectedError("redirect cap exceeded")
 
     @classmethod
-    def _open(cls, url: str, pinned_ip: str, timeout: float):
+    def _connect(cls, addresses: list[str], port: int, timeout: float) -> socket.socket:
+        """Connects to the first of several pinned addresses that answers, within one time limit.
+
+        Args:
+            addresses (list[str]): Addresses `public_addresses` validated.
+            port (int): Port to connect to.
+            timeout (float): Limit for connecting, shared by the addresses; then the read timeout.
+
+        Returns:
+            socket.socket: The connected socket.
+        """
+        if len(addresses) == 1:
+            return socket.create_connection((addresses[0], port), timeout=timeout)
+        deadline = time.monotonic() + timeout
+        failure: OSError = TimeoutError("timed out")
+        for index, address in enumerate(addresses):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            # Each but the last gets half of what is left, so a silent one cannot use it all.
+            share = left if index == len(addresses) - 1 else left / 2
+            try:
+                sock = socket.create_connection((address, port), timeout=share)
+            except OSError as exc:
+                failure = exc
+                continue
+            sock.settimeout(timeout)
+            return sock
+        raise failure
+
+    @classmethod
+    def _open(cls, url: str, pinned_ip: str, timeout: float, others: list[str] | None = None):
         """Opens a connection to the pinned address while presenting the original hostname.
 
         Args:
             url (str): The URL being fetched.
             pinned_ip (str): The address `assert_public` validated.
             timeout (float): Connect/read timeout in seconds.
+            others (Optional[list[str]]): Further validated addresses, tried if this one fails.
 
         Returns:
             http.client.HTTPResponse: The live response object.
@@ -305,13 +355,15 @@ class HardenedFetcher:
             path += "?" + parsed.query
         conn: http.client.HTTPConnection
         if parsed.scheme == HTTPS_SCHEME:
-            raw = socket.create_connection((pinned_ip, port), timeout=timeout)
+            raw = cls._connect([pinned_ip, *(others or [])], port, timeout)
             context = ssl.create_default_context()
             sock = context.wrap_socket(raw, server_hostname=host)
             conn = http.client.HTTPSConnection(host, port, timeout=timeout)
             conn.sock = sock
         else:
             conn = http.client.HTTPConnection(pinned_ip, port, timeout=timeout)
+            if others:
+                conn.sock = cls._connect([pinned_ip, *others], port, timeout)
         conn.request(
             "GET",
             path,

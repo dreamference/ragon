@@ -2,8 +2,9 @@
 //!
 //! Every hop of a download is resolved up front and every address checked: unless the host is
 //! exempt (the SearXNG host, for thumbnails only), all of its addresses must be globally routable.
-//! The checked address is the one connected to (the HTTP client's resolver returns only it), so a
-//! rebinding DNS answer cannot swap targets between check and connect. Redirects are followed by
+//! The checked addresses are the ones connected to (the HTTP client's resolver returns only them,
+//! and tries them in turn within the time limit), so a rebinding DNS answer cannot swap targets
+//! between check and connect. Redirects are followed by
 //! hand, at most [`REDIRECT_CAP`], each hop checked again; the body is read up to a cap (a larger
 //! one is refused, not truncated) and must start with a known image format's magic bytes.
 
@@ -138,23 +139,28 @@ impl Default for Fetcher {
 }
 
 impl Fetcher {
-    /// Resolves `host` and returns the one address to connect to, refusing a host any of whose
-    /// addresses is not public, unless the host is in `allow_hosts`.
+    /// Resolves `host` and returns its first address, refusing a host any of whose addresses is
+    /// not public, unless the host is in `allow_hosts`.
     pub fn assert_public(&self, host: &str, allow_hosts: &[String]) -> Result<IpAddr, Rejected> {
+        Ok(self.public_addresses(host, allow_hosts)?[0])
+    }
+
+    /// The same check, returning every address that passed it (never none).
+    fn public_addresses(&self, host: &str, allow_hosts: &[String]) -> Result<Vec<IpAddr>, Rejected> {
         let addresses = match self.resolver.resolve(host) {
             Ok(a) => a,
             Err(e) => return reject(format!("DNS failure for {host}: {e}")),
         };
-        let Some(first) = addresses.first().copied() else {
+        if addresses.is_empty() {
             return reject(format!("{host} resolved to nothing"));
-        };
+        }
         if allow_hosts.iter().any(|h| h == host) {
-            return Ok(first);
+            return Ok(addresses);
         }
         if let Some(bad) = addresses.iter().find(|a| !is_public(**a)) {
             return reject(format!("{host} resolves to non-public address {bad}"));
         }
-        Ok(first)
+        Ok(addresses)
     }
 
     /// Downloads an image: at most `max_bytes`, within `timeout` per hop, redirects re-checked.
@@ -176,8 +182,8 @@ impl Fetcher {
             let Some(host) = host_name(&current) else {
                 return reject("URL carries no host");
             };
-            let pinned = self.assert_public(&host, allow_hosts)?;
-            let response = open(&current, pinned, timeout)?;
+            let pinned = self.public_addresses(&host, allow_hosts)?;
+            let response = open(&current, &pinned, timeout)?;
             let status = response.status();
             if (300..400).contains(&status) && [301, 302, 303, 307, 308].contains(&status) {
                 let Some(location) = response.header("Location").map(str::to_string) else {
@@ -202,13 +208,17 @@ impl Fetcher {
     }
 }
 
-/// Opens one hop on the pinned address, presenting the URL's own host (and its TLS name).
-fn open(url: &Url, pinned: IpAddr, timeout: Duration) -> Result<ureq::Response, Rejected> {
+/// Opens one hop on the pinned addresses, presenting the URL's own host (and its TLS name).
+fn open(url: &Url, pinned: &[IpAddr], timeout: Duration) -> Result<ureq::Response, Rejected> {
     let port = url.port_or_known_default().unwrap_or(80);
+    let pinned: Vec<SocketAddr> = pinned.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+    // With the connect limit at the hop's own, ureq gives each of several addresses at most half of
+    // what is left of it (its default of 30 s would let a silent first address use the whole hop).
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
+        .timeout_connect(timeout)
         .timeout(timeout)
-        .resolver(move |_: &str| Ok(vec![SocketAddr::new(pinned, port)]))
+        .resolver(move |_: &str| Ok(pinned.clone()))
         .build();
     match agent
         .request_url("GET", url)
@@ -370,7 +380,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #6731"]
     fn a_dead_first_address_does_not_drop_the_image() {
         // The server listens on IPv4 loopback only, so nothing answers on the first address.
         let port = serve(vec![("/img", "200 OK", "", PNG.to_vec())]);
