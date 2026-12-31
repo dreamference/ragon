@@ -248,11 +248,12 @@ export function themeStorageKey(): string {
 /**
  * The old entry goes to the first account that signs in here. One IndexedDB transaction names that account for every tab and
  * process of the origin; nothing is copied, and the account reads the old entry until it saves its own. Without IndexedDB no
- * account gets it.
+ * account gets it, and a sign-in does not wait for one that never answers.
  */
 export function claimOldPrefs(scope: WebPrefsScope): Promise<void> {
   if (typeof scope !== "string") return Promise.resolve();
   return new Promise((resolve) => {
+    setTimeout(resolve, 3000);
     try {
       const opening = indexedDB.open(STORAGE_KEY, 1);
       opening.onupgradeneeded = () => { opening.result.createObjectStore("claim"); };
