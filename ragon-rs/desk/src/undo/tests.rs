@@ -1359,6 +1359,22 @@ fn a_too_large_file_with_a_non_utf8_name_does_not_stop_snapshots() {
 }
 
 #[test]
+fn record_name_round_trips_raw_bytes_and_wtf8_surrogates() {
+    // Valid on Unix and on Windows (3-byte WTF-8 unpaired high/low surrogates U+D800 and U+DC00).
+    let raw = b"half\xed\xa0\x80dir/plain/leaf\xed\xb0\x80";
+    let rel = git_store::RelPath::from_bytes(raw).unwrap();
+    let recorded = record_name(&rel);
+    assert_eq!(recorded, "\068616c66eda080646972/plain/\06c656166edb080");
+    assert!(path_has_dir_prefix(&recorded, "\068616c66eda080646972"));
+    assert_eq!(record_rel(&recorded).unwrap(), rel);
+    // Shown, never stored: one mark for each byte that is not UTF-8.
+    assert_eq!(record_display(&recorded), String::from_utf8_lossy(raw));
+    assert_eq!(record_rel("plain/old-record.txt").unwrap().as_bytes(), b"plain/old-record.txt");
+    assert!(record_rel("\000").is_err());
+    assert!(record_rel("\0zz").is_err());
+}
+
+#[test]
 fn empty_initial_folder_restores_to_empty_and_leaf_symlinks_are_not_task_drafts() {
     let fx = Fixture::new();
     let store = fx.store();
