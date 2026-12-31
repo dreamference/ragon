@@ -11688,6 +11688,245 @@ mod tests {
         .expect("the finished turn is not watched on");
     }
 
+    /// A Work turn `turn-r1` of thread `thr-r1` in a checkout, and a stand-in app-server for the server's own follower.
+    struct Orphan {
+        _s: Scratch,
+        server: Arc<Server>,
+        probe: Arc<StubProbe>,
+        seen: tokio::sync::mpsc::UnboundedReceiver<Value>,
+    }
+
+    impl Orphan {
+        /// The turn lists `items` in the full view only, as the app-server does; `between` is sent after the
+        /// answer of `thread/resume`, `after` after the answer of `thread/turns/list`.
+        async fn start(name: &str, settings: &str, items: Value, between: Vec<Value>, after: Vec<Value>) -> Self {
+            use futures::SinkExt;
+            use futures::StreamExt;
+            use tokio_tungstenite::tungstenite::Message;
+
+            let s = scratch(name);
+            let bare = make_bare_repo(&s.dir, "org/widget");
+            let (forge_url, _forge_handle) = start_fake_forge(json!([
+                {
+                    "full_name": "org/widget",
+                    "default_branch": "main",
+                    "updated_at": "2015-10-20T10:00:00Z",
+                    "private": false,
+                    "archived": false,
+                    "mirror": false,
+                    "permissions": { "pull": true, "push": true, "admin": true },
+                    "clone_url": format!("file://{}", bare.display()),
+                }
+            ]))
+            .await;
+            let (server, probe) = test_server(&s.dir, Some(forge_url), true);
+            probe.set_now_ms(100_000);
+            std::fs::write(server.config.user_config.as_ref().unwrap(), format!("[chat_repos]\n{settings}\n")).unwrap();
+            let cookie = owner_cookie(&server).await;
+            let (_, open, _) = post_json(
+                &server,
+                &cookie,
+                "/api/repos/open",
+                json!({ "repo": "org/widget", "bridge": "signal", "chat": "c1" }),
+            )
+            .await;
+            let wt = PathBuf::from(open["cwd"].as_str().unwrap());
+            server.chat_repos.record_app_thread(&server.config.codex_home, &wt, "thr-r1").unwrap();
+
+            let listener = crate::app_server::TestListener::bind(&server.config.socket).unwrap();
+            let (seen_tx, seen) = tokio::sync::mpsc::unbounded_channel::<Value>();
+            tokio::spawn(async move {
+                loop {
+                    let stream = listener.accept().await.unwrap();
+                    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let (seen_tx, items, between, after) = (seen_tx.clone(), items.clone(), between.clone(), after.clone());
+                    tokio::spawn(async move {
+                        while let Some(Ok(Message::Text(text))) = ws.next().await {
+                            let request: Value = serde_json::from_str(text.as_str()).unwrap();
+                            let _ = seen_tx.send(request.clone());
+                            let Some(id) = request.get("id").cloned() else { continue };
+                            let (result, then) = match request["method"].as_str().unwrap_or("") {
+                                "thread/resume" => (json!({}), between.clone()),
+                                "thread/turns/list" => {
+                                    let listed = if request["params"]["itemsView"] == "full" { items.clone() } else { json!([]) };
+                                    (json!({ "data": [{ "id": "turn-r1", "status": "inProgress", "items": listed }] }), after.clone())
+                                }
+                                _ => (json!({}), Vec::new()),
+                            };
+                            ws.send(Message::Text(json!({ "id": id, "result": result }).to_string().into())).await.unwrap();
+                            for message in then {
+                                ws.send(Message::Text(message.to_string().into())).await.unwrap();
+                            }
+                        }
+                    });
+                }
+            });
+            Orphan { _s: s, server, probe, seen }
+        }
+
+        /// What the page on `tab` is told.
+        fn page(&self, tab: u64, method: &str, params: Value) {
+            let shared = crate::relay::Shared::for_tab(tab);
+            let (upstream_tx, _upstream_rx) = tokio::sync::mpsc::unbounded_channel();
+            self.server.observe_busy(tab, method, Some(&params));
+            crate::relay::handle_notification_repo_limits(&self.server, &shared, method, Some(&params), &upstream_tx);
+        }
+
+        async fn request(&mut self, method: &str) -> Option<Value> {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let request = self.seen.recv().await.unwrap();
+                    if request["method"] == method {
+                        return request;
+                    }
+                }
+            })
+            .await
+            .ok()
+        }
+
+        /// Lets `ms` pass, again and again, until the turn is steered or about 8 s have gone.
+        async fn steered_as_time_passes(&mut self, ms: u64) -> bool {
+            let mut now = 100_000;
+            for _ in 0..16 {
+                now += ms;
+                self.probe.set_now_ms(now);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                while let Ok(request) = self.seen.try_recv() {
+                    if request["method"] == "turn/steer" {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+
+        /// Whether the turn is left alone for three ticks of its follower.
+        async fn not_steered(&mut self) -> bool {
+            tokio::time::sleep(Duration::from_millis(2_500)).await;
+            while let Ok(request) = self.seen.try_recv() {
+                if request["method"] == "turn/steer" {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+
+    fn turn_started() -> Value {
+        json!({ "threadId": "thr-r1", "turn": { "id": "turn-r1" } })
+    }
+
+    fn command(id: &str, status: &str) -> Value {
+        json!({ "type": "commandExecution", "id": id, "status": status })
+    }
+
+    fn item_of_turn(method: &str, id: &str) -> Value {
+        json!({ "method": method, "params": { "threadId": "thr-r1", "turnId": "turn-r1", "item": command(id, "inProgress") } })
+    }
+
+    /// Bug #6675: a command that ended while no page followed the turn does not run on in the watch.
+    #[tokio::test]
+    async fn a_command_that_ended_unfollowed_does_not_trip_the_command_bound() {
+        let mut o = Orphan::start("orphan-ended", "work_command_seconds = 600", json!([command("cmd-a", "completed")]), vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.page(101, "item/started", item_of_turn("item/started", "cmd-a")["params"].clone());
+        o.server.forget_tab(101);
+        sweep_full_access(&o.server).await;
+        let resume = o.request("thread/resume").await.expect("the turn is followed");
+        assert_eq!(resume["params"]["excludeTurns"], true);
+        o.request("thread/turns/list").await.expect("the turn is read");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        o.probe.set_now_ms(800_000);
+        assert!(o.not_steered().await, "a command that ended was held to its bound");
+    }
+
+    /// Bug #6675: a command that started while no page followed the turn is bounded too.
+    #[tokio::test]
+    async fn a_command_that_started_unfollowed_is_bounded() {
+        let settings = "work_command_seconds = 600\nwork_answer_seconds = 0";
+        let mut o = Orphan::start("orphan-started", settings, json!([command("cmd-g", "inProgress")]), vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.server.forget_tab(101);
+        sweep_full_access(&o.server).await;
+        assert!(o.steered_as_time_passes(700_000).await, "the running command has no bound");
+    }
+
+    /// Bug #6675: tool calls made while no page followed the turn count.
+    #[tokio::test]
+    async fn tool_calls_made_unfollowed_count() {
+        let items = json!([{ "type": "userMessage", "id": "u" }, command("t1", "completed"), command("t2", "completed"), command("t3", "completed")]);
+        let mut o = Orphan::start("orphan-tools", "work_tool_calls = 3", items, vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.page(101, "item/started", item_of_turn("item/started", "t1")["params"].clone());
+        o.server.forget_tab(101);
+        sweep_full_access(&o.server).await;
+        o.request("turn/steer").await.expect("the tool calls made with no page do not count");
+    }
+
+    /// Bug #6675: a tool call that the list and a notification both tell of is one call.
+    #[tokio::test]
+    async fn a_tool_call_told_twice_counts_once() {
+        let items = json!([command("t1", "completed"), command("t2", "completed")]);
+        let after = vec![item_of_turn("item/started", "t1"), item_of_turn("item/completed", "t1")];
+        let mut o = Orphan::start("orphan-twice", "work_tool_calls = 3", items, vec![item_of_turn("item/started", "t2")], after).await;
+        o.page(101, "turn/started", turn_started());
+        o.page(101, "item/started", item_of_turn("item/started", "t1")["params"].clone());
+        o.server.forget_tab(101);
+        sweep_full_access(&o.server).await;
+        o.request("thread/turns/list").await.expect("the turn is read");
+        assert!(o.not_steered().await, "two tool calls were counted as three");
+    }
+
+    /// Bug #6675: what the app-server says between the resume and the turn list is not lost.
+    #[tokio::test]
+    async fn a_notification_before_the_turn_list_is_applied() {
+        let settings = "work_command_seconds = 600\nwork_answer_seconds = 0";
+        let mut o = Orphan::start("orphan-between", settings, json!([]), vec![item_of_turn("item/started", "cmd-late")], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.server.forget_tab(101);
+        sweep_full_access(&o.server).await;
+        assert!(o.steered_as_time_passes(700_000).await, "the command told of before the list has no bound");
+    }
+
+    /// Bug #6675: a turn that runs on keeps Night Shift's marker and the concurrency warning.
+    #[tokio::test]
+    async fn an_unfollowed_turn_stays_busy_until_it_ends() {
+        let done = json!({ "method": "turn/completed", "params": { "threadId": "thr-r1", "turn": { "id": "turn-r1", "status": "completed" } } });
+        let o = Orphan::start("orphan-busy", "", json!([]), vec![], vec![done]).await;
+        o.page(101, "turn/started", turn_started());
+        assert!(o.server.marker_path().exists());
+        o.server.forget_tab(101);
+        let marker = std::fs::read_to_string(o.server.marker_path()).expect("Night Shift sees no turn");
+        assert!(marker.contains("thr-r1"));
+        assert!(o.server.chat_repos.running_threads.lock().unwrap().contains_key("thr-r1"));
+        sweep_full_access(&o.server).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while o.server.marker_path().exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the finished turn stays busy");
+        assert!(o.server.chat_repos.running_threads.lock().unwrap().is_empty());
+    }
+
+    /// Bug #6675: a command that another page saw end does not stay on the watch after the handover.
+    #[tokio::test]
+    async fn a_command_another_page_saw_end_is_gone_from_the_watch() {
+        let o = Orphan::start("orphan-handover", "work_command_seconds = 600", json!([]), vec![], vec![]).await;
+        o.page(101, "turn/started", turn_started());
+        o.page(102, "turn/started", turn_started());
+        // The second page reads ahead for one command and behind for the other.
+        o.page(101, "item/started", item_of_turn("item/started", "cmd-x")["params"].clone());
+        o.page(102, "item/completed", item_of_turn("item/completed", "cmd-x")["params"].clone());
+        o.page(102, "item/completed", item_of_turn("item/completed", "cmd-y")["params"].clone());
+        o.page(101, "item/started", item_of_turn("item/started", "cmd-y")["params"].clone());
+        o.server.forget_tab(101);
+        o.probe.set_now_ms(800_000);
+        assert_eq!(o.server.chat_repos.check_watches_for_tab(102), vec![]);
+    }
+
     #[tokio::test]
     async fn turn_watches_do_not_duplicate_steers_and_outlive_their_tabs() {
         let s = scratch("watch-handover");
