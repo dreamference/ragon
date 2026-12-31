@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=20 needs=none platform=linux,spark scope=shared kit=none tools=cargo,git
+# est_minutes=20 needs=none platform=linux,spark scope=shared kit=none tools=cargo,git,python3
 # covers: a terminal worktree session is applied and discarded after its repository was moved and repaired.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"

@@ -1735,9 +1735,14 @@ mod tests {
         let fixture = Fixture::new("stale-marker");
         let (home, repo) = (fixture.home(), fixture.repo());
         let (mut session, _, _) = create(&home, &repo).unwrap_or_else(|err| panic!("{err}"));
+        assert!(session.pid_start.is_some(), "this platform tells when a process started");
+        session.pid_start = Some(1);
+        assert!(!session.has_live_user(true), "another process's pid_start kept the session");
         session.pid = 0;
+        session.pid_start = None;
         session.write().unwrap();
         std::fs::write(session.home.join(format!("{USER_PREFIX}{}", std::process::id())), "1").unwrap();
+        assert!(!session.has_live_user(true), "an earlier process's marker kept the session");
         record_use(&home, &session.checkout).unwrap();
         assert!(session.has_live_user(true), "the resumed session counts as finished");
     }

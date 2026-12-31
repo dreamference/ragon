@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=20 needs=none platform=linux,spark scope=shared kit=none tools=cargo,git
+# est_minutes=20 needs=none platform=linux,spark scope=shared kit=none tools=cargo,git,python3
 # covers: a discard repeated after the branch could not be deleted keeps the first snapshot under a ref.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
