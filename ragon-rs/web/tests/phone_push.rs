@@ -660,3 +660,75 @@ async fn a_long_session_opens_with_what_its_approval_needs() {
         assert_eq!(app.seen.lock().unwrap().iter().find(|m| m["method"] == "thread/turns/list").unwrap()["params"], list, "{start}");
     }
 }
+
+/// A live event of more than the page takes in one message reaches it cut, from this node and from a
+/// linked host, and an approval about a large change can still be given.
+#[tokio::test(flavor = "multi_thread")]
+#[should_panic(expected = "a large live event is cut")] // Strict expected failure, bug #6803.
+async fn a_large_live_event_reaches_the_phone_cut() {
+    const PAGE_TAKES: usize = 1 << 20; // MAX_FRAME of phone.js
+    let node = Node::start().await;
+    let large = "x".repeat(2 << 20);
+    let change = |diff: &str| json!([{ "path": "a.ts", "kind": { "type": "add" }, "diff": diff }]);
+    let command = |output: Option<&str>| {
+        let mut item = json!({ "type": "commandExecution", "id": "c1", "status": "completed", "command": "make" });
+        output.into_iter().for_each(|output| item["aggregatedOutput"] = json!(output));
+        item
+    };
+    let of = |fields: Value| {
+        let mut params = json!({ "threadId": "t1", "turnId": "u1" });
+        params.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        params
+    };
+    for (start, app) in [(json!({ "type": "work/start", "bounded": true }), &node.local), (json!({ "type": "work/start", "host": "h1" }), &node.world.host)] {
+        let mut page = node.page().await;
+        assert!(page.call(start.clone()).await.get("error").is_none());
+        page.work(json!({ "id": 1, "method": "thread/resume", "params": { "threadId": "t1" } })).await;
+        page.frame(|frame| frame["event"]["payload"]["id"] == 1).await;
+        let file = |diff: &str| of(json!({ "item": { "type": "fileChange", "id": "f1", "status": "inProgress", "changes": change(diff) } }));
+        let patched = |diff: &str| of(json!({ "itemId": "f1", "changes": change(diff) }));
+        let turn = |output| json!({ "threadId": "t1", "turn": { "id": "u0", "status": "completed", "items": [command(output)] } });
+        let mut cut = of(json!({}));
+        for (method, said, heard) in [
+            ("item/started", file(&large), file("")),
+            ("item/fileChange/patchUpdated", patched(&large), patched("")),
+            ("item/completed", of(json!({ "item": command(Some(&large)) })), of(json!({ "item": command(None) }))),
+            ("turn/completed", turn(Some(&large)), turn(None)),
+            ("turn/diff/updated", of(json!({ "diff": large })), Value::Null),
+        ] {
+            app.says.send(json!({ "method": method, "params": said })).unwrap();
+            let frame = page.frame(|frame| frame["event"]["payload"]["method"] == method).await;
+            assert!(frame.to_string().len() < PAGE_TAKES, "a large live event is cut: {start} {method}");
+            let params = &frame["event"]["payload"]["params"];
+            if heard.is_null() {
+                cut["truncated"] = params["truncated"].clone();
+                assert!(params["truncated"].is_number() && *params == cut, "{start} {method}");
+            } else {
+                assert_eq!(*params, heard, "{start} {method}");
+            }
+        }
+        // The page shows the file that the change is about, as the relay read it.
+        let method = "item/fileChange/requestApproval";
+        let asks = of(json!({ "itemId": "f1" }));
+        app.says.send(json!({ "id": "asks", "method": method, "params": asks })).unwrap();
+        page.frame(|frame| frame["event"]["payload"]["id"] == "asks").await;
+        let shown = json!({ "changes": [{ "path": "a.ts", "kind": { "type": "add" } }] });
+        let answer = json!({ "id": "asks", "result": { "decision": "accept" }, "seen": { "method": method, "params": asks, "item": shown } });
+        assert!(page.work(answer).await.get("error").is_none(), "{start}");
+        // An approval that is itself too large says whose it is, and cannot be given for what was left out.
+        let method = "item/commandExecution/requestApproval";
+        app.says.send(json!({ "id": "huge", "method": method, "params": of(json!({ "itemId": "c2", "approvalId": "a2", "command": large })) })).unwrap();
+        let asked = page.frame(|frame| frame["event"]["payload"]["id"] == "huge").await["event"]["payload"].take();
+        let length = asked["params"]["truncated"].clone();
+        assert!(length.is_number(), "{start}");
+        assert_eq!(asked, json!({ "id": "huge", "method": method, "params": of(json!({ "itemId": "c2", "approvalId": "a2", "truncated": length })) }));
+        let answer = json!({ "id": "huge", "result": { "decision": "accept" }, "seen": { "method": method, "params": asked["params"], "item": null } });
+        assert!(page.work(answer).await["error"].is_string(), "{start}");
+    }
+    // A page that did not ask for it, the app in a browser, gets an event whole.
+    let mut page = node.page().await;
+    page.call(json!({ "type": "work/start" })).await;
+    node.local.says.send(json!({ "method": "turn/diff/updated", "params": of(json!({ "diff": large })) })).unwrap();
+    let frame = page.frame(|frame| frame["event"]["payload"]["method"] == "turn/diff/updated").await;
+    assert_eq!(frame["event"]["payload"]["params"]["diff"], large);
+}

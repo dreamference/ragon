@@ -602,6 +602,26 @@ async function opens_long_session_with_bounded_resume() {
 }
 await opens_long_session_with_bounded_resume();
 
+// A live event larger than one message may be comes cut, once the page asks for it. An approval that was
+// cut says so in its `truncated`: the page shows that it waits, and gives no answer to it.
+async function takes_large_events_cut() {
+  const p = await page({});
+  const cut = { id: "huge", method: "item/commandExecution/requestApproval", params: { threadId: "t1", turnId: "turn", itemId: "item", truncated: 2097152 } };
+  await click(p.els.sessions.children[0]);
+  p.socket.emit(cut);
+  assert.match(text(p.els.approvals), /too large to display/, "a cut approval needs an answer elsewhere");
+  assert.doesNotMatch(text(p.els.approvals), /Approve|Decline/);
+  p.socket.emit({ method: "serverRequest/resolved", params: { requestId: "huge" } });
+  assert.equal(p.els.approvals.children.length, 0);
+  assert.equal(p.socket.sent.find((f) => f.message.type === "work/start").message.bounded, true, "the page asks for events cut to what it takes");
+}
+if (process.env.RAGON_PROVE_RED === "6803") {
+  await takes_large_events_cut();
+} else {
+  // Strict expected failure, bug #6803. An unrelated error or an unexpected pass fails the test.
+  await assert.rejects(takes_large_events_cut, (error) => error.code === "ERR_ASSERTION" && error.message.startsWith("a cut approval needs an answer elsewhere"));
+}
+
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/approval-scope.json", import.meta.url), "utf8"));
 for (const { name, method, params, ran, changes, approve, shown } of vectors.cases) {
   const p = await page({});
