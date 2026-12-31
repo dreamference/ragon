@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 // Unit tests for PositionRail rendered states, scroll tracking, and jump callbacks.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act, type RefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -120,5 +122,42 @@ describe("PositionRail", () => {
     expect(scroller.spies[1]).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
     expect(scroller.spies[0]).not.toHaveBeenCalled();
     expect(() => act(() => ticks()[3]!.click())).not.toThrow();
+  });
+});
+
+describe("a rail longer than its cap", () => {
+  const rule = (selector: string) => readFileSync(join(__dirname, "styles/p21-pages.css"), "utf8").split("\n").find((line) => line.startsWith(`${selector} {`)) ?? "";
+
+  it.fails("can be scrolled to its later ticks (bug #6566)", () => {
+    expect(rule(".position-rail")).toContain("overflow-y: auto");
+    expect(rule(".position-tick")).toContain("flex: none");
+  });
+
+  it.fails("scrolls itself, not the chat, so that the current tick is in view (bug #6566)", () => {
+    const offsets = Array.from({ length: 100 }, (_, index) => index * 100);
+    const scroller = makeScroller(offsets);
+    // Ticks of 8 px, 2 px apart, in a rail 200 px high.
+    const top = vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("position-tick") ? [...this.parentElement!.children].indexOf(this) * 10 : 0;
+    });
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(8);
+    const client = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
+    try {
+      act(() => root.render(<PositionRail container={scroller.ref} count={100} chat="c1" />));
+      const rail = host.querySelector<HTMLElement>("nav.position-rail")!;
+      const scroll = (to: number) => act(() => { scroller.setScrollTop(to); scroller.element.dispatchEvent(new Event("scroll")); });
+      scroll(9_000);
+      const at = [...rail.children].findIndex((tick) => tick.getAttribute("aria-current") === "true");
+      expect(at).toBeGreaterThan(20);
+      expect(rail.scrollTop).toBe(at * 10 + 8 - 200);
+      // Back at the top the second message is the current one; its tick starts 10 px down.
+      scroll(0);
+      expect(rail.scrollTop).toBe(10);
+      expect(scroller.element.scrollTop).toBe(0);
+    } finally {
+      top.mockRestore();
+      height.mockRestore();
+      client.mockRestore();
+    }
   });
 });
