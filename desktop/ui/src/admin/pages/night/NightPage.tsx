@@ -84,9 +84,9 @@ export function NightPage({ api, node, nodeId, offers }: { api: NightApi; node: 
     let open = true, again = 5_000, patience = 60_000, timer: ReturnType<typeof setTimeout>;
     const wait = (ms: number) => {
       timer = setTimeout(async () => {
-        // A read that is not answered is given up on, and each time the next one is waited for twice as long.
+        // A read that is not answered is given up on, and the next one is waited for twice as long, at most 4 minutes.
         await Promise.race([controller.reread(), new Promise<void>(resolve => {
-          timer = setTimeout(() => { patience *= 2; resolve(); }, patience);
+          timer = setTimeout(() => { patience = Math.min(patience * 2, 240_000); resolve(); }, patience);
         })]);
         clearTimeout(timer);
         if (!open || controller.snapshot().status !== shown) return;
