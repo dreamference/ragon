@@ -3022,8 +3022,6 @@
 /runs/6551.sh @dreamference/agent
 /runs/4794.sh @dreamference/web
 /runs/4894.sh @dreamference/nodes
-/runs/4826.sh @dreamference/messengers
-/runs/4832.sh @dreamference/messengers
 /runs/6432.sh @dreamference/release
 /runs/6632.sh                                      @dreamference/security @dreamference/web
 /runs/6631.sh                                      @dreamference/agent
@@ -3137,18 +3135,15 @@
 /runs/6485.sh                                      @dreamference/night-shift
 /runs/6317.sh                                      @dreamference/agent
 /runs/5752.sh @dreamference/agent
-/runs/6018.sh @dreamference/agent
+/runs/6018.ps1 @dreamference/agent
 /runs/6544.sh @dreamference/desktop
 /runs/6547.sh @dreamference/desktop
 /runs/6396.sh                                    @dreamference/desktop
 /runs/6395.sh                                    @dreamference/desktop
-/runs/6387.sh                                    @dreamference/desktop
-/runs/6336.sh                                    @dreamference/desktop
 /runs/6365.sh                                    @dreamference/desktop
 /runs/6368.sh                                    @dreamference/desktop
 /desktop/electron/src/ssh-project-proof.test.ts  @dreamference/desktop
 /runs/5165.sh                                    @dreamference/desktop
-/runs/6396.sh                                    @dreamference/desktop
 /runs/6394.sh                                      @dreamference/agent
 /runs/6394.ps1                                     @dreamference/agent
 /runs/6244.ps1                                     @dreamference/agent
