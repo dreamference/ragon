@@ -28,9 +28,13 @@ def commit_fixture(run: NightShiftTaskRun, message: str, identity: list[str]) ->
 if __name__ == "__main__":
     sys.argv = sys.argv[1:]
     with (
-        patch.object(NightShiftRunner, "admit", return_value=None),
+        patch.object(NightShiftRunner, "host_refusal", return_value=None),
         patch.object(NightShiftRunner, "start_blocker", return_value=None),
-        patch.object(NightShiftRunner.host, "metrics", return_value={"kv_pool": 0.0}),
+        patch.object(
+            NightShiftRunner.host,
+            "metrics",
+            return_value={"kv_pool": 0.0, "running": 0.0, "served": 0.0},
+        ),
         patch.object(NightShiftTaskRun, "_exec", finish_edit),
         patch.object(NightShiftTaskRun, "commit_in_sandbox", commit_fixture),
     ):
