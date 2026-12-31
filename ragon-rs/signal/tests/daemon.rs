@@ -192,8 +192,10 @@ async fn fake_ragon_web_keeping(
                     let _ = stream.write_all(reply.as_bytes()).await;
                     return;
                 }
+                // `asking`: every turn stops at a command approval and stays open.
+                let asking = airgap == "asking";
                 let airgap = match airgap {
-                    "strangers" | "desk" => "off",
+                    "strangers" | "desk" | "asking" => "off",
                     "strangers sealed" => "sealed",
                     level => level,
                 };
@@ -256,6 +258,16 @@ async fn fake_ragon_web_keeping(
                             socket.send(event(json!({ "id": id, "result": {} }))).await.unwrap()
                         }
                         Some("thread/start") => socket.send(event(json!({ "id": id, "result": { "thread": { "id": own_thread } } }))).await.unwrap(),
+                        Some("thread/resume") if asking => socket.send(event(json!({ "id": id, "result": { "thread": { "id": own_thread } } }))).await.unwrap(),
+                        Some("turn/start") if asking => {
+                            for payload in [
+                                json!({ "id": id, "result": { "turn": { "id": "tu-1" } } }),
+                                json!({ "method": "turn/started", "params": { "threadId": own_thread, "turn": { "id": "tu-1" } } }),
+                                json!({ "id": 71, "method": "item/commandExecution/requestApproval", "params": { "threadId": own_thread, "turnId": "tu-1", "itemId": "i1", "command": "make deploy" } }),
+                            ] {
+                                socket.send(event(payload)).await.unwrap();
+                            }
+                        }
                         Some("turn/start") => {
                             for payload in [
                                 json!({ "id": id, "result": { "turn": { "id": "tu-1" } } }),
@@ -1173,6 +1185,60 @@ fn start_group_daemon(state: &Path) -> tokio::task::JoinHandle<Result<(), ragon_
 
 fn sent_texts(log: &Path) -> Vec<String> {
     requests(log).iter().filter(|r| r["method"] == "send").map(|r| r["params"]["message"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+/// A card an earlier bridge showed may still be waiting for its answer, so the next card after a
+/// restart takes its code (tracker #4230).
+#[tokio::test]
+#[ignore = "bug #4230"]
+async fn bug_4230_the_first_card_after_a_restart_is_answered_by_its_code() {
+    let (seen, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let port = fake_ragon_web(seen, "asking").await;
+    let now = now_ms();
+    let note = |text: &str, at: u64| {
+        json!({"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"me","sourceDevice":1,"timestamp":at,"syncMessage":{"sentMessage":{"destinationUuid":"me","timestamp":at,"message":text}}}}})
+    };
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-open-card-{:032x}", rand::random::<u128>())));
+    let (state, log) = (dir.0.join("state"), dir.0.join("signal-cli.log"));
+    std::fs::create_dir_all(&state).unwrap();
+    linked_config(port, &log, &[note("deploy it", now)]).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    let daemon = start_group_daemon(&state);
+    let asked = |log: &Path| sent_texts(log).iter().any(|text| text.contains("make deploy"));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !asked(&log) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the first bridge must show its card");
+    daemon.abort();
+    assert!(daemon.await.unwrap_err().is_cancelled());
+    while receiver.try_recv().is_ok() {}
+
+    let log = dir.0.join("restart-signal-cli.log");
+    let now = now_ms().max(now + 1);
+    let messages = [note("deploy it again", now), json!({ "pauseMs": 3000 }), note("yes", now + 3000)];
+    linked_config(port, &log, &messages).save(&state).unwrap();
+    let restarted = start_group_daemon(&state);
+    // Either the question is asked again, or the yes has been taken for it.
+    let mut accepted = false;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            while let Ok(message) = receiver.try_recv() {
+                accepted |= message["message"]["result"]["decision"] == "accept";
+            }
+            let again = sent_texts(&log).iter().filter(|text| text.contains("make deploy")).count() >= 2;
+            if accepted || again {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the restarted bridge must take the yes or ask again");
+    restarted.abort();
+    assert!(!accepted, "the plain yes answered the new card: {:?}", sent_texts(&log));
 }
 
 #[tokio::test]

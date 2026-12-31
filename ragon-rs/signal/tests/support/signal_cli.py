@@ -25,6 +25,9 @@ def incoming():
     time.sleep(2)
     stamp = os.environ.get("SIGNAL_FIXTURE_STAMP")
     for message in json.loads(messages):
+        if "pauseMs" in message:
+            time.sleep(message["pauseMs"] / 1000)
+            continue
         if stamp:
             # When the envelope is handed to the bridge, in epoch ms, for the latency test.
             Path(stamp).write_text(str(time.time_ns() // 1_000_000), encoding="utf-8")
