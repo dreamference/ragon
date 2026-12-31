@@ -12,6 +12,8 @@ export interface PrimaryLook {
   accounts: boolean;
   passwordLogin: boolean;
   setup: boolean;
+  /** It says this computer is its own machine, where the first account can be made. */
+  local?: boolean;
   /** Whose sign-in this one would replace; null when nobody is signed in. */
   current: { name: string; id: string } | null;
   error: string | null;

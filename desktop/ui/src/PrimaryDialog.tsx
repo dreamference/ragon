@@ -60,8 +60,8 @@ export function PrimaryDialog(props: {
   const known = look && look.error === null ? look : null;
   // Whether a sign-in goes is what the primary's own answer says; the window may not have read its account yet.
   const kind: PrimaryKind = known && props.kind !== "changed" ? (known.current ? "there" : "first") : props.kind;
-  // Its identity changed because it was set up anew, and it is this computer: the first account is made here.
-  const createHere = kind === "changed" && known?.setup === true && props.state?.local === true;
+  // It has no account and it is this computer (chosen now, or set up anew under the same name): the first account is made here.
+  const createHere = known?.setup === true && (known.local === true || (kind === "changed" && props.state?.local === true));
   const asked = known ? primaryStep(known, kind) : null;
   const step = asked === "setup" && createHere ? "signIn" : asked;
   const name = known?.name || choice;

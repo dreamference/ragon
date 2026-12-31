@@ -20,6 +20,8 @@ export interface PrimaryLook {
   passwordLogin: boolean;
   /** It has no account yet: its first one is made on the machine itself. */
   setup: boolean;
+  /** It says this computer is its own machine, where the first account can be made. */
+  local?: boolean;
   /** Whose sign-in this one would replace; null when nobody is signed in. */
   current: { name: string; id: string } | null;
   error: string | null;
@@ -105,6 +107,7 @@ export async function lookPrimary(ragon: string | null, choice: string, locale: 
       accounts: value.accounts === true,
       passwordLogin: value.passwordLogin === true,
       setup: value.setup === true,
+      ...(value.local === true ? { local: true } : {}),
       current,
       error: null,
     };

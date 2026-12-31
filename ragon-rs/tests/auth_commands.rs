@@ -1475,7 +1475,6 @@ async fn a_run_with_a_key_of_its_own_signs_nobody_in() {
 
 /// A window that looks at another primary offers its first account only where it can be made (#5422).
 #[test]
-#[ignore = "bug #5422"]
 async fn a_look_says_whether_the_primary_is_this_computer() {
     for local in [true, false] {
         let (stub, home) = (stub_with_setup(&[], true, local), tempdir(if local { "look-here" } else { "look-there" }));

@@ -37,7 +37,7 @@ describe("what another primary is", () => {
     expect(runs()).toEqual([{ args: ["login", "--primary", "studio", "--look", "--json"], input: "", lang: "de.UTF-8" }]);
   });
 
-  it.fails("passes on whether the primary is this computer (bug #5422)", async () => {
+  it("passes on whether the primary is this computer (bug #5422)", async () => {
     expect(await lookPrimary(launcher({ ...LOOK, local: true }).ragon, "studio", "")).toMatchObject({ local: true });
   });
 

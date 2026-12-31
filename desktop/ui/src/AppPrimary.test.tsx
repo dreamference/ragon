@@ -170,7 +170,7 @@ describe("App and its one primary", () => {
     await until(() => expect(dialog()).toBeNull());
   });
 
-  it.fails("offers first-account creation on the selected local primary (bug #5422)", async () => {
+  it("offers first-account creation on the selected local primary (bug #5422)", async () => {
     const localPrimary = {
       ...LOOK, name: "beta", id: "id-beta", certificate: BETA, setup: true, local: true,
       current: { name: "alpha", id: "id-alpha" },
