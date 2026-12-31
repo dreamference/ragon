@@ -1349,7 +1349,8 @@ impl ChatRepos {
     }
 
     /// Handles a relay tab closing: hands any turn watch owned by `tab` to another open tab
-    /// connected to the same thread, or drops the watch and records an `"unbounded"` notice.
+    /// connected to the same thread, or keeps it for the server to follow (`NO_TAB`): the turn
+    /// runs on in the app-server, and its bounds with it.
     pub fn forget_tab(&self, tab: u64) {
         let other_tabs: Vec<(u64, std::collections::HashSet<String>)> = {
             let mut tabs = self.tab_threads.lock().unwrap_or_else(|p| p.into_inner());
@@ -1358,27 +1359,34 @@ impl ChatRepos {
             list.sort_by_key(|(id, _)| *id);
             list
         };
-        let mut unbounded = Vec::new();
-        {
-            let mut watches = self.watches.lock().unwrap_or_else(|p| p.into_inner());
-            let mut to_remove = Vec::new();
-            for (turn_id, entry) in watches.iter_mut() {
-                if entry.owner_tab == tab {
-                    if let Some((next_tab, _)) = other_tabs.iter().find(|(_, set)| set.contains(&entry.thread_id)) {
-                        entry.owner_tab = *next_tab;
-                    } else {
-                        to_remove.push(turn_id.clone());
-                        unbounded.push((entry.chat_key.clone(), entry.repo.clone(), entry.thread_id.clone(), turn_id.clone()));
-                    }
-                }
-            }
-            for turn_id in to_remove {
-                watches.remove(&turn_id);
+        let mut watches = self.watches.lock().unwrap_or_else(|p| p.into_inner());
+        for entry in watches.values_mut() {
+            if entry.owner_tab == tab {
+                entry.owner_tab = other_tabs
+                    .iter()
+                    .find(|(_, set)| set.contains(&entry.thread_id))
+                    .map_or(NO_TAB, |(next_tab, _)| *next_tab);
             }
         }
-        for (chat, repo, thread_id, turn_id) in unbounded {
-            self.record_event(&chat, &repo, Some(&thread_id), Some(&turn_id), RepoEventKind::Unbounded);
-        }
+    }
+
+    /// Gives every turn watch that no tab owns to a follower of the server's own, and returns the
+    /// followers to start as `(follower, thread, turn)`.
+    fn claim_orphaned_turns(&self) -> Vec<(crate::relay::Shared, String, String)> {
+        let mut watches = self.watches.lock().unwrap_or_else(|p| p.into_inner());
+        watches
+            .values_mut()
+            .filter(|entry| entry.owner_tab == NO_TAB)
+            .map(|entry| {
+                let follower = crate::relay::Shared::default();
+                entry.owner_tab = follower.tab_id;
+                (follower, entry.thread_id.clone(), entry.turn_id.clone())
+            })
+            .collect()
+    }
+
+    fn owns_a_watch(&self, tab: u64) -> bool {
+        self.watches.lock().unwrap_or_else(|p| p.into_inner()).values().any(|w| w.owner_tab == tab)
     }
 
     /// Returns `(used, limit, resets_at)` for `record`'s chat at the current node time.
@@ -3339,8 +3347,7 @@ async fn release_checkout(server: &Server, record: &CheckoutRecord, forge_repo: 
 /// Asks the app-server whether every thread of the checkout, linked to it or only working in its
 /// folder, is closed and was last used by `idle_before`. `None` when one is not or it does not say.
 async fn checkout_threads_rest(server: &Server, record: &CheckoutRecord, idle_before: u64) -> Option<()> {
-    let mut next_id: u64 = 0;
-    let mut upstream = own_connection(server, &mut next_id).await?;
+    let (mut upstream, mut next_id) = own_connection(server, "ragon-web-reset").await?;
     let rests = |thread: &Value| {
         thread.pointer("/status/type").and_then(Value::as_str) == Some("notLoaded")
             && thread.get("updatedAt").and_then(Value::as_u64).is_some_and(|at| at <= idle_before)
@@ -5852,6 +5859,9 @@ async fn repo_access(
 /// How long ending Full Access waits for each answer of the app-server.
 const RESET_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The `owner_tab` of a turn watch whose last tab closed, until the sweep claims it.
+const NO_TAB: u64 = u64::MAX;
+
 /// How often the server checks that every Full Access grant still stands (`sweep_full_access`).
 pub const FULL_ACCESS_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -5863,7 +5873,12 @@ pub const FULL_ACCESS_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 /// whose grant was dropped, here or anywhere else, has its threads taken back to their sandbox,
 /// interrupting only a turn started before the grant was dropped (a turn started after it was
 /// started with the sandbox). Nothing is read and nothing connects while no grant was held.
-pub async fn sweep_full_access(server: &Server) {
+///
+/// The same sweep starts a follower for each repository turn that no tab follows any more.
+pub async fn sweep_full_access(server: &Arc<Server>) {
+    for (follower, thread, turn) in server.chat_repos.claim_orphaned_turns() {
+        tokio::spawn(follow_orphaned_turn(server.clone(), follower, thread, turn));
+    }
     let codex_home = &server.config.codex_home;
     let granted = server.chat_repos.full_access_granted_threads();
     if !granted.is_empty() {
@@ -5901,8 +5916,7 @@ async fn reset_checkout_sandbox(server: &Server, record: &CheckoutRecord, worktr
     if record.app_threads.is_empty() {
         return;
     }
-    let mut next_id: u64 = 0;
-    let Some(mut upstream) = own_connection(server, &mut next_id).await else {
+    let Some((mut upstream, mut next_id)) = own_connection(server, "ragon-web-reset").await else {
         return;
     };
     for thread in &record.app_threads {
@@ -5926,21 +5940,74 @@ async fn reset_checkout_sandbox(server: &Server, record: &CheckoutRecord, worktr
     let _ = upstream.close(None).await;
 }
 
-/// An initialized connection of its own to the app-server that already listens, if one does.
-async fn own_connection(server: &Server, next_id: &mut u64) -> Option<crate::app_server::Upstream> {
+/// A connection to a listening app-server under the client name `name`, initialized, and the id
+/// counter of `reset_ask` on it. `None` when nothing listens: none is started for this.
+async fn own_connection(server: &Server, name: &str) -> Option<(crate::app_server::Upstream, u64)> {
     use futures::SinkExt;
     use tokio_tungstenite::tungstenite::Message;
 
     let mut upstream = server.app_server.connect_once().await.ok()?;
+    let mut next_id: u64 = 0;
     let initialize = json!({
-        "clientInfo": { "name": "ragon-web-reset", "title": null, "version": env!("CARGO_PKG_VERSION") },
+        "clientInfo": { "name": name, "title": null, "version": env!("CARGO_PKG_VERSION") },
         "capabilities": { "experimentalApi": true },
     });
-    reset_ask(&mut upstream, next_id, "initialize", initialize).await?;
+    reset_ask(&mut upstream, &mut next_id, "initialize", initialize).await?;
     let _ = upstream
         .send(Message::Text(json!({ "method": "initialized" }).to_string().into()))
         .await;
-    Some(upstream)
+    Some((upstream, next_id))
+}
+
+/// Holds the bounds of `turn` after its last tab closed, over a connection of the server's own,
+/// until the turn ends. A follower that loses the app-server leaves the watch for the next sweep.
+async fn follow_orphaned_turn(server: Arc<Server>, follower: crate::relay::Shared, thread: String, turn: String) {
+    follow_turn(&server, &follower, &thread, &turn).await;
+    // As a closing tab: to a page that follows the thread by now, or back to the sweep.
+    server.chat_repos.forget_tab(follower.tab_id);
+}
+
+/// Feeds the watch of `turn` what a tab would: the thread's notifications and the passing time.
+async fn follow_turn(server: &Server, follower: &crate::relay::Shared, thread: &str, turn: &str) -> Option<()> {
+    use futures::SinkExt;
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let (mut upstream, mut next_id) = own_connection(server, "ragon-web-bounds").await?;
+    reset_ask(&mut upstream, &mut next_id, "thread/resume", json!({ "threadId": thread })).await?;
+    // Asked after the resume, so a turn that ends from here on is reported by a notification.
+    let turns = reset_ask(&mut upstream, &mut next_id, "thread/turns/list", json!({ "threadId": thread, "limit": 1, "sortDirection": "desc" })).await?;
+    let latest = turns.pointer("/result/data")?.get(0);
+    let running = latest.is_some_and(|latest| {
+        latest.get("id").and_then(Value::as_str) == Some(turn)
+            && latest.get("status").and_then(Value::as_str) == Some("inProgress")
+    });
+    if !running {
+        server.chat_repos.remove_turn_watch(Some(turn), thread);
+        return Some(());
+    }
+    follower.running_turns.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.to_string(), turn.to_string());
+
+    let (send, mut queued) = tokio::sync::mpsc::unbounded_channel();
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    while server.chat_repos.owns_a_watch(follower.tab_id) {
+        tokio::select! {
+            frame = upstream.next() => {
+                let Message::Text(text) = frame?.ok()? else { continue };
+                let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+                // Requests (an approval) are for a page to answer, never for this connection.
+                if value.get("id").is_none()
+                    && let Some(method) = value.get("method").and_then(Value::as_str)
+                {
+                    crate::relay::handle_notification_repo_limits(server, follower, method, value.get("params"), &send);
+                }
+            }
+            Some(message) = queued.recv() => upstream.send(message).await.ok()?,
+            _ = tick.tick() => crate::relay::check_repo_watches(server, follower, &send),
+        }
+    }
+    let _ = upstream.close(None).await;
+    Some(())
 }
 
 /// One request over `own_connection` and its answer, skipping the notifications between.
@@ -11502,7 +11569,6 @@ mod tests {
 
     /// Bug #6675: with no page left, the turn runs on in the app-server, and its bounds with it.
     #[tokio::test]
-    #[ignore = "bug #6675"]
     async fn a_turn_keeps_its_bounds_when_the_last_page_following_it_closes() {
         use futures::SinkExt;
         use futures::StreamExt;
@@ -11614,7 +11680,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn turn_watches_do_not_duplicate_steers_hand_over_on_tab_close_and_record_unbounded() {
+    async fn turn_watches_do_not_duplicate_steers_and_outlive_their_tabs() {
         let s = scratch("watch-handover");
         let bare = make_bare_repo(&s.dir, "org/widget");
         let (forge_url, _forge_handle) = start_fake_forge(json!([
@@ -11699,12 +11765,10 @@ mod tests {
         }
         assert!(rx2.try_recv().is_ok(), "tab 2 must send turn/steer after handover");
 
-        // Now close tab 2 while turn-w2 is still active and no tab remains -> records `unbounded`.
+        // Now close tab 2 while turn-w2 is still active and no tab remains -> the server keeps the watch.
         server.chat_repos.forget_tab(shared2.tab_id);
-        let notices = server.chat_repos.take_notices();
-        assert_eq!(notices.len(), 1);
-        assert_eq!(notices[0].kind, "unbounded");
-        assert_eq!(notices[0].repo, "org/widget");
+        assert!(server.chat_repos.take_notices().is_empty());
+        assert_eq!(server.chat_repos.watches.lock().unwrap()["turn-w2"].owner_tab, NO_TAB);
     }
 
     #[tokio::test]

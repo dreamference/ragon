@@ -3432,6 +3432,7 @@ pub(crate) async fn serve_with_lan_policy(
         tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
     }
     // Full Access ends within one interval of the node taking it away, not at the thread's next turn.
+    // A repository turn that no page follows any more gets its bounds held from here, too.
     let mut stopped = stop.subscribe();
     let sweeper = server.clone();
     tasks.push(tokio::spawn(async move {
