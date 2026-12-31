@@ -1421,6 +1421,52 @@ it("serializes desktop config and pin saves against automatic worktree cleanup (
   expect(f.prefs.read().pinnedThreads).toEqual([thread]);
 });
 
+/** Chats in real managed worktrees of a real repository, the first the longest unused, and the clean-up another chat's start runs. */
+async function cleanupFixture(names: string[], keep: number) {
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  const env = { ...process.env };
+  const f = fixture();
+  vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(f.home, "gitconfig"));
+  desktop.execFile.mockImplementation((_file, args, options, reply) =>
+    actual.execFile("git", args, { ...options, env: { ...options.env, PATH: env.PATH } }, reply));
+  const run = (...args: string[]) => actual.execFileSync("git", args, {
+    cwd: f.home, env: { ...process.env, PATH: env.PATH }, encoding: "utf8",
+  }).trim();
+  run("init", "-q");
+  run("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "base");
+  const root = path.join(f.agent, "worktrees");
+  const links: Record<string, { checkout: string; location: string; snapshot: string | null }> = {};
+  for (const [index, name] of names.entries()) {
+    const checkout = path.join(root, `1a2${index}`, "fixture");
+    fs.mkdirSync(path.dirname(checkout), { recursive: true });
+    run("worktree", "add", "--detach", checkout, "HEAD");
+    await f.handle({ type: "worktree/bind", checkout, thread: name }, f.own);
+    fs.writeFileSync(path.join(checkout, "draft"), name);
+    fs.utimesSync(checkout, new Date(Date.UTC(2020 + index, 0)), new Date(Date.UTC(2020 + index, 0)));
+    links[name] = { checkout, location: "worktree", snapshot: null };
+  }
+  f.prefs.write({ worktreeThreads: links });
+  vi.spyOn(f.server, "request").mockImplementation(async (method) => method === "config/read"
+    ? { result: { config: { desktop: { "git-worktree-root": root, "worktree-keep-count": keep } } } }
+    : { result: { thread: { status: { type: "idle" } } } });
+  f.hub.open("2", "full");
+  const other = { ...f.own, webContents: { id: 2 } } as BrowserWindow;
+  const cleanUp = () => f.handle({
+    type: "worktree/cleanup", sourceCwd: f.home, otherSources: [], spare: links[names[names.length - 1]].checkout, running: [], shown: null,
+  }, f.own);
+  const left = () => names.filter((name) => fs.existsSync(links[name].checkout));
+  return { ...f, other, links, cleanUp, left };
+}
+
+it.fails("cleans up no checkout that another window has reserved (bug #6311)", async () => {
+  const { handle, home, other, links, cleanUp, left } = await cleanupFixture(["moving", "sending", "unused", "started"], 3);
+  await handle({ type: "worktree/reservation", operation: "move", thread: "moving", roots: [home] }, other);
+  await handle({ type: "worktree/reservation", operation: "use", thread: null, roots: [links.sending.checkout] }, other);
+  await expect(cleanUp()).resolves.toMatchObject({ errors: [] });
+  expect(left()).toEqual(["moving", "sending", "started"]);
+});
+
 it("reports an unconfirmed Night Shift start within 30 seconds (bug #5634)", async () => {
   const f = fixture();
   fixtureProgram(f.home, "RAGON_ADMIN");
