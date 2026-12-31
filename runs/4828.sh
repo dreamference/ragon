@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tracker #4828: a Signal migration retry accepts an answer given between the runs.
-# The named test against stand-ins on loopback; no messenger account, model or GPU.
+# Tracker #4828: Signal migration waits for an acknowledged answer over the binding.
+# Stand-ins on loopback; no messenger account, model or GPU.
 # est_minutes=15 needs=none platform=linux,spark,mac scope=shared kit=none
 set -uo pipefail
 
@@ -72,9 +72,18 @@ if (cd "$repo" && tar --exclude=target -cf - ragon-rs tests/fixtures codex-patch
         TMPDIR="$work" cargo test --release -j "${CARGO_BUILD_JOBS:-4}" \
             --target-dir "${CARGO_TARGET_DIR:-$work/target}" \
             -p ragon-signal --test daemon -- --exact \
-            a_bound_bridge_answers_with_its_key_and_falls_back_to_the_cookie_when_it_is_refused
+            a_bound_bridge_answers_with_its_key_and_falls_back_to_the_cookie_when_it_is_refused &&
+        TMPDIR="$work" cargo test --release -j "${CARGO_BUILD_JOBS:-4}" \
+            --target-dir "${CARGO_TARGET_DIR:-$work/target}" \
+            -p ragon-signal --lib -- \
+            sync_notices_use_an_in_memory_generation_and_wait_while_airgapped \
+            dropped_notifications_are_told_to_the_owner_once_and_counted_in_the_status \
+            a_later_text_part_proves_the_binding_when_the_first_is_refused \
+            an_answer_attachment_proves_the_binding_when_the_preview_is_refused \
+            an_approved_answer_file_proves_the_binding_only_when_taken \
+            without_an_answer_the_cookie_stays_and_a_second_run_finishes
     ) > "$work/log" 2>&1 &&
-        [[ $(awk '/^test result: ok\./ { passed += $4; ignored += $8 } END { print passed + 0, ignored + 0 }' "$work/log") == "8 0" ]]; then
+        [[ $(awk '/^test result: ok\./ { passed += $4; ignored += $8 } END { print passed + 0, ignored + 0 }' "$work/log") == "14 0" ]]; then
         result=PASS
     fi
     if [[ -n ${RUN_EVIDENCE:-} ]]; then

@@ -166,6 +166,15 @@ struct Answered {
     result: Result<(String, String), agent::NoAnswer>,
 }
 
+struct ReplyDelivery {
+    /// The contiguous text prefix signal-cli has taken, including earlier attempts.
+    gone: usize,
+    /// Whether all text and any attachment have been sent.
+    whole: bool,
+    /// Whether signal-cli took any part on this attempt.
+    taken: bool,
+}
+
 struct Daemon {
     state_dir: PathBuf,
     runtime_dir: Option<PathBuf>,
@@ -580,7 +589,7 @@ impl Daemon {
         self.drops_told = true;
         self.note_error(format!("{dropped} incoming notification(s) were dropped: the queue was full"));
         let reply = crate::format::reply("Some incoming messages were dropped because too many arrived at once. If one of yours got no answer, send it again.");
-        self.carry_out(vec![Action::Reply(reply)]).await;
+        self.send_reply(&reply, 0).await;
     }
 
     /// Night Shift's morning reports since the last one sent, into the conversation (§19.7); the
@@ -669,7 +678,7 @@ impl Daemon {
             for notice in value.get("notices").and_then(Value::as_array).into_iter().flatten() {
                 let Some(text) = notice.get("text").and_then(Value::as_str) else { continue };
                 let reply = crate::format::reply(&format!("{text} (open Other devices in Ragon)"));
-                self.carry_out(vec![Action::Reply(reply)]).await;
+                self.send_reply(&reply, 0).await;
             }
         }
         self.sync_seen = Some((generation.map(str::to_owned), latest));
@@ -1329,9 +1338,8 @@ impl Daemon {
         }
     }
 
-    /// Sends a reply's messages from number `from` on. Returns how many of them are with
-    /// signal-cli, counted from the first, and whether that is the whole reply.
-    async fn send_reply(&mut self, reply: &crate::format::Reply, from: usize) -> (usize, bool) {
+    /// Sends a reply's messages from number `from` on, then any attachment.
+    async fn send_reply(&mut self, reply: &crate::format::Reply, from: usize) -> ReplyDelivery {
         let mut acked = None;
         let mut gone = from;
         for (number, part) in reply.parts.iter().enumerate().skip(from) {
@@ -1351,8 +1359,9 @@ impl Daemon {
                 let _ = std::fs::remove_file(path);
             }
             whole &= attached.is_some();
+            acked = acked.or(attached);
         }
-        (gone, whole)
+        ReplyDelivery { gone, whole, taken: acked.is_some() }
     }
 
     /// Notes that the owner was answered over the current binding: the proof `ragon signal migrate`
@@ -1376,7 +1385,7 @@ impl Daemon {
     /// Sends one report. False when not all of it went: it is to be sent again.
     async fn send_report(&mut self, markdown: &str) -> bool {
         let from = self.report_part_way.take_if(|(text, _)| text == markdown).map_or(0, |(_, gone)| gone);
-        let (gone, whole) = self.send_reply(&crate::format::reply(markdown), from).await;
+        let ReplyDelivery { gone, whole, .. } = self.send_reply(&crate::format::reply(markdown), from).await;
         if !whole {
             self.report_part_way = Some((markdown.to_string(), gone));
         }
@@ -1387,8 +1396,8 @@ impl Daemon {
         let owner = self.owner();
         match action {
             Action::Reply(reply) => {
-                let (gone, whole) = self.send_reply(&reply, 0).await;
-                if gone > 0 {
+                let ReplyDelivery { taken, whole, .. } = self.send_reply(&reply, 0).await;
+                if taken {
                     self.record_binding_answer();
                 }
                 if !whole {
@@ -1497,8 +1506,10 @@ impl Daemon {
                         return;
                     }
                     let path = self.state_dir.join("outbox").join(base);
-                    if state::write_private(&path, &bytes).is_ok() {
-                        self.send_with(&Styled::plain(base), &[path.to_string_lossy().into_owned()]).await;
+                    if state::write_private(&path, &bytes).is_ok()
+                        && self.send_with(&Styled::plain(base), &[path.to_string_lossy().into_owned()]).await.is_some()
+                    {
+                        self.record_binding_answer();
                     }
                     let _ = std::fs::remove_file(path);
                 }

@@ -255,7 +255,7 @@ fn roll_back(plan: &Plan, ops: &mut dyn Ops, before: &Credential, bound: bool) {
 fn finish(plan: &Plan, ops: &mut dyn Ops, started: Option<u64>, generation: Option<&str>) -> i32 {
     let minutes = plan.wait.as_secs().div_ceil(60);
     ops.say(&format!(
-        "Send a message in Signal's Note to Self now (anything; /help will do). The old device is revoked once Ragon has answered it through the binding (waiting up to {minutes} min)."
+        "Send an ordinary question in Signal's Note to Self now. The old device is revoked once Ragon has answered it through the binding (waiting up to {minutes} min)."
     ));
     let deadline = ops.now_ms() + u64::try_from(plan.wait.as_millis()).unwrap_or(u64::MAX);
     loop {
@@ -273,7 +273,7 @@ fn finish(plan: &Plan, ops: &mut dyn Ops, started: Option<u64>, generation: Opti
         }
         if ops.now_ms() >= deadline {
             ops.say(&format!(
-                "⏸  No answer through the binding yet. The bridge works with its binding key and keeps its old device until it has answered one: send a message in Note to Self, then run `ragon signal migrate --name {}` again.",
+                "⏸  No answer through the binding yet. The bridge works with its binding key and keeps its old device. Send an ordinary question in Note to Self, wait for the answer, then run `ragon signal migrate --name {}` again.",
                 plan.instance.name()
             ));
             return WAITING;
@@ -444,7 +444,7 @@ mod tests {
         fake.statuses = vec![connected(1_000, None)];
         assert_eq!(migrate(&plan(None), &mut fake), WAITING);
         assert!(fake.said.iter().any(|line| line.starts_with("Send an ordinary question")), "{:#?}", fake.said);
-        assert!(fake.said.iter().any(|line| line.contains("send an ordinary question in Note to Self")), "{:#?}", fake.said);
+        assert!(fake.said.iter().any(|line| line.contains("Send an ordinary question in Note to Self")), "{:#?}", fake.said);
         assert!(fake.ran("account-bind") && !fake.ran("revoke") && !fake.ran("forget-cookie"));
         let mut again = Fake::new(json!({ "binding": { "username": "erin", "identity": "+15550002" }, "bindingGeneration": "fixture-generation", "cookie": true, "account": "+15550002", "port": 8787 }));
         again.now = 50_000;

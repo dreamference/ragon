@@ -515,7 +515,7 @@ pub enum Action {
     /// Look for the files the agent changed in `thread` since `since_ms`; report them as
     /// [`AgentEvent::Made`] (§19.6).
     FindFiles { thread: String, since_ms: u64, answer: String },
-    /// Send one of them to the owner, who said YES.
+    /// Send a file named in the owner's answer after the owner said YES.
     SendFile { thread: String, name: String },
     /// The owner's follow-up into the running turn (`turn/steer`); refused, it comes back as
     /// [`AgentEvent::SteerFailed`] (§19.4).
