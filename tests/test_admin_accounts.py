@@ -540,3 +540,27 @@ def test_group_edit_clears_only_the_fields_sent_empty(primary_env) -> None:
         assert answer["fields"] == {"group": "research", **saved}
         listed = primary_env.run("node.group.list")["fields"]["groups"]
         assert listed == [{"name": "research", **saved}]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6916: a limit that is not sent is cleared")
+def test_user_session_limit_edit_keeps_the_daily_limit(primary_env) -> None:
+    assert primary_env.run("node.user.limits", {"name": "ana", "tokensPerDay": 50000})["ok"]
+    answer = primary_env.run("node.user.limits", {"name": "ana", "sessions": 4})
+    assert answer["ok"], answer
+    saved = {"sessions": 4, "tokensPerDay": 50000}
+    assert answer["fields"]["new"] == saved
+    groups = AccountsGroups(primary_env.store_path.parent / GROUPS_FILE)
+    assert groups.effective_limits("ana") == saved
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6916: null is refused, so a limit cannot be cleared alone")
+def test_user_limit_edit_clears_only_the_limit_sent_as_null(primary_env) -> None:
+    made = {"name": "ana", "sessions": 4, "tokensPerDay": 50000}
+    assert primary_env.run("node.user.limits", made)["ok"]
+    for sent, saved in (
+        ({"tokensPerDay": None}, {"sessions": 4, "tokensPerDay": None}),
+        ({"sessions": None}, {"sessions": None, "tokensPerDay": None}),
+    ):
+        answer = primary_env.run("node.user.limits", {"name": "ana", **sent})
+        assert answer["ok"], answer
+        assert answer["fields"]["new"] == saved

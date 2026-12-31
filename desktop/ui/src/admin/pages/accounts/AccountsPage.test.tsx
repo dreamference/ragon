@@ -61,7 +61,10 @@ function server(state: State) {
         state.people.push(person(name));
       } else if (action === "node.user.purge") state.removed = state.removed.filter(r => r.selector !== name);
       else if (action === "node.user.invite-revoke") state.invites = state.invites.filter(i => i.id !== inputs.invite);
-      else if (action === "node.user.limits") who().limits = { sessions: (inputs.sessions as number) ?? null, tokensPerDay: (inputs.tokensPerDay as number) ?? null };
+      else if (action === "node.user.limits") {
+        const { name: _, ...changes } = inputs;
+        who().limits = { ...who().limits, ...(changes as Partial<{ sessions: number | null; tokensPerDay: number | null }>) };
+      }
       else if (action === "node.user.promote") who().role = "admin";
       else if (action === "node.user.demote") who().role = "user";
       else if (action === "node.group.set") {
@@ -206,6 +209,22 @@ describe("Admin Accounts page buttons", () => {
     await select("bob");
     expect((control("accounts.person-max-sessions") as HTMLInputElement).value).toBe("3");
     expect((control("accounts.person-max-tokens") as HTMLInputElement).value).toBe("5000");
+  });
+
+  it.fails("sends only the person's limits that were changed, and an emptied one as null (bug #6916)", async () => {
+    const state = { ...fresh(), people: [person("root", "admin"), { ...person("bob"), limits: { sessions: 3, tokensPerDay: 5000 } }] };
+    const n = await open(state);
+    await select("bob");
+    await typeInto(control("accounts.person-max-sessions") as HTMLInputElement, "4");
+    await pressAndSettle(n, control("accounts.person-save-limits"));
+    await typeInto(control("accounts.person-max-tokens") as HTMLInputElement, "");
+    await press(control("accounts.person-save-limits"));
+    await confirm(n);
+    expect(n.received).toEqual([
+      { action: "node.user.limits", inputs: { name: "bob", sessions: 4 } },
+      { action: "node.user.limits", inputs: { name: "bob", tokensPerDay: null } },
+    ]);
+    expect(state.people.find(p => p.username === "bob")!.limits).toEqual({ sessions: 4, tokensPerDay: null });
   });
 
   it("promotes a person to administrator and demotes an administrator", async () => {
