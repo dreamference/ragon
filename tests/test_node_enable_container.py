@@ -37,6 +37,7 @@ POLL_S: Final[float] = 0.5
 COMMAND_TIMEOUT_S: Final[int] = 180
 TOOLS: Final[tuple[str, ...]] = ("avahi-daemon", "avahi-browse", "sudo", "ip", "curl")
 WEB_UNIT: Final[str] = "ragon-web.service"
+CONNECTION_REFUSED: Final[int] = 7  # curl's exit code
 AUTHORITY: Final[str] = f"{CONTAINER_HOME}/.local/share/dreamference/tls/ca.pem"
 
 # What an Ubuntu node has and the bare container has not: the accounts and the settings of the
@@ -109,6 +110,14 @@ class NodeMachine:
         )
         return result.stdout
 
+    def closed(self, address: str, port: str) -> bool:
+        """Whether the other computer's connection is refused, which no certificate has a part in."""
+        result = self.root(
+            *("ip", "netns", "exec", "other"),
+            *("curl", "-sS", "--max-time", "5", f"http://{address}:{port}/"),
+        )
+        return result.returncode == CONNECTION_REFUSED
+
     def web_log(self) -> str:
         """The web unit's state, for a failure's message."""
         return self.container.exec_user(
@@ -158,7 +167,7 @@ def test_an_enabled_node_is_found_and_serves_its_web_page_until_it_is_disabled(r
         assert placed.returncode == 0, placed.stderr
 
         assert node.advertised() == []
-        assert node.page(NODE_ADDRESS, "3100") == ""
+        assert node.closed(NODE_ADDRESS, "3100")
         assert "Advertised: no" in node.admin("node", "status")
 
         said = node.admin("node", "enable", "--yes")
@@ -186,7 +195,7 @@ def test_an_enabled_node_is_found_and_serves_its_web_page_until_it_is_disabled(r
         _wait_for("the node was still found", lambda: node.advertised() == [], lambda: said)
         _wait_for(
             "the web page still answered the other computer",
-            lambda: node.page(NODE_ADDRESS, web_port) == "",
+            lambda: node.closed(NODE_ADDRESS, web_port),
             lambda: said + node.web_log(),
         )
         assert node.root("test", "-e", str(NodeServiceFile.service_path)).returncode == 1
