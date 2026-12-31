@@ -400,6 +400,7 @@
 /tests/windows/signed-release.ps1  @dreamference/release
 /tests/windows/public-tunnel-proof.py            @dreamference/release
 /runs/4791.sh                                    @dreamference/quality
+/runs/6059.sh                                    @dreamference/web
 /tests/windows/node-proof.ps1                    @dreamference/quality
 /tests/windows/night-service-proof.ps1           @dreamference/quality
 /tests/windows/web-page-native.ps1               @dreamference/quality
