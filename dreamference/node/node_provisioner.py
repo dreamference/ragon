@@ -874,7 +874,16 @@ class NodeProvisioner:
         address = self.connect.get(host, host)
         running = self._served_model(address, port)
         if running is None or self.options.get("restart"):
-            NodePairing.run(record, "start", capture=True)
+            started = NodePairing.run(record, "start", capture=True)
+            if started.returncode != 0 and self._served_model(address, port) is None:
+                said = started.stderr.strip() or started.stdout.strip()
+                self._fail(
+                    host,
+                    "start",
+                    said[-200:] or f"node start exited {started.returncode}",
+                    f"ragon-admin node start {host}",
+                )
+                return
             running = self._wait_for_model(address, port)
         elif running != self.model and model_key_for_served_id(running, self.model) != self.model:
             self.results[host].update(

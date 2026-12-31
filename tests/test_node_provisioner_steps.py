@@ -392,7 +392,6 @@ def _start_fails(monkeypatch):
     monkeypatch.setattr(NodePairing, "run", classmethod(run))
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6770: a failed node start waits out the whole timeout")
 def test_an_immediate_node_start_failure_does_not_wait_for_timeout(provisioner, web, monkeypatch):
     _start_fails(monkeypatch)
     monkeypatch.setattr(
