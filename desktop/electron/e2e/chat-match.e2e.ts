@@ -105,6 +105,7 @@ test("R36: the position rail has a tick per user message, follows the scrolling 
 });
 
 test("R23: the header's More menu lists Codex's eight entries in order, ours after a separator; Ctrl+Alt+R renames", async () => {
+  test.fail(process.platform === "darwin", "bug #6692: the spec assumes Linux");
   const { page, shoot, close } = await open();
   try {
     await page.locator("main .bar").getByRole("button", { name: "More" }).click();

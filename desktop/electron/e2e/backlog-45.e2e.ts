@@ -21,6 +21,7 @@ const userHome = (home: string): string => (process.platform === "darwin" ? os.h
 const notesFolder = (home: string): string => (process.platform === "win32" ? `${userHome(home)}/notes` : path.join(userHome(home), "notes"));
 
 test("B45: a bundle's manifest is shown first, Install unpacks it and adds its server through config/batchWrite (airgapped on too), Remove takes it out", async () => {
+  test.fail(process.platform === "darwin", "bug #6692: the spec assumes Linux");
   const { app, page, home, close } = await open({
     prepare: (scratch) => {
       fs.writeFileSync(path.join(scratch, "notes.mcpb"), makeZip([

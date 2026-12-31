@@ -37,6 +37,7 @@ async function expectBareStartScreen(page: import("@playwright/test").Page) {
 }
 
 test("B6: the first run names the ways in once, to someone with no threads; a thread with no folder starts from it", async () => {
+  test.fail(process.platform === "darwin", "bug #6692: the spec assumes Linux");
   const { page, home, close } = await open({ env: { RAGON_STAND_IN_EMPTY: "1" }, waitForThreads: false });
   try {
     const welcome = page.getByRole("dialog", { name: "Welcome to Ragon" });

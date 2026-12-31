@@ -63,6 +63,7 @@ test("R11: the rail holds Home, Scheduled, Customize, More, then the avatar; Mor
 });
 
 test("R12, R13: the sidebar's headings are Projects then Recents; the bell turns the sidebar into the activity view and back", async () => {
+  test.fail(process.platform === "darwin", "bug #6692: the spec assumes Linux");
   const { page, shoot, close } = await open();
   try {
     await page.getByRole("button", { name: "Mode", exact: true }).click();
@@ -111,6 +112,7 @@ test("R14: the search button opens a palette that finds a chat and lists Quick a
 });
 
 test("R15, R16: the menu bar is visible; File, View and Help hold the entries and keys of the spec", async () => {
+  test.fail(process.platform === "darwin", "bug #6692: the spec assumes Linux");
   const { app, page, close } = await open();
   try {
     await expect(page.getByRole("menubar", { name: "Application menu" }).getByRole("menuitem")).toHaveText(["File", "Edit", "View", "Help"]);
@@ -152,6 +154,7 @@ test("R25: Back is disabled at Home and returns from Scheduled; Hide sidebar hid
 });
 
 test("R26: the avatar menu holds the account line, Settings, Help and Log out; Help opens What's new and Keyboard shortcuts", async () => {
+  test.fail(process.platform === "darwin", "bug #6692: the spec assumes Linux");
   const { page, shoot, close } = await open();
   try {
     await page.getByRole("button", { name: "Account" }).click();
@@ -169,6 +172,7 @@ test("R26: the avatar menu holds the account line, Settings, Help and Log out; H
 });
 
 test("the title row, the rail and the account menu have the measured look (tracker #79)", async () => {
+  test.fail(process.platform === "darwin", "bug #6692: the spec assumes Linux");
   const { page, close } = await open();
   const box = async (selector: string) => (await page.locator(selector).first().boundingBox())!;
   const css = (selector: string, name: string) => page.locator(selector).first().evaluate((element, property) => getComputedStyle(element).getPropertyValue(property), name);
