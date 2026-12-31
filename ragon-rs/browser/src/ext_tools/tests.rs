@@ -114,6 +114,7 @@ where
     F: Fn(&str, &Value, &Call<'_, UnixStream>) -> ToolOutput + Send + Sync,
 {
     let (mut client_write, server_read) = UnixStream::pair().unwrap();
+    let interrupt = server_read.try_clone().unwrap();
     let (server_write, client_read) = UnixStream::pair().unwrap();
     let mut reader = BufReader::new(client_read);
     let channel = env.channel.clone();
@@ -126,7 +127,14 @@ where
                 server_write,
                 Some(channel),
                 Duration::from_secs(5),
-                dispatch,
+                |name, args, call| {
+                    let dispatch = std::panic::AssertUnwindSafe(|| dispatch(name, args, call));
+                    std::panic::catch_unwind(dispatch).unwrap_or_else(|panic| {
+                        // Let the server reach its scoped join and propagate the panic to the test.
+                        let _ = interrupt.shutdown(std::net::Shutdown::Read);
+                        std::panic::resume_unwind(panic);
+                    })
+                },
             )
             .unwrap();
         });
@@ -163,7 +171,6 @@ where
 }
 
 #[test]
-#[ignore = "bug #6598: the client waits forever after a dispatcher panic"]
 fn a_dispatcher_panic_reaches_the_rig_caller() {
     let (done, result) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
