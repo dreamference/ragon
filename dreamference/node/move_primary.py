@@ -1732,7 +1732,7 @@ class MovePrimary:
             with os.fdopen(fd, "wb") as handle:
                 if hasattr(os, "fchmod"):
                     os.fchmod(handle.fileno(), mode)
-                elif mode & 0o077 == 0 if private is None else private:
+                if mode & 0o077 == 0 if private is None else private:
                     set_windows_acl(Path(staging), private=True)  # before any secret byte
                 handle.write(data)
             Path(staging).replace(path)
