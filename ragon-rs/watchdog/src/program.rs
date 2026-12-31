@@ -308,6 +308,11 @@ pub(crate) fn settings(home: &Path) -> Settings {
 
 /// As the node reads it (`NodeSettings.role`), but a file it would ignore proves nothing here.
 pub(crate) fn role(home: &Path) -> Role {
+    role_beside(None, home)
+}
+
+/// `fact` is the file in which a node's service says whom it follows, where the system has one.
+fn role_beside(_fact: Option<&Path>, home: &Path) -> Role {
     let path = home.join(".config/dreamference/node-advertise.json");
     let text = match read(&path) {
         // A node on its own is its own primary.
@@ -352,4 +357,40 @@ fn now() -> io::Result<u64> {
 
 fn invalid(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "bug #6040"]
+    fn an_unpaired_or_node_added_machine_is_not_the_primary() {
+        let home = tempfile::tempdir().unwrap();
+        let settings = home.path().join(".config/dreamference");
+        let cluster = home.path().join(".local/share/dreamference/cluster-tls");
+        fs::create_dir_all(&settings).unwrap();
+        fs::create_dir_all(&cluster).unwrap();
+        let advertise = settings.join("node-advertise.json");
+        let pin = settings.join("primary-jwt.pub.pem");
+        // A node on its own, with nothing.
+        assert_eq!(role_beside(None, home.path()), Role::Primary);
+        // One that waits to be paired.
+        fs::write(&advertise, r#"{"unpaired": true}"#).unwrap();
+        assert_eq!(role_beside(None, home.path()), Role::NonPrimary);
+        // One that `ragon-admin node add` paired: the key and the certificate, and no role.
+        fs::remove_file(&advertise).unwrap();
+        fs::write(&pin, "key").unwrap();
+        fs::write(cluster.join("node.pem"), "certificate").unwrap();
+        fs::write(cluster.join("trust.pem"), "certificate").unwrap();
+        assert_eq!(role_beside(None, home.path()), Role::NonPrimary);
+        // The primary of a cluster, also with the pin of a former one.
+        fs::write(&advertise, r#"{"auth": "primary"}"#).unwrap();
+        assert_eq!(role_beside(None, home.path()), Role::Primary);
+        // The record of a pairing alone.
+        fs::remove_file(&advertise).unwrap();
+        fs::remove_file(&pin).unwrap();
+        fs::write(cluster.join("paired"), "").unwrap();
+        assert_eq!(role_beside(None, home.path()), Role::NonPrimary);
+    }
 }
