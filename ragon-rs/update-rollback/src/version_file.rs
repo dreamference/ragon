@@ -143,10 +143,24 @@ fn put(file: &Path, text: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::PUT;
+    #[cfg(target_os = "macos")]
+    use super::put;
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
     use std::process::{Command, Stdio};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "bug #6580: the VERSION writer cannot find chown on macOS"]
+    fn replacing_an_existing_version_file_can_find_chown() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("VERSION");
+        std::fs::write(&file, "v1\n").unwrap();
+
+        put(&file, "v2\n").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"v2\n");
+    }
 
     /// The helper as `put` starts it, told that `length` bytes come, and given `input`.
     fn publish(file: &Path, length: usize, input: &[u8], path: &str, args: &[&str]) -> bool {
