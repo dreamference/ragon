@@ -288,6 +288,9 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `fleet.export` | risky | no (can resolve to danger) | `passphrase`: `secret`; `accounts`: `bool` |
 | `fleet.import` | danger | no (danger) | `file`: `upload:json:16777216`; `passphrase`: `secret` |
 
+`node.group.set` changes only the fields it is sent. A field that is left out stays as it is; `null` clears
+`sessions` or `tokensPerDay`, and an empty list clears `members`. No other action takes these empty values.
+
 ## Resources outside the catalogue
 
 The calls above are the catalogue actions. The v1 REST interface (`/api/admin/v1`, described by

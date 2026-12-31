@@ -1067,7 +1067,7 @@ Each answer of the owner is one or more requirements, numbered RQ-<answer>.<n>. 
 | RQ-28.1 | Only two roles, user and admin; no operator role, no per-action permissions. | A14 |
 | RQ-29.1 | Per user a maximum of sessions at once and of tokens per day, with a fleet default. | A10, A32 |
 | RQ-29.2 | At a limit the user gets a plain message saying which limit and when it resets. | A10 |
-| RQ-60.1 | Simple named groups, used for limits, placement ("reserved for the team") and usage totals; no per-group permissions, no group admins. | A10, A32 |
+| RQ-60.1 | Simple named groups, used for limits, placement ("reserved for the team") and usage totals; no per-group permissions, no group admins. `node.group.set` changes only what it is sent: a field that is left out stays as it is, `null` clears a limit and an empty list clears the members. The review page names each cleared field before the admin confirms. | A10, A32 |
 | RQ-12.1 | Usage per user: signed-in devices, web sessions, tokens per day, API keys; counts only. | A9, A33 |
 | RQ-12.2 | Never conversation content, in any page, API answer or export. | A9, A64 |
 | RQ-61.1 | Usage reports on demand only: the usage page shows any period picked and exports it; no scheduled summary. | A33 |
