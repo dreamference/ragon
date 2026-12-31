@@ -549,11 +549,13 @@ that no such run is recorded for the row.
 
 | Name | Status | Proven |
 |---|---|---|
+| `compaction` | Not supported | - |
 | `end_turn` | Works | - |
 | `max_tokens` | Works | - |
 | `model_context_window_exceeded` | Partly | - |
 | `pause_turn` | Not yet | - |
 | `refusal` | Not supported | - |
+| `schema_enforcement_failed` | Not supported | - |
 | `stop_sequence` | Works | - |
 | `tool_use` | Works | - |
 
@@ -704,3 +706,28 @@ that no such run is recorded for the row.
 | `webhooks-2026-10-07` | Not supported | - |
 
 <!-- table: end -->
+
+## The node's `/v1` API
+
+A Ragon node also answers its own `/v1` API, so that a client written for that API can use the
+node's model. The table below says what works there, in the words of
+[How to read the table](#how-to-read-the-table): the word in brackets after a route is its status.
+A row lists only what its test or its code shows. The tests run the node's gate over a stand-in
+engine that plays recorded answers. Some send their requests through the official Python and
+TypeScript SDKs of that API, unmodified, where a machine has them.
+
+`openai_api_gaps` is a second switch in the same file as `claude_api`, and it is off by default.
+While it is on, the gate leaves out or maps what the node lacks on `chat/completions` and
+`responses` and names it in the `ragon-compat` response header, as it does for Claude's API. While
+it is off, a request goes on to the engine as the client sent it, except that the gate takes out
+`store`, `metadata`, `service_tier`, `user`, `safety_identifier`, `previous_response_id`, `include`
+and `reasoning.summary` on both routes, and on `completions`, and writes their names only to its own log.
+
+| Endpoint | What works | What does not | Shown by |
+|---|---|---|---|
+| `POST /v1/chat/completions` (Partly) | A text answer, streamed or not, and a function tool call. An image and a JSON schema in `response_format` reach the engine. With the switch on, the older `functions` are sent as tools and the call comes back as `function_call`. | With the switch on, `user`, `audio`, `logit_bias`, `web_search_options` and the other fields the node lacks are left out and named in `ragon-compat`, and so are the message parts `input_audio` and `file`. With the switch off, only the fields listed above this table are taken out, and no header names them. | `tests/test_gate_sdk_compat.py` (`exercise`, `check_what_was_read`); `tests/test_model_gate_openai.py` (`test_with_the_switch_off_a_request_goes_on_as_before`, `test_each_ignored_field_is_left_out_and_named`, `test_message_parts_the_model_cannot_read_are_named`, `test_functions_are_sent_as_tools_and_answered_as_function_call`); `IGNORED` and `PART_TYPES` in `dreamference/vllm_server/model_gate_openai.py` |
+| `POST /v1/responses` (Partly) | A function call, and a streamed answer that ends with `response.completed`. An image and a JSON schema in `text.format` reach the engine. | With the switch on, `truncation`, `previous_response_id`, `conversation` and the other fields the node lacks are left out and named in `ragon-compat`, and so are the hosted tools `web_search` and `mcp` and the input items `web_search_call` and `item_reference`. With the switch off, only the fields listed above this table are taken out, and no header names them. | `tests/test_gate_sdk_compat.py` (`check_what_was_read`); `tests/test_model_gate_openai.py` (`test_input_items_the_node_cannot_read_are_named`, `test_hosted_tools_are_left_out_and_named`); `IGNORED`, `ITEM_TYPES` and `TOOL_TYPES` in `dreamference/vllm_server/model_gate_openai.py` |
+| `GET /v1/models` and `GET /v1/models/{model_id}` (Works) | The list holds the model the node serves and its aliases. One model's entry comes back by id, an alias included. | The list does not ask for a key: it is answered without one, even while the gate refuses a generation request that has none. | `tests/test_gate_vendor_sdks.py` (`test_the_openai_python_sdk`, `test_openai_models_retrieve_returns_an_advertised_alias`); `tests/test_gate_sdk_compat.py` (`test_the_sdk_with_no_key_is_refused_when_enforcing`); `respond_models` in `dreamference/vllm_server/model_gate_service.py` |
+| `POST /v1/embeddings` (Partly) | While `claude_api` is on and the node has an embedding service, that service answers, and the official SDKs read the vector. Linux nodes have the service, the DGX Spark among them. | The `model` asked for is replaced by the service's own. `input` cannot hold token numbers. A node with no embedding service answers 503 `service_unavailable`; on a platform other than Linux, macOS among them, the node has none yet. With `claude_api` off, the engine answers the route itself. | `tests/test_gate_vendor_sdks.py` (`test_the_openai_python_sdk_uses_the_services`, `test_the_openai_python_sdk_names_a_missing_service_and_a_revoked_key`, `test_the_openai_typescript_sdk_uses_the_services`); `tests/test_gate_api_services.py` (`test_the_embedding_service_itself_answers_behind_the_gate`, `test_a_platform_without_the_service_is_named`, `test_with_the_switch_off_no_service_is_asked`); `SERVICES`, `staged` and `with_model` in `dreamference/vllm_server/model_gate_api_services.py` |
+| `POST /v1/audio/transcriptions` and `POST /v1/audio/speech` (Partly) | While `claude_api` is on and the node has the service, speech to text answers with the text of the sound and text to speech with the sound itself, and both SDKs read them. Speech to text is the node's own; text to speech is, like embeddings, a Linux node's. | A node with no such service answers 503 `service_unavailable`; for text to speech, a macOS node has none yet. With `claude_api` off, both answer the documented 404 (`unknown_url`) and the engine is not asked. | `tests/test_gate_vendor_sdks.py` (`test_the_openai_python_sdk_uses_the_services`, `test_the_openai_python_sdk_names_a_missing_service_and_a_revoked_key`, `test_the_openai_typescript_sdk_uses_the_services`); `tests/test_gate_api_services.py` (`test_a_missing_service_is_a_typed_error`, `test_a_platform_without_the_service_is_named`, `test_with_the_switch_off_no_service_is_asked`); `SERVICES` and `staged` in `dreamference/vllm_server/model_gate_api_services.py`; `api_services` in `dreamference/node/node_settings.py` |
+| Every other route of that API, but `completions` (Not supported) | Nothing. | Files, images, moderations, a stored response read or cancelled by id, and every other route of the reference but `completions` and the two audio routes answer the documented 404 (`invalid_request_error`, `unknown_url`) and never reach the engine, with `openai_api_gaps` off or on. `completions` goes on to the engine, and the gate takes out only the fields listed above this table there and names nothing in a header, with the switch on or off. | `tests/test_model_gate_openai.py` (`test_a_route_the_node_lacks_answers_the_vendors_404`, `test_with_the_switch_off_a_request_goes_on_as_before`, `test_the_routes_a_node_has_are_not_taken`); `tests/test_gate_sdk_compat.py` (`test_the_python_sdk_names_what_the_node_lacks`); `UNSERVED`, `unserved` and `plan` in `dreamference/vllm_server/model_gate_openai.py`; `ENGINE_PATHS` and `refuse_route` in `dreamference/vllm_server/model_gate_service.py` |

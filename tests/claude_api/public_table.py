@@ -159,6 +159,17 @@ def markdown(
     return [*lines, ""]
 
 
+def named(table: dict[Key, str], kind: str) -> list[tuple[str, Key]]:
+    """The names a summary table of this kind lists, each with its key."""
+    names = [(key[2], key) for key in table if key[1] == kind]
+    if kind != "stop-reason":
+        return names
+    # The reference names some reasons only as a value of an answer's `stop_reason`.
+    listed = {name for name, _ in names}
+    values = ((key[2].partition("stop_reason.=")[2], key) for key in table)
+    return names + list({name: key for name, key in values if name not in ("", *listed)}.items())
+
+
 def page_block(table: dict[Key, str], proof: dict[Key, list[str]]) -> str:
     """The generated part of the page."""
     served = set(SERVED.values())
@@ -184,7 +195,7 @@ def page_block(table: dict[Key, str], proof: dict[Key, list[str]]) -> str:
         ("API versions", "version"),
         ("Beta names", "beta"),
     ):
-        names = sorted((key[2], key) for key in table if key[1] == kind)
+        names = sorted(named(table, kind))
         out += [f"## {title}", ""]
         out += markdown("Name", names, table, proof)
     return "\n".join(out)

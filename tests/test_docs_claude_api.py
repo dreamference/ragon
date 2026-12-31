@@ -9,6 +9,8 @@ sys.path[:0] = [str(ROOT / "tests" / name) for name in ("claude_api",)]
 
 import public_table  # noqa: E402
 
+from dreamference.vllm_server.model_gate_compat import ModelGateCompat  # noqa: E402
+
 PAGE = public_table.PAGE.read_text(encoding="utf-8")
 FIELDS = public_table.FIELDS.read_text(encoding="utf-8")
 TABLE = public_table.statuses(public_table.load_rows(), public_table.load_rules())
@@ -127,3 +129,23 @@ def test_public_introductions_link_the_api_limits_beside_the_product_claim():
     for page in pages:
         hero = page.read_text(encoding="utf-8").split('class="hero-label"', 1)[1]
         assert 'href="/docs/reference/claude-api/"' in hero.split("</div>", 1)[0], page
+
+
+def test_the_openai_routes_have_a_table_that_names_what_is_taken_out_with_the_switch_off() -> None:
+    """#897: the OpenAI half has a table of its own, true with the switch off as well."""
+    part = PAGE[PAGE.index("## The node's `/v1` API") :]
+    for route in ("/v1/chat/completions", "/v1/responses", "/v1/embeddings", "/v1/models"):
+        assert f"`GET {route}`" in part or f"`POST {route}`" in part or f"`GET {route}` and" in part
+    above = " ".join(part[: part.index("| Endpoint |")].split())
+    for name in ModelGateCompat.sanitize.__globals__["DROPPED_PARAMS"]:
+        assert f"`{name}`" in above
+    assert "goes on to the engine as sent" not in part
+
+
+def test_the_summary_lists_every_stop_reason_of_the_full_list() -> None:
+    """#897: `schema_enforcement_failed` is in the full list, so it is in the summary table too."""
+    rows = PAGE[PAGE.index("## Stop reasons") : PAGE.index("## Request headers")]
+    values = {key[2].partition("stop_reason.=")[2] for key in TABLE} - {""}
+    assert "| `schema_enforcement_failed` | Not supported |" in rows
+    for name in values:
+        assert f"| `{name}` |" in rows
