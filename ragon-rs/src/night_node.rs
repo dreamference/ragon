@@ -74,7 +74,7 @@ pub const AIRGAP_REFUSAL: &str =
 pub fn node_refused(primary: &str) -> String {
     format!("a Night Shift task cannot run on a node: nodes only compute the model, and every task runs on the primary; queue it on the primary, {primary}")
 }
-const NO_SUCH_TASK: &str = "no such task from another node";
+pub(crate) const NO_SUCH_TASK: &str = "no such task from another node";
 
 /// The queue's folders that hold one task's own files: its `CODEX_HOME`, its logs (the judge's, the
 /// attempts' diffs) and its report. On Windows they inherit nothing from the queue, which the job

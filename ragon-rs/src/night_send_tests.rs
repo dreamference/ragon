@@ -507,7 +507,6 @@ fn a_node_that_does_not_answer_is_asked_once_and_its_tasks_stay_sent() {
 }
 
 #[test]
-#[ignore = "bug #6279"]
 fn a_task_the_node_does_not_know_does_not_block_the_next() {
     let (dir, _) = sent("unknown-first", "sent");
     let second = "20261214-0901-def";

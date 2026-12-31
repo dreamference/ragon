@@ -435,7 +435,16 @@ pub fn collect(dir: &Path, transport: &dyn Transport, candidates: &[Value]) -> V
             transport.node(&record, &format!("night-cancel {id}"), None);
         }
         let answer = transport.node(&record, &format!("night-status {id}"), None);
-        let Some(status) = json_line(&answer.stdout).filter(|_| answer.code == 0) else {
+        let status = json_line(&answer.stdout);
+        let missing = crate::night_node::NO_SUCH_TASK;
+        if answer.code == 1 && status.as_ref().and_then(|value| value["error"].as_str()) == Some(missing) {
+            let why = format!("{} no longer has this task", record.name);
+            if transition(dir, &id, &SENT, "failed", Some(&why), &[]) {
+                lines.push(format!("{id}: {why}."));
+            }
+            continue;
+        }
+        let Some(status) = status.filter(|_| answer.code == 0) else {
             silent.insert(record.node.clone());
             let why = held_back(&answer).unwrap_or_else(|| format!("{} did not answer about its tasks", record.name));
             let why = format!("{why}; they stay sent.");
