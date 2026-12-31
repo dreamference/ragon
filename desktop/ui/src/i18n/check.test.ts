@@ -126,10 +126,23 @@ describe("Admin translation rows (T18)", () => {
       if (forms.size === 1) expect([...refused], locale).toEqual([]);
       else labels.push(...counted.filter(([key]) => !refused.has(key)).map(([key]) => `${locale} ${key}`));
     }
-    // Only the Russian counts that stand apart from their noun: "Строк: 5".
-    expect(labels.every((label) => label.startsWith("ru "))).toBe(true);
-    expect(labels).toHaveLength(7);
-    for (const label of labels) expect(rows["../../i18n/ru.json"][label.slice(3)]).toMatch(/: \{\w+\}$|\(\{\w+\}\)$/);
+    expect(labels).toEqual([]);
+    // Russian counts may stand apart from their noun ("Строк: 5"), and only as they are written apart.
+    const ru = rows["../../i18n/ru.json"];
+    const apart = {
+      "admin.accounts.accountsText.sessionsSummary": "{count} активных сессий",
+      "admin.audit.auditText.showingCount.2": "{total} строк",
+      "admin.dashboard.dashboardText.selectVisibleNodes": "Выбрать {count} видимые узлы",
+      "admin.dashboard.dashboardText.runOnSelectedScoped": "Выполнить на {count} выбранных подходящих узлах",
+      "admin.dashboard.dashboardText.runOnSelectedScoped.2": "Выполнить на выбранных узлах: {count} узлов",
+      "admin.energy.energyText.showingReadings.2": "Показано {total} показаний",
+      "admin.energy.energyText.showingDays.2": "Показано дней ({total}) и ещё {total} дней",
+    };
+    for (const [each, beside] of Object.entries(apart)) {
+      const refusals = (text: string) => checkShippedRow("ru", { ...ru, [each]: text }, shared.ru as AdminMessage[]).filter((issue) => issue.key === each);
+      expect(refusals(ru[each]), each).toEqual([]);
+      expect(refusals(beside), each).toContainEqual({ key: each, issue: "placeholders" });
+    }
     const key = "admin.keys.keysText.showingKeys.2";
     const twoForms = "Показано {matching} из {total, plural, one {# API-ключа} other {# API-ключей}}";
     expect(checkShippedRow("ru", { ...rows["../../i18n/ru.json"], [key]: twoForms }, shared.ru as AdminMessage[])).toContainEqual({ key, issue: "placeholders" });

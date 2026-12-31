@@ -10,5 +10,5 @@ install_js >"$RUN_EVIDENCE/npm.log" 2>&1
 selection="bug #5786"
 npm test -- src/i18n/check.test.ts src/settingsLanguage.test.tsx -t "$selection" \
     --reporter=json --outputFile="$RUN_EVIDENCE/test.json" >"$RUN_EVIDENCE/test.log" 2>&1
-expect_vitest_passes "$RUN_EVIDENCE/test.json" 7 "$selection"
+expect_vitest_passes "$RUN_EVIDENCE/test.json" 8 "$selection"
 finish_run
