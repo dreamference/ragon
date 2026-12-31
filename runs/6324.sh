@@ -8,5 +8,7 @@ prepare_run_python || exit 1
 # The runner's checkout is read only.
 copy_source . || exit 1
 cd "$fixture/source"
-run_pytest 4 tests/test_footprint_watchdog.py
+# The footprint reading itself needs a Mac and is not run here.
+run_pytest 6 tests/test_footprint_watchdog.py \
+    --deselect tests/test_footprint_watchdog.py::test_a_mac_reads_its_own_footprint
 finish_run
