@@ -2910,13 +2910,11 @@
 /runs/6251.sh @dreamference/code-index
 /runs/6479.sh @dreamference/code-index
 /runs/6324.sh @dreamference/web
-/runs/6192.sh @dreamference/security
 /runs/6034.sh @dreamference/agent
 /runs/6175.sh @dreamference/agent
 /runs/5962.sh @dreamference/release
 /codex-tests/patches/0071-tests-network-proxy-dns-fixtures.patch @dreamference/agent
 /runs/6589.sh @dreamference/agent
-/runs/6326.sh                                           @dreamference/nodes
 /runs/6301.sh                                           @dreamference/nodes
 /runs/5913.sh                                           @dreamference/nodes
 /runs/6209.sh                                           @dreamference/nodes
@@ -2941,7 +2939,6 @@
 /runs/5679.sh @dreamference/quality
 /runs/6109.sh @dreamference/agent
 /runs/6561.sh @dreamference/web
-/runs/6458.sh                                           @dreamference/nodes
 /runs/6198.sh @dreamference/quality
 /runs/6182.sh @dreamference/quality
 /runs/6330.sh @dreamference/quality
