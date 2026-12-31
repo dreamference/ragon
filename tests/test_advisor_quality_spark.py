@@ -436,7 +436,7 @@ def test_one_hold_gives_every_answer_and_the_night_reads_them(pair: Spark) -> No
     assert said.count("both locks are held, both servers are stopped;") == 1, said
     pair.back()
     assert pair.asked() == [n.split()[0] for n in ITEMS]
-    assert "stage 0: exit, exit code 0; 0 answers are left" in said
+    assert "stage 0: exit, exit code 0; 0 answers are left" in said, said
     assert "model server restored" in said
     code, said = pair("add")
     assert code == 0, said
