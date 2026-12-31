@@ -43,6 +43,15 @@ mod tests {
         assert!(!name.is_empty() && name.trim() == name);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "bug #5321"]
+    fn on_a_mac_it_is_what_hostname_prints() {
+        let out = std::process::Command::new("/bin/hostname").output().unwrap();
+        let printed = String::from_utf8(out.stdout).unwrap().trim().to_string();
+        assert_eq!(super::host_name(), Some(printed));
+    }
+
     #[cfg(windows)]
     #[test]
     fn on_windows_it_is_the_dns_name_which_starts_with_the_netbios_one() {
