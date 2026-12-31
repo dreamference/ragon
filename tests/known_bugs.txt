@@ -38,6 +38,7 @@
 5220 tests/test_node.py::test_fetch_reports_that_a_finished_job_changed_no_files
 5400 ragon-rs/web/src/public_log.rs::restoring_counts_keeps_complete_rows_before_a_cut_last_line
 5455 tests/test_install_ps1.py::test_reads_release_checksums_under_a_literal_bracketed_temp_path
+5455 tests/test_install_ps1.py::test_no_file_under_temp_is_taken_as_a_wildcard
 5461 ragon-web-rs/src/fetch.rs::a_short_page_about_human_checks_is_read
 4428 ragon-rs/web/src/admin/ask.rs::changing_the_model_includes_the_model_name_field_in_the_ask_reference
 4427 ragon-rs/web/src/admin/ask.rs::an_audit_retention_answer_in_other_words_still_cites_the_retention_fact

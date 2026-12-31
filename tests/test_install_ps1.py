@@ -658,6 +658,24 @@ def test_reads_release_checksums_under_a_literal_bracketed_temp_path(tmp_path: P
     assert result.stdout.strip() == expected
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5455: PowerShell expands brackets in the temp path")
+def test_no_file_under_temp_is_taken_as_a_wildcard():
+    # TEMP may hold square brackets, which -Path reads as a wildcard: Get-FileHash then answers
+    # nothing, Copy-Item and Move-Item move nothing. The two left are fixed paths outside TEMP.
+    by_path = [
+        line.strip()
+        for line in script().splitlines()
+        if re.search(
+            r"\b(Get-Content|Get-FileHash|Copy-Item|Move-Item|Remove-Item)\b"
+            r"(?: -(?:Force|Raw|Recurse|Algorithm SHA256))* -Path\b",
+            line,
+        )
+        and "$Paths.NodeId" not in line
+        and "$CodexDir" not in line
+    ]
+    assert not by_path, "\n".join(by_path)
+
+
 def test_signing_is_required_from_the_cut_over_on_and_for_a_tag_that_is_not_a_version():
     # install.sh's signing_required: a name that is no version needs a signature, and so does
     # the cut-over release itself; only a release older than it may come unsigned.
