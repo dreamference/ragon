@@ -2683,8 +2683,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       for (const entry of archived) {
         const saved = await entry.removed;
         if (saved) {
-          await restoreLinkedWorktree(entry.threadId, saved);
-          entry.removed = Promise.resolve(null);
+          try {
+            await restoreLinkedWorktree(entry.threadId, saved);
+            entry.removed = Promise.resolve(null);
+          } catch (error) {
+            // The chat still comes back; its saved work stays with it, for Restore.
+            notice(error);
+          }
         }
         const answer = (await client.request("thread/unarchive", { threadId: entry.threadId })) as { thread?: Thread };
         if (answer.thread) dispatch({ type: "threads", list: [answer.thread] });

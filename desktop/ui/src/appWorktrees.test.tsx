@@ -503,7 +503,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await until(() => !fs.existsSync(restored), "Redo removes the restored checkout");
   });
 
-  it.fails("Undo Archive brings every chat back when a checkout cannot be restored (bug #6602)", async () => {
+  it("Undo Archive brings every chat back when a checkout cannot be restored (bug #6602)", async () => {
     await open(4);
     const own = await chat("Worktree", "work in the checkout", repo);
     const first = started[0].id;
