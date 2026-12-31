@@ -8,7 +8,9 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Prefs as MainPrefs } from "../../electron/src/prefs";
-import { DEFAULT_PREFS, STORAGE_KEY, loadPrefs, sanitize, savePrefs, type WorktreeLink } from "./prefs";
+import { fakeIndexedDb } from "./indexedDb.fake";
+import * as prefs from "./prefs";
+import { DEFAULT_PREFS, STORAGE_KEY, loadPrefs, readWebPrefs, sanitize, savePrefs, type WorktreeLink } from "./prefs";
 import { projectFolder } from "./worktrees";
 
 /** What loads when the stored preferences cannot be read. */
@@ -114,8 +116,8 @@ describe("savePrefs", () => {
     stubWeb({ setItem: (key: string, value: string) => { written[key] = value; } });
     const next = await savePrefs({ ...DEFAULT_PREFS }, { fontScale: 1.1 });
     expect(next.fontScale).toBe(1.1);
-    expect(JSON.parse(written[STORAGE_KEY]).fontScale).toBe(1.1);
-    expect(JSON.parse(written[STORAGE_KEY]).theme).toBe(DEFAULT_PREFS.theme);
+    expect(JSON.parse(written[`${STORAGE_KEY}.browser`]).fontScale).toBe(1.1);
+    expect(JSON.parse(written[`${STORAGE_KEY}.browser`]).theme).toBe(DEFAULT_PREFS.theme);
   });
 
   it("still answers with the choice when storage refuses (a private window)", async () => {
@@ -214,5 +216,68 @@ describe("pins, order and worktree folders saved by 0.9.11 on Windows (#2561)", 
   it("leaves every other folder as it was saved", () => {
     const folders = ["/home/a/x/", "/home/a/x", "d:\\P\\documents\\ragon", spelled, "D:\\p\\Documents"];
     expect(sanitize({ pinnedProjects: folders }).pinnedProjects).toEqual(folders);
+  });
+});
+
+describe("browser Workspace preferences of accounts (bug #5922)", () => {
+  /** A browser holding what was saved before preferences were kept by account. */
+  function browser(old?: object) {
+    const stored = new Map<string, string>(old ? [[STORAGE_KEY, JSON.stringify(old)]] : []);
+    const storage = {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => { stored.set(key, value); },
+    };
+    stubWeb(storage);
+    vi.stubGlobal("indexedDB", fakeIndexedDb());
+    return storage;
+  }
+  /** What a page does when an account is confirmed: claim the old entry, then read. */
+  async function signIn(account: string) {
+    await prefs.claimOldPrefs?.(account);
+    return readWebPrefs(account).followUp;
+  }
+
+  it("gives the old entry to one of two accounts that load at the same moment", async () => {
+    browser({ followUp: "queue" });
+    expect((await Promise.all([signIn("ann"), signIn("bob")])).sort()).toEqual(["queue", "steer"]);
+  });
+
+  it("gives it to one account where another page loads between the steps of the first", async () => {
+    const storage = browser({ followUp: "queue" });
+    const write = storage.setItem;
+    let other: string | undefined;
+    storage.setItem = (key, value) => {
+      storage.setItem = write;
+      other = readWebPrefs("bob").followUp;
+      write(key, value);
+    };
+    const first = await signIn("ann");
+    other ??= await signIn("bob");
+    expect([first, other]).toEqual(["queue", "steer"]);
+  });
+
+  it("stays with the first account when its page could not note that", async () => {
+    const storage = browser({ followUp: "queue" });
+    const write = storage.setItem;
+    storage.setItem = (key, value) => {
+      if (key.endsWith(".handed-over")) throw new Error("QuotaExceededError");
+      write(key, value);
+    };
+    await signIn("ann");
+    storage.setItem = write;
+    expect([await signIn("bob"), await signIn("ann")]).toEqual(["steer", "queue"]);
+  });
+
+  it("does not hand an account what the browser saved since without one", async () => {
+    browser();
+    await savePrefs(DEFAULT_PREFS, { followUp: "queue" });
+    expect(await signIn("ann")).toBe("steer");
+    expect((await loadPrefs()).followUp).toBe("queue");
+  });
+
+  it("paints first from where a browser without an account saves", async () => {
+    const storage = browser({ theme: "light" });
+    await savePrefs(DEFAULT_PREFS, { theme: "dark" });
+    expect(JSON.parse(storage.getItem(prefs.themeStorageKey?.() ?? STORAGE_KEY)!).theme).toBe("dark");
   });
 });

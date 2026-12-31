@@ -665,6 +665,8 @@ def test_ragon_web_paints_the_stored_theme_before_the_page_runs():
     prefs = (ELECTRON.parent / "ui" / "src" / "prefs.ts").read_text(encoding="utf-8")
     assert 'export const STORAGE_KEY = "ragon.prefs";' in prefs
     assert 'localStorage.getItem("ragon.prefs")' in bridge
+    # A browser without an account saves under its own key (bug #5922).
+    assert 'localStorage.getItem("ragon.prefs.browser")' in bridge
     assert "document.documentElement.dataset.theme = chosen ||" in bridge
 
 

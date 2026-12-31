@@ -2006,6 +2006,7 @@
 /tests/test_log_windows_build.py                   @dreamference/agent
 /desktop/ui/src/tabs.test.ts                   @dreamference/desktop
 /desktop/ui/src/admin/pages/jobs/retryable.test.ts @dreamference/desktop
+/desktop/ui/src/indexedDb.fake.ts                @dreamference/desktop
 /desktop/ui/src/prefs.test.ts                  @dreamference/desktop
 /tests/test_hooks_certificate_journal.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_admin_branches.py @dreamference/nodes @dreamference/security

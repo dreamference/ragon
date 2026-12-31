@@ -20,5 +20,5 @@ cd "$repo/desktop/ui"
 if [[ ! -x node_modules/.bin/vitest ]]; then
     npm ci --no-audit --no-fund
 fi
-npm test -- src/appWorktrees.test.tsx -t "browser Workspace preferences"
+npm test -- src/appWorktrees.test.tsx src/prefs.test.ts -t "browser Workspace preferences"
 result=PASS

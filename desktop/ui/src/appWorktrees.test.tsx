@@ -15,6 +15,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { Prefs } from "../../electron/src/prefs";
 import { BusyTracker } from "../../electron/src/busy";
 import { WorktreeCleanup, type CleanupRequest } from "../../electron/src/worktree-cleanup";
+import { fakeIndexedDb } from "./indexedDb.fake";
 import { bindThread, create } from "../../electron/src/worktree";
 import * as realGit from "../../electron/src/git";
 import { ACCOUNT_FREE_NODE, installMain, settled, sent } from "./desktopMain.testkit";
@@ -4206,11 +4207,12 @@ describe("worktrees", { timeout: 1_200_000 }, () => {
       const followUp = await followUpSetting();
       expect(followUp().value).toBe("queue");
       await chooseFollowUp(followUp(), "steer");
-      expect(JSON.parse(localStorage.getItem("ragon.prefs")!).followUp).toBe("steer");
+      expect(JSON.parse(localStorage.getItem("ragon.prefs.browser")!).followUp).toBe("steer");
     });
 
     it("hands browser Workspace preferences from before accounts to the first account only (bug #5922)", async () => {
       inBrowser = true;
+      vi.stubGlobal("indexedDB", fakeIndexedDb());
       let user = "first-account";
       vi.stubGlobal("fetch", async (url: unknown) => (String(url).endsWith("/users/me")
         ? new Response(JSON.stringify({ username: user, role: "user" })) : new Response("{}", { status: 404 })));
