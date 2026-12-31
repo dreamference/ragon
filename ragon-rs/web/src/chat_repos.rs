@@ -9706,6 +9706,154 @@ mod tests {
         ]
     }
 
+    /// The app-server's answer about each thread: the wire shape of `thread/read` and `thread/list`.
+    fn app_thread(id: &str, cwd: &str, status: &str, updated_at: u64) -> Value {
+        let status = if status == "active" { json!({ "type": status, "activeFlags": [] }) } else { json!({ "type": status }) };
+        json!({ "id": id, "cwd": cwd, "status": status, "updatedAt": updated_at })
+    }
+
+    /// An app-server that knows the threads in `threads`, for any number of connections.
+    fn app_server_with(server: &Server, threads: Arc<Mutex<Vec<Value>>>) -> tokio::task::JoinHandle<()> {
+        use futures::SinkExt;
+        use futures::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = crate::app_server::TestListener::bind(&server.config.socket).unwrap();
+        tokio::spawn(async move {
+            while let Ok(stream) = listener.accept().await {
+                let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else { continue };
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let request: Value = serde_json::from_str(text.as_str()).unwrap();
+                    let Some(id) = request.get("id").cloned() else { continue };
+                    let params = &request["params"];
+                    let known = threads.lock().unwrap().clone();
+                    let answer = match request["method"].as_str().unwrap() {
+                        "thread/read" => match known.iter().find(|t| t["id"] == params["threadId"]) {
+                            Some(thread) => json!({ "id": id, "result": { "thread": thread } }),
+                            None => json!({ "id": id, "error": { "code": -32600, "message": "no such thread" } }),
+                        },
+                        "thread/list" => {
+                            let cwds = params["cwd"].as_array().unwrap();
+                            let data: Vec<&Value> =
+                                known.iter().filter(|t| params["archived"] != true && cwds.contains(&t["cwd"])).collect();
+                            json!({ "id": id, "result": { "data": data, "nextCursor": null } })
+                        }
+                        _ => json!({ "id": id, "result": {} }),
+                    };
+                    if ws.send(Message::Text(answer.to_string().into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        })
+    }
+
+    /// #6059, CHAT_REPOS §3.4: at the cap, a checkout whose chats have rested for `idle_days` and
+    /// whose clean branch is on the forge gives its place to the next one, and its chat gets it back
+    /// on the same branch. One that is in use, changed or unpublished, or whose chats cannot be read,
+    /// keeps its folder and its place.
+    #[tokio::test]
+    #[should_panic(expected = "#6059: the idle checkout kept its place: {\"error\":\"Maximum checkouts (1) reached on this node.\"}")]
+    async fn refs_for_pruning_only_release_old_clean_published_checkouts() {
+        const DAY: u64 = 86_400;
+        let s = scratch("release-idle");
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        let home = server.config.codex_home.clone();
+        let config = server.config.user_config.clone().unwrap();
+        std::fs::write(&config, "[chat_repos]\nmax_checkouts = 1\nidle_days = 14\n").unwrap();
+        let cwd = first["cwd"].as_str().unwrap().to_string();
+        let dir = PathBuf::from(&cwd);
+        let thread = first["thread"].as_str().unwrap().to_string();
+        let branch = first["branch"].as_str().unwrap().to_string();
+        assert!(server.chat_repos.record_app_thread(&home, &dir, "app-1").unwrap());
+
+        git_sync(&dir, &["config", "user.email", "dev@127.0.0.1"]);
+        git_sync(&dir, &["config", "user.name", "dev"]);
+        std::fs::write(dir.join("work.txt"), "work\n").unwrap();
+        git_sync(&dir, &["add", "work.txt"]);
+        git_sync(&dir, &["commit", "-m", "work"]);
+        let work = git_stdout(&dir, &["rev-parse", "HEAD"]);
+
+        let start = now_secs();
+        let probe = StubProbe::new(500 * GB, false);
+        server.chat_repos.set_probe(probe.clone());
+        let second = json!({ "repo": "org/second", "bridge": "signal", "chat": "c2" });
+        let kept = async |why: &str| {
+            let (st, _, body) = post_json(&server, &cookie, "/api/repos/open", second.clone()).await;
+            assert_eq!(st, StatusCode::CONFLICT, "{why}: {body}");
+            assert!(body.contains("Maximum checkouts (1) reached"), "{why}: {body}");
+            assert!(dir.join("work.txt").exists(), "{why}: the checkout is gone");
+            assert_eq!(second_worktrees(&server), Vec::<PathBuf>::new(), "{why}");
+        };
+
+        let idle = app_thread("app-1", &cwd, "notLoaded", start);
+        let threads = Arc::new(Mutex::new(vec![idle.clone()]));
+        probe.set_now_secs(start + 15 * DAY);
+        kept("no app-server says what its chats do").await;
+        let _app_server = app_server_with(&server, threads.clone());
+        kept("its commit is not on the forge").await;
+        git_sync(&dir, &["push", "origin", &format!("HEAD:refs/heads/{branch}")]);
+
+        probe.set_now_secs(start + 13 * DAY);
+        kept("it was used 13 days ago").await;
+        probe.set_now_secs(start + 15 * DAY);
+        for (why, known) in [
+            ("a turn runs in its chat", vec![app_thread("app-1", &cwd, "active", start)]),
+            ("its chat is open", vec![app_thread("app-1", &cwd, "idle", start)]),
+            ("its chat was used yesterday", vec![app_thread("app-1", &cwd, "notLoaded", start + 14 * DAY)]),
+            ("its chat cannot be read", vec![]),
+            ("a chat nobody linked runs in it", vec![idle.clone(), app_thread("app-2", &cwd, "active", start)]),
+        ] {
+            *threads.lock().unwrap() = known;
+            kept(why).await;
+        }
+        *threads.lock().unwrap() = vec![idle];
+
+        std::fs::write(dir.join("README.md"), "changed\n").unwrap();
+        kept("a file is changed").await;
+        git_sync(&dir, &["checkout", "--", "README.md"]);
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        git_sync(&dir, &["config", "status.showUntrackedFiles", "no"]);
+        kept("a file is new, and git is told not to say so").await;
+        std::fs::remove_file(dir.join("new.txt")).unwrap();
+        git_sync(&dir, &["checkout", "--detach"]);
+        kept("it is not on its branch").await;
+        git_sync(&dir, &["checkout", &branch]);
+
+        let (st, opened, body) = post_json(&server, &cookie, "/api/repos/open", second.clone()).await;
+        assert_eq!(st, StatusCode::OK, "#6059: the idle checkout kept its place: {body}");
+        assert!(!dir.exists(), "the idle checkout's folder is still there");
+        assert!(Path::new(opened["cwd"].as_str().unwrap()).exists());
+
+        // Its chat keeps its record; until the repository is open again nothing runs without the checkout.
+        let record = load_index(&home).into_iter().find(|r| r.thread == thread).expect("the released checkout's record");
+        assert_eq!((record.app_threads, record.branch.as_deref()), (vec!["app-1".to_string()], Some(branch.as_str())));
+        let ask_root = server.ask_root();
+        let prompts = crate::ask::MessagePrompts {
+            root: &ask_root,
+            composed: None,
+            created: Mutex::new(None),
+            airgapped_on: false,
+            thread_folder: None,
+        }
+        .with_bridge(false);
+        let refused = crate::policy::PromptSource::checked_thread_cwd(&prompts, "app-1").unwrap_err();
+        assert!(refused.contains("org/first"), "{refused}");
+
+        // The place is taken: the reopen waits for one, then finds the same branch and folder.
+        probe.set_now_secs(start + DAY);
+        let again = json!({ "repo": "org/first", "bridge": "signal", "chat": "c1", "thread": thread });
+        let (st, _, body) = post_json(&server, &cookie, "/api/repos/open", again.clone()).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{body}");
+        assert!(!dir.exists());
+        std::fs::write(&config, "[chat_repos]\nmax_checkouts = 2\nidle_days = 14\n").unwrap();
+        let (st, back, body) = post_json(&server, &cookie, "/api/repos/open", again).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!((back["cwd"].as_str(), back["branch"].as_str()), (Some(cwd.as_str()), Some(branch.as_str())));
+        assert_eq!(git_stdout(&dir, &["rev-parse", "HEAD"]), work);
+        assert_eq!(crate::policy::PromptSource::checked_thread_cwd(&prompts, "app-1"), Ok(Some(cwd)));
+    }
+
     /// Bug #4791: opening a repository saved its own record over an index it could not read.
     #[tokio::test]
     async fn an_index_that_cannot_be_read_is_never_saved_over_by_an_open() {
