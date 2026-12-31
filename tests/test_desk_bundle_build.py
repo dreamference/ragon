@@ -159,6 +159,12 @@ def _stage(tmp: Path, target: str) -> Path:
 WINDOWS_RUNTIME: Final = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
 
 
+def _record_runtime(folder: Path) -> None:
+    """The VERSION.txt the Windows job writes: each file's version and SHA-256."""
+    lines = [f"{name} 14.0.0-test {_sha((folder / name).read_bytes())}" for name in WINDOWS_RUNTIME]
+    (folder / "VERSION.txt").write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+
+
 def test_the_windows_bundle_ships_the_visual_cpp_runtime_beside_its_addons(tmp_path: Path) -> None:
     """Node looks for an addon's libraries beside the addon, not beside node.exe."""
     pins, offline = make_fixtures(tmp_path, B.WINDOWS)
@@ -169,7 +175,7 @@ def test_the_windows_bundle_ships_the_visual_cpp_runtime_beside_its_addons(tmp_p
     crt.mkdir()
     for name in WINDOWS_RUNTIME:
         (crt / name).write_bytes(f"runtime {name}".encode())
-    (crt / "VERSION.txt").write_text("14.0.0-test\n", encoding="utf-8")
+    _record_runtime(crt)
 
     source = B.Source(offline, tmp_path / "cache")
     root = B.stage_bundle(B.WINDOWS, pins, source, tmp_path / "stage", "unused-cc")
@@ -193,8 +199,9 @@ def test_a_real_windows_build_takes_the_runtime_from_the_named_folder(
     (node / "node_modules" / "addon" / "addon.node").write_bytes(b"MZ")
     runtime = tmp_path / "runtime"
     runtime.mkdir()
-    for name in (*WINDOWS_RUNTIME, "VERSION.txt"):
+    for name in WINDOWS_RUNTIME:
         (runtime / name).write_bytes(b"x")
+    _record_runtime(runtime)
     source = B.Source(None, tmp_path / "cache")
     if named:
         monkeypatch.setenv("RAGON_DESK_WINDOWS_CRT", str(runtime))
@@ -204,6 +211,24 @@ def test_a_real_windows_build_takes_the_runtime_from_the_named_folder(
         monkeypatch.delenv("RAGON_DESK_WINDOWS_CRT", raising=False)
         with pytest.raises(B.GateError, match="RAGON_DESK_WINDOWS_CRT"):
             B.ship_windows_crt(node, source)
+
+
+def test_a_runtime_file_that_is_not_the_recorded_one_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bytes that reach the Linux build are the ones the Windows job hashed."""
+    node = tmp_path / "node"
+    (node / "node_modules" / "addon").mkdir(parents=True)
+    (node / "node_modules" / "addon" / "addon.node").write_bytes(b"MZ")
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    for name in WINDOWS_RUNTIME:
+        (runtime / name).write_bytes(b"x")
+    _record_runtime(runtime)
+    (runtime / "msvcp140.dll").write_bytes(b"changed")
+    monkeypatch.setenv("RAGON_DESK_WINDOWS_CRT", str(runtime))
+    with pytest.raises(B.GateError, match="msvcp140.dll does not match"):
+        B.ship_windows_crt(node, B.Source(None, tmp_path / "cache"))
 
 
 def test_darwin_wheel_platforms_do_not_exceed_macos_12_floor() -> None:

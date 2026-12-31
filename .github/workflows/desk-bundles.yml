@@ -3,6 +3,9 @@
 # wheels, the Node 24 pack and the desk commands (ragon-rs/desk-env/), assembled by
 # scripts/build_desk_bundle.py after its licence and pin gate. Every input is checked against the
 # SHA-256 pinned in ragon-rs/desk-env/pins/; nothing runs from the network unchecked.
+# One exception to the pins: Microsoft's three runtime files for the Windows bundle come from the
+# Visual Studio toolset of a Windows runner, which requires a valid Microsoft signature and records
+# the SHA-256 that the build then checks.
 #
 # All five build on one Linux runner: pip and npm select the target's wheels and native packages,
 # and the Windows commands are cross-compiled with MinGW. Each job leaves the archive and a
@@ -45,10 +48,15 @@ jobs:
           $version = (Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCRedistVersion.default.txt").Trim()
           $from = "$vs\VC\Redist\MSVC\$version\x64\Microsoft.VC143.CRT"
           $out = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\windows-crt"
-          $lines = @("Visual C++ 2022 toolset redistributable $version, x64:")
+          $lines = @("Visual C++ 2022 toolset redistributable $version, x64 (file, version, SHA-256):")
           foreach ($name in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+            $signature = Get-AuthenticodeSignature -LiteralPath "$from\$name"
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+              throw "$name does not carry a valid Microsoft signature: $($signature.Status)"
+            }
             Copy-Item -LiteralPath "$from\$name" -Destination $out -ErrorAction Stop
-            $lines += "$name $((Get-Item -LiteralPath "$from\$name").VersionInfo.FileVersion)"
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$from\$name").Hash.ToLower()
+            $lines += "$name $((Get-Item -LiteralPath "$from\$name").VersionInfo.FileVersion) $hash"
           }
           Set-Content -LiteralPath "$out\VERSION.txt" -Value $lines -Encoding utf8
           $lines

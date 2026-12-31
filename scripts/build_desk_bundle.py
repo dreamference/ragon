@@ -511,8 +511,12 @@ def ship_windows_crt(node: Path, source: Source) -> None:
     missing = [name for name in (*WINDOWS_CRT, "VERSION.txt") if not (runtime / name).is_file()]
     if missing:
         raise GateError(f"the Visual C++ runtime folder lacks {', '.join(missing)}")
-    licence = (DESK_ENV / "windows-crt-licence.txt").read_text(encoding="utf-8")
-    licence += (runtime / "VERSION.txt").read_text(encoding="utf-8-sig")
+    record = (runtime / "VERSION.txt").read_text(encoding="utf-8-sig")
+    for name in WINDOWS_CRT:
+        line = next((x.split() for x in record.splitlines() if x.startswith(f"{name} ")), [""])
+        if line[-1] != sha256_file(runtime / name):
+            raise GateError(f"{name} does not match the SHA-256 recorded in VERSION.txt")
+    licence = (DESK_ENV / "windows-crt-licence.txt").read_text(encoding="utf-8") + record
     for folder in addons:
         for name in WINDOWS_CRT:
             shutil.copyfile(runtime / name, folder / name)
