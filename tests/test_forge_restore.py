@@ -93,9 +93,6 @@ def test_a_former_mirror_restores_and_starts_again_on_request(
     assert ForgeService.primary_refusal() is None
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #6674: a restored forge that starts late is half set up"
-)
 def test_a_restored_forge_that_starts_late_is_the_forge_with_its_timers(
     machine,
     person,
@@ -115,9 +112,6 @@ def test_a_restored_forge_that_starts_late_is_the_forge_with_its_timers(
 
 
 @pytest.mark.parametrize("refused", ["admin-token", "state.json"])
-@pytest.mark.xfail(
-    strict=True, reason="bug #6674: a restore on a full disk leaves the forge half set up"
-)
 def test_a_restore_that_cannot_write_its_settings_puts_the_node_back(
     machine,
     person,

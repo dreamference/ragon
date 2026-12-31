@@ -80,10 +80,11 @@ class ForgeMove:
             previous: The node id of the record the set came from, or None.
 
         Returns:
-            dict[str, Any]: `ok`, `differences` and `error`.
+            dict[str, Any]: `ok`, `differences` and `error`; `in_place` when the set is this
+            node's forge already, but does not work yet.
         """
         from dreamference.advisor.serve_only import NO_FORGE, AdvisorServeOnly
-        from dreamference.forge.forge_service import TIMERS, ForgeService
+        from dreamference.forge.forge_service import ForgeService
 
         if AdvisorServeOnly.on():
             return {"ok": False, "error": NO_FORGE}
@@ -95,18 +96,23 @@ class ForgeMove:
         ForgeService.systemctl("enable", UNIT)
         error = cls._start_restored()
         if error:
-            return {"ok": False, "error": error}
+            return {"ok": False, "error": error, "in_place": True}
         differences = ForgeBackup.compare(
             manifest, ForgeSettings.data_dir() / "git" / "repositories"
         )
         problem = f"{len(differences)} refs differ" if differences else ""
         if not problem:
-            started = ForgeService.systemctl("enable", "--now", *TIMERS)
-            if started.returncode == 0:
-                problem = ForgeService.publish(ROLE_RECORD)
-            else:
-                problem = "the restored forge timers did not start"
+            problem = cls._start_timers() or ForgeService.publish(ROLE_RECORD)
         return {"ok": not problem, "differences": differences[:50], "error": problem}
+
+    @classmethod
+    def _start_timers(cls) -> str:
+        """Turn the restored forge's backup and upkeep timers on; say why not, or ""."""
+        from dreamference.forge.forge_service import TIMERS, ForgeService
+
+        if ForgeService.systemctl("enable", "--now", *TIMERS).returncode != 0:
+            return "the restored forge timers did not start"
+        return ""
 
     @classmethod
     def _take_set(cls, folder: Path, previous: str | None) -> tuple[dict[str, Any] | None, str]:
@@ -119,12 +125,7 @@ class ForgeMove:
         Returns:
             tuple[dict[str, Any] | None, str]: The set's manifest, or None and why it was not taken.
         """
-        from dreamference.forge.forge_service import (
-            COPY_STOPPED_TOLD,
-            RESTORED_UNDER,
-            ForgeService,
-        )
-        from dreamference.node.node_primary_only import NodePrimaryOnly
+        from dreamference.forge.forge_service import ForgeService
 
         try:
             # Released before the unit starts, which writes the state itself.
@@ -134,35 +135,59 @@ class ForgeMove:
                 if still:
                     ForgeService.systemctl("start", UNIT)
                     return None, f"{still}; nothing was changed"
-                manifest, aside = ForgeBackup.install_data(folder)
-                if manifest is not None:
-                    cls.freeze(False)
-                    primary = NodePrimaryOnly.primary()
-                    ForgeSettings.update_state(
-                        role=ROLE_RECORD,
-                        record_node=None,
-                        record_name=None,
-                        previous_record=previous,
-                        record_address_at_start=None,
-                        became_record_at=int(time.time()),
-                        replaced_data=str(aside) if aside else None,
-                        told_record=None,
-                        # A damaged key names no primary; the set's node is the one it was paired
-                        # with.
-                        **{
-                            RESTORED_UNDER: primary
-                            if primary is None
-                            else primary or previous or ""
-                        },
-                    )
-                    ForgeSettings.set_enabled(True)
-                    ForgeSettings.secret_path(COPY_STOPPED_TOLD).unlink(missing_ok=True)
+                with ForgeBackup.settings_kept():
+                    manifest = cls._install_as_record(folder, previous)
         except ForgeStateError as error:
             return None, str(error)
+        except OSError as error:
+            ForgeService.systemctl("start", UNIT)
+            return None, f"{error}; this node's forge is as it was"
         if manifest is None:
             ForgeService.systemctl("start", UNIT)
             return None, "the set did not restore"
         return manifest, ""
+
+    @classmethod
+    def _install_as_record(cls, folder: Path, previous: str | None) -> dict[str, Any] | None:
+        """Install a set's data and write the record's role, or leave the data of before.
+
+        Args:
+            folder: The set.
+            previous: As `restore_here` takes it.
+
+        Returns:
+            dict[str, Any] | None: The set's manifest, or None when the set does not restore.
+
+        Raises:
+            OSError: A file could not be written; the data of before is back.
+        """
+        from dreamference.forge.forge_service import COPY_STOPPED_TOLD, RESTORED_UNDER
+        from dreamference.node.node_primary_only import NodePrimaryOnly
+
+        manifest, aside = ForgeBackup.install_data(folder)
+        if manifest is None:
+            return None
+        try:
+            cls.freeze(False)
+            primary = NodePrimaryOnly.primary()
+            ForgeSettings.update_state(
+                role=ROLE_RECORD,
+                record_node=None,
+                record_name=None,
+                previous_record=previous,
+                record_address_at_start=None,
+                became_record_at=int(time.time()),
+                replaced_data=str(aside) if aside else None,
+                told_record=None,
+                # A damaged key names no primary; the set's node is the one it was paired with.
+                **{RESTORED_UNDER: primary if primary is None else primary or previous or ""},
+            )
+            ForgeSettings.set_enabled(True)
+            ForgeSettings.secret_path(COPY_STOPPED_TOLD).unlink(missing_ok=True)
+        except OSError:
+            ForgeBackup.put_data_back(aside)
+            raise
+        return manifest
 
     @classmethod
     def _start_restored(cls) -> str:
@@ -620,6 +645,10 @@ class ForgeMove:
             return 1
         print(f"⬆️  Restoring {folder.name} on this node…")
         result = cls.restore_here(folder, known[0] if known else None)
+        if result.get("in_place"):
+            # Its operator chose this node, so its backup and upkeep run; a move is given back.
+            cls._tell_not_ready(folder.name, result["error"], cls._start_timers())
+            return 1
         if not result.get("ok"):
             print(f"❌ Restore failed: {result.get('error')}")
             return 1
@@ -634,6 +663,24 @@ class ForgeMove:
         if warning:
             print(f"⚠️  {warning}")
         return 0
+
+    @staticmethod
+    def _tell_not_ready(name: str, error: str, timers: str) -> None:
+        """Say that the restored set is in place although its forge does not work yet.
+
+        Args:
+            name: The set.
+            error: What does not work.
+            timers: Why the timers are off, or "".
+        """
+        print(f"⚠️  {name} is in place and this node is the forge now, but {error}.")
+        if timers:
+            print(f"⚠️  Its nightly backup is off: {timers}.")
+        # Its push hooks may be missing, so no other node is sent here yet.
+        print(
+            "💡 It is not announced to other nodes. Run `ragon-admin forge on` to finish; "
+            "`journalctl --user` says what went wrong."
+        )
 
     @classmethod
     def _set_to_restore(cls, name: str | None) -> Path | None:

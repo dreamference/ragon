@@ -639,5 +639,5 @@ def test_a_restored_forge_that_does_not_start_regenerates_no_hooks(
     state, seen = restore_here
     state.update(restart=restart, answering=answering)
     result = ForgeMove.restore_here(tmp_path, None)
-    assert result == {"ok": False, "error": "the restored forge did not start"}
+    assert result == {"ok": False, "error": "the restored forge did not start", "in_place": True}
     assert seen["forgejo"] == [] and seen["hooks"] == 0

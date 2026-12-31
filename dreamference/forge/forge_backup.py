@@ -996,6 +996,10 @@ class ForgeBackup:
         Returns:
             tuple[dict[str, Any] | None, Path | None]: The manifest (None on failure) and
             where the previous data folder was moved.
+
+        Raises:
+            OSError: The set could not be put in place, as on a full disk; the data folder of
+                before is back.
         """
         data = ForgeSettings.data_dir()
         building = data.with_name(f"data.restoring-{int(time.time())}")
@@ -1010,11 +1014,81 @@ class ForgeBackup:
         aside = None
         if data.exists():
             aside = data.with_name(f"data.before-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}")
-            Path(data).replace(aside)
-        Path(building).replace(data)
-        cls.restore_secrets(folder)
-        ForgeAppIni.write(data, cls.host_name(), ROLE_RECORD)
+        try:
+            if aside:
+                Path(data).replace(aside)
+            Path(building).replace(data)
+            cls.restore_secrets(folder)
+            ForgeAppIni.write(data, cls.host_name(), ROLE_RECORD)
+        except OSError:
+            if building.exists():
+                shutil.rmtree(building, ignore_errors=True)
+                if aside and aside.exists():
+                    aside.replace(data)
+            else:
+                cls.put_data_back(aside)
+            raise
         return manifest, aside
+
+    @classmethod
+    def put_data_back(cls, aside: Path | None) -> None:
+        """Undo `install_data`: remove the set's data and put the data of before in its place.
+
+        Args:
+            aside: Where `install_data` moved the data of before, or None when there was none.
+        """
+        data = ForgeSettings.data_dir()
+        undone = data.with_name(f"data.undone-{time.time_ns()}")
+        # Renamed first: the old data is back even when the restored files cannot be deleted.
+        data.replace(undone)
+        if aside:
+            aside.replace(data)
+        shutil.rmtree(undone, ignore_errors=True)
+
+    @classmethod
+    @contextmanager
+    def settings_kept(cls) -> Iterator[None]:
+        """Put the forge's settings on this node back when a restore cannot write them all.
+
+        The copies are made before anything changes, so that a full disk does not stop their way
+        back: each is only renamed.
+
+        Yields:
+            None: While the secrets, the denylist, the state and the config may change.
+        """
+        folder = ForgeSettings.secrets_dir()
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        paths = [
+            *(ForgeSettings.secret_path(key) for key in SECRET_FILES),
+            Path(DENYLIST).expanduser(),
+            ForgeSettings.state_path(),
+            ForgeSettings.config_path(),
+        ]
+        with tempfile.TemporaryDirectory(prefix=".before-restore-", dir=folder) as kept:
+            copies = {path: Path(kept) / str(index) for index, path in enumerate(paths)}
+            for path, copy in copies.items():
+                if path.exists():
+                    shutil.copy2(path, copy)
+            try:
+                yield
+            except OSError:
+                for path, copy in copies.items():
+                    cls._put_setting_back(path, copy)
+                raise
+
+    @staticmethod
+    def _put_setting_back(path: Path, copy: Path) -> None:
+        """Put one setting back as it was; one that cannot be put back does not stop the others.
+
+        Args:
+            path: The setting's file.
+            copy: Its copy, missing when the file was missing.
+        """
+        with suppress(OSError):
+            if copy.exists():
+                copy.replace(path)
+            else:
+                path.unlink(missing_ok=True)
 
     @classmethod
     def host_name(cls) -> str:

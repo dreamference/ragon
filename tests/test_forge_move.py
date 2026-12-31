@@ -540,7 +540,7 @@ def test_a_restored_forge_that_does_not_answer_is_a_failed_restore(restorable):
         ForgeContainer, "wait_until_answering", classmethod(lambda cls, seconds: False)
     )
     result = ForgeMove.restore_here(Path("/sets") / NAME, "node-a-9f8e")
-    assert result == {"ok": False, "error": "the restored forge did not start"}
+    assert result == {"ok": False, "error": "the restored forge did not start", "in_place": True}
 
 
 def test_a_restore_whose_hooks_cannot_be_installed_names_the_hook_error(restorable):
@@ -551,7 +551,7 @@ def test_a_restore_whose_hooks_cannot_be_installed_names_the_hook_error(restorab
 
     restorable.setattr(ForgeRepositories, "install_hooks", classmethod(refused))
     result = ForgeMove.restore_here(Path("/sets") / NAME, "node-a-9f8e")
-    assert result == {"ok": False, "error": "hooks: no token"}
+    assert result == {"ok": False, "error": "hooks: no token", "in_place": True}
 
 
 def test_a_restore_with_differing_refs_is_not_ok_and_counts_them(restorable):
