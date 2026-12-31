@@ -37,6 +37,7 @@ def hub(tmp_path):
     (root / "blobs" / BIG_SHA).write_bytes(BIG)
     (root / "snapshots" / REVISION / "model.safetensors").symlink_to(f"../../blobs/{BIG_SHA}")
     (root / "snapshots" / REVISION / "config.json").write_text('{"a": 1}', encoding="utf-8")
+    (root / "snapshots" / REVISION / "tokenizer.json").write_text("{}", encoding="utf-8")
     return tmp_path / "hub"
 
 
@@ -109,13 +110,19 @@ def fetcher(hub, session):
 
 
 CONFIG_SHA = hashlib.sha256(b'{"a": 1}').hexdigest()
+TOKENIZER_SHA = hashlib.sha256(b"{}").hexdigest()
+COMPLETE = {
+    "model.safetensors": BIG_SHA,
+    "config.json": CONFIG_SHA,
+    "tokenizer.json": TOKENIZER_SHA,
+}
 
 
 def test_the_manifest_names_large_files_by_their_blob_and_hashes_the_small_ones(hub):
     fetch, _ = fetcher(hub, RemoteSession())
     revision, files = fetch.manifest(FOLDER)
     assert revision == REVISION
-    assert files == {"model.safetensors": BIG_SHA, "config.json": CONFIG_SHA}
+    assert files == COMPLETE
     assert fetch.manifest("models--org--none") is None
 
 
@@ -154,7 +161,7 @@ def test_fleet_hub_fetch_manifest_rejects_broken_symlinks(hub):
 
 
 def test_files_the_hub_gave_unchanged_cost_nothing_from_here(hub):
-    session = RemoteSession(gives={"model.safetensors": BIG_SHA, "config.json": CONFIG_SHA})
+    session = RemoteSession(gives=COMPLETE)
     outcome = fetcher(hub, session)[0].ensure(FOLDER)
     assert outcome["ok"] and outcome["sent"] == 0 and session.rsyncs == []
     download = next(c for c in session.commands if "snapshot_download" in c)
@@ -162,17 +169,16 @@ def test_files_the_hub_gave_unchanged_cost_nothing_from_here(hub):
 
 
 def test_a_verified_cache_needs_no_hub_or_copy(hub):
-    session = RemoteSession(
-        files={"model.safetensors": BIG_SHA, "config.json": CONFIG_SHA}, downloads=(1,)
-    )
+    session = RemoteSession(files=COMPLETE, downloads=(1,))
     outcome = fetcher(hub, session)[0].ensure(FOLDER)
     assert outcome["ok"] and outcome["sent"] == 0
     assert not any("snapshot_download" in command for command in session.commands)
     assert session.rsyncs == []
 
 
-def test_a_directory_without_a_checkpoint_is_not_a_manifest(hub):
-    (hub / FOLDER / "snapshots" / REVISION / "model.safetensors").unlink()
+@pytest.mark.parametrize("missing", ["model.safetensors", "tokenizer.json"])
+def test_a_directory_without_a_checkpoint_is_not_a_manifest(hub, missing):
+    (hub / FOLDER / "snapshots" / REVISION / missing).unlink()
     fetch, _ = fetcher(hub, RemoteSession())
     assert fetch.manifest(FOLDER) is None
 
@@ -197,7 +203,7 @@ def test_hub_inventory_rejects_an_incomplete_download_without_a_sender(monkeypat
 
 
 def test_a_file_that_differs_from_the_hub_is_sent_with_its_blob_and_checked_again(hub):
-    session = RemoteSession(gives={"model.safetensors": BIG_SHA, "config.json": "0" * 64})
+    session = RemoteSession(gives={**COMPLETE, "config.json": "0" * 64})
     outcome = fetcher(hub, session)[0].ensure(FOLDER)
     assert outcome == {"ok": True, "hub_failed": False, "sent": 1, "why": ""}
     destination, files = session.rsyncs[0]
@@ -208,15 +214,13 @@ def test_a_file_that_differs_from_the_hub_is_sent_with_its_blob_and_checked_agai
 def test_a_repository_the_hub_does_not_have_is_sent_whole(hub):
     session = RemoteSession(downloads=(3,))
     outcome = fetcher(hub, session)[0].ensure(FOLDER)
-    assert outcome["ok"] and outcome["sent"] == 2
+    assert outcome["ok"] and outcome["sent"] == 3
     assert f"blobs/{BIG_SHA}" in session.rsyncs[0][1]
     assert f"snapshots/{REVISION}/model.safetensors" in session.rsyncs[0][1]
 
 
 def test_a_dropping_line_is_retried_and_then_given_up(hub):
-    session = RemoteSession(
-        downloads=(1, 255, 0), gives={"model.safetensors": BIG_SHA, "config.json": CONFIG_SHA}
-    )
+    session = RemoteSession(downloads=(1, 255, 0), gives=COMPLETE)
     fetch, sleeps = fetcher(hub, session)
     assert fetch.ensure(FOLDER)["ok"] and len(sleeps) == 2
     dead = RemoteSession(downloads=(1,))
@@ -227,7 +231,7 @@ def test_a_dropping_line_is_retried_and_then_given_up(hub):
 
 
 def test_a_file_that_still_differs_after_the_copy_fails_the_folder(hub):
-    session = RemoteSession(gives={"model.safetensors": BIG_SHA, "config.json": "0" * 64})
+    session = RemoteSession(gives={**COMPLETE, "config.json": "0" * 64})
     session.rsync = lambda *a, **k: completed(0)  # sends nothing that sticks
     outcome = fetcher(hub, session)[0].ensure(FOLDER)
     assert not outcome["ok"] and "config.json" in outcome["why"]
@@ -495,7 +499,7 @@ class FakeFetch:
     downloads: ClassVar[list] = []
     repo_of = FleetHubFetch.repo_of
 
-    def __init__(self, session, remote_hub, hub):
+    def __init__(self, session, remote_hub, hub, *, draft_folder=""):
         self.session = session
         self.hub = hub
 
@@ -667,7 +671,7 @@ def test_the_lan_copy_leaves_the_donors_own_key_when_its_file_has_no_final_newli
 
 def test_fleet_hub_fetch_ensure_reports_an_uncached_folder_and_a_failed_copy(hub, monkeypatch):
     """A folder missing here is refused; a failed rsync of the differing files ends the folder."""
-    session = RemoteSession(gives={"model.safetensors": BIG_SHA, "config.json": "0" * 64})
+    session = RemoteSession(gives={**COMPLETE, "config.json": "0" * 64})
     fetch, _ = fetcher(hub, session)
     missing = fetch.ensure("models--org--none")
     assert missing == {

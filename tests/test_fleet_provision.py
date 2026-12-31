@@ -596,6 +596,7 @@ class FakeSession:
         checksums = {
             "weights.safetensors": hashlib.sha256(b"weights").hexdigest(),
             "config.json": hashlib.sha256(b"{}").hexdigest(),
+            "tokenizer.json": hashlib.sha256(b"{}").hexdigest(),
             "../../refs/main": hashlib.sha256(b"revision").hexdigest(),
         }
         out = "".join(f"{checksums[name]}  {name}\n" for name in input_text.split())
@@ -688,6 +689,7 @@ def fleet(tmp_path, monkeypatch):
     snapshot.mkdir(parents=True)
     (snapshot / "weights.safetensors").write_bytes(b"weights")
     (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    (snapshot / "tokenizer.json").write_text("{}", encoding="utf-8")
     paired = {}
     monkeypatch.setattr(
         NodePairing, "find", classmethod(lambda cls, name, browse=True: paired.get(name))
@@ -1982,6 +1984,7 @@ def interrupted_copy(fleet, tmp_path, monkeypatch):
         (snapshot / "weights.safetensors").unlink(missing_ok=True)
         (snapshot / "weights.safetensors").symlink_to("../../blobs/weight")
         (snapshot / "config.json").write_text("{}", encoding="utf-8")
+        (snapshot / "tokenizer.json").write_text("{}", encoding="utf-8")
     (remote / "blobs" / "weight").write_bytes(b"short")
     (local / "blobs" / "weight").write_bytes(b"complete weights")
 

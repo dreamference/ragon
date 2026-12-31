@@ -423,7 +423,7 @@ class _Fetch:
 
 
 def _hub(prov, monkeypatch, fetch):
-    monkeypatch.setattr(node_provisioner, "FleetHubFetch", lambda *a: fetch)
+    monkeypatch.setattr(node_provisioner, "FleetHubFetch", lambda *a, **kw: fetch)
     monkeypatch.setattr(
         node_provisioner.FleetModelPlan, "local_folders", classmethod(lambda c, f: [Path("/x/f1")])
     )
