@@ -1280,7 +1280,7 @@ async fn a_retried_start_still_reads_what_was_sent_since_the_bridge_started() {
 }
 
 /// A hub with one Matrix chat that gets the automation reports, and one report after the first look.
-async fn report_hub(tag: &str) -> (Stand, String, PathBuf, ragon_chat::hub::Hub, mpsc::UnboundedReceiver<Outbound>) {
+async fn report_hub(tag: &str) -> (Stand, String, std::path::PathBuf, ragon_chat::hub::Hub, mpsc::UnboundedReceiver<Outbound>) {
     let (stand, root) = stand_in().await;
     let (dir, _) = setup(tag, &root);
     let (agent, mut commands) = ragon_chat::agent::AgentHandle::channel();
