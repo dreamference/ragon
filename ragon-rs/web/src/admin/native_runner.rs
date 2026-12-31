@@ -2979,6 +2979,33 @@ mod cancel_tests;
 
 #[cfg(test)]
 mod tests {
+    /// Bug #6462: each `mach_host_self` hands out one more reference to the host port.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reading_the_memory_again_keeps_no_further_host_port_reference() {
+        unsafe extern "C" {
+            static mach_task_self_: u32;
+            fn mach_port_get_refs(task: u32, name: u32, right: u32, refs: *mut u32) -> i32;
+        }
+        /// `MACH_PORT_RIGHT_SEND`.
+        const SEND: u32 = 0;
+        #[allow(deprecated)] // the measurement itself asks libc for the port
+        // SAFETY: no arguments; it returns this task's name for the host port.
+        let host = unsafe { libc::mach_host_self() };
+        let held = || {
+            let mut refs = 0;
+            // SAFETY: the task's own port, a name it holds and a u32 to write the count to.
+            assert_eq!(unsafe { mach_port_get_refs(mach_task_self_, host, SEND, &raw mut refs) }, 0);
+            refs
+        };
+        super::mac_memory_bytes().expect("this Mac's memory");
+        let before = held();
+        for _ in 0..50 {
+            super::mac_memory_bytes().expect("this Mac's memory");
+        }
+        assert_eq!(held(), before);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn a_mac_reports_its_own_memory_and_what_is_in_use() {
