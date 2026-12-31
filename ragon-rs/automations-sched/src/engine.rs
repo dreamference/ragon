@@ -484,8 +484,15 @@ impl Scheduler {
             }
         }
         if let Ok(text) = std::fs::read_to_string(self.queue_path())
-            && let Ok(queue) = serde_json::from_str::<Vec<Pending>>(&text)
+            && let Ok(mut queue) = serde_json::from_str::<Vec<Pending>>(&text)
         {
+            // A manual run can leave a stale queue entry if the process exits after
+            // saving its record but before saving the updated queue.
+            queue.retain(|pending| {
+                !pending.manual || pending.run_id.as_deref().is_none_or(|run_id| {
+                    self.store.load_run(&pending.automation_id, run_id).is_err()
+                })
+            });
             for pending in queue.iter().filter(|pending| !pending.manual) {
                 self.seen.insert((pending.automation_id.clone(), pending.scheduled_ms));
             }
