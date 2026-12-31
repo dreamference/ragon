@@ -37,9 +37,29 @@ export class NightController {
     } catch { if (this.state.nodeId === nodeId && this.api === api) this.set({ message: en.failed }); }
   }
 
-  load = () => this.guarded(api => api.status(), status => this.set({ status, order: status.queue.map(task => task.id) }));
+  /** The status reads asked so far: they answer in any order, and only the one asked last counts. */
+  private asked = 0;
+  private readFailed = false;
+  private async status(accept: (status: NightStatus) => void) {
+    const mine = ++this.asked, { nodeId } = this.state, api = this.api;
+    const current = () => mine === this.asked && this.state.nodeId === nodeId && this.api === api;
+    try {
+      const status = await api.status();
+      if (!current()) return;
+      // A later read that answers takes back the failure said of an earlier one.
+      if (this.readFailed && this.state.message === en.failed) this.set({ message: undefined });
+      this.readFailed = false;
+      accept(status);
+    } catch {
+      if (!current()) return;
+      this.readFailed = true;
+      this.set({ message: en.failed });
+    }
+  }
+
+  load = () => this.status(status => this.set({ status, order: status.queue.map(task => task.id) }));
   /** The read when a pause has run out. Nobody asked for it, so an order moved and not yet saved stays. */
-  reread = () => this.guarded(api => api.status(), status => {
+  reread = () => this.status(status => {
     const ids = status.queue.map(task => task.id), { order } = this.state;
     const moved = order.join() !== this.state.status?.queue.map(task => task.id).join();
     const kept = order.filter(id => ids.includes(id));
