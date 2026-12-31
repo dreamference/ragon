@@ -77,7 +77,6 @@ def _diffusion_docker(monkeypatch, stderr):
     monkeypatch.setattr(subprocess, "run", run)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4523: a refused stop of the sidecar is called stopped")
 def test_server_stop_exits_non_zero_when_docker_refuses_the_diffusion_sidecar(monkeypatch, capsys):
     _diffusion_docker(monkeypatch, "Error response from daemon: permission denied")
     monkeypatch.setattr(NodeAdvertiser, "on_server_stopped", classmethod(lambda cls, *a: None))

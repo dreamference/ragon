@@ -450,18 +450,32 @@ class DiffusionServerManager:
                 return False, ""
             time.sleep(START_POLL_S)
 
-    def stop_server(self, port: int = DEFAULT_DIFFUSION_PORT) -> None:
+    def stop_server(self, port: int = DEFAULT_DIFFUSION_PORT) -> bool:
         """Stops the diffusion sidecar container.
 
         Args:
             port (int): Port the sidecar was started on.
+
+        Returns:
+            bool: False when docker refused to stop the container (it still runs).
         """
         container_name = f"dreamference-diffusion-{port}"
         _say(f"🛑 Stopping diffusion container: {container_name}")
-        subprocess.run(
-            ["docker", "stop", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        result = subprocess.run(
+            ["docker", "stop", container_name],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
         )
+        reason = (result.stderr or "").strip()
+        # No container is the ordinary case on a node whose sidecar never started.
+        if result.returncode and "no such container" not in reason.lower():
+            _say(
+                f"❌ Container {container_name} is still running: {reason or 'docker stop failed'}"
+            )
+            return False
         _say(f"✅ Container {container_name} stopped.")
+        return True
 
     @classmethod
     def leftover_has_no_torch(cls, port: int = DEFAULT_DIFFUSION_PORT) -> bool:
