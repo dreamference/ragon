@@ -1,4 +1,5 @@
 {
+  "access.repos.mainUnpushed": "Cabang lokal {branch} memiliki komit yang belum dikirim. Kirim {branch} ke repositori jarak jauh atau buka cabang itu di komputer untuk melanjutkan pekerjaan.",
   "access.login.pageTitle": "Masuk - Ragon",
   "access.login.intro": "Masuk dengan akun Anda di node ini, atau buat akun baru.",
   "access.login.name": "Nama",

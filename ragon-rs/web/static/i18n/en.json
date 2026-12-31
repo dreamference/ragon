@@ -1,4 +1,5 @@
 {
+  "access.repos.mainUnpushed": "Local {branch} has commits that have not been pushed. Push {branch} or open it on your computer to keep working.",
   "access.login.pageTitle": "Sign in - Ragon",
   "access.login.intro": "Sign in with your account on this node, or create one.",
   "access.login.name": "Name",

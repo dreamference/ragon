@@ -1,4 +1,5 @@
 {
+  "access.repos.mainUnpushed": "La rama local {branch} tiene cambios confirmados que aún no se han enviado. Envía {branch} al repositorio remoto o ábrela en tu ordenador para seguir trabajando.",
   "access.login.pageTitle": "Iniciar sesión - Ragon",
   "access.login.intro": "Inicia sesión con tu cuenta en este nodo o crea una.",
   "access.login.name": "Nombre",

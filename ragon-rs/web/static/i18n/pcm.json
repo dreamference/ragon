@@ -1,4 +1,5 @@
 {
+  "access.repos.mainUnpushed": "Di {branch} branch for dis machine get commits wey you never push. Push {branch} or open am for your computer to continue your work.",
   "access.login.pageTitle": "Do login - Ragon",
   "access.login.intro": "Do login for your account on dis node, or create one.",
   "access.login.name": "Name",

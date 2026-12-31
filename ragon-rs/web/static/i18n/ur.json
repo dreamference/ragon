@@ -1,4 +1,5 @@
 {
+  "access.repos.mainUnpushed": "مقامی برانچ {branch} میں کچھ کمیٹس ابھی پُش نہیں ہوئے۔ کام جاری رکھنے کے لیے {branch} کو پُش کریں یا اسے اپنے کمپیوٹر پر کھولیں۔",
   "access.login.pageTitle": "لاگ اِن کریں - Ragon",
   "access.login.intro": "اس نِوڈ پر اپنے اکاؤنٹ سے لاگ اِن کریں، یا نیا اکاؤنٹ بنائیں۔",
   "access.login.name": "نام",

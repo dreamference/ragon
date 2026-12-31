@@ -1,4 +1,5 @@
 {
+  "access.repos.mainUnpushed": "La branche locale {branch} contient des commits qui n’ont pas encore été envoyés. Envoyez {branch} vers le dépôt distant ou ouvrez-la sur votre ordinateur pour continuer à travailler.",
   "access.login.pageTitle": "Se connecter - Ragon",
   "access.login.intro": "Connectez-vous avec votre compte sur ce nœud, ou créez-en un.",
   "access.login.name": "Nom",

@@ -1,4 +1,5 @@
 {
+  "access.repos.mainUnpushed": "Tawi la ndani {branch} lina mabadiliko yaliyohifadhiwa ambayo bado hayajatumwa. Tuma tawi la {branch} kwenye hazina ya mbali au lifungue kwenye kompyuta yako ili uendelee kufanya kazi.",
   "access.login.pageTitle": "Ingia - Ragon",
   "access.login.intro": "Ingia kwa akaunti yako kwenye nodu hii, au unda moja.",
   "access.login.name": "Jina",

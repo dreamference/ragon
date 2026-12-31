@@ -1,4 +1,5 @@
 {
+  "access.repos.mainUnpushed": "Nhánh cục bộ {branch} có các commit chưa được đẩy lên kho từ xa. Hãy đẩy nhánh {branch} hoặc mở nhánh đó trên máy tính để tiếp tục làm việc.",
   "access.login.pageTitle": "Đăng nhập - Ragon",
   "access.login.intro": "Đăng nhập bằng tài khoản của bạn trên nút này, hoặc tạo một tài khoản.",
   "access.login.name": "Tên",

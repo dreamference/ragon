@@ -5288,10 +5288,25 @@ async fn is_branch_checked_out_in_other_worktree(
     Ok(false)
 }
 
+/// Reconcile the checkout record even if the worktree was already on the default branch.
+async fn save_main_checkout(server: &Server, record: &CheckoutRecord) -> Result<(), (StatusCode, String)> {
+    let _idx_guard = server.chat_repos.index_lock.lock().await;
+    let _io_guard = server.chat_repos.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
+    let mut records = load_index_to_change(&server.config.codex_home)
+        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    let item = records.iter_mut().find(|r| r.thread == record.thread).ok_or_else(|| {
+        (StatusCode::NOT_FOUND, format!("No checkout `{}` for `{}`.", record.thread, record.repo))
+    })?;
+    item.branch = Some(record.base.clone());
+    item.last_used = now_secs();
+    save_index(&server.config.codex_home, &records)
+        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))
+}
+
 /// `POST /api/repos/main {thread, confirm}` (§3.3): switches the thread's checkout to the
 /// repository's default branch (`record.base`) when the repository is listed in
 /// `[chat_repos] allow_main`, the branch is not checked out in another worktree, and the worktree
-/// has no uncommitted changes.
+/// has no uncommitted changes or local default-branch commits missing from the forge.
 async fn repo_main(State(server): State<Arc<Server>>, headers: HeaderMap, body: Bytes) -> Response {
     let mreq = match prepare_mutation_request(&server, &headers, &body, "main").await {
         Ok(v) => v,
@@ -5331,9 +5346,16 @@ async fn repo_main(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().strip_prefix("refs/heads/").map(str::to_owned));
-    // Another switch may have completed while this request waited for the lock.
-    // Resetting the branch here would drop any commits made on it since that switch.
     if prev_branch.as_deref() == Some(default_branch.as_str()) {
+        // A manual checkout or an earlier failed save can leave the record behind HEAD.
+        if record.branch.as_deref() != Some(default_branch.as_str()) {
+            if let Err(resp) = consume_mutation_nonce(&server, &mreq, "main") {
+                return resp;
+            }
+            if let Err((status, err)) = save_main_checkout(&server, &record).await {
+                return json_response(status, json!({ "error": err }));
+            }
+        }
         return json_response(StatusCode::OK, json!({ "repo": record.repo, "branch": default_branch }));
     }
 
@@ -5381,66 +5403,78 @@ async fn repo_main(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         Err(err) => return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err })),
     };
     let default_ref = format!("refs/heads/{default_branch}");
-    let prev_default_tip = run_git(&server, Some(&base_git), &["rev-parse", "--verify", "--quiet", &default_ref], false)
-        .await
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty());
+    let prev_default_tip = match run_git(&server, Some(&base_git), &["rev-parse", "--verify", "--quiet", &default_ref], false).await {
+        Ok(out) if out.status.success() => Some(String::from_utf8_lossy(&out.stdout).trim().to_string()),
+        Ok(out) if out.status.code() == Some(1) => None,
+        _ => return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": "could not read the local default branch" })),
+    };
+    let remote_default = format!("refs/remotes/origin/{default_branch}");
+    let remote_tip = match run_git_checked(&server, Some(&base_git), &["rev-parse", "--verify", &remote_default], false).await {
+        Ok(out) => out.trim().to_string(),
+        Err(err) => return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err })),
+    };
+    if let Some(tip) = prev_default_tip.as_deref() {
+        match run_git(&server, Some(&base_git), &["merge-base", "--is-ancestor", tip, &remote_tip], false).await {
+            Ok(out) if out.status.success() => {}
+            Ok(out) if out.status.code() == Some(1) => {
+                let error = crate::access_i18n::text_with(
+                    "access.repos.mainUnpushed",
+                    crate::access_i18n::locale(&headers),
+                    &[("branch", &default_branch)],
+                );
+                return json_response(StatusCode::CONFLICT, json!({ "error": error, "code": "main_has_unpushed_commits" }));
+            }
+            _ => return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": "could not compare the local and remote default branches" })),
+        }
+    }
 
     if let Err(resp) = consume_mutation_nonce(&server, &mreq, "main") {
         return resp;
     }
 
-    let remote_default = format!("refs/remotes/origin/{default_branch}");
-    if let Err(err) = run_git_checked(
-        &server,
-        Some(&worktree_dir),
-        &["checkout", "-B", &default_branch, "--no-track", &remote_default],
-        false,
-    )
-    .await
-    {
+    // Only create a missing branch. An existing branch can move forward only through
+    // Git's fast-forward check, even if a writer moved it after our ancestry check.
+    let checkout: &[&str] = if prev_default_tip.is_some() {
+        &["checkout", "--no-guess", &default_branch]
+    } else {
+        &["checkout", "-b", &default_branch, "--no-track", &remote_tip]
+    };
+    if let Err(err) = run_git_checked(&server, Some(&worktree_dir), checkout, false).await {
         return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err }));
     }
 
-    let save_err = {
-        let _idx_guard = server.chat_repos.index_lock.lock().await;
-        let _io_guard = server.chat_repos.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
-        match load_index_to_change(&server.config.codex_home) {
-            Ok(mut records) => {
-                if let Some(item) = records.iter_mut().find(|r| r.thread == record.thread) {
-                    item.branch = Some(default_branch.clone());
-                    item.last_used = now_secs();
-                    save_index(&server.config.codex_home, &records)
-                        .err()
-                        .map(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))
-                } else {
-                    Some((
-                        StatusCode::NOT_FOUND,
-                        format!("No checkout `{}` for `{}`.", record.thread, record.repo),
-                    ))
-                }
-            }
-            Err(err) => Some((StatusCode::INTERNAL_SERVER_ERROR, err.to_string())),
+    let mut moved_default = prev_default_tip.is_none();
+    let result = async {
+        if let Some(tip) = prev_default_tip.as_deref()
+            && tip != remote_tip
+        {
+            run_git_checked(
+                &server,
+                Some(&worktree_dir),
+                &["merge", "--ff-only", "--no-squash", "--no-autostash", "--no-verify-signatures", &remote_tip],
+                false,
+            )
+            .await
+            .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err))?;
+            moved_default = true;
         }
-    };
-    if let Some((status, err)) = save_err {
+        save_main_checkout(&server, &record).await
+    }
+    .await;
+    if let Err((status, err)) = result {
         let rollback = async {
             let checkout: &[&str] = match prev_branch.as_deref() {
-                Some(branch) if branch == default_branch => &["checkout", "-B", branch, "--no-track", &prev_head],
-                Some(branch) => &["checkout", branch],
+                Some(branch) => &["checkout", "--no-guess", branch],
                 None => &["checkout", "--detach", &prev_head],
             };
             run_git_checked(&server, Some(&worktree_dir), checkout, false)
                 .await
                 .map_err(|detail| format!("git checkout of `{}`: {detail}", prev_branch.as_deref().unwrap_or(&prev_head)))?;
-            // Only restore the default ref after leaving it. Moving it under a still-attached
-            // worktree would make HEAD disagree with the files or leave the branch unborn.
-            if prev_branch.as_deref() != Some(default_branch.as_str()) {
+            // Restore only the tip this switch installed, after leaving the default branch.
+            if moved_default {
                 let update: &[&str] = match prev_default_tip.as_deref() {
-                    Some(tip) => &["update-ref", &default_ref, tip],
-                    None => &["update-ref", "-d", &default_ref],
+                    Some(tip) => &["update-ref", &default_ref, tip, &remote_tip],
+                    None => &["update-ref", "-d", &default_ref, &remote_tip],
                 };
                 run_git_checked(&server, Some(&base_git), update, false)
                     .await
@@ -9643,6 +9677,8 @@ mod tests {
         std::fs::write(server.config.user_config.as_ref().unwrap(), "[chat_repos]\nallow_main = [\"org/first\"]\n").unwrap();
         let thread = first["thread"].as_str().unwrap();
         let wt = PathBuf::from(first["cwd"].as_str().unwrap());
+        // A newly created main must be removed if the save fails and checkout rolls back.
+        git_sync(&wt, &["branch", "-D", "main"]);
         let index = index_path(&server.config.codex_home);
         let lock_name = if command == "checkout" { "index.lock" } else { "refs/heads/main.lock" };
         let lock = wt.join(git_stdout(&wt, &["rev-parse", "--git-path", lock_name]).trim());
@@ -9730,6 +9766,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn main_from_the_phone_branch_accepts_equal_and_behind_local_main() {
+        let s = scratch("main-equal-and-behind");
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        std::fs::write(server.config.user_config.as_ref().unwrap(), "[chat_repos]\nallow_main = [\"org/first\"]\n").unwrap();
+        let wt = PathBuf::from(first["cwd"].as_str().unwrap());
+        let thread = first["thread"].as_str().unwrap();
+        let first_tip = git_stdout(&wt, &["rev-parse", "refs/heads/main"]);
+        assert_eq!(git_stdout(&wt, &["rev-parse", "refs/remotes/origin/main"]), first_tip);
+        let nonce = get_nonce(&server, &cookie, thread, "main").await;
+        let (status, _, body) =
+            post_json(&server, &cookie, "/api/repos/main", json!({ "thread": thread, "confirm": nonce })).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(git_stdout(&wt, &["rev-parse", "HEAD"]), first_tip);
+
+        git_sync(&wt, &["checkout", first["branch"].as_str().unwrap()]);
+        let seed = s.dir.join("seed-work/org_first");
+        git_sync(&seed, &["commit", "--allow-empty", "-m", "Advance main"]);
+        git_sync(&seed, &["push", "origin", "main"]);
+        let upstream_tip = git_stdout(&seed, &["rev-parse", "HEAD"]);
+        assert_ne!(upstream_tip, first_tip);
+
+        let nonce = get_nonce(&server, &cookie, thread, "main").await;
+        let (status, _, body) =
+            post_json(&server, &cookie, "/api/repos/main", json!({ "thread": thread, "confirm": nonce })).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(git_stdout(&wt, &["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+        assert_eq!(git_stdout(&wt, &["rev-parse", "HEAD"]), upstream_tip);
+        assert_eq!(load_index(&server.config.codex_home)[0].branch.as_deref(), Some("main"));
+    }
+
+    #[tokio::test]
     async fn main_from_the_phone_branch_refuses_to_drop_unpushed_commits() {
         let s = scratch("main-back-on-phone");
         let (server, cookie, first) = node_with_a_checkout(&s).await;
@@ -9756,6 +9823,21 @@ mod tests {
         assert!(body.contains("Push main") && body.contains("computer"), "{body}");
         assert_eq!(git_stdout(&wt, &["symbolic-ref", "--short", "HEAD"]).trim(), phone);
         assert_eq!(load_index(&server.config.codex_home)[0].branch.as_deref(), Some(phone));
+
+        // A new tip on the forge makes the histories diverge. The refusal still
+        // preserves local main and uses the language selected on the phone.
+        let seed = s.dir.join("seed-work/org_first");
+        git_sync(&seed, &["commit", "--allow-empty", "-m", "Advance main"]);
+        git_sync(&seed, &["push", "origin", "main"]);
+        let french_cookie = format!("{cookie}; {}=fr", crate::access_i18n::COOKIE);
+        let nonce = get_nonce(&server, &french_cookie, thread, "main").await;
+        let (status, resp, body) =
+            post_json(&server, &french_cookie, "/api/repos/main", json!({ "thread": thread, "confirm": nonce })).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(resp["code"], "main_has_unpushed_commits", "{body}");
+        assert!(body.contains("Envoyez main") && body.contains("ordinateur"), "{body}");
+        assert_eq!(git_stdout(&wt, &["rev-parse", "refs/heads/main"]), committed);
+        assert_eq!(git_stdout(&wt, &["symbolic-ref", "--short", "HEAD"]).trim(), phone);
     }
 
     #[tokio::test]

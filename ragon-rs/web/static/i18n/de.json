@@ -1,4 +1,5 @@
 {
+  "access.repos.mainUnpushed": "Der lokale Branch {branch} enthält Commits, die noch nicht übertragen wurden. Übertrage {branch} ins entfernte Repository oder öffne den Branch auf deinem Computer, um weiterzuarbeiten.",
   "access.login.pageTitle": "Anmelden - Ragon",
   "access.login.intro": "Melden Sie sich mit Ihrem Konto auf diesem Node an oder erstellen Sie eines.",
   "access.login.name": "Name",

@@ -1,4 +1,5 @@
 {
+  "access.repos.mainUnpushed": "स्थानीय शाखा {branch} में ऐसे कमिट हैं जिन्हें अभी पुश नहीं किया गया है। काम जारी रखने के लिए {branch} को पुश करें या उसे अपने कंप्यूटर पर खोलें।",
   "access.login.pageTitle": "साइन इन - Ragon",
   "access.login.intro": "इस नॉड पर अपने अक़ाउंट से साइन इन करें, या एक बनाएं।",
   "access.login.name": "नाम",

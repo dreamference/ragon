@@ -1,4 +1,5 @@
 {
+  "access.repos.mainUnpushed": "ローカルの {branch} ブランチにはまだプッシュされていないコミットがあります。作業を続けるには、{branch} をプッシュするか、パソコンで開いてください。",
   "access.login.pageTitle": "サインイン - Ragon",
   "access.login.intro": "このノードのアカウントでサインインするか、アカウントを作成してください。",
   "access.login.name": "名前",

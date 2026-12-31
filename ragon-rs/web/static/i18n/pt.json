@@ -1,4 +1,5 @@
 {
+  "access.repos.mainUnpushed": "O ramo local {branch} tem commits que ainda não foram enviados. Envie {branch} para o repositório remoto ou abra o ramo no seu computador para continuar a trabalhar.",
   "access.login.pageTitle": "Entrar - Ragon",
   "access.login.intro": "Entre com sua conta neste nó ou crie uma.",
   "access.login.name": "Nome",

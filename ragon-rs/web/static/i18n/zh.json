@@ -1,4 +1,5 @@
 {
+  "access.repos.mainUnpushed": "本地分支 {branch} 有尚未推送的提交。请推送 {branch}，或在电脑上打开该分支继续工作。",
   "access.login.pageTitle": "登录 - Ragon",
   "access.login.intro": "使用此节点上的账户登录，或创建一个账户。",
   "access.login.name": "名称",

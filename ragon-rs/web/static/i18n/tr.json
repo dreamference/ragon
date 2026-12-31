@@ -1,4 +1,5 @@
 {
+  "access.repos.mainUnpushed": "Yerel {branch} dalında henüz gönderilmemiş commit’ler var. Çalışmaya devam etmek için {branch} dalını uzak depoya gönderin veya bilgisayarınızda açın.",
   "access.login.pageTitle": "Giriş yap - Ragon",
   "access.login.intro": "Bu düğümdeki hesabınızla giriş yapın veya hesap oluşturun.",
   "access.login.name": "Ad",
