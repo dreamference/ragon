@@ -2,6 +2,29 @@
 use super::super::{prove, signin_rpc};
 use super::*;
 
+/// What `ragon login` says on a Mac without a primary, where no sign-in can work.
+const NO_ACCOUNTS_HERE: &str = "This Mac keeps no accounts: use `ragon` in a terminal, or pair this Mac with a primary and sign in there.";
+
+/// The system this program takes itself to run on; a test names another.
+fn system() -> &'static str {
+    #[cfg(test)]
+    if let Some(named) = tests::SYSTEM.get() {
+        return named;
+    }
+    std::env::consts::OS
+}
+
+/// Whether `gate`, which did not answer, is a Mac's own: a Mac runs no accounts service, so one
+/// without a primary has nothing to sign in to (`ragon web` says the same).
+fn keeps_no_accounts_here(gate: &str, codex_home: &Path) -> bool {
+    use ragon_web_server::primary_only::{Role, role};
+    system() == "macos"
+        && std::env::var_os("RAGON_ACCOUNTS_URL").is_none()
+        && ragon_node_locator::host_is_local(gate)
+        && matches!(store::primary(codex_home), Ok(None))
+        && ragon_node_locator::home_dir().is_some_and(|home| matches!(role(&home), Role::Single | Role::Primary))
+}
+
 pub(crate) struct Login {
     pub(crate) choice: Option<String>,
     fingerprint: Option<String>,
@@ -118,6 +141,9 @@ impl Login {
             .flatten();
         let primary = match connect(secure.as_deref().unwrap_or(gate), home).await {
             Ok(primary) => primary,
+            Err(_) if keeps_no_accounts_here(gate, home) => {
+                return self.failure(Some(signin_rpc::UNREACHABLE), NO_ACCOUNTS_HERE.into(), io);
+            }
             Err(error) => return self.unreachable(home, &error, io),
         };
         match self.execute(primary, home, io).await {
