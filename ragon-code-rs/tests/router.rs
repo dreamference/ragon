@@ -1644,3 +1644,80 @@ fn a_body_search_over_the_byte_bound_is_skipped_and_says_so() {
     assert!(out.contains("make_circle"), "{out}");
     assert!(!out.contains("(body:"), "{out}");
 }
+
+#[test]
+#[cfg(unix)]
+#[ignore = "bug #6482: two paths with one database name share one graph"]
+fn colliding_roots_do_not_share_a_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let tmp = dir.path().canonicalize().unwrap();
+    let cache = tmp.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let repo = |rel: &str| {
+        let root = tmp.join(rel);
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q"]);
+        ragon_code::paths::Repo::discover(&root).unwrap().main_root
+    };
+    let (first, second) = (repo("app-core"), repo("app/core"));
+    let name = ragon_code::graph::project_name(&first);
+    assert_eq!(name, ragon_code::graph::project_name(&second));
+    // The first repository's graph, under the name and root an index run records.
+    let db = cache.join(format!("{name}.db"));
+    std::fs::copy(common::fixture_dir().join("stores/graph.db"), &db).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    let old: String = conn
+        .query_row(
+            "SELECT name FROM projects WHERE name NOT LIKE '%::%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    for sql in [
+        "UPDATE nodes SET project = ?1 WHERE project = ?2",
+        "UPDATE edges SET project = ?1 WHERE project = ?2",
+        "UPDATE projects SET name = ?1 WHERE name = ?2",
+    ] {
+        conn.execute(sql, [&name, &old]).unwrap();
+    }
+    conn.execute(
+        "UPDATE projects SET root_path = ?1 WHERE name = ?2",
+        [first.to_str().unwrap(), &name],
+    )
+    .unwrap();
+    drop(conn);
+    let run = |cwd: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-code"))
+            .args(args)
+            .current_dir(cwd)
+            .env("HOME", &tmp)
+            .env("CBM_CACHE_DIR", &cache)
+            .env("RAGON_CODE_SCRATCH_DIR", tmp.join("scratch"))
+            .env_remove("RAGON_CODE_GRAPH_DB")
+            .env_remove("RAGON_CODE_PROJECT")
+            .env_remove("RAGON_CODE_ROOT")
+            .env_remove("RAGON_CODE_STATE_DIR")
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    // Its own repository is answered from it.
+    let (code, said) = run(&first, &["def", "summary"]);
+    assert_eq!(code, Some(0), "{said}");
+    let (code, said) = run(&second, &["def", "summary"]);
+    assert_eq!(
+        code,
+        Some(3),
+        "answered from another repository's graph: {said}"
+    );
+    let (code, said) = run(&second, &["forget"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(db.is_file(), "forget deleted another repository's graph");
+    let (code, said) = run(&first, &["forget"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!db.exists(), "forget kept the repository's own graph");
+}
