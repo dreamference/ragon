@@ -210,6 +210,52 @@ class ModelDownloader:
         return cls.get_tensorized_path(model_key) is not None
 
     @staticmethod
+    def _remove_serializer(container: str, staging: Path) -> None:
+        """Removes a stopped serializer's container and partial file.
+
+        A failure is printed, never raised: the error that stopped the run is the one to keep.
+        """
+        try:
+            removed = subprocess.run(
+                ["docker", "rm", "-f", container], capture_output=True, text=True
+            )
+            # With --rm the container can be gone already.
+            gone = removed.returncode == 0 or "No such container" in removed.stderr
+            detail = "" if gone else removed.stderr.strip() or f"exit {removed.returncode}"
+        except (OSError, subprocess.SubprocessError) as error:
+            detail = str(error)
+        if detail:
+            _say(f"⚠️ Could not remove the serializer container {container}: {detail}")
+            _say(f"   It may still hold the GPU. Remove it with: docker rm -f {container}")
+        try:
+            staging.unlink(missing_ok=True)
+        except OSError as error:
+            _say(f"⚠️ Could not remove the partial file {staging}: {error}")
+
+    @staticmethod
+    def _remove_dead_staging(tdir: Path) -> None:
+        """Removes partial files whose serializing process is gone (a KILL leaves one).
+
+        Not on Windows, where asking about a process with signal 0 is not harmless.
+        """
+        if os.name != "posix":
+            return
+        for stale in tdir.glob("model.tensors*.partial"):
+            pid = stale.name.removeprefix("model.tensors.").split("-", 1)[0]
+            # The one shared name of earlier releases has no number and is stale.
+            if pid.isdigit():
+                try:
+                    os.kill(int(pid), 0)
+                except ProcessLookupError:
+                    pass
+                except OSError:
+                    continue
+                else:
+                    continue
+            with contextlib.suppress(OSError):
+                stale.unlink()
+
+    @staticmethod
     def _run_serializer(
         cmd: list[str], container: str, staging: Path
     ) -> subprocess.CompletedProcess[str]:
@@ -230,8 +276,7 @@ class ModelDownloader:
                 previous = {n: signal.signal(n, interrupt) for n in stops}
             return subprocess.run(cmd, capture_output=True, text=True)
         except BaseException:
-            subprocess.run(["docker", "rm", "-f", container], capture_output=True)
-            staging.unlink(missing_ok=True)
+            ModelDownloader._remove_serializer(container, staging)
             raise
         finally:
             for signum, handler in previous.items():
@@ -285,7 +330,9 @@ class ModelDownloader:
             return False
         tdir.mkdir(parents=True, exist_ok=True)
         tensors_file = tdir / "model.tensors"
-        staging = tdir / "model.tensors.partial"
+        cls._remove_dead_staging(tdir)
+        # One per serialization: stopping one must not remove the file another is writing.
+        staging = tdir / f"model.tensors.{os.getpid()}-{uuid.uuid4().hex[:8]}.partial"
 
         _say(f"⚡ Converting '{model_key}' to tensorize format and saving to {tensors_file}...")
 
