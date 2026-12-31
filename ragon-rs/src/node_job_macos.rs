@@ -7,7 +7,8 @@
 //! leaves the job running.
 //!
 //! Serves job submission, logs, listing, fetch confirmation and cancellation; job Git push and
-//! fetch under `<jobs>/repos/<name>.git`; and `unpair` for the connecting key. `info`,
+//! fetch under `<jobs>/repos/<name>.git`; `status`, `start` and `stop`, which `ragon server` of
+//! this program answers, as on Windows; and `unpair` for the connecting key. `info`,
 //! `certificate-read` and `certificate-install` are answered by node_pairing.rs, as on Windows.
 //! Other requests, including `job-out`, are refused with exit 2.
 //!
@@ -50,6 +51,8 @@ pub enum Operation {
     Cancel(String),
     Logs(String, u64),
     Unpair,
+    /// `status`, `start` or `stop`: `ragon server <it>`.
+    Server(String),
     /// `git-receive-pack` or `git-upload-pack` for `jobs/<name>.git`: a job's push and fetch.
     Git(String, String),
     /// Part of the Linux protocol, not served by a Mac node yet.
@@ -72,6 +75,7 @@ pub fn parse_operation(original: &str) -> Operation {
         ("job-submit", [encoded]) => Operation::Submit((*encoded).to_string()),
         ("job-list", []) => Operation::List,
         ("unpair", []) => Operation::Unpair,
+        ("status" | "start" | "stop", []) => Operation::Server((*op).to_string()),
         ("job-fetched", [id]) if jobs::is_job_id(id) => Operation::Fetched((*id).to_string()),
         ("job-cancel", [id]) if jobs::is_job_id(id) => Operation::Cancel((*id).to_string()),
         ("job-logs", [id]) if jobs::is_job_id(id) => Operation::Logs((*id).to_string(), 0),
@@ -211,6 +215,8 @@ pub struct Paths {
     pub authorized_keys: Option<PathBuf>,
     /// The node's key, certificate and pin; None: those of the node installed here, found when asked for.
     pub node_files: Option<NodeFiles>,
+    /// The program whose `server` answers; None: this one.
+    pub ragon: Option<PathBuf>,
 }
 
 impl Paths {
@@ -219,7 +225,7 @@ impl Paths {
         let jobs_dir = std::env::var_os(JOBS_DIR_ENV).map_or_else(|| PathBuf::from(DEFAULT_JOBS_DIR), PathBuf::from);
         let socket = std::env::var_os(SOCKET_ENV).map_or_else(|| jobs_dir.join(SOCKET_NAME), PathBuf::from);
         let authorized_keys = node_pairing::home().map(|home| node_pairing::authorized_keys_path(&home));
-        Self { jobs_dir, socket, authorized_keys, node_files: None }
+        Self { jobs_dir, socket, authorized_keys, node_files: None, ragon: None }
     }
 }
 
@@ -300,6 +306,10 @@ pub fn serve(
                 Err(_) => refuse(err),
             }
         }
+        Operation::Server(op) => {
+            let Some(ragon) = paths.ragon.clone().or_else(|| std::env::current_exe().ok()) else { return 1 };
+            node_pairing::run_server(&ragon, &[op])
+        }
         Operation::Git(service, name) => git_service(&service, &name, paths, err),
         Operation::Unpair => {
             // The tag is supplied by sshd's forced command for this key.
@@ -336,7 +346,7 @@ pub fn run_serve_job(args: &[String]) -> i32 {
     // node_job.py's `node_airgap_level` does.
     let node_on = crate::airgapped::resolve(None).level == crate::airgapped::Level::On;
     let mut paths = Paths::from_env();
-    if !matches!(parse_operation(&original), Operation::Unpair | Operation::Refused | Operation::NotYet(_)) {
+    if !matches!(parse_operation(&original), Operation::Unpair | Operation::Server(_) | Operation::Refused | Operation::NotYet(_)) {
         match ragon_remote_node::node_account::InstalledNode::find() {
             Ok(Some(node)) => {
                 paths.socket = node.state.join(SOCKET_NAME);
@@ -424,6 +434,7 @@ mod tests {
             socket: home.path().join("no-supervisor"),
             authorized_keys: Some(key_file.clone()),
             node_files: Some(NodeFiles::Own(home.path().into(), None)),
+            ragon: None,
         };
         let key = "ssh-ed25519 YWJj";
         let peer = "ssh-ed25519 ZGVm";
@@ -468,6 +479,7 @@ mod tests {
             socket: home.path().join("no-supervisor"),
             authorized_keys: Some(key_file.clone()),
             node_files: Some(NodeFiles::Own(home.path().into(), None)),
+            ragon: None,
         };
         let args = ["serve-job".into(), "--key".into(), "0123456789abcdef".into()];
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -616,7 +628,7 @@ mod tests {
         std::fs::create_dir_all(jobs_dir.join("repos")).unwrap();
         git(&dir, &["clone", "-q", "--bare", "work", "jobs/repos/proj.git"]);
 
-        let paths = Paths { socket: jobs_dir.join(SOCKET_NAME), jobs_dir: jobs_dir.clone(), authorized_keys: None, node_files: None };
+        let paths = Paths { socket: jobs_dir.join(SOCKET_NAME), jobs_dir: jobs_dir.clone(), authorized_keys: None, node_files: None, ragon: None };
         let store = Store::new(&jobs_dir);
         let sandbox = if cfg!(target_os = "macos") { Sandbox::Seatbelt } else { Sandbox::None };
         let server = Arc::new(SocketServer::new(store.clone()));
@@ -694,7 +706,6 @@ mod tests {
 
     /// Tracker #5255: the refusal names the three, and the other platforms' route table has them.
     #[test]
-    #[ignore = "bug #5255"]
     fn a_primarys_status_start_and_stop_are_requests_a_mac_knows() {
         for op in ["status", "start", "stop"] {
             assert_ne!(parse_operation(op), Operation::Refused, "{op}");
@@ -706,8 +717,31 @@ mod tests {
     }
 
     #[test]
+    fn a_primarys_status_start_and_stop_are_answered_by_ragon_server() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (ragon, asked) = (dir.path().join("ragon"), dir.path().join("asked"));
+        std::fs::write(&ragon, "#!/bin/sh\necho \"$*\" >> \"${0%/*}/asked\"\n[ \"$2\" != status ] || exit 3\n").unwrap();
+        std::fs::set_permissions(&ragon, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let paths = Paths {
+            jobs_dir: "/nonexistent".into(),
+            socket: "/nonexistent/s".into(),
+            authorized_keys: None,
+            node_files: None,
+            ragon: Some(ragon),
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        // The code is the server's own: 3 is a node that is not healthy.
+        for (op, code) in [("status", 3), ("start", 0), ("stop", 0)] {
+            assert_eq!(serve(op, &[], &paths, false, &mut out, &mut err), code, "{op}");
+        }
+        assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
+        assert_eq!(std::fs::read_to_string(asked).unwrap(), "server status\nserver start\nserver stop\n");
+    }
+
+    #[test]
     fn other_operations_get_linuxs_refusal() {
-        let paths = Paths { jobs_dir: "/nonexistent".into(), socket: "/nonexistent/s".into(), authorized_keys: None, node_files: None };
+        let paths = Paths { jobs_dir: "/nonexistent".into(), socket: "/nonexistent/s".into(), authorized_keys: None, node_files: None, ragon: None };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(serve("rm -rf /", &[], &paths, true, &mut out, &mut err), 2);
         assert!(String::from_utf8_lossy(&err).contains(REFUSAL));
