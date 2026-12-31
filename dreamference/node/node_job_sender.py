@@ -10,6 +10,7 @@ which starts its shorter keep (§13.7).
 """
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -18,12 +19,21 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, Final
 
 from dreamference.node.node_identity import NodeIdentity
-from dreamference.node.node_job import DEFAULT_MEMORY, DEFAULT_TIME, FINAL_STATUSES, JOB_ID, NodeJob
+from dreamference.node.node_job import (
+    DEFAULT_MEMORY,
+    DEFAULT_TIME,
+    FINAL_STATUSES,
+    JOB_ID,
+    KEEP_AFTER_FETCH,
+    KEEP_UNFETCHED,
+    MAX_TIME_S,
+    NodeJob,
+)
 from dreamference.node.node_pairing import NodePairing
 from dreamference.runner.safe_git import SafeGit
 
@@ -36,6 +46,9 @@ OUT_FILES: Final[str] = "out_files"
 NO_OUT_MESSAGE: Final[bytes] = b"this job kept no --out files"
 COMMAND_SEPARATOR: Final[str] = "--"
 OPTION_ASSIGN: Final[str] = "="
+
+# In a sent job's record: when the node was told that the result arrived.
+FETCHED: Final[str] = "fetched"
 
 
 def _say(text: str) -> None:
@@ -440,7 +453,9 @@ class NodeJobSender:
             _say(f"⚠️  The complete result has not arrived. {retry}")
             return False
         confirmed = NodePairing.run(record, f"job-fetched {job_id}").returncode == 0
-        if not confirmed:
+        if confirmed:
+            cls._remember_fetched(job_id)
+        else:
             _say(f"⚠️  The result arrived, but the node did not confirm receipt. {retry}")
         return confirmed
 
@@ -552,14 +567,43 @@ class NodeJobSender:
 
     @classmethod
     def sent_ids(cls) -> list[str]:
-        """The jobs sent from this machine to a node that is still paired, newest first.
+        """The jobs sent from this machine that a paired node may still keep, newest first.
 
         Returns:
             list[str]: The ids that `logs`, `cancel` and `fetch` can act on.
         """
         paired = {record["node"] for record in NodePairing.paired()}
         ids = sorted((path.stem for path in cls.sent_dir().glob("*.json")), reverse=True)
-        return [job_id for job_id in ids if (cls._sent(job_id) or {}).get("node") in paired]
+        return [
+            job_id
+            for job_id in ids
+            if (sent := cls._sent(job_id) or {}).get("node") in paired
+            and not cls._past_keep(job_id, sent)
+        ]
+
+    @classmethod
+    def _remember_fetched(cls, job_id: str) -> None:
+        """Notes when the node was told the result arrived, which starts its shorter keep."""
+        sent = cls._sent(job_id)
+        if sent is None or FETCHED in sent:
+            return
+        sent[FETCHED] = NodeJob.now()
+        # The note only shortens a list: a fetch that succeeded does not fail for it.
+        with contextlib.suppress(OSError):
+            (cls.sent_dir() / f"{job_id}.json").write_text(json.dumps(sent, indent=2) + "\n")
+
+    @classmethod
+    def _past_keep(cls, job_id: str, sent: dict[str, Any]) -> bool:
+        """Tells whether the node's keep time is over for a job (`NodeJob.prune_after`)."""
+        try:
+            if sent.get(FETCHED):
+                fetched = datetime.fromisoformat(sent[FETCHED])
+                return datetime.now().astimezone() - fetched > KEEP_AFTER_FETCH
+            age = datetime.now() - datetime.strptime(job_id.rpartition("-")[0], "%Y%m%d-%H%M")
+        except (TypeError, ValueError):
+            return False
+        # A job runs for `MAX_TIME_S` at the most, and the node keeps its unfetched result after that.
+        return age > timedelta(seconds=MAX_TIME_S) + KEEP_UNFETCHED
 
     @classmethod
     def _sent(cls, job_id: str) -> dict[str, Any] | None:

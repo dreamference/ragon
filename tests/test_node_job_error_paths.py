@@ -195,7 +195,6 @@ def test_a_job_cancelled_while_it_ran_stays_cancelled(monkeypatch, tmp_path):
     assert record["status"] == "cancelled"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6197: the picker offers jobs the node has pruned")
 def test_a_job_the_other_node_has_pruned_is_no_longer_offered(monkeypatch):
     monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: [{"node": "n1"}]))
 
