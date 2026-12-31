@@ -1567,6 +1567,30 @@ it("tells of a cut-off handoff in every window that is opened, until it is dismi
   expect(await told()).toEqual({});
 });
 
+it("reserves a move against another window's hand-off and Send on the same checkout (#6311)", async () => {
+  const { handle, own, home, hub } = fixture();
+  hub.open("2", "full");
+  const other = { ...own, webContents: { id: 2 } } as BrowserWindow;
+  const claim = (owner: BrowserWindow, operation: "move" | "use", id: string, roots: string[]) =>
+    handle({ type: "worktree/reservation", operation, thread: id, roots } as unknown as FromView, owner);
+  const release = (owner: BrowserWindow, reservation: unknown) =>
+    handle({ type: "worktree/reservation", operation: "release", reservation } as unknown as FromView, owner);
+
+  const submission = await claim(other, "use", "second-thread", [home]);
+  await expect(claim(own, "move", thread, [home])).rejects.toThrow("checkout");
+  await release(other, submission);
+
+  const move = await claim(own, "move", thread, [home]);
+  await expect(claim(other, "move", thread, [])).rejects.toThrow("handed off");
+  await expect(claim(other, "use", "second-thread", [home])).rejects.toThrow("handed off");
+  await release(other, move);
+  await expect(claim(other, "use", "second-thread", [home])).rejects.toThrow("handed off");
+  const elsewhere = await claim(other, "use", "second-thread", [path.join(home, "another-checkout")]);
+  await release(other, elsewhere);
+  await release(own, move);
+  await expect(claim(other, "use", "second-thread", [home])).resolves.toEqual(expect.any(String));
+});
+
 it("tells a window opened during a handoff of the earlier cut-off one once that handoff ended", async () => {
   const { agent, handle, home, own } = fixture();
   switchOn(agent, "remote_sessions");

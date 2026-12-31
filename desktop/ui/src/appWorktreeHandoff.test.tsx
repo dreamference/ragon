@@ -60,6 +60,7 @@ let requests: Request[];
 let storedPrefs: Record<string, unknown>;
 let onTurnStart: ((params: Record<string, unknown>) => void) | null;
 let firstMain: (message: Sent) => unknown;
+let otherChat: boolean;
 
 beforeEach(() => {
   localStorage.clear();
@@ -82,6 +83,7 @@ beforeEach(() => {
   storedPrefs = { welcomed: true };
   onTurnStart = null;
   firstMain = () => undefined;
+  otherChat = false;
 }, 60_000);
 
 afterEach(async () => {
@@ -127,7 +129,7 @@ async function open(): Promise<void> {
   const answers = (method: string, params: Record<string, unknown>): unknown => {
     switch (method) {
       case "thread/list":
-        return { data: [thread("thread-0", repo)], nextCursor: null };
+        return { data: [thread("thread-0", repo), ...(otherChat ? [thread("thread-other", repo)] : [])], nextCursor: null };
       case "thread/read":
       case "thread/resume":
         return { thread: thread(String(params.threadId), repo) };
@@ -136,6 +138,8 @@ async function open(): Promise<void> {
       case "model/list":
       case "collaborationMode/list":
         return { data: [] };
+      case "thread/start":
+        return { thread: thread("thread-new", String(params.cwd)) };
       case "turn/start": {
         const turnId = `turn-${++turnSeq}`;
         onTurnStart?.(params);
@@ -225,10 +229,10 @@ function typeText(textarea: HTMLTextAreaElement, value: string): void {
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-async function openChat(): Promise<void> {
+async function openChat(id = "thread-0"): Promise<void> {
   const row = [...host.querySelectorAll(".project:not(.permanent) .thread-title, .project:not(.permanent) .thread")]
-    .find((element) => element.textContent?.includes("thread-0"));
-  await click(row, "thread-0");
+    .find((element) => element.textContent?.includes(id));
+  await click(row, id);
   await vi.waitFor(() => {
     expect(host.querySelector(".worktree-header .chip.location")?.textContent).toContain("local");
   }, { timeout: 10_000 });
@@ -328,6 +332,141 @@ describe("worktree hand-off", { timeout: 60_000 }, () => {
     expect(linked?.location).toBe("worktree");
     expect(fs.readFileSync(path.join(linked!.checkout, "a.txt"), "utf8")).toBe("alpha\npending\n");
     expect(fs.readFileSync(path.join(linked!.checkout, "note.txt"), "utf8")).toBe("draft\n");
+  });
+
+  it("holds Send from a second chat in the same checkout during a move (#6311)", async () => {
+    otherChat = true;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    firstMain = async (message) => {
+      if (message.type === "worktree/handoff") await held;
+      return undefined;
+    };
+    await open();
+    await openChat();
+    await clickHandOffToWorktree();
+    try {
+      await vi.waitFor(() => expect(sent.some((message) => message.type === "worktree/handoff")).toBe(true));
+      await openChat("thread-other");
+      const draft = await submitComposer("second chat would edit the source");
+      await vi.waitFor(() => expect(host.textContent).toContain("being handed off"), { timeout: 1000 });
+      expect(draft.value).toBe("second chat would edit the source");
+      expect(requests.some((request) => request.method === "turn/start")).toBe(false);
+    } finally {
+      release();
+    }
+    await vi.waitFor(() => expect(linkedOf("thread-0")?.location).toBe("worktree"), { timeout: 10_000 });
+  });
+
+  it("holds the first Send from a new local chat during a move in its checkout (#6311)", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    firstMain = async (message) => {
+      if (message.type === "worktree/handoff") await held;
+      return undefined;
+    };
+    await open();
+    await openChat();
+    await clickHandOffToWorktree();
+    try {
+      await vi.waitFor(() => expect(sent.some((message) => message.type === "worktree/handoff")).toBe(true));
+      await click(titled(host, ".project h2", repo), "the project folder");
+      const draft = await submitComposer("start work in the source");
+      await vi.waitFor(() => expect(host.textContent).toContain("being handed off"), { timeout: 1000 });
+      expect(draft.value).toBe("start work in the source");
+      expect(requests.some((request) => request.method === "thread/start")).toBe(false);
+    } finally {
+      release();
+    }
+  });
+
+  it("holds a move until the new chat's first turn has been submitted (#6311)", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    firstMain = async (message) => {
+      if (message.type === "work/send" && (message.message as Request).method === "turn/start") await held;
+      return undefined;
+    };
+    await open();
+    await click(titled(host, ".project h2", repo), "the project folder");
+    await submitComposer("start a chat");
+    try {
+      await vi.waitFor(() => expect(sent.some((message) => message.type === "work/send"
+        && (message.message as Request).method === "turn/start")).toBe(true));
+      await clickHandOffToWorktree();
+      await vi.waitFor(() => expect(host.textContent).toContain("Stop the turn before handing the chat off."), { timeout: 1500 });
+      expect(grown()).toEqual([]);
+    } finally {
+      release();
+    }
+  });
+
+  it.each(["archive", "delete"])("holds %s while the chat's move is in progress (#6311)", async (action) => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    firstMain = async (message) => {
+      if (message.type === "worktree/handoff") await held;
+      return undefined;
+    };
+    await open();
+    await openChat();
+    await clickHandOffToWorktree();
+    try {
+      await vi.waitFor(() => expect(sent.some((message) => message.type === "worktree/handoff")).toBe(true));
+      const row = host.querySelector('[data-thread-id="thread-0"]')!;
+      if (action === "archive") {
+        await click(row.querySelector('[aria-label="Archive"]'), "Archive");
+      } else {
+        vi.spyOn(window, "confirm").mockReturnValueOnce(true);
+        await act(async () => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
+        await click(row.querySelector(".danger-item"), "Delete for good");
+      }
+      await vi.waitFor(() => expect(host.textContent).toContain("being handed off"), { timeout: 1000 });
+      expect(requests.some((request) => request.method === `thread/${action}`)).toBe(false);
+    } finally {
+      release();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("reuses the bound checkout after Git refuses a move (#6311)", async () => {
+    fs.writeFileSync(path.join(repo, "a.txt"), "staged edit\n");
+    run(repo, "add", "a.txt");
+    fs.writeFileSync(path.join(repo, "a.txt"), "alpha\n");
+    await open();
+    await openChat();
+
+    await clickHandOffToWorktree();
+    await vi.waitFor(() => expect(host.textContent).toContain("Only the index has the staged version"));
+    expect(grown()).toHaveLength(1);
+    const [checkout] = grown();
+    expect(linkedOf("thread-0")).toMatchObject({ checkout, location: "local" });
+
+    fs.writeFileSync(path.join(repo, "a.txt"), "staged edit\n");
+    await clickHandOffToWorktree();
+    await vi.waitFor(() => expect(linkedOf("thread-0")).toMatchObject({ checkout, location: "worktree" }));
+    expect(grown()).toEqual([checkout]);
+    expect(fs.readFileSync(path.join(checkout, "a.txt"), "utf8")).toBe("staged edit\n");
+  });
+
+  it("sends in the moved checkout when saving its new location fails (#6311)", async () => {
+    fs.writeFileSync(path.join(repo, "a.txt"), "alpha\npending\n");
+    firstMain = (message) => {
+      const values = message.values as typeof storedPrefs | undefined;
+      const link = (values?.worktreeThreads as Record<string, SavedLink> | undefined)?.["thread-0"];
+      if (message.type === "prefs/write" && link?.location === "worktree") throw new Error("Cannot save the moved location");
+      return undefined;
+    };
+    await open();
+    await openChat();
+
+    await clickHandOffToWorktree();
+    await vi.waitFor(() => expect(host.textContent).toContain("Cannot save the moved location"));
+    const [checkout] = grown();
+    await submitComposer("work after the move");
+    await vi.waitFor(() => expect(requests.find((request) => request.method === "turn/start")?.params.cwd).toBe(checkout));
+    expect(fs.readFileSync(path.join(checkout, "a.txt"), "utf8")).toBe("alpha\npending\n");
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("alpha\n");
   });
 
   it("sending during a hand-off does not write into the old checkout or lose the edit (bug #6311)", async () => {
