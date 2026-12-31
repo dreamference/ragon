@@ -658,11 +658,12 @@ pub struct Tree {
 impl Tree {
     pub fn read(root: &Path) -> Option<Tree> {
         let diff = git(root, &["diff", "HEAD", "--no-ext-diff", "--no-color", "--binary"])?;
-        let names = git(root, &["diff", "HEAD", "--no-ext-diff", "--name-only"])?;
-        let untracked = git(root, &["ls-files", "--others", "--exclude-standard"])?;
+        // NUL-delimited: line by line Git quotes a name that is not ASCII, and the quote is not part of it.
+        let names = git(root, &["diff", "HEAD", "--no-ext-diff", "--name-only", "-z"])?;
+        let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
         let mut hasher = Sha256::new();
         hasher.update(diff.as_bytes());
-        for path in untracked.lines() {
+        for path in untracked.split_terminator('\0') {
             hasher.update(b"\0");
             hasher.update(path.as_bytes());
             if let Ok(meta) = std::fs::metadata(root.join(path)) {
@@ -679,8 +680,8 @@ impl Tree {
         Some(Tree {
             fingerprint,
             clean: diff.is_empty(),
-            changed: names.lines().filter(|line| !line.is_empty()).map(str::to_string).collect(),
-            untracked: untracked.lines().filter(|line| !line.is_empty()).map(str::to_string).collect(),
+            changed: names.split_terminator('\0').map(str::to_string).collect(),
+            untracked: untracked.split_terminator('\0').map(str::to_string).collect(),
         })
     }
 }
