@@ -10,9 +10,10 @@ source "$RUN_REPO/runs/common.bash"
 start_run 6089 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 
 cd "$RUN_REPO"
+copy_source ragon-rs/update-rollback ragon-rs/watchdog/src/mac_acl.rs || exit 1
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$fixture/target"}
 name=machine::user_service_tests::per_user_agents_record_the_stable_client_path_across_two_updates
-cargo test --locked --manifest-path ragon-rs/update-rollback/Cargo.toml -j "${CARGO_BUILD_JOBS:-4}" \
+cargo test --locked --manifest-path "$fixture/source/ragon-rs/update-rollback/Cargo.toml" -j "${CARGO_BUILD_JOBS:-4}" \
     --lib "$name" -- --exact 2>&1 | tee "$RUN_EVIDENCE/service-path.log"
 expect_cargo_pass "$RUN_EVIDENCE/service-path.log" "$name"
 prepare_run_python || exit 1
