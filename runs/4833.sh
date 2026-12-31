@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # est_minutes=20 needs=none platform=linux,spark scope=shared kit=none tools=cargo
-# Requires the checkout's pinned codex source, Python dev extras and Rust. A runner that has the
-# launcher's test binaries of this exact checkout names their folder in RAGON_AUTH_TEST_DIR.
+# Requires the checkout's pinned codex source, Python dev extras and Rust.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 head=$(git rev-parse HEAD)
@@ -17,6 +16,11 @@ finish() {
 }
 trap finish EXIT
 
+# The launcher exporter takes its inputs from the checkout.
+git diff --quiet HEAD -- .
+pin=$(git ls-tree HEAD codex | awk '{print $3}')
+[[ -n $pin && $(git -C codex rev-parse HEAD) == "$pin" ]]
+
 # The bridges in the standalone workspace of the messenger workflow, against stand-in system
 # programs and a stand-in signal-cli: nothing of this machine or of Signal is touched.
 mkdir "$work/bridge"
@@ -29,16 +33,7 @@ git archive HEAD ragon-rs .github/workflows/messengers-e2e.yml | tar -x -C "$wor
     cargo test -p ragon-signal --lib setup::
 )
 
-# `ragon pair signal --remove` is the launcher's, so its test builds in the codex export.
-if [[ -n ${RAGON_AUTH_TEST_DIR:-} ]]; then
-    bins=()
-    for file in "$RAGON_AUTH_TEST_DIR/auth_commands"-*; do
-        [[ -f $file && -x $file ]] && bins+=("$file")
-    done
-    [[ ${#bins[@]} -eq 1 ]] || exit 1
-    "${bins[0]}" pair_signal
-    exit 0
-fi
+# Build the launcher tests from this checkout and verify that the named regressions ran.
 python3 - "$work" <<'PY'
 import os
 import subprocess
@@ -53,8 +48,17 @@ if not CodexBrandedBuilder.prepare_source(export):
 v8 = CodexBrandedBuilder.fetch_rusty_v8(export)
 if not v8:
     sys.exit(1)
-subprocess.run(
-    ["cargo", "test", "--release", "-p", "ragon-launcher", "--test", "auth_commands", "pair_signal"],
-    cwd=Path(export) / "codex-rs", env={**os.environ, **v8, **RELEASE_PROFILE_OVERRIDES}, check=True,
+result = subprocess.run(
+    ["cargo", "test", "--release", "-p", "ragon-launcher", "--test", "auth_commands"],
+    cwd=Path(export) / "codex-rs", env={**os.environ, **v8, **RELEASE_PROFILE_OVERRIDES},
+    stdout=subprocess.PIPE, text=True, check=False,
 )
+print(result.stdout, end="")
+tests = (
+    "pair_signal_remove_ends_that_signal_binding_only",
+    "pair_signal_remove_checks_the_binding_owner_before_listing",
+    "pair_signal_reports_how_to_end_a_binding_after_write_failure",
+)
+passed = set(result.stdout.splitlines())
+sys.exit(result.returncode or int(any(f"test {test} ... ok" not in passed for test in tests)))
 PY
