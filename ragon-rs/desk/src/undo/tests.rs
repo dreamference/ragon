@@ -1342,6 +1342,54 @@ fn a_new_snapshot_drops_the_mark_of_a_cut_off_undo() {
 }
 
 #[test]
+fn a_snapshot_over_the_cap_keeps_the_target_of_a_cut_off_undo() {
+    let fx = Fixture::new();
+    let limits = Limits {
+        max_file_bytes: MAX_FILE_BYTES,
+        max_store_bytes: 160 * 1024,
+        max_age_secs: MAX_AGE_SECS,
+    };
+    let store = SnapshotStore::open_with_home_check(&fx.ragon_home, &fx.folder, limits, Some(&fx.user_home))
+        .unwrap();
+    let file = fx.folder.join("a.txt");
+    fs::write(&file, b"before").unwrap();
+    let old = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot;
+    fs::write(&file, b"after").unwrap();
+
+    let entries = read_snapshot(store.store_dir(), &old).unwrap();
+    let oid = &entries[&git_store::RelPath::from_bytes(b"a.txt").unwrap()].oid;
+    let blob = store.store_dir().join("objects").join(&oid[..2]).join(&oid[2..]);
+    let hidden = fx.user_home.join("temporarily-unavailable-blob");
+    fs::rename(&blob, &hidden).unwrap();
+    assert!(matches!(store.undo_at(UndoTarget::Latest, 2), Err(UndoError::Git(_))));
+    fs::rename(hidden, blob).unwrap();
+
+    // New work that the cap cannot hold: bytes that do not compress.
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let noise: Vec<u8> = (0..320 * 1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect();
+    let large = fx.folder.join("large.bin");
+    fs::write(&large, noise).unwrap();
+    assert!(matches!(
+        store.snapshot_at(Some("u"), None, 3),
+        Err(UndoError::StoreCapExceeded { .. })
+    ));
+    assert_eq!(store.load_metadata().unwrap().restoring_to, Some(old.id));
+    assert!(store.list().unwrap().iter().any(|s| s.id == old.id));
+
+    fs::remove_file(large).unwrap();
+    let outcome = store.undo_at(UndoTarget::Latest, 4).unwrap();
+    assert_eq!(outcome.restored.id, old.id);
+    assert_eq!(fs::read(file).unwrap(), b"before");
+}
+
+#[test]
 fn undo_when_present_state_exceeds_store_cap_leaves_folder_untouched() {
     let fx = Fixture::new();
     let capped_limits = Limits {
