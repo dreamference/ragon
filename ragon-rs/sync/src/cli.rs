@@ -387,8 +387,11 @@ fn status(environment: &Environment, as_json: bool) -> i32 {
 fn disable(environment: &Environment) -> i32 {
     let mut code = 0;
     let unit = unit_path(&environment.home);
-    if unit.exists() && !ragon_web_server::is_owner_home(&environment.codex_home, &environment.home) {
-        println!("The sync service of your own .ragon is left alone: {FOREIGN_HOME}.");
+    // Ownership first: the owner's `enable` may write the unit while this command runs.
+    if !ragon_web_server::is_owner_home(&environment.codex_home, &environment.home) {
+        if unit.exists() {
+            println!("The sync service of your own .ragon is left alone: {FOREIGN_HOME}.");
+        }
     } else if unit.exists() {
         if let Err(err) = systemctl(&["disable", "--now", UNIT_NAME]) {
             eprintln!("{err}");
