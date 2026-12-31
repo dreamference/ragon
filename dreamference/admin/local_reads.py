@@ -691,28 +691,28 @@ class AdminLocalReads:
             "totalBytes": disk.total,
         }
         # The Overview's low-disk warning measures "/": report it too when home is on another volume.
-        system = cls._system_volume_apart(home)
-        if system is not None:
-            fields.update(systemFreeBytes=system.free, systemTotalBytes=system.total)
+        fields.update(cls._system_volume_fields(home))
         return {"summary": f"{round(disk.free / 1e9, 1)} GB free", "fields": fields}
 
     @staticmethod
-    def _system_volume_apart(home: Path) -> Any:
+    def _system_volume_fields(home: Path) -> dict[str, int]:
         """The disk use of "/" when home is on another filesystem.
 
         Returns:
-            Any: None when home is on that filesystem, or when "/" cannot be read.
+            dict[str, int]: The two fields; none when home is on that filesystem, or when "/"
+            cannot be read.
         """
         try:
-            device = os.stat(home).st_dev
+            devices = {Path("/").stat().st_dev}
             # macOS keeps "/" and home on two volumes of one disk, which share their free space.
-            for mount in ("/", "/System/Volumes/Data"):
-                with contextlib.suppress(FileNotFoundError):
-                    if os.stat(mount).st_dev == device:
-                        return None
-            return shutil.disk_usage("/")
+            with contextlib.suppress(FileNotFoundError):
+                devices.add(Path("/System/Volumes/Data").stat().st_dev)
+            if home.stat().st_dev in devices:
+                return {}
+            system = shutil.disk_usage("/")
         except OSError:
-            return None
+            return {}
+        return {"systemFreeBytes": system.free, "systemTotalBytes": system.total}
 
     @staticmethod
     def _clean_rotated_logs(log_dir: Path) -> int:
