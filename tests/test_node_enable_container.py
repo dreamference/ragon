@@ -37,6 +37,7 @@ POLL_S: Final[float] = 0.5
 COMMAND_TIMEOUT_S: Final[int] = 180
 TOOLS: Final[tuple[str, ...]] = ("avahi-daemon", "avahi-browse", "sudo", "ip", "curl")
 WEB_UNIT: Final[str] = "ragon-web.service"
+AUTHORITY: Final[str] = f"{CONTAINER_HOME}/.local/share/dreamference/tls/ca.pem"
 
 # What an Ubuntu node has and the bare container has not: the accounts and the settings of the
 # system bus, Avahi and sudo, and a network. `lan0` is the node's end of the cable. Its name is not
@@ -95,10 +96,16 @@ class NodeMachine:
         return NodeBrowser.parse(result.stdout)
 
     def page(self, address: str, port: str) -> str:
-        """The web page's status line and body as the other computer gets them; empty when none."""
+        """The web page's status line and body as the other computer gets them; empty when none.
+
+        The network gets the page over HTTPS only, under the name that the node's certificate holds, so
+        the other computer trusts this node's authority and asks for that name at `address`.
+        """
+        name = f"{self.root('hostname').stdout.strip()}.local"
         result = self.root(
             *("ip", "netns", "exec", "other"),
-            *("curl", "-sSi", "--max-time", "5", f"http://{address}:{port}/"),
+            *("curl", "-sSi", "--http1.1", "--cacert", AUTHORITY, "--max-time", "5"),
+            *("--resolve", f"{name}:{port}:{address}", f"https://{name}:{port}/"),
         )
         return result.stdout
 
