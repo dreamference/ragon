@@ -1474,6 +1474,25 @@ it("cleans up no checkout whose chat is open in another window (bug #6318)", asy
   expect(left()).toEqual(["open", "started"]);
 });
 
+it.fails("keeps the clean-up's snapshot when another window saves its own chat's link (bug #6323)", async () => {
+  const { handle, own, other, prefs, links, cleanUp, left } = await cleanupFixture(["removed", "deleted", "started"], 2);
+  await expect(cleanUp()).resolves.toMatchObject({ errors: [] });
+  expect(left()).toEqual(["deleted", "started"]);
+  const cleaned = prefs.read().worktreeThreads as typeof links;
+  expect(cleaned.removed.snapshot).toMatch(/^[0-9a-f]{40}$/);
+  const save = (window: BrowserWindow, worktreeThreads: object) =>
+    handle({ type: "prefs/write", values: { worktreeThreads }, previousLinks: links }, window);
+  // Both windows still hold the links as they were before the clean-up.
+  const { deleted: _, ...others } = links;
+  await save(own, others);
+  await save(other, { ...links, second: links.started });
+  // This window never saw the link the other one has just saved.
+  await save(own, { ...others, third: links.started });
+  expect(prefs.read().worktreeThreads).toEqual({
+    removed: cleaned.removed, started: links.started, second: links.started, third: links.started,
+  });
+});
+
 it("reports an unconfirmed Night Shift start within 30 seconds (bug #5634)", async () => {
   const f = fixture();
   fixtureProgram(f.home, "RAGON_ADMIN");
