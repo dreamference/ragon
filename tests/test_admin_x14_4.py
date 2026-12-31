@@ -717,8 +717,19 @@ def _write_during_a_refused_import(
 
 def test_the_launcher_holds_the_same_lock_for_the_settings_file() -> None:
     # `/airgapped default` and three more launcher commands, and `ragon sync exclude`, write that file from Rust.
-    source = Path(__file__).parents[1] / "ragon-rs/airgapped/src/lib.rs"
+    root = Path(__file__).parents[1]
+    source = root / "ragon-rs/airgapped/src/lib.rs"
     assert f'const USER_LOCK_FILE: &str = "{USER_LOCK_FILE}";' in source.read_text(encoding="utf-8")
+    for writer in (
+        "ragon-rs/src/airgapped.rs",
+        "ragon-rs/src/chat.rs",
+        "ragon-rs/src/compat.rs",
+        "ragon-rs/src/prompt.rs",
+        "ragon-rs/sync/src/config.rs",
+    ):
+        assert "ragon_airgapped::hold_user_config(" in (root / writer).read_text(
+            encoding="utf-8"
+        ), writer
 
 
 MOMENTS = ("after-the-write", "while-applying", "before-the-put-back")
