@@ -986,7 +986,6 @@ def app_setup_check(tmp_path: Path, log: str = "") -> subprocess.CompletedProces
     )
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6917: the Windows tests expect /S without /D=")
 def test_the_windows_tests_accept_the_setup_started_as_install_ps1_starts_it(tmp_path: Path) -> None:
     result = app_setup_check(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr

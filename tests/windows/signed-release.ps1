@@ -178,7 +178,13 @@ function Assert-Installed([int]$Code) {
 }
 
 function Assert-SetupRan {
-    Assert-True ((Test-Path -LiteralPath $Ran) -and ([IO.File]::ReadAllText($Ran) -ceq "$SetupName /S`n")) "the Setup exe ran once, silently"
+    # install.ps1 passes the app folder last, as /D=, and records the folder it used.
+    $AppDir = ""
+    $Record = Join-Path $Prefix "desktop-app"
+    if (Test-Path -LiteralPath $Record) {
+        $AppDir = "$(Get-Content -LiteralPath $Record | Where-Object { $_.StartsWith('path=') } | Select-Object -First 1)" -replace "^path=", ""
+    }
+    Assert-True ($AppDir -and (Test-Path -LiteralPath $Ran) -and ([IO.File]::ReadAllText($Ran) -ceq "$SetupName /S /D=$AppDir`n")) "the Setup exe ran once, silently"
 }
 
 function Remove-Installed { Remove-Item -LiteralPath $Prefix -Recurse -Force -ErrorAction SilentlyContinue }
