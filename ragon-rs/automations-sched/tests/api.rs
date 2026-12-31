@@ -1886,3 +1886,345 @@ fn the_list_names_the_requirements_file_the_desktop_names() {
     std::fs::write(&own, "[features\n").unwrap();
     assert!(why().starts_with(&own.display().to_string()), "{}", why());
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "bug #6299"]
+fn run_completion_and_mark_preserve_latest_result_and_pin() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::net::UnixListener;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    use ragon_automations::RunState;
+
+    fn build_runner_bin() -> PathBuf {
+        let profile_dir = Path::new(env!("CARGO_BIN_EXE_ragon-automations-serve")).parent().unwrap();
+        let mut build = Command::new(env!("CARGO"));
+        build
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../automations-runner"))
+            .args(["build", "--bin", "ragon-automation-run-one", "--target-dir"])
+            .arg(profile_dir.parent().unwrap())
+            .env("AGREED_INTERFACE", "ragon-rs-automations@1")
+            .env("AGREED_INTERFACE_IMPL", "real");
+        if profile_dir.ends_with("release") {
+            build.arg("--release");
+        }
+        let status = build.status().expect("cargo build ragon-automation-run-one");
+        assert!(status.success(), "ragon-automation-run-one build failed: {status}");
+        profile_dir.join("ragon-automation-run-one")
+    }
+
+    fn read_ws_frame(reader: &mut impl Read) -> Option<Value> {
+        let mut h = [0u8; 2];
+        reader.read_exact(&mut h).ok()?;
+        let opcode = h[0] & 0x0f;
+        let masked = (h[1] & 0x80) != 0;
+        let mut len = (h[1] & 0x7f) as usize;
+        if len == 126 {
+            let mut ext = [0u8; 2];
+            reader.read_exact(&mut ext).ok()?;
+            len = u16::from_be_bytes(ext) as usize;
+        } else if len == 127 {
+            let mut ext = [0u8; 8];
+            reader.read_exact(&mut ext).ok()?;
+            len = usize::try_from(u64::from_be_bytes(ext)).ok()?;
+        }
+        let mut mask = [0u8; 4];
+        if masked {
+            reader.read_exact(&mut mask).ok()?;
+        }
+        let mut data = vec![0u8; len];
+        reader.read_exact(&mut data).ok()?;
+        if masked {
+            for (i, b) in data.iter_mut().enumerate() {
+                *b ^= mask[i & 3];
+            }
+        }
+        if opcode == 0x8 {
+            return None;
+        }
+        serde_json::from_slice(&data).ok()
+    }
+
+    fn write_ws_frame(writer: &mut impl Write, msg: &Value) {
+        let payload = msg.to_string().into_bytes();
+        let mut head = vec![0x81u8];
+        if payload.len() < 126 {
+            head.push(payload.len() as u8);
+        } else {
+            head.push(126);
+            head.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        }
+        writer.write_all(&head).unwrap();
+        writer.write_all(&payload).unwrap();
+        writer.flush().unwrap();
+    }
+
+    fn spawn_paused_run(
+        runner: &Path,
+        home: &Path,
+        store: &AutomationStore,
+        automation_id: &str,
+        run_id: &str,
+        socket_path: &Path,
+    ) -> (std::process::Child, mpsc::Sender<&'static str>, std::thread::JoinHandle<()>) {
+        let _ = std::fs::remove_file(socket_path);
+        let listener = UnixListener::bind(socket_path).unwrap();
+        let (release_tx, release_rx) = mpsc::channel::<&'static str>();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(15))).unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+            loop {
+                let mut line = String::new();
+                let n = reader.read_line(&mut line).unwrap();
+                assert!(n > 0, "unexpected EOF in WebSocket handshake");
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+            }
+            writer
+                .write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+                .unwrap();
+            writer.flush().unwrap();
+            while let Some(msg) = read_ws_frame(&mut reader) {
+                let Some(method) = msg.get("method").and_then(Value::as_str) else { continue };
+                let Some(id) = msg.get("id") else { continue };
+                match method {
+                    "initialize" => write_ws_frame(&mut writer, &json!({"id": id, "result": {}})),
+                    "configRequirements/read" => {
+                        write_ws_frame(&mut writer, &json!({"id": id, "result": {"requirements": null}}));
+                    }
+                    "account/read" => {
+                        write_ws_frame(&mut writer, &json!({"id": id, "result": {"account": null}}));
+                    }
+                    "thread/read" => write_ws_frame(
+                        &mut writer,
+                        &json!({"id": id, "result": {"thread": {"id": "thr-1", "status": {"type": "idle"}}}}),
+                    ),
+                    "thread/resume" => write_ws_frame(
+                        &mut writer,
+                        &json!({
+                            "id": id,
+                            "result": {
+                                "thread": {"id": "thr-1", "status": {"type": "idle"}},
+                                "sandbox": {"type": "readOnly"},
+                                "approvalPolicy": "never"
+                            }
+                        }),
+                    ),
+                    "config/read" => write_ws_frame(
+                        &mut writer,
+                        &json!({"id": id, "result": {"config": {"sandbox_mode": "read-only"}, "origins": {}}}),
+                    ),
+                    "turn/start" => {
+                        let client_id = msg["params"]["clientUserMessageId"].as_str().unwrap().to_owned();
+                        write_ws_frame(
+                            &mut writer,
+                            &json!({"id": id, "result": {"turn": {"id": "turn-1", "status": "inProgress"}}}),
+                        );
+                        write_ws_frame(
+                            &mut writer,
+                            &json!({
+                                "method": "item/started",
+                                "params": {
+                                    "threadId": "thr-1",
+                                    "turnId": "turn-1",
+                                    "item": {"type": "userMessage", "clientId": client_id}
+                                }
+                            }),
+                        );
+                        let final_text = release_rx.recv().unwrap();
+                        write_ws_frame(
+                            &mut writer,
+                            &json!({
+                                "method": "item/completed",
+                                "params": {
+                                    "threadId": "thr-1",
+                                    "turnId": "turn-1",
+                                    "item": {"type": "agentMessage", "text": final_text}
+                                }
+                            }),
+                        );
+                        write_ws_frame(
+                            &mut writer,
+                            &json!({
+                                "method": "turn/completed",
+                                "params": {
+                                    "threadId": "thr-1",
+                                    "turn": {"id": "turn-1", "status": "completed"}
+                                }
+                            }),
+                        );
+                        let _ = read_ws_frame(&mut reader);
+                        break;
+                    }
+                    _ => write_ws_frame(&mut writer, &json!({"id": id, "result": {}})),
+                }
+            }
+        });
+
+        store
+            .save_run(&RunRecord::starting(
+                run_id,
+                automation_id,
+                NOW,
+                NOW,
+                Some("box-a".to_owned()),
+            ))
+            .unwrap();
+        let child = Command::new(runner)
+            .args([run_id, "--codex-home"])
+            .arg(store.codex_home())
+            .env("HOME", home)
+            .env("CODEX_HOME", store.codex_home())
+            .env("RAGON_APP_SERVER_SOCKET", socket_path)
+            .spawn()
+            .expect("spawn ragon-automation-run-one");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(rec) = store.load_run(automation_id, run_id)
+                && rec.state == RunState::Running
+                && rec.turn_id.as_deref() == Some("turn-1")
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "runner did not reach Running state for {run_id}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        (child, release_tx, server)
+    }
+
+    let runner = build_runner_bin();
+    let sock_dir = tempfile::Builder::new().prefix("rg-ws-").tempdir().unwrap();
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_path_buf();
+    std::fs::write(home.join("config.toml"), "[features]\nchat_heartbeats = true\n").unwrap();
+    let store = AutomationStore::new(&home);
+    let api = Arc::new(Api::new(
+        store.clone(),
+        "box-a",
+        Arc::new(Control::default()),
+        Arc::new(|| {}),
+        Arc::new(|| false),
+    ));
+    let created = ask(
+        &api,
+        "POST",
+        "/api/automations",
+        json!({
+            "id": "hb-pin",
+            "kind": "heartbeat",
+            "name": "hb-pin",
+            "prompt": "Check chat status.",
+            "status": "ACTIVE",
+            "rrule": "RRULE:FREQ=MINUTELY;INTERVAL=5",
+            "cwds": [],
+            "model": null,
+            "reasoning_effort": null,
+            "target_thread_id": "thr-1",
+            "destination": "thread"
+        }),
+    );
+    assert_eq!(created.status, 201, "{:?}", created.body);
+
+    // Interleaving 1: pin while the run is active, then let the runner complete.
+    let (mut child1, release1, server1) =
+        spawn_paused_run(&runner, &home, &store, "hb-pin", "run-1", &sock_dir.path().join("s1.sock"));
+    let pin1 = ask(&api, "POST", "/api/automations/runs/run-1/pin", json!({"value": true}));
+    assert_eq!(pin1.status, 200, "{:?}", pin1.body);
+    assert!(store.load_run("hb-pin", "run-1").unwrap().pinned);
+    release1.send("First completed result.").unwrap();
+    assert!(child1.wait().unwrap().success());
+    server1.join().unwrap();
+    let stored1 = store.load_run("hb-pin", "run-1").unwrap();
+
+    // Interleaving 2: hold the store lock so a concurrent mark waits on it (after its unlocked read
+    // on unfixed code, or before a locked mark on fixed code), finish the run on a fresh lock file,
+    // then let the mark finish.
+    let (mut child2, release2, server2) =
+        spawn_paused_run(&runner, &home, &store, "hb-pin", "run-2", &sock_dir.path().join("s2.sock"));
+    let lock_path = store.codex_home().join("ragon-automations/.lock");
+    let hold = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    hold.lock().unwrap();
+    #[cfg(target_os = "linux")]
+    let hold_id = {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = hold.metadata().unwrap();
+        (meta.dev(), meta.ino())
+    };
+    let api_for_mark = api.clone();
+    let mark_thread = std::thread::spawn(move || {
+        ask(&api_for_mark, "POST", "/api/automations/runs/run-2/pin", json!({"value": true}))
+    });
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let count = std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .flatten()
+                .filter(|entry| {
+                    std::fs::metadata(entry.path())
+                        .is_ok_and(|meta| (meta.dev(), meta.ino()) == hold_id)
+                })
+                .count();
+            if count >= 2 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "mark thread did not open store lock");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    #[cfg(not(target_os = "linux"))]
+    std::thread::sleep(Duration::from_millis(100));
+
+    std::fs::remove_file(&lock_path).unwrap();
+    release2.send("Second completed result.").unwrap();
+    assert!(child2.wait().unwrap().success());
+    server2.join().unwrap();
+    let mid2 = store.load_run("hb-pin", "run-2").unwrap();
+    assert_eq!(
+        (mid2.state, mid2.final_message.as_deref()),
+        (RunState::Done, Some("Second completed result."))
+    );
+
+    let _ = hold.unlock();
+    drop(hold);
+    let pin2 = mark_thread.join().unwrap();
+    assert_eq!(pin2.status, 200, "{:?}", pin2.body);
+    let stored2 = store.load_run("hb-pin", "run-2").unwrap();
+
+    assert_eq!(
+        (
+            stored1.state,
+            stored1.final_message.as_deref(),
+            stored1.pinned,
+            stored2.state,
+            stored2.final_message.as_deref(),
+            stored2.pinned,
+        ),
+        (
+            RunState::Done,
+            Some("First completed result."),
+            true,
+            RunState::Done,
+            Some("Second completed result."),
+            true,
+        ),
+        "run-1={stored1:?}, run-2={stored2:?}"
+    );
+}
