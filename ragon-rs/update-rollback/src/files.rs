@@ -984,6 +984,24 @@ mod tests {
         assert!(!is_gone(&path.join("below")), "not looked at");
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "bug #5105: the open lock may no longer be at its path"]
+    fn taking_a_lock_refuses_a_replaced_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().canonicalize().unwrap().join("lock");
+        let file = open_lock(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        let current = lock(&path).unwrap();
+
+        assert!(
+            take(file, &path).is_err(),
+            "a stale file was accepted while the current lock was held"
+        );
+        drop(current);
+        assert!(lock(&path).is_ok());
+    }
+
     /// Each lock is opened this way, also `update.lock` and those of the services.
     #[cfg(unix)]
     #[test]
