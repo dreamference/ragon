@@ -922,6 +922,7 @@
    "dreamference/node/node_job_sender.py::NodeJobSender._receive": 2,
    "dreamference/node/node_job_sender.py::NodeJobSender._ask": 1,
    "dreamference/node/node_job_sender.py::NodeJobSender._fetch_out": 1,
+   "dreamference/node/node_job_sender.py::NodeJobSender._refresh": 1,
    "dreamference/node/node_lanes.py::NodeLanes.info": 1,
    "dreamference/node/node_model_sync.py::NodeModelSync._inventory": 1,
    "dreamference/node/node_model_sync.py::NodeModelSync._legacy_sync": 1,

@@ -215,11 +215,12 @@ def test_a_job_the_other_node_has_pruned_is_no_longer_offered(monkeypatch):
     fetched = sent_at(timedelta(days=3))
     just_fetched = sent_at(timedelta(days=2))
 
+    held = [kept, fetched, just_fetched]
+
     def answer(cls, record, request, **kwargs):
         job_id = request.split()[-1] if request.startswith("job-fetched") else None
         rows = "".join(
-            json.dumps({"id": one, "status": "done", "out_files": 0}) + "\n"
-            for one in (kept, fetched, just_fetched)
+            json.dumps({"id": one, "status": "done", "out_files": 0}) + "\n" for one in held
         )
         return subprocess.CompletedProcess(request, 0, "" if job_id else rows, "")
 
@@ -227,10 +228,7 @@ def test_a_job_the_other_node_has_pruned_is_no_longer_offered(monkeypatch):
     for job_id in (fetched, just_fetched):
         assert NodeJobSender._receive({"node": "n1"}, job_id, check_out=False)
     # The first of the two was fetched two days ago: the node has removed it since.
-    record = NodeJobSender.sent_dir() / f"{fetched}.json"
-    sent = json.loads(record.read_text())
-    sent["prune_after"] = (datetime.now().astimezone() - timedelta(days=1)).isoformat()
-    record.write_text(json.dumps(sent))
+    held.remove(fetched)
 
     offered = NodeJobSender.sent_ids()
 
