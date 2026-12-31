@@ -68,7 +68,7 @@ if (cd "$repo" && tar --exclude=target -cf - ragon-rs tests/fixtures codex-patch
             --target-dir "${CARGO_TARGET_DIR:-$work/target}" \
             -p ragon-chat --test accounts --test wechat_ilink --test wecom --test kakao -- a_stopped_bridge_
     ) > "$work/log" 2>&1 &&
-        [[ $(awk '/^test result: ok\./ { passed += $4; ignored += $8 } END { print passed + 0, ignored + 0 }' "$work/log") == "4 0" ]]; then
+        [[ $(awk '/^test result: ok\./ { passed += $4; ignored += $8 } END { print passed + 0, ignored + 0 }' "$work/log") == "5 0" ]]; then
         result=PASS
     fi
     if [[ -n ${RUN_EVIDENCE:-} ]]; then
