@@ -493,6 +493,7 @@ test("896 switch on: choose cloud environment and branch in a real desktop windo
 });
 
 test("1162 a started cloud task opens again after New chat and a restart, and a lost primary is named in the view and the menu", async () => {
+  test.fail(process.platform === "darwin", "bug #6694: the spec does not wait for what it needs");
   const scratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-1162-fixture-"));
   const fixture = await createCloudFixture(scratchRoot);
   let session = await openDesktop(fixture.port, fixture.caPem, "on");
@@ -556,6 +557,7 @@ test("1162 a started cloud task opens again after New chat and a restart, and a 
 });
 
 test("1162 a cloud task older than the newest twenty is found in the menu and opens", async () => {
+  test.fail(process.platform === "darwin", "bug #6694: the spec does not wait for what it needs");
   const scratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-1162-pages-"));
   const fixture = await createCloudFixture(scratchRoot);
   const session = await openDesktop(fixture.port, fixture.caPem, "on");

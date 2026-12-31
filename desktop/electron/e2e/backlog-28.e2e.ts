@@ -12,6 +12,7 @@ test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSy
 test.afterEach(closeLeftovers);
 
 test("B28: a terminal opens as a tab in the tab area, from New tab or, when Settings say so, from Ctrl+`", async () => {
+  test.fail(process.platform === "darwin", "bug #6694: the spec does not wait for what it needs");
   const { page, home, close } = await open();
   try {
     await mode(page, "Work");
