@@ -6603,14 +6603,15 @@ class DreamferenceCLIController:
                 cls.display_header()
                 cls._end_model_server(args.port, remove=False)
                 cls._end_node_sidecars(remove=False)
+                sidecar_stopped = True
                 if ModelMatrixRegistry.diffusion_enabled():
-                    sidecar = DiffusionServerManager(
+                    sidecar_stopped = DiffusionServerManager(
                         host=f"http://localhost:{args.diffusion_port}"
-                    )
-                    if sidecar.stop_server(port=args.diffusion_port) is False:
-                        sys.exit(1)
+                    ).stop_server(port=args.diffusion_port)
                 else:
                     DiffusionServerManager.remove_leftover(args.diffusion_port)
+                if sidecar_stopped is False:
+                    sys.exit(1)
             elif args.server_command == _ARG_REMOVE:
                 cls.display_header()
                 cls._end_model_server(args.port, remove=True)

@@ -469,7 +469,7 @@ class DiffusionServerManager:
         )
         reason = (result.stderr or "").strip()
         # No container is the ordinary case on a node whose sidecar never started.
-        if result.returncode and "no such container" not in reason.lower():
+        if result.returncode and not GONE.search(reason):
             _say(
                 f"❌ Container {container_name} is still running: {reason or 'docker stop failed'}"
             )
