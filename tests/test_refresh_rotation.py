@@ -436,3 +436,14 @@ def test_used_tokens_an_earlier_release_left_are_removed_at_the_start(oauth, sto
     store.db.commit()
     RefreshRotation(store)
     assert used_rows(store) == {live_id: 2}
+
+
+@pytest.mark.xfail(strict=True, reason="bug #6198: used tokens of an erased session stay")
+def test_used_tokens_an_earlier_release_left_for_an_erased_session_are_removed_too(oauth, store):
+    strict_session(oauth)
+    (live_id,) = used_rows(store)
+    # The erasure of an account deletes its sessions' own rows.
+    store.db.execute("INSERT INTO refresh_used VALUES ('left-behind', ?, 1.0)", (live_id + 1,))
+    store.db.commit()
+    RefreshRotation(store)
+    assert used_rows(store) == {live_id: 2}
