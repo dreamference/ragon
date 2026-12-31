@@ -896,6 +896,16 @@ def test_a_refused_sign_in_says_whether_the_primary_was_shown_and_nothing_else(t
     assert "private" not in str(refused.value)
 
 
+def test_a_sign_in_that_does_not_end_names_nobody(tmp_path, monkeypatch):
+    monkeypatch.setattr(pairing, "primary_fingerprint", lambda ragon, env: "BA78-16BF")
+    monkeypatch.setattr(pairing, "COMMAND_TIMEOUT_S", 0.2)
+    ragon = fake_ragon(tmp_path, "import time\ntime.sleep(60)\n")
+    with pytest.raises(pairing.Unpairable, match="did not end within") as refused:
+        pairing.sign_in(ragon, {}, "tester", "secret")
+    assert "tester" not in str(refused.value)
+    assert "BA78" not in str(refused.value)
+
+
 def test_pairing_without_a_service_key_or_a_login_names_the_owner_step(tmp_path, monkeypatch):
     ragon = fake_ragon(tmp_path, "print('Not signed in')\nraise SystemExit(1)\n")
     with pytest.raises(pairing.Unpairable, match="service key"):
