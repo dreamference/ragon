@@ -18,7 +18,7 @@ mod writer;
 pub use content::{ContentFree, content_free, output_line};
 pub use format::{Field, Formatter, Kind, MAX_LINE, Value, key, message, quote, render};
 pub use level::Level;
-pub use redact::{ADDR, Env, Redactor, SECRET, SECRETS_TXT, secret_like};
+pub use redact::{ADDR, Env, Redactor, SECRET, SECRETS_TXT, log_reason, secret_like};
 pub use sampler::{Decision, Request, Sampler, Synthetic};
 pub use sink::{FileSink, JournaldSink, Rotation, Sink, StderrSink, under_journald};
 pub use time::{iso_ms, now_ms};

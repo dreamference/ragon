@@ -257,6 +257,13 @@ pub(crate) fn origin(parts: &Split) -> String {
     format!("{}://{host}{port}", parts.scheme)
 }
 
+/// What another program answered, as one line for this program's log: without anything that looks like
+/// a credential, a person's or machine's name, and not longer than 300 characters.
+pub fn log_reason(text: &str) -> String {
+    static REDACTOR: std::sync::LazyLock<Redactor> = std::sync::LazyLock::new(|| Redactor::new(SECRETS_TXT, Env::from_system()));
+    REDACTOR.redact(text, true).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect()
+}
+
 /// A compiled redactor for one [`Env`].
 pub struct Redactor {
     shapes: Vec<(String, Regex)>,
