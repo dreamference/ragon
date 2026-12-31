@@ -662,6 +662,10 @@ psi_watchdog.REPORT_HOLD_S = 0.03
 psi_watchdog.DOCKER_CLI_LIMIT_S = psi_watchdog.INBOX_TIMEOUT_S = LIMIT_S
 psi_watchdog.which = lambda command: command
 sys.unraisablehook = lambda *_: None
+# Put in once, before any thread, and never taken out: a thread that allocates while the hook is
+# swapped can crash Python. This one refuses nothing until it is told to.
+FAR = 1 << 30
+_testcapi.set_nomemory(FAR, 0)
 popen, children = subprocess.Popen, []
 
 def launch(argv, **kwargs):
@@ -709,7 +713,7 @@ def attempt(cut):
         pass
     finally:
         sys.settrace(None)
-        _testcapi.remove_mem_hooks()
+        _testcapi.set_nomemory(FAR, 0)
     took = time.monotonic() - began
     child = children[-1]
     left = child.returncode is None or took > LIMIT_S + 2.5
@@ -765,6 +769,9 @@ from dreamference.vllm_server import psi_watchdog
 
 faulthandler.dump_traceback_later(30, exit=True)  # What stands still, if anything does.
 sys.unraisablehook = lambda *_: None
+# As above.
+FAR = 1 << 30
+_testcapi.set_nomemory(FAR, 0)
 pressure = [0.0, 0.0]
 psi_watchdog.read_memory_pressure_full = lambda: tuple(pressure)
 
@@ -789,7 +796,7 @@ def attempt(skip):
         except MemoryError:  # Before the first thread; every caller goes on after an error.
             pass
         time.sleep(0.002)
-        _testcapi.remove_mem_hooks()
+        _testcapi.set_nomemory(FAR, 0)
         guard._trip("avg60", 27.0, 60.0)
         guard._settled.wait(5)
         return sorted(sent) == ["file", "inbox", "journal"]
@@ -800,7 +807,7 @@ def attempt(skip):
     except (MemoryError, RuntimeError):
         refused = True
     time.sleep(0.002)
-    _testcapi.remove_mem_hooks()
+    _testcapi.set_nomemory(FAR, 0)
     pressure[1] = 27.0
     if refused:  # The caller knows that nobody watches.
         guard.stop()
