@@ -131,6 +131,11 @@ pub fn parse_name(name: &str) -> Option<(String, String)> {
     (valid_id(thread) && valid_id(rollout)).then(|| (thread.to_string(), rollout.to_string()))
 }
 
+/// The title of a thread that continues another on a second device (§8).
+fn continued_title(title: Option<String>, caller: &Caller) -> String {
+    format!("{} (continued on {})", title.unwrap_or_else(|| "A thread".to_string()), caller.name)
+}
+
 /// The id a device publishes under when another device owns the one it has (§8): the same for
 /// the same id and device, so a retry lands in the same place.
 pub fn fork_id(id: &str, device: &str) -> String {
@@ -704,6 +709,11 @@ impl Store {
             record.source = record.source.take().or(facts.source);
             record.base = record.base.take().or(facts.base);
         }
+        // A continuation whose original was not there to name it is named from its own start.
+        if record.fork_of.is_some() && record.name.is_none() && record.preview.is_some() {
+            record.name = Some(continued_title(record.preview.clone(), caller));
+            record.name_hlc = self.clock.tick(&caller.device).to_string();
+        }
         record.length = chain.len();
         record.hash = chain.digest();
         (record.chain, record.chain_len) = chain.saved();
@@ -759,13 +769,17 @@ impl Store {
             (record.name, record.name_hlc) = (sibling.name.clone(), sibling.name_hlc.clone());
         }
         if let Some(original) = upload.fork_of.as_deref() {
-            let Some(source) = inner.rollouts.get(original).filter(|_| fork_id(original, &caller.device) == rollout) else {
+            let source = inner.rollouts.get(original);
+            // An original this store does not hold and has not deleted is one a rebuilt store has
+            // lost: the continuation is still taken, or its new turns could never leave the device.
+            if fork_id(original, &caller.device) != rollout || (source.is_none() && inner.tombstones.contains_key(original)) {
                 return Err(Refusal::BadRequest("not this device's continuation of that thread"));
-            };
-            let title = inner.of_thread(&source.thread).iter().find_map(|r| r.name.clone().or_else(|| r.preview.clone())).unwrap_or_else(|| "A thread".to_string());
-            record.fork_of = Some(source.thread.clone());
-            record.name = Some(format!("{title} (continued on {})", caller.name));
-            record.name_hlc = self.clock.tick(&caller.device).to_string();
+            }
+            record.fork_of = Some(source.map_or_else(|| original.to_string(), |source| source.thread.clone()));
+            if let Some(source) = source {
+                record.name = Some(continued_title(inner.of_thread(&source.thread).iter().find_map(|r| r.name.clone().or_else(|| r.preview.clone())), caller));
+                record.name_hlc = self.clock.tick(&caller.device).to_string();
+            }
         }
         Ok(record)
     }
