@@ -578,10 +578,10 @@ impl Syncer {
         let mut readers = readers(&self.api, room, &config.user_id).await?;
         let peers = peers(&self.dir, room);
         let direct = is_direct(&self.dir, room);
-        // An older direct chat names nobody: whose it is, is known only when one person is allowed,
-        // or when an allowed person and the bot are all the room has had.
+        // An older direct chat names nobody: whose it is, is known only when an allowed person and
+        // the bot are all the room has had.
         let only_one_ever = !readers.former && readers.people.len() == 1 && readers.people.iter().all(|user| config.allowed.contains(user));
-        let unnamed = peers.is_empty() && (!direct || config.allowed.len() == 1 || only_one_ever);
+        let unnamed = peers.is_empty() && (!direct || only_one_ever);
         if readers.people.len() > 1 || !(unnamed || readers.people.is_subset(&peers)) {
             let why = if direct && peers.is_empty() && readers.people.len() == 1 {
                 UNKNOWN_OWNER

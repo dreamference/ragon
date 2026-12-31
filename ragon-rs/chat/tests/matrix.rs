@@ -1192,7 +1192,6 @@ async fn an_older_direct_chat_that_somebody_else_left_is_not_given_to_who_stays(
 
 /// One person is allowed, but somebody else was in the room and left: whose it was is not shown (#2676).
 #[tokio::test]
-#[ignore = "bug #2676"]
 async fn bug_2676_an_older_direct_chat_that_somebody_left_is_not_given_to_the_one_allowed_person() {
     let mut rig = older_chat("older-one-left", &[EVE]).await;
     rig.stand.set(&[(BOT, "join"), (OWNER, "leave"), (EVE, "join")]);
