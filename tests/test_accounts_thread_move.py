@@ -1161,7 +1161,6 @@ def test_an_undone_move_takes_its_index_lines_out_of_the_root(tmp_path, undone, 
     assert {name: (root / name).read_bytes() for name in names if (root / name).exists()} == kept
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6773: a move does not see archived_sessions")
 def test_archived_signal_threads_move_or_are_listed_as_uncertain(tmp_path):
     home, root = _home(tmp_path), tmp_path / "root"
     theirs, _ = _archive(home, THEIR_SIGNAL), _archive(home, UNNAMED_SIGNAL)
@@ -1179,7 +1178,6 @@ def test_archived_signal_threads_move_or_are_listed_as_uncertain(tmp_path):
     assert (home / theirs).is_file() and not (root / theirs).exists()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #6773: a move does not see archived_sessions")
 @pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege on Windows")
 def test_move_refuses_a_redirected_archive_in_the_root(tmp_path):
     home, root = _home(tmp_path), tmp_path / "root"
@@ -1191,3 +1189,30 @@ def test_move_refuses_a_redirected_archive_in_the_root(tmp_path):
     with pytest.raises(AccountsError, match="rollout path"):
         AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
     assert list(other.iterdir()) == [] and not (tmp_path / "bk").exists()
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_manifest_without_the_archived_rollouts_can_still_be_undone(tmp_path, stopped):
+    home, root = _home(tmp_path), tmp_path / "root"
+    _archive(home, OWNER_SIGNAL)
+    AccountsThreadMove.prepare_root(home, root, "7")
+    record: dict = {}
+    after = AccountsThreadMove.move(
+        home, root, [THEIR_SIGNAL], tmp_path / "bk", copied=record.update
+    )
+    # As a release that knew only sessions/ wrote it.
+    if stopped:
+        record["rootContent"] = AccountsThreadMove._content(root, archived=False)
+    else:
+        state = AccountsThreadMove._restore_state(home, root, archived=False)
+        record = {**after, "afterContent": state}
+    del record["archived"]
+    for when in ("before", "after"):
+        for side in record.get(when, {}).values():
+            side["files"] = {
+                rel: digest
+                for rel, digest in side["files"].items()
+                if not rel.startswith("archived_sessions/")
+            }
+    assert AccountsThreadMove.restore(record) == record["before"]["home"]
+    assert AccountsThreadMove.manifest(root)["threads"] == []

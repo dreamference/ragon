@@ -14,7 +14,8 @@ compares the copies byte for byte and row for row, backs up what it changes in t
 and only then removes the threads there. Any failure restores the owner's home from that backup
 and removes the partial copy. The manifest is written before the removal starts, so a move that is
 killed there can be undone from it. It holds the sha256 of every file under the
-owner's `ask/` and `sessions/` before and after, the moved items, and the uncertain list.
+owner's `ask/`, `sessions/` and `archived_sessions/` before and after, the moved items, and the
+uncertain list.
 """
 
 import collections
@@ -75,7 +76,11 @@ PARTLY: Final[str] = (
 )
 RESTORE_STARTED: Final[str] = "restore-started"  # in the backup folder while a restore writes
 LINK: Final[str] = "-> "
-SESSIONS_MARK: Final[str] = "/sessions/"
+# Where rollouts live: by date, and flat once their thread is archived.
+ROLLOUT_FOLDERS: Final[tuple[str, ...]] = ("sessions", "archived_sessions")
+ROLLOUT_PREFIXES: Final[tuple[str, ...]] = tuple(f"{name}/" for name in ROLLOUT_FOLDERS)
+# In a manifest whose files and digests cover the archived rollouts; earlier ones do not.
+ARCHIVED: Final[str] = "archived"
 PARENT_SEGMENT: Final[str] = ".."
 INDEX_FILES: Final[tuple[tuple[str, str], ...]] = (
     ("session_index.jsonl", "id"),
@@ -84,7 +89,7 @@ INDEX_FILES: Final[tuple[tuple[str, str], ...]] = (
 CHAT_MAP: Final[str] = "chat/threads.json"
 SERVED_ACCOUNT: Final[str] = "web/served-account.json"
 # The folders of a home a move changes or compares: no other home may lie inside them.
-MANAGED: Final[tuple[str, ...]] = ("ask", "sessions", "archived_sessions", "shell_snapshots")
+MANAGED: Final[tuple[str, ...]] = ("ask", *ROLLOUT_FOLDERS, "shell_snapshots")
 PROC_FDS: Final[Path] = Path("/proc/self/fd")
 LSOF: Final[str] = "/usr/sbin/lsof"
 LSOF_TIMEOUT_S: Final[int] = 30
@@ -351,6 +356,7 @@ class AccountsThreadMove:
             "before": before,
             "moved": items,
             "backup": str(backup),
+            ARCHIVED: True,
         }
         if dry_run or not threads:
             result["after"] = before
@@ -429,7 +435,8 @@ class AccountsThreadMove:
     ) -> dict[str, Any]:
         cls._refuse_open(home, root)
         started = backup / RESTORE_STARTED
-        state = cls._restore_state(home, root)
+        archived = ARCHIVED in record
+        state = cls._restore_state(home, root, archived=archived)
         if started.exists() or started.is_symlink():
             try:
                 checkpoint = read_json_strict(started)
@@ -444,10 +451,10 @@ class AccountsThreadMove:
             write_json(started, state)
 
         def checkpoint_after_write() -> None:
-            write_json(started, cls._restore_state(home, root))
+            write_json(started, cls._restore_state(home, root, archived=archived))
 
         cls._restore(home, root, backup, record["moved"], checkpoint=checkpoint_after_write)
-        now = cls.manifest(home)
+        now = cls.manifest(home, archived=archived)
         if now != record["before"]["home"]:
             raise AccountsError("after the restore the owner's home differs from its manifest")
         started.unlink()
@@ -459,7 +466,7 @@ class AccountsThreadMove:
     ) -> None:
         if record.get("after"):
             for top, key in ((home, "home"), (root, "root")):
-                if cls.manifest(top) != record["after"][key]:
+                if cls.manifest(top, archived=ARCHIVED in record) != record["after"][key]:
                     raise AccountsError(f"{top} {USED}")
         if AFTER_CONTENT in record and state != record[AFTER_CONTENT]:
             raise AccountsError("One of the homes was used since the move; nothing was restored.")
@@ -474,11 +481,13 @@ class AccountsThreadMove:
         """Checks that only the move's own removal, whole or in part, changed anything since."""
         if ROOT_CONTENT not in record:
             raise AccountsError("the manifest of this stopped move cannot be checked")
-        if cls._content(root) != record[ROOT_CONTENT]:
+        archived = ARCHIVED in record
+        if cls._content(root, archived=archived) != record[ROOT_CONTENT]:
             raise AccountsError(f"{root} {USED}")
         cls._verify_only_removed(record, home)
         moved = record["moved"]
-        before, now = record["before"]["home"]["files"], cls._manifest_files(home)
+        before = record["before"]["home"]["files"]
+        now = cls._manifest_files(home, archived=archived)
         may_go = {rel for item in moved.values() for rel in item["files"]}
         for rel in before.keys() | now.keys():
             if now.get(rel) != before.get(rel) and (rel in now or rel not in may_go):
@@ -523,9 +532,9 @@ class AccountsThreadMove:
             )
 
     @classmethod
-    def _content(cls, home: Path) -> str:
+    def _content(cls, home: Path, *, archived: bool = True) -> str:
         """One digest of what a move handles in a home; the databases count by their rows."""
-        content = {**cls._manifest_files(home), **cls._parts(home)}
+        content = {**cls._manifest_files(home, archived=archived), **cls._parts(home)}
         return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
     @classmethod
@@ -557,7 +566,7 @@ class AccountsThreadMove:
         return hashlib.sha256(json.dumps([schema, facts, tables]).encode()).hexdigest()
 
     @classmethod
-    def _restore_state(cls, home: Path, root: Path) -> dict[str, str]:
+    def _restore_state(cls, home: Path, root: Path, *, archived: bool = True) -> dict[str, str]:
         """Checks the contents a restore can overwrite, including same-count edits."""
         index_names = tuple(name for name, _ in INDEX_FILES)
         database_names = tuple(
@@ -565,23 +574,24 @@ class AccountsThreadMove:
         )
         result = {}
         for key, top in (("home", home), ("root", root)):
-            files = cls._manifest_files(top)
+            files = cls._manifest_files(top, archived=archived)
             files.update({name: cls._digest(top / name) for name in database_names + index_names})
             result[key] = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
         return result
 
     @classmethod
-    def manifest(cls, home: Path) -> dict[str, Any]:
-        """The no-loss manifest of a Ragon home: threads, files under ask/ and sessions/, rows.
+    def manifest(cls, home: Path, *, archived: bool = True) -> dict[str, Any]:
+        """The no-loss manifest of a Ragon home: threads, Ask and rollout files, rows.
 
         Args:
             home: A Ragon home or a person's root.
+            archived: Whether `files` covers archived rollouts, as every new manifest does.
 
         Returns:
             dict[str, Any]: `threads` (sorted ids), `files` (relative path -> sha256 or link
             target), `rows` (database/table -> count) and `lines` (index file -> line count).
         """
-        files = cls._manifest_files(home)
+        files = cls._manifest_files(home, archived=archived)
         rows: dict[str, int] = {}
         threads: list[str] = []
         for path in cls._databases(home):
@@ -600,10 +610,10 @@ class AccountsThreadMove:
         return {"threads": threads, "files": files, "rows": rows, "lines": lines}
 
     @classmethod
-    def _manifest_files(cls, home: Path) -> dict[str, str]:
+    def _manifest_files(cls, home: Path, *, archived: bool = True) -> dict[str, str]:
         files: dict[str, str] = {}
         files.update(cls._tree(home, home / "ask"))
-        for path in cls._session_paths(home, "*"):
+        for path in cls._session_paths(home, "*", archived=archived):
             if path.is_file():
                 files[path.relative_to(home).as_posix()] = cls._digest(path)
         files.update(cls._tree(home, home / "shell_snapshots"))
@@ -818,21 +828,23 @@ class AccountsThreadMove:
 
     @classmethod
     def _rollout_rel(cls, home: Path, thread: str, recorded: str) -> str:
-        """The rollout's path relative to the home, from the recorded path's `sessions/` part."""
+        """The rollout's path relative to the home, from the recorded path's part in it."""
         normalized = recorded.replace("\\", "/")
-        if SESSIONS_MARK in normalized:
-            rel = "sessions/" + normalized.rsplit(SESSIONS_MARK, 1)[1]
-            if cls._checked_rollout_path(home, rel).is_file():
-                return rel
+        for folder in ROLLOUT_FOLDERS:
+            if f"/{folder}/" in normalized:
+                rel = f"{folder}/" + normalized.rsplit(f"/{folder}/", 1)[1]
+                if cls._checked_rollout_path(home, rel).is_file():
+                    return rel
         found = next(cls._session_paths(home, f"rollout-*-{thread}.jsonl"), None)
         return found.relative_to(home).as_posix() if found else ""
 
     @classmethod
-    def _session_paths(cls, home: Path, pattern: str) -> Iterator[Path]:
-        """Yield checked paths from the sessions tree in manifest order."""
-        sessions = cls._checked_rollout_path(home, "sessions")
-        for path in sorted(sessions.rglob(pattern)):
-            yield cls._checked_rollout_path(home, path.relative_to(home).as_posix())
+    def _session_paths(cls, home: Path, pattern: str, *, archived: bool = True) -> Iterator[Path]:
+        """Yield checked paths from the rollout folders in manifest order."""
+        for name in ROLLOUT_FOLDERS if archived else ROLLOUT_FOLDERS[:1]:
+            folder = cls._checked_rollout_path(home, name)
+            for path in sorted(folder.rglob(pattern)):
+                yield cls._checked_rollout_path(home, path.relative_to(home).as_posix())
 
     @classmethod
     def _checked_rollout_path(cls, home: Path, rel: str) -> Path:
@@ -855,7 +867,7 @@ class AccountsThreadMove:
         """Check each rollout path where it will be copied, restored, or removed."""
         rollouts = {rel.replace("\\", "/") for item in items.values() for rel in item["files"]}
         for home, rel in itertools.product(homes, sorted(rollouts)):
-            if rel.startswith("sessions/"):
+            if rel.startswith(ROLLOUT_PREFIXES):
                 cls._checked_rollout_path(home, rel)
 
     @classmethod
@@ -928,7 +940,7 @@ class AccountsThreadMove:
         values = list(row)
         if table != THREADS_TABLE:
             return tuple(values)
-        rollout = next((rel for rel in item["files"] if rel.startswith("sessions/")), "")
+        rollout = next((rel for rel in item["files"] if rel.startswith(ROLLOUT_PREFIXES)), "")
         if ROLLOUT_COLUMN in names and rollout:
             values[names.index(ROLLOUT_COLUMN)] = str(root / rollout)
         folder = item["folder"]
