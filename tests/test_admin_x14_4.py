@@ -263,6 +263,21 @@ def test_fleet_run_export_and_import_round_trip(
     assert by_id_after[LOCAL_NODE]["accepts"] is True
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="bug #6804: invalid stored settings")
+def test_fleet_round_trip_uses_default_for_invalid_stored_setting(cluster_home: Path) -> None:
+    config = ConfigPathResolver.user_path()
+    config.write_text("[sidecars.search]\ncache_seconds = 300\ngeneral = false\n", encoding="utf-8")
+    exported = _run("fleet.export", {"passphrase": PASSPHRASE, "accounts": False})
+    if not exported["ok"]:
+        pytest.fail(str(exported))
+
+    config.unlink()
+    imported = _run("fleet.import", {"file": exported["fields"]["file"], "passphrase": PASSPHRASE})
+    assert imported["ok"] is True, imported["summary"]
+    assert AdminSettings.value("sidecars", "searchCacheSeconds", config) == 30
+    assert AdminSettings.value("sidecars", "searchGeneral", config) is False
+
+
 @pytest.fixture
 def fleet_accounts_backup(cluster_home: Path) -> tuple[dict[str, Any], str]:
     """Export a synthetic primary account through the Admin runner."""
@@ -392,7 +407,19 @@ def test_an_unreadable_workspace_entry_does_not_hide_the_others(
     assert AdminClusterIndexActions._registered_context_roots() == [second]
 
 
-@pytest.mark.parametrize("broken", ["accounts", "settings", "placement"])
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "accounts",
+        pytest.param(
+            "settings",
+            marks=pytest.mark.xfail(
+                strict=True, raises=AssertionError, reason="bug #6804: refused field not named"
+            ),
+        ),
+        "placement",
+    ],
+)
 def test_refused_fleet_import_leaves_settings_nodes_and_placement_unchanged(
     fleet_accounts_backup: tuple[dict[str, Any], str], fleet_restore_home: Path, broken: str
 ) -> None:
@@ -425,6 +452,8 @@ def test_refused_fleet_import_leaves_settings_nodes_and_placement_unchanged(
     restored = _run("fleet.import", {"file": bad, "passphrase": PASSPHRASE})
     assert restored["ok"] is False
     assert on_disk() == before
+    if broken == "settings":
+        assert "server.numSpeculativeTokens" in restored["summary"]
 
 
 @pytest.mark.parametrize("error", [ValueError, OSError])
