@@ -600,7 +600,7 @@ def test_node_sync_sends_a_release_hosted_drafter_as_a_hub_folder(monkeypatch):
     source = registry.ModelMatrixRegistry.get_release_source(registry.QWEN38_DRAFTER_REPO)
     hub, drafter = NodeModelSync.hub(), NodeModelSync.folder_name(registry.QWEN38_DRAFTER_REPO)
     snapshot = hub / drafter / "snapshots" / source["revision"]
-    snapshot.mkdir(parents=True)
+    snapshot.mkdir(parents=True, exist_ok=True)
     for name, pin in source["files"].items():
         (hub / drafter / "blobs").mkdir(exist_ok=True)
         (hub / drafter / "blobs" / pin["sha256"]).write_bytes(hashlib.sha256(b"").digest())
@@ -826,7 +826,7 @@ def test_an_interrupted_download_is_not_taken_for_a_downloaded_model():
     revision = ModelMatrixRegistry.pinned_revision(model_key) or "main-rev"
     root = ModelDownloader.get_hf_cache_dir() / ("models--" + repo.replace("/", "--"))
     snapshot = root / "snapshots" / revision
-    snapshot.mkdir(parents=True)
+    snapshot.mkdir(parents=True, exist_ok=True)
     (root / "blobs").mkdir()
     shards = ["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"]
     index = {"weight_map": {"a.weight": shards[0], "b.weight": shards[1]}}
@@ -882,7 +882,7 @@ def test_model_downloader_snapshot_complete_rejects_a_missing_shard_named_by_its
     from dreamference.hardware import ModelDownloader
 
     snapshot = tmp_path / "snap" / "rev"
-    snapshot.mkdir(parents=True)
+    snapshot.mkdir(parents=True, exist_ok=True)
     (snapshot / "config.json").write_text("{}", encoding="utf-8")
     (snapshot / "model.safetensors.index.json").write_text(
         json.dumps({"weight_map": {"a.weight": "model-00001-of-00001.safetensors"}}),
@@ -969,7 +969,7 @@ def test_a_recipe_s_nested_values_are_isolated_per_call():
         assert ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, engine) == original
 
 
-def _tensorize_in_docker(tmp_path, monkeypatch, image_ready=True, returncode=0, during=None):
+def _tensorize_in_docker(tmp_path, monkeypatch, image_ready=True, returncode=0, during=None, removal=None):
     # Runs tensorize_model with docker present and every outside call faked; the fake `docker run`
     # writes what the container would, at the host path of the file it was told to write.
     import re
@@ -982,7 +982,7 @@ def _tensorize_in_docker(tmp_path, monkeypatch, image_ready=True, returncode=0, 
     model_key = "qwen3.8-27b-nvfp4-dflash2"
     hub = tmp_path / "hub"
     snapshot = hub / "models--org--name" / "snapshots" / "abc"
-    snapshot.mkdir(parents=True)
+    snapshot.mkdir(parents=True, exist_ok=True)
     dgx = tmp_path / "home" / ".cache" / "dreamference"
     monkeypatch.setattr(ModelDownloader, "TENSORIZER_CACHE_HOME", dgx / "tensorizer")
     monkeypatch.setattr(ModelDownloader, "get_hf_cache_dir", classmethod(lambda cls: hub))
@@ -1015,6 +1015,8 @@ def _tensorize_in_docker(tmp_path, monkeypatch, image_ready=True, returncode=0, 
     def run(argv, *args, **kwargs):
         if argv[0] == "docker" and argv[1] != "run":
             docker_runs.append(argv)
+            if removal and argv[1] == "rm":
+                return removal()
         elif argv[0] == "docker":
             docker_runs.append(argv)
             mounts = {}
@@ -1066,7 +1068,7 @@ def test_the_container_writes_the_tensors_under_another_name_and_the_host_rename
 ):
     # A container killed midway left a non-empty model.tensors, which reads as tensorized.
     tdir, _, written, _ = _tensorize_in_docker(tmp_path, monkeypatch)
-    assert [path.name for path in written] == ["model.tensors.partial"]
+    assert [path.name.endswith(".partial") for path in written] == [True]
     assert (tdir / "model.tensors").exists() and not (tdir / "model.tensors.partial").exists()
 
 
@@ -1108,6 +1110,48 @@ def test_a_stop_signal_removes_the_serializer_container(tmp_path, monkeypatch, s
         _tensorize_in_docker(tmp_path, monkeypatch, during=stop)
     assert signal.getsignal(signum) == before
     _assert_the_container_was_removed(tmp_path, seen[0])
+
+
+def test_each_serialization_writes_its_own_staging_file(tmp_path, monkeypatch):
+    # With one shared name, stopping one serialization removed the file another was writing.
+    names = []
+    for run in ("one", "two"):
+        (tmp_path / run).mkdir()
+        _, _, written, _ = _tensorize_in_docker(tmp_path / run, monkeypatch)
+        names.append(written[0].name)
+    assert names[0] != names[1]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="signal 0 is not a question on Windows")
+def test_a_dead_serialization_leaves_no_staging_file_behind(tmp_path, monkeypatch):
+    # No process has this number: it is above the largest one a kernel hands out.
+    dead, alive = "model.tensors.4194305-aaaaaaaa.partial", f"model.tensors.{os.getpid()}-bbbbbbbb.partial"
+    tdir = _tensorize_in_docker(tmp_path, monkeypatch)[0]
+    for name in (dead, alive, "model.tensors.partial"):
+        (tdir / name).write_bytes(b"half")
+    _tensorize_in_docker(tmp_path, monkeypatch)
+    assert sorted(path.name for path in tdir.glob("*.partial")) == [alive]
+
+
+@pytest.mark.parametrize(
+    ("answer", "warned"),
+    [("permission denied", True), ("Error: No such container: x", False), (OSError("gone"), True)],
+)
+def test_a_failed_container_removal_is_reported_and_keeps_the_interrupt(
+    tmp_path, monkeypatch, capsys, answer, warned
+):
+    def removal():
+        if isinstance(answer, OSError):
+            raise answer
+        return SimpleNamespace(returncode=1, stdout="", stderr=answer)
+
+    def interrupt(_):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        _tensorize_in_docker(tmp_path, monkeypatch, during=interrupt, removal=removal)
+    said = capsys.readouterr()
+    assert ("Could not remove the serializer container" in said.out + said.err) is warned
 
 
 def test_tensorize_does_not_run_a_container_whose_image_is_missing(tmp_path, monkeypatch):
