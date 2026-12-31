@@ -23,4 +23,8 @@ test=a_refused_stop_says_so_and_never_says_stopped
 CARGO_INCREMENTAL=0 cargo test --release -j "${CARGO_BUILD_JOBS:-4}" --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" \
     -p ragon-signal --test daemon -- --exact "$test" 2>&1 | tee "$RUN_EVIDENCE/cargo.log"
 expect_cargo_pass "$RUN_EVIDENCE/cargo.log" "$test"
+test=bridge::tests::a_stop_dropped_with_its_turn_is_not_told_with_the_next_one
+CARGO_INCREMENTAL=0 cargo test --release -j "${CARGO_BUILD_JOBS:-4}" --target-dir "${CARGO_TARGET_DIR:-$fixture/target}" \
+    -p ragon-signal --lib -- --exact "$test" 2>&1 | tee "$RUN_EVIDENCE/cargo-dropped.log"
+expect_cargo_pass "$RUN_EVIDENCE/cargo-dropped.log" "$test"
 finish_run
