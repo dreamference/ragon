@@ -49,7 +49,7 @@ fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/ragon-run-4828.XXXXXX") || exit 1
 work=$(cd "$work" && pwd -P) || exit 1
-export CI=1 GIT_TERMINAL_PROMPT=0 CARGO_INCREMENTAL=0 TMPDIR="$work"
+export CI=1 GIT_TERMINAL_PROMPT=0 CARGO_INCREMENTAL=0
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin"
 mkdir -p "$work/source" || exit 1
 
@@ -62,9 +62,13 @@ if (cd "$repo" && tar --exclude=target -cf - ragon-rs tests/fixtures codex-patch
     done
     printf '[workspace]\nresolver = "2"\nmembers = ["signal"]\n' > "$work/source/ragon-rs/Cargo.toml" || exit 1
     cp "$work/source/codex-patches/Cargo.lock" "$work/source/ragon-rs/Cargo.lock" || exit 1
+    # The build keeps the machine's temporary folder: a compiler cache server it starts outlives this run.
     if (
         cd "$work/source/ragon-rs" &&
-        cargo test --release -j "${CARGO_BUILD_JOBS:-4}" \
+        cargo test --no-run --release -j "${CARGO_BUILD_JOBS:-4}" \
+            --target-dir "${CARGO_TARGET_DIR:-$work/target}" \
+            -p ragon-signal --test migrate_command &&
+        TMPDIR="$work" cargo test --release -j "${CARGO_BUILD_JOBS:-4}" \
             --target-dir "${CARGO_TARGET_DIR:-$work/target}" \
             -p ragon-signal --test migrate_command -- retry_accepts_answer_between_runs
     ) > "$work/log" 2>&1 &&
