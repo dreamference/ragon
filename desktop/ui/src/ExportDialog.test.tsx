@@ -208,7 +208,7 @@ describe("an answer's pictures (bug #6562)", () => {
 describe("a long chat's export", () => {
   const turn = (page: number) => ({ items: [{ type: "agentMessage", id: `m${page}`, text: `answer ${page}` }] });
 
-  it.fails("reads past fifty pages (bug #6573)", async () => {
+  it("reads past fifty pages (bug #6573)", async () => {
     let page = 0;
     await mount(async () => {
       page++;
@@ -219,7 +219,7 @@ describe("a long chat's export", () => {
     expect(preview()).toContain("answer 51");
   });
 
-  it.fails("says the chat could not be read when a cursor comes again (bug #6573)", async () => {
+  it("says the chat could not be read when a cursor comes again (bug #6573)", async () => {
     let page = 0;
     await mount(async () => {
       page++;

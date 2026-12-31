@@ -15,12 +15,15 @@ import type { RpcClient } from "./rpc";
 async function allTurns(client: RpcClient, threadId: string): Promise<Turn[]> {
   const turns: Turn[] = [];
   let cursor: string | null = null;
-  for (let page = 0; page < 50; page++) {
+  const seen = new Set<string>();
+  do {
     const answer = (await client.request("thread/turns/list", { threadId, limit: 100, sortDirection: "asc", itemsView: "full", ...(cursor ? { cursor } : {}) })) as { data?: Turn[]; nextCursor?: string | null };
     turns.push(...(answer.data ?? []));
     cursor = answer.nextCursor ?? null;
-    if (!cursor) break;
-  }
+    // A cursor that comes again would be read for ever, and stopping there would save part of the chat.
+    if (cursor && seen.has(cursor)) throw new Error("the server sent the same page twice");
+    if (cursor) seen.add(cursor);
+  } while (cursor);
   return turns;
 }
 
