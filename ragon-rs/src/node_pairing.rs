@@ -335,10 +335,19 @@ fn keys_lock(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(lock)
 }
 
+/// A missing key list is empty; a list we cannot read must be left alone.
+fn read_key_list(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!("could not read {}: {error}", path.display())),
+    }
+}
+
 /// The node half of `authorize`: puts the restricted line for `public_key` into `path`.
 pub fn authorize(path: &Path, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<(), String> {
     let _lock = keys_lock(path).map_err(|e| e.to_string())?;
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let existing = read_key_list(path)?;
     let text = with_authorised(&existing, public_key, serve_command_for)?;
     write_private(path, &text).map_err(|e| e.to_string())
 }
@@ -346,11 +355,7 @@ pub fn authorize(path: &Path, public_key: &str, serve_command_for: &dyn Fn(&str)
 /// Authorises a primary's key for its first proof only: which node this is ([`with_probe`]).
 pub fn stage(path: &Path, public_key: &str) -> Result<(), String> {
     let _lock = keys_lock(path).map_err(|e| e.to_string())?;
-    // A file that is there but cannot be read holds somebody's keys: it is not written over.
-    let existing = match std::fs::read_to_string(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.to_string()),
-        read => read.unwrap_or_default(),
-    };
+    let existing = read_key_list(path)?;
     match with_probe(&existing, public_key, &serve_command)? {
         Some(text) => write_private(path, &text).map_err(|e| e.to_string()),
         None => Ok(()),
@@ -2256,6 +2261,42 @@ mod tests {
         assert!(stage(&keys, KEY).is_err() && promote(&keys, KEY, || Ok(None)).is_err());
         assert_eq!(std::fs::read(&keys).unwrap(), unreadable);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn authorize_leaves_a_key_file_it_cannot_read() {
+        let home = tempfile::tempdir().unwrap();
+        let keys = authorized_keys_path(home.path());
+        authorize(&keys, KEY, &command).unwrap();
+        assert_eq!(std::fs::read_to_string(&keys).unwrap(), with_authorised("", KEY, &command).unwrap());
+
+        let before = b"ssh-ed25519 AAAAown \xff\n";
+        std::fs::write(&keys, before).unwrap();
+        let result = authorize(&keys, KEY, &command);
+        assert_eq!(std::fs::read(&keys).unwrap(), before);
+        assert!(result.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn authorize_leaves_a_key_file_without_read_permission() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let keys = authorized_keys_path(home.path());
+        std::fs::create_dir(keys.parent().unwrap()).unwrap();
+        let before = b"ssh-ed25519 AAAAown owned\n";
+        std::fs::write(&keys, before).unwrap();
+        let original_permissions = std::fs::metadata(&keys).unwrap().permissions();
+        std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o200)).unwrap();
+        if std::fs::read(&keys).is_ok() {
+            // A privileged test account may read despite the mode bits.
+            return;
+        }
+        let result = authorize(&keys, KEY, &command);
+        std::fs::set_permissions(&keys, original_permissions).unwrap();
+        assert_eq!(std::fs::read(&keys).unwrap(), before);
+        assert!(result.is_err());
     }
 
     /// Tracker #1559: what a pairing request asks before it says that the primary's key is gone.

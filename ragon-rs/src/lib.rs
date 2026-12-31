@@ -2620,7 +2620,8 @@ pub fn configure_codex_home(
     // A writable root of the sandbox (see `updated_config`) has to exist to be mounted.
     let _ = std::fs::create_dir_all(codex_home.join("skills"));
     let config_path = codex_home.join("config.toml");
-    let existing = read_config_or_empty(&config_path)?;
+    let existing =
+        read_config_for_update(&config_path).with_context(|| format!("could not read {}", config_path.display()))?;
     // 0.9.9 and 0.9.10 forced `features.remote_plugin = false` into `config.toml`; lift that
     // forced setting once when upgrading to 0.9.11 (V18 / S26) so the primary's plugin mirror is
     // enabled by default while a user's own later `remote_plugin = false` is kept.
@@ -2657,15 +2658,16 @@ fn lift_legacy_forced_remote_plugin(existing: &str) -> String {
     existing.to_string()
 }
 
-/// Treat a missing config as a first start, preserving any file that cannot be read.
-pub(crate) fn read_config_or_empty(path: &Path) -> anyhow::Result<String> {
+/// For read-modify-write updates, only a missing config can be treated as empty; a link whose
+/// target is gone is not missing.
+pub(crate) fn read_config_for_update(path: &Path) -> std::io::Result<String> {
     match std::fs::read_to_string(path) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound
-            && std::fs::symlink_metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            && std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
         {
             Ok(String::new())
         }
-        result => result.with_context(|| format!("could not read {}", path.display())),
+        result => result,
     }
 }
 
@@ -5002,6 +5004,25 @@ args = ["apps", "serve", "gmail"]
         assert_eq!(std::fs::read(&config).unwrap(), bytes, "startup overwrote config.toml");
         let error = result.unwrap_err();
         assert!(error.to_string().contains(&config.display().to_string()), "{error:#}");
+    }
+
+    #[test]
+    fn config_writers_preserve_unreadable_agent_settings() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        let before = [0xff];
+        std::fs::write(&config, before).unwrap();
+        let model = ServedModel { id: "m".into(), max_model_len: 1024, owned_by: String::new() };
+
+        assert!(configure_codex_home(
+            home.path(), DEFAULT_VLLM_HOST, &model, &[], &prompt::Parts::default(),
+            &prompt::Prompt::default_prompt(), true,
+        ).is_err());
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+        assert!(compaction::register_ledger_hook(&config, true).is_err());
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+        assert!(worktree::write_mode(home.path(), worktree::Mode::Local).is_err());
+        assert_eq!(std::fs::read(&config).unwrap(), before);
     }
 
     #[test]

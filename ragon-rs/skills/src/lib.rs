@@ -197,7 +197,11 @@ fn things(count: usize, noun: &str) -> String {
 
 /// Rewrites the launcher's entries in `config.toml`, leaving the file alone when nothing changes.
 fn write_config_entries(config: &Path, plan: &Plan) -> Result<(), String> {
-    let existing = std::fs::read_to_string(config).unwrap_or_default();
+    let existing = match std::fs::read_to_string(config) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("could not read {}: {error}", config.display())),
+    };
     let updated = config_entries::with_managed(&existing, &plan.config_entries());
     let text = match &updated {
         Ok(text) => text.clone(),
@@ -471,6 +475,19 @@ mod tests {
 
     fn config(fixture: &Fixture) -> String {
         std::fs::read_to_string(fixture.codex_home.join("config.toml")).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_start_preserves_unreadable_agent_settings() {
+        let fixture = Fixture::new("start-unreadable-config");
+        fixture.skill(".agents/skills/fixture", "fixture", "");
+        disable(&fixture.machine(), "fixture").unwrap();
+        let config = fixture.codex_home.join("config.toml");
+        let before = [0xff];
+        std::fs::write(&config, before).unwrap();
+        let started = start(&fixture.machine(), false, "t1");
+        assert!(started.lines.iter().any(|line| line.contains("could not read") && line.contains("config.toml")));
+        assert_eq!(std::fs::read(&config).unwrap(), before);
     }
 
     #[test]

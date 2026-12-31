@@ -546,7 +546,7 @@ pub fn register(codex_home: &Path, interactive: bool) {
     let has_hooks_json = codex_home.join("hooks.json").is_file();
     let install = || -> anyhow::Result<()> {
         let exe = std::env::current_exe()?;
-        let existing = crate::read_config_or_empty(&config)?;
+        let existing = crate::read_config_for_update(&config)?;
         let updated = with_advisor_hooks(&existing, &config, &exe, &hooks, !has_hooks_json, cfg!(windows))?;
         if updated != existing {
             crate::write_atomically(&config, updated.as_bytes())?;

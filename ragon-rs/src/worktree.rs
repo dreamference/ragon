@@ -117,7 +117,8 @@ fn config_path(codex_home: &Path) -> PathBuf {
 /// Writes the setting, keeping everything else in the file as it was.
 pub fn write_mode(codex_home: &Path, mode: Mode) -> Result<PathBuf, String> {
     let path = config_path(codex_home);
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let existing = crate::read_config_for_update(&path)
+        .map_err(|err| format!("could not read {}: {err}", path.display()))?;
     let mut document: toml_edit::DocumentMut =
         existing.parse().map_err(|err| format!("{} is not valid TOML: {err}", path.display()))?;
     if !document.get("desktop").is_some_and(toml_edit::Item::is_table) {
