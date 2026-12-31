@@ -571,6 +571,41 @@ pub fn user_config_file() -> Option<PathBuf> {
     Some(user_config_in(&home_dir()?))
 }
 
+/// Beside the user-level configuration file: whoever changes that file holds it, Ragon's Python too
+/// (`USER_LOCK_FILE` in dreamference/config/config_file_storage_manager.py).
+const USER_LOCK_FILE: &str = ".config.lock";
+
+/// Waits until nobody else is changing `file`, a user-level configuration file, and keeps it so
+/// until the answer is dropped: taken before the file is read, no change made meanwhile is lost or
+/// put back over this one. None for any other file. None too when the lock cannot be had in ten
+/// seconds: `/airgapped default on` has to be saved also then.
+pub fn hold_user_config(file: &Path) -> Option<std::fs::File> {
+    if !file.ends_with(".config/dreamference/config.toml") {
+        return None;
+    }
+    let folder = file.parent()?;
+    std::fs::create_dir_all(folder).ok()?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).append(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let lock = options.open(folder.join(USER_LOCK_FILE)).ok()?;
+    #[cfg(unix)]
+    if let Ok(owner) = std::fs::metadata(folder) {
+        // Made by root in another account's folder, it must not shut that account out.
+        use std::os::unix::fs::MetadataExt;
+        let _ = std::os::unix::fs::fchown(&lock, Some(owner.uid()), Some(owner.gid()));
+    }
+    for _ in 0..200 {
+        match lock.try_lock() {
+            Ok(()) => return Some(lock),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(std::fs::TryLockError::Error(_)) => return None,
+        }
+    }
+    None
+}
+
 /// The user-level configuration file of the user whose home folder is `home`.
 fn user_config_in(home: &Path) -> PathBuf {
     home.join(".config").join("dreamference").join("config.toml")
