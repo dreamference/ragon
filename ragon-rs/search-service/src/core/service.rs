@@ -650,7 +650,7 @@ mod tests {
             .send()
             .await
             .unwrap();
-        assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let body: Value = reply.json().await.unwrap();
         assert!(body["error"].as_str().unwrap().contains("videos"));
         assert_eq!(calls.load(Ordering::SeqCst), 0);

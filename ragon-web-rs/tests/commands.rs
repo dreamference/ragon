@@ -506,6 +506,31 @@ fn a_time_range_no_engine_can_apply_is_said_and_is_not_an_outage() {
 }
 
 #[test]
+fn search_does_not_tell_a_category_without_an_engine_as_an_outage() {
+    let refusing = Server::start(|_| {
+        response(
+            "422 Unprocessable Entity",
+            "application/json",
+            br#"{"error":"No enabled search engines for these categories"}"#,
+            "",
+        )
+    });
+    let env = [("DREAMFERENCE_SEARXNG_URL", refusing.base.as_str())];
+    let output = search(&["-c", "videos", "q"], &env);
+    assert_eq!(output.status.code(), Some(1));
+    let printed = stdout(&output);
+    assert!(printed.contains("No enabled search engines"), "{printed}");
+    assert!(printed.contains("Search again without -c"), "{printed}");
+    assert!(!printed.contains("unavailable for now"), "{printed}");
+
+    // A general search has no -c to leave out.
+    let printed = stdout(&search(&["other"], &env));
+    assert!(printed.contains("switched off"), "{printed}");
+    assert!(!printed.contains("without -c"), "{printed}");
+    assert!(!printed.contains("unavailable for now"), "{printed}");
+}
+
+#[test]
 fn search_names_the_command_that_starts_an_unreachable_searxng() {
     let output = search(
         &["q"],
