@@ -87,7 +87,8 @@ def test_a_default_engine_that_cannot_start_is_replaced_by_sglang_with_one_warni
     assert harness.engines[0] in (None, ENGINE_RAGON)
     first, fallback = harness.origins
     assert first is None and fallback is not None
-    assert "stop" not in harness.events and "remove" not in harness.events
+    assert ("stop" in harness.events) == (failure == "fatal")
+    assert "remove" not in harness.events
     out = capsys.readouterr().out
     warnings = [line for line in out.splitlines() if "serving with SGLang instead" in line]
     assert len(warnings) == 1 and warnings[0].startswith("⚠️")
