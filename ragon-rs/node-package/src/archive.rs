@@ -202,7 +202,7 @@ fn stage_with_manifest_sync(
     archive: &Path,
     tree: &Path,
     models: &Path,
-    _sync_manifest: impl FnOnce(&File) -> std::io::Result<()>,
+    sync_manifest: impl FnOnce(&File) -> std::io::Result<()>,
 ) -> Result<Staged, String> {
     let mut opened = open(archive)?;
     let incoming_root = models.join(INCOMING);
@@ -238,8 +238,9 @@ fn stage_with_manifest_sync(
         }
         let list = tree.join(MANIFEST);
         // A new file only: what lies at the name, a link too, is not written into.
-        made.file(&list)?
-            .write_all(opened.manifest.to_json().as_bytes())
+        let mut file = made.file(&list)?;
+        file.write_all(opened.manifest.to_json().as_bytes())
+            .and_then(|()| sync_manifest(&file))
             .map_err(|e| format!("could not write {}: {e}", list.display()))?;
         Ok(Staged { manifest: opened.manifest.clone(), incoming, unchanged })
     })();
@@ -581,7 +582,6 @@ ef01 *two.zip
     }
 
     #[test]
-    #[ignore = "bug #6613: staging does not sync the manifest"]
     fn stage_syncs_manifest_before_returning() {
         let dir = tmp();
         let (zip, tree, models) = (dir.join("a.zip"), dir.join("staging"), dir.join("models"));
