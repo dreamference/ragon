@@ -1225,7 +1225,7 @@ async fn a_primary_accepts_its_own_name_and_network_address() {
     folders.iter().for_each(|folder| std::fs::create_dir_all(folder).unwrap());
     let served = |folder: &Path, id: &str| {
         let served = secure_server_named(folder, id, "DNS:localhost,IP:127.0.0.1")?;
-        std::fs::write(folder.join("www/ragon/v1/info"), format!(r#"{{"node_id":"{id}","name":"Own-Box","primary_id":"{id}","accounts":false}}"#)).unwrap();
+        page(&folder.join("www/ragon/v1/info"), &format!(r#"{{"node_id":"{id}","name":"Own-Box","primary_id":"{id}","accounts":false}}"#)).unwrap();
         Some(served)
     };
     let Some((_own, host, ca)) = served(&folders[0], "t-own") else {
