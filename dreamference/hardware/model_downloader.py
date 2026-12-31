@@ -35,6 +35,10 @@ def _say(text: str) -> None:
     sys.stdout.write(f"{text}\n")
 
 
+# What docker says of a container that is already gone.
+_NO_CONTAINER: Final = "No such container"
+
+
 class ModelDownloader:
     """Utility class managing pre-downloading and local cache verification for LLM weights.
 
@@ -220,7 +224,7 @@ class ModelDownloader:
                 ["docker", "rm", "-f", container], capture_output=True, text=True
             )
             # With --rm the container can be gone already.
-            gone = removed.returncode == 0 or "No such container" in removed.stderr
+            gone = removed.returncode == 0 or _NO_CONTAINER in removed.stderr
             detail = "" if gone else removed.stderr.strip() or f"exit {removed.returncode}"
         except (OSError, subprocess.SubprocessError) as error:
             detail = str(error)
@@ -238,7 +242,7 @@ class ModelDownloader:
 
         Not on Windows, where asking about a process with signal 0 is not harmless.
         """
-        if os.name != "posix":
+        if sys.platform.startswith("win"):
             return
         for stale in tdir.glob("model.tensors*.partial"):
             pid = stale.name.removeprefix("model.tensors.").split("-", 1)[0]
