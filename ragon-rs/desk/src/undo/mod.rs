@@ -515,9 +515,6 @@ impl SnapshotStore {
             unkept_streams: walk.unkept,
             stepped_to: None,
         };
-        // New work ends the retry of a cut-off undo: the next undo is about this change, and
-        // the old destination is evicted like any other snapshot.
-        meta.restoring_to = None;
         meta.snapshots.push(record.clone());
 
         let (store_bytes, dropped_ids) =
@@ -528,6 +525,10 @@ impl SnapshotStore {
                     return Err(err);
                 }
             };
+        // New work ends the retry of a cut-off undo, once it is kept: the next undo is about this
+        // change, and the old destination is evicted like any other snapshot. Until then the
+        // destination stays pinned, so a snapshot the cap refuses does not take it away.
+        meta.restoring_to = None;
         self.save_metadata(&meta)?;
 
         Ok(SnapshotOutcome {
