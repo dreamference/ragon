@@ -4,7 +4,7 @@
 // both ways, environments read from .codex/ and .ragon/ and written to .ragon/ only, and a
 // task's output. Each repository lives in a temporary folder with no global git configuration.
 import { execFileSync, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import crypto, { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -60,6 +60,72 @@ function repo(): { source: string; root: string } {
 }
 
 describe("managed worktrees", () => {
+  describe("copy-only Hand off", () => {
+    const bytes = (cwd: string) => {
+      const dir = run(cwd, "rev-parse", "--absolute-git-dir");
+      return [fs.readFileSync(path.join(dir, "index")), fs.readFileSync(path.join(dir, "HEAD")),
+        fs.readFileSync(path.join(cwd, "src/main.py")), run(cwd, "rev-parse", "HEAD")];
+    };
+
+    it("flushes the staged and mixed-line-ending working versions before publishing (#6463)", async () => {
+      const { source, root } = repo();
+      run(source, "config", "core.autocrlf", "true");
+      const file = "src/main.py";
+      fs.writeFileSync(path.join(source, file), "staged\n");
+      run(source, "add", file);
+      const mixed = Buffer.from("one\r\ntwo\nthree\r\n");
+      fs.writeFileSync(path.join(source, file), mixed);
+      const before = bytes(source);
+      const hash = (data: Buffer) => crypto.createHash("sha256").update(data).digest("hex");
+      let published = false;
+      const result = await worktree.handOff("toWorktree", null, source, root, "t1", (link) => {
+        expect(hash(fs.readFileSync(path.join(link.checkout, file)))).toBe(hash(mixed));
+        expect(run(link.checkout, "show", ":" + file)).toBe("staged");
+        expect(fs.readFileSync(path.join(link.checkout, ".env"), "utf8")).toBe("TOKEN=local\n");
+        published = true;
+      });
+      expect(published).toBe(true);
+      expect(await worktree.owner(result.link.checkout)).toBe("t1");
+      expect(bytes(source)).toEqual(before);
+    });
+
+    it.each(["toLocal", "toWorktree"] as const)("refuses %s before writing any file at an occupied destination (#6497)", async (direction) => {
+      const { source, root } = repo();
+      const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      const [from, to] = direction === "toLocal" ? [created.root, source] : [source, created.root];
+      fs.writeFileSync(path.join(from, "a-new"), "first");
+      fs.writeFileSync(path.join(from, "z-new"), "second");
+      fs.writeFileSync(path.join(to, "z-new"), "already here");
+      const before = bytes(from);
+      await expect(worktree.handOff(direction, created.root, source, root, "t1")).rejects.toThrow("z-new");
+      expect(fs.existsSync(path.join(to, "a-new"))).toBe(false);
+      expect(fs.readFileSync(path.join(to, "z-new"), "utf8")).toBe("already here");
+      expect(bytes(from)).toEqual(before);
+    });
+
+    it("a refused first handoff leaves no registered worktree (#6440)", async () => {
+      const { source, root } = repo();
+      fs.writeFileSync(path.join(run(source, "rev-parse", "--absolute-git-dir"), "MERGE_HEAD"), run(source, "rev-parse", "HEAD"));
+      const before = bytes(source);
+      const registered = run(source, "worktree", "list", "--porcelain");
+      await expect(worktree.handOff("toWorktree", null, source, root, "t1")).rejects.toThrow(/merge/);
+      expect(run(source, "worktree", "list", "--porcelain")).toBe(registered);
+      expect(bytes(source)).toEqual(before);
+    });
+
+    it("a stop at publication preserves the original checkout and branch (#6466)", async () => {
+      const { source, root } = repo();
+      const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      await worktree.createBranch(created.root, "topic");
+      fs.writeFileSync(path.join(created.root, "draft"), "keep");
+      const before = bytes(created.root);
+      await expect(worktree.handOff("toLocal", created.root, source, root, "t1", () => { throw Error("stop at link"); }))
+        .rejects.toThrow("stop at link");
+      expect(bytes(created.root)).toEqual(before);
+      expect(fs.readFileSync(path.join(created.root, "draft"), "utf8")).toBe("keep");
+    });
+  });
+
   it("handoff preserves the source and branch when an LFS path cannot be applied", async () => {
     const { source, root } = repo();
     const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
