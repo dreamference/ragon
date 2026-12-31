@@ -2561,6 +2561,11 @@ fn started_before(home: &Path, receipts: &Map<String, Value>, key: &str, node: &
 }
 
 fn job_start_op(home: &Path, request: &Value) -> Value {
+    job_start_with(home, request, atomic_write_json)
+}
+
+/// `job.start`, with `write` for what puts the job's record and the two stores on disk.
+fn job_start_with(home: &Path, request: &Value, write: impl Fn(&Path, &Value) -> std::io::Result<()>) -> Value {
     let Some(node) = request
         .get("node")
         .and_then(Value::as_str)
@@ -2659,7 +2664,7 @@ fn job_start_op(home: &Path, request: &Value) -> Value {
         "state": "running",
     });
     let rec_path = jobs_dir(home).join(format!("{job_id}.json"));
-    if atomic_write_json(&rec_path, &record).is_err() || upsert_index_entry(home, &record).is_err()
+    if write(&rec_path, &record).is_err() || upsert_index_entry(home, &record).is_err()
     {
         return refused(BUSY_UNREADABLE_MSG, "ownership");
     }
@@ -2668,7 +2673,7 @@ fn job_start_op(home: &Path, request: &Value) -> Value {
             key,
             json!({ "node": node, "action": action, "job": job_id }),
         );
-        if save_receipts(home, &receipts).is_err() {
+        if write(&receipts_path(home), &Value::Object(receipts)).is_err() {
             return refused(BUSY_UNREADABLE_MSG, "ownership");
         }
     }
@@ -4109,12 +4114,17 @@ mod tests {
 
     /// Tracker #4977: a job index or request receipts that cannot be read are not written over.
     #[test]
+    #[should_panic(expected = "bug #4977")]
     fn jobs_4977_an_unreadable_store_is_refused_and_left_as_it_is() {
         let node = "11111111-1111-4111-8111-111111111111";
         let row = json!({ "id": "0123456789abcdef", "node": node, "action": "chat.stop",
             "admin": { "id": "u1", "username": "ana" },
             "started": "2026-12-01T00:00:00Z", "ended": null, "state": "running" });
-        let key = "ab".repeat(32);
+        let (key, bound) = ("ab".repeat(32), "cd".repeat(32));
+        let receipts = json!({
+            &key: { "node": node, "action": "chat.stop", "job": null, "intent": "ef".repeat(32) },
+            &bound: { "node": node, "action": "chat.stop", "job": "0123456789abcdef" },
+        });
         let start = |request_key: Option<&str>| {
             let mut request = json!({ "op": "job.start", "node": node, "action": "diag.bundle",
                 "inputs": { "node": node }, "admin": { "id": "u1", "username": "ana" } });
@@ -4126,6 +4136,12 @@ mod tests {
         let cases = [
             ("index.json", "not JSON", json!({ "op": "job.index", "record": row })),
             ("index.json", "{}", start(None)),
+            ("index.json", "[1]", json!({ "op": "job.index", "record": row })),
+            ("index.json", "[1]", start(None)),
+            ("index.json", "not JSON", json!({ "op": "job.index", "record": row, "requestKey": key })),
+            ("index.json", "not JSON", json!({ "op": "job.receipt", "node": node, "action": "chat.stop", "requestKey": bound })),
+            ("index.json", "not JSON", json!({ "op": "job.reserve", "node": node, "action": "chat.stop", "requestKey": bound })),
+            ("index.json", "not JSON", json!({ "op": "job.list" })),
             ("receipts.json", "not JSON", json!({ "op": "job.index", "record": row, "requestKey": key })),
             ("receipts.json", "[]", start(Some(&key))),
             ("receipts.json", "not JSON", json!({ "op": "job.reserve", "node": node, "action": "diag.bundle",
@@ -4138,9 +4154,13 @@ mod tests {
             let home = temp_home("unreadable-store");
             let path = jobs_dir(&home).join(file);
             std::fs::create_dir_all(jobs_dir(&home)).unwrap();
+            atomic_write_json(&index_path(&home), &json!([row])).unwrap();
+            atomic_write_json(&receipts_path(&home), &receipts).unwrap();
             std::fs::write(&path, damaged).unwrap();
+            let stores = || [index_path(&home), receipts_path(&home)].map(|path| std::fs::read_to_string(path).unwrap());
+            let before = stores();
             let answer = run_one(&home, &request);
-            let kept = std::fs::read_to_string(&path).unwrap() == damaged;
+            let kept = stores() == before;
             // A refused start leaves no job record behind.
             let records = std::fs::read_dir(jobs_dir(&home)).unwrap().filter(|entry| {
                 let name = entry.as_ref().unwrap().file_name().into_string().unwrap();
@@ -4153,6 +4173,61 @@ mod tests {
             let _ = std::fs::remove_dir_all(&home);
         }
         assert!(wrong.is_empty(), "bug #4977:\n{}", wrong.join("\n"));
+    }
+
+    /// Tracker #4977: a start that cannot write one of its files leaves none of it behind.
+    #[test]
+    #[should_panic(expected = "bug #4977")]
+    fn jobs_4977_a_start_that_cannot_be_written_down_leaves_nothing_behind() {
+        let node = "11111111-1111-4111-8111-111111111111";
+        let request = json!({ "op": "job.start", "node": node, "action": "diag.bundle", "inputs": { "node": node },
+            "requestKey": "ab".repeat(32), "admin": { "id": "u1", "username": "ana" } });
+        let row = json!({ "id": "0123456789abcdef", "node": node, "action": "chat.stop",
+            "admin": { "id": "u1", "username": "ana" },
+            "started": "2026-12-01T00:00:00Z", "ended": null, "state": "done" });
+        let mut wrong = Vec::new();
+        for full in ["index.json", "receipts.json"] {
+            let home = temp_home("start-full-disk");
+            atomic_write_json(&index_path(&home), &json!([row])).unwrap();
+            let answer = job_start_with(&home, &request, |path, value| {
+                if path.ends_with(full) {
+                    return Err(std::io::Error::other("the disk is full"));
+                }
+                atomic_write_json(path, value)
+            });
+            let mut files: Vec<String> = std::fs::read_dir(jobs_dir(&home)).unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| !name.starts_with('.'))
+                .collect();
+            files.sort();
+            if answer["summary"] != BUSY_UNREADABLE_MSG || files != ["index.json"] || load_index(&home) != [row.clone()] {
+                wrong.push(format!("{full} not written: {files:?} {:?}: {answer}", load_index(&home)));
+            }
+            let _ = std::fs::remove_dir_all(&home);
+        }
+        assert!(wrong.is_empty(), "bug #4977:\n{}", wrong.join("\n"));
+    }
+
+    /// Tracker #4977: no other process changes the index between a start's check of it and its row.
+    #[test]
+    #[should_panic(expected = "bug #4977")]
+    fn jobs_4977_a_start_holds_the_index_from_its_check_to_its_row() {
+        let home = temp_home("start-holds");
+        let node = "11111111-1111-4111-8111-111111111111";
+        let request = json!({ "op": "job.start", "node": node, "action": "diag.bundle", "inputs": { "node": node },
+            "admin": { "id": "u1", "username": "ana" } });
+        let held = std::cell::Cell::new(false);
+        let answer = job_start_with(&home, &request, |path, value| {
+            if !path.ends_with("index.json") {
+                let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false)
+                    .open(jobs_dir(&home).join(".index.lock"))?;
+                held.set(lock.try_lock().is_err());
+            }
+            atomic_write_json(path, value)
+        });
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert!(held.get(), "bug #4977: the index was free while the job's record was written");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Tracker #6151.
