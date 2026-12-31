@@ -143,7 +143,8 @@ fn stub_of(id: &'static str, taken: &'static [&'static str], mut first_open: boo
                         {"id": 9, "client_id": "ragon-desktop", "machine": "phone", "created": 2.5, "last_use": null, "current": false}]}),
                 ),
                 ("POST", "/ragon/v1/bindings/redeem") if auth.ends_with("sk-ragon-svc") && parsed["code"] == "ABC234" => {
-                    (200, json!({"id": "b1", "username": "ann", "key": "sk-ragon-bound", "chat_kind": parsed["chat_kind"], "chat_identity": parsed["chat_identity"]}))
+                    let key = if taken.contains(&"large-binding") { "x".repeat(262_144) } else { "sk-ragon-bound".into() };
+                    (200, json!({"id": "b1", "username": "ann", "key": key, "chat_kind": parsed["chat_kind"], "chat_identity": parsed["chat_identity"]}))
                 }
                 ("POST", "/ragon/v1/bindings/redeem") => (401, json!({"error": "invalid_token"})),
                 ("POST", "/ragon/v1/bindings") if taken.contains(&"signal-password") && parsed["password"] != "right" => {
@@ -1535,4 +1536,45 @@ async fn pair_signal_remove_checks_the_binding_owner_before_listing() {
     let (code, out) = pair_in(&args, &stub, &home, &home, "").await;
     assert_eq!(code, 0, "{out}");
     assert_eq!(asked(&stub, "DELETE /ragon/v1/bindings/b-signal"), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn pair_signal_reports_how_to_end_a_binding_after_write_failure() {
+    const CASE: &str = "pair_signal_reports_how_to_end_a_binding_after_write_failure";
+    if let Some(gate) = std::env::var_os("SIGNAL_TEST_WRITE_GATE") {
+        let base = PathBuf::from(std::env::var_os("SIGNAL_TEST_WRITE_PROFILE").unwrap());
+        let file = base.join("binding.json");
+        let args = ["signal", "--identity", "+15550001", "--out", file.to_str().unwrap()].map(str::to_string);
+        let mut input = Cursor::new(Vec::new());
+        let mut output = Vec::new();
+        let mut io = Io { input: &mut input, out: &mut output, tty: false };
+        let result = commands::run_pair_for_platform(&args, gate.to_str().unwrap(), &base.join(".ragon"), Some(&base), &mut io, true).await;
+        let error = match result {
+            Err(error) => format!("{error:#}"),
+            Ok(_) => panic!("a partial binding response was accepted"),
+        };
+        assert!(error.contains("File too large"), "{error}");
+        assert!(error.contains("sign in as ann and remove Signal +15550001"), "{error}");
+        assert!(!file.exists(), "a truncated response was left behind");
+        return;
+    }
+
+    let stub = stub(&["company-only", "large-binding"]);
+    let base = tempdir("pair-write-failure");
+    std::fs::create_dir_all(base.join(".config/dreamference")).unwrap();
+    std::fs::write(base.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &base.join(".ragon"), "right\n").await;
+    // Limit only the child. The fixture can still serve the full response to it.
+    let child = std::process::Command::new("sh")
+        .args(["-c", r#"trap '' XFSZ; ulimit -f 64 || exit; exec "$@""#, "sh"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", CASE, "--nocapture"])
+        .env("SIGNAL_TEST_WRITE_GATE", &stub.gate)
+        .env("SIGNAL_TEST_WRITE_PROFILE", &base)
+        .output().unwrap();
+    let redeemed = asked(&stub, "POST /ragon/v1/bindings/redeem");
+    std::fs::remove_dir_all(&base).unwrap();
+    assert_eq!(redeemed, 1, "the binding must have been redeemed before the write failed");
+    assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
 }
