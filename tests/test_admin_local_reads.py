@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 import time
@@ -477,25 +478,91 @@ def test_disk_alert_keeps_detail_and_cleanup_on_threshold_crossing(monkeypatch, 
     )
 
 
+def _volumes(monkeypatch, readings: dict[str, object], apart: dict[str, int]) -> None:
+    """Give named mount points their own capacity and device; every other path is on device 1."""
+    real = os.stat
+    home = str(Path.home())
+
+    def stat(path, *args, **kwargs):
+        named = str(path)
+        if named != home and named not in ("/", "/System/Volumes/Data"):
+            return real(path, *args, **kwargs)
+        if named == "/System/Volumes/Data" and named not in apart:
+            raise FileNotFoundError(named)
+        found = list(real(home if named != home else path, *args, **kwargs))
+        found[2] = apart.get(named, 1)
+        return os.stat_result(found)
+
+    def disk_usage(path):
+        reading = readings.get(str(path), readings["home"])
+        if isinstance(reading, OSError):
+            raise reading
+        return reading
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr("dreamference.admin.runner.shutil.disk_usage", disk_usage)
+
+
+def _volume(total_gb: float, free_gb: float) -> SimpleNamespace:
+    return SimpleNamespace(total=int(total_gb * 10**9), free=int(free_gb * 10**9))
+
+
 def test_storage_usage_reports_the_system_volume_the_overview_warns_about(
     monkeypatch, tmp_path: Path
 ) -> None:
     node_id = _seed_home(monkeypatch, tmp_path)
-    full = SimpleNamespace(total=100 * 10**9, free=4 * 10**9)
-    roomy = SimpleNamespace(total=2000 * 10**9, free=900 * 10**9)
-    readings = {"/": full}
-    monkeypatch.setattr(
-        "dreamference.admin.runner.shutil.disk_usage",
-        lambda path: readings.get(str(path), roomy),
-    )
+    full, roomy = _volume(100, 4), _volume(2000, 900)
+    readings = {"/": full, "home": roomy}
+    apart = {"/": 2}
+    _volumes(monkeypatch, readings, apart)
     request = {"action": "storage.usage", "inputs": {"node": node_id}}
 
     card = AdminRunner.run({"action": "dashboard.summary", "inputs": {}}, platform="linux")
     usage = AdminRunner.run(request, platform="linux")["fields"]
 
-    assert "disk-full" in [problem["kind"] for problem in card["fields"]["problems"]]
+    disk = [one for one in card["fields"]["problems"] if one["kind"] == "disk-full"]
+    assert [one.get("volume") for one in disk] == ["/"]
     assert usage["freeBytes"] == roomy.free
     assert (usage.get("systemFreeBytes"), usage.get("systemTotalBytes")) == (full.free, full.total)
 
-    readings["/"] = roomy  # home is on the system volume: there is nothing more to show
+    apart.clear()  # home is on the system volume: there is nothing more to show
+    readings["home"] = full
     assert "systemFreeBytes" not in AdminRunner.run(request, platform="linux")["fields"]
+
+
+def test_two_volumes_of_one_size_are_still_two_volumes(monkeypatch, tmp_path: Path) -> None:
+    node_id = _seed_home(monkeypatch, tmp_path)
+    _volumes(monkeypatch, {"/": _volume(100, 9.99), "home": _volume(100, 10.01)}, {"/": 2})
+
+    usage = AdminRunner.run(
+        {"action": "storage.usage", "inputs": {"node": node_id}}, platform="linux"
+    )["fields"]
+
+    assert usage.get("systemFreeBytes") == 9_990_000_000
+
+
+def test_a_system_volume_that_cannot_be_read_leaves_the_home_answer(
+    monkeypatch, tmp_path: Path
+) -> None:
+    node_id = _seed_home(monkeypatch, tmp_path)
+    roomy = _volume(2000, 900)
+    _volumes(monkeypatch, {"/": OSError("unreadable"), "home": roomy}, {"/": 2})
+
+    answer = AdminRunner.run(
+        {"action": "storage.usage", "inputs": {"node": node_id}}, platform="linux"
+    )
+
+    assert answer["fields"]["freeBytes"] == roomy.free
+    assert "systemFreeBytes" not in answer["fields"]
+
+
+def test_the_two_volumes_of_a_mac_disk_are_shown_once(monkeypatch, tmp_path: Path) -> None:
+    node_id = _seed_home(monkeypatch, tmp_path)
+    shared = _volume(1000, 4)
+    _volumes(monkeypatch, {"/": shared, "home": shared}, {"/": 2, "/System/Volumes/Data": 1})
+
+    usage = AdminRunner.run(
+        {"action": "storage.usage", "inputs": {"node": node_id}}, platform="linux"
+    )["fields"]
+
+    assert "systemFreeBytes" not in usage
