@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none platform=linux,spark scope=shared tools=pytest,python3.11,git
+# est_minutes=2 needs=none platform=linux,spark,mac scope=shared kit=none tools=pytest,python3.11,git
 # covers: A best-of-N judge request that starts late waits only what the window has left.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6767 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
-require_linux
 
 copy_source contracts dreamference ragon-rs scripts tests pyproject.toml
 cd "$fixture/source"

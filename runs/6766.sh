@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none platform=linux,spark scope=shared tools=pytest,python3.11,git
+# est_minutes=2 needs=none platform=linux,spark scope=platform-specific kit=none tools=pytest,python3.11,git
 # covers: A Night Shift migration retried while a run wraps up past the window tries again in a minute, not the next day.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 6766 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
-require_linux
 
 copy_source contracts dreamference ragon-rs scripts tests pyproject.toml
 cd "$fixture/source"
