@@ -1454,6 +1454,39 @@ fn bridge_account_of(instance: &Instance) -> Option<setup::BridgeAccount> {
     setup::parse_bridge_account(&output)
 }
 
+/// The file names in the instance's private state folder, or `None` when they cannot be read.
+fn state_files(instance: &Instance) -> Option<Vec<String>> {
+    let command = setup::as_bridge(instance, &["ls".to_string(), "-A".to_string(), instance.state_dir()]);
+    Some(run_command(&command, None).ok()?.lines().map(str::to_string).collect())
+}
+
+/// What the installed bridge knows about how `number` signs in, or `None` when it may hold a
+/// binding that cannot be read: removing the state would then lose it. The installed copy is renewed
+/// only by `setup --refresh`, so it can be one without `credential --strict`; the same checks are
+/// then made here.
+fn removal_credential(instance: &Instance, number: &str) -> Option<crate::migrate::Credential> {
+    let mut command = setup::as_bridge(instance, &[unit::BRIDGE_PATH.into(), "credential".into(), "--state".into(), instance.state_dir(), "--strict".into()]);
+    let (output, old) = match run_command(&command, None) {
+        Ok(output) => (output, false),
+        Err(refusal) if refusal.contains("`ragon signal credential` takes no `--strict`") => {
+            command.pop();
+            (run_command(&command, None).ok()?, true)
+        }
+        Err(_) => return None,
+    };
+    let credential = crate::migrate::Credential::parse(&output).filter(|credential| credential.number == number)?;
+    if old {
+        // The old command reports an unreadable binding as none, and any number's binding as this one's.
+        let answer: serde_json::Value = serde_json::from_str(output.lines().rev().find(|line| line.trim_start().starts_with('{'))?).ok()?;
+        match answer.pointer("/binding/identity").and_then(serde_json::Value::as_str) {
+            Some(identity) if identity != number => return None,
+            None if state_files(instance)?.iter().any(|file| file == "binding.json") => return None,
+            _ => (),
+        }
+    }
+    Some(credential)
+}
+
 fn run_remove(args: &[String], host: &Host) -> i32 {
     let dry_run = has(args, "--dry-run");
     let _lock = match lifecycle_lock(host, dry_run) {
@@ -1471,24 +1504,32 @@ fn run_remove(args: &[String], host: &Host) -> i32 {
     let mut credential = None;
     if !dry_run {
         match std::fs::symlink_metadata(host.path(&state_dir)) {
-            Ok(_) => {
-                let Some(account) = bridge_account_of(&instance) else {
-                    eprintln!("❌ Could not read the bridge settings. Its state was kept.");
-                    return 1;
-                };
-                if let Err(err) = setup::may_act(&instance, account.user.as_deref(), &current_user()) {
-                    eprintln!("❌ {err}");
-                    return 1;
+            Ok(_) => match bridge_account_of(&instance) {
+                Some(account) => {
+                    if let Err(err) = setup::may_act(&instance, account.user.as_deref(), &current_user()) {
+                        eprintln!("❌ {err}");
+                        return 1;
+                    }
+                    credential = removal_credential(&instance, &account.number);
+                    if credential.is_none() {
+                        eprintln!("❌ Could not read the bridge credential. Its state was kept.");
+                        return 1;
+                    }
+                    found = Some(account);
                 }
-                let command = setup::as_bridge(&instance, &[unit::BRIDGE_PATH.into(), "credential".into(), "--state".into(), state_dir, "--strict".into()]);
-                credential = run_command(&command, None).ok().as_deref().and_then(crate::migrate::Credential::parse)
-                    .filter(|credential| credential.number == account.number);
-                if credential.is_none() {
-                    eprintln!("❌ Could not read the bridge credential. Its state was kept.");
-                    return 1;
-                }
-                found = Some(account);
-            }
+                // A setup killed before the settings were written left nothing that names the
+                // number: it goes, unless it holds what only those settings could be used with.
+                None => match state_files(&instance) {
+                    Some(files) if !files.iter().any(|file| ["bridge.json", "binding.json", "pin"].contains(&file.as_str())) => (),
+                    files => {
+                        eprintln!("❌ Could not read the bridge settings. Its state was kept.");
+                        if files.is_some_and(|files| files.iter().any(|file| file == "pin")) {
+                            eprintln!("A registration lock PIN is in {state_dir}/pin.");
+                        }
+                        return 1;
+                    }
+                },
+            },
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
             Err(err) => {
                 eprintln!("❌ Could not inspect the bridge state: {err}");
