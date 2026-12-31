@@ -288,6 +288,69 @@ describe("window-side git", () => {
     expect(read()).toContain("row 5, turn 1");
   });
 
+  /** A turn that began after the fixture's own commit, so that only the index can hold its changes. */
+  const later = () => now() + 60;
+
+  /** Revert of a staged edit of `name` is refused by name and changes nothing; with the edit unstaged it goes through. */
+  async function refusedByName(root: string, name: string, diff: string, before: Buffer): Promise<void> {
+    const file = path.join(root, name);
+    const after = fs.readFileSync(file);
+    run(root, "add", "--", name);
+    const staged = run(root, "ls-files", "-s", "-z");
+    const refusal = await undo(root, diff, later()).then(() => "", String);
+    expect(refusal).toMatch(REFUSED);
+    expect(refusal).toContain(name);
+    expect(fs.readFileSync(file).equals(after)).toBe(true);
+    expect(run(root, "ls-files", "-s", "-z")).toBe(staged);
+    run(root, "reset", "-q");
+    await undo(root, diff, later());
+    expect(fs.readFileSync(file).equals(before)).toBe(true);
+  }
+
+  it.fails("#5881 refuses a staged edit of a text file that is too large to compare, and names it", async () => {
+    const rows = Array.from({ length: 17 * 1024 }, (_, index) => `${index} `.padEnd(1023, "x"));
+    const { root, write } = turnRepo(rows);
+    const file = path.join(root, "t.txt");
+    const before = fs.readFileSync(file);
+    expect(before.length).toBeGreaterThan(git.MAX_OUTPUT);
+    write(withRow(rows, 5, "row 5, turn 1"));
+    await refusedByName(root, "t.txt", run(root, "diff"), before);
+  }, 60_000);
+
+  it.fails("#5881 refuses a staged edit of a file whose name Git prints in quotes", async () => {
+    const { root } = turnRepo(null);
+    const name = "\u5909\u66f4.txt";
+    const before = Buffer.from("one\n");
+    fs.writeFileSync(path.join(root, name), before);
+    run(root, "add", ".");
+    run(root, "commit", "-qm", "named");
+    fs.writeFileSync(path.join(root, name), "two\n");
+    const diff = run(root, "diff");
+    expect(diff).toContain('--- "a/\\345\\244\\211');
+    const refusal = await undo(root, diff, later()).then(() => "", String);
+    expect(refusal).toBe(""); // Not staged yet.
+    expect(fs.readFileSync(path.join(root, name)).equals(before)).toBe(true);
+    fs.writeFileSync(path.join(root, name), "two\n");
+    run(root, "add", ".");
+    await expect(undo(root, diff, later())).rejects.toThrow(REFUSED);
+    expect(fs.readFileSync(path.join(root, name), "utf8")).toBe("two\n");
+    expect(run(root, "show", `:${name}`)).toBe("two\n");
+  });
+
+  it.fails("#5881 refuses a staged edit it cannot find in the file's own encoding, and names the file", async () => {
+    const { root } = turnRepo(null);
+    const file = path.join(root, "wide.txt");
+    fs.writeFileSync(path.join(root, ".gitattributes"), "wide.txt text working-tree-encoding=UTF-16LE eol=lf\n");
+    const before = Buffer.from("one\ntwo\n", "utf16le");
+    fs.writeFileSync(file, before);
+    run(root, "add", ".");
+    run(root, "commit", "-qm", "wide");
+    fs.writeFileSync(file, Buffer.from("one\ntwo, turn 1\n", "utf16le"));
+    const diff = run(root, "diff");
+    expect(diff).toContain("+two, turn 1");
+    await refusedByName(root, "wide.txt", diff, before);
+  });
+
   it("#5882 reverses an empty-file patch without a text hunk", async () => {
     const root = repo();
     const file = path.join(root, "empty.txt");
