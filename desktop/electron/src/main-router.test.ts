@@ -1459,7 +1459,7 @@ async function cleanupFixture(names: string[], keep: number) {
   return { ...f, other, links, cleanUp, left };
 }
 
-it.fails("cleans up no checkout that another window has reserved (bug #6311)", async () => {
+it("cleans up no checkout that another window has reserved (bug #6311)", async () => {
   const { handle, home, other, links, cleanUp, left } = await cleanupFixture(["moving", "sending", "unused", "started"], 3);
   await handle({ type: "worktree/reservation", operation: "move", thread: "moving", roots: [home] }, other);
   await handle({ type: "worktree/reservation", operation: "use", thread: null, roots: [links.sending.checkout] }, other);

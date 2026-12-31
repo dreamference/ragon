@@ -13,7 +13,7 @@ copy_source desktop ragon-rs/web/policy.json ragon-rs/web/admin-rest.json
 cd "$fixture/source/desktop/electron"
 install_js
 npm test -- src/main-router.test.ts -t '#6311' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/router.json"
-expect_vitest_passes "$RUN_EVIDENCE/router.json" 1 '#6311'
+expect_vitest_passes "$RUN_EVIDENCE/router.json" 2 '#6311'
 cd "$fixture/source/desktop/ui"
 install_js
 npm test -- src/appWorktreeHandoff.test.tsx -t '#6311' --maxWorkers=2 --reporter=json --outputFile="$RUN_EVIDENCE/vitest.json"

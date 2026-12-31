@@ -110,7 +110,7 @@ export class WorktreeCleanup {
     readConfig: () => Promise<unknown>,
     resolveRoot: (root: string | null) => string,
     readThread: (threadId: string) => Promise<unknown>,
-    working: (threadId: string) => boolean,
+    inUse: (threadId: string, checkout: string) => boolean,
   ): Promise<CleanupResult> {
     return this.serialize(async () => {
       const result: CleanupResult = { removed: [], errors: [] };
@@ -162,8 +162,8 @@ export class WorktreeCleanup {
           result.errors.push(error instanceof Error ? error.message : String(error));
           break;
         }
-        // A turn may have started after the window's list was made, or while the reply was on its way.
-        if (status.state === "active" || working(owner)) continue;
+        // A turn, a send or a hand-off may have started after the window's list was made, or while the reply was on its way.
+        if (status.state === "active" || inUse(owner, checkout)) continue;
         // An unknown status uses up its slot, so a newer checkout is not removed in its place.
         excess -= 1;
         if (status.state === "unknown") {
