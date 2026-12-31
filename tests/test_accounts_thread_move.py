@@ -430,10 +430,16 @@ AccountsAdmin.run(parser.parse_args(sys.argv[3:]), store)
 """
 
 
-def _killed_move(tmp_path, unlinked):
+def _killed_move(tmp_path, unlinked, *, older_rollout=False):
     """A move whose process dies in the removal: rows and index lines are gone, files are not."""
     home = _home(tmp_path)
     store, move = _move_command(tmp_path, home)
+    if older_rollout:
+        rollout = next((home / "sessions").rglob(f"rollout-*-{THEIR_SIGNAL}.jsonl"))
+        older = rollout.with_name("rollout-legacy.jsonl")
+        rollout.rename(older)
+        with contextlib.closing(sqlite3.connect(home / "state_5.sqlite")) as db, db:
+            db.execute("UPDATE threads SET rollout_path=? WHERE id=?", (str(older), THEIR_SIGNAL))
     manifest = tmp_path / "m1.json"
     before = AccountsThreadMove.manifest(home)
     args = [*move, "--manifest", str(manifest), "--backup", str(tmp_path / "b1")]
@@ -472,6 +478,40 @@ def test_a_move_killed_during_the_removal_is_finished_by_a_second_run(tmp_path, 
     assert _admin(store, restore) == 0
     assert AccountsThreadMove.manifest(home) == before
     assert AccountsThreadMove.manifest(root)["threads"] == []
+
+
+def test_a_second_run_removes_an_older_recorded_rollout(tmp_path, capsys):
+    home, store, _, again, _ = _killed_move(tmp_path, 0, older_rollout=True)
+    leftover = next((home / "sessions").rglob("rollout-legacy.jsonl"))
+    copy = tmp_path / "root" / leftover.relative_to(home)
+    assert copy.read_bytes() == leftover.read_bytes()
+    assert _admin(store, again) == 0
+    assert json.loads(capsys.readouterr().out)["finish"] == [THEIR_SIGNAL]
+    assert not leftover.exists()
+    assert copy.is_file()
+
+
+@pytest.mark.parametrize("claim", ["chat", "shared", "fork", "keep"])
+def test_a_second_run_preserves_leftovers_claimed_by_the_owner(tmp_path, capsys, claim):
+    home, store, _, again, _ = _killed_move(tmp_path, 0)
+    if claim == "chat":
+        (home / "chat/threads.json").write_text(json.dumps({"thread": THEIR_SIGNAL}))
+    elif claim == "shared":
+        link = home / "ask" / OWNER_SIGNAL
+        link.unlink()
+        link.symlink_to((home / "ask" / THEIR_SIGNAL).readlink())
+    elif claim == "fork":
+        for path in (home, tmp_path / "root"):
+            with contextlib.closing(sqlite3.connect(path / "state_5.sqlite")) as db, db:
+                db.execute(
+                    "INSERT INTO thread_spawn_edges VALUES (?, ?)", (THEIR_SIGNAL, OWNER_SIGNAL)
+                )
+    else:
+        again += ["--keep", str(_conversation(tmp_path / "keep.json", THEIR_SIGNAL))]
+    left = AccountsThreadMove.manifest(home)
+    assert _admin(store, again) == 0
+    assert json.loads(capsys.readouterr().out)["finish"] == []
+    assert AccountsThreadMove.manifest(home) == left
 
 
 def test_a_second_run_keeps_what_the_root_does_not_hold(tmp_path, capsys):
@@ -543,6 +583,33 @@ def test_a_move_and_a_restore_of_the_same_homes_run_one_at_a_time(tmp_path, caps
         assert _admin(store, command) == 0
     assert nested == [1]
     assert "is running" in "".join(capsys.readouterr())
+
+
+def test_two_sources_cannot_prepare_the_same_missing_destination(tmp_path):
+    home = _home(tmp_path)
+    other = _home(tmp_path / "other")
+    store, move = _move_command(tmp_path, home)
+    root = tmp_path / "root"
+    assert not root.exists()
+    take = _conversation(tmp_path / "other.json", THEIR_OLDER)
+    again = [
+        "user", "move-threads", "erin", "--home", str(other), "--root", str(root),
+        "--take", str(take), "--manifest", str(tmp_path / "m2.json"),
+        "--backup", str(tmp_path / "b2"),
+    ]  # fmt: skip
+    plan = AccountsThreadMove.plan
+    nested = []
+
+    def meanwhile(source, *args):
+        if source == home:
+            nested.append(_admin(store, again))
+        return plan(source, *args)
+
+    with patch.object(AccountsThreadMove, "plan", side_effect=meanwhile):
+        paths = ["--manifest", str(tmp_path / "m1.json"), "--backup", str(tmp_path / "b1")]
+        assert _admin(store, [*move, *paths]) == 0
+    assert nested == [1]
+    assert AccountsThreadMove.manifest(root)["threads"] == [THEIR_SIGNAL]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege on Windows")
