@@ -282,6 +282,30 @@ mod tests {
         std::fs::remove_dir_all(s).unwrap();
     }
 
+    #[test]
+    #[ignore = "bug #6726"]
+    fn a_journal_that_cannot_be_read_is_an_error_and_keeps_the_rollback_copies() {
+        let s = store();
+        let saved = s.join(ROLLBACK);
+        std::fs::create_dir_all(&saved).unwrap();
+        std::fs::write(saved.join("keep.bin"), b"older").unwrap();
+        // Not UTF-8: the journal is there but cannot be read as text.
+        std::fs::write(journal(&s), [0xff, 0xfe]).unwrap();
+
+        let result = rollback(&s);
+        assert!(result.is_err(), "{result:?}");
+        assert!(saved.join("keep.bin").exists());
+        assert!(pending(&s));
+
+        // Nor can a folder be read in its place.
+        std::fs::remove_file(journal(&s)).unwrap();
+        std::fs::create_dir(journal(&s)).unwrap();
+        let result = rollback(&s);
+        assert!(result.is_err(), "{result:?}");
+        assert!(saved.join("keep.bin").exists());
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_journal_is_published_whole_and_never_rewritten_in_place() {
