@@ -455,7 +455,7 @@ describe("the sign-in limit's wait", () => {
         : { status: 401, body: {} }),
     });
     await flushMicrotasks();
-    env.byId.get("username")!.value = "ann";
+    env.byId.get("username")!.value = "fixture-account";
     env.byId.get("password")!.value = "secret";
     env.byId.get("signin-form")?.submit();
     await flushMicrotasks();
