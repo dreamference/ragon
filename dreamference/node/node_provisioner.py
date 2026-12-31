@@ -438,7 +438,7 @@ class NodeProvisioner:
                     if refused
                     else "the model server was stopped for it:"
                 )
-                command = f"ssh {self._user(host)}@{host} {shlex.quote(start)}"
+                command = f"ssh {self._user(host)}@{session.host} {shlex.quote(start)}"
                 note = f"; {said} start it with `{command}`"
             return self._fail(
                 host,
