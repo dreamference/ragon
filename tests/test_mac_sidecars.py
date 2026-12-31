@@ -125,6 +125,31 @@ def test_install_writes_all_three_and_bootstraps(tmp_path):
     assert not list((tmp_path / "ld").glob("*.new"))
 
 
+@pytest.mark.xfail(strict=True, reason="bug #6319: speech reports running without local weights")
+def test_installed_mac_speech_provisions_or_reports_missing_weights(tmp_path, monkeypatch):
+    layout = make_bundle(tmp_path / "bundle")
+    caps = PlatformCaps.parse(None)
+    data_root = tmp_path / "data"
+    daemons = tmp_path / "ld"
+    label = mac_sidecars._label(SPEECH)
+    run = PerLabelLaunchctl({})
+    monkeypatch.setattr(mac_sidecars, "DATA_ROOT", data_root)
+    installed = MacSidecars.install(
+        layout, caps, run, daemons, data_root, tmp_path / "log", names=(SPEECH,)
+    )
+    args = plistlib.loads((daemons / f"{label}.plist").read_bytes())["ProgramArguments"]
+    model_dir = Path(args[args.index("--model-dir") + 1])
+    run.texts[label] = RUNNING_TEXT
+    status = MacSidecars.status_lines(run, caps, only=SPEECH)[0]
+    weights_present = all(
+        (model_dir / name).is_file() for name in ("model.bin", "config.json", "tokenizer.json")
+    )
+    reports_missing = "missing" in status.lower() or "unavailable" in status.lower()
+    assert weights_present or reports_missing, (
+        f"speech install reported {installed[SPEECH]=} and {status!r} with no local model weights"
+    )
+
+
 def test_a_bad_layout_installs_nothing(tmp_path):
     layout = make_bundle(tmp_path / "bundle", with_searx=False)
     run = PerLabelLaunchctl({})
