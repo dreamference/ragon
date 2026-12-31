@@ -468,3 +468,16 @@ fn a_purge_keeps_a_profile_switch_that_is_not_closed_or_still_has_its_record() {
         assert_eq!(held(&profile), before, "{record} {switch}");
     }
 }
+
+#[test]
+#[ignore = "bug #6393"]
+fn certutil_nte_not_found_means_the_certificate_is_absent() {
+    let print = "0123456789ABCDEF0123456789ABCDEF01234567";
+    let check = TrustCheck::Certutil(Vec::new());
+    let output = concat!(
+        "CertUtil: -store command FAILED: 0x80090011 (-2146893807 NTE_NOT_FOUND)\n",
+        "CertUtil: Object was not found.\n",
+    );
+
+    assert_eq!(trust_from(&check, false, output, print), Ok(false));
+}
