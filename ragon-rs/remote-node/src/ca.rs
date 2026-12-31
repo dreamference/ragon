@@ -147,11 +147,14 @@ pub fn ensure(dirs: &RemoteDirs, hosts: &[&str]) -> Result<(), CaError> {
 pub fn ensure_at(dirs: &RemoteDirs, hosts: &[&str], now: SystemTime) -> Result<(), CaError> {
     let (certificate, key) = (ca_certificate(dirs), ca_key(dirs));
     if certificate.is_file() && key.is_file() {
-        return recover_ca(dirs);
+        recover_ca(dirs)?;
+        if !left_unfinished(dirs) {
+            return Ok(());
+        }
     }
     private_folder(&dirs.state, &ca_dir(dirs))?;
     let _lock = issue_lock(dirs)?;
-    if certificate.is_file() && key.is_file() {
+    if certificate.is_file() && key.is_file() && !left_unfinished(dirs) {
         return Ok(());
     }
     let (key_pem, certificate_pem) = make_ca(hosts, now)?;
@@ -160,6 +163,26 @@ pub fn ensure_at(dirs: &RemoteDirs, hosts: &[&str], now: SystemTime) -> Result<(
     write_public(&certificate, certificate_pem.as_bytes()).inspect_err(|_| {
         let _ = fs::remove_file(&key);
     })
+}
+
+/// Whether the CA is what an interrupted first setup left: its certificate file is read and holds
+/// no whole certificate, and nothing was issued under it, so no client can trust it.
+fn left_unfinished(dirs: &RemoteDirs) -> bool {
+    const END: &[u8] = b"-----END CERTIFICATE-----";
+    let Ok(pem) = fs::read(ca_certificate(dirs)) else { return false };
+    let whole = pem.windows(END.len()).any(|bytes| bytes == END)
+        && pem_der(&pem, "CERTIFICATE").is_some_and(|der| X509Certificate::from_der(&der).is_ok());
+    !whole && issued_nothing(dirs)
+}
+
+/// Whether the folder of the node's certificates holds none; false when it cannot be listed.
+fn issued_nothing(dirs: &RemoteDirs) -> bool {
+    match fs::read_dir(certs_dir(dirs)) {
+        Ok(mut entries) => entries.all(|entry| {
+            entry.is_ok_and(|entry| entry.path().extension().is_none_or(|extension| extension != "crt"))
+        }),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// A new CA's key and certificate (PEM), constrained to `hosts`.
