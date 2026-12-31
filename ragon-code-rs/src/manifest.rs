@@ -137,12 +137,22 @@ impl Manifest {
         .unwrap_or_default()
     }
 
+    /// The manifest as it is written. Refused past what [`Manifest::load`] reads: such a file
+    /// would read back as no runs at all.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec_pretty(self)?;
+        let cap = crate::paths::STATE_READ_CAP;
+        anyhow::ensure!(
+            bytes.len() as u64 <= cap,
+            "the index manifest would be {} bytes, more than the {cap} that are read back",
+            bytes.len()
+        );
+        Ok(bytes)
+    }
+
     /// Writes the manifest atomically (temporary file, then rename).
     pub fn save(&self, scip_dir: &Path) -> Result<()> {
-        write_atomic(
-            &scip_dir.join("manifest.json"),
-            &serde_json::to_vec_pretty(self)?,
-        )
+        write_atomic(&scip_dir.join("manifest.json"), &self.to_bytes()?)
     }
 }
 
@@ -390,7 +400,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "bug #6756")]
     fn manifest_save_refuses_payload_above_state_read_cap() {
         let dir = tempfile::tempdir().unwrap();
         let mut manifest = Manifest::default();
