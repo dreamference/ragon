@@ -60,7 +60,7 @@ afterEach(async () => {
 const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
 
 describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
-  async function showChangedTurn(inBrowser: boolean, chatRepo = false, locale: "ja" | null = null) {
+  async function showChangedTurn(inBrowser: boolean, chatRepo = false, locale: "ja" | null = null, how: { mirrored?: boolean; onRevert?: (request: Request) => unknown } = {}) {
     if (locale) localStorage.setItem(LANGUAGE_KEY, locale);
     fs.writeFileSync(path.join(repo, "a.txt"), "alpha\n");
     fs.writeFileSync(path.join(repo, "b.txt"), "bravo\n");
@@ -85,11 +85,14 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "env/list") return { found: [], problems: [] };
       if (message.type === "work/target") return { cwd: repo, thread: "thread-1" };
+      // Window "1" holds the thread's composer; this one, "2", mirrors it.
+      if (how.mirrored && (message.type === "window/state" || message.type === "window/showing")) return { self: "2", owners: { "thread-1": "1" }, fallback: "1" };
       if (message.type === "work/send") {
         const request = message.message as Request;
         if (request.id === undefined || !request.method) return undefined;
         requests.push(request);
-        queueMicrotask(() => say({ id: request.id, result: answers[request.method] ?? {} }));
+        const refusal = request.method === "thread/revert" ? how.onRevert?.(request) : undefined;
+        queueMicrotask(() => say(refusal ? { id: request.id, error: refusal } : { id: request.id, result: answers[request.method] ?? {} }));
         return undefined;
       }
       return null;
@@ -171,6 +174,42 @@ describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
     expect(requests.map((request) => request.method)).not.toContain("thread/revert");
     expect(confirm).not.toHaveBeenCalled();
     expect(host.textContent).toContain("Undoing a turn's file changes is unavailable in the browser.");
+  });
+
+  it.fails("leaves the worktree unchanged when another window owns the composer (bug #6335)", async () => {
+    // What the desktop's router answers a mirror's thread/revert.
+    const requests = await showChangedTurn(false, false, null, { mirrored: true, onRevert: () => ({ code: -32600, message: "the composer of this thread is in another window: thread/revert is sent from there" }) });
+    await vi.waitFor(() => expect(host.querySelector(".composer-mirror")).not.toBeNull());
+    window.confirm = () => true;
+    const revert = host.querySelector<HTMLButtonElement>('button[title="Undo this turn and what it changed"]');
+    if (revert) {
+      await act(async () => revert.click());
+      await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("thread/revert"), { timeout: 15_000 });
+    }
+    expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("bravo, edited in turn two\n");
+    expect(revert).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('button.bar-action[aria-label="Review"]')!.click());
+    const lastTurn = await vi.waitFor(() => {
+      const button = [...host.querySelectorAll<HTMLButtonElement>(".review-scopes button")].find((entry) => entry.textContent === "Last turn");
+      expect(button).toBeDefined();
+      return button!;
+    });
+    await act(async () => lastTurn.click());
+    expect([...host.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("Revert the turn");
+  });
+
+  it.fails("puts the files back when the server refuses to drop the turn, keeping later edits (bug #6335)", async () => {
+    const requests = await showChangedTurn(false, false, null, { onRevert: () => {
+      // An edit made between the two steps.
+      fs.writeFileSync(path.join(repo, "a.txt"), "edited meanwhile\n");
+      return { code: -32000, message: "history cannot be changed now" };
+    } });
+    window.confirm = () => true;
+    await act(async () => host.querySelector<HTMLButtonElement>('button[title="Undo this turn and what it changed"]')!.click());
+    await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("thread/revert"), { timeout: 15_000 });
+    await vi.waitFor(() => expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("bravo, edited in turn two\n"), { timeout: 5_000 });
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("edited meanwhile\n");
+    await vi.waitFor(() => expect(host.textContent).toContain("history cannot be changed now"));
   });
 
   it("shell_edit_does_not_reuse_prior_patch (#6446)", async () => {
