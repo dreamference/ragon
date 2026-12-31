@@ -29,3 +29,4 @@
 5892 ide/vscode/src/extension.test.ts::open/url opens the address in the browser and answers it (bug #5892)
 5892 ide/vscode/src/extension.test.ts::editor/open opens a project file in this window (bug #5892)
 5892 ide/vscode/src/extension.test.ts::open/editor shows a project folder in this window's Explorer (bug #5892)
+5004 tests/test_install_node_ps1.py::test_an_install_settles_kept_models_and_leaves_the_environment_alone

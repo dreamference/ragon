@@ -633,6 +633,16 @@ def test_a_regression_number_still_picks_its_own_case(number: str, check: str) -
     assert LATE_SSH_CHECK not in output
 
 
+@pytest.mark.xfail(
+    strict=True, reason="bug #5004: a kept model journal stops the next install; PATH notice"
+)
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+@pytest.mark.parametrize("number", ["5004", "4764"])
+def test_an_install_settles_kept_models_and_leaves_the_environment_alone(number: str) -> None:
+    """Tracker #5004 with #4764: a reinstall over kept data, and the notice of a changed PATH."""
+    assert "regression checks passed" in _node_cases("-Regression", number)
+
+
 def test_a_command_s_status_is_not_written_as_the_number_of_a_stream() -> None:
     """`echo 1> file` is "stream 1 goes to the file" for cmd: the file is empty, the status lost (tracker #3737)."""
     for script in [*sorted((ROOT / "tests" / "windows").glob("*.ps1")), ROOT / "install.ps1"]:

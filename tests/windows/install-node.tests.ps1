@@ -1148,6 +1148,120 @@ function Test-KeepDataUninstall {
     }
 }
 
+# Tracker #5004: data kept by an uninstall can hold the journal of an update whose models were never settled.
+function Test-KeptSidecarJournal {
+    $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-kept-journal-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $Temp | Out-Null
+    try {
+        $EngineSource = (New-Item -ItemType Directory -Path (Join-Path $Temp "engine-source")).FullName
+        [IO.File]::WriteAllText((Join-Path $EngineSource "ragon-serve.exe"), "engine")
+        $Zip = Join-Path $Temp "engine.zip"
+        [IO.Compression.ZipFile]::CreateFromDirectory($EngineSource, $Zip)
+        $Sum = (Get-FileHash $Zip).Hash.ToLowerInvariant()
+        $Expect = @{ Engine = $Sum; SidecarZip = $Zip; Sidecars = $Sum }
+        $Tools = @{ Ragon = "ragon"; Sc = "sc"; Icacls = "icacls" }
+        $Hooks = @{
+            UserExists = { $true }; Processes = { }; WebTask = { }; Sid = { }; Me = { "fixture" }; WebState = { $Temp }
+            JobService = { }; RemoveFirewall = { }; RevokeCounters = { }; Busy = { }
+        }
+        $Paths = Get-NodePaths (Join-Path $Temp "programs") (Join-Path $Temp "data")
+        $Model = Join-Path $Paths.Models "whisper/small.bin"
+        $Journal = Join-Path $Paths.Models ".rollback/journal.json"
+        $Kept = Join-Path $Paths.Models ".rollback/whisper/small.bin"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Model) | Out-Null
+        [IO.File]::WriteAllText($Model, "first model")
+
+        # Windows ACLs and services are stood in for. `ragon sidecars` keeps the rules of ragon-rs/node-package/src/models.rs.
+        function Test-NodePreflight { }
+        function New-NodeClosedDir { }
+        function Expand-NodeZip($ArchivePath, $Destination) {
+            [IO.Compression.ZipFile]::ExtractToDirectory($ArchivePath, $Destination)
+        }
+        function Invoke-NodeNative($Tool, $Arguments) {
+            $script:NodeNativeOutput = @()
+            if ($Tool -ne $Tools.Ragon) { return 0 }
+            switch ($Arguments[0..1] -join " ") {
+                "server status" { return 3 }
+                "sidecars apply-models" {
+                    if (Test-Path -LiteralPath $Journal) {
+                        $script:NodeNativeOutput = @("an earlier update's models were never committed or rolled back ($Journal); roll back first")
+                        return 1
+                    }
+                    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Kept) | Out-Null
+                    [IO.File]::WriteAllText($Journal, '{"replaced":["whisper/small.bin"],"added":[]}')
+                    [IO.File]::Move($Model, $Kept)
+                    [IO.File]::WriteAllText($Model, "sidecar model")
+                }
+                "sidecars rollback-models" {
+                    if (Test-Path -LiteralPath $Journal) {
+                        [IO.File]::Delete($Model)
+                        [IO.File]::Move($Kept, $Model)
+                        Remove-Item -Recurse -Force -LiteralPath (Split-Path -Parent $Journal)
+                    }
+                }
+                "sidecars commit-models" { Remove-Item -Recurse -Force -LiteralPath (Split-Path -Parent $Journal) -ErrorAction SilentlyContinue }
+            }
+            return 0
+        }
+
+        Install-RagonNode $Paths "v0.9.13" @() $Zip $Tools $Hooks @() @() "" 8000 1 $Expect | Out-Null
+        Check "an unhealthy install keeps the journal of the model it replaced" (Test-Path -LiteralPath $Journal) $true
+        Uninstall-RagonNode $Paths $Tools $Hooks "" $false | Out-Null
+        Check "the uninstall keeps the models" (Test-Path -LiteralPath $Model) $true
+        $Said = "installed"
+        try { Install-RagonNode $Paths "v0.9.13" @() $Zip $Tools $Hooks @() @() "" 8000 1 $Expect | Out-Null } catch { $Said = $_.Exception.Message }
+        Check "the node installs again over the data it kept" $Said "installed"
+        Check "the new install has the archive's model" ([IO.File]::ReadAllText($Model)) "sidecar model"
+        Check "the model kept for a rollback is the one from before both installs" $(if (Test-Path -LiteralPath $Kept) { [IO.File]::ReadAllText($Kept) }) "first model"
+    } finally { Remove-Item -Recurse -Force -LiteralPath $Temp }
+}
+
+# Tracker #4764: the code of install.ps1 that edits the two PATHs, with the registry and the environment in memory.
+function Test-PathChangeNotice {
+    if (-not ("RagonTestEnvironment" -as [type])) {
+        Add-Type -TypeDefinition @"
+using System.Collections.Generic;
+public static class RagonTestEnvironment {
+    public static Dictionary<string, string> Values = new Dictionary<string, string>();
+    public static int Changes;
+    public static void SetEnvironmentVariable(string name, string value, string scope) {
+        Changes++;
+        if (string.IsNullOrEmpty(value)) Values.Remove(scope + ":" + name); else Values[scope + ":" + name] = value;
+    }
+}
+"@
+    }
+    $Key = [pscustomobject]@{ Path = "C:\Windows" }
+    $Key | Add-Member ScriptMethod GetValue { $this.Path }
+    $Key | Add-Member ScriptMethod GetValueNames { "Path" }
+    $Key | Add-Member ScriptMethod GetValueKind { "ExpandString" }
+    $Key | Add-Member ScriptMethod SetValue { param($Name, $Value, $Kind) $this.Path = $Value }
+    $Key | Add-Member ScriptMethod Close { }
+    $Machine = [pscustomobject]@{ Key = $Key }
+    $Machine | Add-Member ScriptMethod OpenSubKey { $this.Key }
+    function Say { }
+    $Named = { param($Node) $Node -is [Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -eq "Edit-NodeMachinePath" }
+    $Adds = { param($Node) $Node -is [Management.Automation.Language.IfStatementAst] -and $Node.Extent.Text.StartsWith('if (-not ($Entries -contains $InstallDir))') }
+    $InMemory = { param($Node) $Node.Extent.Text.Replace("[Environment]::", "[RagonTestEnvironment]::").Replace("[Microsoft.Win32.Registry]::LocalMachine", '$Machine') }
+    foreach ($Scope in @("Machine", "User")) {
+        $Values = [RagonTestEnvironment]::Values
+        $Values.Clear()
+        $Values["${Scope}:RAGON_PATH_CHANGED"] = "somebody's own"
+        [RagonTestEnvironment]::Changes = 0
+        $Key.Path = "C:\Windows"
+        if ($Scope -eq "Machine") {
+            Invoke-Expression (& $InMemory $Tree.Find($Named, $true))
+            Edit-NodeMachinePath "C:\Ragon" $true
+        } else {
+            $Entries = @("C:\Windows"); $Kind = "ExpandString"; $InstallDir = "C:\Ragon"
+            Invoke-Expression (& $InMemory $Tree.Find($Adds, $true))
+        }
+        Check "the $Scope PATH has the program folder" $Key.Path "C:\Windows;C:\Ragon"
+        Check "Windows is told of the new $Scope PATH" ([RagonTestEnvironment]::Changes -ge 2) $true
+        Check "the $Scope environment has what it had, and nothing else" (@($Values.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join "|") "${Scope}:RAGON_PATH_CHANGED=somebody's own"
+    }
+}
+
 function Test-UnicodeNodeRecord {
     $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-unicode-record-" + [Guid]::NewGuid().ToString("N"))
     try {
@@ -1209,6 +1323,9 @@ if ($SshConsentOnly) {
 if (-not $Regression -or $Regression -eq 5609) { Test-KeepDataUninstall }
 if (-not $Regression -or $Regression -eq 5627) { Test-UnicodeNodeRecord }
 if (-not $Regression -or $Regression -eq 5620) { Test-ClientPublishFailure }
+# Expected to fail, so only when asked for by number (tests/test_install_node_ps1.py).
+if ($Regression -eq 5004) { Test-KeptSidecarJournal }
+if ($Regression -eq 4764) { Test-PathChangeNotice }
 if ($Regression) {
     if ($Failures -or -not $Count) { throw "$Failures of $Count regression checks failed" }
     Write-Host "All $Count regression checks passed."
