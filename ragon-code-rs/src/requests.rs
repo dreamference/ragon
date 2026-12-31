@@ -103,6 +103,35 @@ mod tests {
         assert_eq!(drain(state.path()), None);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_starts_during_an_append_does_not_keep_the_queue_locked() {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let state = tempfile::tempdir().unwrap();
+        let (mut forked, tell) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut starter = None;
+        append_with(state.path(), Request::Index, || {
+            // Between fork and exec the child holds a copy of every descriptor, the lock's too.
+            starter = Some(std::thread::spawn(move || {
+                let mut command = std::process::Command::new("true");
+                unsafe {
+                    command.pre_exec(move || {
+                        libc::write(tell.as_raw_fd(), b"x".as_ptr().cast(), 1);
+                        libc::sleep(2);
+                        Ok(())
+                    })
+                };
+                command.status()
+            }));
+            forked.read_exact(&mut [0]).unwrap();
+        })
+        .unwrap();
+        assert_eq!(drain(state.path()), Some(Request::Index));
+        assert!(starter.unwrap().join().unwrap().unwrap().success());
+    }
+
     #[test]
     fn only_fixed_words_count() {
         let dir = tempfile::tempdir().unwrap();
