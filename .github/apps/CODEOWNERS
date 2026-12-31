@@ -3035,3 +3035,4 @@
 /tests/test_run_codex_export.py                  @dreamference/release
 /runs/6596.sh                                  @dreamference/release
 /runs/6598.sh                                  @dreamference/agent
+/runs/6587.sh                                  @dreamference/quality

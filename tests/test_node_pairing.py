@@ -5344,6 +5344,8 @@ NodeServe.admin_executable = classmethod(lambda cls: A_RAGON_ADMIN)
 NodeServe.info = classmethod(lambda cls: {"node": NodeIdentity.read()})
 
 def transport(argv, **kwargs):
+    if argv == ["ip", "-j", "address", "show", "up"]:
+        return subprocess.CompletedProcess(argv, 0, stdout="[]", stderr="")
     result = recording.transport(argv, **kwargs)
     if argv[0] == "ssh" and argv[-1].endswith(stop_after):
         os._exit(137)
@@ -5358,15 +5360,7 @@ NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     ("stop_after", "how"),
     [
         ("node authorize", "cli"),
-        pytest.param(
-            "--follow-primary",
-            "cli",
-            marks=pytest.mark.xfail(
-                sys.platform == "linux",
-                strict=True,
-                reason="bug #6587: the SSH stand-in rejects the advertised node's interface query",
-            ),
-        ),
+        ("--follow-primary", "cli"),
         ("node authorize", "pairing"),
     ],
 )
