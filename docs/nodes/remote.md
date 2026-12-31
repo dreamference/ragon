@@ -254,7 +254,8 @@ ragon-admin node power-cycle new-gx10       # off for 20 seconds, on, then waits
 
 `--off-seconds` and `--wait-minutes` change the times. It refuses to cut the power while the node
 still answers; `--force` overrides that. It checks the plug's state after each step and, if it
-cannot switch the plug back on, says so loudly so that you can do it by hand. The plug and node names
+cannot switch the plug back on, says so loudly so that you can do it by hand. Cut one node at a time:
+a second `power-cycle` is refused until the first node's plug is back on. The plug and node names
 are kept in `~/.config/dreamference/node-power.json`.
 
 ## Cloud tasks on your primary
