@@ -268,6 +268,52 @@ async fn messages_from_allowed_users_reach_the_hub_after_the_first_sync() {
     let _ = stand;
 }
 
+#[tokio::test]
+#[ignore = "bug #4826"]
+async fn resumed_sync_skips_messages_from_before_bridge_start() {
+    let (stand, root) = stand_in().await;
+    let (dir, config) = setup("resumed-sync", &root);
+    let before_start = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        - 3_600_000;
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, _) =
+        ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, hub);
+    let after_start = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 1_000;
+
+    let mut batch = message("!dm:x", OWNER, "question sent while the bridge was off");
+    let events = batch["rooms"]["join"]["!dm:x"]["timeline"]["events"]
+        .as_array_mut()
+        .unwrap();
+    events[0]["origin_server_ts"] = json!(before_start);
+    events.push(json!({
+        "type": "m.room.message",
+        "sender": OWNER,
+        "event_id": "$live",
+        "origin_server_ts": after_start,
+        "content": { "msgtype": "m.text", "body": "question sent after startup" },
+    }));
+
+    // A restart with a saved sync position reaches handle with first=false.
+    syncer.handle(&config, &batch, false).await;
+    drop(stand);
+    let received: Vec<_> = std::iter::from_fn(|| inbound.try_recv().ok()).collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        received,
+        vec![Inbound::Text {
+            chat: "matrix:!dm:x".into(),
+            text: "question sent after startup".into(),
+        }],
+    );
+}
+
 /// A sender whose pairing the upgrade dropped is told how to pair again once, and not again after
 /// the bridge restarts: the hint is kept on disk.
 #[tokio::test]
