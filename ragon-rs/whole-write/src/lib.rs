@@ -99,6 +99,12 @@ fn copy_with(source: &Path, target: &Path, marked: bool) -> io::Result<()> {
     match std::fs::metadata(target) {
         Ok(found) if found.is_file() => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            #[cfg(test)]
+            BEFORE_NEW_COPY.with(|hook| {
+                if let Some(hook) = hook.take() {
+                    hook();
+                }
+            });
             let copied = std::fs::copy(source, target);
             // A link to a file that was not there yet stays; half of a new file is no file.
             if copied.is_err() && std::fs::symlink_metadata(target).is_ok_and(|now| now.is_file()) {
@@ -412,6 +418,11 @@ fn keep(folder: &Path, old: &[u8]) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+thread_local! {
+    static BEFORE_NEW_COPY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = std::cell::Cell::new(None);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -678,6 +689,24 @@ mod tests {
             std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
             0o750
         );
+    }
+
+    #[test]
+    #[ignore = "bug #6254: failed copy removes a file created by another writer"]
+    fn a_failed_copy_leaves_a_file_it_did_not_create() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("source");
+        let target = folder.path().join("target");
+        std::fs::write(&source, "source").unwrap();
+        let competing_writer = target.clone();
+        let disappearing_source = source.clone();
+        BEFORE_NEW_COPY.set(Some(Box::new(move || {
+            std::fs::write(competing_writer, OLD).unwrap();
+            std::fs::remove_file(disappearing_source).unwrap();
+        })));
+
+        assert_eq!(copy(&source, &target).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(std::fs::read_to_string(target).ok().as_deref(), Some(OLD));
     }
 
     const MARK: &str = "[ZoneTransfer]";
